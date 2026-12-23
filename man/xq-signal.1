@@ -1,0 +1,41 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XQ-SIGNAL 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xq\-signal \- Send a signal to a running job or service: xq signal web USR1
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxq signal\fR [\fB\-\-queue\-host\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIJOB\fR> <\fISIGNAL\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Send a signal to a running job or service: xq signal web USR1
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print less: errors only
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print more
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR [default: auto]
+Colour: auto, always or never
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIJOB\fR>
+
+.TP
+<\fISIGNAL\fR>
+
+.SH "SEE ALSO"
+.BR xq (1)

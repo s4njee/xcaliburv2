@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::spec::{Grant, Spec, Usage};
 
 /// Never edit a released migration: append one.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
 
 const V1: &str = r#"
 CREATE TABLE groups (
@@ -105,6 +105,15 @@ ALTER TABLE jobs ADD COLUMN reason TEXT;
 ALTER TABLE attempts ADD COLUMN usage TEXT;
 ALTER TABLE attempts ADD COLUMN reason TEXT;
 "#;
+
+/// Phase 3: services are jobs too, but not in the queue's lists. The column is the service's name.
+const V6: &str = r#"
+ALTER TABLE jobs ADD COLUMN service TEXT;
+CREATE INDEX jobs_service ON jobs (service) WHERE service IS NOT NULL;
+"#;
+
+/// The attempts kept for a service, which may restart for years.
+const SERVICE_ATTEMPTS: i64 = 100;
 
 /// A delegated job is added held so the scheduler can safely cancel or release it.
 pub(crate) const HELD: i64 = i64::MAX;
@@ -239,6 +248,9 @@ impl Retry {
 }
 
 /// A job as `xq add` asks for it.
+/// Environment variables: names and values.
+pub type Variables = Vec<(Vec<u8>, Vec<u8>)>;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NewJob {
     pub group: String,
@@ -298,6 +310,8 @@ pub enum Why {
     },
     /// Every host it may use is full.
     HostsFull,
+    /// A watched file (`xq --watch`).
+    Change,
     /// Cores, memory or GPUs that other jobs have: what it lacks, in words.
     Resources {
         lacks: String,
@@ -689,9 +703,9 @@ impl Ledger {
         tx.execute(
             "INSERT INTO jobs (grp, label, shell, argv, cwd, env, state, added_ms, start_at_ms, \
              after, after_any, retry_interrupted, on_host, name, priority, position, immediate, \
-             timeout_ms, retries, retry_delay_ms, backoff, retry_on, hooks, notify, spec) \
+             timeout_ms, retries, retry_delay_ms, backoff, retry_on, hooks, notify, spec, service) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-             ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+             ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
             params![
                 job.group,
                 job.label,
@@ -717,6 +731,7 @@ impl Ledger {
                 serde_json::to_string(&job.hooks).unwrap_or_else(|_| "{}".into()),
                 job.notify,
                 serde_json::to_string(&job.spec).unwrap_or_else(|_| "{}".into()),
+                job.spec.service.as_ref().map(|s| &s.app),
             ],
         )
         .map_err(sql)?;
@@ -732,9 +747,119 @@ impl Ledger {
         rows.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
-    /// Every job, oldest first.
+    /// Every job but services, oldest first.
     pub fn jobs(&self) -> Result<Vec<Job>> {
-        self.select("ORDER BY id", [])
+        self.select("WHERE service IS NULL ORDER BY id", [])
+    }
+
+    /// Every service's instances.
+    pub fn services(&self) -> Result<Vec<Job>> {
+        self.select("WHERE service IS NOT NULL ORDER BY service, id", [])
+    }
+
+    /// The instances of the service called `app`, in their order.
+    pub fn service(&self, app: &str) -> Result<Vec<Job>> {
+        self.select("WHERE service = ?1 AND service != '' ORDER BY id", [app])
+    }
+
+    /// Changes what job `id` runs, and how, from its next start.
+    pub fn redefine(&mut self, id: i64, job: &NewJob) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        Self::ensure_group(&tx, &job.group, 1)?;
+        tx.execute(
+            "UPDATE jobs SET grp = ?2, label = ?3, shell = ?4, argv = ?5, cwd = ?6, env = ?7, \
+             after = ?8, after_any = ?9, on_host = ?10, name = ?11, priority = ?12, \
+             immediate = ?13, timeout_ms = ?14, hooks = ?15, notify = ?16, spec = ?17, \
+             service = ?18 WHERE id = ?1",
+            params![
+                id,
+                job.group,
+                job.label,
+                job.shell,
+                join(&job.argv),
+                job.cwd,
+                env_join(&job.env),
+                ids_text(&job.after),
+                job.after_any,
+                job.on,
+                job.name,
+                job.priority,
+                job.immediate,
+                job.timeout_ms,
+                serde_json::to_string(&job.hooks).unwrap_or_else(|_| "{}".into()),
+                job.notify,
+                serde_json::to_string(&job.spec).unwrap_or_else(|_| "{}".into()),
+                job.spec.service.as_ref().map(|s| &s.app),
+            ],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    pub fn set_env(&mut self, id: i64, env: &[(Vec<u8>, Vec<u8>)]) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE jobs SET env = ?2 WHERE id = ?1",
+                params![id, env_join(env)],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+
+    /// A service's next start, at `at_ms`, after an attempt that ended so.
+    pub fn again(&mut self, id: i64, end: &End, at_ms: Option<i64>, failures: u32) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE jobs SET state = 'queued', start_at_ms = ?4, failures = ?5, \
+                 exit_code = ?2, signal = ?3, usage = ?6, reason = ?7, started_ms = NULL, \
+                 granted = NULL, pid = NULL, pid_start = NULL, host = NULL WHERE id = ?1",
+                params![
+                    id,
+                    end.code,
+                    end.signal,
+                    at_ms,
+                    failures,
+                    to_json(end.usage.as_ref()),
+                    end.reason,
+                ],
+            )
+            .map(drop)
+            .map_err(sql)?;
+        self.conn
+            .execute(
+                "DELETE FROM attempts WHERE job = ?1 AND n <= \
+                 (SELECT max(n) FROM attempts WHERE job = ?1) - ?2",
+                params![id, SERVICE_ATTEMPTS],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+
+    /// How many attempts of `id` ended on their own since `since_ms`.
+    pub fn ends_since(&self, id: i64, since_ms: i64) -> Result<u32> {
+        self.conn
+            .query_row(
+                "SELECT count(*) FROM attempts WHERE job = ?1 AND finished_ms >= ?2 \
+                 AND state != 'killed'",
+                [id, since_ms],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as u32)
+            .map_err(sql)
+    }
+
+    /// A queued job that waits for a time (or a change) starts now.
+    pub fn start_now(&mut self, id: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE jobs SET start_at_ms = NULL WHERE id = ?1 AND state = 'queued'",
+                [id],
+            )
+            .map(drop)
+            .map_err(sql)
     }
 
     /// Queued, running and paused jobs, through the state index.
@@ -746,8 +871,8 @@ impl Ledger {
     pub fn recent(&self, since_ms: i64) -> Result<Vec<Job>> {
         self.select(
             &format!(
-                "WHERE {LIVE} OR finished_ms >= ?1 OR (finished_ms IS NULL AND added_ms >= ?1) \
-                 ORDER BY id"
+                "WHERE service IS NULL AND ({LIVE} OR finished_ms >= ?1 \
+                 OR (finished_ms IS NULL AND added_ms >= ?1)) ORDER BY id"
             ),
             [since_ms],
         )
@@ -758,7 +883,8 @@ impl Ledger {
         let mut stmt = self
             .conn
             .prepare_cached(
-                "SELECT state, count(*) FROM jobs WHERE finished_ms < ?1 GROUP BY state",
+                "SELECT state, count(*) FROM jobs WHERE finished_ms < ?1 AND service IS NULL \
+                 GROUP BY state",
             )
             .map_err(sql)?;
         let rows = stmt
@@ -818,12 +944,12 @@ impl Ledger {
     pub fn ended_ids(&self, all: bool) -> Result<Vec<i64>> {
         if all {
             self.ids(
-                &format!("SELECT id FROM jobs WHERE NOT ({LIVE}) ORDER BY id"),
+                &format!("SELECT id FROM jobs WHERE NOT ({LIVE}) AND service IS NULL ORDER BY id"),
                 [],
             )
         } else {
             self.ids(
-                "SELECT id FROM jobs WHERE state = 'succeeded' ORDER BY id",
+                "SELECT id FROM jobs WHERE state = 'succeeded' AND service IS NULL ORDER BY id",
                 [],
             )
         }
@@ -1109,6 +1235,7 @@ impl Ledger {
             .execute(
                 "UPDATE jobs SET state = 'queued', started_ms = NULL, finished_ms = NULL, \
                  granted = NULL, usage = NULL, reason = NULL, \
+                 start_at_ms = CASE WHEN service IS NULL THEN start_at_ms END, \
                  exit_code = NULL, signal = NULL, pid = NULL, pid_start = NULL, host = NULL, \
                  failures = CASE WHEN ?2 THEN 0 ELSE failures END WHERE id = ?1",
                 params![id, fresh],

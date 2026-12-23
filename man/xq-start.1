@@ -1,0 +1,159 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XQ-START 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xq\-start \- Keep a command running as a service: xq start web \-\- npm run serve
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxq start\fR [\fB\-i\fR|\fB\-\-instances\fR] [\fB\-\-queue\-host\fR] [\fB\-\-port\-base\fR] [\fB\-\-restart\fR] [\fB\-\-restart\-delay\fR] [\fB\-\-max\-restarts\fR] [\fB\-\-within\fR] [\fB\-\-min\-uptime\fR] [\fB\-\-reload\-signal\fR] [\fB\-\-health\-cmd\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-health\-http\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-\-health\-tcp\fR] [\fB\-\-health\-interval\fR] [\fB\-\-health\-failures\fR] [\fB\-\-health\-start\fR] [\fB\-\-journal\fR] [\fB\-g\fR|\fB\-\-group\fR] [\fB\-l\fR|\fB\-\-label\fR] [\fB\-\-after\fR] [\fB\-e\fR|\fB\-\-env\fR] [\fB\-s\fR|\fB\-\-shell\fR] [\fB\-\-on\-failure\fR] [\fB\-\-notify\fR] [\fB\-\-env\-file\fR] [\fB\-\-env\-pass\fR] [\fB\-\-stop\-signal\fR] [\fB\-\-stop\-timeout\fR] [\fB\-\-watch\fR] [\fB\-\-ignore\fR] [\fB\-\-cpus\fR] [\fB\-\-cores\fR] [\fB\-\-nice\fR] [\fB\-\-ionice\fR] [\fB\-\-sched\fR] [\fB\-\-mem\fR] [\fB\-\-cpu\fR] [\fB\-\-io\-weight\fR] [\fB\-\-pids\-max\fR] [\fB\-\-needs\fR] [\fB\-\-gpus\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fINAME\fR> [\fICOMMAND\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Keep a command running as a service: xq start web \-\- npm run serve
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-i\fR, \fB\-\-instances\fR \fI<N>\fR
+Its instances: N, or `cores` for one a core. Each has XQ_INSTANCE (0, 1, \[u2026])
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
+.TP
+\fB\-\-port\-base\fR \fI<N>\fR
+Set PORT to N plus the instance\*(Aqs number
+.TP
+\fB\-\-restart\fR \fI<WHEN>\fR [default: always]
+When it ends, start it again: always, on\-failure or never
+.TP
+\fB\-\-restart\-delay\fR \fI<DURATION>\fR [default: 100ms]
+Wait this long before a restart; doubled after each quick failure, up to a minute
+.TP
+\fB\-\-max\-restarts\fR \fI<N>\fR [default: 10]
+Give up (errored) after more restarts than this within \-\-within
+.TP
+\fB\-\-within\fR \fI<DURATION>\fR [default: 1m]
+The time \-\-max\-restarts counts in
+.TP
+\fB\-\-min\-uptime\fR \fI<DURATION>\fR [default: 5s]
+A run this long was a good start: the delay starts over
+.TP
+\fB\-\-reload\-signal\fR \fI<SIGNAL>\fR
+What `xq reload` sends it instead of a restart: HUP
+.TP
+\fB\-\-health\-cmd\fR \fI<CMD>\fR
+It works when this shell line exits 0
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print less: errors only
+.TP
+\fB\-\-health\-http\fR \fI<URL>\fR
+It works when this http:// address answers with 200 to 399
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print more
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR [default: auto]
+Colour: auto, always or never
+.TP
+\fB\-\-health\-tcp\fR \fI<[HOST:]PORT>\fR
+It works when this port takes a connection
+.TP
+\fB\-\-health\-interval\fR \fI<DURATION>\fR [default: 10s]
+Time between checks
+.TP
+\fB\-\-health\-failures\fR \fI<N>\fR [default: 3]
+Failed checks in a row before it is restarted
+.TP
+\fB\-\-health\-start\fR \fI<DURATION>\fR [default: 30s]
+It may fail this long after a start, until a check first passes
+.TP
+\fB\-\-journal\fR
+Send its output to journald, not to xq\*(Aqs log
+.TP
+\fB\-g\fR, \fB\-\-group\fR \fI<GROUP>\fR
+Take a slot in this group (without one, a service takes none)
+.TP
+\fB\-l\fR, \fB\-\-label\fR \fI<LABEL>\fR
+A note to show in `xq ps`
+.TP
+\fB\-\-after\fR \fI<JOBS>\fR
+Start after these have succeeded, or are ready if they are services
+.TP
+\fB\-e\fR, \fB\-\-env\fR \fI<NAME=VALUE>\fR
+Set a variable for it
+.TP
+\fB\-s\fR, \fB\-\-shell\fR
+Run the command as one line of /bin/sh (pipes, redirections)
+.TP
+\fB\-\-on\-failure\fR \fI<CMD>\fR
+Run this shell line when it is errored, or has ended for good with a failure
+.TP
+\fB\-\-notify\fR
+Send a notification when it stops for good
+.TP
+\fB\-\-env\-file\fR \fI<FILE>\fR
+Read variables from this file (NAME=VALUE lines) each time it starts
+.TP
+\fB\-\-env\-pass\fR \fI<NAME>\fR
+Take this variable from the daemon\*(Aqs environment at each start, and never store it
+.TP
+\fB\-\-stop\-signal\fR \fI<SIGNAL>\fR
+The signal that asks it to stop (default TERM)
+.TP
+\fB\-\-stop\-timeout\fR \fI<DURATION>\fR
+How long it has to stop before SIGKILL (default 10s)
+.TP
+\fB\-\-watch\fR \fI<PATH>\fR
+Run it again when these files or folders change (.gitignore is respected)
+.TP
+\fB\-\-ignore\fR \fI<LIST>\fR
+Changes to leave out: names and globs, as in .gitignore
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fINAME\fR>
+The service to define, with its command after `\-\-`; or stopped services to start again
+.SH RESOURCES
+.TP
+\fB\-\-cpus\fR \fI<LIST>\fR
+Keep it to these logical CPUs: 0\-7,16
+.TP
+\fB\-\-cores\fR \fI<N>\fR
+Give it N whole physical cores that no other job with \-\-cores has
+.TP
+\fB\-\-nice\fR \fI<N>\fR
+Give way to other programs: 1 to 19 (below 0 needs the right to it)
+.TP
+\fB\-\-ionice\fR \fI<CLASS>\fR
+Disk priority: idle, best\-effort or best\-effort:0 to :7
+.TP
+\fB\-\-sched\fR \fI<POLICY>\fR
+CPU scheduling: batch or idle
+.TP
+\fB\-\-mem\fR \fI<SIZE>\fR
+End it when it uses more memory than this: 8G
+.TP
+\fB\-\-cpu\fR \fI<PERCENT>\fR
+Most CPU time, in percent of one CPU: 400% is four CPUs\*(Aq worth
+.TP
+\fB\-\-io\-weight\fR \fI<N>\fR
+Its share of the disks against others\*(Aq: 1 to 10000 (default 100)
+.TP
+\fB\-\-pids\-max\fR \fI<N>\fR
+Most processes at once
+.TP
+\fB\-\-needs\fR \fI<LIST>\fR
+Start only when this much is free, and keep it while it runs: cores=4,mem=8G,gpu=1
+.TP
+\fB\-\-gpus\fR \fI<N>\fR
+Give it N GPUs of its own (CUDA_VISIBLE_DEVICES, ROCR_VISIBLE_DEVICES)
+.TP
+[\fICOMMAND\fR]
+Its command and arguments
+.SH "SEE ALSO"
+.BR xq (1)

@@ -2,6 +2,7 @@
 //! queue in the background, keeps each job's output, and survives the terminal that added it.
 //! README.md explains the design; tools/xq/plan.md what comes next.
 
+mod apps;
 mod cgroup;
 pub mod config;
 pub mod daemon;
@@ -12,16 +13,18 @@ mod machine;
 pub mod notify;
 pub mod paths;
 mod process;
+mod project;
 pub mod proto;
 mod queue;
 pub mod remote;
 mod service;
+mod services;
 pub mod spec;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -150,6 +153,63 @@ enum Cmd {
         /// `json`: the suite's events on stderr (docs/events.md)
         #[arg(long, value_name = "WHEN")]
         progress: Option<String>,
+        #[command(flatten)]
+        how: apps::LineArgs,
+    },
+    /// Keep a command running as a service: xq start web -- npm run serve
+    Start(Box<apps::StartArgs>),
+    /// Stop services; they stay defined, and xq start NAME starts them again
+    Stop {
+        #[arg(required_unless_present = "all")]
+        names: Vec<String>,
+        /// Every service
+        #[arg(long)]
+        all: bool,
+    },
+    /// List the services: status, uptime, restarts, CPU and memory
+    Ps {
+        /// Print them as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the output of services together, each line with its service's name
+    Logs {
+        /// Only these (default: every service)
+        names: Vec<String>,
+        /// Keep printing what they write
+        #[arg(short, long)]
+        follow: bool,
+        /// The last N lines of each
+        #[arg(short = 'n', long, value_name = "N", default_value_t = 15)]
+        lines: usize,
+        #[command(flatten)]
+        how: apps::LineArgs,
+    },
+    /// Start and update the services and jobs that a project's xq.toml declares
+    Up(apps::UpArgs),
+    /// Stop a project file's services
+    Down(apps::DownArgs),
+    /// Send a signal to a running job or service: xq signal web USR1
+    Signal {
+        job: String,
+        #[arg(value_name = "SIGNAL")]
+        signal: String,
+    },
+    /// Print the environment a job starts with, or change its saved variables
+    Env {
+        job: String,
+        /// Variables to change, from its next start
+        #[arg(value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// Do not mask values of secret-looking names
+        #[arg(long)]
+        reveal: bool,
+    },
+    /// Print the services' and the queue's numbers as OpenMetrics, for Prometheus
+    Metrics {
+        /// Serve them over HTTP instead: 127.0.0.1:9101
+        #[arg(long, value_name = "ADDRESS")]
+        listen: Option<String>,
     },
     /// Stop starting jobs (all, or a group's); with JOBS, stop those running jobs (SIGSTOP)
     Pause {
@@ -173,7 +233,7 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
-    /// Queue finished jobs again, as they were added
+    /// Queue finished jobs again, as they were added; restart services
     Restart {
         #[arg(required = true)]
         jobs: Vec<String>,
@@ -195,8 +255,8 @@ enum Cmd {
         #[command(subcommand)]
         action: ConfigAction,
     },
-    /// Have the daemon read xq.toml and hosts.toml again (it notices edits to xq.toml by itself)
-    Reload,
+    /// Restart services one instance at a time; without NAMES, read xq.toml and hosts.toml again
+    Reload { names: Vec<String> },
     /// Remove finished or queued jobs, and their output
     Remove {
         #[arg(required = true)]
@@ -339,7 +399,11 @@ impl LimitArgs {
             None => Needs::default(),
         };
         needs.gpus = needs.gpus.max(self.gpus.unwrap_or(0));
-        Ok(Spec { limits, needs })
+        Ok(Spec {
+            limits,
+            needs,
+            ..Spec::default()
+        })
     }
 }
 
@@ -426,6 +490,8 @@ struct AddArgs {
     #[arg(short, long)]
     shell: bool,
     #[command(flatten)]
+    run: apps::RunArgs,
+    #[command(flatten)]
     limits: LimitArgs,
     /// The command and its arguments
     #[arg(
@@ -488,6 +554,12 @@ pub fn queue_shorthand(mut args: Vec<OsString>) -> Vec<OsString> {
         let arg = args[i].to_string_lossy().into_owned();
         if arg == "--" {
             break;
+        }
+        // `xq --watch . CMD` watches files; `xq --watch 5` is the queue, redrawn (as -W 5).
+        let next = args.get(i + 1).map(|a| a.to_string_lossy());
+        if arg == "--watch" && next.is_some_and(|v| v.parse::<f64>().is_err()) {
+            i += 2;
+            continue;
         }
         if arg.starts_with('-') && arg.len() > 1 {
             if own(&arg) {
@@ -618,10 +690,32 @@ fn run(mut cli: Cli) -> i32 {
                 follow,
                 lines,
                 progress,
+                how,
             }),
             None,
-        ) => json_progress(progress.as_deref())
-            .and_then(|json| log(&paths, &job, follow, lines, json)),
+        ) => json_progress(progress.as_deref()).and_then(|json| {
+            if how.any() {
+                apps::log_lines(&paths, &out, &job, &how, lines, follow)
+            } else {
+                log(&paths, &job, follow, lines, json)
+            }
+        }),
+        (Some(Cmd::Start(args)), None) => apps::start(&paths, &out, *args),
+        (Some(Cmd::Stop { names, all }), None) => apps::stop(&paths, &out, names, all),
+        (Some(Cmd::Ps { json }), None) => apps::ps(&paths, &out, json),
+        (
+            Some(Cmd::Logs {
+                names,
+                follow,
+                lines,
+                how,
+            }),
+            None,
+        ) => apps::logs(&paths, &out, &names, &how, lines, follow),
+        (Some(Cmd::Up(args)), None) => apps::up(&paths, &out, args),
+        (Some(Cmd::Down(args)), None) => apps::down(&paths, &out, args),
+        (Some(Cmd::Env { job, set, reveal }), None) => apps::env(&paths, &job, &set, reveal),
+        (Some(Cmd::Metrics { listen }), None) => apps::metrics(&paths, &out, listen.as_deref()),
         (Some(Cmd::Wait { jobs, progress }), None) => {
             json_progress(progress.as_deref()).and_then(|json| wait(&paths, &out, &jobs, json))
         }
@@ -799,38 +893,59 @@ fn get(paths: &Queue, reference: &str, env: bool) -> Result<Detail, (String, i32
     }
 }
 
-fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
-    let cwd = std::env::current_dir()
-        .map_err(|e| (format!("the current folder: {e}"), exit::NO_INPUT))?;
-    let mut env = if paths.local() {
-        job_environment()
-    } else {
-        Vec::new()
-    };
-    for pair in &args.env {
-        let Some((name, value)) = pair.split_once('=').filter(|(n, _)| !n.is_empty()) else {
-            return Err((format!("-e {pair}: give NAME=VALUE"), exit::USAGE));
-        };
-        env.retain(|(k, _)| k != name.as_bytes());
-        env.push((name.as_bytes().to_vec(), value.as_bytes().to_vec()));
-        if paths.local() {
-            env.push((
-                format!("{}{name}", remote::PASS).into_bytes(),
-                value.as_bytes().to_vec(),
-            ));
+/// `NAME=VALUE`.
+fn pair(text: &str) -> Result<(&str, &str), (String, i32)> {
+    text.split_once('=')
+        .filter(|(name, _)| !name.is_empty())
+        // Without what was given: it may be a secret.
+        .ok_or_else(|| ("give a variable as NAME=VALUE".into(), exit::USAGE))
+}
+
+/// The folder a job added now runs in.
+fn folder() -> Result<Vec<u8>, (String, i32)> {
+    std::env::current_dir()
+        .map(|dir| dir.into_os_string().into_vec())
+        .map_err(|e| (format!("the current folder: {e}"), exit::NO_INPUT))
+}
+
+/// The environment of a job added now, with `-e`'s variables. One for another machine's queue has
+/// only those.
+fn environment(local: bool, given: &[String]) -> Result<ledger::Variables, (String, i32)> {
+    let mut env = if local { job_environment() } else { Vec::new() };
+    for text in given {
+        let (name, value) = pair(text)?;
+        if local {
+            set_variable(&mut env, name, value);
+        } else {
+            env.retain(|(k, _)| k != name.as_bytes());
+            env.push((name.into(), value.into()));
         }
     }
-    let argv: Vec<Vec<u8>> = if args.shell {
-        let line = args
-            .command
-            .iter()
-            .map(|a| a.as_bytes())
-            .collect::<Vec<_>>()
-            .join(&b' ');
-        vec![line]
+    Ok(env)
+}
+
+/// Sets a variable as `-e` does: passed to another host too, and kept even if excluded.
+fn set_variable(env: &mut Vec<(Vec<u8>, Vec<u8>)>, name: &str, value: &str) {
+    let marker = format!("{}{name}", remote::PASS).into_bytes();
+    env.retain(|(k, _)| k != name.as_bytes() && *k != marker);
+    env.push((name.into(), value.into()));
+    env.push((marker, value.into()));
+}
+
+/// A command as the ledger keeps it: its words, or one line for /bin/sh.
+fn words(shell: bool, command: Vec<OsString>) -> Vec<Vec<u8>> {
+    let words: Vec<Vec<u8>> = command.into_iter().map(OsString::into_vec).collect();
+    if shell {
+        vec![words.join(&b' ')]
     } else {
-        args.command.into_iter().map(OsString::into_vec).collect()
-    };
+        words
+    }
+}
+
+fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
+    let cwd = folder()?;
+    let env = environment(paths.local(), &args.env)?;
+    let argv = words(args.shell, args.command);
     let start_at_ms = match &args.at {
         None => None,
         Some(text) => Some(at(text)?),
@@ -872,14 +987,16 @@ fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
     if let Some(name) = &args.name {
         ledger::valid_name(name).map_err(|e| (e, exit::USAGE))?;
     }
-    let spec = args.limits.spec()?;
+    let mut spec = args.limits.spec()?;
+    args.run.apply(&mut spec, args.name.as_deref())?;
+    let watched = spec.service.is_some();
     let job = NewJob {
         group: args.group,
         name: args.name,
         label: args.label,
         shell: args.shell,
         argv,
-        cwd: cwd.into_os_string().into_vec(),
+        cwd,
         env,
         start_at_ms,
         after,
@@ -924,6 +1041,11 @@ fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
         let when = start_at_ms
             .map(|ms| format!(", not before {}", time_text(ms)))
             .unwrap_or_default();
+        let when = if watched {
+            format!("{when}, and again after each change (xq ps lists it)")
+        } else {
+            when
+        };
         println!(
             "job {} queued{when}",
             out.theme.bold(Role::Strong, &id.to_string())
@@ -1014,7 +1136,12 @@ fn control(paths: &Queue, out: &Out, cmd: Cmd) -> Outcome {
         Cmd::Restart { jobs } => Request::Restart { refs: jobs },
         Cmd::Remove { jobs } => Request::Remove { refs: jobs },
         Cmd::Clean { all } => Request::Clean { all },
-        Cmd::Reload => Request::Reload,
+        Cmd::Reload { names } if names.is_empty() => Request::Reload,
+        Cmd::Reload { names } => Request::ReloadServices { refs: names },
+        Cmd::Signal { job, signal } => Request::Signal {
+            refs: vec![job],
+            signal,
+        },
         Cmd::First { job } => Request::First { reference: job },
         Cmd::Move {
             job,
@@ -1104,6 +1231,7 @@ fn state_text(job: &Job) -> String {
             Some(Why::GroupPaused) => "queued (paused)".into(),
             Some(Why::HostsFull) => "queued (hosts full)".into(),
             Some(Why::Resources { .. }) => "queued (needs room)".into(),
+            Some(Why::Change) => "waiting for a change".into(),
             _ => "queued".into(),
         },
         State::Failed => match (job.exit_code, job.signal) {
@@ -1134,6 +1262,7 @@ fn why_text(why: &Why) -> String {
         Why::Behind { ahead } => format!("behind {ahead} other job(s) in its group"),
         Why::HostsFull => "for room on a host".into(),
         Why::Resources { lacks } => format!("for {lacks}"),
+        Why::Change => "for a watched file to change".into(),
     }
 }
 
@@ -1197,6 +1326,7 @@ fn queue_text(
         groups,
         hosts,
         folded,
+        services,
         ..
     } = ask(paths, request)?
     else {
@@ -1218,6 +1348,7 @@ fn queue_text(
         let jobs: Vec<serde_json::Value> = jobs.iter().map(job_json).collect();
         let value = serde_json::json!({
             "jobs": jobs, "groups": groups, "hosts": hosts, "folded": folded,
+            "services": services,
         });
         return Ok(format!("{value}\n"));
     }
@@ -1247,6 +1378,12 @@ fn queue_text(
             .map(|h| format!("{} {}/{}", h.name, h.running, h.slots))
             .collect();
         text += &theme.paint(Role::Muted, &format!("hosts: {}", list.join(", ")));
+        text.push('\n');
+    }
+    if !services.is_empty() && !out.quiet {
+        let list: Vec<String> = services.iter().map(|(s, n)| format!("{n} {s}")).collect();
+        let line = format!("services: {} (xq ps)", list.join(", "));
+        text += &theme.paint(Role::Muted, &line);
         text.push('\n');
     }
     let folded_total: u64 = folded.values().sum();
@@ -1335,7 +1472,15 @@ fn queue_text(
             }
         })
         .collect();
-    let n = columns.len();
+    let header: Vec<&str> = header.iter().map(String::as_str).collect();
+    Ok(text + &table(out, &header, rows))
+}
+
+/// A table for the terminal. The last column takes what room is left; commands are not painted.
+fn table(out: &Out, header: &[&str], rows: Vec<Vec<(Role, String)>>) -> String {
+    let theme = &out.theme;
+    let mut text = String::new();
+    let n = header.len();
     let mut widths: Vec<usize> = header.iter().map(|h| h.len()).collect();
     for row in &rows {
         for (i, (_, t)) in row.iter().enumerate() {
@@ -1356,7 +1501,7 @@ fn queue_text(
             if i + 1 < n {
                 x_term::text::pad(h, widths[i])
             } else {
-                h.clone()
+                h.to_string()
             }
         })
         .collect();
@@ -1368,9 +1513,8 @@ fn queue_text(
             .enumerate()
             .map(|(i, (role, cell))| {
                 if i + 1 == n {
-                    // The last column takes what room is left; commands are not painted.
                     let cell = x_term::text::truncate(&cell, room, theme.ellipsis());
-                    if columns[i] == "cmd" {
+                    if header[i] == "COMMAND" {
                         cell
                     } else {
                         theme.paint(role, &cell)
@@ -1383,7 +1527,7 @@ fn queue_text(
         text += cells.join("  ").trim_end();
         text.push('\n');
     }
-    Ok(text)
+    text
 }
 
 /// The line that stands for the finished jobs the default view leaves out.
@@ -1419,6 +1563,7 @@ fn job_json(job: &Job) -> serde_json::Value {
         "now": job.immediate,
         "added_ms": job.added_ms,
         "start_at_ms": job.start_at_ms,
+        "pid": job.pid,
         "started_ms": job.started_ms,
         "finished_ms": job.finished_ms,
         "exit_code": job.exit_code,
@@ -1439,6 +1584,10 @@ fn job_json(job: &Job) -> serde_json::Value {
         "granted": job.granted,
         "usage": job.usage,
         "reason": job.reason,
+        "stop_signal": job.spec.stop_signal,
+        "stop_timeout_ms": job.spec.stop_timeout_ms,
+        "env_files": job.spec.env_files,
+        "env_pass": job.spec.env_pass,
         "why": job.why,
     })
 }
@@ -1574,6 +1723,16 @@ fn show(
     }
     if let Some(why) = &job.why {
         lines.push(format!("{}{}", key("waiting"), why_text(why)));
+    }
+    if let Some(service) = &job.spec.service {
+        lines.push(format!("{}{}", key("service"), service.describe()));
+    }
+    if let Some(project) = &job.spec.project {
+        lines.push(format!("{}{project}", key("file")));
+    }
+    if !job.spec.env_files.is_empty() {
+        let files = job.spec.env_files.join(", ");
+        lines.push(format!("{}{files}", key("env files")));
     }
     if !job.spec.limits.is_empty() {
         lines.push(format!("{}{}", key("limits"), job.spec.limits.describe()));

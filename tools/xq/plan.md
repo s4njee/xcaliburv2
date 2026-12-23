@@ -47,8 +47,16 @@ recovery.
 xq.toml (QA-9 but for windows, which come with QB-5). It ran on macOS; the
 Linux parts are tested in CI, with a real user systemd. QC-4 has not run on a machine with GPUs.
 
-**Left from phase 1**, each waiting for the work it needs: completions of job names (QA-2), crash-loop notifications (QE-4, with QD's services), and `--env-pass`
-(QI-2, with QD-9).
+**Done** (phase 3, 2026-12-23): QD-1 to QD-11, with the crash-loop notifications of QE-4 (the
+`errored` rule) and the `--env-pass` of QI-2. Services were tried on macOS and in CI on Linux; a
+start at boot and `--journal` have not been tried on a real Linux session.
+
+**Left from phase 1:** completions of job names (QA-2).
+
+Decided for services: a service is a job row for each instance, not a second kind of thing, so that
+names, logs, limits, events, `show` and `remove` work as they do for jobs. It is left out of the
+queue's view, `wait`, `clean` and folding. A log stays the plain output, with times and streams in an
+index beside it, so that `xq log` reads as fast as before and other tools can read the file.
 
 ## 2. What it learns from
 
@@ -281,7 +289,7 @@ or my desktop.*
 
 ### 4.4 QD: services (pm2)
 
-**QD-1: Services.** M.
+**QD-1: Services.** M. Done (phase 3).
 *As a developer, I want `xq start web -- npm run serve` to keep a server running, so that I stop
 leaving terminals open for them.*
 - AC: a service is a named job with no end. `xq start`, `stop`, `restart` and `reload NAME`.
@@ -289,13 +297,13 @@ leaving terminals open for them.*
   restarts, CPU and memory.
 - AC: services do not take queue slots unless they are given a group.
 
-**QD-2: Restart policies.** S.
+**QD-2: Restart policies.** S. Done (phase 3).
 *As a developer, I want a crashed service restarted, but not forever in a tight loop.*
 - AC: `--restart always|on-failure|never`, `--restart-delay` with exponential backoff up to a cap.
 - AC: `--max-restarts 10 --within 1m` stops a crash loop and marks the service `errored`.
 - AC: `--min-uptime 5s` decides when a start counts as stable and resets the backoff.
 
-**QD-3: The project file.** M.
+**QD-3: The project file.** M. Done (phase 3).
 *As a developer, I want my project's services and jobs written in one file, so that `xq up` brings
 up everything, like pm2's ecosystem file or docker compose.*
 - AC: `xq.toml` in a folder declares services and jobs: command, folder, env and env files,
@@ -305,7 +313,7 @@ up everything, like pm2's ecosystem file or docker compose.*
 - AC: profiles (`[profile.production]`) override fields, chosen with `xq up --profile production`.
 - AC: services remember their file, so `xq up` from another folder needs `-f`.
 
-**QD-4: Watch and reload.** S.
+**QD-4: Watch and reload.** S. Done (phase 3).
 *As a developer, I want a service restarted when its code changes.*
 - AC: `--watch src --ignore 'node_modules,*.log'` restarts after a change, debounced.
 - AC: the same works for jobs: `xq --watch . cargo test` runs again after each change (like
@@ -313,12 +321,12 @@ up everything, like pm2's ecosystem file or docker compose.*
 - Needs: xxplorer's `xx-watch` crate, or the notify crate behind it, moved to a common crate if
   both need it.
 
-**QD-5: Signals and graceful stop.** S.
+**QD-5: Signals and graceful stop.** S. Done (phase 3).
 *As a developer, I want my server to get the signal it expects.*
 - AC: `--stop-signal`, `--stop-timeout`, `--reload-signal HUP` (reload without a restart).
 - AC: `xq signal NAME USR1`.
 
-**QD-6: Instances.** M.
+**QD-6: Instances.** M. Done (phase 3).
 *As a developer, I want four copies of a worker, one per core.*
 - AC: `-i 4` (or `-i cores`) runs copies with `XQ_INSTANCE=0..3`, and `--port-base 8000` sets
   `PORT` per copy.
@@ -326,7 +334,7 @@ up everything, like pm2's ecosystem file or docker compose.*
 - AC: `xq reload NAME` restarts copies one at a time, waiting for each to be ready (QD-7), so the
   service never drops to zero.
 
-**QD-7: Health and readiness.** S.
+**QD-7: Health and readiness.** S. Done (phase 3).
 *As a developer, I want a service that is up but broken to be restarted, and dependents to wait
 until it is ready.*
 - AC: `--health-cmd`, `--health-http URL` or `--health-tcp PORT`, with an interval and a failure
@@ -334,7 +342,7 @@ until it is ready.*
 - AC: a service is `ready` after its first passing check. `--after NAME` on a service waits for
   ready, not started.
 
-**QD-8: Start at boot.** S.
+**QD-8: Start at boot.** S. Done (phase 3).
 *As a user, I want my services back after a reboot without logging in.*
 - AC: `xq service install` also enables `xq.service` itself while any service is enabled, so that
   the daemon starts at boot, not at first use.
@@ -342,14 +350,14 @@ until it is ready.*
   first: it changes a system setting.
 - AC: after a reboot, enabled services start, and recurring jobs catch up per their policy.
 
-**QD-9: Environment files and secrets.** S.
+**QD-9: Environment files and secrets.** S. Done (phase 3).
 *As a developer, I want `--env-file .env`, read when the service starts, not frozen when it was
 added.*
 - AC: env files are read at each start. `xq env NAME` shows the result.
 - AC: `--env-pass NAME` keeps a variable out of the ledger and reads it from the daemon's own
   environment instead (for secrets).
 
-**QD-10: Service logs.** M.
+**QD-10: Service logs.** M. Done (phase 3).
 *As a developer, I want `xq logs` to tail every service at once, with timestamps, like `pm2
 logs`.*
 - AC: logs are records (time, stream, bytes) rather than raw bytes.
@@ -358,7 +366,7 @@ logs`.*
 - AC: rotation by size and age, compressed with zstd. `--journal` sends a service's log to
   journald instead.
 
-**QD-11: Metrics.** S.
+**QD-11: Metrics.** S. Done (phase 3).
 *As a developer, I want CPU and memory per service over time.*
 - AC: sampled every 2 s from the job's cgroup (or /proc), and kept in a ring for the live view.
 - AC: `xq metrics --listen 127.0.0.1:9101` serves OpenMetrics, so Prometheus can scrape it.
@@ -574,8 +582,8 @@ xq jobs and xdis workers on apollo use the same cores, and neither knows about t
 | Phase | Stories | What it gives |
 |---|---|---|
 | 1. Daily driver (done) | QA-2..5, QB-1..3, QE-1, QE-3, QE-4, QI-2, QI-3, QI-6 | A queue you can live in: names, priorities, timeouts, retries, notifications |
-| 2. The machine's resources | QH-6, QC-1, QC-2, QC-3, QC-5, QB-11 | Affinity, limits and requests: jobs that share a machine politely |
-| 3. Services | QD-1, QD-2, QD-5, QD-8, QD-10, QD-9, QD-3, QD-4, QD-7, QD-6, QD-11 | pm2's ground, on the same daemon |
+| 2. The machine's resources (done) | QH-6, QC-1, QC-2, QC-3, QC-5, QB-11 | Affinity, limits and requests: jobs that share a machine politely |
+| 3. Services (done) | QD-1, QD-2, QD-5, QD-8, QD-10, QD-9, QD-3, QD-4, QD-7, QD-6, QD-11 | pm2's ground, on the same daemon |
 | 4. Time | QB-4, QB-5, QB-6, QB-7, QB-8, QB-9 | Recurring, windows, conditions, workflows, batches |
 | 5. Views | QF-1, QF-2, QE-2, QA-6..9 | `xq top`, status lines, progress |
 | 6. Machines and xdis | QH-1, QH-4, QH-3, QG-1..4, QH-5, QH-2, QG-5 | X3's second machine, done properly; xdis and xq sharing hosts |

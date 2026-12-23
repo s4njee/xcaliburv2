@@ -26,7 +26,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -34,8 +34,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::cgroup;
 use crate::config::{self, Config};
 use crate::delegation::{self, Event as DelegationEvent};
+use crate::ledger::Variables;
 use crate::ledger::{self, Attempt, Delegation, End, Group, Job, Ledger, NewJob, State, Why};
-use crate::logs::{self, LogWriter};
+use crate::logs::{self, LogWriter, Stream};
 use crate::machine::{self, Machine};
 use crate::notify;
 use crate::paths::Paths;
@@ -43,6 +44,8 @@ use crate::process::{self, Guard, signal_group};
 use crate::proto::{self, DelegationAction, HostLoad, Request, Response};
 use crate::remote;
 use crate::spec::{self, Grant, Limits, Needs, Usage};
+
+mod apps;
 
 /// How long a job has to stop after SIGTERM (`xq kill`, a timeout) before it gets SIGKILL.
 const KILL_GRACE: Duration = Duration::from_secs(10);
@@ -68,6 +71,12 @@ enum Ending {
     Timeout,
     /// Over its `--mem`, where no cgroup keeps it to that.
     Memory,
+    /// To start again at once: `xq restart`, a changed file or definition.
+    Restart,
+    /// A service that failed its health checks.
+    Unhealthy,
+    /// A service that its project file no longer has.
+    Remove,
 }
 
 enum Execution {
@@ -86,6 +95,10 @@ struct Running {
     /// When its `--timeout` runs out.
     deadline: Option<i64>,
     cgroup: Option<cgroup::Group>,
+    /// What asks it to end, and how long it has then.
+    stop: (i32, Duration),
+    /// Whether it does its work: a service with health checks, once one passed.
+    ready: bool,
 }
 
 struct Inner {
@@ -96,6 +109,10 @@ struct Inner {
     config: Arc<Config>,
     config_stamp: Option<(SystemTime, u64)>,
     machine: Machine,
+    /// Services' watched files: what is watched, and what ends the watching.
+    watchers: HashMap<i64, apps::Watcher>,
+    /// When services were last started by hand: crashes before that do not count.
+    fresh: HashMap<i64, i64>,
     shutdown: bool,
 }
 
@@ -103,7 +120,9 @@ struct Shared {
     inner: Mutex<Inner>,
     wake: Condvar,
     paths: Paths,
-    log_max: AtomicU64,
+    log_rules: Mutex<logs::Rules>,
+    samples: apps::Samples,
+    sampling: AtomicBool,
     /// Where jobs get cgroups of their own (Linux with systemd).
     tree: Option<cgroup::Tree>,
     /// systemd or launchd passed the socket: it is theirs to remove.
@@ -121,8 +140,11 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn log_max(&self) -> u64 {
-        self.log_max.load(Ordering::Relaxed)
+    fn log_rules(&self) -> logs::Rules {
+        self.log_rules
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 }
 
@@ -143,9 +165,7 @@ fn read_config(shared: &Shared, inner: &mut Inner, force: bool) -> Result<bool, 
         }
     }
     inner.machine = Machine::detect(&config.machine);
-    shared
-        .log_max
-        .store(logs::max(config.log.max.as_deref()), Ordering::Relaxed);
+    *shared.log_rules.lock().unwrap_or_else(|p| p.into_inner()) = logs::Rules::new(&config.log);
     inner.config = Arc::new(config);
     Ok(true)
 }
@@ -169,11 +189,15 @@ pub fn run(paths: Paths) -> Result<(), String> {
             config: Arc::default(),
             config_stamp: None,
             machine: Machine::detect(&config::MachineConfig::default()),
+            watchers: HashMap::new(),
+            fresh: HashMap::new(),
             shutdown: false,
         }),
         wake: Condvar::new(),
         paths,
-        log_max: AtomicU64::new(logs::max(None)),
+        log_rules: Mutex::default(),
+        samples: Mutex::default(),
+        sampling: AtomicBool::new(false),
         tree,
         activated,
         guard,
@@ -339,7 +363,10 @@ fn recover(ledger: &mut Ledger, paths: &Paths) -> Result<RecoveredJobs, String> 
         {
             signal_group(pid as i32, libc::SIGKILL);
         }
-        let note = if job.retry_interrupted {
+        let note = if job.spec.service.is_some() {
+            ledger.requeue(job.id, false)?;
+            "\n[xq: the daemon stopped; starting again]\n"
+        } else if job.retry_interrupted {
             ledger.requeue(job.id, false)?;
             "\n[xq: interrupted when the daemon stopped; queued again (--retry-interrupted)]\n"
         } else {
@@ -347,7 +374,7 @@ fn recover(ledger: &mut Ledger, paths: &Paths) -> Result<RecoveredJobs, String> 
             recovery.interrupted.push(job.id);
             "\n[xq: interrupted when the daemon stopped]\n"
         };
-        if let Ok(mut log) = LogWriter::open(&paths.log(job.id), logs::max(None)) {
+        if let Ok(mut log) = LogWriter::open(&paths.log(job.id), &logs::Rules::default()) {
             let _ = log.write(note.as_bytes());
         }
     }
@@ -444,9 +471,18 @@ pub fn waits_for(job: &Job, states: &HashMap<i64, State>, now: i64) -> Wait {
 }
 
 /// The states of the live jobs and of what the queued ones depend on (QI-6: never the whole
-/// ledger).
-fn dep_states(ledger: &Ledger, live: &[Job]) -> Result<HashMap<i64, State>, String> {
-    let mut states: HashMap<i64, State> = live.iter().map(|j| (j.id, j.state)).collect();
+/// ledger). A service has no end to wait for: one that is ready counts as done.
+fn dep_states(inner: &Inner, live: &[Job]) -> Result<HashMap<i64, State>, String> {
+    let ledger = &inner.ledger;
+    let mut states: HashMap<i64, State> = live
+        .iter()
+        .map(|j| {
+            let ready = j.spec.service.is_some()
+                && j.state == State::Running
+                && inner.running.get(&j.id).is_some_and(|r| r.ready);
+            (j.id, if ready { State::Succeeded } else { j.state })
+        })
+        .collect();
     for job in live.iter().filter(|j| j.state == State::Queued) {
         for dep in &job.after {
             if !states.contains_key(dep)
@@ -515,6 +551,7 @@ fn plan(
     for job in queued {
         let why = match waits_for(job, states, now) {
             Wait::Ready => None,
+            Wait::Time(ledger::HELD) if job.spec.service.is_some() => Some(Why::Change),
             Wait::Time(at) => {
                 plan.next = Some(plan.next.map_or(at, |n| n.min(at)));
                 Some(if job.failures > 0 {
@@ -660,7 +697,7 @@ fn schedule(shared: &Arc<Shared>, inner: &mut Inner) -> Result<Option<i64>, Stri
     // Blocking may block others in turn: repeat until nothing changes.
     let (live, states) = loop {
         let live = inner.ledger.live()?;
-        let states = dep_states(&inner.ledger, &live)?;
+        let states = dep_states(inner, &live)?;
         let blocked: Vec<(i64, i64)> = live
             .iter()
             .filter(|j| j.state == State::Queued)
@@ -681,6 +718,7 @@ fn schedule(shared: &Arc<Shared>, inner: &mut Inner) -> Result<Option<i64>, Stri
             finish(shared, inner, id, &End::new(State::Blocked))?;
         }
     };
+    apps::sync_watchers(shared, inner, &live);
     let plan = plan(inner, &live, &states, now)?;
     for (id, e) in plan.failed {
         note(shared, id, &format!("[xq: {e}]\n"));
@@ -697,7 +735,7 @@ fn schedule(shared: &Arc<Shared>, inner: &mut Inner) -> Result<Option<i64>, Stri
 
 /// A line in the job's log, from xq.
 fn note(shared: &Shared, id: i64, text: &str) {
-    if let Ok(mut log) = LogWriter::open(&shared.paths.log(id), shared.log_max()) {
+    if let Ok(mut log) = LogWriter::open(&shared.paths.log(id), &shared.log_rules()) {
         let _ = log.write(text.as_bytes());
     }
 }
@@ -725,8 +763,11 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
         inner.ledger.set_granted(id, &grant)?;
         return start_delegated(shared, inner, job, host.name.clone(), now, timeout);
     }
-    let (reader, writer) = match io::pipe() {
-        Ok(pair) => pair,
+    // A service's stdout and stderr are kept apart; a job's go through one pipe, in order.
+    let apart = job.spec.service.is_some();
+    let pipes = io::pipe().and_then(|out| Ok((out, apart.then(io::pipe).transpose()?)));
+    let ((reader, writer), errors) = match pipes {
+        Ok(pipes) => pipes,
         Err(e) => {
             note(
                 shared,
@@ -740,71 +781,86 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
     let mut group = None;
     let command = match &remote_host {
         Some(h) => remote::command(&job, h, &limits, &shared.paths.ssh()),
-        None => {
-            let mut command = local_command(&job, &inner.config.env.exclude);
-            if !grant.gpus.is_empty() {
-                let list: Vec<String> = grant.gpus.iter().map(u32::to_string).collect();
-                for name in ["CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"] {
-                    command.env(name, list.join(","));
-                }
+        None => match environment(&job, &inner.config) {
+            Err(e) => {
+                note(shared, id, &format!("[xq: {e}]\n"));
+                let reason = Some("its environment file".into());
+                let end = End {
+                    reason,
+                    ..End::new(State::Failed)
+                };
+                return finish(shared, inner, id, &end);
             }
-            let mut unable: Vec<String> = Vec::new();
-            match shared
-                .tree
-                .as_ref()
-                .map(|tree| tree.job(&format!("job-{id}"), &limits))
-            {
-                Some(Ok((made, unset))) => {
-                    unable.extend(unset.iter().map(|option| format!("set {option}")));
-                    group = Some(made);
-                }
-                Some(Err(e)) => unable.push(format!("make a cgroup for it ({e})")),
-                None => {
-                    if limits.cpu.is_some() {
-                        unable.push("limit its CPU time (--cpu needs cgroups)".into());
-                    }
-                    if limits.io_weight.is_some() {
-                        unable.push("weigh its I/O (--io-weight needs cgroups)".into());
-                    }
-                    if limits.pids_max.is_some() {
-                        unable.push("count its processes (--pids-max needs cgroups)".into());
+            Ok(env) => {
+                let mut command = local_command(&job, env);
+                if !grant.gpus.is_empty() {
+                    let list: Vec<String> = grant.gpus.iter().map(u32::to_string).collect();
+                    for name in ["CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"] {
+                        command.env(name, list.join(","));
                     }
                 }
-            }
-            let procs = match group.as_ref().map(cgroup::Group::procs).transpose() {
-                Ok(procs) => procs,
-                Err(e) => {
-                    unable.push(format!("put it in its cgroup ({e})"));
-                    group = None;
-                    None
+                let mut unable: Vec<String> = Vec::new();
+                match shared
+                    .tree
+                    .as_ref()
+                    .map(|tree| tree.job(&format!("job-{id}"), &limits))
+                {
+                    Some(Ok((made, unset))) => {
+                        unable.extend(unset.iter().map(|option| format!("set {option}")));
+                        group = Some(made);
+                    }
+                    Some(Err(e)) => unable.push(format!("make a cgroup for it ({e})")),
+                    None => {
+                        if limits.cpu.is_some() {
+                            unable.push("limit its CPU time (--cpu needs cgroups)".into());
+                        }
+                        if limits.io_weight.is_some() {
+                            unable.push("weigh its I/O (--io-weight needs cgroups)".into());
+                        }
+                        if limits.pids_max.is_some() {
+                            unable.push("count its processes (--pids-max needs cgroups)".into());
+                        }
+                    }
                 }
-            };
-            unable.extend(
-                process::prepare(&mut command, &limits, &grant.cpus, procs)
-                    .into_iter()
-                    .map(String::from),
-            );
-            for what in unable {
-                note(shared, id, &format!("[xq: this system cannot {what}]\n"));
+                let procs = match group.as_ref().map(cgroup::Group::procs).transpose() {
+                    Ok(procs) => procs,
+                    Err(e) => {
+                        unable.push(format!("put it in its cgroup ({e})"));
+                        group = None;
+                        None
+                    }
+                };
+                unable.extend(
+                    process::prepare(&mut command, &limits, &grant.cpus, procs)
+                        .into_iter()
+                        .map(String::from),
+                );
+                for what in unable {
+                    note(shared, id, &format!("[xq: this system cannot {what}]\n"));
+                }
+                Ok(command)
             }
-            Ok(command)
-        }
+        },
     };
     let spawned = command.and_then(|mut command| {
-        let err = writer.try_clone().map_err(|e| e.to_string())?;
+        let (errors, err) = match errors {
+            Some((reader, writer)) => (Some(reader), writer),
+            None => (None, writer.try_clone().map_err(|e| e.to_string())?),
+        };
         command.stdin(Stdio::null()).stdout(writer).stderr(err);
         if remote_host.is_some() {
             process::prepare(&mut command, &Limits::default(), &[], None);
         }
-        command.spawn().map_err(|e| {
+        let child = command.spawn().map_err(|e| {
             if e.kind() == io::ErrorKind::PermissionDenied && limits.nice.is_some_and(|n| n < 0) {
                 format!("{e} (a --nice below 0 needs the right to it)")
             } else {
                 e.to_string()
             }
-        })
+        })?;
+        Ok((child, errors))
     });
-    let child = match spawned {
+    let (child, errors) = match spawned {
         Ok(child) => child,
         Err(e) => {
             note(shared, id, &format!("[xq: could not start it: {e}]\n"));
@@ -839,14 +895,22 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
             started_ms: now,
             deadline: timeout.map(|t| now.saturating_add(t)),
             cgroup: group,
+            stop: stop_rule(&job),
+            ready: !apps::checked(&job),
         },
     );
+    apps::started(shared, inner, &job, pid);
     emit_id(shared, inner, id, "started");
     {
         let shared = shared.clone();
         let _ = std::thread::Builder::new()
             .name(format!("log-{id}"))
-            .spawn(move || copy_output(&shared, id, reader, is_remote));
+            .spawn(move || {
+                let readers = std::iter::once((Stream::Out, reader))
+                    .chain(errors.map(|errors| (Stream::Err, errors)))
+                    .collect();
+                copy_output(&shared, &job, readers, is_remote);
+            });
     }
     {
         let shared = shared.clone();
@@ -897,6 +961,8 @@ fn track_delegation(
                 .filter(|time| *time > 0)
                 .map(|time| now.saturating_add(time)),
             cgroup: None,
+            stop: (libc::SIGTERM, KILL_GRACE),
+            ready: true,
         },
     );
     (control, events)
@@ -923,7 +989,7 @@ fn start_delegated(
                 &remote,
                 delegation::job_for_peer(&job),
                 worker.paths.log(id),
-                worker.log_max(),
+                worker.log_rules(),
                 events,
                 notify,
             );
@@ -968,7 +1034,7 @@ fn delegated_ended(
         Some(Ending::Timeout) => end.state = State::TimedOut,
         _ => {}
     }
-    attempt_ended(shared, inner, id, end, Some(running.started_ms))
+    attempt_ended(shared, inner, id, end, Some(&running))
 }
 
 fn recover_delegated(
@@ -1024,9 +1090,61 @@ fn recover_delegated(
     Ok(())
 }
 
-/// The job's command, in its folder, with its saved environment. Variables xq.toml keeps out of
-/// the ledger (`[env] exclude`) come from the daemon's own environment.
-fn local_command(job: &Job, exclude: &[String]) -> Command {
+/// What asks a job to end, and how long it has then before SIGKILL.
+fn stop_rule(job: &Job) -> (i32, Duration) {
+    let signal = job.spec.stop_signal.as_deref().and_then(spec::signal);
+    let grace = job
+        .spec
+        .stop_timeout_ms
+        .map(|ms| Duration::from_millis(ms.max(0) as u64));
+    (signal.unwrap_or(libc::SIGTERM), grace.unwrap_or(KILL_GRACE))
+}
+
+/// What a job on this machine starts with. From weakest to strongest: its saved environment; what
+/// is kept out of the ledger (`[env] exclude`, `--env-pass`), from the daemon's own; its
+/// environment files; `-e`; and its name, with a service's number and port.
+fn environment(job: &Job, config: &Config) -> Result<Variables, String> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let pass = remote::PASS.as_bytes();
+    let mut env: std::collections::BTreeMap<Vec<u8>, Vec<u8>> = job
+        .env
+        .iter()
+        .filter(|(k, _)| !k.starts_with(pass))
+        .cloned()
+        .collect();
+    let passed = |name: &str| job.spec.env_pass.iter().any(|n| n == name);
+    for (k, v) in std::env::vars_os() {
+        let name = k.to_string_lossy();
+        let excluded =
+            config::matches_any(&config.env.exclude, &name) && !env.contains_key(k.as_bytes());
+        if excluded || passed(&name) {
+            env.insert(k.into_vec(), v.into_vec());
+        }
+    }
+    let folder = std::path::Path::new(std::ffi::OsStr::from_bytes(&job.cwd));
+    for (k, v) in crate::services::read_env(folder, &job.spec.env_files)? {
+        env.insert(k.into_bytes(), v.into_bytes());
+    }
+    for (k, v) in &job.env {
+        if let Some(k) = k.strip_prefix(pass) {
+            env.insert(k.to_vec(), v.clone());
+        }
+    }
+    if let Some(name) = &job.name {
+        env.insert("XQ_NAME".into(), name.clone().into_bytes());
+    }
+    if let Some(service) = &job.spec.service {
+        let mut set = |name: &str, value: String| env.insert(name.into(), value.into_bytes());
+        set("XQ_INSTANCE", service.instance.to_string());
+        if let Some(base) = service.port_base {
+            set("PORT", (base as u32 + service.instance).to_string());
+        }
+    }
+    Ok(env.into_iter().collect())
+}
+
+/// The job's command, in its folder.
+fn local_command(job: &Job, env: Variables) -> Command {
     use std::os::unix::ffi::OsStrExt;
     let os = |b: &[u8]| std::ffi::OsStr::from_bytes(b).to_os_string();
     let mut command = if job.shell {
@@ -1038,39 +1156,59 @@ fn local_command(job: &Job, exclude: &[String]) -> Command {
         c.args(job.argv[1..].iter().map(|a| os(a)));
         c
     };
-    command.current_dir(os(&job.cwd)).env_clear();
-    let mut set: HashSet<&[u8]> = HashSet::new();
-    for (k, v) in job
-        .env
-        .iter()
-        .filter(|(k, _)| !k.starts_with(remote::PASS.as_bytes()))
-    {
-        command.env(os(k), os(v));
-        set.insert(k);
-    }
-    if !exclude.is_empty() {
-        for (k, v) in std::env::vars_os() {
-            if !set.contains(k.as_bytes()) && config::matches_any(exclude, &k.to_string_lossy()) {
-                command.env(k, v);
-            }
-        }
-    }
+    command
+        .current_dir(os(&job.cwd))
+        .env_clear()
+        .envs(env.iter().map(|(k, v)| (os(k), os(v))));
     command
 }
 
 /// Copies a job's output into its log. A remote job's first line is its pid there.
-fn copy_output(shared: &Shared, id: i64, mut reader: io::PipeReader, remote: bool) {
-    let Ok(mut log) = LogWriter::open(&shared.paths.log(id), shared.log_max()) else {
+fn copy_output(
+    shared: &Shared,
+    job: &Job,
+    mut readers: Vec<(Stream, io::PipeReader)>,
+    remote: bool,
+) {
+    let id = job.id;
+    let Ok(mut log) = LogWriter::open(&shared.paths.log(id), &shared.log_rules()) else {
         return;
     };
+    let service = job.spec.service.as_ref();
+    let mut journal = service.filter(|s| s.journal).and_then(|_| {
+        let name = job.name.clone().unwrap_or_else(|| format!("xq-{id}"));
+        match crate::services::Journal::open(&name) {
+            Ok(journal) => {
+                let _ = log.write(
+                    format!("[xq: output goes to the journal: journalctl --user -t {name}]\n")
+                        .as_bytes(),
+                );
+                Some(journal)
+            }
+            Err(e) => {
+                let _ =
+                    log.write(format!("[xq: no journal ({e}); output is kept here]\n").as_bytes());
+                None
+            }
+        }
+    });
     let mut buffer = vec![0u8; 64 << 10];
     let mut head: Option<Vec<u8>> = remote.then(Vec::new);
-    loop {
-        let n = match reader.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
+    while !readers.is_empty() {
+        let at = readable(&readers);
+        let n = match readers[at].1.read(&mut buffer) {
+            Ok(0) | Err(_) => {
+                readers.remove(at);
+                continue;
+            }
             Ok(n) => n,
         };
+        let stream = readers[at].0;
         let chunk = &buffer[..n];
+        if let Some(journal) = &mut journal {
+            journal.write(stream, chunk);
+            continue;
+        }
         if let Some(pending) = &mut head {
             pending.extend_from_slice(chunk);
             match remote::take_pid(pending) {
@@ -1103,12 +1241,37 @@ fn copy_output(shared: &Shared, id: i64, mut reader: io::PipeReader, remote: boo
                 }
             }
         }
-        if let Err(e) = log.write(chunk) {
+        if let Err(e) = log.write_from(stream, chunk) {
             eprintln!("xq: job {id}'s log: {e}");
         }
     }
     if let Some(pending) = head.filter(|p| !p.is_empty()) {
         let _ = log.write(&pending);
+    }
+}
+
+/// The first of `readers` with something to read (or at its end). Waits for one.
+fn readable(readers: &[(Stream, io::PipeReader)]) -> usize {
+    if readers.len() < 2 {
+        return 0;
+    }
+    let mut fds: Vec<libc::pollfd> = readers
+        .iter()
+        .map(|(_, reader)| libc::pollfd {
+            fd: reader.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    loop {
+        // SAFETY: `fds` is an array of that many entries, for descriptors `readers` keeps open.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+        if n > 0 {
+            return fds.iter().position(|fd| fd.revents != 0).unwrap_or(0);
+        }
+        if n < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return 0;
+        }
     }
 }
 
@@ -1153,8 +1316,9 @@ fn wait_job(shared: &Arc<Shared>, id: i64, child: Child) {
         });
     }
     let state = match ending {
-        Some(Ending::Kill) => State::Killed,
+        Some(Ending::Kill | Ending::Restart | Ending::Remove) => State::Killed,
         Some(Ending::Timeout) => State::TimedOut,
+        Some(Ending::Unhealthy) => State::Failed,
         _ if code == Some(0) => State::Succeeded,
         _ => State::Failed,
     };
@@ -1176,10 +1340,13 @@ fn wait_job(shared: &Arc<Shared>, id: i64, child: Child) {
         code,
         signal,
         usage,
-        reason: out_of_memory.then(|| "out of memory".to_string()),
+        reason: match ending {
+            Some(Ending::Unhealthy) => Some("unhealthy".into()),
+            _ => out_of_memory.then(|| "out of memory".into()),
+        },
     };
-    let started = running.map(|r| r.started_ms);
-    if let Err(e) = attempt_ended(shared, &mut inner, id, end, started) {
+    apps::forget_samples(shared, id);
+    if let Err(e) = attempt_ended(shared, &mut inner, id, end, running.as_ref()) {
         eprintln!("xq: job {id}: {e}");
     }
     drop(inner);
@@ -1192,18 +1359,22 @@ fn attempt_ended(
     inner: &mut Inner,
     id: i64,
     end: End,
-    started_ms: Option<i64>,
+    running: Option<&Running>,
 ) -> Result<(), String> {
     let (state, code, signal) = (end.state, end.code, end.signal);
     let Some(job) = inner.ledger.job(id)? else {
         return Ok(());
     };
     let now = now_ms();
+    let started = running
+        .map(|r| r.started_ms)
+        .or(job.started_ms)
+        .unwrap_or(now);
     inner.ledger.record_attempt(
         id,
         &Attempt {
             n: job.attempts,
-            started_ms: started_ms.or(job.started_ms).unwrap_or(now),
+            started_ms: started,
             finished_ms: now,
             state,
             exit_code: code,
@@ -1213,6 +1384,10 @@ fn attempt_ended(
             reason: end.reason.clone(),
         },
     )?;
+    if job.spec.service.is_some() {
+        let ending = running.and_then(|r| r.ending);
+        return apps::attempt_ended(shared, inner, &job, end, ending, now - started);
+    }
     if job.failures < job.retry.retries && job.retry.applies(state, code, signal) {
         let failure = job.failures + 1;
         let delay = job.retry.delay(failure);
@@ -1272,13 +1447,14 @@ fn signal_job(running: &Running, signal: i32) {
     }
 }
 
-/// SIGTERM now, SIGKILL after [`KILL_GRACE`].
+/// Its stop signal now, SIGKILL after its grace.
 fn stop_job(shared: &Arc<Shared>, inner: &mut Inner, id: i64, ending: Ending) -> bool {
     let Some(running) = inner.running.get_mut(&id) else {
         return false;
     };
     running.ending = Some(ending);
-    signal_job(running, libc::SIGTERM);
+    let (signal, grace) = running.stop;
+    signal_job(running, signal);
     let Execution::Process { pid, remote } = &running.execution else {
         return true;
     };
@@ -1287,7 +1463,7 @@ fn stop_job(shared: &Arc<Shared>, inner: &mut Inner, id: i64, ending: Ending) ->
     signal_job(running, libc::SIGCONT);
     let shared = shared.clone();
     let _ = std::thread::spawn(move || {
-        std::thread::sleep(KILL_GRACE);
+        std::thread::sleep(grace);
         let inner = shared.lock();
         if let Some(running) = inner.running.get(&id).filter(
             |r| matches!(r.execution, Execution::Process { pid: current, .. } if current == pid),
@@ -1321,6 +1497,20 @@ fn failed(message: impl Into<String>) -> (String, i32) {
 
 fn usage(message: impl Into<String>) -> (String, i32) {
     (message.into(), x_term::exit::USAGE)
+}
+
+/// What `xq kill` and `xq stop` say.
+fn stopping(job: &Job) -> String {
+    let (signal, grace) = stop_rule(job);
+    let signal = match &job.spec.stop_signal {
+        Some(name) if signal != libc::SIGTERM => name.as_str(),
+        _ => "SIGTERM",
+    };
+    format!(
+        "job {}: sent {signal} (SIGKILL in {} if it is still there)",
+        job.title(),
+        short(grace.as_millis() as i64)
+    )
 }
 
 fn done(lines: Vec<String>) -> Handled {
@@ -1360,6 +1550,11 @@ fn resolve(ledger: &Ledger, refs: &[String]) -> Result<Vec<(i64, bool)>, (String
             let ids = ledger.ids_between(a.min(b), a.max(b)).map_err(failed)?;
             out.extend(ids.into_iter().map(|id| (id, false)));
         } else {
+            let instances = ledger.service(word).map_err(failed)?;
+            if !instances.is_empty() {
+                out.extend(instances.iter().map(|job| (job.id, true)));
+                continue;
+            }
             match ledger.job_by_name(word).map_err(failed)? {
                 Some(job) => out.push((job.id, true)),
                 None => return Err((format!("no job named {word}"), x_term::exit::NO_INPUT)),
@@ -1427,7 +1622,7 @@ fn view(mut job: Job, whys: &HashMap<i64, Why>) -> Job {
 }
 
 fn whys(inner: &Inner, live: &[Job]) -> Result<HashMap<i64, Why>, (String, i32)> {
-    let states = dep_states(&inner.ledger, live).map_err(failed)?;
+    let states = dep_states(inner, live).map_err(failed)?;
     Ok(plan(inner, live, &states, now_ms()).map_err(failed)?.whys)
 }
 
@@ -1486,6 +1681,7 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
                 hosts,
                 logs: shared.paths.logs(),
                 folded,
+                services: apps::statuses(inner)?,
             })
         }
         Request::Get { reference, env } => {
@@ -1601,7 +1797,9 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
         }),
         Request::Kill { refs, all } => {
             let refs: Vec<String> = if all {
+                let services = inner.ledger.services().map_err(failed)?;
                 let mut ids: Vec<i64> = inner.running.keys().copied().collect();
+                ids.retain(|id| !services.iter().any(|s| s.id == *id));
                 ids.sort_unstable();
                 ids.iter().map(i64::to_string).collect()
             } else {
@@ -1618,11 +1816,7 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
                     ended(shared, inner, job.id);
                     Ok(format!("job {} will not run", job.title()))
                 } else if stop_job(shared, inner, job.id, Ending::Kill) {
-                    Ok(format!(
-                        "job {}: sent SIGTERM (SIGKILL in {}s if it is still there)",
-                        job.title(),
-                        KILL_GRACE.as_secs()
-                    ))
+                    Ok(stopping(job))
                 } else {
                     Err(format!(
                         "job {} is {}, not running",
@@ -1633,6 +1827,9 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
             })
         }
         Request::Restart { refs } => each(inner, &refs, |inner, job| {
+            if job.spec.service.is_some() {
+                return apps::restart(shared, inner, job);
+            }
             if !job.state.finished() {
                 return Err(format!(
                     "job {} is {}; restart a finished job",
@@ -1679,6 +1876,30 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
             inner.ledger.set_slots(&group, slots).map_err(failed)?;
             done(vec![format!("group {group}: {slots} at once")])
         }
+        Request::Start { jobs } => done(apps::define(shared, inner, jobs)?.1),
+        Request::StartAgain { refs } => each(inner, &refs, |inner, job| {
+            apps::start_again(shared, inner, job)
+        }),
+        Request::Stop { refs, all } => apps::stop(shared, inner, refs, all),
+        Request::Services => apps::list(shared, inner),
+        Request::ReloadServices { .. } => Err(usage("reload: a connection of its own")),
+        Request::Signal { refs, signal } => {
+            let number = spec::signal(&signal)
+                .ok_or_else(|| usage(format!("{signal}: not a signal's name")))?;
+            each(inner, &refs, |inner, job| {
+                let running = inner.running.get(&job.id).ok_or_else(|| {
+                    format!("job {} is {}, not running", job.title(), job.state.name())
+                })?;
+                if matches!(running.execution, Execution::Delegated(_)) {
+                    return Err(format!("job {} runs on another queue", job.title()));
+                }
+                signal_job(running, number);
+                Ok(format!("job {}: sent {signal}", job.title()))
+            })
+        }
+        Request::Env { reference, set } => apps::env(shared, inner, &reference, set),
+        Request::Up { project, entries } => apps::up(shared, inner, &project, entries),
+        Request::Down { project } => apps::down(shared, inner, &project),
         Request::Reload => {
             read_config(shared, inner, true).map_err(|e| (e, x_term::exit::CONFIG))?;
             inner.hosts = load_hosts();
@@ -1784,11 +2005,17 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
         Request::Events => Err(usage("events: a connection of its own")),
         Request::Log { .. } => Err(usage("log: a connection of its own")),
         Request::Shutdown { force } => {
-            if !inner.running.is_empty() && !force {
+            // Services start again with the next daemon; jobs may not.
+            let services = inner.ledger.services().map_err(failed)?;
+            let jobs = inner
+                .running
+                .keys()
+                .filter(|id| !services.iter().any(|s| s.id == **id))
+                .count();
+            if jobs > 0 && !force {
                 return Err((
                     format!(
-                        "{} job(s) running; xq shutdown --force stops them (they will be interrupted)",
-                        inner.running.len()
+                        "{jobs} job(s) running; xq shutdown --force stops them (they will be interrupted)"
                     ),
                     x_term::exit::REFUSED,
                 ));
@@ -1871,8 +2098,17 @@ fn validate_job(inner: &Inner, job: &mut NewJob) -> Result<(), (String, i32)> {
     }
     if let Some(name) = &job.name {
         ledger::valid_name(name).map_err(usage)?;
+        let app = job.spec.service.as_ref().map(|s| s.app.as_str());
+        if app != Some(name) && !inner.ledger.service(name).map_err(failed)?.is_empty() {
+            return Err((
+                format!("{name} is a service (xq ps); give another name"),
+                x_term::exit::REFUSED,
+            ));
+        }
         if let Some(other) = inner.ledger.job_by_name(name).map_err(failed)?
             && !other.state.finished()
+            // An instance's own row.
+            && (app.is_none() || other.spec.service.as_ref().map(|s| s.app.as_str()) != app)
         {
             return Err((
                 format!("job {} is already called {name}", other.id),
@@ -1888,10 +2124,13 @@ fn validate_job(inner: &Inner, job: &mut NewJob) -> Result<(), (String, i32)> {
             return Err(usage(format!("--after {dep}: no such job")));
         }
     }
-    job.spec
-        .limits
-        .check()
-        .map_err(|e| usage(format!("--{e}")))?;
+    // Never stored: they come from the daemon's own environment at each start.
+    for name in &job.spec.env_pass {
+        let marker = [remote::PASS, name].concat();
+        job.env
+            .retain(|(k, _)| k != name.as_bytes() && k != marker.as_bytes());
+    }
+    job.spec.check().map_err(|e| usage(format!("--{e}")))?;
     // A broken xq.toml stops the job here rather than running it with other settings.
     let config = config::load().map_err(|e| (e, x_term::exit::CONFIG))?;
     let group = config.groups.get(&job.group);
@@ -2170,6 +2409,14 @@ fn serve(shared: &Arc<Shared>, mut stream: UnixStream) {
     };
     match request {
         Request::Events => events(shared, stream),
+        // Takes as long as the services need: without the lock.
+        Request::ReloadServices { refs } => {
+            let response = match apps::reload(shared, &refs) {
+                Ok(lines) => Response::Done { lines },
+                Err((message, code)) => Response::Error { message, code },
+            };
+            let _ = proto::send(&mut stream, &response);
+        }
         Request::Log {
             reference,
             follow,

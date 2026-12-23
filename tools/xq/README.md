@@ -247,6 +247,8 @@ cores_per_job = 4    # or: cpus, ionice, sched, mem, cpu, io_weight, pids_max
 
 [log]
 max = "64M"          # output kept for each job
+keep = 3             # older parts, compressed
+rotate = "1d"        # start a new part after this long too
 ```
 
 `xq config check` says what is wrong with the file. The daemon reads it again after an edit;
@@ -266,6 +268,81 @@ RUNS  WALL     CPU       PEAK MEM  READ     WRITTEN  GROUP
 
 `--by command` and `--by day` sum them that way, and `--json` is for scripts. macOS does not give
 the bytes read and written, and a removed job's cost goes with it.
+
+### Keep a service running
+
+```sh
+xq start web -- npm run serve        # started again whenever it ends
+xq ps                                # status, uptime, restarts, CPU, memory
+xq logs                              # every service's output, each line with its name; -f follows
+xq stop web; xq start web            # stopped, but still defined; started again
+xq restart web; xq kill web; xq show web; xq remove web    # as for jobs
+xq start web -- npm run serve --port 81    # a changed command: restarted with it
+```
+
+A service is a named job with no end. It is not in the queue: `xq` only counts services, `xq wait`
+and `xq clean` leave them alone, and they take no slot unless they are given a group (`-g`). They
+start again with the daemon. After `xq service install`, that is with your session, or at boot if
+you let your user's systemd run without a login (the command offers it).
+
+| Option | |
+|---|---|
+| `--restart always`, `on-failure`, `never` | when to start it again |
+| `--restart-delay 100ms` | doubled after each quick end, up to a minute; `--min-uptime 5s` starts over |
+| `--max-restarts 10 --within 1m` | past that it is `errored`, and stays down |
+| `-i 4`, `-i cores` | instances `web-0` to `web-3`, each with its `XQ_INSTANCE`; `--port-base 8000` sets `PORT` |
+| `--health-http URL`, `--health-tcp PORT`, `--health-cmd CMD` | is it working? After `--health-failures 3` in a row it is restarted |
+| `--watch src --ignore '*.log'` | restart when files change; `.gitignore` is respected |
+| `--stop-signal INT --stop-timeout 30s` | how to ask it to stop, and for how long |
+| `--reload-signal HUP` | what `xq reload web` sends, in place of a restart |
+| `--env-file .env` | variables read at each start, and never stored |
+| `--journal` | its output goes to journald instead of xq's log |
+
+`xq reload web` restarts instances one at a time, each once the one before is ready, so that some
+always run; if one does not come up, it leaves the others alone. A service with a health check is
+ready when one first passes. A job added with `--after web` waits for that.
+
+`xq signal web USR1` sends a signal. `xq env web` prints what it starts with, and `xq env web
+MODE=fast` changes a variable from its next start. `xq log` and `xq logs` take `--timestamps`,
+`--since 10m` and, for services, `--stderr`. `xq metrics` prints OpenMetrics, and `xq metrics
+--listen 127.0.0.1:9101` serves it to Prometheus. Only listen on an address that others can reach
+if they may know what you run.
+
+Most of this works for jobs too: `--env-file`, `--env-pass`, `--stop-signal`, and `xq --watch .
+cargo test`, which runs again after each change.
+
+### A project's services in one file
+
+`xq up` makes what the folder's `xq.toml` declares so: it starts what is missing, restarts what
+changed, and removes services the file no longer has. `xq down` stops them.
+
+```toml
+[services.db]
+command = ["postgres", "-D", "data"]   # words, or one line for /bin/sh
+stop_signal = "INT"
+health = { tcp = 5432 }
+
+[services.web]
+command = "npm run serve"
+env = { MODE = "dev" }
+env_file = ".env"
+after = ["db", "migrate"]
+watch = ["src"]
+
+[jobs.migrate]                         # queued at each `xq up`
+command = "./migrate.sh"
+after = ["db"]
+
+[profile.production.services.web]      # xq up --profile production
+env = { MODE = "production" }
+instances = "cores"
+```
+
+The options above are keys here, with `_` for `-`: `restart_delay = "1s"`, `port_base = 8000`,
+`health = { http = "…", interval = "5s", failures = 3 }`. So are a job's: `folder`, `group`,
+`timeout`, `retry`, `needs`, `mem`, `nice`, … A mistake is named before anything starts, and
+`xq up --dry-run` only checks. Do not confuse the file with your settings in
+`~/.config/xcalibur/xq.toml`.
 
 ### Hooks and notifications
 
@@ -299,7 +376,7 @@ exclude = ["*TOKEN*", "AWS_*"]
 `to` takes `desktop` (notify-send), `ntfy:URL` and `webhook:URL` (curl; a webhook gets the job's
 event as JSON), `mail:ADDRESS` (sendmail) and `command:LINE` (the event as JSON on stdin, and
 `XQ_TITLE` and `XQ_BODY`). `when` says which ends notify on their own: `failed`, `succeeded`,
-`killed`, `finished` (any), `longer:DURATION`, each with an optional `@GROUP`. `--notify` asks
+`killed`, `finished` (any), `errored` (a service in a crash loop), `longer:DURATION`, each with an optional `@GROUP`. `--notify` asks
 for one job however it ends. The file is read when it is used: an edit applies to the next job,
 with no restart. A broken file stops `xq add` with exit 78 and says where.
 
@@ -317,7 +394,8 @@ xq log 12 -f --progress=json
 The ledger and logs are readable by you alone: files 0600 in folders 0700. `[env] exclude` in
 xq.toml keeps matching variables out of the ledger altogether; a job gets them when it starts from
 the daemon's environment instead (the environment of the shell that started the daemon, or
-systemd's). `-e NAME=VALUE` is always kept, excluded or not. The daemon also checks each client's
+systemd's). `--env-pass NAME` does that for one job, and `--env-file FILE` reads variables from a
+file at each start. `-e NAME=VALUE` is always kept, excluded or not. The daemon also checks each client's
 uid on its socket and answers its own user only.
 
 ### Survive restarts
@@ -440,9 +518,9 @@ queued job waits.
 `[env] exclude` variables from its own), with stdin from `/dev/null` and stdout and stderr on one
 pipe. It runs in a new session, so `kill`, `pause` and timeouts signal the whole process group: a
 shell script's children stop too. It is told to stop if the daemon dies, and is never left running
-unseen: on Linux through `PR_SET_PDEATHSIG`; on macOS, which has nothing like it, through a second
-small `xq daemon` process (`src/process.rs`) that knows the running jobs and reads a pipe from the
-daemon. When the pipe closes, it sends SIGTERM, and SIGKILL 10 seconds later. A log thread copies the pipe into the log.
+unseen: a second small `xq daemon` process (`src/process.rs`) knows the running jobs and reads a
+pipe from the daemon. When the pipe closes, it sends SIGTERM, and SIGKILL 10 seconds later. On
+Linux, `PR_SET_PDEATHSIG` reaches the job sooner. A log thread copies the pipe into the log.
 A waiter thread records the exit: `succeeded` for 0, `killed` if `xq kill` asked, `timed_out`
 after a timeout, otherwise `failed` with the code or signal. Then a retry, if one is left and the
 rules allow; otherwise the job has ended, and its `finished` event, hooks and notifications
@@ -456,6 +534,14 @@ stay behind. Where there is no user systemd, and on macOS, a job is its process 
 numbers come from `wait4`. Before the command runs, the child sets its CPUs, scheduling policy,
 I/O priority and niceness. The scheduler adds up what running jobs reserved, and gives a job's
 cores and GPUs to one job at a time.
+
+**Services** (`src/daemon/apps.rs`, `src/services.rs`). A service is a job row whose `spec` says how
+to keep it running, one row for each instance. It stays queued, running or paused while it should
+run, so the ledger alone says what to start after a crash or a reboot. When its process ends,
+`services::next` decides: again after a delay, over, or errored. Its stdout and stderr have a pipe
+each, read by one thread. A thread per process makes the health checks, one per service watches its
+files (`notify`, and `ignore` for `.gitignore`), and one for all of them samples CPU and memory
+every two seconds while anything runs.
 
 **States**
 
@@ -472,7 +558,8 @@ cores and GPUs to one job at a time.
  running or paused when the daemon stops ──▶ interrupted, or queued with --retry-interrupted
 ```
 
-**Logs** (`src/logs.rs`). A writer keeps at most half the cap in `<id>.log`. When that is full it
+**Logs** (`src/logs.rs`). Beside each log, `<id>.idx` says when each piece was written and to which
+stream: `--timestamps` and `--stderr` read it, and the log itself stays the plain output. A writer keeps at most half the cap in `<id>.log`. When that is full it
 becomes `<id>.log.1`, replacing the older one (and leaving a marker that output was dropped), and
 a new `<id>.log` starts. Reading joins the two, so between half and all of the cap of the newest
 output is always there, and writing never copies or truncates a file. `xq log -f` follows a log
@@ -535,7 +622,9 @@ interrupted and retried jobs across a daemon restart, the log cap and `-f`, `--a
 through a stand-in for ssh (`XCAL_SSH`), names and references, `show` with masked and excluded
 variables, `-w`, `-f` and `--now`, priorities and moves, timeouts, retries and their rules,
 `events` and `--progress=json`, hooks and notifications (through a `command:` target), file
-modes, and a ledger of 100,000 jobs. The man pages and completions are checked against the
+modes, and a ledger of 100,000 jobs. `tests/services.rs` does the same for services: restarts, crash
+loops, instances and rolling reloads, health, watched files, environment files, signals, merged logs,
+project files and metrics. The man pages and completions are checked against the
 command line (`scripts/gen-docs.sh`).
 
 ## Not done yet
@@ -544,9 +633,6 @@ command line (`scripts/gen-docs.sh`).
 
 - **Completions of job names** (QA-2). The shell completions know the subcommands and options,
   not the names and ids in the queue.
-- **Resources in `xq show`** (QA-3). CPU time and memory come with the resource work (QC).
-- **A group's default timeout** (QB-2). It waits for groups in xq.toml (QA-9).
-- **Crash-loop notifications** (QE-4). They come with services (QD).
 - **Inputs and outputs for remote jobs (XQ-7).** A remote job runs in the same folder path and
   copies nothing. The plan wants xs-engine to send inputs and fetch outputs, and xdis's worker
   protocol in place of a plain ssh command.

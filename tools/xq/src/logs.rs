@@ -1,9 +1,14 @@
 //! Job output (XQ-2): stdout and stderr together, in `logs/<id>.log`, capped with the tail kept.
 //!
-//! The writer keeps at most half the cap in `<id>.log`. When that is full it becomes
-//! `<id>.log.1` (replacing the one before, whose loss `<id>.log.dropped` records) and a new
-//! `<id>.log` starts. Reading joins `.1` and the current file, so between half the cap and the
-//! whole cap of the latest output is always there.
+//! The writer keeps at most half the cap in `<id>.log`. When that is full (or, with `[log]
+//! rotate`, old) it becomes `<id>.log.1`, and a new `<id>.log` starts. Reading joins `.1` and the
+//! current file, so between half the cap and the whole cap of the latest output is always there.
+//! The part `.1` replaces is gone, which `<id>.log.dropped` records, unless `[log] keep` says to
+//! keep some: then it is compressed as `<id>.log.2.zst`, `.3.zst` and so on.
+//!
+//! Beside each part an index, `<id>.idx`, says when each run of bytes was written and to which
+//! stream (QD-10), in records of 16 bytes: the time in ms (its top bit set for stderr), then where
+//! the run starts in the part. The log itself stays the bytes the job wrote.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -13,68 +18,168 @@ use std::path::{Path, PathBuf};
 /// with K, M or G).
 pub const DEFAULT_MAX: u64 = 16 << 20;
 
-/// `configured`: xq.toml's `[log] max`, which the variable goes before.
-pub fn max(configured: Option<&str>) -> u64 {
-    x_config::var_string("xq", "log_max", &[])
-        .and_then(|text| crate::spec::size(&text))
-        .or_else(|| crate::spec::size(configured?))
-        .unwrap_or(DEFAULT_MAX)
-        .max(2)
+/// How much output is kept, and in how many parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rules {
+    pub max: u64,
+    /// Compressed parts beside the two that `max` covers.
+    pub keep: u32,
+    /// A part older than this ends, however small.
+    pub rotate_ms: Option<i64>,
+}
+
+impl Rules {
+    /// xq.toml's `[log]`; `XCAL_XQ_LOG_MAX` goes before its `max`.
+    pub fn new(config: &crate::config::LogConfig) -> Rules {
+        Rules {
+            max: x_config::var_string("xq", "log_max", &[])
+                .and_then(|text| crate::spec::size(&text))
+                .or_else(|| crate::spec::size(config.max.as_deref()?))
+                .unwrap_or(DEFAULT_MAX)
+                .max(2),
+            keep: config.keep,
+            rotate_ms: config.rotate_ms(),
+        }
+    }
+}
+
+impl Default for Rules {
+    fn default() -> Rules {
+        Rules::new(&crate::config::LogConfig::default())
+    }
 }
 
 pub fn older(path: &Path) -> PathBuf {
     path.with_extension("log.1")
 }
 
+fn index(path: &Path) -> PathBuf {
+    path.with_extension("idx")
+}
+
+fn older_index(path: &Path) -> PathBuf {
+    path.with_extension("idx.1")
+}
+
+/// Compressed part `n` (from 2), and its index.
+fn packed(path: &Path, n: u32) -> (PathBuf, PathBuf) {
+    (
+        path.with_extension(format!("log.{n}.zst")),
+        path.with_extension(format!("idx.{n}")),
+    )
+}
+
 fn dropped(path: &Path) -> PathBuf {
     path.with_extension("log.dropped")
+}
+
+/// Which of a job's outputs bytes came from. Only a service's are told apart: a job writes both
+/// to one pipe, so that they stay in the order it wrote them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Stream {
+    #[default]
+    Out,
+    Err,
+}
+
+const ERR: u64 = 1 << 63;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 pub struct LogWriter {
     path: PathBuf,
     file: File,
-    written: u64,
-    half: u64,
+    index: File,
+    rules: Rules,
+    /// When the current part started.
+    began_ms: i64,
+    /// The last record: its time and stream.
+    last: Option<(i64, Stream)>,
 }
 
 impl LogWriter {
-    /// Appends to the log at `path`, keeping about `max` bytes.
-    pub fn open(path: &Path, max: u64) -> io::Result<LogWriter> {
+    /// Appends to the log at `path`.
+    pub fn open(path: &Path, rules: &Rules) -> io::Result<LogWriter> {
         if let Some(dir) = path.parent() {
             private_dir(dir)?;
         }
-        let file = private_append(path)?;
-        let written = file.metadata()?.len();
+        let began_ms = first_time(&index(path)).unwrap_or_else(now_ms);
         Ok(LogWriter {
+            file: private_append(path)?,
+            index: private_append(&index(path))?,
             path: path.to_path_buf(),
-            file,
-            written,
-            half: (max / 2).max(1),
+            rules: rules.clone(),
+            began_ms,
+            last: None,
         })
     }
 
-    pub fn write(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+    pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.write_from(Stream::Out, bytes)
+    }
+
+    pub fn write_from(&mut self, stream: Stream, mut bytes: &[u8]) -> io::Result<()> {
+        let half = (self.rules.max / 2).max(1);
+        let now = now_ms();
         while !bytes.is_empty() {
-            if self.written >= self.half {
+            // Asked each time: xq's own notes come through writers of their own.
+            let mut written = self.file.metadata()?.len();
+            let old = self
+                .rules
+                .rotate_ms
+                .is_some_and(|age| written > 0 && now - self.began_ms >= age);
+            if written >= half || old {
                 self.rotate()?;
+                written = 0;
             }
-            let room = (self.half - self.written) as usize;
+            // Records a few ms apart say nothing more; a new stream or a new part does.
+            if self
+                .last
+                .is_none_or(|(ms, last)| last != stream || now - ms >= 5)
+            {
+                let ms = now as u64 | if stream == Stream::Err { ERR } else { 0 };
+                let record = [ms.to_le_bytes(), written.to_le_bytes()].concat();
+                self.index.write_all(&record)?;
+                self.last = Some((now, stream));
+            }
+            let room = (half - written) as usize;
             let (now, rest) = bytes.split_at(room.min(bytes.len()));
             self.file.write_all(now)?;
-            self.written += now.len() as u64;
             bytes = rest;
         }
         Ok(())
     }
 
     fn rotate(&mut self) -> io::Result<()> {
-        let older = older(&self.path);
+        let (older, older_index) = (older(&self.path), older_index(&self.path));
         if older.exists() {
-            File::create(dropped(&self.path))?;
+            let keep = self.rules.keep;
+            if keep == 0 || packed(&self.path, keep + 1).0.exists() {
+                File::create(dropped(&self.path))?;
+            }
+            for n in (2..=keep).rev() {
+                let (from, to) = (packed(&self.path, n), packed(&self.path, n + 1));
+                let _ = fs::rename(from.0, to.0);
+                let _ = fs::rename(from.1, to.1);
+            }
+            if keep > 0 {
+                let (log, idx) = packed(&self.path, 2);
+                let _ = fs::remove_file(&log);
+                let mut out = private_append(&log)?;
+                zstd::stream::copy_encode(File::open(&older)?, &mut out, 3)?;
+                let _ = fs::rename(&older_index, idx);
+            }
         }
         fs::rename(&self.path, &older)?;
+        let _ = fs::rename(index(&self.path), &older_index);
         self.file = private_append(&self.path)?;
-        self.written = 0;
+        self.index = private_append(&index(&self.path))?;
+        self.began_ms = now_ms();
+        self.last = None;
         Ok(())
     }
 }
@@ -103,23 +208,137 @@ pub fn private_append(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// A run of a job's output. `ms`: when it was written, but for output from before xq kept times.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub ms: Option<i64>,
+    pub stream: Stream,
+    pub bytes: Vec<u8>,
+}
+
+type Entry = (i64, Stream, u64);
+
+fn entries(bytes: &[u8]) -> Vec<Entry> {
+    let word = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap_or_default());
+    bytes
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|record| {
+            let ms = word(&record[..8]);
+            let stream = if ms & ERR != 0 {
+                Stream::Err
+            } else {
+                Stream::Out
+            };
+            ((ms & !ERR) as i64, stream, word(&record[8..]))
+        })
+        .collect()
+}
+
+fn first_time(index: &Path) -> Option<i64> {
+    let mut record = [0u8; 16];
+    File::open(index).ok()?.read_exact(&mut record).ok()?;
+    entries(&record).first().map(|e| e.0)
+}
+
+/// Cuts `bytes`, which start at `at` in their part, where the index says.
+fn cut(bytes: &[u8], at: u64, index: &[Entry]) -> Vec<Record> {
+    let end = at + bytes.len() as u64;
+    let mut out = Vec::new();
+    let mut from = at;
+    // The run that `at` is in began before it.
+    let mut run = index.iter().rev().find(|e| e.2 <= at).copied();
+    let later = index.iter().filter(|e| e.2 > at && e.2 < end).copied();
+    for next in later.map(Some).chain([None]) {
+        let to = next.map_or(end, |e| e.2);
+        if to > from {
+            out.push(Record {
+                ms: run.map(|r| r.0),
+                stream: run.map_or(Stream::Out, |r| r.1),
+                bytes: bytes[(from - at) as usize..(to - at) as usize].to_vec(),
+            });
+            from = to;
+        }
+        run = next;
+    }
+    out
+}
+
+/// The kept parts, oldest first: their bytes, and where their indexes are.
+fn parts(path: &Path) -> io::Result<Vec<(Vec<u8>, PathBuf)>> {
+    let mut out = Vec::new();
+    let mut packed_parts: Vec<u32> = (2..).take_while(|n| packed(path, *n).0.exists()).collect();
+    packed_parts.reverse();
+    for n in packed_parts {
+        let (log, idx) = packed(path, n);
+        out.push((zstd::stream::decode_all(File::open(log)?)?, idx));
+    }
+    for (log, idx) in [
+        (older(path), older_index(path)),
+        (path.to_path_buf(), index(path)),
+    ] {
+        match fs::read(log) {
+            Ok(bytes) => out.push((bytes, idx)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
 /// What is kept of a job's output, with a line saying when earlier output was dropped.
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     if dropped(path).exists() {
         out.extend_from_slice(b"[xq: earlier output was not kept]\n");
     }
-    if let Ok(mut older) = File::open(older(path)) {
-        older.read_to_end(&mut out)?;
-    }
-    match File::open(path) {
-        Ok(mut file) => {
-            file.read_to_end(&mut out)?;
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
+    for (bytes, _) in parts(path)? {
+        out.extend_from_slice(&bytes);
     }
     Ok(out)
+}
+
+/// The same, with times and streams.
+pub fn records(path: &Path) -> io::Result<Vec<Record>> {
+    let mut out = Vec::new();
+    for (bytes, idx) in parts(path)? {
+        let index = entries(&fs::read(idx).unwrap_or_default());
+        out.extend(cut(&bytes, 0, &index));
+    }
+    Ok(out)
+}
+
+/// Puts records together into lines, each with the time and stream of its first byte. A line that
+/// is not finished waits for the rest.
+#[derive(Default)]
+pub struct Lines {
+    open: [Option<Record>; 2],
+}
+
+impl Lines {
+    pub fn add(&mut self, records: Vec<Record>) -> Vec<Record> {
+        let mut out = Vec::new();
+        for record in records {
+            let slot = &mut self.open[(record.stream == Stream::Err) as usize];
+            for piece in record.bytes.split_inclusive(|b| *b == b'\n') {
+                let line = slot.get_or_insert_with(|| Record {
+                    bytes: Vec::new(),
+                    ..record
+                });
+                line.bytes.extend_from_slice(piece);
+                if piece.ends_with(b"\n") {
+                    out.extend(slot.take());
+                }
+            }
+        }
+        out
+    }
+
+    /// The unfinished lines.
+    pub fn rest(&mut self) -> Vec<Record> {
+        self.open.iter_mut().filter_map(Option::take).collect()
+    }
 }
 
 /// The last `n` lines of `bytes`.
@@ -140,8 +359,21 @@ pub fn tail(bytes: &[u8], n: usize) -> &[u8] {
 
 /// Removes a job's log files.
 pub fn remove(path: &Path) {
-    for p in [path.to_path_buf(), older(path), dropped(path)] {
+    for p in [
+        path.to_path_buf(),
+        older(path),
+        dropped(path),
+        index(path),
+        older_index(path),
+    ] {
         let _ = fs::remove_file(p);
+    }
+    for n in 2.. {
+        let (log, idx) = packed(path, n);
+        let _ = fs::remove_file(idx);
+        if fs::remove_file(log).is_err() {
+            break;
+        }
     }
 }
 
@@ -149,6 +381,7 @@ pub fn remove(path: &Path) {
 pub struct Follow {
     path: PathBuf,
     file: Option<File>,
+    index: Option<File>,
     ino: u64,
     at: u64,
 }
@@ -159,6 +392,7 @@ impl Follow {
         let mut follow = Follow {
             path: path.to_path_buf(),
             file: None,
+            index: None,
             ino: 0,
             at: 0,
         };
@@ -172,6 +406,7 @@ impl Follow {
     fn reopen(&mut self) {
         use std::os::unix::fs::MetadataExt;
         self.file = File::open(&self.path).ok();
+        self.index = File::open(index(&self.path)).ok();
         self.ino = self
             .file
             .as_ref()
@@ -182,21 +417,43 @@ impl Follow {
 
     /// What was written since the last call.
     pub fn more(&mut self) -> io::Result<Vec<u8>> {
+        let records = self.records()?;
+        Ok(records.into_iter().flat_map(|r| r.bytes).collect())
+    }
+
+    /// The same, with times and streams.
+    pub fn records(&mut self) -> io::Result<Vec<Record>> {
         use std::os::unix::fs::MetadataExt;
-        let mut out = Vec::new();
-        if let Some(file) = &mut self.file {
-            file.seek(SeekFrom::Start(self.at))?;
-            self.at += file.read_to_end(&mut out)? as u64;
-        }
+        let mut out = self.rest()?;
         // Rotated: the rest of the old file was read above, through its open handle.
         let now = fs::metadata(&self.path).map(|m| m.ino()).unwrap_or(0);
         if now != self.ino && now != 0 {
+            // It may have grown between the two.
+            out.extend(self.rest()?);
             self.reopen();
-            if let Some(file) = &mut self.file {
-                self.at = file.read_to_end(&mut out)? as u64;
-            }
+            out.extend(self.rest()?);
         }
         Ok(out)
+    }
+
+    fn rest(&mut self) -> io::Result<Vec<Record>> {
+        let mut bytes = Vec::new();
+        let Some(file) = &mut self.file else {
+            return Ok(Vec::new());
+        };
+        file.seek(SeekFrom::Start(self.at))?;
+        file.read_to_end(&mut bytes)?;
+        if bytes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut index = Vec::new();
+        if let Some(file) = &mut self.index {
+            file.seek(SeekFrom::Start(0))?;
+            file.read_to_end(&mut index)?;
+        }
+        let records = cut(&bytes, self.at, &entries(&index));
+        self.at += bytes.len() as u64;
+        Ok(records)
     }
 }
 
@@ -204,11 +461,87 @@ impl Follow {
 mod tests {
     use super::*;
 
+    fn rules(max: u64) -> Rules {
+        Rules {
+            max,
+            keep: 0,
+            rotate_ms: None,
+        }
+    }
+
+    #[test]
+    fn older_parts_are_compressed_and_every_line_has_its_time_and_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("3.log");
+        let rules = Rules {
+            keep: 2,
+            ..rules(40)
+        };
+        let before = now_ms();
+        let mut log = LogWriter::open(&path, &rules).unwrap();
+        for n in 0..14 {
+            let (stream, word) = if n % 2 == 0 {
+                (Stream::Out, "out")
+            } else {
+                (Stream::Err, "err")
+            };
+            log.write_from(stream, format!("{word} {n:03}\n").as_bytes())
+                .unwrap();
+        }
+        assert!(packed(&path, 3).0.exists() && !packed(&path, 4).0.exists());
+        let kept = String::from_utf8(read(&path).unwrap()).unwrap();
+        assert!(
+            kept.starts_with("[xq: earlier output was not kept]\n") && kept.ends_with("err 013\n")
+        );
+        // Four parts of 20 bytes, the last not full.
+        assert!(kept.contains("out 008\n"), "{kept}");
+
+        let mut lines = Lines::default();
+        let mut all = lines.add(records(&path).unwrap());
+        assert!(lines.rest().is_empty());
+        all.remove(0); // Its start is in a part that is gone.
+        for line in &all {
+            let text = String::from_utf8(line.bytes.clone()).unwrap();
+            let stream = if text.starts_with("out") {
+                Stream::Out
+            } else {
+                Stream::Err
+            };
+            assert_eq!(line.stream, stream, "{text}");
+            assert!((before..=now_ms()).contains(&line.ms.unwrap()));
+        }
+        assert!(all.len() >= 7, "{}", all.len());
+        remove(&path);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn an_old_part_ends_however_small() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("4.log");
+        let rules = Rules {
+            rotate_ms: Some(30),
+            ..rules(1000)
+        };
+        LogWriter::open(&path, &rules)
+            .unwrap()
+            .write(b"a\n")
+            .unwrap();
+        assert!(!older(&path).exists());
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        LogWriter::open(&path, &rules)
+            .unwrap()
+            .write(b"b\n")
+            .unwrap();
+        assert_eq!(fs::read(older(&path)).unwrap(), b"a\n");
+        assert_eq!(read(&path).unwrap(), b"a\nb\n");
+    }
+
     #[test]
     fn the_log_keeps_its_tail_within_the_cap() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("logs/7.log");
-        let mut log = LogWriter::open(&path, 100).unwrap();
+        let mut log = LogWriter::open(&path, &rules(100)).unwrap();
         log.write(&[b'a'; 30]).unwrap();
         assert_eq!(read(&path).unwrap(), [b'a'; 30]);
         log.write(&[b'b'; 40]).unwrap();
@@ -230,7 +563,7 @@ mod tests {
 
         // A new writer (the daemon restarted) appends.
         drop(log);
-        let mut log = LogWriter::open(&path, 100).unwrap();
+        let mut log = LogWriter::open(&path, &rules(100)).unwrap();
         log.write(b"d").unwrap();
         assert!(read(&path).unwrap().ends_with(b"cd"));
         remove(&path);
@@ -241,7 +574,7 @@ mod tests {
     fn following_reads_across_a_rotation() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("1.log");
-        let mut log = LogWriter::open(&path, 20).unwrap();
+        let mut log = LogWriter::open(&path, &rules(20)).unwrap();
         log.write(b"before\n").unwrap();
         let mut follow = Follow::from_end(&path);
         log.write(b"one\n").unwrap();

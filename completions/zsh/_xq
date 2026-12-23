@@ -67,6 +67,12 @@ _arguments "${_arguments_options[@]}" : \
 '--on-finish=[Run this shell line when it ends, however it ends]:CMD:_default' \
 '*-e+[Set a variable for the job (also passed to a remote host, and kept even if excluded)]:NAME=VALUE:_default' \
 '*--env=[Set a variable for the job (also passed to a remote host, and kept even if excluded)]:NAME=VALUE:_default' \
+'*--env-file=[Read variables from this file (NAME=VALUE lines) each time it starts]:FILE:_default' \
+'*--env-pass=[Take this variable from the daemon'\''s environment at each start, and never store it]:NAME:_default' \
+'--stop-signal=[The signal that asks it to stop (default TERM)]:SIGNAL:_default' \
+'--stop-timeout=[How long it has to stop before SIGKILL (default 10s)]:DURATION:_default' \
+'*--watch=[Run it again when these files or folders change (.gitignore is respected)]:PATH:_default' \
+'*--ignore=[Changes to leave out\: names and globs, as in .gitignore]:LIST:_default' \
 '(--cores)--cpus=[Keep it to these logical CPUs\: 0-7,16]:LIST:_default' \
 '--cores=[Give it N whole physical cores that no other job with --cores has]:N:_default' \
 '--nice=[Give way to other programs\: 1 to 19 (below 0 needs the right to it)]:N:_default' \
@@ -143,10 +149,14 @@ _arguments "${_arguments_options[@]}" : \
 '-n+[Only the last N lines]:N:_default' \
 '--lines=[Only the last N lines]:N:_default' \
 '--progress=[\`json\`\: the suite'\''s events on stderr (docs/events.md)]:WHEN:_default' \
+'--since=[Only what was written since\: 10m, 6h, yesterday 18\:00]:WHEN:_default' \
 '--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-f[Keep printing what it writes until it ends; exit as it did]' \
 '--follow[Keep printing what it writes until it ends; exit as it did]' \
+'-t[Put the time before each line]' \
+'--timestamps[Put the time before each line]' \
+'--stderr[Only what a service wrote to stderr]' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
 '-v[Print more]' \
@@ -154,6 +164,186 @@ _arguments "${_arguments_options[@]}" : \
 '-h[Print help]' \
 '--help[Print help]' \
 ':job:_default' \
+&& ret=0
+;;
+(start)
+_arguments "${_arguments_options[@]}" : \
+'-i+[Its instances\: N, or \`cores\` for one a core. Each has XQ_INSTANCE (0, 1, …)]:N:_default' \
+'--instances=[Its instances\: N, or \`cores\` for one a core. Each has XQ_INSTANCE (0, 1, …)]:N:_default' \
+'--port-base=[Set PORT to N plus the instance'\''s number]:N:_default' \
+'--restart=[When it ends, start it again\: always, on-failure or never]:WHEN:_default' \
+'--restart-delay=[Wait this long before a restart; doubled after each quick failure, up to a minute]:DURATION:_default' \
+'--max-restarts=[Give up (errored) after more restarts than this within --within]:N:_default' \
+'--within=[The time --max-restarts counts in]:DURATION:_default' \
+'--min-uptime=[A run this long was a good start\: the delay starts over]:DURATION:_default' \
+'--reload-signal=[What \`xq reload\` sends it instead of a restart\: HUP]:SIGNAL:_default' \
+'(--health-http --health-tcp)--health-cmd=[It works when this shell line exits 0]:CMD:_default' \
+'(--health-tcp)--health-http=[It works when this http\:// address answers with 200 to 399]:URL:_default' \
+'--health-tcp=[It works when this port takes a connection]:[HOST:]PORT:_default' \
+'--health-interval=[Time between checks]:DURATION:_default' \
+'--health-failures=[Failed checks in a row before it is restarted]:N:_default' \
+'--health-start=[It may fail this long after a start, until a check first passes]:DURATION:_default' \
+'-g+[Take a slot in this group (without one, a service takes none)]:GROUP:_default' \
+'--group=[Take a slot in this group (without one, a service takes none)]:GROUP:_default' \
+'-l+[A note to show in \`xq ps\`]:LABEL:_default' \
+'--label=[A note to show in \`xq ps\`]:LABEL:_default' \
+'*--after=[Start after these have succeeded, or are ready if they are services]:JOBS:_default' \
+'*-e+[Set a variable for it]:NAME=VALUE:_default' \
+'*--env=[Set a variable for it]:NAME=VALUE:_default' \
+'--on-failure=[Run this shell line when it is errored, or has ended for good with a failure]:CMD:_default' \
+'*--env-file=[Read variables from this file (NAME=VALUE lines) each time it starts]:FILE:_default' \
+'*--env-pass=[Take this variable from the daemon'\''s environment at each start, and never store it]:NAME:_default' \
+'--stop-signal=[The signal that asks it to stop (default TERM)]:SIGNAL:_default' \
+'--stop-timeout=[How long it has to stop before SIGKILL (default 10s)]:DURATION:_default' \
+'*--watch=[Run it again when these files or folders change (.gitignore is respected)]:PATH:_default' \
+'*--ignore=[Changes to leave out\: names and globs, as in .gitignore]:LIST:_default' \
+'(--cores)--cpus=[Keep it to these logical CPUs\: 0-7,16]:LIST:_default' \
+'--cores=[Give it N whole physical cores that no other job with --cores has]:N:_default' \
+'--nice=[Give way to other programs\: 1 to 19 (below 0 needs the right to it)]:N:_default' \
+'--ionice=[Disk priority\: idle, best-effort or best-effort\:0 to \:7]:CLASS:_default' \
+'--sched=[CPU scheduling\: batch or idle]:POLICY:_default' \
+'--mem=[End it when it uses more memory than this\: 8G]:SIZE:_default' \
+'--cpu=[Most CPU time, in percent of one CPU\: 400% is four CPUs'\'' worth]:PERCENT:_default' \
+'--io-weight=[Its share of the disks against others'\''\: 1 to 10000 (default 100)]:N:_default' \
+'--pids-max=[Most processes at once]:N:_default' \
+'--needs=[Start only when this much is free, and keep it while it runs\: cores=4,mem=8G,gpu=1]:LIST:_default' \
+'--gpus=[Give it N GPUs of its own (CUDA_VISIBLE_DEVICES, ROCR_VISIBLE_DEVICES)]:N:_default' \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'--journal[Send its output to journald, not to xq'\''s log]' \
+'-s[Run the command as one line of /bin/sh (pipes, redirections)]' \
+'--shell[Run the command as one line of /bin/sh (pipes, redirections)]' \
+'--notify[Send a notification when it stops for good]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::names -- The service to define, with its command after `--`; or stopped services to start again:_default' \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'--all[Every service]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::names:_default' \
+&& ret=0
+;;
+(ps)
+_arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'--json[Print them as JSON]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(logs)
+_arguments "${_arguments_options[@]}" : \
+'-n+[The last N lines of each]:N:_default' \
+'--lines=[The last N lines of each]:N:_default' \
+'--since=[Only what was written since\: 10m, 6h, yesterday 18\:00]:WHEN:_default' \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-f[Keep printing what they write]' \
+'--follow[Keep printing what they write]' \
+'-t[Put the time before each line]' \
+'--timestamps[Put the time before each line]' \
+'--stderr[Only what a service wrote to stderr]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::names -- Only these (default\: every service):_default' \
+&& ret=0
+;;
+(up)
+_arguments "${_arguments_options[@]}" : \
+'()-f+[The project file, from another folder]:FILE:_files' \
+'()--file=[The project file, from another folder]:FILE:_files' \
+'--profile=[Put \[profile.NAME\]'\''s changes on top]:NAME:_default' \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-n[Only check the file, and print what it declares]' \
+'--dry-run[Only check the file, and print what it declares]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::file -- The project file (default\: xq.toml in this folder):_files' \
+&& ret=0
+;;
+(down)
+_arguments "${_arguments_options[@]}" : \
+'()-f+[The project file, from another folder]:FILE:_files' \
+'()--file=[The project file, from another folder]:FILE:_files' \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::file -- The project file (default\: xq.toml in this folder):_files' \
+&& ret=0
+;;
+(signal)
+_arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+':signal:_default' \
+&& ret=0
+;;
+(env)
+_arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'--reveal[Do not mask values of secret-looking names]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+'*::set -- Variables to change, from its next start:_default' \
+&& ret=0
+;;
+(metrics)
+_arguments "${_arguments_options[@]}" : \
+'--listen=[Serve them over HTTP instead\: 127.0.0.1\:9101]:ADDRESS:_default' \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
 && ret=0
 ;;
 (pause)
@@ -286,6 +476,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
+'*::names:_default' \
 && ret=0
 ;;
 (remove)
@@ -485,13 +676,22 @@ _xq_commands() {
 'list:Show the queue (what \`xq\` alone does)' \
 'show:Everything about one job' \
 'log:Print a job'\''s output' \
+'start:Keep a command running as a service\: xq start web -- npm run serve' \
+'stop:Stop services; they stay defined, and xq start NAME starts them again' \
+'ps:List the services\: status, uptime, restarts, CPU and memory' \
+'logs:Print the output of services together, each line with its service'\''s name' \
+'up:Start and update the services and jobs that a project'\''s xq.toml declares' \
+'down:Stop a project file'\''s services' \
+'signal:Send a signal to a running job or service\: xq signal web USR1' \
+'env:Print the environment a job starts with, or change its saved variables' \
+'metrics:Print the services'\'' and the queue'\''s numbers as OpenMetrics, for Prometheus' \
 'pause:Stop starting jobs (all, or a group'\''s); with JOBS, stop those running jobs (SIGSTOP)' \
 'resume:Start jobs again; with JOBS, continue those paused jobs (SIGCONT)' \
 'kill:Stop running jobs (SIGTERM, then SIGKILL after 10s); a queued job is taken out' \
-'restart:Queue finished jobs again, as they were added' \
+'restart:Queue finished jobs again, as they were added; restart services' \
 'stats:What jobs cost\: runs, wall and CPU time, peak memory, bytes read and written' \
 'config:Check xq.toml, or say where it is' \
-'reload:Have the daemon read xq.toml and hosts.toml again (it notices edits to xq.toml by itself)' \
+'reload:Restart services one instance at a time; without NAMES, read xq.toml and hosts.toml again' \
 'remove:Remove finished or queued jobs, and their output' \
 'clean:Remove succeeded jobs (with --all, every finished one)' \
 'wait:Wait for jobs to finish (all queued and running ones, without JOBS); exit as they did' \
@@ -544,6 +744,16 @@ _xq__subcmd__daemon_commands() {
     local commands; commands=()
     _describe -t commands 'xq daemon commands' commands "$@"
 }
+(( $+functions[_xq__subcmd__down_commands] )) ||
+_xq__subcmd__down_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq down commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__env_commands] )) ||
+_xq__subcmd__env_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq env commands' commands "$@"
+}
 (( $+functions[_xq__subcmd__events_commands] )) ||
 _xq__subcmd__events_commands() {
     local commands; commands=()
@@ -569,6 +779,16 @@ _xq__subcmd__log_commands() {
     local commands; commands=()
     _describe -t commands 'xq log commands' commands "$@"
 }
+(( $+functions[_xq__subcmd__logs_commands] )) ||
+_xq__subcmd__logs_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq logs commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__metrics_commands] )) ||
+_xq__subcmd__metrics_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq metrics commands' commands "$@"
+}
 (( $+functions[_xq__subcmd__move_commands] )) ||
 _xq__subcmd__move_commands() {
     local commands; commands=()
@@ -583,6 +803,11 @@ _xq__subcmd__pause_commands() {
 _xq__subcmd__priority_commands() {
     local commands; commands=()
     _describe -t commands 'xq priority commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__ps_commands] )) ||
+_xq__subcmd__ps_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq ps commands' commands "$@"
 }
 (( $+functions[_xq__subcmd__reload_commands] )) ||
 _xq__subcmd__reload_commands() {
@@ -632,10 +857,30 @@ _xq__subcmd__shutdown_commands() {
     local commands; commands=()
     _describe -t commands 'xq shutdown commands' commands "$@"
 }
+(( $+functions[_xq__subcmd__signal_commands] )) ||
+_xq__subcmd__signal_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq signal commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__start_commands] )) ||
+_xq__subcmd__start_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq start commands' commands "$@"
+}
 (( $+functions[_xq__subcmd__stats_commands] )) ||
 _xq__subcmd__stats_commands() {
     local commands; commands=()
     _describe -t commands 'xq stats commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__stop_commands] )) ||
+_xq__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq stop commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__up_commands] )) ||
+_xq__subcmd__up_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq up commands' commands "$@"
 }
 (( $+functions[_xq__subcmd__wait_commands] )) ||
 _xq__subcmd__wait_commands() {

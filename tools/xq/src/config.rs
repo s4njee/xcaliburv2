@@ -82,6 +82,16 @@ pub struct MachineConfig {
 pub struct LogConfig {
     /// The output kept for each job (`XCAL_XQ_LOG_MAX` goes before it).
     pub max: Option<String>,
+    /// Older parts kept compressed, each half of `max`.
+    pub keep: u32,
+    /// Start a new part after this long, however small the one before: `1d`.
+    pub rotate: Option<String>,
+}
+
+impl LogConfig {
+    pub fn rotate_ms(&self) -> Option<i64> {
+        duration_ms(self.rotate.as_deref()?)
+    }
 }
 
 impl Config {
@@ -129,11 +139,16 @@ impl Config {
                 return Err(format!("{name} {text}: give a size, as 64M"));
             }
         }
+        if let Some(text) = &self.log.rotate
+            && self.log.rotate_ms().is_none_or(|t| t <= 0)
+        {
+            return Err(format!("[log] rotate {text}: give a duration, as 1d"));
+        }
         Ok(())
     }
 }
 
-fn duration_ms(text: &str) -> Option<i64> {
+pub fn duration_ms(text: &str) -> Option<i64> {
     x_time::parse_duration(text)
         .ok()
         .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
@@ -146,7 +161,7 @@ pub struct Notify {
     /// `command:SHELL LINE`.
     pub to: Vec<String>,
     /// Which endings notify on their own (`--notify` asks for one job): `failed`, `succeeded`,
-    /// `killed`, `finished`, `longer:DURATION`; each may end in `@GROUP`.
+    /// `killed`, `finished`, `errored` (a service), `longer:DURATION`; each may end in `@GROUP`.
     /// xdis2 also reads `host-offline[@HOST]` and `queue-finished[@GROUP]`.
     pub when: Vec<String>,
 }

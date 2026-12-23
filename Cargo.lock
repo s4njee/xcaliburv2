@@ -14993,7 +14993,9 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "getrandom 0.3.4",
+ "ignore",
  "libc",
+ "notify",
  "rusqlite",
  "serde",
  "serde_json",
@@ -15005,6 +15007,7 @@ dependencies = [
  "x-term",
  "x-time",
  "xdis-ledger",
+ "zstd 0.13.6",
 ]
 
 [[package]]

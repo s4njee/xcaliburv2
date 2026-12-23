@@ -76,6 +76,11 @@ pub(crate) fn prepare(
                 }
             };
             libc::setsid();
+            // A daemon started in the background of a script, or by nohup, has these ignored, and
+            // a shell cannot trap what it was started ignoring.
+            for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP] {
+                libc::signal(signal, libc::SIG_DFL);
+            }
             if let Some(procs) = &procs {
                 check(libc::write(procs.as_raw_fd(), c"0".as_ptr().cast(), 1) as libc::c_int)?;
             }

@@ -89,6 +89,45 @@ pub enum Request {
         group: String,
         slots: u32,
     },
+    /// Defines a service, one job for each instance, and starts it. One that exists already is
+    /// changed and restarted if anything about it differs.
+    Start {
+        jobs: Vec<NewJob>,
+    },
+    /// Starts stopped services again.
+    StartAgain {
+        refs: Vec<String>,
+    },
+    /// Stops services, or with `all` every one. They stay defined.
+    Stop {
+        refs: Vec<String>,
+        all: bool,
+    },
+    Services,
+    /// Restarts services one instance after another, each once the one before is ready; or sends
+    /// their reload signal.
+    ReloadServices {
+        refs: Vec<String>,
+    },
+    Signal {
+        refs: Vec<String>,
+        signal: String,
+    },
+    /// The environment a job would start with now; first, variables to change in its saved one.
+    Env {
+        reference: String,
+        set: Vec<(Vec<u8>, Vec<u8>)>,
+    },
+    /// Makes what a project file declares so (QD-3): entries in an order where each comes after
+    /// what it starts after. An entry is a service's instances, or one job.
+    Up {
+        project: String,
+        entries: Vec<Vec<NewJob>>,
+    },
+    /// Stops a project file's services.
+    Down {
+        project: String,
+    },
     /// Reads xq.toml and hosts.toml again, and says what is wrong with them.
     Reload,
     /// What the attempts that ended since `since_ms` cost.
@@ -161,6 +200,15 @@ pub enum Response {
         /// Jobs left out (ended before `since_ms`), by state.
         #[serde(default)]
         folded: BTreeMap<String, u64>,
+        /// How many service instances there are of each status (`online`, `stopped`, …).
+        #[serde(default)]
+        services: BTreeMap<String, u64>,
+    },
+    Services {
+        services: Vec<ServiceView>,
+    },
+    Env {
+        env: Vec<(Vec<u8>, Vec<u8>)>,
     },
     Job {
         job: Box<Job>,
@@ -202,6 +250,19 @@ pub enum Response {
         message: String,
         code: i32,
     },
+}
+
+/// One instance of a service, for `xq ps`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServiceView {
+    pub job: Job,
+    /// `online`, `starting`, `restarting`, `waiting`, `watching`, `paused`, `exited`, `stopped` or
+    /// `errored`.
+    pub status: String,
+    /// CPU use over the last seconds, in percent of one CPU.
+    pub cpu: Option<f64>,
+    pub mem: Option<u64>,
+    pub log: PathBuf,
 }
 
 /// A host from hosts.toml that xq may use, and how busy xq keeps it.
