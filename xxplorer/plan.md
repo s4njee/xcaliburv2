@@ -942,7 +942,7 @@ on code, Markdown and a zoomed image; the F11 inspector on a video); `scripts/e2
 (KWin) from the first M5 pass.
 
 Left for later (not blocking M5): archive entry lists arrive with M6 archives; image EXIF
-summary beyond dimensions; the Markdown renderer skips tables and images.
+summary beyond dimensions; the Markdown renderer skips tables and images. (The last two are done, 2026-12-23.)
 
 ### M6 — Devices, network, archives, properties, service menus (3 weeks)
 

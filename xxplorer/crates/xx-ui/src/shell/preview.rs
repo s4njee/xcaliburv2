@@ -1399,8 +1399,7 @@ pub(super) fn item_details(
         details.push(("Contents", xx_core::cloud::ONLINE_ONLY.into()));
         return details;
     }
-    #[cfg(target_os = "macos")]
-    if !is_dir && let Some(rows) = system_details(path) {
+    if !is_dir && let Some(rows) = known_details(path) {
         return rows;
     }
     if media {
@@ -1409,18 +1408,24 @@ pub(super) fn item_details(
     details
 }
 
-/// The same rows from the system, which needs no `ffprobe`. `None`: it doesn't know the file.
-#[cfg(target_os = "macos")]
-fn system_details(path: &std::path::Path) -> Option<Vec<(&'static str, String)>> {
+/// The same rows without `ffprobe`: what a photo or a document says of itself, and on a Mac
+/// what the system knows of a film or a song. `None`: nothing is known this way.
+fn known_details(path: &std::path::Path) -> Option<Vec<(&'static str, String)>> {
     use xx_meta::Format;
     let _local = xx_core::cloud::no_downloads();
     let format = xx_meta::format(&path.file_name()?.to_string_lossy(), None)?;
     let (media, codecs) = match format {
+        #[cfg(not(target_os = "macos"))]
+        Format::Video | Format::Audio => return None,
+        #[cfg(target_os = "macos")]
         Format::Video | Format::Audio => {
             let clip = xx_sys::media::clip(path)?;
             (std::sync::Arc::new(clip.media), clip.codecs)
         }
-        _ => (xx_meta::Cache::global().get(path, format)?, Vec::new()),
+        _ => (
+            xx_meta::Cache::global().get(path, format)?,
+            Vec::<String>::new(),
+        ),
     };
     let text = |text: &Option<Box<str>>| text.as_deref().map(String::from);
     let rows = [
@@ -1558,6 +1563,35 @@ pub(super) fn parse_ffprobe(json: &str) -> Vec<(&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_says_when_and_with_what_it_was_taken() {
+        // A TIFF header with two texts: the camera's model and the date.
+        let (model, date) = (b"PhotoBox 3000\0", b"2024:05:06 07:08:09\0");
+        let mut tiff = b"II*\0\x08\0\0\0\x02\0".to_vec();
+        let mut at = 10 + 2 * 12 + 4;
+        for (tag, text) in [(0x0110u16, &model[..]), (0x0132, &date[..])] {
+            tiff.extend(tag.to_le_bytes());
+            tiff.extend(2u16.to_le_bytes()); // ASCII
+            tiff.extend((text.len() as u32).to_le_bytes());
+            tiff.extend((at as u32).to_le_bytes());
+            at += text.len();
+        }
+        tiff.extend([0; 4]);
+        tiff.extend(model);
+        tiff.extend(date);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.tif");
+        std::fs::write(&path, tiff).unwrap();
+        let rows = item_details(&path, false, false);
+        let row = |label| rows.iter().find(|r| r.0 == label).map(|r| r.1.as_str());
+        assert_eq!(row("Camera"), Some("PhotoBox 3000"), "{rows:?}");
+        assert!(row("Taken").is_some_and(|t| t.contains("2024")), "{rows:?}");
+        // Text says nothing of the kind.
+        let text = dir.path().join("a.txt");
+        std::fs::write(&text, "x").unwrap();
+        assert!(item_details(&text, false, false).is_empty());
+    }
 
     #[test]
     fn ffprobe_rows() {
