@@ -249,7 +249,7 @@ const MAGIC: &[u8; 6] = b"XSYNC\x01";
 /// The `extended` feature bits this build has (`feature::EXTENDED`).
 pub(crate) const EXTENDED_SUPPORTED: u64 =
     extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY | extended::KEEP_LARGE
-        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS | extended::FIT_DISK | extended::GITIGNORE | extended::AGE | extended::BLOCK_SIZE | extended::FUZZY | extended::TRASH | extended::VERIFY;
+        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS | extended::FIT_DISK | extended::GITIGNORE | extended::AGE | extended::BLOCK_SIZE | extended::FUZZY | extended::ID_MAPS | extended::SUPER | extended::NO_SUPER | extended::TRASH | extended::VERIFY;
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
@@ -275,6 +275,12 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     }
     if push && cli.options.age.is_some() {
         wanted |= extended::AGE;
+    }
+    if push && cli.options.ownership.maps() {
+        wanted |= extended::ID_MAPS;
+    }
+    if let (true, Some(root)) = (push, cli.options.super_user) {
+        wanted |= if root { extended::SUPER } else { extended::NO_SUPER };
     }
     if push && cli.options.fuzzy {
         wanted |= extended::FUZZY;
@@ -2017,6 +2023,8 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         (cli.moving.is_some(), extended::VERIFY, "xs mv"),
         (cli.options.filters.has_gitignore(), extended::GITIGNORE, "--gitignore"),
         (push && cli.options.age.is_some(), extended::AGE, "--newer-than and --older-than"),
+        (push && cli.options.ownership.maps(), extended::ID_MAPS, "--usermap and --groupmap"),
+        (push && cli.options.super_user.is_some(), extended::SUPER | extended::NO_SUPER, "--super"),
     ];
     if let Some((_, _, what)) = needs.iter().find(|(wanted, bit, _)| *wanted && peer.extended & bit == 0) {
         eprintln!("xs: the xs at the other end does not know {what}: install this version there too (xs --install HOST)");
@@ -2055,10 +2063,11 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         // Nor this one's.
         let wanted = if *server_extended & extended::BLOCK_SIZE != 0 { wanted } else { wanted & !extended::BLOCK_SIZE };
         let block = (wanted & extended::BLOCK_SIZE != 0).then_some(u64::from(cli.options.block_size));
+        let maps = (wanted & extended::ID_MAPS != 0).then(|| (cli.options.ownership.user_map.clone(), cli.options.ownership.group_map.clone()));
         // Of --trash and xs mv, the peer has what is asked for: checked above.
         let trash = cli.options.trash_request.as_ref().filter(|_| wanted & extended::TRASH != 0);
         let run = cli.options.verify.as_ref().or(trash).map(|run| run.text().into_bytes());
-        let config = Config::Extended { word: wanted, memory, age: cli.options.age.filter(|_| wanted & extended::AGE != 0), block, run }.encode();
+        let config = Config::Extended { word: wanted, memory, age: cli.options.age.filter(|_| wanted & extended::AGE != 0), block, maps, run }.encode();
         xs_wire::write_frame(output, config.kind, &config.payload)?;
         output.flush()?;
         control.note_write(true);

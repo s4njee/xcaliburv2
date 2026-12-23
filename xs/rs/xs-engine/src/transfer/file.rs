@@ -1061,7 +1061,7 @@ pub(super) fn write_whole(
 #[allow(clippy::too_many_arguments)]
 fn fill(dir: &DestDir, written: &[u8], final_path: &Path, file: File, created: u32, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
     write_contents(&file, bytes, opts)?;
-    let uid = (opts.sets_owner() && ffi::is_root() && attrs.uid != ffi::effective_uid()).then_some(attrs.uid);
+    let uid = (opts.sets_owner() && opts.as_root() && attrs.uid != ffi::effective_uid()).then_some(attrs.uid);
     let gid = (opts.sets_group() && ffi::can_set_gid(attrs.gid) && Some(attrs.gid) != dir.new_gid).then_some(attrs.gid);
     let wanted = attrs.mode & 0o7777;
     let mode = idmap::chown_open(&file, final_path, (uid, gid), attrs.mode);

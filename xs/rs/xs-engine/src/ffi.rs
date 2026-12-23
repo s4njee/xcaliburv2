@@ -795,8 +795,12 @@ pub fn effective_gid() -> u32 {
 
 /// Whether this process may switch a file to `gid`, as `can_set_gid` in fs.cpp.
 pub fn can_set_gid(gid: u32) -> bool {
+    is_root() || in_group(gid)
+}
+
+pub fn in_group(gid: u32) -> bool {
     let ids = ids();
-    ids.uid == 0 || gid == ids.gid || ids.groups.contains(&gid)
+    gid == ids.gid || ids.groups.contains(&gid)
 }
 
 /// The process umask, read once. Reading it means setting it, so `main` calls this before

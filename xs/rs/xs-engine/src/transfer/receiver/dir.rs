@@ -510,7 +510,7 @@ fn skips_type(opts: &Options, kind: u8) -> bool {
     match kind {
         T_LNK => !opts.links && !opts.copy_links,
         T_FIFO | T_SOCK => !opts.specials,
-        T_CHR | T_BLK => !opts.devices || !ffi::is_root(),
+        T_CHR | T_BLK => !opts.devices || !opts.as_root(),
         _ => false,
     }
 }

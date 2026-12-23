@@ -302,13 +302,10 @@ pub const OPEN_FAILED: &str = "failed to open ";
 /// Options `main.cpp` names explicitly as unsupported. They are refused rather
 /// than ignored, before a destination is touched.
 const UNSUPPORTED: &[&str] = &[
-    "usermap",
-    "groupmap",
     "daemon",
     "write-batch",
     "read-batch",
     "only-write-batch",
-    "super",
     "fake-super",
     "iconv",
     "checksum-seed",
@@ -478,7 +475,7 @@ fn checksum_choice(value: &str) -> Result<(), String> {
 /// What the backlog plans for an option xs refuses, for its error message (UX-U44).
 fn planned(name: &str) -> Option<&'static str> {
     Some(match name {
-        "usermap" | "groupmap" | "super" | "fake-super" | "remote-option" | "iconv" => "planned",
+        "fake-super" | "remote-option" | "iconv" => "planned",
         _ => return None,
     })
 }
@@ -761,6 +758,26 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             // For an rsync daemon, which xs leaves to rsync with the arguments as given. Over
             // a remote shell rsync ignores them, and so does xs.
+            if inline.is_none() && matches!(name, "super" | "no-super") {
+                cli.options.super_user = Some(name == "super");
+                continue;
+            }
+            if matches!(name, "usermap" | "groupmap") {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                let user = name == "usermap";
+                let ownership = &mut cli.options.ownership;
+                let (map, set) = if user { (&mut ownership.user_map, ownership.user_set) } else { (&mut ownership.group_map, ownership.group_set) };
+                if set || !map.is_empty() || value.is_empty() || value.as_bytes().contains(&0) {
+                    return Err(format!("Invalid or repeated --{name} ({})", text(&value)));
+                }
+                crate::idmap::rules(value.as_bytes(), name, |_| Some(0))?;
+                *map = value.into_vec();
+                *(if user { &mut cli.options.owner } else { &mut cli.options.group }) = true;
+                continue;
+            }
             if inline.is_none() && matches!(name, "fuzzy" | "no-fuzzy") {
                 cli.options.fuzzy = name == "fuzzy";
                 continue;
@@ -842,8 +859,8 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     let ownership = &mut cli.options.ownership;
                     if text.contains(&b',')
                         || text.contains(&0)
-                        || (!user.is_empty() && ownership.user_set)
-                        || (!group.is_empty() && ownership.group_set)
+                        || (!user.is_empty() && (ownership.user_set || !ownership.user_map.is_empty()))
+                        || (!group.is_empty() && (ownership.group_set || !ownership.group_map.is_empty()))
                     {
                         false
                     } else {

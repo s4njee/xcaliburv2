@@ -98,3 +98,57 @@ fn a_new_file_is_compared_with_one_of_a_similar_name() {
         }
     }
 }
+
+#[test]
+fn groups_are_mapped_by_name_and_number() {
+    use std::os::unix::fs::MetadataExt;
+    let words = |arg: &str| -> Vec<String> {
+        let output = Command::new("id").arg(arg).output().unwrap();
+        String::from_utf8(output.stdout).unwrap().split_whitespace().map(String::from).collect()
+    };
+    let lab = Lab::new();
+    fs::write(lab.path("src/file"), "content").unwrap();
+    let own = fs::metadata(lab.path("src/file")).unwrap().gid();
+    let Some(other) = words("-G").into_iter().find(|gid| *gid != own.to_string()) else {
+        eprintln!("skipped: this user is in one group only");
+        return;
+    };
+    let other: u32 = other.parse().unwrap();
+    for push in [true, false] {
+        for (map, options, wanted) in [
+            (format!("{own}:{other}"), &[][..], other),
+            (format!("0-{own}:{other},*:{own}"), &["--numeric-ids"], other),
+            (format!("*:{other}"), &[], other),
+            (format!("no-such-*:{other}"), &[], own),
+            // Without names every id has an empty one.
+            (format!(":{other}"), &["--numeric-ids"], other),
+        ] {
+            let _ = fs::remove_file(lab.path("dst/file"));
+            let map = format!("--groupmap={map}");
+            let args: Vec<&str> = std::iter::once(map.as_str()).chain(options.iter().copied()).collect();
+            let output = lab.run(&args, push);
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(fs::metadata(lab.path("dst/file")).unwrap().gid(), wanted, "push {push} {args:?}");
+            // Nothing is left to do.
+            let output = lab.run(&[&args[..], &["-i"]].concat(), push);
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), "", "push {push} {args:?}");
+        }
+    }
+}
+
+#[test]
+fn super_tries_what_only_root_may() {
+    // SAFETY: geteuid has no arguments and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    for push in [true, false] {
+        let lab = Lab::new();
+        fs::write(lab.path("src/file"), "content").unwrap();
+        let output = lab.run(&["--usermap=*:1", "--super"], push);
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.code() == Some(23) && said.contains("chown"), "push {push}: {said}");
+        let output = lab.run(&["--usermap=*:1", "--no-super"], push);
+        assert!(output.status.success(), "push {push}: {output:?}");
+    }
+}

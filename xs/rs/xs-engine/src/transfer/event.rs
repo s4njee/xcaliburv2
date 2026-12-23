@@ -182,7 +182,7 @@ pub(super) fn transferred_code(opts: &Options, before: Option<&file::Stat>, entr
             code[5] = b'p';
         }
         // As rsync: only root can give a file its owner, so only root reports `o`.
-        if opts.sets_owner() && crate::ffi::is_root() && before.uid() != entry.attrs.uid {
+        if opts.sets_owner() && opts.as_root() && before.uid() != entry.attrs.uid {
             code[6] = b'o';
         }
         if opts.sets_group() && before.gid() != entry.attrs.gid {
@@ -237,7 +237,7 @@ fn metadata_changes(opts: &Options, kind: u8, before: &file::Stat, entry: &Entry
         code[5] = b'p';
         changed = true;
     }
-    if opts.sets_owner() && crate::ffi::is_root() && before.uid() != entry.attrs.uid {
+    if opts.sets_owner() && opts.as_root() && before.uid() != entry.attrs.uid {
         code[6] = b'o';
         changed = true;
     }

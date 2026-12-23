@@ -61,11 +61,14 @@ impl Sender {
 pub struct Receiver {
     uid: HashMap<u32, u32>,
     gid: HashMap<u32, u32>,
+    /// The names at the other end, which `--usermap` and `--groupmap` match.
+    names: HashMap<(u8, u32), Vec<u8>>,
 }
 
 impl Receiver {
     pub fn learn(&mut self, payload: &[u8]) {
         for entry in idmap::decode(payload) {
+            self.names.insert((entry.kind, entry.id), entry.name.clone());
             match entry.kind {
                 idmap::USER => {
                     if let Some(id) = ffi::user_id(&entry.name) {
@@ -84,6 +87,12 @@ impl Receiver {
 
     /// Map names when `-o`/`-g` asked for them, then apply a local `--chown`.
     pub fn apply(&self, attrs: &mut Attrs, opts: &Options) {
+        let owners = &opts.ownership;
+        let ruled = |rules: &[Rule], kind, id| {
+            let name = self.names.get(&(kind, id)).filter(|_| !opts.numeric_ids);
+            mapped(rules, id, name.map_or(b"".as_slice(), Vec::as_slice))
+        };
+        let (user, group) = (ruled(&owners.user_rules, idmap::USER, attrs.uid), ruled(&owners.group_rules, idmap::GROUP, attrs.gid));
         if opts.maps_names() {
             if let Some(&id) = self.uid.get(&attrs.uid) {
                 attrs.uid = id;
@@ -92,15 +101,72 @@ impl Receiver {
                 attrs.gid = id;
             }
         }
-        attrs.uid = opts.ownership.uid_for(attrs.uid);
-        attrs.gid = opts.ownership.gid_for(attrs.gid);
+        attrs.uid = owners.uid_for(user.unwrap_or(attrs.uid));
+        attrs.gid = owners.gid_for(group.unwrap_or(attrs.gid));
     }
+}
+
+/// One `FROM:TO` of `--usermap` or `--groupmap`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rule {
+    from: From,
+    to: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum From {
+    Ids(u32, u32),
+    /// A name, a wildcard, or nothing, which matches ids without a name.
+    Name(Vec<u8>),
+}
+
+/// The rules in `text`. A name this machine does not have is said and its rule left out, as
+/// rsync does; a rule that is not one is an error.
+pub fn rules(text: &[u8], option: &str, lookup: fn(&[u8]) -> Option<u32>) -> Result<Vec<Rule>, String> {
+    let mut rules = Vec::new();
+    for rule in text.split(|&byte| byte == b',').filter(|_| !text.is_empty()) {
+        let Some(colon) = rule.iter().position(|&byte| byte == b':') else {
+            return Err(format!("No colon found in --{option}: {}", String::from_utf8_lossy(rule)));
+        };
+        let (from, to) = (&rule[..colon], &rule[colon + 1..]);
+        if to.is_empty() {
+            return Err(format!("No name found after colon --{option}: {}", String::from_utf8_lossy(rule)));
+        }
+        let from = match from.first() {
+            Some(byte) if byte.is_ascii_digit() => {
+                let id = |text: &[u8]| {
+                    let id = text.iter().all(u8::is_ascii_digit).then(|| std::str::from_utf8(text).ok()?.parse().ok()).flatten();
+                    id.ok_or_else(|| format!("Invalid ID number in --{option}: {}", String::from_utf8_lossy(rule)))
+                };
+                match from.iter().position(|&byte| byte == b'-') {
+                    Some(dash) => From::Ids(id(&from[..dash])?, id(&from[dash + 1..])?),
+                    None => From::Ids(id(from)?, id(from)?),
+                }
+            }
+            _ => From::Name(from.to_vec()),
+        };
+        match crate::protocol::resolve(to, lookup)? {
+            Some(to) => rules.push(Rule { from, to }),
+            None => eprintln!("xs: Unknown --{option} name on receiver: {}", String::from_utf8_lossy(to)),
+        }
+    }
+    Ok(rules)
+}
+
+/// What the first rule that matches makes of `id`, which has `name` at the other end.
+pub fn mapped(rules: &[Rule], id: u32, name: &[u8]) -> Option<u32> {
+    let matches = |rule: &&Rule| match &rule.from {
+        From::Ids(low, high) => (*low..=*high).contains(&id),
+        From::Name(wanted) if wanted.iter().any(|byte| b"*?[".contains(byte)) => crate::filter::name_matches(wanted, name),
+        From::Name(wanted) => wanted == name,
+    };
+    rules.iter().find(matches).map(|rule| rule.to)
 }
 
 /// The ids this process can actually set, as fs.cpp decides them.
 pub fn targets(opts: &Options, attrs: &Attrs) -> (Option<u32>, Option<u32>) {
-    let uid = if opts.sets_owner() && ffi::is_root() { Some(attrs.uid) } else { None };
-    let gid = if opts.sets_group() && ffi::can_set_gid(attrs.gid) { Some(attrs.gid) } else { None };
+    let uid = if opts.sets_owner() && opts.as_root() { Some(attrs.uid) } else { None };
+    let gid = if opts.sets_group() && opts.can_set_gid(attrs.gid) { Some(attrs.gid) } else { None };
     (uid, gid)
 }
 
@@ -164,6 +230,18 @@ mod tests {
         assert_eq!(ownership.uid_for(1), 1234);
         assert_eq!(ownership.gid_for(2), 5678);
         assert_eq!(ownership.uid_for(9), 1234);
+    }
+
+    #[test]
+    fn the_first_rule_that_matches_decides() {
+        let rules = super::rules(b"0-99:7,wayne:8,:9,w*:10", "usermap", |_| None).unwrap();
+        let mapped = |id, name: &str| super::mapped(&rules, id, name.as_bytes());
+        assert_eq!([mapped(99, "wayne"), mapped(100, "wayne"), mapped(100, ""), mapped(100, "will")], [Some(7), Some(8), Some(9), Some(10)]);
+        assert_eq!(mapped(100, "bob"), None);
+        for bad in ["1", "a:", "1x:2", "1-:2", "5-4294967296:1"] {
+            assert!(super::rules(bad.as_bytes(), "usermap", |_| None).is_err(), "{bad}");
+        }
+        assert_eq!(super::rules(b"a:nobody-here", "usermap", |_| None).unwrap(), []);
     }
 
     #[test]

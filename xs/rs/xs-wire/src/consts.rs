@@ -293,6 +293,11 @@ pub mod extended {
     pub const BLOCK_SIZE: u64 = 1 << 12;
     /// `--fuzzy` (P2-10): a push's receiver compares a new file with one of a similar name.
     pub const FUZZY: u64 = 1 << 13;
+    /// `--usermap` and `--groupmap` (P2-1). The client's word is followed by both, as strings,
+    /// after `BLOCK_SIZE`'s.
+    pub const ID_MAPS: u64 = 1 << 14;
+    /// `--super`: a push's receiver tries what only root may do, root or not.
+    pub const SUPER: u64 = 1 << 15;
     /// `--trash`: the receiver moves what it replaces or deletes into the destination's trash
     /// folder. The client's word is followed by which run this is, a str (UX-U7).
     pub const TRASH: u64 = 1 << 16;
@@ -300,6 +305,8 @@ pub mod extended {
     /// has, and only then says which sources, folders included, may go (UX-U8). Followed by
     /// which run this is, as TRASH is.
     pub const VERIFY: u64 = 1 << 17;
+    /// `--no-super`: a push's receiver does not use what only root may do.
+    pub const NO_SUPER: u64 = 1 << 18;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.
