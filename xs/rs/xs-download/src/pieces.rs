@@ -143,7 +143,7 @@ type Save<'a> = dyn Fn(&[(u64, u64)]) -> io::Result<()> + Sync + 'a;
 pub(crate) struct Pieces<'a> {
     progress: &'a Progress,
     min: u64,
-    /// Records the layout, as each piece's start and length, before a new piece is begun.
+    /// Takes the layout, as each piece's start and length, before a new piece is begun.
     save: &'a Save<'a>,
     state: Mutex<State>,
     changed: Condvar,

@@ -210,8 +210,9 @@ pub(crate) fn name_error(err: io::Error, name: &OsStr) -> io::Error {
     }
 }
 
-/// The destination refuses `RENAME_NOREPLACE` itself rather than the rename (kernel NFS).
-pub(crate) fn no_replace_unsupported(err: Errno) -> bool {
+/// The filesystem refuses `RENAME_NOREPLACE` or `RENAME_EXCHANGE` itself rather than the rename
+/// (kernel NFS; exFAT and HFS+ on a Mac).
+pub(crate) fn rename_flags_unsupported(err: Errno) -> bool {
     err == Errno::INVAL || unsupported(err)
 }
 
@@ -687,7 +688,7 @@ impl Dir {
             rfs::renameat_with(&self.0, name, &target.0, target_name, flags)
         };
         match result {
-            Err(err) if no_replace_unsupported(err) => {}
+            Err(err) if rename_flags_unsupported(err) => {}
             other => return other.map_err(Into::into),
         }
         let kind = self
