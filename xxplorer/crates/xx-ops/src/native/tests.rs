@@ -668,13 +668,22 @@ impl Volume {
         let image = folder.join(format!("{format}.dmg"));
         let mount = folder.join(format!("volume {format}"));
         fs::create_dir(&mount).unwrap();
-        tool(
-            "hdiutil",
-            &[
-                "create", "-quiet", "-size", "40m", "-fs", format, "-volname", "xxtest",
-            ],
-            &image,
-        );
+        // Now and then a busy Mac fails to make one.
+        for attempt in 1.. {
+            let output = Command::new("hdiutil")
+                .args([
+                    "create", "-size", "40m", "-fs", format, "-volname", "xxtest",
+                ])
+                .args(["-ov".as_ref(), image.as_os_str()])
+                .output()
+                .unwrap();
+            if output.status.success() {
+                break;
+            }
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(attempt < 5, "no {format} disk image: {error}");
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
         Self::attach(&image, mount)
     }
 
@@ -1670,7 +1679,10 @@ fn a_copy_can_leave_attribute_files_out_where_the_disk_needs_them() {
     };
     let copied = copy(&volume.0);
     assert_eq!(names(&volume.0), ["tree"]);
-    assert_eq!(names(&copied), ["._old", "broken", "inner", "noted", "old"]);
+    let mut found = names(&copied);
+    // macOS 15 stores the fork that is no fork, and later versions refuse it.
+    found.retain(|name| name != "._broken");
+    assert_eq!(found, ["._old", "broken", "inner", "noted", "old"]);
     let mut value = [0; 400];
     let size = rustix::fs::getxattr(copied.join("old"), fork, &mut value).unwrap();
     assert_eq!(value[..size], content);

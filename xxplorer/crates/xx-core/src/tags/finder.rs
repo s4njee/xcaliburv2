@@ -324,7 +324,11 @@ mod tests {
             let names = NSArray::from_retained_slice(&names);
             unsafe { url.setResourceValue_forKey_error(Some(&names), NSURLTagNamesKey) }.unwrap();
         });
-        assert_eq!(read(dir.path()), [tag("Purple", 3), tag("Mine", 0)]);
+        // Purple is 3, or no colour for an account that never opened Finder.
+        let label = seen_by_the_system(dir.path()).1;
+        assert!(matches!(label, 0 | 3), "{label}");
+        let purple = u8::try_from(label).unwrap();
+        assert_eq!(read(dir.path()), [tag("Purple", purple), tag("Mine", 0)]);
     }
 
     #[test]
