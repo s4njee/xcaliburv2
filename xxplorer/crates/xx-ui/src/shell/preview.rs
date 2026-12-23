@@ -24,6 +24,7 @@ use super::rich_preview::{RichState, Special};
 use super::views::GlyphSize;
 use crate::theme::Palette;
 use crate::widgets::icon;
+use pulldown_cmark::Alignment;
 
 actions!(
     xxplorer,
@@ -71,6 +72,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-a", super::SelectAll, q),
     ]
 }
+
+/// The tallest an image in a document is drawn.
+const IMAGE_SIZE: f32 = 480.;
 
 pub(super) struct TextPreview {
     pub lines: Vec<SharedString>,
@@ -196,6 +200,7 @@ impl Shell {
         let (path, len, is_dir) = (e.path.clone(), e.size, e.is_dir);
         let name = e.display_name.clone();
         let markdown = e.mime.as_deref() == Some("text/markdown");
+        let mime = cx.try_global::<crate::Desktop>().map(|d| d.mime.clone());
         let dark = crate::theme::palette(cx).dark;
         let media = is_media(e.mime.as_deref());
         let item = super::rich_preview::Item::new(&e, is_text, &crate::theme::palette(cx));
@@ -221,7 +226,15 @@ impl Shell {
             let rich = text.as_ref().and_then(|t| {
                 if markdown {
                     let source: Vec<&str> = t.lines.iter().map(|l| l.as_ref()).collect();
-                    Some(Rich::Markdown(rich::markdown(&source.join("\n"))))
+                    let image = |dest: &str| {
+                        let file = rich::image_path(path.parent()?, dest)?;
+                        let mut entry = xx_core::fs::stat_entry(&file)?;
+                        mime.as_ref()?.annotate(&mut entry);
+                        let shows = entry.is_regular_file()
+                            && (entry.mime.as_deref()).is_some_and(|m| m.starts_with("image/"));
+                        shows.then(|| Arc::new(entry))
+                    };
+                    Some(Rich::Markdown(rich::markdown(&source.join("\n"), &image)))
                 } else {
                     rich::highlight(&t.lines, &name, dark).map(Rich::Code)
                 }
@@ -761,7 +774,7 @@ impl Shell {
         {
             body
         } else if let Some(Rich::Markdown(blocks)) = rich.as_deref() {
-            render_markdown(blocks, p)
+            render_markdown(blocks, p, cx)
         } else if let Some(text) = data.and_then(|d| d.text.clone()) {
             let lines = text.lines.clone();
             let n = lines.len();
@@ -1171,8 +1184,61 @@ fn inline_text(inline: &Inline, p: Palette) -> gpui::StyledText {
     gpui::StyledText::new(inline.text.clone()).with_highlights(marks)
 }
 
-/// Quick Look's rendered Markdown: headings, paragraphs, lists, quotes, code, rules.
-fn render_markdown(blocks: &[Block], p: Palette) -> AnyElement {
+/// The share of a table's width for each column, by its longest text. A short column keeps room
+/// for a word, and a long one wraps.
+fn column_shares(rows: &[Vec<Inline>]) -> Vec<f32> {
+    let columns = rows.first().map_or(0, Vec::len);
+    let longest: Vec<f32> = (0..columns)
+        .map(|c| {
+            let texts = rows.iter().filter_map(|r| r.get(c));
+            let longest = texts.map(|t| t.text.chars().count()).max().unwrap_or(0);
+            longest.clamp(6, 48) as f32
+        })
+        .collect();
+    let all: f32 = longest.iter().sum();
+    longest.iter().map(|n| n / all).collect()
+}
+
+fn render_table(align: &[Alignment], rows: &[Vec<Inline>], p: Palette) -> AnyElement {
+    let shares = column_shares(rows);
+    div()
+        .flex_none()
+        .border_1()
+        .border_color(p.border)
+        .rounded(p.corner(6.))
+        .overflow_hidden()
+        .text_size(px(13.))
+        .line_height(px(20.))
+        .children(rows.iter().enumerate().map(|(i, row)| {
+            div()
+                .flex()
+                .when(i == 0, |d| d.bg(p.muted).font_weight(FontWeight::SEMIBOLD))
+                .when(i > 0, |d| d.border_t_1().border_color(p.border))
+                .children(
+                    row.iter()
+                        .zip(&shares)
+                        .enumerate()
+                        .map(|(c, (cell, share))| {
+                            div()
+                                .w(gpui::relative(*share))
+                                .min_w_0()
+                                .px(px(10.))
+                                .py(px(6.))
+                                .map(|d| match align.get(c) {
+                                    Some(Alignment::Right) => d.text_right(),
+                                    Some(Alignment::Center) => d.text_center(),
+                                    _ => d,
+                                })
+                                .child(inline_text(cell, p))
+                        }),
+                )
+        }))
+        .into_any_element()
+}
+
+/// Quick Look's rendered Markdown: headings, paragraphs, lists, quotes, code, tables, images,
+/// rules. Images are drawn by the thumbnail helper, like any other file's.
+fn render_markdown(blocks: &[Block], p: Palette, cx: &gpui::App) -> AnyElement {
     div()
         .id("quick-look-markdown")
         .size_full()
@@ -1182,7 +1248,7 @@ fn render_markdown(blocks: &[Block], p: Palette) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(10.))
-        .children(blocks.iter().map(|b| {
+        .children(blocks.iter().enumerate().map(|(i, b)| {
             match b {
                 Block::Heading(level, t) => {
                     let size = match level {
@@ -1245,6 +1311,27 @@ fn render_markdown(blocks: &[Block], p: Palette) -> AnyElement {
                             .map(|l| div().whitespace_nowrap().child(l.clone())),
                     )
                     .into_any_element(),
+                Block::Table { align, rows } => render_table(align, rows, p),
+                Block::Image(picture) => {
+                    match crate::thumbnails::get(&picture.entry, IMAGE_SIZE, cx) {
+                        Some(file) => div()
+                            .id(("quick-look-markdown-image", i))
+                            .flex_none()
+                            .flex()
+                            .role(Role::Image)
+                            .aria_label(picture.alt.clone())
+                            .child(img(file).max_w_full().max_h(px(IMAGE_SIZE)))
+                            .into_any_element(),
+                        None => div()
+                            .text_color(p.text_muted)
+                            .child(if picture.alt.is_empty() {
+                                picture.entry.display_name.clone().into()
+                            } else {
+                                picture.alt.clone()
+                            })
+                            .into_any_element(),
+                    }
+                }
                 Block::Rule => div().h(px(1.)).my(px(6.)).bg(p.border).into_any_element(),
             }
         }))
