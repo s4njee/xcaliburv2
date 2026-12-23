@@ -32,6 +32,7 @@ mod fake_super;
 mod after;
 mod awake;
 mod fallback;
+mod help;
 mod ffi;
 mod filter;
 /// What the fuzz targets call (`xs/rs/fuzz`); only `cargo fuzz` and `fuzz.sh` build it.
@@ -1669,10 +1670,13 @@ fn load_files_from(cli: &mut cli::Cli) -> io::Result<Vec<u8>> {
 
 /// No server program on the remote: fall back to rsync, or say how to install one.
 fn remote_missing(cli: &cli::Cli, host: &[u8], files_content: &[u8]) -> i32 {
+    // A failure says it each time; a copy that rsync can do instead, once for each host.
+    let hint = !fallback::enabled(cli) || hints::first_install_hint(host);
     let host = String::from_utf8_lossy(host);
     let reason = match &cli.rsync_path {
         Some(program) => format!("the remote program {} was not found on {host}", program.to_string_lossy()),
-        None => format!("xs is not installed on {host} (install it with: xs --install {host})"),
+        None if hint => format!("xs is not installed on {host} (install it with: xs --install {host})"),
+        None => format!("xs is not installed on {host}"),
     };
     let stdin = (cli.files_from.as_deref() == Some(OsStr::new("-"))).then_some(files_content);
     fallback::run_rsync(cli, &reason, remote::NOT_FOUND, stdin)
@@ -2778,6 +2782,7 @@ pub fn main() {
         Some("mv") => Some(mv::run),
         Some("trash") => Some(trash::run),
         Some("undo") => Some(trash::undo),
+        Some("help") => Some(help::run),
         _ => None,
     };
     if let Some(run) = run {
@@ -3000,6 +3005,7 @@ usage: xs [options] SRC... DEST
        xs mv [options] SRC... DST (xs mv --help)
        xs trash list|restore|empty DST (xs trash --help)
        xs undo DST (xs undo --help)
+       xs help examples | xs help OPTION
        xs [download options] HTTP_URL... [DEST]
        xs --download --input-file=LIST [DEST]
        xs --write-devices IMAGE /dev/DISK
@@ -3264,7 +3270,7 @@ mod docs_tests {
         let cmd = x_docs::command(
             "xs",
             "copy files like rsync, faster, over ssh",
-            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
+            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
             &all,
             Some("SRC... DEST"),
         );

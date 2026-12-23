@@ -187,6 +187,14 @@ fn without_a_remote_program_the_transfer_falls_back_to_rsync() {
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(stderr(&output).contains("xs: falling back to rsync: xs is not installed on fake"));
     assert!(host.copied("dest"));
+    // How to install it is said once for each host, and whenever nothing can be copied.
+    let cache = || ("XDG_CACHE_HOME", host.path("cache").display().to_string());
+    let hint = "(install it with: xs --install fake)";
+    for (dest, fallback, said) in [("first", "1", true), ("second", "1", false), ("none", "0", true)] {
+        let output = host.push(dest, &[], &[cache(), ("XSYNC_FALLBACK", fallback.into())]);
+        let text = stderr(&output);
+        assert!(text.contains("xs is not installed on fake") && text.contains(hint) == said, "{dest}: {text}");
+    }
     // XSYNC_FALLBACK=0, and an explicit --rsync-path, keep it strict.
     let output = host.push("strict", &[], &[("XSYNC_FALLBACK", "0".into())]);
     assert_eq!(output.status.code(), Some(127));

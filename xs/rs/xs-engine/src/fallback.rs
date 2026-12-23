@@ -162,7 +162,7 @@ pub fn rsync_arguments(args: &[OsString]) -> Vec<OsString> {
 
 /// Whether to fall back: `--fallback`/`--no-fallback`, else `$XSYNC_FALLBACK` (0 is off).
 /// An explicit `--rsync-path` names the remote program, so its absence is an error.
-fn enabled(cli: &Cli) -> bool {
+pub fn enabled(cli: &Cli) -> bool {
     cli.rsync_path.is_none() && allowed(cli)
 }
 
