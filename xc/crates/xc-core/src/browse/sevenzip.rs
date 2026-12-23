@@ -35,7 +35,7 @@ mod id {
     pub const ARCHIVE_PROPERTIES: u8 = 0x02;
     pub const ADDITIONAL_STREAMS: u8 = 0x03;
     pub const MAIN_STREAMS: u8 = 0x04;
-    #[cfg(all(feature = "libarchive", any(test, target_os = "macos")))]
+    #[cfg(feature = "libarchive")]
     pub const FILES_INFO: u8 = 0x05;
     pub const PACK_INFO: u8 = 0x06;
     pub const UNPACK_INFO: u8 = 0x07;
@@ -45,7 +45,7 @@ mod id {
     pub const FOLDER: u8 = 0x0b;
     pub const UNPACK_SIZE: u8 = 0x0c;
     pub const NUM_UNPACK_STREAM: u8 = 0x0d;
-    #[cfg(all(feature = "libarchive", any(test, target_os = "macos")))]
+    #[cfg(feature = "libarchive")]
     pub const NAMES: u8 = 0x11;
     pub const ENCODED_HEADER: u8 = 0x17;
 }
@@ -154,22 +154,13 @@ struct Streams {
     /// Files per folder; one each when the header leaves it out.
     unpack_streams: Option<Vec<u64>>,
     /// Which folders have a checksum.
-    #[cfg_attr(
-        not(all(feature = "libarchive", target_os = "macos")),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(feature = "libarchive"), allow(dead_code))]
     folder_digests: Vec<bool>,
     /// Reading stopped inside the substreams, whose counts alone matter to most callers.
-    #[cfg_attr(
-        not(all(feature = "libarchive", target_os = "macos")),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(feature = "libarchive"), allow(dead_code))]
     stopped_in_substreams: bool,
     /// The section type already read there.
-    #[cfg_attr(
-        not(all(feature = "libarchive", target_os = "macos")),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(feature = "libarchive"), allow(dead_code))]
     stopped_at: Option<u8>,
 }
 
@@ -535,7 +526,7 @@ fn main_streams(bytes: &mut Bytes) -> Option<Streams> {
 }
 
 /// Read past the sizes and checksums that [`streams`] leaves unread.
-#[cfg(all(feature = "libarchive", any(test, target_os = "macos")))]
+#[cfg(feature = "libarchive")]
 fn skip_substreams(bytes: &mut Bytes, streams: &Streams) -> Option<()> {
     if !streams.stopped_in_substreams {
         return Some(());
@@ -584,7 +575,7 @@ fn skip_substreams(bytes: &mut Bytes, streams: &Streams) -> Option<()> {
 
 /// The member names as the archive stores them, in its order. None when the header can't be
 /// read here, as when it is encrypted.
-#[cfg(all(feature = "libarchive", any(test, target_os = "macos")))]
+#[cfg(feature = "libarchive")]
 pub(super) fn names(source: &dyn Source) -> Option<Vec<String>> {
     let data = header(source, &mut Headers::default()).ok()??;
     let mut bytes = Bytes { data: &data, at: 1 };

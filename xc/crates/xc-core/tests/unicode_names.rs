@@ -1,5 +1,6 @@
 #![cfg(feature = "libarchive")]
-//! Names keep the exact bytes they have on disk. macOS's libarchive decomposes them.
+//! Names keep the exact bytes they have on disk. libarchive decomposes them on macOS and
+//! composes them elsewhere.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -7,6 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 
 use xc_core::archive::{self, Format};
 use xc_core::browse::ArchiveIndex;
+use xc_core::entry::Kind;
 use xc_core::job::{Create, Engine, Request};
 
 #[test]
@@ -27,6 +29,10 @@ fn composed_and_decomposed_names_are_stored_and_read_as_they_are() {
         let text = if name.starts_with("empty") { "" } else { name };
         fs::write(source.join(name), text).unwrap();
     }
+    let targets = ["caf\u{e9}", "nai\u{308}ve"];
+    for (n, target) in targets.iter().enumerate() {
+        std::os::unix::fs::symlink(target, source.join(format!("link{n}"))).unwrap();
+    }
     for format in [Format::Zip, Format::SevenZip] {
         let archive = temp.path().join(format!("{format:?}"));
         Engine::new()
@@ -41,11 +47,17 @@ fn composed_and_decomposed_names_are_stored_and_read_as_they_are() {
             .unwrap();
 
         let mut visited = Vec::new();
+        let mut links = BTreeSet::new();
         archive::visit(&archive, |entry, _| {
             visited.push(entry.path.clone());
+            if let Kind::Symlink(target) = &entry.kind {
+                links.insert(target.as_os_str().as_bytes().to_vec());
+            }
             Ok(())
         })
         .unwrap();
+        let expected = targets.map(|target| target.as_bytes().to_vec());
+        assert_eq!(links, BTreeSet::from(expected), "{format:?}");
         let visited: BTreeSet<_> = visited
             .iter()
             .map(|path| path.file_name().unwrap().as_bytes().to_vec())

@@ -24,8 +24,8 @@ New elsewhere:
 
 - `xc test ARCHIVE [MEMBER…]` and `--glob` check only those members.
 - 7z archives with encrypted data or headers can be read with a password.
-- On macOS, ZIP and 7z archives keep the exact Unicode form of file names. An `é` stored as one
-  character used to be stored and listed as an `e` and an accent.
+- ZIP and 7z archives keep the exact Unicode form of file names and link targets. An `é` stored as
+  one character became an `e` and an accent on macOS, and the other way round elsewhere.
 - `xct` applies the umask to `--mode` on systems without `/proc`.
 - The engine can plan an extraction, roll a planned one back, and create an archive from sources
   with their own names. See [docs/jobs.md](docs/jobs.md).

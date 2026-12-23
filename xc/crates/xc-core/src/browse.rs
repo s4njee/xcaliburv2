@@ -22,7 +22,7 @@
 
 mod cache;
 mod encoding;
-#[cfg(all(feature = "libarchive", target_os = "macos"))]
+#[cfg(feature = "libarchive")]
 pub(crate) mod exact_names;
 mod framed;
 mod nested;

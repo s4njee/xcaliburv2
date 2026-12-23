@@ -136,7 +136,7 @@ fn apply_packed(store: &mut Store, packed: sevenzip::PackedSizes) {
 
 /// A ZIP stores a symlink's target as its contents: read them now, so
 /// that the index has every link target.
-fn zip_links(store: &mut Store, source: &Arc<dyn Source>) -> Result<()> {
+pub(super) fn zip_links(store: &mut Store, source: &Arc<dyn Source>) -> Result<()> {
     let links: Vec<usize> = (0..store.records.len())
         .filter(|&at| {
             let record = &store.records[at];
