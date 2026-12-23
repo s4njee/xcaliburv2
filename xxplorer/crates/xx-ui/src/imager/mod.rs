@@ -1631,7 +1631,8 @@ mod tests {
         };
         let (view, cx) = open(start, cx);
         view.update(cx, |view, cx| {
-            assert_eq!(view.picked().unwrap().contents(), "Photos (28 GB)");
+            let photos = format!("Photos ({})", format_size(28 * GB));
+            assert_eq!(view.picked().unwrap().contents(), photos);
             assert!(view.confirm.take().is_some());
             // Closed: it doesn't come back by itself.
             view.look(cx);
