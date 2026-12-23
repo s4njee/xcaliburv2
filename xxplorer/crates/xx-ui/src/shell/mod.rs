@@ -31,7 +31,6 @@ pub(crate) use mutations::{AcceptFileOperation, CONTEXT as FORM_CONTEXT};
 pub(crate) use mutations::{cloud_note, locked_note, rename_finished, trash_changed, undo_notice};
 mod computer;
 pub(crate) use computer::tilde;
-#[cfg(target_os = "linux")]
 pub(crate) use network::remote_folder_changed;
 pub(crate) use network::{own_mounts, unmounted_share};
 mod gallery;
@@ -722,7 +721,6 @@ impl Shell {
             cx.observe_global::<crate::volumes::Volumes>(Self::volumes_changed)
                 .detach();
         }
-        #[cfg(target_os = "linux")]
         Self::observe_remote_changes(cx);
         Self::observe_drafts(cx);
         if attached {

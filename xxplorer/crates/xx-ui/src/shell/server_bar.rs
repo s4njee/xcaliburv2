@@ -72,6 +72,18 @@ impl Shell {
         self.server_bar = Some(ServerBar { host, info });
     }
 
+    /// What copies onto and off an SFTP folder use: xs where the server has it, and SFTP
+    /// otherwise and until that is known.
+    fn copies_with(&self, bar: &ServerBar) -> &'static str {
+        if bar.info.protocol != "SFTP" || bar.info.backend != Backend::Xxplorer {
+            return "";
+        }
+        match xx_sys::network::xs::remote_of(&self.location) {
+            Some(_) => " · copies use xs",
+            None => " · copies use SFTP",
+        }
+    }
+
     pub(super) fn render_server_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let bar = self.server_bar.as_ref()?;
         let p = crate::theme::palette(cx);
@@ -105,7 +117,11 @@ impl Shell {
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(bar.host.clone()),
                         )
-                        .child(div().truncate().child(bar.rest())),
+                        .child(div().truncate().child(format!(
+                            "{}{}",
+                            bar.rest(),
+                            self.copies_with(bar)
+                        ))),
                 )
                 .when(bar.can_connect_as(), |d| {
                     d.child(

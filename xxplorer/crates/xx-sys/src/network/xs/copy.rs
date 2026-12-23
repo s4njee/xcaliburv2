@@ -1,6 +1,7 @@
 //! Copies onto and off xs mounts run as xs transfers: the `xs` program, over the browse
 //! session's ssh connection, rather than the job engine reading through FUSE (an xs mount is
-//! read-only, and a transfer is several times faster than one FUSE read at a time).
+//! read-only, and a transfer is several times faster than one FUSE read at a time). So do
+//! copies onto and off SFTP mounts of servers that have xs; what xs can't do there, SFTP does.
 //!
 //! `xs -a --ignore-existing` never replaces anything: a name already at the destination is
 //! refused before the copy starts ([`plan`]), and one that turns up meanwhile is left alone.
@@ -32,19 +33,25 @@ pub struct Plan {
     pub remote: Remote,
     /// The items' names, as they will be at the destination.
     pub names: Vec<OsString>,
+    /// The copy as asked for, for SFTP to do instead.
+    pub paths: Vec<PathBuf>,
+    pub folder: PathBuf,
     sources: Vec<OsString>,
     destination: OsString,
 }
 
-/// How a copy of `sources` into `destination` runs: `None` when no xs mount is involved (the
-/// job engine copies it), an xs transfer, or why it can't be done yet.
+/// How a copy of `sources` into `destination` runs: `None` when the job engine copies it (no
+/// xs mount is involved, or an SFTP mount can do what xs can't), an xs transfer, or why it
+/// can't be done yet.
 pub fn plan(sources: &[PathBuf], destination: &Path) -> Option<Result<Plan, String>> {
     let into = remote_of(destination);
     let from: Vec<Option<Remote>> = sources.iter().map(|s| remote_of(s)).collect();
     if into.is_none() && from.iter().all(Option::is_none) {
         return None;
     }
-    Some(plan_with(sources, destination, into, from))
+    let only_xs = (into.iter().chain(from.iter().flatten())).any(|remote| remote.browses);
+    let planned = plan_with(sources, destination, into, from);
+    (only_xs || planned.is_ok()).then_some(planned)
 }
 
 fn plan_with(
@@ -97,6 +104,8 @@ fn plan_with(
             }
             Ok(Plan {
                 direction: Direction::Push,
+                paths: sources.to_vec(),
+                folder: destination.to_path_buf(),
                 destination: directory(spec(&remote, destination)?),
                 sources: sources.iter().map(|s| s.as_os_str().to_owned()).collect(),
                 names,
@@ -115,6 +124,8 @@ fn plan_with(
             };
             Ok(Plan {
                 direction: Direction::Pull,
+                paths: sources.to_vec(),
+                folder: destination.to_path_buf(),
                 sources: sources
                     .iter()
                     .map(|source| spec(&remote, source))
@@ -128,6 +139,21 @@ fn plan_with(
 }
 
 impl Plan {
+    /// SFTP shows the folder, so the job engine could do this copy too.
+    pub fn sftp_can(&self) -> bool {
+        !self.remote.browses
+    }
+
+    /// After a failure: whether SFTP can do the copy instead, because it can reach the folder
+    /// and nothing has arrived. Later copies onto and off this folder use SFTP at once.
+    pub fn leave_to_sftp(&self) -> bool {
+        if !self.sftp_can() {
+            return false;
+        }
+        super::forget(&self.remote.mount);
+        (self.names.iter()).all(|name| self.folder.join(name).symlink_metadata().is_err())
+    }
+
     /// The `xs` command line for the copy.
     pub fn command(&self, program: &Path) -> Command {
         let mut command = Command::new(program);
@@ -347,6 +373,7 @@ mod tests {
                 rsh: "ssh -F /run/x.conf".into(),
                 host: "me@mac.local".into(),
             },
+            browses: true,
         }
     }
 

@@ -696,11 +696,9 @@ enum Work {
         journal: PathBuf,
         resolution: Resolution,
     },
-    /// A copy onto or off an xs mount, as an xs transfer.
-    #[cfg(target_os = "linux")]
+    /// A copy onto or off an xs mount, or the SFTP mount of a server with xs, as an xs transfer.
     Xs(xx_sys::network::xs::copy::Plan),
     /// A transfer that can't run, and why: the card says so.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Refused(String),
 }
 
@@ -744,7 +742,6 @@ enum Message {
     /// How far a disk image is, in percent (MAC-D7).
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     ImageProgress(f32),
-    #[cfg(target_os = "linux")]
     XsProgress(xx_sys::network::xs::copy::Progress),
     Converted(Vec<PathBuf>),
     Finished(anyhow::Result<Option<JobOutcome>>),
@@ -928,9 +925,13 @@ impl Operations {
             self.spawn(id, Work::Refused(why), control, cx);
             return;
         }
-        // Onto or off an xs mount: an xs transfer, or why not.
-        #[cfg(target_os = "linux")]
-        if let Some(plan) = xx_sys::network::xs::copy::plan(&paths, &destination) {
+        // Onto or off an xs mount: an xs transfer, or why not. SFTP folders take plain copies
+        // this way and leave the rest to the job engine.
+        use xx_sys::network::xs::copy;
+        let plain = operation == Transfer::Copy && !duplicate;
+        let plan = copy::plan(&paths, &destination)
+            .filter(|plan| plain || !plan.as_ref().is_ok_and(copy::Plan::sftp_can));
+        if let Some(plan) = plan {
             let work = match plan {
                 Ok(_) if duplicate => Work::Refused("xs folders are read-only for now".into()),
                 Ok(plan) if operation == Transfer::Copy => Work::Xs(plan),
@@ -1456,7 +1457,6 @@ impl Operations {
         let conversion_done = matches!(card.operation, CardOperation::Convert)
             && matches!(message, Message::Finished(_));
         // A copy onto an xs folder wrote on the far side: panes showing it list it again.
-        #[cfg(target_os = "linux")]
         let remote_folder = (matches!(card.operation, CardOperation::Transfer(_))
             && matches!(message, Message::Finished(_))
             && xx_sys::network::xs::remote_of(&card.destination).is_some())
@@ -1609,7 +1609,6 @@ impl Operations {
                     archive::Progress::Publishing => "Publishing archive output".into(),
                 };
             }
-            #[cfg(target_os = "linux")]
             Message::XsProgress(now) => {
                 let State::Running {
                     status, progress, ..
@@ -1928,7 +1927,6 @@ impl Operations {
         if conversion_done {
             self.conversion_finished(id, cx);
         }
-        #[cfg(target_os = "linux")]
         if let Some(folder) = remote_folder {
             crate::shell::remote_folder_changed(folder, cx);
         }
@@ -2303,23 +2301,28 @@ fn run(
     if !matches!(work, Work::Convert { .. }) {
         cloud_fetch::first(&online, control, tx)?;
     }
+    let work = match work {
+        Work::Xs(plan) => match copy_with_xs(&plan, control, tx) {
+            Ok(outcome) => return Ok(outcome),
+            Err(error) if plan.leave_to_sftp() => {
+                tracing::info!("{error:#}; copying over SFTP");
+                Work::New {
+                    paths: plan.paths,
+                    destination: plan.folder,
+                    operation: Transfer::Copy,
+                    duplicate: false,
+                    cleanup: None,
+                }
+            }
+            Err(error) => return Err(error),
+        },
+        work => work,
+    };
     let (mut job, resolution, cleanup) = match work {
         Work::Cloud { action, paths } => {
             return cloud_fetch::run(action, &paths, control, tx);
         }
-        #[cfg(target_os = "linux")]
-        Work::Xs(plan) => {
-            use xx_sys::network::xs::copy;
-            let program =
-                copy::program().ok_or_else(|| anyhow::anyhow!("xs isn't installed here"))?;
-            let copied = copy::run(&plan, &program, &|| control.is_cancelled(), &mut |now| {
-                let _ = tx.try_send(Message::XsProgress(now));
-            })?;
-            return Ok(copied.map(|_| JobOutcome {
-                completed: plan.names.len(),
-                ..JobOutcome::default()
-            }));
-        }
+        Work::Xs(_) => unreachable!("run above"),
         Work::Refused(why) => anyhow::bail!(why),
         Work::DiskImage(request) => {
             #[cfg(target_os = "macos")]
@@ -2558,6 +2561,23 @@ fn run(
         let _ = std::fs::remove_dir(folder);
     }
     Ok(Some(outcome))
+}
+
+/// A copy as an xs transfer. `None`: it was cancelled.
+fn copy_with_xs(
+    plan: &xx_sys::network::xs::copy::Plan,
+    control: &JobControl,
+    tx: &async_channel::Sender<Message>,
+) -> anyhow::Result<Option<JobOutcome>> {
+    use xx_sys::network::xs::copy;
+    let program = copy::program().ok_or_else(|| anyhow::anyhow!("xs isn't installed here"))?;
+    let copied = copy::run(plan, &program, &|| control.is_cancelled(), &mut |now| {
+        let _ = tx.try_send(Message::XsProgress(now));
+    })?;
+    Ok(copied.map(|_| JobOutcome {
+        completed: plan.names.len(),
+        ..JobOutcome::default()
+    }))
 }
 
 /// Whether `path` is an app that is open, which nobody should swap for another.

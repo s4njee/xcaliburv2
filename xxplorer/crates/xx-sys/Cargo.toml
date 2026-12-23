@@ -18,6 +18,9 @@ futures-lite.workspace = true
 percent-encoding.workspace = true
 serde_json.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "process"] }
+# xs folders, and copies onto and off SFTP folders; the names in hosts.toml.
+xs-browse = { path = "../../../xs/rs/xs-browse" }
+x-hosts.workspace = true
 # Disk images and diskutil (MAC-D2, D5, D7).
 plist = "1.10"
 # SFTP sessions: FUSE mounts on Linux, loopback NFS on the Mac.
@@ -32,8 +35,6 @@ gio.workspace = true
 libc.workspace = true
 tempfile.workspace = true
 fuser.workspace = true
-xs-browse = { path = "../../../xs/rs/xs-browse" }
-x-hosts.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "staging"] }
 wl-clipboard-rs.workspace = true
@@ -43,8 +44,6 @@ flate2.workspace = true
 ttf-parser = "0.25"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Paste from another computer (LAB-12): the names in hosts.toml.
-x-hosts.workspace = true
 # Remote folders through a loopback NFS server (MAC-N5, spike D7).
 nessie-nfsserve = "=0.4.4"
 async-trait = "0.1"
@@ -79,8 +78,6 @@ tempfile.workspace = true
 zbus = { workspace = true, features = ["default", "p2p"] }
 # The loopback SFTP test copies onto the mount through the real job engine.
 xx-ops.workspace = true
-# The xs mount test serves a browse session in-process.
-xs-browse = { path = "../../../xs/rs/xs-browse" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Reads back the PDFs that Print… makes.
