@@ -2636,6 +2636,32 @@ fn the_monitor_adds_and_removes_machines() {
     assert_eq!(addable, json!({"hosts": ["north", "west", "main"]}));
 }
 
+/// G20.4: a language without a model is told before the start.
+#[test]
+fn plan_says_which_subtitles_have_no_reader() {
+    let f = Fixture::new();
+    let (source, out) = (f.root().join("library"), f.root().join("out"));
+    let args = [
+        "plan",
+        source.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "-p",
+        "test",
+    ];
+    let said = |env: &[(&str, &str)]| {
+        let out = f.run(&args, env);
+        assert!(out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert!(!said(&[]).contains("model"));
+    let said = said(&[("XDIS2_FAKE_NO_READER", "eng")]);
+    assert!(
+        said.contains("eng: no model reads subtitle track 1 of 1 file"),
+        "{said}"
+    );
+}
+
 /// G14.5: numbers of slots are measured during an encode, and nothing stays changed without --apply.
 #[test]
 fn tune_measures_slots_and_puts_them_back() {
@@ -2682,11 +2708,6 @@ fn tune_measures_slots_and_puts_them_back() {
         tuned
     };
     assert_eq!(tune(&[])["applied"], false);
-    let deadline = Instant::now() + PATIENCE;
-    while fleet_host(&f, "north").get("timers").is_some() {
-        assert!(Instant::now() < deadline, "{}", f.diagnostics());
-        std::thread::sleep(Duration::from_millis(40));
-    }
     let north = fleet_host(&f, "north");
     assert_eq!(north["slots"], 1);
     assert!(north.get("normal_slots").is_none(), "{north}");

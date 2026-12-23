@@ -299,7 +299,11 @@ pub(crate) fn plan(env: &Env, args: &TitleArgs, estimate: bool) -> Result<i32> {
         if estimate && !files.is_empty() {
             print_estimate(env, args, &title, &files)?;
         }
-        wanted.extend(planned.filter(|p| !p.spec.output.exists()).map(need));
+        let planned = planned.filter(|p| !p.spec.output.exists());
+        for warning in crate::readers::warnings(&title.tools, planned.clone().map(|p| &p.spec)) {
+            eprintln!("xdis2: {warning}");
+        }
+        wanted.extend(planned.map(need));
     }
     for warning in crate::space::warnings(env, &args.queue, &wanted) {
         eprintln!("xdis2: {warning}");
@@ -590,6 +594,12 @@ pub(crate) fn add_titles(
         .collect();
     for warning in crate::space::warnings(env, &args.queue, &wanted) {
         eprintln!("xdis2: {warning}");
+    }
+    for (title, planned, _) in &ready {
+        let new = planned.iter().filter(|p| !p.spec.output.exists());
+        for warning in crate::readers::warnings(&title.tools, new.map(|p| &p.spec)) {
+            eprintln!("xdis2: {warning}");
+        }
     }
     for (title, planned, earlier) in ready {
         let about = (title.name.as_str(), title.recipe_text.as_deref());

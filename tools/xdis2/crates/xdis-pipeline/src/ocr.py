@@ -1,6 +1,7 @@
 """Reads a PGS subtitle track into SubRip text, beside it.
 
     ocr.py --language LANG     the code the track will be read as
+    ocr.py --check LANG...     which readers there are for these languages, as JSON
     ocr.py LANG TRACK.sup      writes TRACK.srt, and TRACK.json with the lines that are doubtful
 
 Each subtitle is drawn on its own and split into lines. A neural recogniser (PP-OCR) reads the
@@ -171,12 +172,18 @@ def lines(page):
 
 # --- The two readers ----------------------------------------------------------------------------
 
+def neural_model(language):
+    """The file of its model, or None when there is none for its script."""
+    if language in LATIN | {'eng', 'ara'}:
+        return HOME / {'eng': 'en.onnx', 'ara': 'arabic.onnx'}.get(language, 'latin.onnx')
+
+
 class Neural:
     """PP-OCR's line recogniser: a picture 48 rows high to a score per character and column."""
 
     def __init__(self, language):
-        model = HOME / {'eng': 'en.onnx', 'ara': 'arabic.onnx'}.get(language, 'latin.onnx')
-        if language not in LATIN | {'eng', 'ara'}:
+        model = neural_model(language)
+        if not model:
             raise LookupError(f'no neural model for {language}')
         sys.path.append(str(HOME / 'site-packages'))
         import onnxruntime
@@ -466,7 +473,29 @@ def stamp(milliseconds):
     return f'{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02},{rest:03}'
 
 
+def check(languages):
+    try:
+        done = subprocess.run(['tesseract', '--list-langs'], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, check=True)
+        models = done.stdout.decode(errors='replace').split()
+    except FileNotFoundError:
+        models = None
+    except subprocess.CalledProcessError:  # it has no models at all
+        models = []
+    found = []
+    for language in languages:
+        code = TERMINOLOGY.get(language.lower(), language.lower())
+        model = neural_model(code)
+        found.append(dict(
+            language=language, code=code, tesseract=None if models is None else code in models,
+            neural=model and model.is_file() and (HOME / 'site-packages/onnxruntime').is_dir()))
+    return found
+
+
 def main(arguments):
+    if arguments[0] == '--check':
+        print(json.dumps(check(arguments[1:])))
+        return
     if arguments[0] == '--language':
         code = arguments[1].lower()
         print(TERMINOLOGY.get(code, code))

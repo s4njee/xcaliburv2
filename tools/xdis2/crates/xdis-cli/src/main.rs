@@ -17,6 +17,7 @@ mod migrate;
 mod monitor;
 mod piece;
 mod queue;
+mod readers;
 mod redo;
 mod report;
 mod run;

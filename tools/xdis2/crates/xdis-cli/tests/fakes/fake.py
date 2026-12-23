@@ -12,6 +12,7 @@ Test knobs, from the environment:
   XDIS2_FAKE_FAIL   an encode whose output path contains this fails, with "broken frame"
   XDIS2_FAKE_DELAY  seconds to sleep per progress block of an encode
   XDIS2_FAKE_HOLD   an encode waits after its first progress block until this file exists
+  XDIS2_FAKE_NO_READER  languages without a model to read them
   XDIS2_FAKE_BAD_PIECE  every piece decodes without its sixth frame
 """
 import hashlib
@@ -417,6 +418,11 @@ def mux(args, inputs, out):
 
 
 def ocr(args):
+    if args[:2] == ["-", "--check"]:
+        missing = os.environ.get("XDIS2_FAKE_NO_READER", "").split()
+        print(json.dumps([{"language": code, "code": code, "tesseract": code not in missing,
+                           "neural": True} for code in args[2:]]))
+        return
     if args[1] == "--language":
         if os.environ.get("XDIS2_FAKE_NO_OCR_LANGUAGE"):
             return

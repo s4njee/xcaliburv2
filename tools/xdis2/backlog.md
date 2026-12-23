@@ -498,8 +498,11 @@ would do before.
 - AC: a correction that you make is kept, and used again if the episode is joined again. *Built:* `xdis2 job
   correct`. The ledger keeps it by the source, so every later reading uses it.
 
-**G20.4 Every language of the disc.** P3 · S
+**G20.4 Every language of the disc.** P3 · S · **done 2026-12-23**
 - AC: `plan` says before the start which tracks have no reader model, and the command that gets it.
+- Done, for `add` too, and also when only one of the two readers is there. It asks the machine that it runs on, which
+  should be the coordinator. The names of the packages for Arch, Debian and Fedora are from memory. Test:
+  `plan_says_which_subtitles_have_no_reader`.
 
 ---
 

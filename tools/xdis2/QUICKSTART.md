@@ -89,7 +89,7 @@ You need:
 - SSH from the coordinator to each worker with a key. `ssh workstation1 true` must work without
   asking for a password.
 - VapourSynth (`vspipe`) on every machine. Tesseract on the coordinator, if you want picture
-  subtitles turned into text.
+  subtitles turned into text. `xdis2 plan` says which languages have no model yet, and how to get it.
 - Free disk space on every machine for about four full source files. Use an SSD.
 
 ### 1. Build the programs
