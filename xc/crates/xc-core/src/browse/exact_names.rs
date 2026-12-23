@@ -5,19 +5,12 @@
 //! compares bytes, so look up the stored spelling in the archive's own directory.
 
 use super::source::{Cursor, FileSource, Identity, Source};
-use super::store::{Builder, flag};
-use super::{scan, sevenzip, zip};
+use super::store::{Builder, Store};
+use super::{protected_7z, scan, sevenzip, zip};
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::sync::Arc;
 use unicode_normalization::UnicodeNormalization;
-
-/// An archive's own names and link targets, in the order libarchive gives the members.
-#[derive(Default)]
-pub(crate) struct Directory {
-    names: Vec<String>,
-    links: Vec<String>,
-}
 
 /// Stored spellings by their decomposed form.
 struct Spellings(HashMap<String, VecDeque<String>>);
@@ -50,58 +43,59 @@ impl Spellings {
     }
 }
 
-/// Looks up what libarchive returned. It reads the directory when the first name needs it.
+/// Looks up what libarchive returned. It reads each list when the first name needs it.
 #[derive(Default)]
-pub(crate) struct ExactNames(Option<(Spellings, Spellings)>);
+pub(crate) struct ExactNames {
+    names: Option<Spellings>,
+    links: Option<Spellings>,
+}
 
 impl ExactNames {
-    fn directory(
-        &mut self,
-        read: impl FnOnce() -> Option<Directory>,
-    ) -> &mut (Spellings, Spellings) {
-        self.0.get_or_insert_with(|| {
-            let directory = read().unwrap_or_default();
-            (
-                Spellings::new(directory.names),
-                Spellings::new(directory.links),
-            )
-        })
-    }
-
     /// The stored spelling of a member's name, or `None` to keep `name`.
     pub fn name(
         &mut self,
         name: &[u8],
-        read: impl FnOnce() -> Option<Directory>,
+        read: impl FnOnce() -> Option<Vec<String>>,
     ) -> Option<String> {
-        if name.is_ascii() {
-            return None;
-        }
-        self.directory(read).0.take(std::str::from_utf8(name).ok()?)
+        Self::stored(&mut self.names, name, read)
     }
 
     /// The stored spelling of a symlink's target, or `None` to keep `target`.
     pub fn link(
         &mut self,
         target: &[u8],
-        read: impl FnOnce() -> Option<Directory>,
+        read: impl FnOnce() -> Option<Vec<String>>,
     ) -> Option<String> {
-        if target.is_ascii() {
+        Self::stored(&mut self.links, target, read)
+    }
+
+    fn stored(
+        list: &mut Option<Spellings>,
+        name: &[u8],
+        read: impl FnOnce() -> Option<Vec<String>>,
+    ) -> Option<String> {
+        if name.is_ascii() {
             return None;
         }
-        self.directory(read)
-            .1
-            .take(std::str::from_utf8(target).ok()?)
+        list.get_or_insert_with(|| Spellings::new(read().unwrap_or_default()))
+            .take(std::str::from_utf8(name).ok()?)
     }
 }
 
-/// What a ZIP marks as UTF-8. libarchive leaves the rest alone.
-pub(crate) fn zip_directory(file: &File) -> Option<Directory> {
-    // Read by position: libarchive is reading through the same open file.
-    let source: Arc<dyn Source> = Arc::new(FileSource {
+fn source(file: &File) -> Option<FileSource> {
+    // It reads by position: libarchive is reading through the same open file.
+    Some(FileSource {
         file: file.try_clone().ok()?,
         identity: Identity::of(file).ok()?,
-    });
+    })
+}
+
+fn utf8(bytes: &[u8]) -> Option<String> {
+    String::from_utf8(bytes.to_vec()).ok()
+}
+
+/// The directory of a ZIP, in the order of the members' data, as libarchive reads them.
+fn zip_store(source: &Arc<dyn Source>) -> Option<Store> {
     let len = source.len();
     let mut builder = Builder::default();
     zip::scan(
@@ -112,38 +106,76 @@ pub(crate) fn zip_directory(file: &File) -> Option<Directory> {
     )
     .ok()?;
     let mut store = builder.finish();
+    store.records.sort_by_key(|record| record.header);
+    Some(store)
+}
+
+pub(crate) fn zip_names(file: &File) -> Option<Vec<String>> {
+    let store = zip_store(&(Arc::new(source(file)?) as _))?;
+    let names = store.records.iter().map(|record| store.name(record));
+    Some(names.filter_map(utf8).collect())
+}
+
+pub(crate) fn zip_links(file: &File) -> Option<Vec<String>> {
+    let source: Arc<dyn Source> = Arc::new(source(file)?);
+    let mut store = zip_store(&source)?;
     // A damaged link is reported when libarchive gets to it.
     let _ = scan::zip_links(&mut store, &source);
-    let mut records: Vec<_> = store
-        .records
-        .iter()
-        .filter(|record| record.has(flag::UTF8))
-        .collect();
-    records.sort_by_key(|record| record.header);
-    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).ok();
-    Some(Directory {
-        names: records
-            .iter()
-            .filter_map(|record| text(store.name(record)))
-            .collect(),
-        links: records
-            .iter()
-            .filter_map(|record| text(store.link(record)?))
-            .collect(),
-    })
+    let links = store.records.iter().filter_map(|record| store.link(record));
+    Some(links.filter_map(utf8).collect())
 }
 
-/// The names in a 7z archive. libarchive gives its link targets as they are.
-pub(crate) fn seven_zip_directory(source: &dyn Source) -> Option<Directory> {
-    Some(Directory {
-        names: sevenzip::names(source)?,
-        links: Vec::new(),
-    })
+pub(crate) fn seven_zip_names(source: &dyn Source) -> Option<Vec<String>> {
+    sevenzip::names(source)
 }
 
-pub(crate) fn seven_zip_file_directory(file: &File) -> Option<Directory> {
-    seven_zip_directory(&FileSource {
-        file: file.try_clone().ok()?,
-        identity: Identity::of(file).ok()?,
-    })
+pub(crate) fn seven_zip_links(source: &dyn Source) -> Option<Vec<String>> {
+    let links = protected_7z::links(source).ok()?;
+    Some(links.iter().filter_map(|link| utf8(link)).collect())
+}
+
+pub(crate) fn seven_zip_file_names(file: &File) -> Option<Vec<String>> {
+    seven_zip_names(&source(file)?)
+}
+
+pub(crate) fn seven_zip_file_links(file: &File) -> Option<Vec<String>> {
+    seven_zip_links(&source(file)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::job::{Create, Engine, Request};
+
+    #[test]
+    fn links_are_read_as_the_archive_stores_them() {
+        // Not every libarchive changes link targets, so check the lists themselves.
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("s");
+        std::fs::create_dir(&root).unwrap();
+        for (name, target) in [("a", "caf\u{e9}"), ("c", "nai\u{308}ve"), ("d", "plain")] {
+            std::os::unix::fs::symlink(target, root.join(name)).unwrap();
+        }
+        std::fs::write(root.join("b"), "between the links").unwrap();
+        std::fs::write(root.join("empty"), "").unwrap();
+        for (format, read) in [
+            (crate::archive::Format::Zip, zip_links as fn(&File) -> _),
+            (crate::archive::Format::SevenZip, seven_zip_file_links),
+        ] {
+            let archive = temp.path().join(format!("{format:?}"));
+            Engine::new()
+                .run(Request::Create(Create {
+                    archive: archive.clone(),
+                    sources: vec![root.clone()],
+                    format: Some(format),
+                    level: None,
+                    overwrite: false,
+                }))
+                .into_outcome()
+                .unwrap();
+            let mut links: Vec<String> = read(&File::open(&archive).unwrap()).unwrap();
+            links.sort();
+            assert_eq!(links, ["caf\u{e9}", "nai\u{308}ve", "plain"], "{format:?}");
+        }
+    }
 }

@@ -1,8 +1,6 @@
 //! Thin libarchive adapter for ZIP, 7z, and RAR. Disk extraction stays in Rust.
 use crate::browse::Source;
-use crate::browse::exact_names::{
-    ExactNames, seven_zip_directory, seven_zip_file_directory, zip_directory,
-};
+use crate::browse::exact_names::{self, ExactNames};
 use crate::entry::{Entry, Kind, Source as InputSource};
 use crate::error::{Context, Result, fail, require};
 use crate::progress::Progress;
@@ -612,7 +610,7 @@ pub(crate) fn scan(
                 .or_else(|| bytes(archive_entry_pathname(raw)))
                 .ok_or_else(|| Error::corrupt("missing archive member name"))?;
             let stored = (format == Format::SevenZip)
-                .then(|| exact.name(name, || seven_zip_directory(source)))
+                .then(|| exact.name(name, || exact_names::seven_zip_names(source)))
                 .flatten();
             let name = stored.as_deref().map_or(name, str::as_bytes);
             let kind = if let Some(target) =
@@ -623,11 +621,19 @@ pub(crate) fn scan(
                 match archive_entry_filetype(raw) {
                     libc::S_IFREG => Kind::File,
                     libc::S_IFDIR => Kind::Directory,
-                    libc::S_IFLNK => Kind::Symlink(
-                        path(archive_entry_symlink_utf8(raw))
+                    libc::S_IFLNK => {
+                        let target = path(archive_entry_symlink_utf8(raw))
                             .or_else(|| path(archive_entry_symlink(raw)))
-                            .unwrap_or_default(),
-                    ),
+                            .unwrap_or_default();
+                        let stored = (format == Format::SevenZip)
+                            .then(|| {
+                                exact.link(target.as_os_str().as_bytes(), || {
+                                    exact_names::seven_zip_links(source)
+                                })
+                            })
+                            .flatten();
+                        Kind::Symlink(stored.map_or(target, PathBuf::from))
+                    }
                     _ => Kind::Unsupported,
                 }
             };
@@ -801,13 +807,12 @@ pub fn visit(
                 archive_entry_pathname(raw),
             )
             .ok_or_else(|| Error::corrupt("missing archive member name"))?;
-            let directory = || match format {
-                Format::Zip => zip_directory(&file),
-                Format::SevenZip => seven_zip_file_directory(&file),
-                _ => None,
-            };
             let name = exact
-                .name(name.as_os_str().as_bytes(), directory)
+                .name(name.as_os_str().as_bytes(), || match format {
+                    Format::Zip => exact_names::zip_names(&file),
+                    Format::SevenZip => exact_names::seven_zip_file_names(&file),
+                    _ => None,
+                })
                 .map_or(name, PathBuf::from);
             if name.as_os_str().is_empty() {
                 return Err(Error::corrupt("empty archive member name"));
@@ -827,7 +832,11 @@ pub fn visit(
                                 .ok_or_else(|| Error::corrupt("missing symlink target"))?;
                         Kind::Symlink(
                             exact
-                                .link(target.as_os_str().as_bytes(), directory)
+                                .link(target.as_os_str().as_bytes(), || match format {
+                                    Format::Zip => exact_names::zip_links(&file),
+                                    Format::SevenZip => exact_names::seven_zip_file_links(&file),
+                                    _ => None,
+                                })
                                 .map_or(target, PathBuf::from),
                         )
                     }

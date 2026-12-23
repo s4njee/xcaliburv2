@@ -1,4 +1,5 @@
-//! AES decoding for 7z archives whose encryption libarchive cannot read.
+//! AES decoding for 7z archives whose encryption libarchive cannot read, and the link targets
+//! that it changes.
 
 use super::sevenzip::{AES, Headers};
 use super::source::{Cursor, Source};
@@ -6,11 +7,17 @@ use super::store::{Builder, Time, flag, kind};
 use super::{Facts, scan};
 use crate::{Error, ErrorKind, Result};
 use sevenz_rust2::{Archive, ArchiveEntry, BlockDecoder, Password};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 fn open(source: &Arc<dyn Source>, headers: &Headers) -> Result<(Archive, Cursor, Password)> {
     source.check()?;
+    let mut input = Cursor::whole(Arc::clone(source));
+    let (archive, password) = open_input(&mut input, headers)?;
+    Ok((archive, input, password))
+}
+
+fn open_input(input: &mut (impl Read + Seek), headers: &Headers) -> Result<(Archive, Password)> {
     crate::check_interrupt()?;
     let secret = crate::archive_secret::current();
     if headers.encrypted_headers && secret.is_none() {
@@ -25,15 +32,90 @@ fn open(source: &Arc<dyn Source>, headers: &Headers) -> Result<(Archive, Cursor,
         Password::empty()
     };
 
-    let mut input = Cursor::whole(Arc::clone(source));
     let archive = sevenz_rust2::with_limits(
         64 << 20,
         (crate::limits::DECODER_MEMORY / 1024) as usize,
-        || Archive::read(&mut input, &password),
+        || Archive::read(input, &password),
     )
     .map_err(|error| decode_error(error, headers.encrypted_headers && !password.is_empty()))?;
     crate::check_interrupt()?;
-    Ok((archive, input, password))
+    Ok((archive, password))
+}
+
+/// Reads a borrowed source from start to end, for the reader above.
+struct Input<'a> {
+    source: &'a dyn Source,
+    at: u64,
+}
+
+impl Read for Input<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.source.read_at(buf, self.at)?;
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Input<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::Current(by) => self.at.checked_add_signed(by),
+            SeekFrom::End(by) => self.source.len().checked_add_signed(by),
+        };
+        self.at = at.ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+
+const MAX_LINK: u64 = 64 * 1024;
+
+/// The targets of an archive's symlinks as it stores them, in its order. They are members'
+/// contents, so this decodes each block that has one, up to its last.
+pub(super) fn links(source: &dyn Source) -> Result<Vec<Vec<u8>>> {
+    let is_link = |file: &ArchiveEntry| {
+        file.has_windows_attributes
+            && (file.windows_attributes >> 16) & 0o170000 == 0o120000
+            && (1..=MAX_LINK).contains(&file.size)
+    };
+    let headers = super::sevenzip::seven_zip(source)?;
+    let mut input = Input { source, at: 0 };
+    let (archive, password) = open_input(&mut input, &headers)?;
+    let mut left = vec![0usize; archive.blocks.len()];
+    for (file, block) in archive
+        .files
+        .iter()
+        .zip(&archive.stream_map.file_block_index)
+    {
+        if let Some(block) = block.filter(|_| is_link(file)) {
+            left[block] += 1;
+        }
+    }
+    let mut links = Vec::new();
+    for (block, mut left) in left.into_iter().enumerate().filter(|(_, left)| *left > 0) {
+        sevenz_rust2::with_limits(
+            64 << 20,
+            (crate::limits::DECODER_MEMORY / 1024) as usize,
+            || {
+                BlockDecoder::new(1, block, &archive, &password, &mut input).for_each_entries(
+                    &mut |file: &ArchiveEntry, input: &mut dyn Read| {
+                        crate::check_interrupt()?;
+                        if is_link(file) {
+                            let mut target = Vec::new();
+                            input.read_to_end(&mut target)?;
+                            links.push(target);
+                            left -= 1;
+                        } else {
+                            crate::copy(input, &mut io::sink())?;
+                        }
+                        Ok(left > 0)
+                    },
+                )
+            },
+        )
+        .map_err(|error| decode_error(error, !password.is_empty()))?;
+    }
+    Ok(links)
 }
 
 fn decode_error(error: sevenz_rust2::Error, encrypted: bool) -> Error {
