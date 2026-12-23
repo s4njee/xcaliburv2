@@ -11,6 +11,9 @@
 //!     xs -a -e 'xs-helper connect' SRC/ ID:DST/    push to the machine whose ID that is
 //!     xs -a -e 'xs-helper connect' ID:SRC/ DST/    pull from it
 //!
+//!     xs-helper serve [--config FILE] [--port N]   offer folders read-only to media players, as
+//!                                                  ~/.config/xs/serve.toml says (xs/mc.md, xs-access)
+//!
 //! xs runs the remote shell as `RSH HOST PROGRAM --server`, so `connect` gets the peer's ID as HOST.
 //! The listener never runs what the client names: it runs its own `--program`, and only with the
 //! arguments in ALLOWED_ARGUMENTS. The key lives in $XS_HELPER_KEY or ~/.config/xs-helper/secret.key.
@@ -673,6 +676,24 @@ async fn listen(allowed: HashSet<EndpointId>, any: bool, program: PathBuf, port:
     Ok(())
 }
 
+/// Offer the folders in `config` to media players until stopped.
+async fn serve_library(config: Option<PathBuf>, port: Option<u16>) -> Result<()> {
+    let path = match config {
+        Some(path) => path,
+        None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(".config/xs/serve.toml"),
+    };
+    let config = xs_access::server::Config::read(&path).map_err(|why| anyhow!(why))?;
+    let endpoint = make_endpoint(vec![xs_access::ALPN.to_vec()], port).await?;
+    let (roots, clients) = config.offers();
+    eprintln!("xs-helper offers {} to {} known devices as {}", roots.join(", "), clients.len(), endpoint.id());
+    let say = |text| eprintln!("xs-helper: {text}");
+    tokio::select! {
+        () = xs_access::server::serve(&endpoint, config.into(), say) => {}
+        _ = tokio::signal::ctrl_c() => endpoint.close().await,
+    }
+    Ok(())
+}
+
 /// With XS_HELPER_VERBOSE: the path the connection uses (direct, or through a relay) whenever it changes,
 /// so a slow transfer can be told apart from one that never got past the relay.
 async fn report_paths(conn: Connection) {
@@ -835,7 +856,8 @@ async fn connect(peer: EndpointId, command: Vec<String>) -> Result<i32> {
 fn usage() -> ! {
     eprintln!(
         "usage: xs-helper id\n       xs-helper listen (--allow ID ... | --allow-any) [--program PATH] [--port N] [--tcp-port N] [--require-pq]\n       \
-         xs-helper connect ID PROGRAM --server   (as xs's -e 'xs-helper connect')"
+         xs-helper connect ID PROGRAM --server   (as xs's -e 'xs-helper connect')\n       \
+         xs-helper serve [--config FILE] [--port N] [--require-pq]   (folders for media players, from ~/.config/xs/serve.toml)"
     );
     std::process::exit(2);
 }
@@ -870,6 +892,19 @@ async fn main() -> Result<()> {
                 usage();
             }
             listen(allowed, any, program, port, tcp_port).await?;
+        }
+        Some("serve") => {
+            let (mut config, mut port) = (None, None);
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--config" => config = Some(PathBuf::from(rest.next().unwrap_or_else(|| usage()))),
+                    "--port" => port = Some(rest.next().unwrap_or_else(|| usage()).parse().context("--port takes a number")?),
+                    "--require-pq" => REQUIRE_PQ.store(true, std::sync::atomic::Ordering::Relaxed),
+                    _ => usage(),
+                }
+            }
+            serve_library(config, port).await?;
         }
         Some("connect") if args.len() >= 3 => {
             if std::env::var("XS_HELPER_REQUIRE_PQ").is_ok_and(|value| !value.is_empty() && value != "0") {

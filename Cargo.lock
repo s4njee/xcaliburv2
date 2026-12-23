@@ -15019,6 +15019,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "xs-access"
+version = "0.1.0"
+dependencies = [
+ "iroh",
+ "libc",
+ "serde",
+ "tempfile",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "xs-helper",
+ "xs-wire",
+]
+
+[[package]]
 name = "xs-blast"
 version = "0.1.0"
 dependencies = [
@@ -15102,6 +15116,7 @@ dependencies = [
  "noq",
  "rustls",
  "tokio",
+ "xs-access",
  "xs-wire",
 ]
 

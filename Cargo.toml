@@ -35,6 +35,7 @@ members = [
     "xs/benchmarks/crypto-primitives",
     "xs/proto/xsv5-noop",
     "xs/rs",
+    "xs/rs/xs-access",
     "xs/rs/xs-blast",
     "xs/rs/xs-browse",
     "xs/rs/xs-download",
