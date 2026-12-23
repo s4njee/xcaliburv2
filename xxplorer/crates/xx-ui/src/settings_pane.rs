@@ -1848,6 +1848,7 @@ type Found = Rc<RefCell<[usize; Section::ALL.len()]>>;
 #[derive(IntoElement)]
 struct Form {
     layout: FormLayout,
+    rows: Vec<Row>,
     section: Section,
     words: Rc<[String]>,
     found: Found,
@@ -1866,18 +1867,35 @@ impl Form {
             return self;
         }
         self.found.borrow_mut()[self.section as usize] += 1;
-        let mut shown = FormRow::new(row.label, row.control);
-        if let Some(description) = row.description {
-            shown = shown.description(description);
-        }
-        self.layout = self.layout.row(shown);
+        self.rows.push(row);
         self
     }
 }
 
 impl RenderOnce for Form {
-    fn render(self, _: &mut Window, _: &mut gpui::App) -> impl IntoElement {
-        self.layout
+    fn render(self, _: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        let t = *cx.global::<mkit::core::theme::Theme>();
+        self.rows.into_iter().fold(self.layout, |layout, row| {
+            // FormLayout's own description never wraps, and is cut off at the pane's edge. This
+            // one asks for no width, so it can't widen the form, and then fills the column.
+            let description = row.description.map(|text| {
+                div()
+                    .w(px(0.))
+                    .min_w_full()
+                    .whitespace_normal()
+                    .text_size(px(t.typography.caption))
+                    .line_height(px(16.))
+                    .text_color(t.colors.text_muted)
+                    .child(text)
+            });
+            let control = div()
+                .flex()
+                .flex_col()
+                .gap(px(t.spacing.small))
+                .child(row.control)
+                .children(description);
+            layout.row(FormRow::new(row.label, control))
+        })
     }
 }
 
@@ -2029,6 +2047,10 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("Finished downloads", "clear list remove history day quit"),
     ("Toolbar", "downloads button hide show"),
     ("Settings file", "config.toml edit text editor open"),
+    (
+        "Problem report",
+        "diagnostics bug log warnings crash version save",
+    ),
     ("Reset", "defaults restore factory backup"),
     (pick("Dolphin", ""), "import kde dolphinrc migrate settings"),
 ];
@@ -2051,6 +2073,36 @@ fn tilde(path: &std::path::Path) -> String {
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
     }
+}
+
+/// The diagnostics report's text (S41).
+fn report_text(config: Option<&std::path::Path>, theme: String) -> String {
+    let logs = xx_core::logs::folder();
+    let about = [
+        ("Version", format!("{} ({})", crate::VERSION, crate::COMMIT)),
+        (
+            "System",
+            format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        ),
+        ("Theme", theme),
+        (
+            "Crash reports kept",
+            xx_core::logs::crash_reports(&logs).to_string(),
+        ),
+        (
+            "Made",
+            jiff::Zoned::now()
+                .strftime("%Y-%m-%d %H:%M %:z")
+                .to_string(),
+        ),
+    ];
+    let config = config.and_then(|file| std::fs::read_to_string(file).ok());
+    xx_core::diagnostics::report(
+        &about,
+        &config.unwrap_or_default(),
+        &xx_core::logs::read_all(&logs),
+        &xx_core::paths::home(),
+    )
 }
 
 /// The font pickers' option for the theme's own family.
@@ -2172,6 +2224,8 @@ pub struct SettingsPane {
     save_error: Option<String>,
     /// What the last reset did (S40), shown under the section.
     reset_note: Option<String>,
+    /// What became of saving a diagnostics report (S41).
+    report_note: Option<String>,
     /// "Reset All Settings…" was clicked and waits for its confirmation.
     confirm_reset_all: bool,
     /// S15: one view for all folders, as the View menu's "Use these settings for all folders".
@@ -2693,6 +2747,7 @@ impl SettingsPane {
             keyboard: cx.new(crate::keymap_editor::KeymapEditor::new),
             save_error: None,
             reset_note: None,
+            report_note: None,
             confirm_reset_all: false,
             one_view,
             confirm_forget_views: false,
@@ -4560,6 +4615,7 @@ impl SettingsPane {
                 .id(section as usize)
                 .label(section.label())
                 .label_width(120.),
+            rows: Vec::new(),
             section,
             words: self.words.clone(),
             found: self.found.clone(),
@@ -4663,6 +4719,39 @@ impl SettingsPane {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Ask where to, and save a diagnostics report there (S41).
+    fn save_report(&mut self, cx: &mut Context<Self>) {
+        self.report_note = None;
+        cx.notify();
+        let pick = cx.prompt_for_new_path(&xx_desktop::xdg::home(), Some("xxplorer-report.txt"));
+        let config = crate::settings::file(cx);
+        let theme = format!("{:?}", crate::theme::choice(cx));
+        cx.spawn(async move |this, cx| {
+            let saved = match pick.await {
+                Ok(Ok(Some(path))) => {
+                    let write = cx.background_spawn(async move {
+                        let text = report_text(config.as_deref(), theme);
+                        xx_core::logs::write_private(&path, &text).map(|()| path)
+                    });
+                    write.await.map_err(anyhow::Error::from)
+                }
+                Ok(Err(error)) => Err(error),
+                _ => return,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.report_note = Some(match saved {
+                    Ok(path) => format!(
+                        "Saved as {}. Read it before you give it to anyone.",
+                        tilde(&path)
+                    ),
+                    Err(error) => format!("Couldn't save the report: {error}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The Dolphin row's control: its button, then what the last import did.
@@ -5127,6 +5216,7 @@ impl SettingsPane {
                 )
                 .into_any_element()
         };
+        let reporter = cx.entity().downgrade();
         self.form(Section::Advanced)
             .row(
                 Row::new(
@@ -5150,6 +5240,40 @@ impl SettingsPane {
                         ),
                 )
                 .description("What the pane saves. Changes made there apply at once."),
+            )
+            .row(
+                Row::new(
+                    "Problem report",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-save-report".into())
+                                .child(
+                                    Button::new("Save a Diagnostics Report\u{2026}")
+                                        .id(86)
+                                        .size(ButtonSize::Small)
+                                        .variant(Variant::Outline)
+                                        .on_activate(move |_, cx| {
+                                            let _ = reporter
+                                                .update(cx, |this, cx| this.save_report(cx));
+                                        }),
+                                ),
+                        )
+                        .children(self.report_note.clone().map(|note| {
+                            div()
+                                .whitespace_normal()
+                                .text_size(px(12.))
+                                .text_color(p.text_muted)
+                                .child(note)
+                        })),
+                )
+                .description(
+                    "The version, changed settings and warnings, without folders or accounts. Not sent.",
+                ),
             )
             .row(
                 Row::new(
@@ -5303,6 +5427,7 @@ impl SettingsPane {
     fn go(&mut self, section: Section, cx: &mut Context<Self>) {
         if section != self.section {
             self.reset_note = None;
+            self.report_note = None;
             self.confirm_reset_all = false;
         }
         self.section = section;
@@ -5423,7 +5548,7 @@ impl SettingsPane {
     }
 
     /// Why a change wasn't saved and what is wrong with `config.toml`, wrapped to the pane's
-    /// width (FormLayout's helper text doesn't wrap and would widen the form).
+    /// width.
     fn render_problems(&self, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let problem = crate::settings::get(cx)
@@ -5447,8 +5572,6 @@ impl SettingsPane {
 impl Render for SettingsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        // As large as the sections need, or as the window has room for; the section scrolls in a
-        // short one.
         let viewport = window.viewport_size();
         let room = |side: gpui::Pixels| crate::scale::units(side) - 2. * MARGIN;
         let width = WIDTH.min(room(viewport.width));
@@ -5496,16 +5619,15 @@ impl Render for SettingsPane {
                             .child(self.render_header(p, cx).rounded_tr(corner))
                             .child(
                                 div()
-                                    .id("settings-body")
+                                    // Each section scrolls on its own.
+                                    .id(("settings-body", self.section as usize))
                                     .flex_1()
                                     .min_h_0()
                                     .p(px(20.))
                                     .flex()
                                     .flex_col()
                                     .gap(px(16.))
-                                    // Only in too short a window, as a scroll area also clips
-                                    // mkit controls wider than it.
-                                    .when(height < HEIGHT, |d| d.overflow_y_scroll())
+                                    .overflow_y_scroll()
                                     .child(body)
                                     .children(reset)
                                     .child(self.render_problems(cx)),
@@ -5526,7 +5648,7 @@ fn external_tools_note(prefs: &ArchivePrefs) -> &'static str {
     }
 }
 
-/// The dialog's size when the window has room: the tallest section fits unscrolled.
+/// The dialog's size when the window has room. Longer sections scroll.
 const WIDTH: f32 = 840.;
 const HEIGHT: f32 = 640.;
 /// The least room left around it.
@@ -5618,6 +5740,13 @@ mod tests {
             );
             let radii = cx.global::<mkit::core::theme::Theme>().radii;
             assert_eq!(radii.large, 0.);
+        });
+        // The section is longer than the pane, which scrolls to the rest of it.
+        let above = visual.debug_bounds("settings-corners").unwrap().center();
+        visual.simulate_event(gpui::ScrollWheelEvent {
+            position: above,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-300.))),
+            ..Default::default()
         });
         pick_second(visual, "settings-accent");
         visual.read(|cx| {

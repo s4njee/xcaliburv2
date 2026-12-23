@@ -7,6 +7,7 @@ pub mod config;
 pub mod copied;
 pub mod dates;
 pub mod destinations;
+pub mod diagnostics;
 pub mod draft;
 pub mod entry;
 pub mod facet;

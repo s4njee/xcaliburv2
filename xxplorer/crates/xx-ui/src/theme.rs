@@ -730,7 +730,7 @@ pub fn refresh(cx: &mut App) {
 
 /// The theme to paint with: the one set, except that System with the Mac's Increase Contrast
 /// on is High contrast.
-fn choice(cx: &App) -> ThemeChoice {
+pub(crate) fn choice(cx: &App) -> ThemeChoice {
     match crate::settings::theme_choice(cx) {
         ThemeChoice::System if crate::plasma::mac(cx).increase_contrast => {
             ThemeChoice::HighContrast
