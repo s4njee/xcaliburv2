@@ -56,10 +56,20 @@ pub fn read() -> io::Result<Option<(PathBuf, Vec<u8>)>> {
 
 /// `args` with the personal defaults in them, kept for [`args`].
 pub fn expand(args: Vec<OsString>) -> Result<Vec<OsString>, String> {
+    let given = args.clone();
+    let args = crate::places::expand(args)?;
+    let named = args != given;
     if !applies(&args) {
+        if named {
+            set(&args);
+        }
         return Ok(args);
     }
-    let all = merge(args)?;
+    let mut all = merge(args)?;
+    if named && !all.iter().any(|arg| arg == OFF) {
+        // The runs this one starts are not to look for places in them again.
+        all.insert(usize::from(all[0] == "mirror"), OFF.into());
+    }
     set(&all);
     Ok(all)
 }
@@ -76,7 +86,7 @@ fn applies(args: &[OsString]) -> bool {
     let device = |arg: &OsString| arg.as_bytes().starts_with(b"/dev/");
     !args.is_empty()
         && !cli::as_rsync()
-        && !["backup", "diff", "help", "mv", "trash", "undo", crate::backup::KEEPER, crate::trash::KEEPER].iter().any(|command| args[0] == *command)
+        && !["backup", "diff", "help", "mv", "place", "trash", "undo", crate::backup::KEEPER, crate::trash::KEEPER].iter().any(|command| args[0] == *command)
         && !args.iter().take_while(|arg| *arg != "--").any(stop)
         && !crate::download::has_url(args)
         && !args.iter().any(device)

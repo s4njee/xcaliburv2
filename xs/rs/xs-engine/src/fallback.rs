@@ -87,6 +87,16 @@ const XS_ONLY: &[&str] = &[
     "moving",
 ];
 
+/// Whether the argument after `arg` is its value.
+pub fn wants_value(arg: &OsStr) -> bool {
+    let bytes = arg.as_bytes();
+    let more = ["max-delete", "log-file", "link-dest", "compare-dest", "copy-dest", "backup-dir", "suffix", "temp-dir", "partial-dir", "modify-window", "newer-than", "older-than", "skip", "only", "plan", "explain"];
+    match bytes.strip_prefix(b"--") {
+        Some(long) => std::str::from_utf8(long).is_ok_and(|long| LONG_WITH_VALUE.contains(&long) || more.contains(&long)),
+        None => bytes.starts_with(b"-") && bytes.last().is_some_and(|flag| b"efjBMT".contains(flag)),
+    }
+}
+
 /// The arguments to give rsync: `args` without xs's own options, `--progress=json` as
 /// plain `--progress` (refused separately), and `-j` taken out of short-option bundles.
 pub fn rsync_arguments(args: &[OsString]) -> Vec<OsString> {

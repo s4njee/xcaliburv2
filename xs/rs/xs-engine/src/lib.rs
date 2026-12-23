@@ -32,6 +32,7 @@ mod fake_super;
 mod after;
 mod awake;
 mod fallback;
+mod places;
 mod help;
 mod ffi;
 mod filter;
@@ -2337,10 +2338,11 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         // rsync cannot say which build it is.
         cli.fallback = Some(false);
     }
-    if cli.watch_child || cli.mirror || after::asked(cli) || cli.options.trash_request.is_some() {
+    if cli.watch_child || cli.mirror || cli.chosen || after::asked(cli) || cli.options.trash_request.is_some() {
         // rsync knows neither --watch nor a run of only some directories: a watch's run
         // fails instead, and its first run says how to install xs on the peer. Nor does
-        // it have xs mirror's guards or a trash folder.
+        // it have xs mirror's guards or a trash folder. And without --only, --gitignore and
+        // the like it would copy, and delete, more than was asked for.
         cli.fallback = Some(false);
     }
     let list_only = cli.options.list_only;
@@ -2786,6 +2788,7 @@ pub fn main() {
         Some("undo") => Some(trash::undo),
         Some("help") => Some(help::run),
         Some("diff") => Some(diff::run),
+        Some("place") => Some(places::run),
         _ => None,
     };
     if let Some(run) = run {
@@ -3009,6 +3012,7 @@ usage: xs [options] SRC... DEST
        xs trash list|restore|empty DST (xs trash --help)
        xs undo DST (xs undo --help)
        xs diff [options] A B (xs diff --help)
+       xs place add NAME PLACE | list | remove NAME
        xs help examples | xs help OPTION
        xs [download options] HTTP_URL... [DEST]
        xs --download --input-file=LIST [DEST]
@@ -3277,7 +3281,7 @@ mod docs_tests {
         let cmd = x_docs::command(
             "xs",
             "copy files like rsync, faster, over ssh",
-            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
+            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs place add|list|remove\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
             &all,
             Some("SRC... DEST"),
         );

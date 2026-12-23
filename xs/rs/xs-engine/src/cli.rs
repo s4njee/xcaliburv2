@@ -115,6 +115,8 @@ pub struct Cli {
     pub mkpath_given: bool,
     /// `--eject` (`eject`).
     pub eject: bool,
+    /// An option chose files in a way that rsync does not know.
+    pub chosen: bool,
     /// `--then` and `--then-if-changed`: a command for the receiving computer after a copy
     /// without errors, and whether it needs the copy to have changed something.
     pub then: Option<(OsString, bool)>,
@@ -1176,13 +1178,16 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             if name == "gitignore" || name == "no-gitignore" {
                 cli.gitignore = name == "gitignore";
+                cli.chosen |= cli.gitignore;
                 continue;
             }
             if name == "no-git-dir" || name == "git-dir" {
                 cli.no_git_dir = name == "no-git-dir";
+                cli.chosen |= cli.no_git_dir;
                 continue;
             }
             if matches!(name, "skip" | "only" | "newer-than" | "older-than") {
+                cli.chosen = true;
                 let value = match inline {
                     Some(value) => value,
                     None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
