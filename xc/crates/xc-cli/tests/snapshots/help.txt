@@ -1947,6 +1947,8 @@ Options:
           Choose the conflict policy by name, overriding extract.on-conflict [possible values: ask, overwrite, skip, keep-newer, rename, backup]
       --skip-identical
           Leave byte-for-byte identical files untouched, regardless of policy
+      --keep-partial
+          After an error or Ctrl-C, keep what was extracted instead of undoing it
       --no-verify
           Skip digest checks against a detached or embedded manifest
       --keep-mac-metadata
@@ -2068,6 +2070,9 @@ Options:
 
       --skip-identical
           Leave byte-for-byte identical files untouched, regardless of policy
+
+      --keep-partial
+          After an error or Ctrl-C, keep what was extracted instead of undoing it
 
       --no-verify
           Skip digest checks against a detached or embedded manifest

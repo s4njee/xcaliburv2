@@ -26,8 +26,7 @@ warning of kind `refused`. For an archive read from a pipe, only the first is kn
 | … blocks the parent directory | The destination already has a symlink where the archive needs a folder, and it leads outside. |
 | extraction would replace the input archive | An entry has the path of the archive being read. |
 
-The good entries before the first unsafe one have been written by then, unless xc made a new folder
-for the archive: it removes that one again. To see what would happen without writing anything, use
+What was extracted before the first unsafe entry is undone. To see what would happen without writing anything, use
 `xc extract --dry-run`. To extract the rest, leave the unsafe entries out with `--exclude`, or name
 the members you want.
 
@@ -40,8 +39,10 @@ Device nodes, sockets and named pipes are not extracted. xc stops there with sta
   leaves it fails when it is opened, also when a symlink appears after the check.
 - **Nothing is overwritten by default.** An existing file stops the extraction or asks, unless you
   give a policy such as `--overwrite` or `--skip-existing`.
-- **A file is replaced only by a complete one.** With `--overwrite`, the new file is written under a
-  private name and then renamed over yours.
+- **All or nothing.** Files are written in a private folder, `.xc-extract-…`, and moved into place
+  when they are complete. After an error or Ctrl-C the destination is as it was before, replaced
+  files included. After a crash, the next `xc extract` to the same destination puts that right.
+  `--keep-partial` keeps what was extracted.
 - **Archive bombs are stopped.** The files may be at most 1,000 times the archive's size once past
   1 GiB, and no more than the destination has free, with at most 1,000,000 members and 256 levels of
   folders. `--max-ratio`, `--max-entries`, `--max-depth` and `--max-size` change the limits.
@@ -55,10 +56,9 @@ Device nodes, sockets and named pipes are not extracted. xc stops there with sta
 
 - **Safe names do not make safe contents.** An executable in the archive can still do harm when you
   run it.
-- **Damage can be found late.** In a `.tar.gz` the checksum comes at the end, so files before it have
-  been written, and with `--overwrite` have replaced yours. `xc test` first finds that out, and a
-  [manifest](manifest.md#verifying-during-extraction) lets xc check each file before it takes its
-  place.
+- **Not every disk can undo.** FAT and exFAT renumber their files, some network drives have no
+  locks, and in some folders you may only write below. xc extracts there all the same, and keeps what it wrote before an
+  error.
 - **It says nothing about who made the archive.** Check the signature with `xc verify --key`.
 - **It is not a sandbox.** Archives are read in the same process, some with C libraries. A fault in
   one could do what you can do. Apps can use the [worker process](worker.md) to survive a crash and to

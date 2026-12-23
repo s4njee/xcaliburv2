@@ -17,6 +17,8 @@ pub struct Diagnostic {
     pub error: Error,
     hint: Option<String>,
     interruption: Option<String>,
+    /// What the command had written is gone again.
+    pub undone: bool,
 }
 
 impl From<Error> for Diagnostic {
@@ -25,6 +27,7 @@ impl From<Error> for Diagnostic {
             error,
             hint: None,
             interruption: None,
+            undone: false,
         }
     }
 }
@@ -41,6 +44,7 @@ impl Diagnostic {
             error,
             hint: Some(hint.into()),
             interruption: None,
+            undone: false,
         }
     }
 
@@ -49,7 +53,16 @@ impl Diagnostic {
             error,
             hint: None,
             interruption: Some(message),
+            undone: false,
         }
+    }
+
+    /// Say after the hint, if there is one, that the command left nothing behind.
+    pub fn after_undo(mut self, note: &str) -> Self {
+        let hint = self.hint.take();
+        let hint = hint.or_else(|| self.error.suggestion().map(str::to_owned));
+        self.hint = Some(hint.map_or_else(|| note.to_owned(), |hint| format!("{hint} {note}")));
+        self
     }
 
     pub fn report_interruption(&self) {

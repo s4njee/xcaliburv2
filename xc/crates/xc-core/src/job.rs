@@ -125,6 +125,9 @@ pub struct ExtractOptions<'a> {
     pub decision: Option<&'a mut RestoreDecision<'a>>,
     /// Used instead of a question when the request's limits ask.
     pub limit_prompt: Option<&'a mut LimitPrompt<'a>>,
+    /// Undo everything when the extraction fails or is cancelled, and set this when that is done.
+    /// It stays unset where the destination cannot hold an undo journal.
+    pub undo: Option<Arc<AtomicBool>>,
 }
 
 #[doc(hidden)]
@@ -138,7 +141,7 @@ pub struct ExtractSummary {
     pub backed_up: usize,
 }
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -609,6 +612,7 @@ pub fn extract_frontend(
         &request.destination,
         Selection {
             report_restored: true,
+            undoable: options.undo.is_some(),
             ..request.into()
         },
         progress,
@@ -739,6 +743,12 @@ fn restore_selection(
         report_restored: true,
         limits: request.limits,
         publication,
+        // The caller of a bounded one cleans up its own destination.
+        undoable: frontend
+            .as_ref()
+            .map_or(!bounded && !request.keep_going, |options| {
+                options.undo.is_some()
+            }),
         ..Selection::default()
     };
     restore_entries(
@@ -1349,6 +1359,8 @@ struct Selection<'a> {
     limits: Limits,
     skip_root_marker: bool,
     publication: Option<ExtractPublication>,
+    /// Without a publication mode: undo everything on failure, where the destination allows it.
+    undoable: bool,
 }
 
 impl<'a> From<&'a Extract> for Selection<'a> {
@@ -1362,6 +1374,7 @@ impl<'a> From<&'a Extract> for Selection<'a> {
             limits: request.limits,
             skip_root_marker: false,
             publication: None,
+            undoable: !request.keep_going,
         }
     }
 }
@@ -1512,6 +1525,8 @@ fn restore_entries(
     let fail = selection.conflicts == OnConflict::Fail;
     let mut extractor = if selection.publication.is_some() {
         Extractor::transactional(destination, !fail, selection.strip)?
+    } else if selection.undoable {
+        Extractor::undoable(destination, !fail, selection.strip)?
     } else {
         fs::create_dir_all(destination)?;
         Extractor::new(destination, !fail, false, selection.strip)?
@@ -1681,11 +1696,21 @@ fn restore_entries(
         }
         Ok(())
     });
+    let undone = frontend.as_ref().and_then(|options| options.undo.clone());
+    let undo =
+        |extractor: &mut Extractor, error: Error, ledger: &mut Ledger| match extractor.rollback() {
+            Ok(false) => error,
+            Ok(true) => {
+                ledger.restored_bytes = 0;
+                if let Some(undone) = &undone {
+                    undone.store(true, Ordering::Relaxed);
+                }
+                error
+            }
+            Err(failed) => failed.context(format!("rolling back extraction after {error}")),
+        };
     if let Err(error) = result {
-        extractor
-            .rollback()
-            .with_context(|| format!("rolling back extraction after {error}"))?;
-        return Err(error);
+        return Err(undo(&mut extractor, error, ledger));
     }
     if selection.publication == Some(ExtractPublication::Transactional) && !ledger.failed.is_empty()
     {
@@ -1696,7 +1721,9 @@ fn restore_entries(
     if extractor.has_deferred_work() {
         progress.phase(Phase::FinishingExtraction);
     }
-    extractor.finish()?;
+    if let Err(error) = extractor.complete() {
+        return Err(undo(&mut extractor, error, ledger));
+    }
     if entries > 0 {
         ledger.wrote(destination);
     }

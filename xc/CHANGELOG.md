@@ -65,6 +65,9 @@ New options for `xc create`:
 
 New elsewhere:
 
+- **`xc extract` is all or nothing.** After an error, Ctrl-C or a crash, the destination goes back to
+  what it was, replaced files included. Use `--keep-partial` in scripts that count on partial results.
+  Engine `Extract` jobs do the same unless they keep going.
 - `xc extract` names every unsafe entry of an archive and why it is refused, not just the first.
   [Extracting safely](docs/security.md) tells what xc protects you from.
 - `--exclude` takes names such as `../x` and `/etc/passwd`, so that the rest can be extracted.

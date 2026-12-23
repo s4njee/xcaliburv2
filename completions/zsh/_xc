@@ -1004,6 +1004,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--rename[Keep both versions, naming the incoming file like a (2).txt]' \
 '--backup[Replace existing files after saving them under a name like a.txt~]' \
 '--skip-identical[Leave byte-for-byte identical files untouched, regardless of policy]' \
+'(--dry-run)--keep-partial[After an error or Ctrl-C, keep what was extracted instead of undoing it]' \
 '--no-verify[Skip digest checks against a detached or embedded manifest]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
@@ -1062,6 +1063,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--rename[Keep both versions, naming the incoming file like a (2).txt]' \
 '--backup[Replace existing files after saving them under a name like a.txt~]' \
 '--skip-identical[Leave byte-for-byte identical files untouched, regardless of policy]' \
+'(--dry-run)--keep-partial[After an error or Ctrl-C, keep what was extracted instead of undoing it]' \
 '--no-verify[Skip digest checks against a detached or embedded manifest]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \

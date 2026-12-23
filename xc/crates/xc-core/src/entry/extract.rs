@@ -57,6 +57,29 @@ pub fn check_symlink(path: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The real path of a destination that may not exist yet.
+fn resolve(root: &Path) -> Result<PathBuf> {
+    let missing = |path: &Path| matches!(path.symlink_metadata(), Err(error) if error.kind() == io::ErrorKind::NotFound);
+    let full = std::path::absolute(root)?;
+    let existing = full
+        .ancestors()
+        .find(|path| !missing(path))
+        .unwrap_or(&full);
+    let rest = full.strip_prefix(existing).expect("an ancestor");
+    if rest.components().any(|part| part == Component::ParentDir) {
+        // Only the folders themselves can tell where it leads.
+        fs::create_dir_all(&full)?;
+        return Ok(fs::canonicalize(&full)?);
+    }
+    let existing = fs::canonicalize(existing)
+        .with_context(|| format!("opening extraction directory {}", existing.display()))?;
+    Ok(if rest.as_os_str().is_empty() {
+        existing
+    } else {
+        existing.join(rest)
+    })
+}
+
 pub struct Extractor {
     root: Destination,
     policy: ExtractPolicy,
@@ -549,11 +572,27 @@ impl Extractor {
         Ok(extractor)
     }
 
-    pub(crate) fn rollback(&mut self) -> Result<()> {
-        if let Some(transaction) = self.transaction.take() {
-            transaction.abort()?;
+    /// Like [`Self::transactional`], for a destination that others may be extracting to. Where no
+    /// journal can be kept, extract without one.
+    pub(crate) fn undoable(root: &Path, overwrite: bool, strip: usize) -> Result<Self> {
+        let resolved = resolve(root)?;
+        let mut transaction = Transaction::begin_shared(&resolved)?;
+        match &mut transaction {
+            Some(transaction) => transaction.create_destination()?,
+            None => fs::create_dir_all(root)?,
         }
-        Ok(())
+        let mut extractor = Self::new(&resolved, overwrite, false, strip)?;
+        extractor.transaction = transaction;
+        Ok(extractor)
+    }
+
+    /// Undo everything, and tell whether that was possible.
+    pub(crate) fn rollback(&mut self) -> Result<bool> {
+        let Some(transaction) = self.transaction.take() else {
+            return Ok(false);
+        };
+        transaction.abort()?;
+        Ok(true)
     }
 
     pub(crate) fn commit_member(&mut self) -> Result<()> {
@@ -993,7 +1032,7 @@ impl Extractor {
             self.forget_links(path);
             let parents = self.place_parents(crate::parent_of(path));
             at_destination(parents, visible, operation)?;
-            if target_is_ready && self.try_hardlink(path, target, existing.as_ref())? {
+            if target_is_ready && self.try_hardlink(path, target, existing.as_ref(), None)? {
                 self.record_published_file(path);
             } else {
                 self.links.push(DeferredLink {
@@ -1066,6 +1105,8 @@ impl Extractor {
             }
             return Ok(ExtractOutcome::default());
         }
+        // A transaction trades the two files once the new one is complete.
+        let swap = self.transaction.is_some() && replace_file;
         let mut in_place = false;
         if let Some(ref existing) = existing {
             let old_dir = existing.is_dir();
@@ -1167,8 +1208,11 @@ impl Extractor {
                 } else {
                     let replace_empty =
                         !self.policy.gnu && self.policy.existing == Existing::Replace;
-                    let result =
-                        self.unlink(path, old_dir && (replace_directory || replace_empty), false);
+                    let result = if swap {
+                        Ok(())
+                    } else {
+                        self.unlink(path, old_dir && (replace_directory || replace_empty), false)
+                    };
                     if let Err(error) = result {
                         let error = if self.policy.gnu
                             && old_dir
@@ -1226,7 +1270,11 @@ impl Extractor {
                 result?;
                 if let (Some(transaction), Some(slot)) = (&mut self.transaction, slot) {
                     crate::check_interrupt()?;
-                    transaction.publish_file(&slot, path)?;
+                    if swap {
+                        transaction.replace_file(&slot, path)?;
+                    } else {
+                        transaction.publish_file(&slot, path)?;
+                    }
                 }
                 self.record_published_file(path);
             }
@@ -1247,7 +1295,7 @@ impl Extractor {
             Kind::Hardlink(_) => {
                 let target = hardlink.expect("prevalidated hardlink target");
                 self.forget_links(path);
-                if !self.try_hardlink(path, &target, None)? {
+                if !self.try_hardlink(path, &target, None, data.extraction_digest())? {
                     self.links.push(DeferredLink {
                         path: path.to_owned(),
                         target,
@@ -1398,6 +1446,7 @@ impl Extractor {
         path: &Path,
         target: &Path,
         original: Option<&Metadata>,
+        digest: Option<&ExtractionDigest>,
     ) -> Result<bool> {
         match self.root.symlink_metadata(target) {
             Ok(metadata) => require!(
@@ -1417,7 +1466,7 @@ impl Extractor {
             if let Some(original) = original {
                 transaction.save(path, original.is_dir())?;
             }
-            transaction.publish_hardlink(target, path)?;
+            transaction.publish_hardlink(target, path, digest)?;
         } else if let (Some(original), Destination::Confined(root)) = (original, &self.root) {
             let parent = self.root.open_dir(crate::parent_of(path))?;
             let workspace = Replacement::new(parent)?;
@@ -1601,18 +1650,20 @@ impl Extractor {
     }
 
     pub fn finish(mut self) -> Result<()> {
-        if let Err(error) = self.finish_entries() {
+        if let Err(error) = self.complete() {
             self.rollback()
                 .with_context(|| format!("rolling back extraction after {error}"))?;
             return Err(error);
         }
-        if let Some(mut transaction) = self.transaction.take()
-            && let Err(error) = transaction.commit()
-        {
-            transaction
-                .abort()
-                .with_context(|| format!("rolling back extraction after {error}"))?;
-            return Err(error);
+        Ok(())
+    }
+
+    /// Finish, but leave it to the caller to roll back after an error.
+    pub(crate) fn complete(&mut self) -> Result<()> {
+        self.finish_entries()?;
+        if let Some(transaction) = &mut self.transaction {
+            transaction.commit()?;
+            self.transaction = None;
         }
         Ok(())
     }
@@ -1630,7 +1681,7 @@ impl Extractor {
             for link in std::mem::take(&mut self.links) {
                 crate::check_interrupt()?;
                 if !unresolved.contains(&link.target)
-                    && self.try_hardlink(&link.path, &link.target, link.original.as_ref())?
+                    && self.try_hardlink(&link.path, &link.target, link.original.as_ref(), None)?
                 {
                     unresolved.remove(&link.path);
                 } else {

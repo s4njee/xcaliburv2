@@ -540,6 +540,9 @@ enum Action {
         /// Leave byte-for-byte identical files untouched, regardless of policy.
         #[arg(long)]
         skip_identical: bool,
+        /// After an error or Ctrl-C, keep what was extracted instead of undoing it.
+        #[arg(long, conflicts_with = "dry_run")]
+        keep_partial: bool,
         /// Skip digest checks against a detached or embedded manifest.
         #[arg(long)]
         no_verify: bool,
@@ -1455,6 +1458,7 @@ fn run(cli: Cli) -> Result<()> {
             here,
             conflict,
             skip_identical,
+            keep_partial,
             no_verify,
             keep_mac_metadata,
             size_hint,
@@ -1481,6 +1485,7 @@ fn run(cli: Cli) -> Result<()> {
                     skip_identical,
                     size_hint,
                     verify_manifest: !no_verify,
+                    undo: (!keep_partial).then(Default::default),
                     ..Default::default()
                 };
                 let request = job::Extract {

@@ -211,6 +211,13 @@ member before publication and rolls back an unfinished member. Preflight
 reports the peak staged payload in either mode. Stage space and output space
 refer to the same bytes when a member is published by rename.
 
+Plain `Extract` and `ExtractSelected` jobs are undone after a failure or a cancel in the same way,
+unless `keep_going` is set. Their staging folder is inside the destination, or beside the first
+folder that the job has to make. Several of them can work in one destination at a time: each undoes
+only what it wrote, and the next one cleans up after one that was killed. Where the destination
+cannot hold a journal, because it is FAT or exFAT, has no locks, or only folders below it are
+writable, the job runs without one and keeps what it wrote before a failure.
+
 The request's `limits` apply to a planned extraction too. A plan does not
 check them. Passing one while extracting rolls the job back.
 

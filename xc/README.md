@@ -81,6 +81,7 @@ line, tested option by option against the real thing.
 | Existing files on extract | replaced by default (GNU tar) | **kept by default**; `--overwrite` to replace |
 | Extraction safety | varies by tool | **confined to the destination**: unsafe paths and link targets are refused and named, and destination symlinks are not followed outside the root ([how](docs/security.md)) |
 | Failed or cancelled create | `tar -cf` leaves a partial archive behind | **published only when complete**, through a same-directory temp file; an existing archive survives |
+| Failed or cancelled extract | leaves what was written | **undone**, replaced files included; `--keep-partial` keeps it |
 | Pipes | tar only | tar family reads stdin and writes stdout; ZIP, 7z and RAR can be **written** to stdout |
 
 ## Quick start
@@ -237,6 +238,10 @@ When a manifest is available, `xc extract` checks each restored file's digests b
 It prefers the `.manifest` beside the archive and falls back to an embedded tar.zst manifest.
 A failed check leaves the existing file in place. Use `--no-verify` to skip these checks.
 [Verification during extraction](docs/manifest.md#verifying-during-extraction)
+
+An extraction that fails or is stopped is undone: the destination is as it was before, replaced
+files included. `--keep-partial` keeps what was extracted, as from a damaged archive. Replaced files
+take up space until the extraction is complete. [How that works](docs/security.md#how-it-is-enforced)
 
 `xc extract` stops archive bombs by default. The files may be at most 1,000 times the archive's
 size once past 1 GiB, and no more than the destination has free; the archive may hold at most

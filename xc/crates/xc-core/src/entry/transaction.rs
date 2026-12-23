@@ -3,6 +3,7 @@
 //! backwards, including when a prior process stopped mid-extraction.
 
 use crate::error::Context;
+use crate::manifest::ExtractionDigest;
 use crate::{Error, ErrorKind, Result};
 use cap_std::ambient_authority;
 use cap_std::fs::{
@@ -18,6 +19,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 const PREFIX: &str = ".xc-extract-";
 const LOG: &str = "undo.jsonl";
@@ -113,6 +115,13 @@ enum Undo {
         backup: Name,
         id: Identity,
     },
+    /// The new file and the one it replaces trade places.
+    Swapped {
+        path: Name,
+        slot: Name,
+        old: Identity,
+        new: Identity,
+    },
     Checkpoint,
     DirectoryMetadata {
         path: Name,
@@ -120,6 +129,16 @@ enum Undo {
         mode: u32,
         times: DirectoryTimes,
     },
+}
+
+/// What to do about another extraction's journal for the same destination.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Found {
+    Refuse,
+    /// Undo it, or fail if that extraction is still running.
+    Recover,
+    /// Undo it, unless that extraction is still running.
+    RecoverIdle,
 }
 
 pub(super) struct Transaction {
@@ -136,9 +155,49 @@ pub(super) struct Transaction {
     closed: bool,
     root_times: Option<DirectoryTimes>,
     root_id: Option<Identity>,
+    /// The folder of the last entry, reached through the checked destination, and its path from
+    /// the anchor. Opening every folder on the way again took most of the time with small files.
+    parent: Option<(PathBuf, Rc<Dir>)>,
+    /// The folder whose times were recorded last.
+    last_recorded: Option<Identity>,
 }
 
 impl Transaction {
+    /// Begin where other extractions may be at work in the same place, as when a script unpacks
+    /// several archives at once. First undo what a killed one left. `None` when this destination
+    /// cannot hold a journal that a later run could trust.
+    pub(super) fn begin_shared(destination: &Path) -> Result<Option<Self>> {
+        // Stage inside the destination. Its parent can belong to someone else, or be another mount.
+        let Some(anchor_path) = destination.ancestors().find(|path| path.is_dir()) else {
+            return Ok(None);
+        };
+        let anchor = Dir::open_ambient_dir(anchor_path, ambient_authority())?;
+        let (mut root_times, mut root_id) = (None, None);
+        if anchor_path == destination {
+            let metadata = anchor.dir_metadata()?;
+            root_times = Some(DirectoryTimes::read(&metadata));
+            root_id = Some(Identity::read(&metadata));
+        }
+        let gate = open_directory(&anchor, Path::new("."))?;
+        if let Err(error) = flock(&gate, FlockOperation::LockExclusive) {
+            return if no_journal(&error.into()) {
+                Ok(None)
+            } else {
+                Err(io::Error::from(error).into())
+            };
+        }
+        Self::scan(destination, Found::RecoverIdle)?;
+        // Undoing a killed run also restored the times.
+        if let Some(times) = &mut root_times {
+            *times = DirectoryTimes::read(&anchor.dir_metadata()?);
+        }
+        match Self::open(destination, anchor_path, anchor, root_times, root_id) {
+            Ok(transaction) => Ok(Some(transaction)),
+            Err(error) if error.downcast_ref::<io::Error>().is_some_and(no_journal) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(super) fn begin(destination: &Path) -> Result<Self> {
         let anchor_path = destination
             .ancestors()
@@ -168,7 +227,18 @@ impl Transaction {
         let gate = open_directory(&anchor, Path::new("."))?;
         // Serialize the check and creation of new journals under this anchor.
         flock(&gate, FlockOperation::LockExclusive).map_err(io::Error::from)?;
-        Self::scan(destination, false)?;
+        Self::scan(destination, Found::Refuse)?;
+        Self::open(destination, anchor_path, anchor, root_times, root_id)
+    }
+
+    /// Create the staging folder and its journal. The caller holds the gate.
+    fn open(
+        destination: &Path,
+        anchor_path: &Path,
+        anchor: Dir,
+        root_times: Option<DirectoryTimes>,
+        root_id: Option<Identity>,
+    ) -> Result<Self> {
         let directory = tempfile::Builder::new()
             .prefix(PREFIX)
             .permissions(fs::Permissions::from_mode(0o700))
@@ -181,6 +251,10 @@ impl Transaction {
         let lock = open_directory(&anchor, Path::new(&stage_name))?;
         flock(&lock, FlockOperation::NonBlockingLockExclusive).map_err(io::Error::from)?;
         let stage = Dir::from_std_file(lock.try_clone()?);
+        // Without modes, nothing could tell this folder from someone else's.
+        if stage.dir_metadata()?.mode() & 0o077 != 0 || !lasting_identities(&lock)? {
+            return Err(io::Error::from(io::ErrorKind::Unsupported).into());
+        }
         let mut log = create_new(&stage, LOG)?.into_std();
         write_record(
             &mut log,
@@ -210,15 +284,17 @@ impl Transaction {
             closed: false,
             root_times,
             root_id,
+            parent: None,
+            last_recorded: None,
         })
     }
 
     /// Clean up journals for this destination before accepting a reviewed plan.
     pub(super) fn recover(destination: &Path) -> Result<()> {
-        Self::scan(destination, true)
+        Self::scan(destination, Found::Recover)
     }
 
-    fn scan(destination: &Path, recover: bool) -> Result<()> {
+    fn scan(destination: &Path, found: Found) -> Result<()> {
         for path in destination.ancestors() {
             let Ok(anchor) = Dir::open_ambient_dir(path, ambient_authority()) else {
                 continue;
@@ -266,16 +342,20 @@ impl Transaction {
                     continue;
                 }
                 let retired = name.as_bytes().starts_with(RETIRED_PREFIX.as_bytes());
-                if !recover && !retired {
+                if found == Found::Refuse && !retired {
                     return Err(Error::new(
                         ErrorKind::Conflict,
                         "an extraction journal already exists for this destination",
                     ));
                 }
-                if !recover {
+                if found == Found::Refuse {
                     continue;
                 }
-                flock(&stage_fd, FlockOperation::NonBlockingLockExclusive).map_err(|error| {
+                let locked = flock(&stage_fd, FlockOperation::NonBlockingLockExclusive);
+                if found == Found::RecoverIdle && locked == Err(rustix::io::Errno::WOULDBLOCK) {
+                    continue;
+                }
+                locked.map_err(|error| {
                     if error == rustix::io::Errno::WOULDBLOCK {
                         Error::new(
                             ErrorKind::Conflict,
@@ -348,8 +428,32 @@ impl Transaction {
     }
 
     pub(super) fn create_parents(&mut self, path: &Path) -> Result<()> {
+        let path = self.path(path)?;
+        if self.parent.as_ref().is_some_and(|(last, _)| *last == path) {
+            return Ok(());
+        }
         self.check_destination()?;
-        self.parents(&self.path(path)?)
+        self.parents(&path)
+    }
+
+    /// The folder that holds `path`, which starts at the anchor, and the last part of `path`.
+    fn parent<'a>(&mut self, path: &'a Path) -> Result<(Rc<Dir>, &'a Path)> {
+        let leaf = path
+            .file_name()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let folder = crate::parent_of(path);
+        if let Some((last, dir)) = &self.parent
+            && last == folder
+        {
+            return Ok((dir.clone(), Path::new(leaf)));
+        }
+        // The destination itself is still being made when it has no identity yet.
+        if self.root_id.is_some() {
+            self.check_destination()?;
+        }
+        let dir = Rc::new(parent(&self.anchor, path)?.0);
+        self.parent = Some((folder.to_owned(), dir.clone()));
+        Ok((dir, Path::new(leaf)))
     }
 
     fn parents(&mut self, path: &Path) -> Result<()> {
@@ -373,7 +477,7 @@ impl Transaction {
     }
 
     fn ensure_directory(&mut self, path: &Path) -> Result<bool> {
-        let (parent, leaf) = parent(&self.anchor, path)?;
+        let (parent, leaf) = self.parent(path)?;
         match stat(&parent, leaf)? {
             Some(meta) if meta.is_dir() => Ok(true),
             Some(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists).into()),
@@ -382,8 +486,23 @@ impl Transaction {
                 let mut builder = DirBuilder::new();
                 builder.mode(0o777);
                 self.stage.create_dir_with(&slot, &builder)?;
-                self.publish(&slot, path)?;
-                Ok(false)
+                match self.publish(&slot, path) {
+                    Ok(()) => Ok(false),
+                    // Another extraction made it in the meantime.
+                    Err(error)
+                        if *error.kind() == ErrorKind::Conflict
+                            || error.downcast_ref::<io::Error>().is_some_and(|error| {
+                                error.kind() == io::ErrorKind::AlreadyExists
+                            }) =>
+                    {
+                        if stat(&parent, leaf)?.is_some_and(|meta| meta.is_dir()) {
+                            Ok(true)
+                        } else {
+                            Err(error)
+                        }
+                    }
+                    Err(error) => Err(error),
+                }
             }
         }
     }
@@ -397,7 +516,6 @@ impl Transaction {
     }
 
     pub(super) fn publish_file(&mut self, slot: &OsStr, path: &Path) -> Result<()> {
-        self.check_destination()?;
         self.publish(slot, &self.path(path)?)
     }
 
@@ -407,18 +525,30 @@ impl Transaction {
         self.publish_file(&slot, path)
     }
 
-    pub(super) fn publish_hardlink(&mut self, target: &Path, path: &Path) -> Result<()> {
+    pub(super) fn publish_hardlink(
+        &mut self,
+        target: &Path,
+        path: &Path,
+        digest: Option<&ExtractionDigest>,
+    ) -> Result<()> {
         let target = self.path(target)?;
-        let (parent, leaf) = parent(&self.anchor, &target)?;
+        let (parent, leaf) = self.parent(&target)?;
         let slot = self.next_slot();
         parent.hard_link(leaf, &self.stage, &slot)?;
+        if let Some(digest) = digest {
+            digest.verify_reader(super::extract::open_comparison_file(
+                &self.stage,
+                Path::new(&slot),
+            )?)?;
+        }
         self.publish_file(&slot, path)
     }
 
     fn publish(&mut self, slot: &OsStr, path: &Path) -> Result<()> {
         self.record_parent_metadata(path)?;
-        let (parent, leaf) = parent(&self.anchor, path)?;
+        let (parent, leaf) = self.parent(path)?;
         let meta = self.stage.symlink_metadata(slot)?;
+        self.inherit_group(slot, &meta, &parent)?;
         self.record(Undo::Installed {
             path: Name::new(path),
             slot: Name::new(&PathBuf::from(&self.stage_name).join(slot)),
@@ -429,9 +559,66 @@ impl Transaction {
         Ok(())
     }
 
+    /// Put a staged file in the place of a regular file, which moves to the stage. There is always
+    /// one or the other at `path`, also if the process is killed.
+    pub(super) fn replace_file(&mut self, slot: &OsStr, path: &Path) -> Result<()> {
+        let destination = self.path(path)?;
+        let (parent, leaf) = self.parent(&destination)?;
+        let Some(old) = stat(&parent, leaf)? else {
+            return self.publish(slot, &destination);
+        };
+        let new = self.stage.symlink_metadata(slot)?;
+        self.inherit_group(slot, &new, &parent)?;
+        self.record_parent_metadata(&destination)?;
+        let (old, new) = (Identity::read(&old), Identity::read(&new));
+        self.record(Undo::Swapped {
+            path: Name::new(&destination),
+            slot: Name::new(&PathBuf::from(&self.stage_name).join(slot)),
+            old,
+            new,
+        })?;
+        let slot_path = Path::new(slot);
+        match renameat_with(&self.stage, slot_path, &parent, leaf, RenameFlags::EXCHANGE) {
+            Ok(()) => {}
+            Err(error) if no_rename_flags(error) => {
+                self.save(path, false)?;
+                return self.publish(slot, &destination);
+            }
+            Err(error) => return Err(io::Error::from(error).into()),
+        }
+        if stat(&self.stage, slot_path)?.is_none_or(|meta| Identity::read(&meta) != old) {
+            // Someone replaced the file after it was looked at. Give theirs back.
+            renameat_with(&self.stage, slot_path, &parent, leaf, RenameFlags::EXCHANGE)
+                .map_err(io::Error::from)?;
+            return Err(Error::new(
+                ErrorKind::Conflict,
+                format!("{} changed during extraction", path.display()),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Give a staged entry the group that it would have got in `parent`.
+    fn inherit_group(&self, slot: &OsStr, meta: &Metadata, parent: &Dir) -> Result<()> {
+        let parent = parent.dir_metadata()?;
+        let inherits = cfg!(target_os = "macos") || parent.mode() & 0o2000 != 0;
+        if inherits && parent.gid() != meta.gid() {
+            let group = rustix::fs::Gid::from_raw(parent.gid());
+            // As with a file made there, it is not an error to be outside the group.
+            let _ = rustix::fs::chownat(
+                &self.stage,
+                Path::new(slot),
+                None,
+                Some(group),
+                rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn save(&mut self, path: &Path, directory: bool) -> Result<()> {
         let path = self.path(path)?;
-        let (parent, leaf) = parent(&self.anchor, &path)?;
+        let (parent, leaf) = self.parent(&path)?;
         self.check_destination()?;
         let Some(meta) = stat(&parent, leaf)? else {
             return Ok(());
@@ -440,6 +627,9 @@ impl Transaction {
             return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty).into());
         }
         self.record_parent_metadata(&path)?;
+        if meta.is_dir() {
+            self.parent = None;
+        }
         let slot = self.next_slot();
         let backup = PathBuf::from(&self.stage_name).join(&slot);
         self.record(Undo::Saved {
@@ -458,8 +648,10 @@ impl Transaction {
         self.check_destination()?;
         let path = self.path(path)?;
         let backup = self.path(backup)?;
+        // The caller moves it away, and it can be a folder.
+        self.parent = None;
         self.record_parent_metadata(&path)?;
-        let (parent, leaf) = parent(&self.anchor, &path)?;
+        let (parent, leaf) = self.parent(&path)?;
         let meta = parent.symlink_metadata(leaf)?;
         self.record(Undo::Saved {
             path: Name::new(&path),
@@ -479,15 +671,21 @@ impl Transaction {
     }
 
     fn record_parent_metadata(&mut self, path: &Path) -> Result<()> {
-        let parent = crate::parent_of(path);
-        if parent == Path::new(".") {
+        let folder = crate::parent_of(path);
+        if folder == Path::new(".") {
             return Ok(());
         }
-        self.record_directory_at(parent, false)
+        let metadata = self.parent(path)?.0.dir_metadata()?;
+        let id = Identity::read(&metadata);
+        if self.last_recorded.as_ref() == Some(&id) {
+            return Ok(());
+        }
+        self.last_recorded = Some(id);
+        self.record_directory_at(folder, false)
     }
 
     fn record_directory_at(&mut self, path: &Path, before_mode_change: bool) -> Result<()> {
-        let (parent, leaf) = parent(&self.anchor, path)?;
+        let (parent, leaf) = self.parent(path)?;
         let metadata = parent.symlink_metadata(leaf)?;
         let id = Identity::read(&metadata);
         if !before_mode_change && !self.recorded_metadata.insert((path.to_owned(), id)) {
@@ -524,10 +722,20 @@ impl Transaction {
     pub(super) fn commit(&mut self) -> Result<()> {
         crate::check_interrupt()?;
         self.check_destination()?;
+        // A stage inside the destination must not change the times that the archive gave it.
+        let times = self
+            .root_times
+            .map(|_| self.anchor.dir_metadata())
+            .transpose()?
+            .map(|metadata| DirectoryTimes::read(&metadata));
         let retired = retire(&self.anchor, &self.stage_name)?;
         self.closed = true;
         // Renaming the stage committed the job. Recovery can finish cleanup.
         let _ = clear_retired(&self.anchor, &retired);
+        if let Some(times) = times {
+            let _ = open_directory(&self.anchor, Path::new("."))
+                .and_then(|directory| times.restore(&directory));
+        }
         Ok(())
     }
 
@@ -556,16 +764,14 @@ impl Transaction {
         write_record(&mut self.log, &Undo::Checkpoint)?;
         self.undo.clear();
         self.recorded_metadata.clear();
+        self.last_recorded = None;
+        self.parent = None;
         for entry in self.stage.entries()? {
             let entry = entry?;
             if entry.file_name() == LOG {
                 continue;
             }
-            if entry.file_type()?.is_dir() {
-                self.stage.remove_dir_all(entry.file_name())?;
-            } else {
-                self.stage.remove_file(entry.file_name())?;
-            }
+            remove_staged(&self.stage, &entry)?;
         }
         Ok(())
     }
@@ -663,7 +869,11 @@ fn undo_one(anchor: &Dir, scope: &Path, staging: &OsStr, undo: &Undo) -> io::Res
             };
             if stat(&parent, leaf)?.is_some_and(|meta| Identity::read(&meta) == *id) {
                 if *directory {
-                    parent.remove_dir(leaf)?;
+                    match parent.remove_dir(leaf) {
+                        // It holds something that this extraction did not put there.
+                        Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+                        result => result?,
+                    }
                 } else {
                     parent.remove_file(leaf)?;
                 }
@@ -683,9 +893,46 @@ fn undo_one(anchor: &Dir, scope: &Path, staging: &OsStr, undo: &Undo) -> io::Res
             let Some((saved, from)) = existing_parent(anchor, backup)? else {
                 return Ok(());
             };
-            if stat(&saved, from)?.is_some_and(|meta| Identity::read(&meta) == *id) {
-                let (parent, to) = parent(anchor, path)?;
-                rename_exclusive(&saved, from, &parent, to)?;
+            match stat(&saved, from)?.map(|meta| Identity::read(&meta)) {
+                Some(found) if found == *id => {
+                    let (parent, to) = parent(anchor, path)?;
+                    rename_exclusive(&saved, from, &parent, to)?;
+                }
+                Some(_) if backup.parent() == Some(Path::new(staging)) => {
+                    return Err(unknown_saved_file(backup));
+                }
+                _ => {}
+            }
+        }
+        Undo::Swapped {
+            path,
+            slot,
+            old,
+            new,
+        } => {
+            let path = approved(scope, path)?;
+            let slot = slot.relative()?;
+            if slot.parent() != Some(Path::new(staging)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid staging slot",
+                ));
+            }
+            let (stage, from) = parent(anchor, slot)?;
+            match stat(&stage, from)?.map(|meta| Identity::read(&meta)) {
+                Some(id) if id == *old => {}
+                // The swap failed or never started.
+                Some(id) if id == *new => return Ok(()),
+                None => return Ok(()),
+                Some(_) => return Err(unknown_saved_file(slot)),
+            }
+            let (parent, to) = parent(anchor, path)?;
+            match stat(&parent, to)?.map(|meta| Identity::read(&meta)) {
+                Some(id) if id == *new => {
+                    renameat_with(&stage, from, &parent, to, RenameFlags::EXCHANGE)?;
+                }
+                // Gone, or someone else's: then this fails and the old file stays in the stage.
+                _ => rename_exclusive(&stage, from, &parent, to)?,
             }
         }
         Undo::DirectoryMetadata {
@@ -789,7 +1036,64 @@ fn open_directory(root: &Dir, path: &Path) -> io::Result<File> {
 }
 
 fn rename_exclusive(from: &Dir, leaf: &Path, to: &Dir, destination: &Path) -> io::Result<()> {
-    renameat_with(from, leaf, to, destination, RenameFlags::NOREPLACE).map_err(io::Error::from)
+    match renameat_with(from, leaf, to, destination, RenameFlags::NOREPLACE) {
+        Err(error) if no_rename_flags(error) => {
+            // NFS and others cannot do it in one step.
+            if stat(to, destination)?.is_some() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            from.rename(leaf, to, destination)
+        }
+        result => result.map_err(io::Error::from),
+    }
+}
+
+/// Whether the filesystem or an old kernel does not know the flags of a rename.
+fn no_rename_flags(error: rustix::io::Errno) -> bool {
+    use rustix::io::Errno;
+    [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&error)
+}
+
+/// Whether a file keeps its inode number when the disk is mounted again. On FAT it does not, and a
+/// journal would no longer know the files that it saved.
+fn lasting_identities(file: &File) -> Result<bool> {
+    let stat = rustix::fs::fstatfs(file).map_err(io::Error::from)?;
+    #[cfg(target_os = "macos")]
+    let lasting = {
+        let name = stat.f_fstypename.map(|c| c as u8);
+        !name.starts_with(b"msdos\0") && !name.starts_with(b"exfat\0")
+    };
+    #[cfg(target_os = "linux")]
+    let lasting = ![0x4d44, 0x2011_bab0].contains(&(stat.f_type as u64));
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let lasting = {
+        let _ = stat;
+        true
+    };
+    Ok(lasting)
+}
+
+/// A saved file is not the one in the journal. Undoing goes no further, which keeps the stage with
+/// the file in it.
+fn unknown_saved_file(name: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "the replaced file saved as {} is not the one in the journal; move it to where you want it, then delete its folder",
+            name.display()
+        ),
+    )
+}
+
+/// Whether the destination cannot hold a journal, though extracting there may well work: it lacks
+/// locks or modes, or only folders below it are writable.
+fn no_journal(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Unsupported
+            | io::ErrorKind::PermissionDenied
+            | io::ErrorKind::ReadOnlyFilesystem
+    ) || error.raw_os_error() == Some(libc::ENOLCK)
 }
 
 fn current_user() -> u32 {
@@ -814,19 +1118,30 @@ fn retire(anchor: &Dir, name: &OsStr) -> io::Result<OsString> {
     Ok(retired)
 }
 
+fn remove_staged(stage: &Dir, entry: &cap_std::fs::DirEntry) -> io::Result<()> {
+    let name = entry.file_name();
+    let removed = entry.file_type().and_then(|kind| {
+        if kind.is_dir() {
+            stage.remove_dir_all(&name)
+        } else {
+            stage.remove_file(&name)
+        }
+    });
+    match removed {
+        // On FAT, macOS keeps attributes in a file `._name`, which goes with `name`.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 fn clear_retired(anchor: &Dir, name: &OsStr) -> io::Result<()> {
     let stage = Dir::from_std_file(open_directory(anchor, Path::new(name))?);
     for entry in stage.entries()? {
         let entry = entry?;
-        let leaf = entry.file_name();
-        if leaf == LOG {
+        if entry.file_name() == LOG {
             continue;
         }
-        if entry.file_type()?.is_dir() {
-            stage.remove_dir_all(leaf)?;
-        } else {
-            stage.remove_file(leaf)?;
-        }
+        remove_staged(&stage, &entry)?;
     }
     if stat(&stage, Path::new(LOG))?.is_some() {
         stage.remove_file(LOG)?;

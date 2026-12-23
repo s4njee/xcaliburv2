@@ -71,6 +71,7 @@ security-framework = "3.7"
 keyring = { version = "3.6.3", features = ["windows-native"] }
 
 [dev-dependencies]
+rustix = { workspace = true, features = ["process"] }
 blake3.workspace = true
 flate2.workspace = true
 hex.workspace = true
