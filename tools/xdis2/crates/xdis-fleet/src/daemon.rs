@@ -34,6 +34,7 @@ use crate::{
 
 pub mod backup;
 mod collect;
+mod concerns;
 mod controls;
 mod indexes;
 mod machines;
@@ -135,6 +136,8 @@ struct Coordinator {
     pending: BTreeMap<Lease, PendingPull>,
     imports: BTreeMap<Lease, collect::PendingImport>,
     publishing: BTreeMap<i64, publishing::Publishing>,
+    /// Jobs whose file does not fit on its disk, and when to try again.
+    no_space: BTreeMap<i64, Instant>,
     progress: BTreeMap<Lease, Progress>,
     reservations: Vec<(usize, Instant, u64)>,
     cancellations: BTreeSet<(usize, u64, Lease)>,
@@ -147,6 +150,7 @@ struct Coordinator {
     /// Why hosts that accept work have free slots, by name.
     idle: BTreeMap<String, String>,
     daily: backup::Daily,
+    concerns: concerns::Concerns,
 }
 
 /// Whether it is time to do again what was done `every` so often.
@@ -239,6 +243,7 @@ pub fn run(options: Options) -> Result<()> {
         pending: BTreeMap::new(),
         imports: BTreeMap::new(),
         publishing: BTreeMap::new(),
+        no_space: BTreeMap::new(),
         progress: BTreeMap::new(),
         reservations: Vec::new(),
         cancellations: BTreeSet::new(),
@@ -249,6 +254,7 @@ pub fn run(options: Options) -> Result<()> {
         piece_retry: HashMap::new(),
         idle: BTreeMap::new(),
         daily: backup::Daily::default(),
+        concerns: concerns::Concerns::default(),
     };
     coordinator.note_file_settings()?;
     coordinator.recover_returned()?;
@@ -312,6 +318,7 @@ pub fn run(options: Options) -> Result<()> {
                 coordinator.tick_controls()?;
                 coordinator.tick_machines()?;
                 coordinator.tick_backup()?;
+                coordinator.tick_concerns()?;
                 for snapshot in queues.try_iter().take(4) {
                     coordinator.update_queues(snapshot)?;
                 }
@@ -825,7 +832,9 @@ impl Coordinator {
                         self.store.event("log", None, &json!({"host":facts.host,"message":"custom sensors require an updated agent"}))?;
                     }
                 }
-                self.store.host_online(&facts.host)?;
+                if let Some(notice) = self.store.host_online(&facts.host)? {
+                    notifications::send(&self.notifications, notice);
+                }
                 self.store
                     .event("host", None, &json!({"host":facts.host,"online":true}))?;
                 self.reconcile(index, leases)?;
@@ -1012,6 +1021,9 @@ impl Coordinator {
             Some(task.job),
             &json!({"task":task.id,"failure":class,"message":message}),
         )?;
+        if let Some(host) = &task.host {
+            self.note_failure(host, message)?;
+        }
         Ok(())
     }
 
@@ -1038,6 +1050,9 @@ impl Coordinator {
             Some(task.job),
             &json!({"task":task.id,"host":task.host,"state":"verified"}),
         )?;
+        if let Some(host) = &task.host {
+            self.note_success(host)?;
+        }
         if task.kind == TaskKind::Mux {
             let job = self.store.job(task.job)?;
             if job.state == JobState::Muxing {
@@ -1981,6 +1996,8 @@ impl Coordinator {
                 JobState::Failed => JobStatus::Held,
                 JobState::Stopped => JobStatus::Stopped,
                 JobState::Added | JobState::Preparing | JobState::Ready => JobStatus::Queued,
+                // Its encodes are done and others may go on.
+                _ if self.waits_for_space(job.id) => JobStatus::Held,
                 _ if self.is_running(job) => JobStatus::Open,
                 _ => JobStatus::Held,
             };

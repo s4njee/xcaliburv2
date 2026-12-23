@@ -33,6 +33,49 @@ pub fn source_unchanged(spec: &Spec) -> Result<(), String> {
     Ok(())
 }
 
+/// Why there is nothing to publish yet.
+#[derive(Debug)]
+pub enum PrepareError {
+    /// The disk is too full. Nothing is wrong with the job.
+    NoSpace(String),
+    Failed(String),
+}
+
+impl From<String> for PrepareError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<&str> for PrepareError {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.into())
+    }
+}
+
+/// Kept free beside the file.
+const MARGIN: u64 = 64 << 20;
+
+/// What is missing for a copy of the mux beside `target`. On its own filesystem it needs nothing.
+fn missing_space(mux: &Path, target: &Path) -> Option<String> {
+    let size = std::fs::metadata(mux).ok()?.len();
+    let (from, to) = (crate::space::of(mux).ok()?, crate::space::of(target).ok()?);
+    #[cfg(debug_assertions)]
+    if let Some(full) = std::env::var_os("XDIS2_TEST_FULL")
+        && Path::new(&full).exists()
+    {
+        return Some(format!("{}: a test says that it is full", target.display()));
+    }
+    (from.device != to.device && to.free < size.saturating_add(MARGIN)).then(|| {
+        format!(
+            "{} waits for space: it needs {}, and {} is free",
+            target.display(),
+            x_term::fmt::size(size),
+            x_term::fmt::size(to.free)
+        )
+    })
+}
+
 fn make_part(
     mux: &Path,
     part: &Path,
@@ -57,27 +100,36 @@ pub fn prepare(
     spec: &Spec,
     mux: &Path,
     wanted: &dyn Fn() -> bool,
-) -> Result<Intent, String> {
+) -> Result<Intent, PrepareError> {
     let target = &spec.output;
     let dir = target.parent().ok_or("the output has no folder")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     match std::fs::symlink_metadata(target) {
         Ok(_) => {
-            return Err(format!(
+            return Err(PrepareError::Failed(format!(
                 "{} exists; xdis2 never replaces a file",
                 target.display()
-            ));
+            )));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(error.to_string().into()),
     }
     source_unchanged(spec)?;
+    if let Some(missing) = missing_space(mux, target) {
+        return Err(PrepareError::NoSpace(missing));
+    }
     let (size, xxh3) =
         files::hash_file_while(mux, wanted).map_err(|e| format!("{}: {e}", mux.display()))?;
     let part = files::part_path(target);
     if let Err(e) = make_part(mux, &part, size, &xxh3, wanted) {
         let _ = files::remove_durably(&part);
-        return Err(format!("{}: {e}", part.display()));
+        let message = format!("{}: {e}", part.display());
+        return Err(match e.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+                PrepareError::NoSpace(message)
+            }
+            _ => PrepareError::Failed(message),
+        });
     }
     Ok(Intent {
         job,
@@ -122,7 +174,9 @@ pub fn commit(spec: &Spec, intent: &Intent) -> Result<(), CommitError> {
 
 /// Every step at once, for a caller with nothing else to do meanwhile.
 pub fn publish(store: &mut Store, job: i64, spec: &Spec, mux: &Path) -> Result<PathBuf, String> {
-    let intent = prepare(job, spec, mux, &|| true)?;
+    let intent = prepare(job, spec, mux, &|| true).map_err(|error| match error {
+        PrepareError::NoSpace(message) | PrepareError::Failed(message) => message,
+    })?;
     store.begin_publish(&intent).map_err(|e| e.to_string())?;
     if let Err(error) = commit(spec, &intent) {
         if error.rolled_back {

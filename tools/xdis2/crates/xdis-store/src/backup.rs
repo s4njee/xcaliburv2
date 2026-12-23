@@ -116,6 +116,11 @@ impl Backups {
         Ok((beside, problem))
     }
 
+    /// What is wrong with the named folder now.
+    pub fn problem(&self) -> Option<String> {
+        self.folder().ok().and_then(|(_, problem)| problem)
+    }
+
     fn stem(&self) -> String {
         self.ledger
             .file_stem()

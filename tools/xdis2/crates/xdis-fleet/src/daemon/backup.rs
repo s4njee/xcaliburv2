@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use xdis_core::Config;
-use xdis_store::{Backups, now_ms};
+use xdis_store::Backups;
 
-use super::{Coordinator, notifications, on_tick};
+use super::{Coordinator, on_tick};
 
 /// How often the age of the newest copy is looked at.
 const LOOK: Duration = Duration::from_secs(10 * 60);
@@ -19,8 +19,6 @@ type Outcome = std::result::Result<Option<String>, String>;
 pub(super) struct Daily {
     next: Option<Instant>,
     running: Option<Receiver<Outcome>>,
-    /// The problem that was told last, which is not told again until it is another.
-    problem: Option<String>,
 }
 
 pub fn backups(config: &Config, database: &std::path::Path) -> Backups {
@@ -41,18 +39,7 @@ impl Coordinator {
                 Err(TryRecvError::Disconnected) => Some("the ledger was not copied".into()),
             };
             self.daily.running = None;
-            if problem != self.daily.problem {
-                if let Some(message) = &problem {
-                    self.say(None, message)?;
-                    notifications::send(
-                        &self.notifications,
-                        serde_json::json!({
-                            "kind": "backup", "at_ms": now_ms(), "message": message,
-                        }),
-                    );
-                }
-                self.daily.problem = problem;
-            }
+            self.concern("backup", None, problem.as_deref())?;
         }
         if !on_tick(&mut self.daily.next, LOOK) {
             return Ok(());
@@ -68,7 +55,7 @@ impl Coordinator {
                     if due {
                         backups.take().map(|(_, problem)| problem)
                     } else {
-                        Ok(None)
+                        Ok(backups.problem())
                     }
                 });
                 let _ = send.send(outcome.map_err(|error| error.to_string()));

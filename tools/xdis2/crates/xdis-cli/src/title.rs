@@ -243,6 +243,7 @@ pub(crate) fn plan(env: &Env, args: &TitleArgs) -> Result<i32> {
         return Ok(exit::NO_INPUT);
     }
     let mut refused = 0;
+    let mut wanted = Vec::new();
     for title in titles {
         if title.sources.is_empty() {
             eprintln!("xdis2: {}: no video files found", title.name);
@@ -251,8 +252,22 @@ pub(crate) fn plan(env: &Env, args: &TitleArgs) -> Result<i32> {
         }
         let (_, results) = plan_all(env, &title)?;
         refused += print_plan(args, &title, &results);
+        let planned = results
+            .iter()
+            .filter_map(|(_, result)| result.as_ref().ok());
+        wanted.extend(planned.filter(|p| !p.spec.output.exists()).map(need));
+    }
+    for warning in crate::space::warnings(env, &args.queue, &wanted) {
+        eprintln!("xdis2: {warning}");
     }
     Ok(if refused > 0 { exit::PARTIAL } else { exit::OK })
+}
+
+fn need(planned: &Planned) -> crate::space::Wanted {
+    crate::space::Wanted {
+        source: planned.spec.source_id.size,
+        output: planned.spec.output.clone(),
+    }
 }
 
 fn print_plan(args: &TitleArgs, title: &Title, results: &Plans) -> usize {
@@ -385,6 +400,16 @@ pub(crate) fn add(
         ready.push((title, planned, publications));
     }
     store.ensure_queue(&args.queue, &env.config.queue(&args.queue))?;
+    let files = ready
+        .iter()
+        .flat_map(|(_, planned, publications)| planned.iter().zip(publications));
+    let wanted: Vec<_> = files
+        .filter(|(p, publication)| publication.is_none() && !p.spec.output.exists())
+        .map(|(p, _)| need(p))
+        .collect();
+    for warning in crate::space::warnings(env, &args.queue, &wanted) {
+        eprintln!("xdis2: {warning}");
+    }
     for (title, planned, publications) in ready {
         submit_title(
             env,

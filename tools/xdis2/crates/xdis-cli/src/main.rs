@@ -18,6 +18,7 @@ mod run;
 mod runtime;
 mod service;
 mod show;
+mod space;
 mod title;
 mod verify;
 

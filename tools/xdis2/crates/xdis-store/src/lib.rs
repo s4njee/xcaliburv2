@@ -24,6 +24,7 @@ pub use departures::Departure;
 pub use fleet::{
     CapabilityFailures, ForgottenHost, HostEdit, HostRow, HostSetting, PieceRow, SourceRow,
 };
+pub use notifications::HostSpeed;
 pub use queues::{EncodedJob, LegacyPublication, SubmissionBuilder};
 
 #[derive(Debug, thiserror::Error)]

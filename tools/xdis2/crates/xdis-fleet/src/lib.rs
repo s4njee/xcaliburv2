@@ -8,6 +8,7 @@ pub mod playback;
 pub mod publish;
 pub mod queue;
 pub mod socket;
+pub mod space;
 pub mod tasks;
 pub mod totals;
 

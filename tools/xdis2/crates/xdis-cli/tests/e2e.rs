@@ -3206,6 +3206,62 @@ fn a_host_that_is_away_is_cleaned_when_it_returns() {
     assert!(log.contains("deleted: 5.0 MiB freed"), "{log}");
 }
 
+/// G23.3 and G23.4: a full disk holds back the finished file and nothing fails; it is told once,
+/// also over a restart, and once when it is over.
+#[test]
+fn a_full_disk_only_delays_publishing() {
+    let f = FleetFixture::new();
+    let full = f.fixture.root().join("full");
+    std::fs::write(&full, "").unwrap();
+    let daemon = || {
+        f.daemon_with(|daemon| {
+            daemon.env("XDIS2_TEST_FULL", &full);
+        })
+    };
+    let notices = || {
+        let store = xdis_store::Store::open(&f.fixture.root().join("fleet.db")).unwrap();
+        let events = store.events(0, 1000).unwrap();
+        let notices = events.into_iter().filter(|e| e.kind == "notification");
+        notices
+            .map(|event| event.body["kind"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut coordinator = daemon();
+    let start = || {
+        f.command(&["job", "run", "1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut client = start();
+    await_child(
+        &mut client,
+        || notices() == ["attention"],
+        || f.diagnostics(),
+    );
+    assert_eq!(f.fixture.show()["state"], "muxing");
+    coordinator.crash();
+    let _ = client.wait();
+    let _second = daemon();
+    let mut client = start();
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(client.try_wait().unwrap().is_none(), "{}", f.diagnostics());
+    assert_eq!(notices(), ["attention"]);
+    assert!(!f.fixture.output().exists());
+
+    std::fs::remove_file(&full).unwrap();
+    assert!(client.wait().unwrap().success(), "{}", f.diagnostics());
+    assert_eq!(f.fixture.show()["state"], "published");
+    assert_eq!(notices(), ["attention", "attention-over"]);
+    let encodes = f.fixture.log();
+    assert_eq!(
+        encodes.iter().filter(|l| l.contains(": encode")).count(),
+        3,
+        "{encodes:?}"
+    );
+}
+
 /// G25.4: a limit in hosts.toml slows a source on its way to a worker, and lifting it counts for
 /// the copy that runs. At 64 KiB a second this one would need more than a minute.
 #[test]

@@ -224,6 +224,11 @@ impl Client {
     }
 }
 
+/// The state of a coordinator that runs. None is started.
+pub(crate) fn ask_running(socket: &std::path::Path) -> Result<FleetReply> {
+    Client::connect(socket)?.request(FleetRequest::Snapshot)
+}
+
 pub(crate) fn subscribe(
     socket: &std::path::Path,
     since: Option<i64>,

@@ -142,11 +142,24 @@ The coordinator records a `notification` notice when a host has been offline for
 than five minutes or a managed xq queue goes from busy to empty. Queued, running and
 paused jobs keep the queue busy, including jobs submitted directly to xq. The ledger
 remembers the outage and the busy queues across coordinator restarts. A host that
-reconnects can raise a new notice after a subsequent outage. Queue completion requires
+reconnects raises a `host-online` notice if its outage was told, and can raise a new notice
+after a subsequent outage. Queue completion requires
 a successful snapshot from xq with group activity, available in the matching xq build.
 
+An `attention` notice says that something needs you, and `attention-over` that it no longer
+does. There is one of each for a cause, and the ledger remembers it over a restart. `subject`
+names the cause:
+
+| `subject` | Cause |
+|---|---|
+| `publishing` | A finished file does not fit on its disk. It waits, and everything else goes on. |
+| `disk-…` | An output disk has less space than the queued episodes will need, judged by the sizes of published files. |
+| `slow-HOST` | For ten minutes a machine encoded at less than 40% of its usual speed in the same episode. Not for one that is paused or has `yield` on. |
+| `failures` | Every machine that takes work failed in the same way within an hour. |
+| `backup` | The ledger was not copied, or not to the folder you named. |
+
 The monitor and event stream show these notices. To also send them through xq's
-notification targets, add `host-offline` or `queue-finished` to `[notify] when` in the
+notification targets, add `host-offline`, `queue-finished` or `attention` to `[notify] when` in the
 coordinator's `xq.toml`. An optional `@HOST` or `@QUEUE` selects a particular subject.
 For example, the following sends job notices for `docs`, outages on `windows`, and
 completion of the `docs` queue.
@@ -154,7 +167,7 @@ completion of the `docs` queue.
 ```toml
 [notify]
 to = ["desktop"]
-when = ["failed@docs", "succeeded@docs", "host-offline@windows", "queue-finished@docs"]
+when = ["failed@docs", "succeeded@docs", "host-offline@windows", "queue-finished@docs", "attention"]
 ```
 
 The coordinator records notices before handing them to its background delivery worker.

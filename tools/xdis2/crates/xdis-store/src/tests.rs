@@ -87,7 +87,11 @@ fn an_outage_notifies_once_after_five_minutes_across_restarts() {
             .is_none()
     );
     assert_eq!(s.events(0, 10).unwrap()[0].body, notice);
-    s.host_online("windows").unwrap();
+    assert_eq!(
+        s.host_online("windows").unwrap().unwrap()["kind"],
+        "host-online"
+    );
+    assert!(s.host_online("windows").unwrap().is_none());
     assert!(
         s.host_offline("windows", 800_000, 800_000, None)
             .unwrap()
@@ -780,4 +784,23 @@ fn a_ledger_from_before_keeps_its_numbers_as_live_changes() {
     })
     .unwrap();
     assert_eq!(s.hosts().unwrap()[0].slots, 6);
+}
+
+#[test]
+fn a_concern_is_told_once_and_once_when_it_is_over() {
+    let (dir, mut s) = store();
+    let told = |s: &mut Store, message| s.concern("disk-1", None, message).unwrap();
+    assert!(told(&mut s, None).is_none());
+    assert_eq!(told(&mut s, Some("full")).unwrap()["kind"], "attention");
+    assert!(told(&mut s, Some("fuller")).is_none());
+    drop(s);
+    let mut s = Store::open(&dir.path().join("fleet.db")).unwrap();
+    assert!(told(&mut s, Some("fuller")).is_none());
+    let over = told(&mut s, None).unwrap();
+    assert_eq!(
+        (&over["kind"], &over["message"]),
+        (&"attention-over".into(), &"over: fuller".into())
+    );
+    assert!(told(&mut s, None).is_none());
+    assert_eq!(s.events(0, 10).unwrap().len(), 2);
 }

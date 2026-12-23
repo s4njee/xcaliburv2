@@ -578,14 +578,20 @@ would do before.
 - AC: `xdis2 coordinator move workstation1` hands the ledger and the queue to a machine that can read the library.
   Running chunks carry on. There is never a moment with two coordinators.
 
-**G23.3 Enough space before the start.** P1 · S
+**G23.3 Enough space before the start.** P1 · S · **done 2026-12-23**
 - AC: `plan` and `add` compare the sources and the expected output with the free space of every disk involved, and
   warn. While it runs, a full output disk pauses publishing and nothing else.
+- Done. The output's size is an estimate from the queue's published files, or 40% of the source before there are any.
+  Workers count only when a coordinator runs, and only those that get whole sources. Test:
+  `a_full_disk_only_delays_publishing`.
 
-**G23.4 Say when it needs you.** P1 · S
+**G23.4 Say when it needs you.** P1 · S · **done 2026-12-23**
 - Today there are notices for a machine that is away and for a finished queue, and xq's for jobs.
 - AC: also for: a machine that gets much slower, a disk that will be full tonight, the same failure on every machine.
 - AC: one message for one cause, and one more when it is over.
+- Done: the rule `attention` in xq.toml's `[notify] when` sends them (docs/events.md has the causes). Tests:
+  `a_concern_is_told_once_and_once_when_it_is_over`, and unit tests of the comparisons. The slow machine and the same
+  failure everywhere have not been seen on a real fleet.
 
 ---
 
