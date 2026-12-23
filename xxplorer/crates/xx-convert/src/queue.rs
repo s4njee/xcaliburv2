@@ -195,6 +195,19 @@ mod tests {
         }
     }
 
+    /// Opens a queue that was just closed. A tool another test starts at that moment holds a copy
+    /// of the lock from its fork until its exec.
+    fn reopen(db: &Path) -> ConversionQueue {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match ConversionQueue::open(db) {
+                Ok(queue) => return queue,
+                Err(error) if std::time::Instant::now() > deadline => panic!("{error:#}"),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        }
+    }
+
     #[test]
     fn only_waiting_jobs_survive_a_reopen_and_keep_their_bytes_and_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -206,7 +219,7 @@ mod tests {
         assert!(ConversionQueue::open(&db).is_err());
         queue.retire(&[first]).unwrap();
         drop(queue);
-        let mut opened = ConversionQueue::open(&db).unwrap();
+        let mut opened = reopen(&db);
         let recovery = opened.load().unwrap();
         assert!(recovery.issues.is_empty());
         assert_eq!(

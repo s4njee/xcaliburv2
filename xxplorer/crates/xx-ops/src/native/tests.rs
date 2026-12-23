@@ -139,6 +139,14 @@ impl Fixture {
         }
     }
 
+    /// What this test put in the Trash. The Trash of every mounted disk is listed, and other
+    /// tests have disks mounted meanwhile.
+    fn trashed(&self, trash: &Trash) -> Vec<crate::TrashEntry> {
+        let mut entries = trash.entries().unwrap();
+        entries.retain(|entry| entry.path.starts_with(self.root.path()));
+        entries
+    }
+
     /// A folder with one of everything, which is itself hidden, locked and undeletable.
     fn tree(&self) -> PathBuf {
         let tree = self.src.join("tree");
@@ -615,7 +623,7 @@ fn undo_trashes_a_locked_copy_even_when_interrupted() {
     with(CRASH_AFTER_UNSEAL, || history.undo(&trash).unwrap_err());
     assert_eq!(history.undo(&trash).unwrap(), Some(1));
     assert!(!f.dst.join("tree").exists());
-    assert_eq!(trash.entries().unwrap().len(), 1);
+    assert_eq!(f.trashed(&trash).len(), 1);
     assert_eq!(kept(&tree), before, "the original stays locked");
 }
 
@@ -660,13 +668,22 @@ impl Volume {
         let image = folder.join(format!("{format}.dmg"));
         let mount = folder.join(format!("volume {format}"));
         fs::create_dir(&mount).unwrap();
-        tool(
-            "hdiutil",
-            &[
-                "create", "-quiet", "-size", "40m", "-fs", format, "-volname", "xxtest",
-            ],
-            &image,
-        );
+        // Now and then a busy Mac fails to make one.
+        for attempt in 1.. {
+            let output = Command::new("hdiutil")
+                .args([
+                    "create", "-size", "40m", "-fs", format, "-volname", "xxtest",
+                ])
+                .args(["-ov".as_ref(), image.as_os_str()])
+                .output()
+                .unwrap();
+            if output.status.success() {
+                break;
+            }
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(attempt < 5, "no {format} disk image: {error}");
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
         Self::attach(&image, mount)
     }
 
@@ -992,30 +1009,30 @@ fn a_locked_item_is_trashed_restored_and_deleted_only_after_asking() {
     assert_eq!(count, 0);
     assert!(errors[0].is::<crate::Locked>());
     assert_eq!(kept(&source), before);
-    assert!(trash.entries().unwrap().is_empty());
+    assert!(f.trashed(&trash).is_empty());
 
     let agreed = trash.clone().unlocking();
     let (count, errors) = history.trash(&agreed, std::slice::from_ref(&source));
     assert!(count == 1 && errors.is_empty(), "{errors:?}");
     assert!(!source.exists());
-    let entry = trash.entries().unwrap().remove(0);
+    let entry = f.trashed(&trash).remove(0);
     assert_eq!(kept(&entry.path), before, "still locked in the Trash");
     assert_eq!(history.undo(&trash).unwrap(), Some(1));
     assert_eq!(kept(&source), before);
 
     agreed.put(&source).unwrap();
-    let entry = trash.entries().unwrap().remove(0);
+    let entry = f.trashed(&trash).remove(0);
     trash.restore(&entry).unwrap();
     assert_eq!(kept(&source), before);
 
     // Something else took its place: it stays locked in the Trash.
     agreed.put(&source).unwrap();
     fs::write(&source, "another").unwrap();
-    let entry = trash.entries().unwrap().remove(0);
+    let entry = f.trashed(&trash).remove(0);
     trash.restore(&entry).unwrap_err();
     assert_eq!(kept(&entry.path), before);
 
-    let entry = trash.entries().unwrap().remove(0);
+    let entry = f.trashed(&trash).remove(0);
     assert_eq!(trash.locked(std::slice::from_ref(&entry)), 1);
     assert!(trash.delete(&entry).unwrap_err().is::<crate::Locked>());
     assert!(entry.path.exists());
@@ -1032,7 +1049,7 @@ fn an_interrupted_trash_loses_at_most_the_lock() {
     assert_eq!(fs::read(&source).unwrap(), b"locked");
     let stored = with(CRASH_BEFORE_RELOCK, || trash.put(&source)).unwrap();
     assert_eq!(fs::read(stored).unwrap(), b"locked");
-    assert_eq!(trash.entries().unwrap().len(), 1);
+    assert_eq!(f.trashed(&trash).len(), 1);
 }
 
 #[test]
@@ -1108,7 +1125,7 @@ fn an_access_rule_is_explained_and_never_removed() {
         assert!(text.contains("“denied” has an access rule"), "{text}");
     }
     assert_eq!(kept(&source), before);
-    assert!(trash.entries().unwrap().is_empty());
+    assert!(f.trashed(&trash).is_empty());
 }
 
 // The system's Trash. Each test has its own volume, whose Trash is on that volume, so nothing
@@ -1260,7 +1277,8 @@ fn an_interrupted_move_to_the_system_trash_is_found_again() {
             let file = f.src.join("file.txt");
             // Take the name, so that macOS picks one the journal didn't expect.
             fs::write(&file, "other").unwrap();
-            trash.put(&file).unwrap();
+            let put = trash.put(&file);
+            put.unwrap_or_else(|e| panic!("{format} {contents:?}: {e:#}"));
             fs::write(&file, contents).unwrap();
             let history = UndoHistory::new(&f.jobs);
             let snapshot = crate::TrashSnapshot::file(&file).unwrap();
@@ -1279,6 +1297,25 @@ fn an_interrupted_move_to_the_system_trash_is_found_again() {
             assert_eq!(trash.entries().unwrap().len(), 1);
         }
     }
+}
+
+#[test]
+fn a_refused_move_to_the_system_trash_says_what_changed() {
+    let _turn = TRASH.lock().unwrap_or_else(|err| err.into_inner());
+    let (f, _volume, trash) = on_volume("APFS");
+    let file = f.src.join("file");
+    fs::write(&file, "x").unwrap();
+    let source = crate::tree::PinnedDir::resolve(&f.src).unwrap();
+    let name = OsStr::new("file");
+    let stamp = source.open().unwrap().stamp(name).unwrap().unwrap();
+    let refused = trash.put_checked(&source, name, stamp, |_, _, _| {
+        fs::write(&file, "longer")?;
+        Ok(())
+    });
+    let error = format!("{:#}", refused.err().unwrap());
+    assert!(error.contains("Trash: different size"), "{error}");
+    assert_eq!(fs::read(&file).unwrap(), b"longer");
+    assert!(trash.entries().unwrap().is_empty());
 }
 
 #[test]
@@ -1662,7 +1699,10 @@ fn a_copy_can_leave_attribute_files_out_where_the_disk_needs_them() {
     };
     let copied = copy(&volume.0);
     assert_eq!(names(&volume.0), ["tree"]);
-    assert_eq!(names(&copied), ["._old", "broken", "inner", "noted", "old"]);
+    let mut found = names(&copied);
+    // macOS 15 stores the fork that is no fork, and later versions refuse it.
+    found.retain(|name| name != "._broken");
+    assert_eq!(found, ["._old", "broken", "inner", "noted", "old"]);
     let mut value = [0; 400];
     let size = rustix::fs::getxattr(copied.join("old"), fork, &mut value).unwrap();
     assert_eq!(value[..size], content);

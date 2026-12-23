@@ -342,6 +342,28 @@ impl Stamp {
         } == other
     }
 
+    /// What differs in `now`, for an error message.
+    #[cfg(target_os = "macos")]
+    pub fn difference(self, now: Option<Self>) -> String {
+        let Some(now) = now else {
+            return "it is gone".into();
+        };
+        let differs = [
+            ("identity", self.inode != now.inode),
+            ("kind", self.kind != now.kind),
+            ("size", self.len != now.len),
+            ("modification date", self.modified != now.modified),
+            ("permissions", self.mode != now.mode),
+            ("attributes", self.changed != now.changed),
+        ];
+        let names: Vec<_> = differs
+            .iter()
+            .filter(|(_, d)| *d)
+            .map(|(n, _)| *n)
+            .collect();
+        format!("different {}", names.join(", "))
+    }
+
     pub fn modified_time(self) -> Option<std::time::SystemTime> {
         use std::time::{Duration, UNIX_EPOCH};
 
