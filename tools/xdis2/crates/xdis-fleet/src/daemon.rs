@@ -125,6 +125,8 @@ struct Coordinator {
     watch: machines::Watch,
     /// A mistake in hosts.toml or xdis2.toml, which are read again when they change.
     problem: Option<String>,
+    /// The ledger goes to another machine.
+    leaving: bool,
     here: usize,
     default_mux: usize,
     clients: BTreeMap<u64, Client>,
@@ -244,6 +246,7 @@ pub fn run(options: Options) -> Result<()> {
         defaults,
         watch,
         problem: None,
+        leaving: false,
         here,
         default_mux,
         clients: BTreeMap::new(),
@@ -300,7 +303,7 @@ pub fn run(options: Options) -> Result<()> {
         let mut force = false;
         loop {
             let signal = signals.load(Ordering::SeqCst);
-            if signal > 0 && draining.is_none() {
+            if (signal > 0 || coordinator.leaving) && draining.is_none() {
                 coordinator.drain_clients();
                 draining = Some(Instant::now());
             }
@@ -538,6 +541,12 @@ impl Coordinator {
             } => FleetReply::Changed {
                 hosts: self.change(&hosts, &change, now, until_ms, &source)?,
             },
+            FleetRequest::HandOver => {
+                self.leaving = true;
+                FleetReply::Done {
+                    messages: vec!["the coordinator stops; running tasks go on".into()],
+                }
+            }
             FleetRequest::Reload => FleetReply::Done {
                 messages: self.reload()??,
             },

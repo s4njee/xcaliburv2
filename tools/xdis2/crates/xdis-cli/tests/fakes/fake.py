@@ -12,6 +12,7 @@ Test knobs, from the environment:
   XDIS2_FAKE_FAIL   an encode whose output path contains this fails, with "broken frame"
   XDIS2_FAKE_DELAY  seconds to sleep per progress block of an encode
   XDIS2_FAKE_HOLD   an encode waits after its first progress block until this file exists
+  XDIS2_FAKE_HOLD_ONLY  and only if its output path contains this
   XDIS2_FAKE_NO_READER  languages without a model to read them
   XDIS2_FAKE_BAD_PIECE  every piece decodes without its sixth frame
 """
@@ -86,6 +87,8 @@ def progress(frames, total_size, rate, delay=0.0):
 
 def hold():
     path = os.environ.get("XDIS2_FAKE_HOLD")
+    if os.environ.get("XDIS2_FAKE_HOLD_ONLY", "") not in sys.argv[-1]:
+        return
     while path and not os.path.exists(path):
         if not os.path.isdir(os.path.dirname(path)):
             die("the test has ended")

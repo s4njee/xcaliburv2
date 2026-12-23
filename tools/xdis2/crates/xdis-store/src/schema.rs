@@ -1,7 +1,7 @@
 //! `fleet.db`'s migrations. Append; never edit a released one.
 
 pub(crate) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
 ];
 
 /// Version 1: every table of plan.md §4.3. Hosts and staged sources are used from phase 2.
@@ -334,3 +334,16 @@ CREATE TABLE watched (
 
 /// A live limit of the processor in percent (G15.4).
 const V20: &str = "ALTER TABLE hosts ADD COLUMN cpu TEXT;";
+
+/// Where the ledger went, or where it came to (G23.2).
+const V21: &str = r#"
+CREATE TABLE moves (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    token TEXT NOT NULL,
+    host TEXT NOT NULL,
+    away INTEGER NOT NULL CHECK (away IN (0, 1)),
+    at_ms INTEGER NOT NULL,
+    -- What xq had to do, as the coordinator's JSON.
+    queue TEXT NOT NULL
+) STRICT;
+"#;

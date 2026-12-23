@@ -71,6 +71,9 @@ enum Command {
     /// Copies of the ledger, which knows every job and published file.
     #[command(subcommand)]
     Ledger(crate::ledger::LedgerCommand),
+    /// Move the coordinator to another machine.
+    #[command(subcommand)]
+    Coordinator(crate::coordinator::CoordinatorCommand),
     /// Install systemd user units for socket activation.
     #[command(subcommand)]
     Service(crate::service::ServiceCommand),
@@ -324,6 +327,15 @@ impl Env {
         Store::open_with(backups, &path).with_context(|| format!("open {}", path.display()))
     }
 
+    /// Where the coordinator keeps its files, unless `--scratch` says otherwise.
+    pub fn scratch(&self) -> Result<PathBuf> {
+        let named = self.config.fleet.coordinator_scratch.as_ref();
+        named
+            .map(|p| xdis_pipeline::tools::expand(&p.to_string_lossy()))
+            .or_else(|| self.cache())
+            .context("no coordinator scratch directory; pass --scratch")
+    }
+
     pub fn cache(&self) -> Option<PathBuf> {
         Some(x_config::Dirs::new()?.cache("xdis2"))
     }
@@ -424,6 +436,7 @@ pub fn main() -> Result<i32> {
         Command::Compare(args) => crate::compare::run(&env, &args),
         Command::Report(args) => crate::report::run(&env, &args),
         Command::Ledger(command) => crate::ledger::run(&env, command),
+        Command::Coordinator(command) => crate::coordinator::run(&env, command),
         Command::Doctor(args) => crate::doctor::run(&env, args),
         Command::Service(crate::service::ServiceCommand::Install) => crate::service::install(&env),
         Command::Agent(args) => crate::agent::serve(&env, args),

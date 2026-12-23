@@ -6,6 +6,7 @@ mod agent;
 mod bench;
 mod cli;
 mod compare;
+mod coordinator;
 mod doctor;
 mod doubts;
 mod events;

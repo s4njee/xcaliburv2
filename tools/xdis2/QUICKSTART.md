@@ -411,6 +411,25 @@ It looks once a minute, and queues a file that has not changed for two minutes. 
 reported once, and again when the file or the settings change. The output must be outside the watched folder.
 `xdis2 watch --once` looks one time, and `xdis2 service install` keeps it running when a folder is named.
 
+## Move the coordinator to another machine
+
+When another machine should lead the fleet, for example because this one is switched off at night:
+
+```sh
+xdis2 coordinator move workstation1 --check
+xdis2 coordinator move workstation1
+```
+
+The first command only says whether it can. The other machine needs its own `hosts.toml`, where it has no `ssh` and this
+machine has one, its own `xdis2.toml`, and the library and the output folders under the same paths. The second hands over
+the ledger, the checked chunks and the queue. Chunks that run carry on. After it, use `xdis2` on the other machine.
+
+With systemd, turn the socket off here with `systemctl --user disable --now xdis2.socket`, and run
+`xdis2 service install` there.
+
+If the connection breaks in the middle, run the same command again. `xdis2 coordinator keep` takes the ledger back if
+the other machine does not have it yet.
+
 ## While it runs
 
 | You want to | Command |

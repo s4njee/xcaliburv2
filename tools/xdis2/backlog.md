@@ -648,9 +648,14 @@ would do before.
   numbers new jobs far after the old ones, so that they never find another job's scratch files. Tests: `backup.rs` in
   xdis-store, `a_restored_ledger_finds_files_published_after_the_copy`.
 
-**G23.2 Move the coordinator.** P2 · M
+**G23.2 Move the coordinator.** P2 · M · **done 2026-12-23**
 - AC: `xdis2 coordinator move workstation1` hands the ledger and the queue to a machine that can read the library.
   Running chunks carry on. There is never a moment with two coordinators.
+- Done. The new machine checks first that it can do the work, and nothing changes if it cannot. The ledger here is
+  closed before the copy, so when the connection breaks in between nothing coordinates until the same command ends the
+  move, or `xdis2 coordinator keep` takes it back. Chunks carry on when the new coordinator uses the scratch folder
+  that the machine had as a worker. Not tried on real machines or with systemd. Test:
+  `the_coordinator_moves_to_another_machine_while_a_chunk_runs`.
 
 **G23.3 Enough space before the start.** P1 · S · **done 2026-12-23**
 - AC: `plan` and `add` compare the sources and the expected output with the free space of every disk involved, and

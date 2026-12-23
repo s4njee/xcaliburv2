@@ -6033,3 +6033,215 @@ fn piece_from(f: &Fixture, piece: &Path, fp: &Path) -> Output {
         &[],
     )
 }
+
+/// Its own xq for one stand-in machine.
+fn xq_at(root: &Path, dir: &Path) -> DaemonProcess {
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "isolated_xq_daemon"])
+        .env("XDIS2_TEST_XQ_DAEMON", "1")
+        .env("XCAL_XQ_DIR", dir)
+        .env("XDG_CONFIG_HOME", root.join("xq-config"))
+        .env("XCAL_HOSTS", root.join("hosts.toml"))
+        .env_remove("LISTEN_FDS")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut xq = DaemonProcess(Some(child));
+    await_child(
+        xq.0.as_mut().unwrap(),
+        || std::os::unix::net::UnixStream::connect(dir.join("xq.sock")).is_ok(),
+        || "xq never listened".into(),
+    );
+    xq
+}
+
+/// A coordinator that no child process of the test stands for ends with this.
+struct StopCoordinator(PathBuf);
+impl Drop for StopCoordinator {
+    fn drop(&mut self) {
+        use std::io::{BufRead, Write};
+        if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&self.0) {
+            use xdis_wire::FleetRequest;
+            let version = xdis_wire::VERSION;
+            for request in [FleetRequest::Hello { version }, FleetRequest::HandOver] {
+                let request = serde_json::to_string(&request).unwrap();
+                let _ = writeln!(stream, "{request}");
+            }
+            let _ = std::io::BufReader::new(stream).lines().nth(1);
+        }
+    }
+}
+
+/// G23.2: north takes the ledger, the checked chunks and the queue from "here", while the last
+/// chunk is encoded; no chunk is encoded twice, and "here" does nothing more.
+#[test]
+fn the_coordinator_moves_to_another_machine_while_a_chunk_runs() {
+    let f = FleetFixture::empty();
+    let root = f.fixture.root();
+    let program = env!("CARGO_BIN_EXE_xdis2");
+    let north = root.join("north-home");
+    std::fs::create_dir_all(&north).unwrap();
+    let settings = std::fs::read_to_string(root.join("xdis2.toml")).unwrap();
+    let with = |scratch: &Path| format!("{settings}\n[fleet]\ncoordinator_scratch = {scratch:?}\n");
+    std::fs::write(root.join("xdis2.toml"), with(&root.join("fleet-scratch"))).unwrap();
+    std::fs::write(north.join("xdis2.toml"), with(&north.join("elsewhere"))).unwrap();
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    let local = "[[host]]\nname = \"here\"\nroles = [\"xdis\"]\n";
+    let there = hosts
+        .replace(
+            local,
+            &format!(
+                "[[host]]\nname = \"here\"\nssh = \"here\"\nroles = [\"xdis\"]\n[host.xdis]\n\
+                 scratch = {:?}\nslots = 1\nagent = {program:?}\nxs = {program:?}\n",
+                root.join("fleet-scratch")
+            ),
+        )
+        .replace("ssh = \"north\"\n", "");
+    assert_ne!(there, hosts);
+    std::fs::write(north.join("hosts.toml"), there).unwrap();
+    // North's own xdis2 has its own files; as an agent it gets everything from the coordinator.
+    let own = north.join("xdis2");
+    let quoted = |name: &str| format!("'{}'", north.join(name).display());
+    std::fs::write(
+        &own,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = agent ] || [ \"$1\" = serve ]; then exec '{program}' \"$@\"; fi\n\
+             export XCAL_HOSTS={} XCAL_XQ_DIR={}\n\
+             set -- --config {} --db {} --socket {} \"$@\"\n\
+             case \"$*\" in *'coordinator take') ;; *) exec '{program}' \"$@\";; esac\n\
+             if [ -e {} ]; then exit 255; fi\n\
+             '{program}' \"$@\" > {}\n\
+             exit 255\n",
+            quoted("hosts.toml"),
+            quoted("xq"),
+            quoted("xdis2.toml"),
+            quoted("fleet.db"),
+            quoted("sock/xdis2.sock"),
+            quoted("away"),
+            quoted("answer"),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+    await_executable(&own);
+    let (before, after) = hosts.split_once("name = \"north\"").unwrap();
+    let after = after.replacen(
+        &format!("agent = {program:?}"),
+        &format!("agent = {own:?}"),
+        1,
+    );
+    std::fs::write(&f.hosts, format!("{before}name = \"north\"{after}")).unwrap();
+
+    let _coordinators = [
+        StopCoordinator(root.join("sock/xdis2.sock")),
+        StopCoordinator(north.join("sock/xdis2.sock")),
+    ];
+    let _here_xq = xq_at(root, &root.join("xq"));
+    let _north_xq = xq_at(root, &north.join("xq"));
+    let hold = root.join("release");
+    let set = |command: &mut Command| {
+        command
+            .env("XCAL_XQ_DIR", root.join("xq"))
+            .env("XDIS2_FAKE_HOLD", &hold)
+            .env("XDIS2_FAKE_HOLD_ONLY", "00002")
+            .env("XDIS2_FAKE_DELAY", "0.1");
+    };
+    let call = |args: &[&str]| {
+        let mut command = f.command(args);
+        set(&mut command);
+        let out = command.output().unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        eprintln!("$ xdis2 {}\n{said}", args.join(" "));
+        (out.status.success(), said)
+    };
+    let mut daemon = f.daemon_with(set);
+    let library = root.join("library");
+    let out = root.join("out");
+    let (library, out) = (library.to_str().unwrap(), out.to_str().unwrap());
+    let (added, said) = call(&["add", library, "-o", out, "-p", "test", "-q", "tv"]);
+    assert!(added, "{said}");
+    let chunks = |state: xdis_core::TaskState| {
+        let store = xdis_store::Store::open_read_only(&root.join("fleet.db")).unwrap();
+        let tasks = store.tasks(1).unwrap();
+        tasks
+            .iter()
+            .filter(|t| t.kind == xdis_core::TaskKind::Encode && t.state == state)
+            .count()
+    };
+    let encodes = || {
+        let log = f.fixture.log();
+        let mut encodes: Vec<_> = log
+            .iter()
+            .filter_map(|line| line.split_once("encode "))
+            .map(|(_, rest)| rest.to_owned())
+            .collect();
+        encodes.sort();
+        encodes
+    };
+    await_child(
+        daemon.0.as_mut().unwrap(),
+        || chunks(xdis_core::TaskState::Verified) == 2 && encodes().len() == 3,
+        || f.diagnostics(),
+    );
+
+    let (could, said) = call(&["coordinator", "move", "north"]);
+    assert!(!could && said.contains("coordinator_scratch"), "{said}");
+    std::fs::write(north.join("xdis2.toml"), with(&root.join("north"))).unwrap();
+    let (could, said) = call(&["coordinator", "move", "north", "--check"]);
+    assert!(could && said.contains("1 unfinished jobs"), "{said}");
+    assert!(daemon.0.as_mut().unwrap().try_wait().unwrap().is_none());
+    // The connection breaks before north has taken anything: all stays as it was.
+    std::fs::write(north.join("away"), "").unwrap();
+    let (moved, said) = call(&["coordinator", "move", "north"]);
+    assert!(
+        !moved && said.contains("stays here, and runs again"),
+        "{said}"
+    );
+    assert!(daemon.0.as_mut().unwrap().wait().unwrap().success());
+    assert!(call(&["job", "list"]).0);
+    assert!(!north.join("fleet.db").exists());
+    std::fs::remove_file(north.join("away")).unwrap();
+    // This time it breaks after that, so the answer is lost and is asked for again.
+    let (moved, said) = call(&["coordinator", "move", "north"]);
+    assert!(moved, "{said}\n{}", f.diagnostics());
+    assert!(said.contains("north is the coordinator now"), "{said}");
+    let answer = std::fs::read_to_string(north.join("answer")).unwrap();
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["taken"], true);
+    assert_eq!(answer["notes"], json!([]));
+
+    // Neither a job nor a coordinator starts here again.
+    let (opened, said) = call(&["job", "list"]);
+    assert!(!opened && said.contains("north"), "{said}");
+    let (opened, said) = call(&["ledger", "restore"]);
+    assert!(!opened && said.contains("north"), "{said}");
+    let (kept, said) = call(&["coordinator", "keep", "--force"]);
+    assert!(!kept && said.contains("north has the ledger"), "{said}");
+    // Saying it again only says that it is done.
+    let (moved, said) = call(&["coordinator", "move", "north"]);
+    assert!(
+        moved && said.contains("north is the coordinator now"),
+        "{said}"
+    );
+
+    std::fs::write(&hold, "").unwrap();
+    let ledger = || xdis_store::Store::open_read_only(&north.join("fleet.db")).unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while ledger().job(1).unwrap().state != xdis_core::JobState::Published {
+        assert!(
+            Instant::now() < deadline,
+            "{:?}\n{:?}\n{:?}",
+            ledger().job(1).unwrap(),
+            ledger().tasks(1).unwrap(),
+            f.fixture.log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(f.fixture.output().is_file());
+    assert_eq!(encodes().len(), 3, "{:?}", f.fixture.log());
+    assert!(ledger().job(1).unwrap().xq_id.is_some());
+}

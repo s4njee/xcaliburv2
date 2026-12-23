@@ -53,6 +53,19 @@ pub(crate) fn run(env: &Env, command: LedgerCommand) -> Result<i32> {
         LedgerCommand::Restore { copy } => {
             let _lock =
                 xdis_fleet::socket::lock_ledger(&database).context("stop the coordinator first")?;
+            if database.exists() {
+                let moved = Store::open_moved(backups.clone(), &database)
+                    .ok()
+                    .and_then(|store| store.moved().ok().flatten());
+                if let Some(moved) = moved.filter(|moved| moved.away) {
+                    anyhow::bail!(
+                        "the ledger moved to {}, which coordinates the fleet now. If that machine \
+                         is lost, `xdis2 coordinator keep --force` makes this one the coordinator \
+                         again",
+                        moved.host
+                    );
+                }
+            }
             let copy = match copy {
                 Some(copy) => copy,
                 None => {

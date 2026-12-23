@@ -911,3 +911,80 @@ fn an_episode_much_larger_than_the_others_is_found() {
     assert_eq!(over.chunks[0].0, 1);
     assert_eq!(s.oversize(first).unwrap(), None);
 }
+
+#[test]
+fn a_moved_ledger_fits_its_new_machine_and_the_old_one_is_closed() {
+    let (dir, mut s) = store();
+    let backups = Backups::new(&dir.path().join("fleet.db"), None);
+    for name in ["old", "new", "west"] {
+        s.ensure_host(&HostRow {
+            name: name.into(),
+            slots: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let title = s.add_title("T", "q", None).unwrap();
+    let mine = spec("/o/x.mkv");
+    let (identity, key) = (mine.identity("s"), mine.video_key("s"));
+    let job = s.add_job(title, &mine, &identity, &key).unwrap().id();
+    s.ensure_tasks(job, &[encode(0), encode(1), encode(2)])
+        .unwrap();
+    s.choose_mux_host(job, "old", "old").unwrap();
+    let ids: Vec<_> = s.tasks(job).unwrap().iter().map(|task| task.id).collect();
+    for &id in &ids[..2] {
+        let epoch = s.lease(id, "west").unwrap();
+        s.started(id, epoch).unwrap();
+        let artifact = Artifact {
+            host: "old".into(),
+            path: format!("/old/{id}.mkv").into(),
+            size: 1,
+            xxh3: "ab".into(),
+        };
+        s.return_verified(id, epoch, Some(&artifact)).unwrap();
+    }
+    let running = s.lease(ids[2], "west").unwrap();
+    s.started(ids[2], running).unwrap();
+
+    // Only the first result came along.
+    let mut there = mine.source_id;
+    there.dev += 1;
+    let again = s
+        .arrive(&Arrival {
+            token: "t",
+            from: "old",
+            here: "new",
+            sources: &std::collections::BTreeMap::from([(job, there)]),
+            results: &std::collections::BTreeMap::from([(ids[0], "/new/0.mkv".into())]),
+            salt: "s",
+        })
+        .unwrap();
+    assert_eq!(again, 1);
+    let row = s.job(job).unwrap();
+    assert_eq!(row.spec.source_id, there);
+    assert_eq!(row.identity, row.spec.identity("s"));
+    assert_ne!(row.identity, identity);
+    assert_eq!(s.mux_host(job).unwrap().as_deref(), Some("new"));
+    let artifact = s.artifact(ids[0]).unwrap().unwrap();
+    assert_eq!(
+        (artifact.host.as_str(), artifact.path),
+        ("new", "/new/0.mkv".into())
+    );
+    let states = s.tasks(job).unwrap();
+    let states: Vec<_> = states.iter().map(|task| task.state).collect();
+    // The chunk that runs elsewhere keeps its lease.
+    assert_eq!(
+        states,
+        [TaskState::Verified, TaskState::Planned, TaskState::Running]
+    );
+    assert_eq!(s.task(ids[2]).unwrap().epoch, running);
+    assert!(!s.moved().unwrap().unwrap().away);
+
+    s.leave("west", "u", "[]").unwrap();
+    drop(s);
+    let path = dir.path().join("fleet.db");
+    let error = Store::open(&path).err().unwrap().to_string();
+    assert!(error.contains("moved to west"), "{error}");
+    Store::open_moved(backups, &path).unwrap().stay().unwrap();
+    Store::open(&path).unwrap();
+}

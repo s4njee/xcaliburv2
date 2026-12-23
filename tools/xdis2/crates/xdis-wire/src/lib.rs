@@ -531,6 +531,8 @@ pub enum FleetRequest {
     },
     /// Read hosts.toml and xdis2.toml again (G13.2).
     Reload,
+    /// End, and leave the tasks running: the ledger goes to another machine (G23.2).
+    HandOver,
     /// Connect again to hosts whose program was replaced by the build with this hash (xxh3). Their
     /// tasks run on.
     Reconnect {
