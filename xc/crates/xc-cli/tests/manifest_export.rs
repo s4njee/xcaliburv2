@@ -19,6 +19,10 @@ fn ok_xc(root: &Path, args: &[&str]) -> Output {
 }
 
 fn check_stock(root: &Path, tool: &str, args: &[&str], success: bool) -> Option<Output> {
+    if cfg!(target_os = "macos") && tool == "mtree" {
+        // macOS's mtree reads only names without a folder, one level at a time.
+        return None;
+    }
     let result = match Command::new(tool).current_dir(root).args(args).output() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             assert_ne!(

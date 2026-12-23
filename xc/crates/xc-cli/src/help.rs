@@ -30,7 +30,7 @@ pub const ROOT_EXAMPLES: &str = examples!(
 pub const CREATE_EXAMPLES: &str = examples!(
     "xc create daily.tar.zst project/ --manifest",
     "xc create release.tar.zst project/ --reproducible --sign release",
-    "xc create release.tar.gz --level 9 project/ notes.txt",
+    "xc create app.tar.zst -C build --as out=app-1.2 LICENSE",
     "xc create - --format tar.gz project/ | xc list -",
 );
 pub const LIST_EXAMPLES: &str = examples!("xc list backup.tar.zst", "xc list - < backup.tar.gz",);

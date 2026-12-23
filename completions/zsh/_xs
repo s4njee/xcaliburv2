@@ -52,6 +52,8 @@ _xs() {
 '--dry-run[show what would change and write nothing]' \
 '--safe-links[skip symlinks whose targets leave the transfer root]' \
 '--inplace[update existing regular files in place, preserving hardlinks]' \
+'--no-clone[write a local copy'\''s bytes anew, instead of sharing large files'\'' storage where the filesystem can clone them]' \
+'--no-atomic[write a large new file under its own name, not under a temporary one until it is whole]' \
 '-z[zstd frames]' \
 '--compress[zstd frames]' \
 '--no-auto-compress[pushing without -z, never compress (by default a pushing client compresses while the link is slower than compression)]' \

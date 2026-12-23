@@ -1,7 +1,7 @@
 //! Just enough of the 7z and RAR headers to say whether an archive is
 //! solid and whether its headers are encrypted, which libarchive does not
-//! report (backlog BRW-5). Anything unexpected gives "unknown", never an
-//! error: libarchive has already read the archive.
+//! report (backlog BRW-5). Before native decoding, recognized LZMA coder
+//! properties also enforce the configured dictionary limit.
 
 use super::source::{Source, read_at_most};
 use std::io::Read;
@@ -11,6 +11,8 @@ use std::io::Read;
 pub(crate) struct Headers {
     pub solid: Option<bool>,
     pub encrypted_headers: bool,
+    #[cfg(feature = "libarchive")]
+    pub encrypted_data: bool,
     pub multi_volume: bool,
     /// Packed sizes whose uncompressed sizes can be checked against the index.
     pub members: Option<PackedSizes>,
@@ -33,6 +35,8 @@ mod id {
     pub const ARCHIVE_PROPERTIES: u8 = 0x02;
     pub const ADDITIONAL_STREAMS: u8 = 0x03;
     pub const MAIN_STREAMS: u8 = 0x04;
+    #[cfg(feature = "libarchive")]
+    pub const FILES_INFO: u8 = 0x05;
     pub const PACK_INFO: u8 = 0x06;
     pub const UNPACK_INFO: u8 = 0x07;
     pub const SUBSTREAMS_INFO: u8 = 0x08;
@@ -41,13 +45,15 @@ mod id {
     pub const FOLDER: u8 = 0x0b;
     pub const UNPACK_SIZE: u8 = 0x0c;
     pub const NUM_UNPACK_STREAM: u8 = 0x0d;
+    #[cfg(feature = "libarchive")]
+    pub const NAMES: u8 = 0x11;
     pub const ENCODED_HEADER: u8 = 0x17;
 }
 
 const COPY: &[u8] = &[0x00];
 const LZMA: &[u8] = &[0x03, 0x01, 0x01];
 const LZMA2: &[u8] = &[0x21];
-const AES: &[u8] = &[0x06, 0xf1, 0x07, 0x01];
+pub(super) const AES: &[u8] = &[0x06, 0xf1, 0x07, 0x01];
 
 /// A cursor over header bytes. Every read fails with None at the end.
 struct Bytes<'a> {
@@ -102,14 +108,16 @@ impl<'a> Bytes<'a> {
         )
     }
 
-    fn digests(&mut self, n: usize) -> Option<()> {
-        let all = self.byte()?;
-        let defined = if all == 0 {
-            self.bits(n)?.into_iter().filter(|&bit| bit).count()
+    /// Skip `n` checksums. Says which of them there are.
+    fn digests(&mut self, n: usize) -> Option<Vec<bool>> {
+        let defined = if self.byte()? == 0 {
+            self.bits(n)?
         } else {
-            n
+            vec![true; n]
         };
-        self.take(4 * defined as u64).map(drop)
+        let count = defined.iter().filter(|&&bit| bit).count();
+        self.take(4 * count as u64)?;
+        Some(defined)
     }
 }
 
@@ -145,6 +153,15 @@ struct Streams {
     folders: Vec<Folder>,
     /// Files per folder; one each when the header leaves it out.
     unpack_streams: Option<Vec<u64>>,
+    /// Which folders have a checksum.
+    #[cfg_attr(not(feature = "libarchive"), allow(dead_code))]
+    folder_digests: Vec<bool>,
+    /// Reading stopped inside the substreams, whose counts alone matter to most callers.
+    #[cfg_attr(not(feature = "libarchive"), allow(dead_code))]
+    stopped_in_substreams: bool,
+    /// The section type already read there.
+    #[cfg_attr(not(feature = "libarchive"), allow(dead_code))]
+    stopped_at: Option<u8>,
 }
 
 fn folder(bytes: &mut Bytes) -> Option<Folder> {
@@ -201,7 +218,7 @@ fn streams(bytes: &mut Bytes) -> Option<Streams> {
                             streams.pack_sizes =
                                 (0..n).map(|_| bytes.number()).collect::<Option<_>>()?;
                         }
-                        id::CRC => bytes.digests(n)?,
+                        id::CRC => drop(bytes.digests(n)?),
                         _ => return None,
                     }
                 }
@@ -226,7 +243,9 @@ fn streams(bytes: &mut Bytes) -> Option<Streams> {
                 loop {
                     match bytes.byte()? {
                         id::END => break,
-                        id::CRC => bytes.digests(streams.folders.len())?,
+                        id::CRC => {
+                            streams.folder_digests = bytes.digests(streams.folders.len())?;
+                        }
                         _ => return None,
                     }
                 }
@@ -234,13 +253,17 @@ fn streams(bytes: &mut Bytes) -> Option<Streams> {
             id::SUBSTREAMS_INFO => {
                 // Only the counts matter here, and they come first; the
                 // sizes and digests after them are not needed.
-                if bytes.byte()? == id::NUM_UNPACK_STREAM {
+                let section = bytes.byte()?;
+                if section == id::NUM_UNPACK_STREAM {
                     streams.unpack_streams = Some(
                         (0..streams.folders.len())
                             .map(|_| bytes.number())
                             .collect::<Option<_>>()?,
                     );
+                } else {
+                    streams.stopped_at = Some(section);
                 }
+                streams.stopped_in_substreams = true;
                 return Some(streams);
             }
             _ => return None,
@@ -291,11 +314,7 @@ fn decode_header(source: &dyn Source, streams: &Streams) -> Option<Vec<u8>> {
 /// uses liblzma's raw decoder, which the `xz2` crate does not expose.
 fn lzma2(data: &[u8], property: u8, size: u64) -> Option<Vec<u8>> {
     use lzma_sys::*;
-    let dict_size = match property {
-        40 => u32::MAX,
-        0..40 => (2 | u32::from(property & 1)) << (property / 2 + 11),
-        _ => return None,
-    };
+    let dict_size = lzma2_dictionary(property)?;
     // SAFETY: lzma_options_lzma is plain data, and zero is a valid start.
     let mut options: lzma_options_lzma = unsafe { std::mem::zeroed() };
     options.dict_size = dict_size;
@@ -341,61 +360,116 @@ fn lzma2(data: &[u8], property: u8, size: u64) -> Option<Vec<u8>> {
 }
 
 /// Read a 7z's headers.
-pub(crate) fn seven_zip(source: &dyn Source) -> Headers {
-    let mut headers = Headers::default();
+fn lzma2_dictionary(property: u8) -> Option<u32> {
+    match property {
+        40 => Some(u32::MAX),
+        0..40 => Some((2 | u32::from(property & 1)) << (property / 2 + 11)),
+        _ => None,
+    }
+}
+
+/// Refuse a password that would take too many hash rounds to derive a key from.
+fn check_password_rounds(streams: &Streams) -> crate::Result<()> {
+    for coder in streams.folders.iter().flat_map(|folder| &folder.coders) {
+        if let (AES, [first, ..]) = (coder.id.as_slice(), coder.properties.as_slice()) {
+            let power = first & 0x3f;
+            if power != 0x3f {
+                crate::limits::check(u64::from(power), 24, "7z password rounds exponent")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse compressed headers whose dictionary is larger than any real one.
+fn check_header_memory(streams: &Streams) -> crate::Result<()> {
+    for coder in streams.folders.iter().flat_map(|folder| &folder.coders) {
+        let bytes = match (coder.id.as_slice(), coder.properties.as_slice()) {
+            (LZMA, [_, a, b, c, d]) => Some(u32::from_le_bytes([*a, *b, *c, *d])),
+            (LZMA2, [property]) => lzma2_dictionary(*property),
+            _ => None,
+        };
+        if let Some(bytes) = bytes {
+            crate::limits::check(
+                u64::from(bytes),
+                crate::limits::DECODER_MEMORY,
+                "decoder memory",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The decoded header, from its [`id::HEADER`] byte on, or None when there is none to read.
+/// Notes on the way whether the header is encrypted.
+fn header(source: &dyn Source, headers: &mut Headers) -> crate::Result<Option<Vec<u8>>> {
     let mut start = [0u8; 32];
     if read_at_most(source, &mut start, 0).ok() != Some(32) || start[..6] != SIGNATURE {
-        return headers;
+        return Ok(None);
     }
     let offset = u64::from_le_bytes(start[12..20].try_into().unwrap());
     let size = u64::from_le_bytes(start[20..28].try_into().unwrap());
     if size == 0 || size > MAX_HEADER {
-        return headers;
+        return Ok(None);
     }
     let mut data = vec![0; size as usize];
     let Some(at) = 32u64.checked_add(offset) else {
-        return headers;
+        return Ok(None);
     };
     if read_at_most(source, &mut data, at).ok() != Some(data.len()) {
-        return headers;
+        return Ok(None);
     }
-    let mut bytes = Bytes { data: &data, at: 0 };
-    let decoded;
-    match bytes.byte() {
-        Some(id::HEADER) => {}
-        Some(id::ENCODED_HEADER) => {
-            let Some(packed) = streams(&mut bytes) else {
-                return headers;
-            };
-            headers.encrypted_headers = packed
-                .folders
-                .iter()
-                .flat_map(|folder| &folder.coders)
-                .any(|coder| coder.id == AES);
-            let Some(header) = decode_header(source, &packed) else {
-                return headers;
-            };
-            decoded = header;
-            bytes = Bytes {
-                data: &decoded,
-                at: 0,
-            };
-            if bytes.byte() != Some(id::HEADER) {
-                return headers;
+    if data[0] == id::ENCODED_HEADER {
+        let Some(packed) = streams(&mut Bytes { data: &data, at: 1 }) else {
+            return Ok(None);
+        };
+        check_password_rounds(&packed)?;
+        check_header_memory(&packed)?;
+        headers.encrypted_headers = packed
+            .folders
+            .iter()
+            .flat_map(|folder| &folder.coders)
+            .any(|coder| coder.id == AES);
+        if headers.encrypted_headers {
+            for folder in &packed.folders {
+                for size in &folder.sizes {
+                    crate::limits::check(*size, MAX_HEADER, "7z header bytes")?;
+                }
             }
         }
-        _ => return headers,
+        let Some(decoded) = decode_header(source, &packed) else {
+            return Ok(None);
+        };
+        data = decoded;
     }
+    Ok((data.first() == Some(&id::HEADER)).then_some(data))
+}
+
+pub(crate) fn seven_zip(source: &dyn Source) -> crate::Result<Headers> {
+    let mut headers = Headers::default();
+    let Some(data) = header(source, &mut headers)? else {
+        return Ok(headers);
+    };
+    let mut bytes = Bytes { data: &data, at: 1 };
     if let Some(streams) = main_streams(&mut bytes) {
+        check_password_rounds(&streams)?;
         headers.solid = Some(
             streams
                 .unpack_streams
                 .as_ref()
                 .is_some_and(|counts| counts.iter().any(|&count| count > 1)),
         );
+        #[cfg(feature = "libarchive")]
+        {
+            headers.encrypted_data = streams
+                .folders
+                .iter()
+                .flat_map(|folder| &folder.coders)
+                .any(|coder| coder.id == AES);
+        }
         headers.members = sizes_7z(&streams);
     }
-    headers
+    Ok(headers)
 }
 
 /// Turn pack streams into file sizes only when there is an unambiguous
@@ -448,6 +522,107 @@ fn main_streams(bytes: &mut Bytes) -> Option<Streams> {
             // Files only, or empty: nothing is packed, so nothing is solid.
             _ => return Some(Streams::default()),
         }
+    }
+}
+
+/// Read past the sizes and checksums that [`streams`] leaves unread.
+#[cfg(feature = "libarchive")]
+fn skip_substreams(bytes: &mut Bytes, streams: &Streams) -> Option<()> {
+    if !streams.stopped_in_substreams {
+        return Some(());
+    }
+    let files = |folder: usize| match &streams.unpack_streams {
+        Some(counts) => counts[folder],
+        None => 1,
+    };
+    let folders = 0..streams.folders.len();
+    let mut section = match streams.stopped_at {
+        Some(section) => section,
+        None => bytes.byte()?,
+    };
+    loop {
+        match section {
+            id::END => {
+                // The end of the substreams, then the end of the streams.
+                return (bytes.byte()? == id::END).then_some(());
+            }
+            id::SIZE => {
+                for folder in folders.clone() {
+                    // The last size of a folder is what the others leave.
+                    for _ in 1..files(folder) {
+                        bytes.number()?;
+                    }
+                }
+            }
+            id::CRC => {
+                // A folder of one file has its checksum with the folder.
+                let missing = folders
+                    .clone()
+                    .filter(|&folder| {
+                        files(folder) != 1
+                            || !streams.folder_digests.get(folder).is_some_and(|&crc| crc)
+                    })
+                    .try_fold(0u64, |sum, folder| sum.checked_add(files(folder)))?;
+                // Every checksum takes some of the header.
+                (missing <= 8 * bytes.data.len() as u64).then_some(())?;
+                bytes.digests(missing as usize)?;
+            }
+            _ => return None,
+        }
+        section = bytes.byte()?;
+    }
+}
+
+/// The member names as the archive stores them, in its order. None when the header can't be
+/// read here, as when it is encrypted.
+#[cfg(feature = "libarchive")]
+pub(super) fn names(source: &dyn Source) -> Option<Vec<String>> {
+    let data = header(source, &mut Headers::default()).ok()??;
+    let mut bytes = Bytes { data: &data, at: 1 };
+    loop {
+        match bytes.byte()? {
+            id::ARCHIVE_PROPERTIES => loop {
+                if bytes.byte()? == 0 {
+                    break;
+                }
+                let len = bytes.number()?;
+                bytes.take(len)?;
+            },
+            id::ADDITIONAL_STREAMS | id::MAIN_STREAMS => {
+                let streams = streams(&mut bytes)?;
+                skip_substreams(&mut bytes, &streams)?;
+            }
+            id::FILES_INFO => break,
+            _ => return None,
+        }
+    }
+    let files = bytes.count()?;
+    loop {
+        let property = bytes.byte()?;
+        if property == id::END {
+            return None;
+        }
+        let len = bytes.number()?;
+        let value = bytes.take(len)?;
+        if property != id::NAMES {
+            continue;
+        }
+        // The first byte says whether the names are in another stream.
+        let (0, text) = value.split_first()? else {
+            return None;
+        };
+        let units: Vec<u16> = text
+            .as_chunks()
+            .0
+            .iter()
+            .map(|&unit| u16::from_le_bytes(unit))
+            .collect();
+        let names: Vec<_> = units
+            .strip_suffix(&[0])?
+            .split(|&unit| unit == 0)
+            .map(String::from_utf16_lossy)
+            .collect();
+        return (names.len() == files).then_some(names);
     }
 }
 
@@ -628,6 +803,52 @@ fn rar4_block(bytes: &[u8]) -> Option<RarBlock> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "libarchive")]
+    #[test]
+    fn names_follow_the_sizes_and_checksums() {
+        use unicode_normalization::UnicodeNormalization;
+
+        use crate::browse::source::{FileSource, Identity};
+        use crate::job::{Create, Engine, Request};
+
+        let temp = tempfile::tempdir().unwrap();
+        // One file has its checksum with the folder; more have a list of sizes and checksums.
+        for count in [0, 1, 12] {
+            let source = temp.path().join(format!("s\u{e9}{count}"));
+            std::fs::create_dir(&source).unwrap();
+            std::fs::write(source.join("empty"), "").unwrap();
+            for n in 0..count {
+                std::fs::write(source.join(format!("\u{d55c}{n}")), "x".repeat(n + 1)).unwrap();
+            }
+            let archive = temp.path().join(format!("{count}.7z"));
+            Engine::new()
+                .run(Request::Create(Create {
+                    archive: archive.clone(),
+                    sources: vec![source],
+                    format: Some(crate::archive::Format::SevenZip),
+                    level: None,
+                    overwrite: false,
+                }))
+                .into_outcome()
+                .unwrap();
+            let file = std::fs::File::open(&archive).unwrap();
+            let identity = Identity::of(&file).unwrap();
+            let mut names = names(&FileSource { file, identity }).unwrap();
+            for name in &mut names {
+                // They start with the path of the temporary folder.
+                let start = name.rfind("/s").unwrap() + 1;
+                *name = name[start..].nfc().collect::<String>();
+                name.truncate(name.trim_end_matches('/').len());
+            }
+            names.sort();
+            let root = format!("s\u{e9}{count}");
+            let mut expected = vec![root.clone(), format!("{root}/empty")];
+            expected.extend((0..count).map(|n| format!("{root}/\u{d55c}{n}")));
+            expected.sort();
+            assert_eq!(names, expected);
+        }
+    }
 
     #[test]
     fn numbers_decode_like_7_zip_writes_them() {
