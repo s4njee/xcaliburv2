@@ -301,13 +301,15 @@ impl Client {
         self.claims.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
     }
 
+    /// The permit comes before the response: a pattern's bindings drop last to first, so the
+    /// connection closes before its place is given away.
     fn get(
         &self,
         control: &Control,
         url: &Url,
         range: Option<(u64, u64)>,
         validator: Option<&Validator>,
-    ) -> Result<(Url, Response, Permit<'_>)> {
+    ) -> Result<(Url, Permit<'_>, Response)> {
         let mut current = url.clone();
         for _ in 0..=10 {
             control.check()?;
@@ -361,7 +363,7 @@ impl Client {
             if field(response.headers(), "content-encoding").is_some_and(|s| !s.eq_ignore_ascii_case("identity")) {
                 return Err(Failure::Invalid("server ignored Accept-Encoding: identity".into()));
             }
-            return Ok((current, response, permit));
+            return Ok((current, permit, response));
         }
         Err(Failure::Invalid("too many HTTP redirects".into()))
     }
@@ -649,7 +651,7 @@ impl Job<'_> {
             }
             stream.set(StreamState::Connecting);
             let end = first + asked - 1;
-            let (effective, res, _permit) =
+            let (effective, _permit, res) =
                 client.get(control, &self.request.url, Some((first + pos, end)), entity.validator.as_ref())?;
             if res.status().as_u16() != 206
                 || effective != *entity.effective_url
@@ -730,11 +732,11 @@ impl Job<'_> {
             stage.payload.set_len(0)?;
             progress.restart(stream);
             stream.set(StreamState::Connecting);
-            let (res, _permit) = match first.take() {
-                Some(first) => first,
+            let (_permit, res) = match first.take() {
+                Some((res, permit)) => (permit, res),
                 None => {
-                    let (_, res, permit) = client.get(control, &self.request.url, None, None)?;
-                    (res, permit)
+                    let (_, permit, res) = client.get(control, &self.request.url, None, None)?;
+                    (permit, res)
                 }
             };
             if res.status().as_u16() == 416 {
@@ -770,7 +772,7 @@ impl Job<'_> {
     fn probe(&self) -> Result<(Probe<'_>, Option<Vec<u8>>)> {
         let (client, control) = (self.client, self.control);
         let url = &self.request.url;
-        let (effective_url, probe, permit) = client.retry(control, None, || client.get(control, url, Some((0, 0)), None))?;
+        let (effective_url, permit, probe) = client.retry(control, None, || client.get(control, url, Some((0, 0)), None))?;
         let name = probe.headers().get("content-disposition").and_then(|value| disposition_name(value.as_bytes()));
         if probe.status().as_u16() == 200 {
             return Ok((Probe::Whole(probe, permit), name));

@@ -59,7 +59,7 @@ struct State {
     plan: Plan,
     requests: Mutex<Vec<String>>,
     sent: AtomicU64,
-    open: AtomicUsize,
+    open: Mutex<Vec<Arc<TcpStream>>>,
     most_open: AtomicUsize,
     stop: AtomicBool,
 }
@@ -80,7 +80,7 @@ impl Server {
             plan: Box::new(plan),
             requests: Mutex::default(),
             sent: AtomicU64::new(0),
-            open: AtomicUsize::new(0),
+            open: Mutex::default(),
             most_open: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
         });
@@ -91,12 +91,18 @@ impl Server {
                     match listener.accept() {
                         Ok((connection, _)) => {
                             let state = &shared;
+                            let connection = Arc::new(connection);
+                            let mut open = state.open.lock().unwrap();
+                            // Those the client has closed can still be ending here.
+                            open.retain(|connection| !closed_by_client(connection));
+                            open.push(connection.clone());
+                            state.most_open.fetch_max(open.len(), SeqCst);
+                            drop(open);
                             threads.spawn(move || {
-                                let open = state.open.fetch_add(1, SeqCst) + 1;
-                                state.most_open.fetch_max(open, SeqCst);
                                 let _ = serve(&connection, state);
                                 // Counted as closed before the client can know that it is.
-                                state.open.fetch_sub(1, SeqCst);
+                                let mut open = state.open.lock().unwrap();
+                                open.retain(|other| !Arc::ptr_eq(other, &connection));
                             });
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(1)),
@@ -142,6 +148,15 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.state.stop.store(true, SeqCst);
         let _ = self.thread.take().unwrap().join();
+    }
+}
+
+fn closed_by_client(connection: &TcpStream) -> bool {
+    use rustix::net::{RecvFlags, recv};
+    let look = RecvFlags::PEEK | RecvFlags::DONTWAIT;
+    match recv(connection, &mut [0; 1], look) {
+        Ok((_, received)) => received == 0,
+        Err(error) => error != rustix::io::Errno::AGAIN,
     }
 }
 
@@ -489,8 +504,7 @@ fn one_server_never_gets_more_than_its_share() {
         server.assert_whole(&setup.done(id).path());
     }
     let most = server.state.most_open.load(SeqCst);
-    // A connection the client has closed can still be ending on the server's side.
-    assert!((4..=6).contains(&most), "{most} at once");
+    assert!((4..=5).contains(&most), "{most} at once");
 }
 
 #[test]
