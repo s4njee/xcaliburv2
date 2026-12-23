@@ -38,7 +38,9 @@ mod kde {
     use streetlight_host::capture::virtual_output::{self, CursorMode, ScreencastHandle, Source};
     use streetlight_host::config::{App, Compositor, Settings};
     use streetlight_host::encode::{Encoder, EncoderConfig};
-    use streetlight_host::input::{GamescopeInput, Injector, OutputTarget, SharedTarget};
+    use streetlight_host::input::{
+        GamescopeInput, Injector, OutputTarget, PadFeedback, SharedTarget,
+    };
     use streetlight_host::video::{VideoConfig, VideoPipeline};
     use streetlight_host_core::desktop::{DesktopPlatform, Service, StreamFormat};
     use streetlight_proto::control::{AppDetails, Codec, CurtainMode, InputEvent};
@@ -117,6 +119,7 @@ mod kde {
                     GamescopeInput {
                         ei_socket: game.ei_socket.clone(),
                         app_size: game.app_size,
+                        pointer: Default::default(),
                     },
                 ),
                 Game::Steam(game) => (
@@ -124,6 +127,7 @@ mod kde {
                     GamescopeInput {
                         ei_socket: game.ei_socket.clone(),
                         app_size: size,
+                        pointer: Default::default(),
                     },
                 ),
             }
@@ -515,28 +519,40 @@ mod kde {
                             if c.keyframe {
                                 video.request_idr();
                             }
-                            let (rumble, delay) = {
+                            let (feedback, delay) = {
                                 let mut input = input.lock().unwrap();
                                 if input.held.has_pads() {
                                     (
                                         input
                                             .injector
                                             .as_mut()
-                                            .map_or_else(Vec::new, Injector::take_rumble),
+                                            .map_or_else(Vec::new, Injector::take_feedback),
                                         3,
                                     )
                                 } else {
                                     (Vec::new(), 5)
                                 }
                             };
-                            for effect in rumble {
-                                service.gamepad_rumble(
-                                    epoch,
-                                    effect.id,
-                                    effect.low,
-                                    effect.high,
-                                    effect.duration_ms,
-                                );
+                            for item in feedback {
+                                match item {
+                                    PadFeedback::Rumble(effect) => {
+                                        service.gamepad_rumble(
+                                            epoch,
+                                            effect.id,
+                                            effect.low,
+                                            effect.high,
+                                            effect.duration_ms,
+                                        );
+                                    }
+                                    PadFeedback::Light(light) => {
+                                        service.gamepad_light(
+                                            epoch,
+                                            light.id,
+                                            light.rgb,
+                                            light.player,
+                                        );
+                                    }
+                                }
                             }
                             std::thread::sleep(Duration::from_millis(delay));
                         }
