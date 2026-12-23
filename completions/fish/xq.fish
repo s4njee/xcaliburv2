@@ -78,7 +78,7 @@ complete -c xq -n "__fish_xq_needs_command" -f -a "events" -d 'Print every chang
 complete -c xq -n "__fish_xq_needs_command" -f -a "daemon" -d 'Run the daemon in the foreground (clients start it when it is not running)'
 complete -c xq -n "__fish_xq_needs_command" -f -a "shutdown" -d 'Stop the daemon'
 complete -c xq -n "__fish_xq_needs_command" -f -a "service" -d 'Have systemd or launchd start the daemon when it is needed (socket activation)'
-complete -c xq -n "__fish_xq_using_subcommand add" -s g -l group -d 'The job\'s group; each group has its own number of slots' -r
+complete -c xq -n "__fish_xq_using_subcommand add" -s g -l group -d 'The job\'s group; each has its own number of slots [default: default, or xdis for its runs]' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -s n -l name -d 'A name to refer to it by, unique among jobs that have not finished' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -s l -l label -d 'A note to show in the queue' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -s p -l priority -d 'Higher starts first (default 0); equal ones start in queue order' -r
@@ -128,6 +128,7 @@ complete -c xq -n "__fish_xq_using_subcommand add" -l color -d 'Colour: auto, al
 complete -c xq -n "__fish_xq_using_subcommand add" -l catch-up -d 'Run once, late, when the machine was off at the time'
 complete -c xq -n "__fish_xq_using_subcommand add" -l window-stop -d 'Pause it outside the window too'
 complete -c xq -n "__fish_xq_using_subcommand add" -l each-line -d 'A job for each line of stdin'
+complete -c xq -n "__fish_xq_using_subcommand add" -l xdis -d 'With --each: one xdis run on all its machines (as with more than 10,000 files)'
 complete -c xq -n "__fish_xq_using_subcommand add" -l now -d 'Start at once, past its group\'s slots and pause'
 complete -c xq -n "__fish_xq_using_subcommand add" -l changes -d 'With --on: bring back every file it makes or changes in its folder'
 complete -c xq -n "__fish_xq_using_subcommand add" -l backoff -d 'Double the delay after each failure (from 1s, up to an hour)'

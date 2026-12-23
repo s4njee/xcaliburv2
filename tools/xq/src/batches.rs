@@ -17,8 +17,8 @@ use crate::queue::Queue;
 use crate::spec::Files;
 use crate::{Out, Outcome, ask, unexpected};
 
-/// More than this at once is likely a mistake, or work for xdis.
-const MOST: usize = 10_000;
+/// Of more than this, xdis makes one run.
+pub(crate) const MOST: usize = 10_000;
 
 #[derive(Args, Debug)]
 pub(crate) struct FlowArgs {
@@ -160,15 +160,6 @@ pub(crate) fn items(globs: &[String], lines: bool) -> Result<Vec<Vec<u8>>, (Stri
     if out.is_empty() {
         return Err(("--each-line: stdin had no lines".into(), exit::NO_INPUT));
     }
-    if out.len() > MOST {
-        return Err((
-            format!(
-                "{} items: a batch takes {MOST} at most (xdis takes more)",
-                out.len()
-            ),
-            exit::USAGE,
-        ));
-    }
     Ok(out)
 }
 
@@ -296,6 +287,59 @@ pub(crate) fn each(job: &NewJob, items: Vec<Vec<u8>>) -> Vec<NewJob> {
             job
         })
         .collect()
+}
+
+/// `job` for all of `items` as one run of xd (QH-2), which reads them as its input. xd fills the
+/// same placeholders, on every machine that xdis has.
+pub(crate) fn one_run(job: &mut NewJob, items: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    let spec = &job.spec;
+    if job.shell {
+        return Err("a shell line (-s): write it as sh -c '…' sh {}".into());
+    }
+    if job.on.is_some() {
+        return Err("--on: xdis has its own workers (xdis hosts)".into());
+    }
+    if spec.stdin.is_some() || spec.service.is_some() {
+        return Err("--stdin and --watch".into());
+    }
+    if job.argv.iter().any(|word| word == b";") {
+        return Err("a lone ; in the command".into());
+    }
+    let mut argv: Vec<Vec<u8>> = vec![b"xd".to_vec(), b"--xd-files=-".to_vec()];
+    // What -e set here is for the commands, wherever they run.
+    for (name, _) in &job.env {
+        if let Some(name) = name.strip_prefix(crate::remote::PASS.as_bytes()) {
+            argv.push([b"--xd-env=", name].concat());
+        }
+    }
+    argv.push(b"-x".to_vec());
+    for word in &job.argv {
+        // There, {{ stands for {.
+        let word = bytes_replaced(word, b"{{", b"{{{{");
+        argv.push(bytes_replaced(&word, b"}}", b"}}}}"));
+    }
+    job.argv = argv;
+    let mut list = Vec::new();
+    for item in items {
+        list.extend_from_slice(item);
+        list.push(0);
+    }
+    Ok(list)
+}
+
+fn bytes_replaced(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix(from) {
+            out.extend_from_slice(to);
+            rest = after;
+        } else {
+            out.push(rest[0]);
+            rest = &rest[1..];
+        }
+    }
+    out
 }
 
 /// A batch's name when none was given: its program's.

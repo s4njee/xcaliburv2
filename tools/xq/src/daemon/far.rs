@@ -109,6 +109,7 @@ fn follow(
             window: WindowState::In,
             pressed: WindowState::In,
             progress: None,
+            stopped: None,
         },
     );
     apps::started(shared, inner, &job, started_ms);
@@ -463,7 +464,12 @@ fn over(shared: &Arc<Shared>, job: &Job, host: &x_hosts::Host, outcome: Session)
     let never_began = matches!(outcome, Session::Gone) && job.pid.is_none();
     match outcome {
         Session::Ended(0) => (state, code) = (State::Succeeded, Some(0)),
-        Session::Ended(n) => code = Some(n),
+        Session::Ended(n) => {
+            code = Some(n);
+            if crate::xdis::is_run(&job.argv, job.shell) && crate::xdis::interrupted(code) {
+                state = State::Interrupted;
+            }
+        }
         Session::Gone if never_began => state = State::Interrupted,
         Session::Gone => {
             state = State::Interrupted;

@@ -744,6 +744,78 @@ fn hosts_are_chosen_by_what_they_say() {
     q.ok(&["kill", "--all"]);
 }
 
+/// QH-1: xdis runs take turns in a group of their own, and an interrupted one can go on.
+#[test]
+fn xdis_runs_are_jobs_that_can_be_gone_on_with() {
+    use std::os::unix::fs::PermissionsExt;
+    let q = Queue::new();
+    let xdis = q.path("xdis");
+    // Interrupted the first time, done the second.
+    std::fs::write(
+        &xdis,
+        "#!/bin/sh\ncase \"$*\" in *a.toml) ;; *) trap 'exit 20' TERM; sleep 30 & wait;; esac\n\
+         [ -e ran ] && exit 0\ntouch ran\n\
+         echo '{\"type\":\"done\",\"tool\":\"xdis\",\"exit_code\":20,\"ended\":\"drained\"}' >&2\nexit 20\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&xdis, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let xdis = xdis.to_str().unwrap();
+    q.ok(&["-j", "4"]);
+    let a = q.add(&["--", xdis, "run", "a.toml"]);
+    q.until_state(a, "interrupted");
+    assert_eq!(q.job(a)["group"], "xdis");
+    std::fs::remove_file(q.path("work/ran")).unwrap();
+    let b = q.add(&["--retry-interrupted", "--", xdis, "run", "a.toml"]);
+    q.until_state(b, "succeeded");
+    assert!(q.log(b).contains("queued again"), "{}", q.log(b));
+
+    let c = q.add(&["--", xdis, "run", "c.toml"]);
+    let d = q.add(&["--", xdis, "run", "d.toml"]);
+    q.until_state(c, "running");
+    assert_eq!(q.state(d), "queued", "one at a time");
+    q.ok(&["kill", &d.to_string(), &c.to_string()]);
+    q.until_state(c, "killed");
+    let e = q.add(&["-g", "default", "--", xdis, "run", "a.toml"]);
+    assert_eq!(q.job(e)["group"], "default");
+}
+
+/// QH-2: `--each` as one run of xd.
+#[test]
+fn a_batch_can_be_one_xdis_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let q = Queue::new();
+    let bin = q.path("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let xd = bin.join("xd");
+    std::fs::write(&xd, "#!/bin/sh\necho \"$@\"\ntr '\\0' '|'\n").unwrap();
+    std::fs::set_permissions(&xd, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    for name in ["a b.txt", "c.txt"] {
+        std::fs::write(q.path("work").join(name), "").unwrap();
+    }
+    let add = |args: &[&str]| {
+        let out = q.command(args).env("PATH", &path).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (code, id) = add(&[
+        "add", "--each", "*.txt", "--xdis", "-e", "MODE=x", "--", "gzip", "{}",
+    ]);
+    assert_eq!(code, Some(0));
+    let id: i64 = id.trim().parse().unwrap();
+    assert_eq!(q.run(&["wait", &id.to_string()]).status.code(), Some(0));
+    let log = q.log(id);
+    assert!(
+        log.contains("--xd-files=- --xd-env=MODE -x gzip {}"),
+        "{log}"
+    );
+    assert!(log.contains("a b.txt|c.txt|"), "{log}");
+    assert_eq!(q.job(id)["group"], "xdis");
+    assert_eq!(q.job(id)["label"], "gzip: 2 items");
+    assert_eq!(add(&["add", "--xdis", "--", "true"]).0, Some(2));
+    let shell = ["add", "--each", "*.txt", "--xdis", "-s", "--", "gzip {}"];
+    assert_eq!(add(&shell).0, Some(2));
+}
+
 #[test]
 fn usage_errors_and_the_version() {
     let q = Queue::new();

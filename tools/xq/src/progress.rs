@@ -39,6 +39,8 @@ pub(crate) struct Watch {
     /// The unfinished line of stdout, and of stderr.
     partial: [Vec<u8>; 2],
     pub latest: Option<Progress>,
+    /// Whether it was interrupted, once its last event says so or that it was not (QH-4).
+    pub stopped: Option<bool>,
 }
 
 pub(crate) fn pattern(text: &str) -> Result<Regex, String> {
@@ -141,6 +143,7 @@ impl Plan {
             started_ms,
             partial: Default::default(),
             latest: None,
+            stopped: None,
         }
     }
 }
@@ -203,6 +206,10 @@ impl Watch {
             Source::Events { .. } => {
                 let event: Value = serde_json::from_slice(line).ok()?;
                 let (kind, tool) = (event["type"].as_str()?, event["tool"].as_str()?);
+                if kind == "done" {
+                    let ended = event["ended"].as_str();
+                    self.stopped = ended.map(|ended| matches!(ended, "drained" | "aborted"));
+                }
                 found = (kind == "progress").then(|| of_event(&event)).flatten();
                 text = Some(words(kind, tool, &event));
             }
@@ -337,6 +344,19 @@ mod tests {
         let mut argv = job.argv.clone();
         plan.arguments(&mut argv);
         Some(String::from_utf8(argv.join(&b' ')).unwrap())
+    }
+
+    #[test]
+    fn the_last_event_says_whether_a_run_was_interrupted() {
+        let mut watch = Plan::of(&job(&["xdis", "run", "a.toml"]), true)
+            .unwrap()
+            .watch(0);
+        assert_eq!(watch.stopped, None);
+        for (ended, stopped) in [("drained", true), ("aborted", true), ("finished", false)] {
+            let event = format!("{{\"type\":\"done\",\"tool\":\"xdis\",\"ended\":\"{ended}\"}}\n");
+            watch.feed(Stream::Err, event.as_bytes(), 1);
+            assert_eq!(watch.stopped, Some(stopped));
+        }
     }
 
     #[test]

@@ -62,8 +62,8 @@ display, and `htop` on apollo.
 
 Run on `a`, and after each step run the same command again. It must say it is resuming.
 
-1. Ctrl-C once while tasks are in flight. The run drains and exits with 130.
-2. Ctrl-C twice. The run aborts and exits with 130.
+1. Ctrl-C once while tasks are in flight. The run drains and exits with 20.
+2. Ctrl-C twice. The run aborts and exits with 20.
 3. Unplug apollo's cable for 60 s mid-run, then plug it back. The run must carry on, with apollo's tasks
    requeued (`xdis status` shows them), and finish.
 

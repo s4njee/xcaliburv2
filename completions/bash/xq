@@ -227,7 +227,7 @@ _xq() {
             return 0
             ;;
         xq__subcmd__add)
-            opts="-g -n -l -p -w -f -e -s -q -v -h --group --name --label --priority --after --after-any --at --every --cron --overlap --catch-up --window --window-stop --when --each --each-line --stdin --progress-regex --now --on --in --out --changes --timeout --retry --retry-delay --backoff --retry-on --retry-interrupted --on-success --on-failure --on-finish --notify --wait --follow --env --shell --env-file --env-pass --stop-signal --stop-timeout --watch --ignore --cpus --cores --nice --ionice --sched --mem --cpu --io-weight --pids-max --needs --gpus --queue-host --quiet --verbose --color --help"
+            opts="-g -n -l -p -w -f -e -s -q -v -h --group --name --label --priority --after --after-any --at --every --cron --overlap --catch-up --window --window-stop --when --each --each-line --xdis --stdin --progress-regex --now --on --in --out --changes --timeout --retry --retry-delay --backoff --retry-on --retry-interrupted --on-success --on-failure --on-finish --notify --wait --follow --env --shell --env-file --env-pass --stop-signal --stop-timeout --watch --ignore --cpus --cores --nice --ionice --sched --mem --cpu --io-weight --pids-max --needs --gpus --queue-host --quiet --verbose --color --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

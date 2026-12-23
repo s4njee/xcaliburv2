@@ -332,10 +332,15 @@ impl Entry {
         };
         spec.check()?;
         let job = NewJob {
-            group: self
-                .group
-                .clone()
-                .unwrap_or_else(|| if service { SERVICES } else { "default" }.into()),
+            group: self.group.clone().unwrap_or_else(|| {
+                let run = crate::xdis::is_run(&argv, shell);
+                match (service, run) {
+                    (true, _) => SERVICES,
+                    (_, true) => crate::xdis::GROUP,
+                    _ => "default",
+                }
+                .into()
+            }),
             name: Some(name.into()),
             label: self.label.clone(),
             shell,

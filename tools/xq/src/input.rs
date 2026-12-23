@@ -70,16 +70,35 @@ fn identity(_: i32) -> Option<Vec<u8>> {
     None
 }
 
-/// Saves stdin beside the ledger. Returns its name there, for the daemon to take over.
-pub(crate) fn save(paths: &Paths) -> Result<String, (String, i32)> {
-    let failed = |e: std::io::Error| (format!("saving the job's input: {e}"), exit::IO_ERR);
+fn failed(e: std::io::Error) -> (String, i32) {
+    (format!("saving the job's input: {e}"), exit::IO_ERR)
+}
+
+/// A new file for an input, and the name it has among them.
+fn new(paths: &Paths) -> Result<(String, File), (String, i32)> {
     crate::logs::private_dir(&paths.state).map_err(failed)?;
     crate::logs::private_dir(&paths.inputs()).map_err(failed)?;
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|e| failed(std::io::Error::other(e.to_string())))?;
     let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
     let path = paths.inputs().join(&name);
-    let mut file = crate::logs::private_append(&path).map_err(failed)?;
+    let file = crate::logs::private_append(&path).map_err(failed)?;
+    Ok((name, file))
+}
+
+/// Saves `bytes` as a job's input.
+pub(crate) fn save_bytes(paths: &Paths, bytes: &[u8]) -> Result<String, (String, i32)> {
+    let (name, mut file) = new(paths)?;
+    if let Err(e) = file.write_all(bytes) {
+        discard(paths, &name);
+        return Err(failed(e));
+    }
+    Ok(name)
+}
+
+/// Saves stdin beside the ledger. Returns its name there, for the daemon to take over.
+pub(crate) fn save(paths: &Paths) -> Result<String, (String, i32)> {
+    let (name, mut file) = new(paths)?;
     // Someone may have left a pipe open by mistake: say what this waits for.
     let (arrived, first) = mpsc::channel::<()>();
     std::thread::spawn(move || {

@@ -119,6 +119,8 @@ struct Running {
     /// Paused because the machine struggles.
     pressed: WindowState,
     progress: Option<Progress>,
+    /// Whether it says itself that it was interrupted (QH-1).
+    stopped: Option<bool>,
 }
 
 /// Where a running job is with its time window.
@@ -1131,6 +1133,7 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
             window: WindowState::In,
             pressed: WindowState::In,
             progress: None,
+            stopped: None,
         },
     );
     apps::started(shared, inner, &job, now);
@@ -1211,6 +1214,7 @@ fn track_delegation(
             window: WindowState::In,
             pressed: WindowState::In,
             progress: None,
+            stopped: None,
         },
     );
     (control, events)
@@ -1345,7 +1349,12 @@ fn stop_rule(job: &Job) -> (i32, Duration) {
         .spec
         .stop_timeout_ms
         .map(|ms| Duration::from_millis(ms.max(0) as u64));
-    (signal.unwrap_or(libc::SIGTERM), grace.unwrap_or(KILL_GRACE))
+    let own = if crate::xdis::is_run(&job.argv, job.shell) {
+        crate::xdis::DRAIN
+    } else {
+        KILL_GRACE
+    };
+    (signal.unwrap_or(libc::SIGTERM), grace.unwrap_or(own))
 }
 
 /// What a job on this machine starts with. From weakest to strongest: its saved environment; what
@@ -1462,6 +1471,11 @@ fn copy_output(
                 let _ = log.write_from(Stream::Err, &watch.rest());
             }
             over = None;
+            if let Some(stopped) = watch.as_ref().and_then(|w| w.stopped)
+                && let Some(running) = shared.lock().running.get_mut(&id)
+            {
+                running.stopped = Some(stopped);
+            }
             let _ = copied.send(());
         }
         let Some(at) = at else { continue };
@@ -1608,12 +1622,27 @@ fn wait_job(
                 .is_some_and(|id: i64| running.contains_key(&id))
         });
     }
+    let mut again = false;
     let state = match ending {
         Some(Ending::Kill | Ending::Restart | Ending::Remove) => State::Killed,
         Some(Ending::Timeout) => State::TimedOut,
         Some(Ending::Unhealthy) => State::Failed,
         _ if code == Some(0) => State::Succeeded,
-        _ => State::Failed,
+        _ if out_of_memory => State::Failed,
+        _ => match inner.ledger.job(id) {
+            // Unfinished, and the same command goes on with it.
+            Ok(Some(job))
+                if crate::xdis::is_run(&job.argv, job.shell)
+                    && running
+                        .as_ref()
+                        .and_then(|r| r.stopped)
+                        .unwrap_or(crate::xdis::interrupted(code)) =>
+            {
+                again = job.retry_interrupted;
+                State::Interrupted
+            }
+            _ => State::Failed,
+        },
     };
     if out_of_memory {
         let job = inner.ledger.job(id).ok().flatten();
@@ -1639,7 +1668,14 @@ fn wait_job(
         },
     };
     apps::forget_samples(shared, id);
-    if let Err(e) = attempt_ended(shared, &mut inner, id, end, running.as_ref()) {
+    let ended = if again {
+        let text = "\n[xq: interrupted; queued again (--retry-interrupted)]\n";
+        note(shared, id, text);
+        inner.ledger.requeue(id, false)
+    } else {
+        attempt_ended(shared, &mut inner, id, end, running.as_ref())
+    };
+    if let Err(e) = ended {
         eprintln!("xq: job {id}: {e}");
     }
     drop(inner);

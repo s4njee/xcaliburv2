@@ -166,7 +166,7 @@ by three machines is as consistent as one converted by one.
 |---|---|
 | **Ctrl-C** once | Drain: no new work starts, tasks in flight finish, and finished archives are published. |
 | **Ctrl-C** twice | Abort within 5 s: transfers and encoders stop on every machine. |
-| **Ctrl-C** three times | Exit at once with code 130. The ledger is consistent at every instant. |
+| **Ctrl-C** three times | Exit at once with code 20. The ledger is consistent at every instant. |
 | Coordinator crash or reboot | Rerun the same command. Every finished chunk was kept on disk, so nothing is encoded twice. |
 | A worker vanishes | Its leases expire after 15 s and its tasks go to the other machines. |
 | Crash mid-publish | Every replacement goes through a commit intent: fsync the new file, record it, recheck the source, rename, fsync the directory. On restart, each intent is either completed or rolled back. |
@@ -228,6 +228,7 @@ xdis run command --job av1.toml --output /srv/av1 ~/videos
 
 # A distributed fd -x: fd finds the files here, and the commands run everywhere
 xd -e mkv -x ffmpeg -i {} -c:v libsvtav1 -crf 30 {.}.av1.mkv
+xd --xd-files list0 -x gzip {}       # the paths in a file (- is stdin), each ended by a NUL
 ```
 
 | Command | Purpose |

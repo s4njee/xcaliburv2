@@ -47,8 +47,8 @@ _xq() {
         case $line[1] in
             (add)
 _arguments "${_arguments_options[@]}" : \
-'-g+[The job'\''s group; each group has its own number of slots]:GROUP:_default' \
-'--group=[The job'\''s group; each group has its own number of slots]:GROUP:_default' \
+'-g+[The job'\''s group; each has its own number of slots \[default\: default, or xdis for its runs\]]:GROUP:_default' \
+'--group=[The job'\''s group; each has its own number of slots \[default\: default, or xdis for its runs\]]:GROUP:_default' \
 '-n+[A name to refer to it by, unique among jobs that have not finished]:NAME:_default' \
 '--name=[A name to refer to it by, unique among jobs that have not finished]:NAME:_default' \
 '-l+[A note to show in the queue]:LABEL:_default' \
@@ -100,6 +100,7 @@ _arguments "${_arguments_options[@]}" : \
 '--catch-up[Run once, late, when the machine was off at the time]' \
 '--window-stop[Pause it outside the window too]' \
 '--each-line[A job for each line of stdin]' \
+'--xdis[With --each\: one xdis run on all its machines (as with more than 10,000 files)]' \
 '(--at)--now[Start at once, past its group'\''s slots and pause]' \
 '--changes[With --on\: bring back every file it makes or changes in its folder]' \
 '--backoff[Double the delay after each failure (from 1s, up to an hour)]' \

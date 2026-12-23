@@ -51,8 +51,8 @@ Linux parts are tested in CI, with a real user systemd. QC-4 has not run on a ma
 `errored` rule) and the `--env-pass` of QI-2. Services were tried on macOS and in CI on Linux; a
 start at boot and `--journal` have not been tried on a real Linux session.
 
-**Done** (phase 4, 2026-12-23): QB-4 to QB-10, and the windows of QA-9. A large batch is not handed
-to xdis yet (QB-9's last point, with QH-4): `--each` takes 10,000 items at most. The conditions
+**Done** (phase 4, 2026-12-23): QB-4 to QB-10, and the windows of QA-9. A large batch
+goes to xdis since QH-2. The conditions
 `idle` and `cool` on Linux are tested with made-up readings only.
 
 **Done** (phase 5, 2026-12-23): QA-6 to QA-8, QE-2, QE-5, QF-1, QF-2. Decided: xq saves stdin
@@ -229,7 +229,7 @@ later.*
 - AC: `xq` shows a batch as one line that expands; `xq kill BATCH` and `xq restart BATCH --failed`
   act on all of it.
 
-**QB-9: One job per file.** M. Done (phase 4), but for handing large batches to xdis (QH-4).
+**QB-9: One job per file.** M. Done (phase 4; large batches go to xdis with QH-2).
 *As a user, I want `xq --each '*.mkv' ffmpeg -i {} {.}.mp4`, so that a folder becomes a batch.*
 - AC: placeholders follow fd's (`{}`, `{.}`, `{/}`, `{//}`, `{/.}`), as xd's do.
 - AC: `--each-line` takes items from stdin.
@@ -479,7 +479,8 @@ still means another one.
 - AC: `xq hosts` shows each host's reservations and load. `xq host drain apollo` stops new work
   there.
 
-**QG-5: Queues on other machines.** S.
+**QG-5: Queues on other machines.** S. Done over xsh, as `--queue-host` (XQ-7): `--host` was not taken,
+and the queue goes through the paired daemon's connection instead of `ssh -L`.
 *As a user, I want `xq --host apollo CMD` to queue on apollo's own xq, for work that belongs there
 even when my laptop is off.*
 - AC: the client reaches apollo's daemon socket through ssh (`ssh -L` to a Unix socket, through
@@ -507,7 +508,8 @@ same result, keeps xdis's single-run design, and lets each fail on its own.
 
 ### Stories on the xq side
 
-**QH-1: xdis runs as jobs.** S.
+**QH-1: xdis runs as jobs.** S. Done, for xdis, xdis2 and xd. Such a run also gets 150 s to drain when it
+is told to stop (unless `--stop-timeout` says otherwise).
 *As a user, I want to queue xdis runs one after another, and see their progress in `xq`.*
 - AC: a job whose command is xdis (or xd) gets `--progress=json` on its event pipe (QE-2). The
   queue shows units done, percent and ETA.
@@ -516,7 +518,8 @@ same result, keeps xdis's single-run design, and lets each fail on its own.
 - AC: a group `xdis` with one slot is created on first use, so two runs never compete for the
   workers.
 
-**QH-2: Batches handed to xdis.** M.
+**QH-2: Batches handed to xdis.** M. Done, as a run of `xd`, not of a generated job file: a job file's
+command must write one `{output}`, and xd's need not. `xd --xd-files` takes the list in place of fd.
 *As a user, I want `xq --each` over 10,000 files to use every machine, without xq learning to be
 a distributed scheduler.*
 - AC: an `--each` batch over a threshold, or with `--xdis`, becomes one xdis run with a generated
@@ -541,7 +544,7 @@ collected at the end. xq's remote jobs need more:
   closes. A new `Hello { resume: session }` lists them and reattaches. This is QG-3; xdis's own
   coordinator could use it for faster recovery too.
 
-**QH-4: Exit codes for callers.** S. *(xdis)*
+**QH-4: Exit codes for callers.** S. *(xdis)* Done: 20, and `ended` with `units_left` in the `done` event.
 - AC: an interrupted or drained run exits with the suite's INTERRUPTED (20) instead of 130, or
   documents 130 in docs/events.md as the suite's exception. Today `cli.rs` uses 130.
 - AC: a run's final event (`--progress=json`) says `drained`, `aborted` or `finished`, with the

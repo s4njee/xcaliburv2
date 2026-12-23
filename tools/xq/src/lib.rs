@@ -34,6 +34,7 @@ pub mod timers;
 mod top;
 mod version;
 mod when;
+mod xdis;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -500,9 +501,9 @@ impl LimitArgs {
 
 #[derive(Args, Debug)]
 struct AddArgs {
-    /// The job's group; each group has its own number of slots
-    #[arg(short, long, default_value = "default")]
-    group: String,
+    /// The job's group; each has its own number of slots [default: default, or xdis for its runs]
+    #[arg(short, long)]
+    group: Option<String>,
     /// A name to refer to it by, unique among jobs that have not finished
     #[arg(short, long)]
     name: Option<String>,
@@ -559,6 +560,9 @@ struct AddArgs {
     /// A job for each line of stdin
     #[arg(long)]
     each_line: bool,
+    /// With --each: one xdis run on all its machines (as with more than 10,000 files)
+    #[arg(long)]
+    xdis: bool,
     /// Its input: a file, or - to save what comes on stdin (a pipe of its own is saved anyway)
     #[arg(long, value_name = "FILE")]
     stdin: Option<String>,
@@ -1199,6 +1203,9 @@ fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
     if rule.is_none() && args.catch_up {
         return Err(("--catch-up goes with --every or --cron".into(), exit::USAGE));
     }
+    if args.xdis && !each {
+        return Err(("--xdis goes with --each or --each-line".into(), exit::USAGE));
+    }
     if each && (args.follow || !args.run.watch.is_empty()) {
         return Err(("--each goes without -f and --watch".into(), exit::USAGE));
     }
@@ -1293,8 +1300,13 @@ fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
         }
         _ => None,
     };
-    let job = NewJob {
-        group: args.group,
+    let named = args.group.is_some();
+    let group = args.group.unwrap_or_else(|| {
+        let run = xdis::is_run(&argv, args.shell) && spec.service.is_none();
+        if run { xdis::GROUP } else { "default" }.into()
+    });
+    let mut job = NewJob {
+        group,
         name: args.name,
         label: args.label,
         shell: args.shell,
@@ -1321,12 +1333,33 @@ fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
     if let Some(rule) = rule {
         return timers::add(paths, out, rule, job);
     }
+    let mut saved = saved;
     if each {
-        if !paths.local() {
+        let Queue::Local(own) = paths else {
             return Err(("--each queues on this machine only".into(), exit::USAGE));
+        };
+        let items = batches::items(&args.each, args.each_line)?;
+        if !args.xdis && items.len() <= batches::MOST {
+            let jobs = batches::each(&job, items);
+            return batches::submit(paths, out, batch, jobs, args.wait);
         }
-        let jobs = batches::each(&job, batches::items(&args.each, args.each_line)?);
-        return batches::submit(paths, out, batch, jobs, args.wait);
+        let n = items.len();
+        let list = batches::one_run(&mut job, &items).map_err(|e| {
+            let text = format!("{n} items as one xdis run: this goes without {e}");
+            (text, exit::USAGE)
+        })?;
+        if !named {
+            job.group = xdis::GROUP.into();
+        }
+        if job.label.is_none() {
+            job.label = Some(format!("{batch}: {n} items"));
+        }
+        let name = input::save_bytes(own, &list)?;
+        job.spec.input = Some(name.clone());
+        saved = Some((own, name));
+        if !out.quiet {
+            eprintln!("xq: {n} items go to xdis as one run");
+        }
     }
     let job = Box::new(job);
     let request = if paths.local() {

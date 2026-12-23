@@ -662,7 +662,7 @@ fn one_ctrl_c_drains_and_a_rerun_finishes() {
     }
     signal(&child, 1, 0);
     let (code, err, took) = finish(child);
-    assert_eq!(code, Some(130), "{err}");
+    assert_eq!(code, Some(20), "{err}");
     assert!(
         err.contains("Draining: ") && err.contains("Interrupted. Rerun"),
         "{err}"
@@ -714,7 +714,7 @@ fn two_ctrl_c_abort_quickly_and_three_exit_at_once() {
         std::thread::sleep(std::time::Duration::from_millis(300));
         signal(&child, times, 100);
         let (code, err, took) = finish(child);
-        assert_eq!(code, Some(130), "{times} Ctrl-C: {err}");
+        assert_eq!(code, Some(20), "{times} Ctrl-C: {err}");
         assert!(
             took < std::time::Duration::from_secs(6),
             "{times} Ctrl-C took {took:?}: {err}"
@@ -787,7 +787,7 @@ fn random_interrupts_always_resume() {
         signal(&child, times, next(200));
         let (code, err, _) = finish(child);
         assert!(
-            matches!(code, Some(0) | Some(130)),
+            matches!(code, Some(0) | Some(20)),
             "trial {trial} ({times} Ctrl-C): {err}"
         );
         assert!(
@@ -935,7 +935,7 @@ fn a_damaged_done_chunk_is_encoded_again() {
     }
     signal(&child, 1, 0);
     let (code, err, _) = finish(child);
-    assert_eq!(code, Some(130), "{err}");
+    assert_eq!(code, Some(20), "{err}");
     // Damage one page of every done chunk still in staging.
     let mut damaged = 0;
     for run in std::fs::read_dir(env.lib().join(".xdis/runs")).unwrap().flatten() {
@@ -1228,7 +1228,7 @@ fn ctrl_c_with_an_ssh_worker_drains_or_aborts_cleanly() {
         }
         signal(&child, times, 300);
         let (code, err, took) = finish(child);
-        assert_eq!(code, Some(130), "{err}");
+        assert_eq!(code, Some(20), "{err}");
         assert!(
             took < std::time::Duration::from_secs(8),
             "{times} Ctrl-C took {took:?}"
@@ -2337,7 +2337,7 @@ fn xd_resumes_after_ctrl_c_and_reruns_after_completion() {
     }
     signal(&child, 1, 0);
     let (code, err, _) = finish(child);
-    assert_eq!(code, Some(130), "{err}");
+    assert_eq!(code, Some(20), "{err}");
     let first = encodes(&log);
     assert!((2..8).contains(&first), "{first}");
 
@@ -2644,7 +2644,7 @@ fn only_the_signal_thread_takes_ctrl_c() {
     );
     signal(&child, 2, 200);
     let (code, err, took) = finish(child);
-    assert_eq!(code, Some(130), "{err}");
+    assert_eq!(code, Some(20), "{err}");
     assert!(err.contains("Aborting."), "{err}");
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
 }
@@ -2799,7 +2799,7 @@ fn ctrl_c_during_the_scan_stops_at_once() {
     std::thread::sleep(std::time::Duration::from_millis(300));
     signal(&child, 1, 0);
     let (code, err, took) = finish(child);
-    assert_eq!(code, Some(130), "{err}");
+    assert_eq!(code, Some(20), "{err}");
     assert!(err.contains("Interrupted before any work started"), "{err}");
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
 

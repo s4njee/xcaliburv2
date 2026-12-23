@@ -8,7 +8,7 @@ xq\-add \- Queue a command
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq add\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-\-queue\-host\fR] [\fB\-n\fR|\fB\-\-name\fR] [\fB\-l\fR|\fB\-\-label\fR] [\fB\-p\fR|\fB\-\-priority\fR] [\fB\-\-after\fR] [\fB\-\-after\-any\fR] [\fB\-\-at\fR] [\fB\-\-every\fR] [\fB\-\-cron\fR] [\fB\-\-overlap\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-catch\-up\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-\-window\fR] [\fB\-\-window\-stop\fR] [\fB\-\-when\fR] [\fB\-\-each\fR] [\fB\-\-each\-line\fR] [\fB\-\-stdin\fR] [\fB\-\-progress\-regex\fR] [\fB\-\-now\fR] [\fB\-\-on\fR] [\fB\-\-in\fR] [\fB\-\-out\fR] [\fB\-\-changes\fR] [\fB\-\-timeout\fR] [\fB\-\-retry\fR] [\fB\-\-retry\-delay\fR] [\fB\-\-backoff\fR] [\fB\-\-retry\-on\fR] [\fB\-\-retry\-interrupted\fR] [\fB\-\-on\-success\fR] [\fB\-\-on\-failure\fR] [\fB\-\-on\-finish\fR] [\fB\-\-notify\fR] [\fB\-w\fR|\fB\-\-wait\fR] [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-e\fR|\fB\-\-env\fR] [\fB\-s\fR|\fB\-\-shell\fR] [\fB\-\-env\-file\fR] [\fB\-\-env\-pass\fR] [\fB\-\-stop\-signal\fR] [\fB\-\-stop\-timeout\fR] [\fB\-\-watch\fR] [\fB\-\-ignore\fR] [\fB\-\-cpus\fR] [\fB\-\-cores\fR] [\fB\-\-nice\fR] [\fB\-\-ionice\fR] [\fB\-\-sched\fR] [\fB\-\-mem\fR] [\fB\-\-cpu\fR] [\fB\-\-io\-weight\fR] [\fB\-\-pids\-max\fR] [\fB\-\-needs\fR] [\fB\-\-gpus\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fICOMMAND\fR> 
+\fBxq add\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-\-queue\-host\fR] [\fB\-n\fR|\fB\-\-name\fR] [\fB\-l\fR|\fB\-\-label\fR] [\fB\-p\fR|\fB\-\-priority\fR] [\fB\-\-after\fR] [\fB\-\-after\-any\fR] [\fB\-\-at\fR] [\fB\-\-every\fR] [\fB\-\-cron\fR] [\fB\-\-overlap\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-catch\-up\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-\-window\fR] [\fB\-\-window\-stop\fR] [\fB\-\-when\fR] [\fB\-\-each\fR] [\fB\-\-each\-line\fR] [\fB\-\-xdis\fR] [\fB\-\-stdin\fR] [\fB\-\-progress\-regex\fR] [\fB\-\-now\fR] [\fB\-\-on\fR] [\fB\-\-in\fR] [\fB\-\-out\fR] [\fB\-\-changes\fR] [\fB\-\-timeout\fR] [\fB\-\-retry\fR] [\fB\-\-retry\-delay\fR] [\fB\-\-backoff\fR] [\fB\-\-retry\-on\fR] [\fB\-\-retry\-interrupted\fR] [\fB\-\-on\-success\fR] [\fB\-\-on\-failure\fR] [\fB\-\-on\-finish\fR] [\fB\-\-notify\fR] [\fB\-w\fR|\fB\-\-wait\fR] [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-e\fR|\fB\-\-env\fR] [\fB\-s\fR|\fB\-\-shell\fR] [\fB\-\-env\-file\fR] [\fB\-\-env\-pass\fR] [\fB\-\-stop\-signal\fR] [\fB\-\-stop\-timeout\fR] [\fB\-\-watch\fR] [\fB\-\-ignore\fR] [\fB\-\-cpus\fR] [\fB\-\-cores\fR] [\fB\-\-nice\fR] [\fB\-\-ionice\fR] [\fB\-\-sched\fR] [\fB\-\-mem\fR] [\fB\-\-cpu\fR] [\fB\-\-io\-weight\fR] [\fB\-\-pids\-max\fR] [\fB\-\-needs\fR] [\fB\-\-gpus\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fICOMMAND\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -17,8 +17,8 @@ Queue a command
 .el .ds Aq '
 .SH OPTIONS
 .TP
-\fB\-g\fR, \fB\-\-group\fR \fI<GROUP>\fR [default: default]
-The job\*(Aqs group; each group has its own number of slots
+\fB\-g\fR, \fB\-\-group\fR \fI<GROUP>\fR
+The job\*(Aqs group; each has its own number of slots [default: default, or xdis for its runs]
 .TP
 \fB\-\-queue\-host\fR \fI<PEER>\fR
 Address the queue on a paired xsh peer
@@ -88,6 +88,9 @@ A job for each file: \-\-each \*(Aq*.mkv\*(Aq ffmpeg \-i {} {.}.mp4 ({/} name, {
 .TP
 \fB\-\-each\-line\fR
 A job for each line of stdin
+.TP
+\fB\-\-xdis\fR
+With \-\-each: one xdis run on all its machines (as with more than 10,000 files)
 .TP
 \fB\-\-stdin\fR \fI<FILE>\fR
 Its input: a file, or \- to save what comes on stdin (a pipe of its own is saved anyway)

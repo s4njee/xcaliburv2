@@ -592,7 +592,7 @@ pub(crate) fn video(args: Video) -> Result<u8> {
                 .stdin(Stdio::null())
                 .status()
                 .with_context(|| format!("run the video backend with {}", job.tools.python))?;
-            Ok(status.code().and_then(|n| u8::try_from(n).ok()).unwrap_or(130))
+            Ok(status.code().and_then(|n| u8::try_from(n).ok()).unwrap_or(crate::cli::exit::INTERRUPTED))
         }
     }
 }

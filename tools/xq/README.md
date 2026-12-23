@@ -360,6 +360,13 @@ CPU's temperature in °C, on Linux). They are looked at every few seconds until 
 after. `xq show` says which one a job waits for. A group can have them too (`window`,
 `window_stop` and `when` in its xq.toml table); `--now` goes past the group's, not the job's own.
 
+### xdis runs
+
+Runs of `xdis`, `xdis2 job run` and `xd` go to the group `xdis`, one at a time, unless you name
+another with `-g`: each one already uses every worker. When stopped, they get 150 s to finish what
+is in hand (`--stop-timeout` changes it). A run that was interrupted ends as `interrupted`, not
+`failed`, and with `--retry-interrupted` it is queued again and goes on where it stopped.
+
 ### Many jobs at once
 
 ```sh
@@ -373,6 +380,10 @@ xq restart %3 --failed                          # only those that did not succee
 Quote the pattern, so that xq and not the shell expands it. The placeholders are fd's: `{}` the
 path, `{.}` without its extension, `{/}` the file name, `{//}` the folder, `{/.}` the file name
 without its extension. With `-s` they are quoted for the shell.
+
+With `--xdis`, and for more than 10,000 items, the whole batch is one job instead: a run of `xd`,
+which spreads it over the machines xdis has. xd reads the list from the job's saved input, so
+restarting the job goes on where the run stopped. This does not take `-s`, `--on` or `--stdin`.
 
 A workflow file has the jobs of a [project file](#a-projects-services-in-one-file), with `after` for
 the order:
