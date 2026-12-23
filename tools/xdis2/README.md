@@ -127,16 +127,14 @@ agent = "~/.local/bin/xdis2"
 xs = "~/.local/bin/xdis2"
 ```
 
-Copy the program and the runtime to each worker, then let xdis2 test everything. `doctor` encodes two seconds of video
-on each machine:
+`fleet add` writes a worker's entry for you, once `ssh workstation1` logs in without a password. It copies the program
+and the runtime, encodes two seconds of video there, and changes `hosts.toml` only if all of that worked:
 
 ```bash
-ssh workstation1 'install -D -m755 /dev/stdin ~/.local/bin/xdis2' < target/release/xdis2
+xdis2 fleet add workstation1
 ```
 
-```bash
-xdis2 runtime push workstation1
-```
+Check every machine at any time:
 
 ```bash
 xdis2 doctor
@@ -170,6 +168,7 @@ xdis2 monitor
 | Encode fewer or more pieces at once | `xdis2 fleet slots workstation1=2` |
 | Send a machine whole sources, not pieces | `xdis2 fleet set workstation1 staging=whole` |
 | Go back to the settings in `hosts.toml` | `xdis2 fleet reset workstation1` |
+| Copy a new build of xdis2 to every worker | `xdis2 fleet upgrade` (`--rollback` goes back) |
 | Take a machine out of the fleet and delete what xdis2 made there | `xdis2 fleet remove workstation1` |
 | Pause a queue and continue it | `xdis2 queue pause tv`, `xdis2 queue resume tv` |
 | Encode an episode sooner | `xdis2 job move 7 --before 4` |

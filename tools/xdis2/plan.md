@@ -365,7 +365,9 @@ The argument list must match the host name and scratch path in `hosts.toml`. Whe
 sets a runtime override, append `"--runtime-dir"` and the configured path to that list. The
 coordinator uses the same pinned peer for the agent stream, staged sources and returned chunks.
 `transport = "auto"` and `transport = "ssh"` keep the existing SSH fleet path.
-`runtime push` uses the SSH destination. `doctor` probes local and SSH fleet targets.
+`fleet add` sets up an SSH host: it checks and copies everything, and writes the file last. `fleet upgrade`
+replaces the program at `agent` over plain SSH, checked, with the one before kept as `NAME.previous`.
+`optional = true` marks a machine that comes and goes. `runtime push` uses the SSH destination. `doctor` probes local and SSH fleet targets.
 
 ```toml
 # ~/.config/xcalibur/xdis.toml

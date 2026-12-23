@@ -108,13 +108,15 @@ install -m755 target/release/xdis2 target/release/xq ~/.local/bin/
 until they finish, then restart its background service so that it uses the new version. Restarting it
 stops running jobs.
 
-Then copy `xdis2` to each worker. Change `workstation1` to the name you use with `ssh`:
+Every machine must run the same build. `xdis2 fleet add`, below, copies it to a new worker. Each time you
+rebuild xdis2, install it here again, restart the coordinator, and copy it to the workers:
 
 ```bash
-ssh workstation1 'install -D -m755 /dev/stdin ~/.local/bin/xdis2' < target/release/xdis2
+xdis2 fleet upgrade
 ```
 
-Every machine must run the same build. Each time you rebuild xdis2, copy it to the workers again.
+Pieces that run carry on under the old program. If the new one gives trouble, `xdis2 fleet upgrade --rollback`
+brings the old one back.
 
 ### 2. List your machines
 
@@ -140,14 +142,24 @@ min_free_mib = 4500
 scratch = "~/.cache"             # a folder on a fast disk
 agent = "~/.local/bin/xdis2"     # the program you copied in step 1
 xs = "~/.local/bin/xdis2"        # the same program also receives the files
+# optional = true                # a machine that is often off: nobody is told when it goes offline
 ```
 
-Add another `[[host]]` block, with its own `[host.xdis]`, for each extra worker.
+You need to write only the first block yourself. After step 3, one command does the rest for each worker that
+`ssh` reaches without a password:
+
+```bash
+xdis2 fleet add workstation1
+```
+
+It looks at the machine, proposes slots, memory and a scratch folder (set your own with `--slots`, `--min-free` and
+`--scratch`), copies the program and the runtime, and encodes two seconds of video. Only then does it add the block to
+`hosts.toml`. If a step fails, it says what to fix; run the command again afterwards.
 
 **How many slots?** Start with one for every 6 to 8 CPU threads, so 4 for a 24- or 32-thread CPU.
 Allow about 1.6 GB of memory for each slot, or 3.5 GB when deinterlacing. You can change the number
 while encodes run with `xdis2 fleet slots`; that change stays on top of this file until `xdis2 fleet reset`.
-An edit of `slots` or `min_free_mib` here counts when the coordinator next starts.
+An edit of this file counts a moment after you save it.
 
 ### 3. Install the encoding tools
 
@@ -158,14 +170,10 @@ one folder, called the **runtime**.
 > tools that must already be in `~/.local/share/xdis-war` on the coordinator, and nothing downloads
 > them for you. If you do not have that folder, stop here.
 
-Build the runtime, then send it to each worker:
+Build the runtime. `fleet add` sends it to each new worker, and `fleet upgrade` sends a changed one:
 
 ```bash
 xdis2 runtime build
-```
-
-```bash
-xdis2 runtime push workstation1
 ```
 
 ### 4. Choose your settings

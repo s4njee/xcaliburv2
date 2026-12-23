@@ -177,7 +177,7 @@ xdis2 fleet set workstation1 slots=4 cores=12 cpu=75% yield=on min-free=6G
   scratch folder of the coordinator's own machine still need a restart. Tests: `hosts_toml_counts_without_a_restart`,
   `a_host_that_is_away_is_cleaned_when_it_returns`, `a_mistake_names_its_line`.
 
-**G13.3 `xdis2 fleet add`.** P1 · M · **in progress:** built, tested on a Mac only; user docs are missing
+**G13.3 `xdis2 fleet add`.** P1 · M · **done 2026-12-23**
 *As the owner of a new machine, I want one command that takes it from "ssh works" to "encodes".*
 
 ```bash
@@ -192,6 +192,11 @@ xdis2 fleet add workstation3 --slots 4
   why.
 - AC: a failed step says how to fix it, and running the command again goes on from there.
 - AC: while this runs, the fleet works as before. The runtime's copy does not slow the encodes' copies down (G25.4).
+
+- Done, for machines reached by ssh; one that uses xsh is set up on the machine itself. The step that runs the runtime's
+  copy at a lower speed waits for G25.4. Nothing is remembered between two runs: the steps are checked again, and
+  copies that are there are not made again. Tests: `one_command_adds_a_machine`,
+  `settings_follow_what_the_machine_has`. Not tried on a real new machine.
 
 **G13.4 `xdis2 fleet remove`.** P1 · M · **done 2026-12-23**
 - AC: by default it drains: no new chunks, the running ones finish and are collected, then the machine leaves.
@@ -209,12 +214,12 @@ xdis2 fleet add workstation3 --slots 4
   `a_removed_host_finishes_its_chunk_and_is_cleaned`, `a_host_removed_now_gives_its_chunk_back_at_once`,
   `a_host_that_is_away_is_cleaned_when_it_returns`, `cleaning_removes_only_what_xdis2_made`.
 
-**G13.5 Machines that come and go.** P2 · S · **in progress:** `optional = true` is built; the second AC waits for G25.1
+**G13.5 Machines that come and go.** P2 · S · **first AC done 2026-12-23**, the second waits for G25.1
 *As the owner of a gaming PC or a laptop, I want it to help when it is on, and not to hear about it when it is off.*
 - AC: `optional = true`: no notification when it goes offline, and a quiet line in the monitor.
 - AC: sources are copied to it only when the work left is worth the copy (G25.1).
 
-**G13.6 Update every machine.** P1 · M · **in progress:** built, tested on a Mac only; user docs are missing
+**G13.6 Update every machine.** P1 · M · **done 2026-12-23**
 *As the owner, I want one command after a build, so that I never copy a program by hand.*
 - Today a worker with `agent` set in `hosts.toml` has to be updated by hand, and two different builds fail in the
   middle of a copy with `protocol error`.
@@ -222,6 +227,10 @@ xdis2 fleet add workstation3 --slots 4
   switched to only after a check, and running chunks carry on under the old one.
 - AC: different builds are reported before a copy starts, with this command as the answer.
 - AC: `--rollback` goes back to the previous program.
+
+- Done. A machine without `agent` gets the coordinator's own program when that restarts. `--from` installs a build for
+  another platform. `--rollback` changes the program back, not the runtime. Test:
+  `an_upgrade_replaces_the_program_under_a_running_chunk`.
 
 ---
 
@@ -757,8 +766,8 @@ How it went:
 2. ~~**G14.2, G14.4 and G15.3.**~~ Done 2026-12-23, except the measurement of G15.3.
 3. ~~**G15.1 and G15.2.**~~ Done 2026-12-23.
 4. ~~**G12.3 to G12.5, then G16.1 and G16.2.**~~ Done 2026-12-23.
-5. ~~**G12.1, G13.2 and G13.4**~~ (done 2026-12-23), then **G13.3, G13.5 and G13.6.** Machines come and go without a
-   restart.
+5. ~~**G12.1, G13.2 and G13.4**~~ (done 2026-12-23), ~~then **G13.3, G13.5 and G13.6**~~ (done
+   2026-12-23, but for G13.5's second AC). Machines come and go without a restart.
 6. ~~**G14.1, G14.3**~~ (done 2026-12-23), then **G17.**
 
 **G27** (pieces, not sources) can go next to these: it touches the agent, the transfers and the scheduler, and

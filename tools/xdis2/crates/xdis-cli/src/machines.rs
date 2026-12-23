@@ -23,8 +23,8 @@ const PROGRAM: &str = "~/.local/bin/xdis2";
 const ROOMY_MIB: u64 = 100 << 10;
 /// Memory for an encode of an interlaced source, the most that the scheduler counts for a chunk.
 const CHUNK_MIB: u64 = 3500;
-/// More threads than this do little for one chunk.
-const CHUNK_THREADS: u32 = 4;
+/// What QUICKSTART.md advises for each slot.
+const CHUNK_THREADS: u32 = 6;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct AddArgs {
@@ -339,7 +339,7 @@ mod tests {
                 .collect(),
         };
         let big = propose(&found(32, 65536, &[(500 << 10, "/home/me")]));
-        assert_eq!((big.slots, big.min_free_mib), (8, 8192));
+        assert_eq!((big.slots, big.min_free_mib), (5, 8192));
         assert_eq!(big.scratch, "~/.cache");
         // Memory is the limit, and the home folder is nearly full.
         let small = propose(&found(
