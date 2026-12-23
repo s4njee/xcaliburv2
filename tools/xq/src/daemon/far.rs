@@ -427,6 +427,15 @@ fn listen_to(
                     if let Some(watch) = &mut watch {
                         watch.feed(Stream::Out, chunk, now_ms());
                     }
+                    let handed_over = shared
+                        .handed_over
+                        .read()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if *handed_over {
+                        drop(handed_over);
+                        // The next daemon reads this for itself.
+                        loop_for_ever(shared.lock());
+                    }
                     log.write(chunk).map_err(|e| format!("its log: {e}"))?;
                     left -= n as u64;
                     *offset += n as u64;
@@ -452,11 +461,12 @@ fn listen_to(
 /// Records how the job ended.
 fn over(shared: &Arc<Shared>, job: &Job, host: &x_hosts::Host, outcome: Session) {
     let id = job.id;
-    let _ = std::fs::remove_file(offset_file(shared, id));
     let mut inner = shared.lock();
     if inner.shutdown {
+        // The next daemon needs to know how much of the output is here.
         loop_for_ever(inner);
     }
+    let _ = std::fs::remove_file(offset_file(shared, id));
     let running = inner.running.remove(&id);
     let ending = running.as_ref().and_then(|r| r.ending);
     let (mut state, mut code, mut reason) = (State::Failed, None, None);

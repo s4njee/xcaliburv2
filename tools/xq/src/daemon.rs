@@ -171,6 +171,9 @@ struct Shared {
     activated: bool,
     /// Stops the jobs if this process dies (macOS).
     guard: Guard,
+    /// Set once the next daemon may take up the jobs on other machines: their output is its now.
+    /// Held for reading while some of it goes to a log.
+    handed_over: std::sync::RwLock<bool>,
     /// `xq events` clients.
     subscribers: Mutex<Vec<mpsc::Sender<String>>>,
 }
@@ -255,6 +258,7 @@ pub fn run(paths: Paths) -> Result<(), String> {
         tree,
         activated,
         guard,
+        handed_over: Default::default(),
         subscribers: Mutex::new(Vec::new()),
     });
     {
@@ -2527,6 +2531,10 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
                     }
                 }
             }
+            *shared
+                .handed_over
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
             // New clients start a new daemon rather than reach this one.
             if !shared.activated {
                 let _ = std::fs::remove_file(&shared.paths.socket);
