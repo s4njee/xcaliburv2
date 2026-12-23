@@ -48,6 +48,7 @@ use crate::spec::{self, Grant, Limits, Needs, Usage};
 use crate::when;
 
 mod apps;
+mod far;
 mod past;
 #[cfg(test)]
 mod sim;
@@ -87,10 +88,16 @@ enum Ending {
 }
 
 enum Execution {
+    /// Its process group, here.
     Process {
         pid: i32,
-        /// The SSH worker's host and its PID, once the remote shell has supplied it.
-        remote: Option<(x_hosts::Host, Option<i64>)>,
+    },
+    /// On another machine, over ssh (`far.rs`): its process there, once that is known, and the ssh
+    /// that follows it.
+    Far {
+        host: x_hosts::Host,
+        pid: Option<i64>,
+        ssh: Option<i32>,
     },
     Delegated(mpsc::Sender<DelegationEvent>),
 }
@@ -248,6 +255,9 @@ pub fn run(paths: Paths) -> Result<(), String> {
         for id in recovery.interrupted {
             ended(&shared, &inner, id);
         }
+        for job in recovery.far {
+            far::again(&shared, &mut inner, job)?;
+        }
         for (job, remote) in recovery.delegated {
             recover_delegated(&shared, &mut inner, job, remote)?;
         }
@@ -383,6 +393,8 @@ fn listen(paths: &Paths) -> Result<(UnixListener, bool), String> {
 
 #[derive(Default)]
 struct RecoveredJobs {
+    /// On other machines, over ssh.
+    far: Vec<Job>,
     interrupted: Vec<i64>,
     delegated: Vec<(Job, Delegation)>,
 }
@@ -393,6 +405,10 @@ fn recover(ledger: &mut Ledger, paths: &Paths) -> Result<RecoveredJobs, String> 
     for job in ledger.live()?.into_iter().filter(|j| j.state.active()) {
         if let Some(remote) = ledger.delegation(&job)? {
             recovery.delegated.push((job, remote));
+            continue;
+        }
+        if job.host.is_some() {
+            recovery.far.push(job);
             continue;
         }
         if let (None, Some(pid), Some(start)) = (&job.host, job.pid, job.pid_start)
@@ -899,10 +915,13 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
         inner.ledger.set_granted(id, &grant)?;
         return start_delegated(shared, inner, job, host.name.clone(), now, timeout);
     }
-    let here = host.as_ref().is_none_or(|h| h.is_local());
+    if let Some(host) = host.filter(|h| !h.is_local()) {
+        far::start(shared, inner, id, host, &limits, now)?;
+        return inner.ledger.set_granted(id, &grant);
+    }
     let progress = Some(&job)
         .filter(|job| job.spec.service.is_none())
-        .and_then(|job| progress::Plan::of(job, here));
+        .and_then(|job| progress::Plan::of(job, true));
     let input = match input_of(shared, &job) {
         Ok(input) => input,
         Err(e) => {
@@ -929,81 +948,77 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
             return finish(shared, inner, id, &End::new(State::Failed));
         }
     };
-    let remote_host = host.filter(|h| !h.is_local());
     let mut group = None;
-    let command = match &remote_host {
-        Some(h) => remote::command(&job, h, &limits, &shared.paths.ssh()),
-        None => match environment(&job, &inner.config) {
-            Err(e) => {
-                note(shared, id, &format!("[xq: {e}]\n"));
-                let reason = Some("its environment file".into());
-                let end = End {
-                    reason,
-                    ..End::new(State::Failed)
-                };
-                return finish(shared, inner, id, &end);
+    let command: Result<Command, String> = match environment(&job, &inner.config) {
+        Err(e) => {
+            note(shared, id, &format!("[xq: {e}]\n"));
+            let reason = Some("its environment file".into());
+            let end = End {
+                reason,
+                ..End::new(State::Failed)
+            };
+            return finish(shared, inner, id, &end);
+        }
+        Ok(env) => {
+            let mut command = match &progress {
+                Some(plan) => {
+                    let mut asked = job.clone();
+                    plan.arguments(&mut asked.argv);
+                    let mut command = local_command(&asked, env);
+                    if let Some((name, value)) = plan.variable {
+                        command.env(name, value);
+                    }
+                    command
+                }
+                None => local_command(&job, env),
+            };
+            if !grant.gpus.is_empty() {
+                let list: Vec<String> = grant.gpus.iter().map(u32::to_string).collect();
+                for name in ["CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"] {
+                    command.env(name, list.join(","));
+                }
             }
-            Ok(env) => {
-                let mut command = match &progress {
-                    Some(plan) => {
-                        let mut asked = job.clone();
-                        plan.arguments(&mut asked.argv);
-                        let mut command = local_command(&asked, env);
-                        if let Some((name, value)) = plan.variable {
-                            command.env(name, value);
-                        }
-                        command
+            let mut unable: Vec<String> = Vec::new();
+            match shared
+                .tree
+                .as_ref()
+                .map(|tree| tree.job(&format!("job-{id}"), &limits))
+            {
+                Some(Ok((made, unset))) => {
+                    unable.extend(unset.iter().map(|option| format!("set {option}")));
+                    group = Some(made);
+                }
+                Some(Err(e)) => unable.push(format!("make a cgroup for it ({e})")),
+                None => {
+                    if limits.cpu.is_some() {
+                        unable.push("limit its CPU time (--cpu needs cgroups)".into());
                     }
-                    None => local_command(&job, env),
-                };
-                if !grant.gpus.is_empty() {
-                    let list: Vec<String> = grant.gpus.iter().map(u32::to_string).collect();
-                    for name in ["CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"] {
-                        command.env(name, list.join(","));
+                    if limits.io_weight.is_some() {
+                        unable.push("weigh its I/O (--io-weight needs cgroups)".into());
+                    }
+                    if limits.pids_max.is_some() {
+                        unable.push("count its processes (--pids-max needs cgroups)".into());
                     }
                 }
-                let mut unable: Vec<String> = Vec::new();
-                match shared
-                    .tree
-                    .as_ref()
-                    .map(|tree| tree.job(&format!("job-{id}"), &limits))
-                {
-                    Some(Ok((made, unset))) => {
-                        unable.extend(unset.iter().map(|option| format!("set {option}")));
-                        group = Some(made);
-                    }
-                    Some(Err(e)) => unable.push(format!("make a cgroup for it ({e})")),
-                    None => {
-                        if limits.cpu.is_some() {
-                            unable.push("limit its CPU time (--cpu needs cgroups)".into());
-                        }
-                        if limits.io_weight.is_some() {
-                            unable.push("weigh its I/O (--io-weight needs cgroups)".into());
-                        }
-                        if limits.pids_max.is_some() {
-                            unable.push("count its processes (--pids-max needs cgroups)".into());
-                        }
-                    }
-                }
-                let procs = match group.as_ref().map(cgroup::Group::procs).transpose() {
-                    Ok(procs) => procs,
-                    Err(e) => {
-                        unable.push(format!("put it in its cgroup ({e})"));
-                        group = None;
-                        None
-                    }
-                };
-                unable.extend(
-                    process::prepare(&mut command, &limits, &grant.cpus, procs)
-                        .into_iter()
-                        .map(String::from),
-                );
-                for what in unable {
-                    note(shared, id, &format!("[xq: this system cannot {what}]\n"));
-                }
-                Ok(command)
             }
-        },
+            let procs = match group.as_ref().map(cgroup::Group::procs).transpose() {
+                Ok(procs) => procs,
+                Err(e) => {
+                    unable.push(format!("put it in its cgroup ({e})"));
+                    group = None;
+                    None
+                }
+            };
+            unable.extend(
+                process::prepare(&mut command, &limits, &grant.cpus, procs)
+                    .into_iter()
+                    .map(String::from),
+            );
+            for what in unable {
+                note(shared, id, &format!("[xq: this system cannot {what}]\n"));
+            }
+            Ok(command)
+        }
     };
     let spawned = command.and_then(|mut command| {
         let (errors, err) = match errors {
@@ -1011,9 +1026,6 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
             None => (None, writer.try_clone().map_err(|e| e.to_string())?),
         };
         command.stdin(input).stdout(writer).stderr(err);
-        if remote_host.is_some() {
-            process::prepare(&mut command, &Limits::default(), &[], None);
-        }
         let child = command.spawn().map_err(|e| {
             if e.kind() == io::ErrorKind::PermissionDenied && limits.nice.is_some_and(|n| n < 0) {
                 format!("{e} (a --nice below 0 needs the right to it)")
@@ -1032,16 +1044,11 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
     };
     let pid = child.id() as i32;
     shared.guard.watch(pid);
-    inner.ledger.started(
-        id,
-        remote_host.as_ref().map(|h| h.name.as_str()),
-        Some(pid as i64),
-        process::started(pid),
-        now,
-    )?;
+    inner
+        .ledger
+        .started(id, None, Some(pid as i64), process::started(pid), now)?;
     inner.ledger.set_granted(id, &grant)?;
-    let is_remote = remote_host.is_some();
-    if let (None, false, Some(most)) = (&group, is_remote, limits.mem_bytes()) {
+    if let (None, Some(most)) = (&group, limits.mem_bytes()) {
         let shared = shared.clone();
         let _ = std::thread::Builder::new()
             .name(format!("memory-{id}"))
@@ -1050,10 +1057,7 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
     inner.running.insert(
         id,
         Running {
-            execution: Execution::Process {
-                pid,
-                remote: remote_host.map(|h| (h, None)),
-            },
+            execution: Execution::Process { pid },
             ending: None,
             started_ms: now,
             deadline: timeout.map(|t| now.saturating_add(t)),
@@ -1065,7 +1069,7 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
             progress: None,
         },
     );
-    apps::started(shared, inner, &job, pid);
+    apps::started(shared, inner, &job, now);
     emit_id(shared, inner, id, "started");
     // The job's thread closes `ended` once the process is gone; the log's thread then says when all
     // that it wrote is in the log.
@@ -1080,7 +1084,7 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
                 let readers = std::iter::once((Stream::Out, reader))
                     .chain(errors.map(|errors| (Stream::Err, errors)))
                     .collect();
-                copy_output(&shared, &job, readers, is_remote, watch, over, &copied);
+                copy_output(&shared, &job, readers, watch, over, &copied);
             });
     }
     {
@@ -1356,7 +1360,6 @@ fn copy_output(
     shared: &Shared,
     job: &Job,
     mut readers: Vec<(Stream, io::PipeReader)>,
-    remote: bool,
     mut watch: Option<progress::Watch>,
     mut over: Option<io::PipeReader>,
     copied: &mpsc::Sender<()>,
@@ -1384,7 +1387,6 @@ fn copy_output(
         }
     });
     let mut buffer = vec![0u8; 64 << 10];
-    let mut head: Option<Vec<u8>> = remote.then(Vec::new);
     // Bytes read since the process ended.
     let mut late = 0usize;
     let mut told: Option<(Instant, Progress)> = None;
@@ -1415,38 +1417,6 @@ fn copy_output(
             journal.write(stream, chunk);
             continue;
         }
-        if let Some(pending) = &mut head {
-            pending.extend_from_slice(chunk);
-            match remote::take_pid(pending) {
-                remote::Head::More if pending.len() < 256 => continue,
-                remote::Head::Pid(pid, rest) => {
-                    let rest = rest.to_vec();
-                    let mut inner = shared.lock();
-                    if let Some(Running {
-                        execution:
-                            Execution::Process {
-                                remote: Some((_, slot)),
-                                ..
-                            },
-                        ..
-                    }) = inner.running.get_mut(&id)
-                    {
-                        *slot = Some(pid);
-                    }
-                    let _ = inner.ledger.set_pid(id, pid);
-                    drop(inner);
-                    let _ = log.write(&rest);
-                    head = None;
-                    continue;
-                }
-                _ => {
-                    let all = std::mem::take(pending);
-                    head = None;
-                    let _ = log.write(&all);
-                    continue;
-                }
-            }
-        }
         let watched = watch.as_mut().map(|w| w.feed(stream, chunk, now_ms()));
         if let Err(e) = log.write_from(stream, watched.as_deref().unwrap_or(chunk)) {
             eprintln!("xq: job {id}'s log: {e}");
@@ -1462,9 +1432,6 @@ fn copy_output(
     }
     if let Some(watch) = &mut watch {
         let _ = log.write_from(Stream::Err, &watch.rest());
-    }
-    if let Some(pending) = head.filter(|p| !p.is_empty()) {
-        let _ = log.write(&pending);
     }
 }
 
@@ -1691,15 +1658,18 @@ fn signal_job(running: &Running, signal: i32) {
             };
             let _ = control.send(DelegationEvent::Control(action));
         }
-        Execution::Process {
-            remote: Some((host, Some(pid))),
+        // The other machine's process: through its own ssh, not the one that follows the job. Not
+        // known yet: `far.rs` tells it once it is.
+        Execution::Far { pid: None, .. } => {}
+        Execution::Far {
+            host,
+            pid: Some(pid),
             ..
         } => {
             let (host, pid) = (host.clone(), *pid);
-            // The far side's process: through its own ssh, not this job's.
             let _ = std::thread::spawn(move || remote::signal(&host, pid, signal));
         }
-        Execution::Process { pid, .. } => {
+        Execution::Process { pid } => {
             signal_group(*pid, signal);
             if let Some(group) = &running.cgroup {
                 // And those that left the process group. They get a signal twice at worst.
@@ -1717,24 +1687,19 @@ fn stop_job(shared: &Arc<Shared>, inner: &mut Inner, id: i64, ending: Ending) ->
     running.ending = Some(ending);
     let (signal, grace) = running.stop;
     signal_job(running, signal);
-    let Execution::Process { pid, remote } = &running.execution else {
+    if matches!(running.execution, Execution::Delegated(_)) {
         return true;
-    };
-    let (pid, remote) = (*pid, remote.is_some());
+    }
+    let started = running.started_ms;
     // A stopped job handles SIGTERM only once it runs again.
     signal_job(running, libc::SIGCONT);
     let shared = shared.clone();
     let _ = std::thread::spawn(move || {
         std::thread::sleep(grace);
         let inner = shared.lock();
-        if let Some(running) = inner.running.get(&id).filter(
-            |r| matches!(r.execution, Execution::Process { pid: current, .. } if current == pid),
-        ) {
+        // Not a later attempt.
+        if let Some(running) = inner.running.get(&id).filter(|r| r.started_ms == started) {
             signal_job(running, libc::SIGKILL);
-            if remote {
-                // And the ssh carrying it, which ends the job's output.
-                signal_group(pid, libc::SIGKILL);
-            }
         }
     });
     true
@@ -2362,10 +2327,11 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
         Request::Shutdown { force } => {
             // Services start again with the next daemon; jobs may not.
             let services = inner.ledger.services().map_err(failed)?;
+            let far = |r: &Running| matches!(r.execution, Execution::Far { .. });
             let jobs = inner
                 .running
-                .keys()
-                .filter(|id| !services.iter().any(|s| s.id == **id))
+                .iter()
+                .filter(|(id, r)| !far(r) && !services.iter().any(|s| s.id == **id))
                 .count();
             if jobs > 0 && !force {
                 return Err((
@@ -2379,15 +2345,8 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
             for running in inner.running.values() {
                 match &running.execution {
                     Execution::Delegated(_) => signal_job(running, libc::SIGTERM),
-                    // Before the daemon goes: a remote job does not end with its ssh.
-                    Execution::Process {
-                        pid,
-                        remote: Some((host, Some(remote_pid))),
-                    } => {
-                        remote::signal(host, *remote_pid, libc::SIGTERM);
-                        remote::signal(host, *remote_pid, libc::SIGCONT);
-                        signal_group(*pid, libc::SIGTERM);
-                    }
+                    // It goes on there, and the next daemon takes it up.
+                    Execution::Far { .. } => {}
                     _ => {
                         signal_job(running, libc::SIGTERM);
                         signal_job(running, libc::SIGCONT);
@@ -2403,7 +2362,14 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
                 std::thread::sleep(Duration::from_millis(100));
                 std::process::exit(0);
             });
-            done(vec!["the daemon is stopping".into()])
+            let mut lines = vec!["the daemon is stopping".to_string()];
+            match inner.running.values().filter(|r| far(r)).count() {
+                0 => {}
+                n => lines.push(format!(
+                    "{n} job(s) go on on other machines; the next daemon takes them up"
+                )),
+            }
+            done(lines)
         }
     }
 }

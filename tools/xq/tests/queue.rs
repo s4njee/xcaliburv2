@@ -488,6 +488,89 @@ fn jobs_run_on_another_host_and_can_be_killed_there() {
     assert!(q.job(local)["host"].is_null());
 }
 
+/// A queue with one other host, `far`.
+fn queue_with_far(ssh: &Path) -> Queue {
+    let q = Queue::with(&[("XCAL_SSH", ssh.to_str().unwrap())]);
+    std::fs::write(
+        q.path("hosts.toml"),
+        "[[host]]\nname = \"here\"\n\n[[host]]\nname = \"far\"\nssh = \"far.example\"\nslots = 4\n",
+    )
+    .unwrap();
+    q
+}
+
+/// QG-3: the daemon ends, the job on the other machine does not.
+#[test]
+fn a_job_on_another_host_outlives_the_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = fake_ssh(dir.path());
+    let q = queue_with_far(&ssh);
+    let go = q.path("go");
+    let line = format!(
+        "echo one; while [ ! -e '{}' ]; do sleep 0.1; done; echo two; exit 4",
+        go.display()
+    );
+    let job = q.add(&["--on", "far", "--", "sh", "-c", &line]);
+    q.until("its first line", || q.log(job) == "one\n");
+    let said = q.ok(&["shutdown"]);
+    assert!(said.contains("1 job(s) go on"), "{said}");
+    q.until("no daemon", || !q.daemon_running());
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(q.run(&["wait", &job.to_string()]).status.code(), Some(4));
+    assert_eq!(q.log(job), "one\ntwo\n");
+    let found = q.job(job);
+    assert_eq!(
+        (found["state"].as_str(), found["attempts"].as_i64()),
+        (Some("failed"), Some(1))
+    );
+}
+
+/// QG-1: the connection breaks, the job goes on and its output is whole.
+#[test]
+fn a_job_on_another_host_outlives_its_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = fake_ssh(dir.path());
+    // Each session is its own process group, noted here, so that the test can end it.
+    let text = std::fs::read_to_string(&ssh).unwrap();
+    let noted = text.replace(
+        "exec /bin/sh",
+        "echo $$ >> \"$(dirname \"$0\")/ssh.pids\"\nexec /bin/sh",
+    );
+    std::fs::write(&ssh, noted).unwrap();
+    let q = queue_with_far(&ssh);
+    let go = q.path("go");
+    let line = format!(
+        "echo one; while [ ! -e '{}' ]; do sleep 0.1; done; echo two",
+        go.display()
+    );
+    let job = q.add(&["--on", "far", "--", "sh", "-c", &line]);
+    q.until("its first line", || q.log(job) == "one\n");
+    let pids = std::fs::read_to_string(dir.path().join("ssh.pids")).unwrap();
+    let session: i32 = pids.lines().next().unwrap().parse().unwrap();
+    assert_eq!(unsafe { libc::kill(-session, libc::SIGKILL) }, 0);
+    q.until("a second session", || q.log(job).contains("trying again"));
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(q.run(&["wait", &job.to_string()]).status.code(), Some(0));
+    let log = q.log(job);
+    assert!(log.starts_with("one\n") && log.ends_with("two\n"), "{log}");
+    assert_eq!(log.matches("one\n").count(), 1, "{log}");
+
+    // Input goes there whole, and nothing is left behind.
+    let input = q.path("input");
+    std::fs::write(&input, vec![b'x'; 300_000]).unwrap();
+    let job = q.add(&[
+        "--on",
+        "far",
+        "--stdin",
+        input.to_str().unwrap(),
+        "--",
+        "wc",
+        "-c",
+    ]);
+    assert_eq!(q.run(&["wait", &job.to_string()]).status.code(), Some(0));
+    assert_eq!(q.log(job).trim(), "300000");
+}
+
 #[test]
 fn usage_errors_and_the_version() {
     let q = Queue::new();

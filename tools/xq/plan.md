@@ -435,7 +435,11 @@ logs`.*
 
 ### 4.7 QG: other machines (finishing XQ-7)
 
-**QG-1: Run through xdis's worker.** M.
+**QG-1: Run through xdis's worker.** M. Done, over ssh itself.
+Decided 2026-12-23: jobs do not go through xdis's worker. All they needed from it was that a job
+and its output outlive the session, and a script for `/bin/sh` gives that (`remote.rs`): nothing is
+deployed, and any host with ssh will do. So the build is not the same everywhere, and pause and
+kill still take a second ssh, over the same connection.
 *As a user, I want remote jobs to be as robust as xdis's tasks: heartbeats, cancel, the same build
 everywhere.*
 - AC: a remote job runs as a task on `xdis worker --stdio`, with the worker deployed and
@@ -454,7 +458,9 @@ without a shared filesystem.*
   - `changes`: everything new or changed under the folder comes back.
 - AC: outputs are verified (size and xxh3) before they replace anything here.
 
-**QG-3: Remote recovery.** S.
+**QG-3: Remote recovery.** S. Done, without QH-3: a job there writes to a file, and the next daemon
+follows that. A job whose host was restarted is `interrupted`; one that cannot be reached is tried
+again until it can.
 *As a user, I want a remote job to survive a restart of my daemon.*
 - AC: the host keeps running tasks when the session drops. The next daemon reattaches (QH-3) and
   reads the output it missed from the worker's spool.
@@ -516,7 +522,8 @@ a distributed scheduler.*
 
 These go into tools/xdis/plan.md as stories when xq reaches them.
 
-**QH-3: A general command task in the worker protocol.** M. *(xdis)*
+**QH-3: A general command task in the worker protocol.** M. *(xdis)* Dropped: QG-1 and QG-3 do
+without it.
 The worker runs `exec` tasks built for short per-file commands: a deadline from input size, output
 collected at the end. xq's remote jobs need more:
 - `job = "command"`: argv, environment, and a folder that is either a real path on the host or a

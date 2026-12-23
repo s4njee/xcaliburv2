@@ -72,7 +72,7 @@ pub(super) fn sync(
                 inner.running.get(&j.id).is_some_and(|r| {
                     r.ending.is_none()
                         && r.pressed == WindowState::In
-                        && matches!(r.execution, Execution::Process { remote: None, .. })
+                        && matches!(r.execution, Execution::Process { .. })
                 })
             })
             .collect();

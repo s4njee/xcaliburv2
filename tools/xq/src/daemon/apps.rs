@@ -345,7 +345,7 @@ pub(super) fn down(shared: &Arc<Shared>, inner: &mut Inner, project: &str) -> Ha
 // --------------------------------------------------------------------------------------------- running
 
 /// A process of a job started: its health checks, and the samples.
-pub(super) fn started(shared: &Arc<Shared>, inner: &Inner, job: &Job, pid: i32) {
+pub(super) fn started(shared: &Arc<Shared>, inner: &Inner, job: &Job, began_ms: i64) {
     if !shared.sampling.swap(true, Ordering::Relaxed) {
         let shared = shared.clone();
         let _ = std::thread::Builder::new()
@@ -356,21 +356,21 @@ pub(super) fn started(shared: &Arc<Shared>, inner: &Inner, job: &Job, pid: i32) 
         let (shared, job, config) = (shared.clone(), job.clone(), inner.config.clone());
         let _ = std::thread::Builder::new()
             .name(format!("health-{}", job.id))
-            .spawn(move || watch_health(&shared, &job, pid, &health, &config));
+            .spawn(move || watch_health(&shared, &job, began_ms, &health, &config));
     }
 }
 
-fn running_as(inner: &mut Inner, id: i64, pid: i32) -> Option<&mut Running> {
-    inner.running.get_mut(&id).filter(
-        |r| matches!(r.execution, Execution::Process { pid: current, .. } if current == pid),
-    )
+/// The run of job `id` that began at `began_ms`, if it still runs.
+fn running_since(inner: &mut Inner, id: i64, began_ms: i64) -> Option<&mut Running> {
+    let running = inner.running.get_mut(&id);
+    running.filter(|r| r.started_ms == began_ms)
 }
 
 /// Checks one process of a service until it ends (QD-7).
 fn watch_health(
     shared: &Arc<Shared>,
     job: &Job,
-    pid: i32,
+    began_ms: i64,
     health: &crate::spec::Health,
     config: &Config,
 ) {
@@ -389,7 +389,7 @@ fn watch_health(
             std::thread::sleep(slice);
             left -= slice;
             let mut inner = shared.lock();
-            if running_as(&mut inner, job.id, pid).is_none_or(|r| r.ending.is_some()) {
+            if running_since(&mut inner, job.id, began_ms).is_none_or(|r| r.ending.is_some()) {
                 return;
             }
         }
@@ -408,7 +408,8 @@ fn watch_health(
             .ledger
             .job(job.id)
             .is_ok_and(|j| j.is_none_or(|j| j.state == State::Paused));
-        let Some(running) = running_as(&mut inner, job.id, pid).filter(|r| r.ending.is_none())
+        let Some(running) =
+            running_since(&mut inner, job.id, began_ms).filter(|r| r.ending.is_none())
         else {
             return;
         };
@@ -671,7 +672,7 @@ fn sample(shared: &Shared) {
                 .running
                 .iter()
                 .filter_map(|(id, r)| match r.execution {
-                    Execution::Process { pid, remote: None } => Some((*id, pid, r.cgroup.clone())),
+                    Execution::Process { pid } => Some((*id, pid, r.cgroup.clone())),
                     _ => None,
                 });
             here.collect()

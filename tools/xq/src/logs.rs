@@ -366,6 +366,7 @@ pub fn remove(path: &Path) {
         index(path),
         older_index(path),
         crate::input::of(path),
+        path.with_extension("at"),
     ] {
         let _ = fs::remove_file(p);
     }

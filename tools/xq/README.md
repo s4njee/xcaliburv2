@@ -542,8 +542,8 @@ uid on its socket and answers its own user only.
 
 ### Survive restarts
 
-The queue is on disk. If the daemon stops while jobs are running (a crash, a reboot, `xq
-shutdown --force`), the next daemon marks those jobs `interrupted` and does not rerun them, since
+The queue is on disk. If the daemon stops while jobs are running on this machine (a crash, a
+reboot, `xq shutdown --force`), the next daemon marks those jobs `interrupted` and does not rerun them, since
 a half-finished command may not be safe to start again. Add a job with `--retry-interrupted` when
 it is safe, and it is queued again instead.
 
@@ -560,6 +560,12 @@ must exist there. The job receives the worker's login environment and any `-e`
 overrides. A host runs as many jobs at once as its `slots` in hosts.toml (default 1).
 A job waits if every eligible host is full. `kill`, `pause`, `resume` and timeouts
 reach the process group on the worker.
+
+The job does not depend on the connection. If it breaks, the job goes on there, and xq connects
+again and takes up the output where it was. The same holds for the daemon: after `xq shutdown`, a
+crash or a reboot of this machine, the next daemon finds the job where it is. Only when the other
+machine itself was restarted is the job `interrupted`. The worker needs ssh and a POSIX shell,
+nothing of xq.
 
 ### Start it with the session (systemd, launchd)
 
@@ -714,12 +720,15 @@ the old process is still alive, it is killed: the pid is checked against its sta
 `interrupted` (with its hooks and notifications), or `queued` again with `--retry-interrupted`.
 `xq shutdown --force` and `systemctl --user stop xq` lead to the same result.
 
-**SSH remote jobs** (`src/remote.rs`, XQ-7). The scheduler picks a host from hosts.toml (x-hosts),
-runs ssh through x-hosts' private config and shared connection, and treats the ssh process as the
-job. The remote shell prints `xq-pid <pid>` as its first line, which xq reads and
-keeps out of the log. It then starts a session of its own (`setsid -w`, so ssh lasts as long as
-the job) and `exec`s the command in the same folder. `kill` and `pause` run `kill -SIG -- -pid`
-on the host through a second ssh. The job's exit code comes back as ssh's.
+**SSH remote jobs** (`src/remote.rs`, `src/daemon/far.rs`; XQ-7, QG-1, QG-3). The scheduler picks a
+host from hosts.toml (x-hosts) and runs ssh through x-hosts' private config and shared connection.
+The shell there gets a script on its stdin, so that no command or variable shows in a list of
+processes. The script starts the job in a session of its own (`setsid`), with its output in a file
+under `~/.local/state/xcalibur/xq/far/`, and follows that file from a given byte. The daemon keeps
+how many bytes it has (`logs/ID.at`), so another session, or another daemon, goes on from there. The
+job's folder has its exit code when it ends, and is removed once that is known here. A process is
+taken for the job's only if it also started when the job did. `kill` and `pause` run
+`kill -SIG -- -pid` on the host through a second ssh.
 
 **Delegated xsh jobs** (`src/delegation.rs`, XQ-7). The local ledger saves an attempt key
 before submitting to the peer's queue. The worker runs the command, handles signals, and
