@@ -21,7 +21,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
@@ -842,17 +842,35 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
         },
     );
     emit_id(shared, inner, id, "started");
+    // The job's thread closes `ended` once the process is gone; the log's thread then says when all
+    // that it wrote is in the log.
+    let (over, ended) = io::pipe().map_or((None, None), |(r, w)| (Some(r), Some(w)));
+    let (copied, all_copied) = mpsc::channel();
     {
         let shared = shared.clone();
         let _ = std::thread::Builder::new()
             .name(format!("log-{id}"))
-            .spawn(move || copy_output(&shared, id, reader, is_remote));
+            .spawn(move || {
+                let reader = Output {
+                    pipe: reader,
+                    over,
+                    copied,
+                    late: 0,
+                };
+                copy_output(&shared, id, reader, is_remote);
+            });
     }
     {
         let shared = shared.clone();
         let _ = std::thread::Builder::new()
             .name(format!("job-{id}"))
-            .spawn(move || wait_job(&shared, id, child));
+            .spawn(move || {
+                let status = process::wait(child.id() as i32);
+                drop(ended);
+                // Bounded: a log on a disk that hangs must not keep the job running for ever.
+                let _ = all_copied.recv_timeout(LAST_OUTPUT);
+                wait_job(&shared, id, child, status);
+            });
     }
     Ok(())
 }
@@ -1058,8 +1076,63 @@ fn local_command(job: &Job, exclude: &[String]) -> Command {
     command
 }
 
+/// How long an ended job waits for its last output to be in its log.
+const LAST_OUTPUT: Duration = Duration::from_secs(10);
+/// More than a pipe holds: what comes after this much is not the ended process's own.
+const PIPE_MOST: usize = 1 << 20;
+
+/// A job's output pipe. It can stay open past the job's end, held by something the job left
+/// running, so its end cannot tell when the job's own output is over.
+struct Output {
+    pipe: io::PipeReader,
+    /// At its end once the job's process is gone.
+    over: Option<io::PipeReader>,
+    /// Told once, when everything the process wrote has been read and handled.
+    copied: mpsc::Sender<()>,
+    /// Bytes read since the process ended.
+    late: usize,
+}
+
+impl Read for Output {
+    /// The caller has handled what the last call gave it when it calls again.
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if let Some(over) = &self.over {
+            let (output, ended) = readable(&self.pipe, over);
+            // Looked at together: what an ended process wrote is in the pipe by then.
+            if ended && (!output || self.late >= PIPE_MOST) {
+                self.over = None;
+                let _ = self.copied.send(());
+            } else if ended {
+                let n = self.pipe.read(buffer)?;
+                self.late += n;
+                return Ok(n);
+            }
+        }
+        self.pipe.read(buffer)
+    }
+}
+
+/// Waits until one of two pipes has something, or is at its end; which have.
+fn readable(a: &impl AsFd, b: &impl AsFd) -> (bool, bool) {
+    let mut fds = [a.as_fd(), b.as_fd()].map(|fd| libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    loop {
+        // SAFETY: two valid entries, whose descriptors live through the call.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+        if n >= 0 {
+            return (fds[0].revents != 0, fds[1].revents != 0);
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return (true, true);
+        }
+    }
+}
+
 /// Copies a job's output into its log. A remote job's first line is its pid there.
-fn copy_output(shared: &Shared, id: i64, mut reader: io::PipeReader, remote: bool) {
+fn copy_output(shared: &Shared, id: i64, mut reader: Output, remote: bool) {
     let Ok(mut log) = LogWriter::open(&shared.paths.log(id), shared.log_max()) else {
         return;
     };
@@ -1112,9 +1185,13 @@ fn copy_output(shared: &Shared, id: i64, mut reader: io::PipeReader, remote: boo
     }
 }
 
-fn wait_job(shared: &Arc<Shared>, id: i64, child: Child) {
+fn wait_job(
+    shared: &Arc<Shared>,
+    id: i64,
+    child: Child,
+    status: io::Result<(std::process::ExitStatus, Usage)>,
+) {
     let pid = child.id() as i32;
-    let status = process::wait(pid);
     shared.guard.forget(pid);
     let mut inner = shared.lock();
     if inner.shutdown {
@@ -1139,6 +1216,9 @@ fn wait_job(shared: &Arc<Shared>, id: i64, child: Child) {
         if let (Some(all), Some(own)) = (group.usage(), &mut usage) {
             *own = Usage {
                 mem_peak: all.mem_peak.max(own.mem_peak),
+                // systemd does not hand down the I/O controller by default.
+                read: all.read.or(own.read),
+                written: all.written.or(own.written),
                 ..all
             };
         }
