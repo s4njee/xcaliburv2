@@ -44,6 +44,9 @@ actions!(
         TabLast,
         MoveTabLeft,
         MoveTabRight,
+        DuplicateTab,
+        MoveTabToNewWindow,
+        MergeAllWindows,
         OpenSettings,
         OpenPalette,
         ShowAbout,
@@ -51,6 +54,8 @@ actions!(
         CloseWindow,
     ]
 );
+
+mod windows;
 
 const CONTEXT: &str = "Workspace";
 const WORKSPACE_CONTEXT: &str = "Workspace Shell";
@@ -233,6 +238,8 @@ pub struct Workspace {
     tab_origin: Option<EntityId>,
     /// Tabs closed in this window, the last one last, with where each was (UI-10).
     closed_tabs: Vec<(usize, TabState)>,
+    /// The tab being dragged, for a drop outside the window (V5).
+    tab_dragged: std::rc::Rc<std::cell::Cell<Option<EntityId>>>,
     /// A tab's menu while open (UI-14): the menu, the tab it is for, and its subscriptions.
     tab_menu: Option<(Entity<ContextMenu>, EntityId, [Subscription; 2])>,
     /// The Downloads panel while open (DL-03.2).
@@ -626,10 +633,20 @@ impl Workspace {
                 Self::make_tab(tab, visible, selection, window, cx)
             })
             .collect();
+        Self::with_tabs(tabs, state.active_tab, state.sidebar_visible, window, cx)
+    }
+
+    fn with_tabs(
+        tabs: Vec<Tab>,
+        selected: usize,
+        sidebar_visible: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut workspace = Self {
             tabs,
-            selected: state.active_tab,
-            sidebar_visible: state.sidebar_visible,
+            selected,
+            sidebar_visible,
             sidebar_slide: None,
             slides: 0,
             tabs_scroll: ScrollHandle::new(),
@@ -638,6 +655,7 @@ impl Workspace {
             tab_spring: Default::default(),
             tab_origin: None,
             closed_tabs: Vec::new(),
+            tab_dragged: Default::default(),
             tab_menu: None,
             downloads: None,
             welcome: None,
@@ -754,6 +772,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Pane {
         let browser = cx.new(|cx| Shell::new_pane(path, visible, view, cx));
+        Self::adopt_pane(browser, window, cx)
+    }
+
+    /// Tie a pane to this window: a new one, or one from another window (V5).
+    fn adopt_pane(browser: Entity<Shell>, window: &mut Window, cx: &mut Context<Self>) -> Pane {
         let id = browser.entity_id();
         let handle = browser.read(cx).pane_focus();
         let focused = cx.on_focus_in(&handle, window, move |this, window, cx| {
@@ -940,6 +963,16 @@ impl Workspace {
     fn add_disk_usage_tab(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let mut tab = Self::make_tab(TabState::single(root.clone()), true, Vec::new(), window, cx);
         let view = cx.new(|cx| crate::diskusage::DiskUsageView::new(root, cx));
+        tab.disk_usage = Some(Self::watch_disk_usage(view, window, cx));
+        self.tabs.push(tab);
+        self.activate(self.tabs.len() - 1, true, window, cx);
+    }
+
+    fn watch_disk_usage(
+        view: Entity<crate::diskusage::DiskUsageView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<crate::diskusage::DiskUsageView>, Subscription) {
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
             crate::diskusage::DiskUsageEvent::Changed => {
                 this.publish(window, cx);
@@ -955,9 +988,7 @@ impl Workspace {
                 this.show_properties(path.clone(), window, cx);
             }
         });
-        tab.disk_usage = Some((view, events));
-        self.tabs.push(tab);
-        self.activate(self.tabs.len() - 1, true, window, cx);
+        (view, events)
     }
 
     /// A pane of a disk usage tab went to another folder: the tab is a file view again.
@@ -1176,9 +1207,14 @@ impl Workspace {
         };
         let (others, right) = self.closable_besides(ix);
         let pinned = self.tabs[ix].pinned;
+        let several_windows = crate::workspace_windows(cx) > 1;
         let items = vec![
             MenuItem::new("tab:pin", if pinned { "Unpin tab" } else { "Pin tab" }),
+            MenuItem::new("tab:duplicate", "Duplicate tab"),
             MenuItem::new("tab:copy-path", "Copy path"),
+            MenuItem::separator(),
+            MenuItem::new("tab:new-window", "Move to new window").disabled(self.tabs.len() < 2),
+            MenuItem::new("tab:merge", "Merge all windows").disabled(!several_windows),
             MenuItem::separator(),
             MenuItem::new("tab:close", "Close tab").shortcut(crate::words::pick("Ctrl+W", "⌘W")),
             MenuItem::new("tab:close-others", "Close other tabs").disabled(others == 0),
@@ -1239,6 +1275,9 @@ impl Workspace {
                 let path = self.tabs[ix].active().path(cx);
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.display().to_string()));
             }
+            "tab:duplicate" => self.duplicate_tab(ix, window, cx),
+            "tab:new-window" => self.tab_to_new_window(ix, None, window, cx),
+            "tab:merge" => self.merge_windows(window, cx),
             "tab:close" => self.close_tab(ix, window, cx),
             "tab:close-others" => self.close_tabs_but(ix, false, window, cx),
             "tab:close-right" => self.close_tabs_but(ix, true, window, cx),
@@ -1661,29 +1700,33 @@ impl Workspace {
         };
         let id = window.window_handle().window_id();
         crate::visible_panes(id, panes, cx);
-        let bounds = window.window_bounds();
-        let geometry = bounds.get_bounds();
         let state = WindowState {
             tabs: self.tabs.iter().map(|tab| tab.save(cx)).collect(),
             active_tab: self.selected,
             sidebar_visible: self.sidebar_visible,
             native: None,
-            geometry: Some(Geometry {
-                x: f32::from(geometry.origin.x).round() as i32,
-                y: f32::from(geometry.origin.y).round() as i32,
-                width: f32::from(geometry.size.width).round() as u32,
-                height: f32::from(geometry.size.height).round() as u32,
-                mode: match bounds {
-                    WindowBounds::Windowed(_) => WindowMode::Normal,
-                    WindowBounds::Maximized(_) => WindowMode::Maximized,
-                    WindowBounds::Fullscreen(_) => WindowMode::Fullscreen,
-                },
-                display: (window.display(cx))
-                    .filter(|_| cfg!(target_os = "macos"))
-                    .and_then(|display| Some(display.uuid().ok()?.as_u128())),
-            }),
+            geometry: Some(Self::geometry(window, cx)),
         };
         crate::session::update(id, state, cx);
+    }
+
+    fn geometry(window: &Window, cx: &App) -> Geometry {
+        let bounds = window.window_bounds();
+        let geometry = bounds.get_bounds();
+        Geometry {
+            x: f32::from(geometry.origin.x).round() as i32,
+            y: f32::from(geometry.origin.y).round() as i32,
+            width: f32::from(geometry.size.width).round() as u32,
+            height: f32::from(geometry.size.height).round() as u32,
+            mode: match bounds {
+                WindowBounds::Windowed(_) => WindowMode::Normal,
+                WindowBounds::Maximized(_) => WindowMode::Maximized,
+                WindowBounds::Fullscreen(_) => WindowMode::Fullscreen,
+            },
+            display: (window.display(cx))
+                .filter(|_| cfg!(target_os = "macos"))
+                .and_then(|display| Some(display.uuid().ok()?.as_u128())),
+        }
     }
 
     /// Start the sidebar sliding in or out (B26), unless motion is off; when the slide ends, a
@@ -1871,7 +1914,13 @@ impl Workspace {
                     id,
                     title: title.clone(),
                 },
-                |drag, _, _, cx| cx.new(|_| drag.clone()),
+                {
+                    let dragged = self.tab_dragged.clone();
+                    move |drag, _, _, cx| {
+                        dragged.set(Some(drag.id));
+                        cx.new(|_| drag.clone())
+                    }
+                },
             )
             .on_drop(cx.listener(move |this, drop: &TabDrag, window, cx| {
                 this.drop_tab(drop, id, window, cx)
@@ -2090,6 +2139,15 @@ impl Render for Workspace {
                     cx,
                 );
             }))
+            .on_action(cx.listener(|this, _: &DuplicateTab, window, cx| {
+                this.duplicate_tab(this.selected, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MoveTabToNewWindow, window, cx| {
+                this.tab_to_new_window(this.selected, None, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &MergeAllWindows, window, cx| this.merge_windows(window, cx)),
+            )
             .size_full()
             .flex()
             .bg(p.window)
@@ -2163,6 +2221,7 @@ impl Render for Workspace {
         crate::csd::decorate(
             root.children(sidebar)
                 .child(main)
+                .child(self.watch_tab_drag(cx))
                 .when(crate::mac_frame::pretending(), |root| {
                     root.relative().child(crate::mac_frame::stand_ins(p.panels))
                 })

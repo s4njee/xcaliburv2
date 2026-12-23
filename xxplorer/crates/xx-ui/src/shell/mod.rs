@@ -740,6 +740,55 @@ impl Shell {
 
     /// The selection and scroll as they stand, or as they will be put back once the folder
     /// being loaded is listed.
+    pub(crate) fn history(&self) -> &History {
+        &self.history
+    }
+
+    /// A duplicated tab starts with the original's (V5).
+    pub(crate) fn set_history(&mut self, history: History) {
+        self.history = history;
+    }
+
+    /// Whether something here belongs to the window it was opened in, so that the pane can't go
+    /// to another one (V5).
+    pub(crate) fn tied_to_window(&self) -> bool {
+        self.file_prompt.is_some()
+            || self.network_dialog.is_some()
+            || self.network_connecting
+            || self.pending_paste.is_some()
+            || self.properties.is_some()
+            || self.format.is_some()
+            || self.photo_import.is_some()
+            || self.archive_prompt.is_some()
+            || self.convert_prompt.is_some()
+            || !self.extract_prompts.is_empty()
+            || self.extract_options.is_some()
+    }
+
+    /// The pane goes to another window: what only the old one could finish is put away.
+    pub(crate) fn leave_window(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.history_menu = false;
+        self.renaming = None;
+        self.location_bar = None;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_for_test(&mut self, path: &Path) {
+        self.listing.select_path(path).expect("listed");
+    }
+
+    #[cfg(test)]
+    pub(crate) fn back_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_back(&GoBack, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tie_for_test(&mut self) {
+        self.network_connecting = true;
+    }
+
     pub(crate) fn view_state(&self) -> PaneView {
         let selection = if self.pending_select.is_empty() {
             self.selected_paths()

@@ -579,9 +579,28 @@ pub(crate) fn open_workspace(
     select: Vec<PathBuf>,
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Workspace>> {
+    let (geometry, native) = (state.geometry, state.native.clone());
+    open_window_with(geometry, native, cx, move |window, cx| {
+        Workspace::new(state, select, window, cx)
+    })
+}
+
+/// How many file windows are open.
+pub(crate) fn workspace_windows(cx: &App) -> usize {
+    (cx.windows().into_iter())
+        .filter(|window| window.downcast::<Workspace>().is_some())
+        .count()
+}
+
+/// A window at `geometry` with the workspace `build` makes.
+pub(crate) fn open_window_with(
+    geometry: Option<xx_core::session::Geometry>,
+    mut native: Option<Vec<u8>>,
+    cx: &mut App,
+    build: impl FnOnce(&mut gpui::Window, &mut gpui::Context<Workspace>) -> Workspace + 'static,
+) -> anyhow::Result<WindowHandle<Workspace>> {
     let mut options = window_options(cx);
-    let mut native = state.native.clone();
-    if let Some(g) = state.geometry {
+    if let Some(g) = geometry {
         let bounds = Bounds::new(
             // The saved geometry is the compositor's logical pixels, not design units.
             point(gpui::px(g.x as f32), gpui::px(g.y as f32)),
@@ -617,7 +636,7 @@ pub(crate) fn open_workspace(
         if let Some(native) = native {
             window.restore_native_window_state(&native);
         }
-        cx.new(|cx| Workspace::new(state, select, window, cx))
+        cx.new(|cx| build(window, cx))
     })?;
     remember_window(*handle, cx);
     Ok(handle)
