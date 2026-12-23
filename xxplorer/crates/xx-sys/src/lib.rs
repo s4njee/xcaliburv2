@@ -59,7 +59,6 @@ pub mod git;
 pub mod icons;
 #[cfg(target_os = "macos")]
 pub mod image_text;
-#[cfg(target_os = "macos")]
 pub mod imager;
 pub mod images;
 pub mod inhibit;

@@ -15816,6 +15816,7 @@ dependencies = [
  "xx-desktop",
  "xx-du",
  "xx-gallery",
+ "xx-image",
  "xx-meta",
  "xx-ops",
  "xx-preview",

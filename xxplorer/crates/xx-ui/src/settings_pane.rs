@@ -507,6 +507,9 @@ struct GeneralControls {
     cloud_section: Entity<Switch>,
     airdrop: Entity<Switch>,
     search_for: Entity<Switch>,
+    flash_verify: Entity<Switch>,
+    flash_eject: Entity<Switch>,
+    flash_check_sums: Entity<Switch>,
     locations_computer: Entity<Switch>,
     locations_disks: Entity<Switch>,
     locations_external: Entity<Switch>,
@@ -781,6 +784,12 @@ impl GeneralControls {
             }),
             airdrop: cx.new(|_| Switch::controlled("Show AirDrop", prefs.airdrop)),
             search_for: cx.new(|_| Switch::controlled("Show Search for", prefs.search_for)),
+            flash_verify: cx
+                .new(|_| Switch::controlled("Verify after writing", prefs.flash_verify)),
+            flash_eject: cx.new(|_| Switch::controlled("Eject when done", prefs.flash_eject)),
+            flash_check_sums: cx.new(|_| {
+                Switch::controlled("Check against a checksum file", prefs.flash_check_sums)
+            }),
             locations_computer: cx
                 .new(|_| Switch::controlled("Computer", prefs.locations_computer)),
             locations_disks: cx.new(|_| Switch::controlled("Hard disks", prefs.locations_disks)),
@@ -1000,6 +1009,9 @@ impl GeneralControls {
             switch(&self.cloud_section, cx, |p, on| p.cloud_section = on),
             switch(&self.airdrop, cx, |p, on| p.airdrop = on),
             switch(&self.search_for, cx, |p, on| p.search_for = on),
+            switch(&self.flash_verify, cx, |p, on| p.flash_verify = on),
+            switch(&self.flash_eject, cx, |p, on| p.flash_eject = on),
+            switch(&self.flash_check_sums, cx, |p, on| p.flash_check_sums = on),
             switch(&self.locations_computer, cx, |p, on| {
                 p.locations_computer = on
             }),
@@ -1313,6 +1325,9 @@ impl GeneralControls {
             (&self.cloud_section, prefs.cloud_section),
             (&self.airdrop, prefs.airdrop),
             (&self.search_for, prefs.search_for),
+            (&self.flash_verify, prefs.flash_verify),
+            (&self.flash_eject, prefs.flash_eject),
+            (&self.flash_check_sums, prefs.flash_check_sums),
             (&self.locations_computer, prefs.locations_computer),
             (&self.locations_disks, prefs.locations_disks),
             (&self.locations_external, prefs.locations_external),
@@ -1960,6 +1975,11 @@ const KEYWORDS: &[(&str, &str)] = &[
         "statusbar footer free space zoom slider selection",
     ),
     ("Devices", "plugged usb stick card camera autoplay import"),
+    #[cfg(target_os = "macos")]
+    (
+        "Flash",
+        "write iso image usb stick sd card verify eject checksum sha256 disk imager burn",
+    ),
     ("Tab bar", "tabs"),
     (
         "Terminal application",
@@ -3558,6 +3578,25 @@ impl SettingsPane {
                 Row::new("Devices", self.render_plugged(cx))
                     .description("Chosen in a drive’s sidebar menu, under When Plugged In."),
             )
+            // IMG-I3: the Flash view is on the Mac so far.
+            .when(cfg!(target_os = "macos"), |form| {
+                form.row(
+                    Row::new(
+                        "Flash",
+                        div()
+                            .debug_selector(|| "settings-flash".into())
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(self.general.flash_verify.clone())
+                            .child(self.general.flash_eject.clone())
+                            .child(self.general.flash_check_sums.clone()),
+                    )
+                    .description(
+                        "Writing disk images to USB drives. Verifying reads the drive back.",
+                    ),
+                )
+            })
     }
 
     /// MAC-E8: each device with a choice, and its choices as links; the one in effect in bold.

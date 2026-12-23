@@ -44,7 +44,7 @@ The sources each have their own order, one per platform. This one puts safe dail
 6. **MAC-H5, MAC-H4, MAC-H2 and MAC-N3**: quit safely, stay awake, notify, and handle wake. All are small, and the first protects running copies.
 7. **V1, V2, V3 and V4**: the first group in backlog v2's order. V3 only needs its Linux menu and key.
 8. ~~**S29**: search in Settings~~ (done 2026-12-16).
-9. **IMG-I2, then IMG-I3**: the Flash view. The engine is done on both systems, and three platforms wait for the view.
+9. **IMG-I2**: writing images on Linux. The Flash view (IMG-I3) is built and works on the Mac.
 10. **XXPLORER-N6**: port the old Windows branch, if the owner still wants Windows. It has work on 27 of the first gate's 44 stories.
 
 After these: PH0 (needs the owner's iPhone), N16 for NFS writes, and V5.
@@ -204,7 +204,7 @@ Aim: drives and disk images can be opened, made and written safely.
 | ID | Story | Done when | P | Size | Status | Detail |
 |---|---|---|---|---|---|---|
 | IMG-I2 | Open and release USB drives for writing, through udisks2. | `open_device`, unmount-all with busy reporting, `rescan`, `power_off` and `--list-targets` exist; a loop-device e2e writes and verifies. | — | 3–4 days | partial: the Mac side is built (MAC-D6). The Linux side isn't | [imager I2](plan-imager.md#i2--udisks2-plumbing-34-days) |
-| IMG-I3 | Build the Flash view. | The view, its confirmation, progress and result, Flash to ▸, My Computer's cards and the `[imager]` settings work; `scripts/e2e/imager.sh` passes; the owner writes one real ISO. | — | 1–1.5 weeks | open: the boards are drawn and agreed. Every platform waits for it | [imager I3](plan-imager.md#i3--the-flash-view-and-integration-115-weeks) |
+| IMG-I3 | Build the Flash view. | The view, its confirmation, progress and result, Flash to ▸, My Computer's cards and the `[imager]` settings work; `scripts/e2e/imager.sh` passes; the owner writes one real ISO. | — | 1–1.5 weeks | partial: built, and run on a Mac against a disk image. Left: a real ISO on a real stick (the owner), and Linux, which needs IMG-I2 | [imager I3](plan-imager.md#i3--the-flash-view-and-integration-115-weeks) |
 | IMG-I4 | Ship `xximg` as an app of its own. | Open with ▸ Disk Imager on an ISO opens it with the image set. | — | 2–3 days | open | [imager I4](plan-imager.md#i4--xximg-23-days) |
 | IMG-I5 | Add later imager features. | Make an image from a drive, check signed checksums, and write several drives at once. | — | — | open: formatting a stick back, also on the list, shipped as Format… | [imager I5](plan-imager.md#i5--later) · A Windows installer path only if a safe design exists. |
 | V9 | Mount ISO and IMG files on Linux. | Mount sets up a read-only loop device through udisks2; it appears under Devices; Eject removes it. | P2 | — | partial: the Mac opens disk images (MAC-D2) | [backlog v2 V9](../docs/legacy/xxplorer/backlogv2.md#p2--what-makes-it-feel-finished) |
@@ -377,7 +377,7 @@ Aim: every disk shows up, can be used, and is never erased by mistake. All of it
 | MAC-D3 | Finish the Locations section. | It matches Finder's. | P1 | S | partial: built, with switches. Not seen on the screen | [Mac D3](../docs/legacy/xxplorer/backlog-mac.md#d--disks-images-and-time-machine) |
 | MAC-D2 | Open disk images. | A DMG mounts on double-click; passwords use the system's dialog. | P1 | S | partial: built. The system's password dialog could not be tried over ssh | [Mac D2](../docs/legacy/xxplorer/backlog-mac.md#d--disks-images-and-time-machine) |
 | MAC-D5 | Format disks. | Each format works on a spare stick, whole drive and single volume; system, internal and Time Machine disks are refused. | P2 | L | partial: tested on disk images only | [Mac D5](../docs/legacy/xxplorer/backlog-mac.md#d--disks-images-and-time-machine) |
-| MAC-D6 | Write images to USB sticks. | An ISO is written and verified on a stick, with the same refusals. | P2 | L | partial: the engine wrote and verified a disk image. `authopen` is untried, and there is no Flash view (IMG-I3) | [Mac D6](../docs/legacy/xxplorer/backlog-mac.md#d--disks-images-and-time-machine), [spike](spikes/mac-imager/RESULTS.md) |
+| MAC-D6 | Write images to USB sticks. | An ISO is written and verified on a stick, with the same refusals. | P2 | L | partial: the Flash view writes and verifies a disk image. `authopen` and a real stick are untried (the owner) | [Mac D6](../docs/legacy/xxplorer/backlog-mac.md#d--disks-images-and-time-machine), [spike](spikes/mac-imager/RESULTS.md) |
 | MAC-D7 | Make disk images from a folder. | The image opens in Finder. | P2 | M | partial: images open with `hdiutil`. Not opened in Finder | [Mac D7](../docs/legacy/xxplorer/backlog-mac.md#d--disks-images-and-time-machine) |
 | MAC-D8 | Make Disk Usage right on APFS. | The total for `/` is within 2 % of `diskutil`'s. | P2 | M | partial: built. The check needs a run from the app with Full Disk Access | [Mac D8](../docs/legacy/xxplorer/backlog-mac.md#d--disks-images-and-time-machine) |
 | MAC-D10 | Restore from Time Machine. | An item comes back without opening Time Machine. | P2 | M | partial: built without a backup disk. Local snapshots are only listed, because mounting one needs root | [Mac D10](../docs/legacy/xxplorer/backlog-mac.md#d--disks-images-and-time-machine), [spike](spikes/mac-time-machine/RESULTS.md) |

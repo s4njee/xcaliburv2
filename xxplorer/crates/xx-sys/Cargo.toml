@@ -25,6 +25,8 @@ rustix = { workspace = true, features = ["event", "fs", "process"] }
 # xs folders, and copies onto and off SFTP folders; the names in hosts.toml.
 xs-browse = { path = "../../../xs/rs/xs-browse" }
 x-hosts.workspace = true
+# The Disk Imager's targets and engine (MAC-D6, IMG-I2).
+xx-image.workspace = true
 # Disk images and diskutil (MAC-D2, D5, D7).
 plist = "1.10"
 # SFTP sessions: FUSE mounts on Linux, loopback NFS on the Mac.
@@ -55,8 +57,6 @@ block2.workspace = true
 raw-window-handle = "0.6"
 # Passwords of encrypted volumes, in the login Keychain (MAC-D4).
 security-framework = "3.7"
-# The Disk Imager's targets and engine, written to /dev/rdisk (MAC-D6).
-xx-image = { path = "../xx-image" }
 tempfile.workspace = true
 libc.workspace = true
 objc2.workspace = true

@@ -30,6 +30,7 @@ xx-watch.workspace = true
 xx-desktop.workspace = true
 xx-sys.workspace = true
 xx-du.workspace = true
+xx-image.workspace = true
 xx-search.workspace = true
 image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }
 async-channel.workspace = true

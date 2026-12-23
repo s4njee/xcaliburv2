@@ -109,6 +109,11 @@
 //! computer = true              # Mac, Locations (MAC-D3): the computer, then hard_disks,
 //!                              # external_disks, disk_images and servers, each true or false
 //!
+//! [imager]                     # writing images to USB drives (plan-imager.md §10)
+//! verify = true                # read the drive back and compare
+//! eject_after = false          # eject the drive once it is written
+//! check_sums = true            # check the image against SHA256SUMS and the like beside it
+//!
 //! [archives]                   # plan-extract.md §9
 //! open = "browse"              # browse (the archive browser) or app (the default application)
 //! extract_here = "smart"       # smart (one top item lands as is) or folder (always a folder)
@@ -529,6 +534,9 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("general", "new_window_size"),
             ("general", "title_full_path"),
             ("general", "location_editable"),
+            ("imager", "verify"),
+            ("imager", "eject_after"),
+            ("imager", "check_sums"),
         ],
     ),
     (
@@ -1165,6 +1173,11 @@ pub struct GeneralPrefs {
     pub airdrop: bool,
     /// The sidebar's "Search for" group (V13).
     pub search_for: bool,
+    /// Writing images to drives (`[imager]`, plan-imager.md §10): read the drive back and
+    /// compare, eject it when done, and check the image against a checksum file beside it.
+    pub flash_verify: bool,
+    pub flash_eject: bool,
+    pub flash_check_sums: bool,
     /// What the Mac's Locations section lists (MAC-D3), as Finder's settings choose.
     pub locations_computer: bool,
     pub locations_disks: bool,
@@ -1261,6 +1274,9 @@ impl Default for GeneralPrefs {
             cloud_apps: false,
             airdrop: true,
             search_for: true,
+            flash_verify: true,
+            flash_eject: false,
+            flash_check_sums: true,
             locations_computer: true,
             locations_disks: true,
             locations_external: true,
@@ -1314,7 +1330,7 @@ impl GeneralPrefs {
     }
 
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 35] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 38] {
         [
             ("general", "startup_split", &mut self.startup_split),
             ("files", "natural_sort", &mut self.natural_sort),
@@ -1333,6 +1349,9 @@ impl GeneralPrefs {
             ("sidebar", "cloud_apps", &mut self.cloud_apps),
             ("sidebar", "airdrop", &mut self.airdrop),
             ("sidebar", "search_for", &mut self.search_for),
+            ("imager", "verify", &mut self.flash_verify),
+            ("imager", "eject_after", &mut self.flash_eject),
+            ("imager", "check_sums", &mut self.flash_check_sums),
             ("sidebar", "computer", &mut self.locations_computer),
             ("sidebar", "hard_disks", &mut self.locations_disks),
             ("sidebar", "external_disks", &mut self.locations_external),

@@ -17,6 +17,7 @@ mod draft;
 mod empty_folder;
 mod file_ops;
 mod file_progress;
+mod flash;
 mod folder_sizes;
 mod folder_tree;
 mod format;
@@ -29,6 +30,7 @@ mod item_tip;
 pub(crate) use file_ops::DragFiles;
 pub(crate) use mutations::{AcceptFileOperation, CONTEXT as FORM_CONTEXT};
 pub(crate) use mutations::{cloud_note, locked_note, rename_finished, trash_changed, undo_notice};
+pub(crate) use properties::overlay;
 mod computer;
 pub(crate) use computer::tilde;
 pub(crate) use network::remote_folder_changed;
@@ -373,6 +375,8 @@ pub(crate) enum PaneEvent {
     LocationChanged,
     /// Open a disk usage tab on this folder (plan-ncdu.md §9.1).
     AnalyzeDiskUsage(PathBuf),
+    /// Open a Flash tab, to write an image to a drive (plan-imager.md §8).
+    Flash(crate::imager::Start),
     /// A successful explicit SFTP connection should replace the originating tab's right pane.
     OpenSftpRight(PathBuf),
     /// Links were dropped on this folder: download them there (DL-04.1).
@@ -394,6 +398,8 @@ pub struct Shell {
     /// own with deadlines, so a server that stops answering can't stall the window (N9).
     on_share: bool,
     attached: bool,
+    /// The page a tab shows over this pane, where it isn't a folder: the location bar says so.
+    page_name: Option<&'static str>,
     visible: bool,
     pane_active: bool,
     in_split: bool,
@@ -623,6 +629,7 @@ impl Shell {
             share_root: None,
             on_share: false,
             attached,
+            page_name: None,
             visible,
             pane_active: true,
             in_split: false,
@@ -1022,6 +1029,11 @@ impl Shell {
             self.forget_cloud();
             self.forget_git();
         }
+    }
+
+    /// Set by the workspace, which also clears it when the pane goes anywhere.
+    pub(crate) fn set_page_name(&mut self, name: Option<&'static str>) {
+        self.page_name = name;
     }
 
     pub(crate) fn tab_title(&self) -> String {
@@ -2065,6 +2077,10 @@ impl Shell {
         items: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        // Home, from a page that covers it.
+        if dir == self.location && self.page_name.is_some() {
+            cx.emit(PaneEvent::LocationChanged);
+        }
         // Going to the folder a search or Recent view sits in shows the folder itself.
         if dir == self.location && (self.is_searching() || self.covered()) {
             self.load(dir, items, cx);
@@ -2102,9 +2118,9 @@ impl Shell {
     }
 
     /// Back to the previous folder with its selection and scroll as they were left (B19).
-    /// Whether a page (My Computer, the Gallery) covers `~`'s listing.
+    /// Whether a page (My Computer, the Gallery, Flash) covers `~`'s listing.
     fn covered(&self) -> bool {
-        self.is_computer() || self.is_gallery()
+        self.is_computer() || self.is_gallery() || self.page_name.is_some()
     }
 
     fn go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
@@ -3081,6 +3097,7 @@ impl Shell {
                     .icon("icons/grid.svg")
                     .submenu(apps),
             );
+            items.extend(self.flash_menu(&targets, cx));
             items.push(MenuItem::new("terminal", "Open Terminal Here").icon("icons/terminal.svg"));
             let mut tools = Self::assistant_items(cx);
             #[cfg(target_os = "macos")]
@@ -3609,6 +3626,17 @@ impl Shell {
             if let Some(folder) = targets.first() {
                 self.add_gallery_folder(folder.clone(), cx);
             }
+            return;
+        }
+        if let Some(drive) = id.strip_prefix("flash-to:") {
+            cx.emit(PaneEvent::Flash(crate::imager::Start {
+                image: targets.first().cloned(),
+                drive: (!drive.is_empty()).then(|| drive.to_owned()),
+            }));
+            return;
+        }
+        if id == "flash-drive" {
+            cx.emit(PaneEvent::Flash(crate::imager::Start::default()));
             return;
         }
         if id == "format-drive" {
@@ -4740,6 +4768,15 @@ impl Shell {
     /// `/`, each with its rendered width.
     fn crumbs(&self, window: &Window) -> Vec<Crumb> {
         let home = xx_desktop::xdg::home();
+        if let Some(name) = self.page_name {
+            let width = text_width(window, name, FontWeight::SEMIBOLD) + 16. + 20.;
+            return vec![Crumb {
+                path: home,
+                label: name.into(),
+                icon: Some("eject"),
+                width,
+            }];
+        }
         if let Some(crumbs) = self.gallery_crumbs() {
             let last = crumbs.len() - 1;
             return crumbs

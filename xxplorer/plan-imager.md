@@ -44,7 +44,7 @@ Decisions go in `plan.md` §11, and spike results in `spikes/<name>/RESULTS.md`.
 | §10 | Settings |
 | §11 | Performance budgets |
 | §12 | Testing |
-| §13 | Milestones I0–I5 (**current: I2**; I0 and I1 done 2026-12-03, the Flash view's mockup agreed) |
+| §13 | Milestones I0–I5 (**current: I2 on Linux**; I0 and I1 done 2026-12-03, I3 built on the Mac 2026-12-23) |
 | §14 | Open questions |
 
 ---
@@ -186,7 +186,8 @@ stick doesn't show up.
 
 **Testing only:** `XXPLORER_IMAGER_ALLOW_LOOP=1` also lists loop devices whose backing file is
 under `$XDG_RUNTIME_DIR` (the e2e harness's private dir). It is read once at startup, never
-from config, and the binary logs a warning when it's set.
+from config, and the binary logs a warning when it's set. On a Mac its value is a folder, and
+only disk images whose files are in that folder are listed.
 
 ### 4.2 Identity
 
@@ -198,10 +199,13 @@ re-enumerated as another node, or resized), the write stops before a single byte
 
 One dialog, always shown, never skippable ("Don't ask again" isn't offered here, unlike S8):
 
-> **Erase "SanDisk Ultra" (32 GB) and write debian-13.2.0-amd64-netinst.iso?**
-> Everything on this drive will be lost: 2 partitions, "Photos" (28 GB, 61 % used) and
-> "EFI". This can't be undone.
+> **Erase "SanDisk Ultra"?**
+> Everything on this drive (32 GB) will be lost, and debian-13.2.0-amd64-netinst.iso will be
+> written to it. This can't be undone.
+> Photos · 28 GB · 61% used
 > [Cancel] [Erase and write]
+
+(The board has the size and the image in the title. A real ISO's name doesn't fit there.)
 
 - It names the drive by vendor and model, its size, and **every partition's label and used
   space**, because "Photos" is what makes a person stop if they picked the wrong stick.
@@ -355,15 +359,14 @@ item menu's submenu):
 
 ## 10. Settings
 
-A `[imager]` table in `config.toml` and an "Imager" section in Settings (S-items added when I3
-starts):
+A `[imager]` table in `config.toml` and a "Flash" row in Settings ▸ General:
 
 | Key | Default | Values |
 |---|---|---|
 | `verify` | `true` | bool: read back and compare after writing |
 | `eject_after` | `false` | bool: power off the drive after a verified write |
 | `check_sums` | `true` | bool: offer the sidecar checksum check automatically |
-| `direct_io` | `"auto"` | `auto`, `on`, `off` (§5.2; `auto` from spike I0) |
+| `direct_io` (not built) | `"auto"` | `auto`, `on`, `off` (§5.2; `auto` from spike I0) |
 
 ## 11. Performance budgets
 
@@ -450,6 +453,13 @@ the owner's OK.
 Mockup on the canvas and in `design/`, then the view (§7), the confirmation, progress and
 result, Flash to ▸, My Computer's cards and drops, the sidebar menu, the job and notification,
 `[imager]` settings. Exit: `scripts/e2e/imager.sh` passes; the owner writes one real ISO.
+
+**Built on the Mac 2026-12-23** (`xx-ui/src/imager/`, `shell/flash.rs`, `xx_sys::imager`), and
+run in the app against a disk image: written, read back and compared, paused, cancelled, and
+found again from its card with the tab closed. A Flash tab that is duplicated opens an empty
+one. Linux shows none of it until `open` in `xx_sys::imager` has I2 behind it
+(`xx_sys::imager::AVAILABLE`). Left: `scripts/e2e/imager.sh`, `direct_io` (Linux only), and a
+real ISO on a real stick, where macOS asks for the administrator's password.
 
 ### I4 — `xximg` (2–3 days)
 
