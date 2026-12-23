@@ -21,6 +21,7 @@
 //! | OPEN root path | OPENED: a handle and the file's entry |
 //! | READ handle offset length | DATA…; shorter than asked for only at the file's end |
 //! | CLOSE handle | nothing |
+//! | PAIR code name | nothing: the device is known from now on |
 //! | WATCH root cursor | CHANGES…, one each time something changed, until the client stops it |
 //!
 //! Paths are bytes, relative to their root, with `/` between names. The empty path is the root.
@@ -35,6 +36,8 @@ pub mod client;
 mod beneath;
 #[cfg(feature = "server")]
 mod list;
+#[cfg(feature = "server")]
+pub mod pairing;
 #[cfg(feature = "server")]
 pub mod server;
 #[cfg(feature = "server")]
@@ -145,6 +148,59 @@ impl From<DecodeError> for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Lets one device in, once.
+#[derive(Clone)]
+pub struct PairingCode([u8; 16]);
+
+impl PartialEq for PairingCode {
+    /// Takes as long for any two, so that the time says nothing about where they differ.
+    fn eq(&self, other: &PairingCode) -> bool {
+        self.0.iter().zip(other.0).fold(0, |all, (a, b)| all | (a ^ b)) == 0
+    }
+}
+
+impl Eq for PairingCode {}
+
+impl std::fmt::Debug for PairingCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PairingCode")
+    }
+}
+
+impl PairingCode {
+    fn get(d: &mut Decoder) -> std::result::Result<PairingCode, DecodeError> {
+        Ok(PairingCode(d.raw(16)?.try_into().expect("sixteen bytes")))
+    }
+}
+
+/// What `xs-helper pair` shows: which server, and a code for it. As text it is what the QR code holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invitation {
+    pub server: iroh::EndpointId,
+    pub code: PairingCode,
+}
+
+const INVITATION: &str = "xs-access:";
+
+impl std::fmt::Display for Invitation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{INVITATION}{}/{:032x}", self.server, u128::from_be_bytes(self.code.0))
+    }
+}
+
+impl std::str::FromStr for Invitation {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Invitation> {
+        let read = || {
+            let (server, code) = text.trim().strip_prefix(INVITATION)?.split_once('/')?;
+            let code = (code.len() == 32 && !code.starts_with('+')).then(|| u128::from_str_radix(code, 16).ok())??;
+            Some(Invitation { server: server.parse().ok()?, code: PairingCode(code.to_be_bytes()) })
+        };
+        read().ok_or_else(|| Error::new(Code::BadRequest, "this is not a code from xs-helper pair"))
+    }
+}
 
 /// A folder that the server offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -277,6 +333,7 @@ pub(crate) enum Request {
     Read { handle: u64, offset: u64, length: u64 },
     Close { handle: u64 },
     Watch { root: String, cursor: Option<Cursor> },
+    Pair { code: PairingCode, name: String },
 }
 
 impl Request {
@@ -311,6 +368,10 @@ impl Request {
                 }
                 7
             }
+            Request::Pair { code, name } => {
+                e.raw(&code.0).str(name);
+                8
+            }
         };
         xs_wire::Frame::new(kind, e.into_bytes())
     }
@@ -329,6 +390,7 @@ impl Request {
                 root: d.text()?,
                 cursor: if d.byte()? != 0 { Some(Cursor { journal: d.var()?, count: d.var()? }) } else { None },
             },
+            8 => Request::Pair { code: PairingCode::get(&mut d)?, name: d.text()? },
             _ => return Err(Error::new(Code::BadRequest, format!("unknown request {kind}"))),
         };
         if !d.is_empty() {
@@ -368,6 +430,7 @@ mod tests {
             Request::List { root: root.clone(), path: path.clone(), recursive: true },
             Request::Open { root: root.clone(), path: path.clone() },
             Request::Watch { root: root.clone(), cursor: None },
+            Request::Pair { code: PairingCode([9; 16]), name: "tablet".into() },
             Request::Watch { root, cursor: Some(Cursor { journal: u64::MAX, count: 300 }) },
             Request::Read { handle: 3, offset: u64::MAX, length: 9 },
             Request::Close { handle: 300 },

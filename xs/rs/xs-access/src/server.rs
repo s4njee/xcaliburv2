@@ -25,7 +25,7 @@ const TO_ASK: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Shared {
+pub(crate) struct Shared {
     path: PathBuf,
     #[serde(default)]
     kind: String,
@@ -36,11 +36,11 @@ struct Shared {
 
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Known {
+pub(crate) struct Known {
     /// For the owner: which device this is.
     #[serde(default)]
-    name: String,
-    roots: Vec<String>,
+    pub(crate) name: String,
+    pub(crate) roots: Vec<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -64,13 +64,17 @@ struct Written {
 /// "THE DEVICE'S ID" = { name = "tablet", roots = ["movies"] }
 /// ```
 ///
+/// Devices that pair are added in `paired.toml` beside this file (see [`crate::pairing`]).
+///
 /// `state = "/a/folder"` above them says where to keep the records of watched folders, instead of
 /// `~/.local/state/xs/serve`.
 #[derive(Debug)]
 pub struct Config {
     state: Option<PathBuf>,
-    roots: BTreeMap<String, Shared>,
-    clients: HashMap<EndpointId, Known>,
+    /// The devices that paired. Only a config from a file has such a file beside it.
+    pub(crate) paired: Option<PathBuf>,
+    pub(crate) roots: BTreeMap<String, Shared>,
+    pub(crate) clients: HashMap<EndpointId, Known>,
 }
 
 impl Config {
@@ -91,12 +95,20 @@ impl Config {
             }
             clients.insert(id.parse().map_err(|_| format!("clients: {id:?} is not a device's ID"))?, client);
         }
-        Ok(Config { state: written.state, roots: written.roots, clients })
+        Ok(Config { state: written.state, paired: None, roots: written.roots, clients })
     }
 
     pub fn read(path: &Path) -> std::result::Result<Config, String> {
         let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        Config::parse(&text).map_err(|why| format!("{}: {why}", path.display()))
+        let config = Config::parse(&text).map_err(|why| format!("{}: {why}", path.display()))?;
+        Ok(Config { paired: Some(path.with_file_name("paired.toml")), ..config })
+    }
+
+    /// Where the server keeps what it notes for itself.
+    pub(crate) fn state_folder(&self) -> Option<PathBuf> {
+        let set = |name| std::env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());
+        let usual = || Some(set("XDG_STATE_HOME").or_else(|| Some(set("HOME")?.join(".local/state")))?.join("xs/serve"));
+        self.state.clone().or_else(usual)
     }
 
     /// The names of the roots, and of the clients.
@@ -105,14 +117,9 @@ impl Config {
     }
 }
 
-fn state_folder() -> Option<PathBuf> {
-    let set = |name| std::env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());
-    Some(set("XDG_STATE_HOME").or_else(|| Some(set("HOME")?.join(".local/state")))?.join("xs/serve"))
-}
-
 /// Start watching the roots that ask for it. One that cannot be watched is offered all the same.
 fn watch_roots(config: &Config, say: &(impl Fn(String) + Clone + Send + 'static)) -> HashMap<String, Watched> {
-    let state = config.state.clone().or_else(state_folder);
+    let state = config.state_folder();
     let start = |(name, root): (&String, &Shared)| {
         let saved = state.as_ref().ok_or("HOME is not set")?.join(format!("{name}.watch"));
         Watched::start(&root.path, saved, say.clone())
@@ -137,16 +144,54 @@ pub async fn serve(endpoint: &Endpoint, config: Arc<Config>, say: impl Fn(String
             // One that does not finish its handshake is nobody yet.
             let Ok(connection) = incoming.await else { return };
             let id = connection.remote_id();
-            let Some(client) = config.clients.get(&id) else {
-                say(format!("refused {id}: not in [clients]"));
+            let known = blocking({
+                let config = config.clone();
+                move || (config.device(&id), config.expects_a_device())
+            });
+            let Ok((known, expected)) = known.await else { return };
+            let known = known.unwrap_or_else(|why| {
+                say(why);
+                None
+            });
+            let Some(client) = known else {
+                match expected.then_some(pair_with(&config, &connection, id)) {
+                    Some(pairing) => match pairing.await {
+                        Ok(name) => say(format!("{name} paired ({id})")),
+                        Err(why) => say(format!("refused {id}: {why}")),
+                    },
+                    None => say(format!("refused {id}: not in [clients], and no code for it was asked for")),
+                }
                 return connection.close(NOT_ALLOWED.into(), b"this device is not on the server's list");
             };
-            say(format!("{} connected ({})", client.name, id.fmt_short()));
-            let session = Arc::new(Session { config: config.clone(), watched, id, open: Mutex::default() });
+            let name = client.name;
+            say(format!("{name} connected ({})", id.fmt_short()));
+            let session = Arc::new(Session { config: config.clone(), watched, roots: client.roots, open: Mutex::default() });
             session.run(&connection).await;
-            say(format!("{} is gone ({})", client.name, id.fmt_short()));
+            say(format!("{name} is gone ({})", id.fmt_short()));
         });
     }
+}
+
+/// Take the one request that a device may make before it is known: its name, or why it stays out.
+async fn pair_with(config: &Arc<Config>, connection: &Connection, id: EndpointId) -> std::result::Result<String, String> {
+    let asked = async {
+        let (to, mut from) = connection.accept_bi().await.ok()?;
+        let (kind, payload) = read_frame(&mut from, MAX_REQUEST).await.ok()??;
+        Some((to, Request::read(kind, &payload)))
+    };
+    let Ok(Some((mut to, Ok(Request::Pair { code, name })))) = tokio::time::timeout(TO_ASK, asked).await else {
+        return Err("not in [clients], and it sent no code".into());
+    };
+    let config = config.clone();
+    let paired = blocking(move || config.pair(id, &code, &name)).await.and_then(|paired| paired);
+    let _ = match &paired {
+        Ok(_) => send(&mut to, END, &[]).await,
+        Err(error) => send(&mut to, ERROR, &error.put()).await,
+    };
+    let _ = to.finish();
+    // Closing would discard an answer that is still on its way.
+    let _ = tokio::time::timeout(TO_ASK, connection.closed()).await;
+    paired.map_err(|error| error.text)
 }
 
 struct Open {
@@ -184,7 +229,8 @@ impl Handles {
 struct Session {
     config: Arc<Config>,
     watched: Arc<HashMap<String, Watched>>,
-    id: EndpointId,
+    /// What this device gets.
+    roots: Vec<String>,
     open: Mutex<Handles>,
 }
 
@@ -234,7 +280,7 @@ impl Session {
 
     /// The folder of root `name`, if this client gets it.
     fn root(&self, name: &str) -> Result<PathBuf> {
-        let theirs = self.config.clients.get(&self.id).is_some_and(|client| client.roots.iter().any(|root| root == name));
+        let theirs = self.roots.iter().any(|root| root == name);
         let root = self.config.roots.get(name).filter(|_| theirs);
         root.map(|root| root.path.clone()).ok_or_else(|| Error::new(Code::NoRoot, format!("the server does not offer {name}")))
     }
@@ -247,9 +293,10 @@ impl Session {
         };
         match asked {
             Request::Roots => {
-                for name in self.config.clients.get(&self.id).into_iter().flat_map(|client| &client.roots) {
+                // One that paired may name a root that is no longer offered.
+                for (name, root) in self.roots.iter().filter_map(|name| Some((name, self.config.roots.get(name)?))) {
                     let mut e = Encoder::new();
-                    e.str(name).str(&self.config.roots[name].kind).byte(self.watched.contains_key(name).into());
+                    e.str(name).str(&root.kind).byte(self.watched.contains_key(name).into());
                     send(to, ROOT, &e.into_bytes()).await?;
                 }
             }
@@ -310,6 +357,7 @@ impl Session {
             Request::Close { handle } => {
                 self.open.lock().unwrap().open.remove(&handle);
             }
+            Request::Pair { .. } => return Err(Error::new(Code::BadRequest, "the server already knows this device").into()),
             Request::Watch { root, mut cursor } => {
                 self.root(&root)?;
                 let watched = self.watched.get(&root).ok_or_else(|| Error::new(Code::NotWatched, format!("the server does not watch {root}")))?;

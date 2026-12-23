@@ -18,6 +18,8 @@ rustls = { workspace = true, features = ["aws_lc_rs"] }
 noq = { workspace = true, features = ["rustls"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "signal", "net", "sync"] }
 libc.workspace = true
+mdns-sd = "0.21"
+qrcode = { workspace = true, features = ["std"] }
 aws-lc-rs.workspace = true
 anyhow.workspace = true
 

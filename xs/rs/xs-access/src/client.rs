@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 use xs_wire::Decoder;
 
-use crate::{ALPN, CHANGES, Changes, Code, Cursor, DATA, END, ENTRIES, ERROR, Entry, Error, MAX_ANSWER, MAX_READ, NOT_ALLOWED, OPENED, ROOT, Request, Result, Root, UNREADABLE, read_frame};
+use crate::{ALPN, CHANGES, Changes, Code, Cursor, DATA, END, ENTRIES, ERROR, Entry, Error, Invitation, MAX_ANSWER, MAX_READ, NOT_ALLOWED, OPENED, ROOT, Request, Result, Root, UNREADABLE, read_frame};
 
 /// What `xs-helper listen` answers to. Offered last, only to tell such a server from none at all:
 /// one that knows none of a client's protocols refuses the handshake, and that does not always
@@ -169,6 +169,23 @@ impl Client {
         let link = Link { endpoint: endpoint.clone(), server: server.into(), now: Mutex::default() };
         link.connection().await?;
         Ok(Client { link: Arc::new(link), patience: PATIENCE })
+    }
+
+    /// Have `server`, whose owner shows `invitation`, know this device from now on, as `name`, and
+    /// connect to it.
+    pub async fn pair(endpoint: &Endpoint, server: impl Into<EndpointAddr>, invitation: &Invitation, name: &str) -> Result<Client> {
+        let server = server.into();
+        let used = |error: Error| match error.code {
+            // The server expects no device at all now.
+            Code::Denied => Error::new(Code::Denied, "the code was used or is too old: have a new one shown"),
+            _ => error,
+        };
+        let connection = dial(endpoint, &server).await?;
+        let request = Request::Pair { code: invitation.code.clone(), name: name.into() };
+        let paired = async { ask(&connection, request).await?.end().await }.await;
+        connection.close(0u32.into(), b"");
+        paired.map_err(used)?;
+        Client::connect(endpoint, server).await
     }
 
     /// Go on trying for `patience` instead of a minute.

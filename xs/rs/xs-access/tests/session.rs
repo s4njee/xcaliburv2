@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use xs_access::server::{serve, Config};
-use xs_access::{Client, Code, Kind, Watch, ALPN};
+use xs_access::{Client, Code, Invitation, Kind, Watch, ALPN};
 
 struct Lab {
     dir: tempfile::TempDir,
@@ -45,8 +45,14 @@ impl Lab {
             "state = \"{0}/state\"\n[roots]\ntv = {{ path = \"{0}/tv\", kind = \"shows\", watch = true }}\nsecret = {{ path = \"{0}/secret\" }}\n[clients]\n{1} = {{ name = \"tablet\", roots = [\"tv\"] }}\n",
             self.dir.path().display(), self.client.id()
         );
-        let (serving, config, say) = (server.clone(), Arc::new(Config::parse(&config).unwrap()), self.said.clone());
+        let (serving, config, say) = (server.clone(), self.config(&config), self.said.clone());
         tokio::spawn(async move { serve(&serving, config, move |text| say.lock().unwrap().push(text)).await });
+    }
+
+    fn config(&self, text: &str) -> Arc<Config> {
+        let file = self.dir.path().join("serve.toml");
+        fs::write(&file, text).unwrap();
+        Arc::new(Config::read(&file).unwrap())
     }
 
     async fn stop(&mut self) {
@@ -332,4 +338,36 @@ async fn a_player_is_told_what_changed() {
     fs::write(lab.tv("show/poster"), "x").unwrap();
     lab.come_back(key, port).await;
     until(&mut watch, "show").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_pairs_while_the_server_runs() {
+    let lab = Lab::new().await;
+    // As `xs-helper pair` does beside the server.
+    let owner = Config::read(&lab.dir.path().join("serve.toml")).unwrap();
+    let (phone, thief) = (endpoint(b"client").await, endpoint(b"client").await);
+    let invitation: Invitation = owner.invite(lab.server.id(), &["tv".into()]).unwrap().to_string().parse().unwrap();
+    assert_eq!(invitation.server, lab.server.id());
+
+    // While a code waits, a device without it gets nothing else.
+    let curious = async { Client::connect(&thief, lab.address()).await?.with_patience(Duration::from_secs(5)).roots().await };
+    assert_eq!(curious.await.unwrap_err().code, Code::Denied);
+    let mut wrong = invitation.to_string();
+    wrong.replace_range(wrong.len() - 1.., if wrong.ends_with('0') { "1" } else { "0" });
+    let wrong = Client::pair(&thief, lab.address(), &wrong.parse().unwrap(), "thief").await;
+    assert_eq!(wrong.unwrap_err().code, Code::Denied);
+    assert!(owner.is_waiting(&invitation));
+
+    let client = Client::pair(&phone, lab.address(), &invitation, "phone").await.unwrap();
+    assert_eq!(client.roots().await.unwrap().iter().map(|root| root.name.as_str()).collect::<Vec<_>>(), ["tv"]);
+    assert_eq!(client.stat("secret", "key").await.unwrap_err().code, Code::NoRoot);
+    assert!(!owner.is_waiting(&invitation));
+    let used = Client::pair(&thief, lab.address(), &invitation, "thief").await;
+    assert_eq!(used.unwrap_err().code, Code::Denied);
+    // Known from now on, and its code is in no message.
+    Client::connect(&phone, lab.address()).await.unwrap().roots().await.unwrap();
+    let said = lab.said.lock().unwrap().join("\n");
+    assert!(said.contains("phone paired") && !said.contains(invitation.to_string().rsplit('/').next().unwrap()), "{said}");
+    let paired = fs::read_to_string(lab.dir.path().join("paired.toml")).unwrap();
+    assert!(paired.contains(&phone.id().to_string()) && !paired.contains(&thief.id().to_string()));
 }

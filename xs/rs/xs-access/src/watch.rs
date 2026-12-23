@@ -7,9 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, Hasher};
-use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -338,17 +336,7 @@ impl Inner {
 
     fn save(&self, say: &impl Fn(String)) {
         let bytes = self.record.lock().unwrap().put(&self.root);
-        let written = || {
-            if let Some(folder) = self.saved.parent() {
-                std::fs::create_dir_all(folder)?;
-            }
-            let new = self.saved.with_extension("new");
-            let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            std::fs::rename(&new, &self.saved)
-        };
-        if let Err(why) = written() {
+        if let Err(why) = crate::pairing::write_private(&self.saved, &bytes) {
             say(format!("cannot keep the record of changes at {}: {why}", self.saved.display()));
         }
     }
