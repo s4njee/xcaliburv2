@@ -131,15 +131,22 @@ fn a_failed_connection_names_the_command_to_try() {
     let shell = lab.at("no shell");
     fs::write(&shell, "#!/bin/sh\necho 'Host key verification failed.' >&2\nexit 255\n").unwrap();
     chmod(&shell, 0o755);
-    let output = Command::new(env!("CARGO_BIN_EXE_xs"))
-        .current_dir(lab.0.path())
-        .env("XSYNC_CONFIG", "")
-        .args(["-a", "-e", "'./no shell' -p 22", "src/", "me@host:dst/"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(255));
-    let said = errors(&output);
-    assert!(said.ends_with("xs: hint: check the connection by itself with `'./no shell' -p 22 me@host true`\n"), "{said}");
+    // More than a pipe holds, so that xs is still writing when the shell ends.
+    let rules: String = (0..20_000).map(|n| format!("- a name that is not there {n}\n")).collect();
+    fs::write(lab.at("rules"), rules).unwrap();
+    for more in [&[][..], &["--exclude-from=rules"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_xs"))
+            .current_dir(lab.0.path())
+            .env("XSYNC_CONFIG", "")
+            .args(["-a", "-e", "'./no shell' -p 22"])
+            .args(more)
+            .args(["src/", "me@host:dst/"])
+            .output()
+            .unwrap();
+        let said = errors(&output);
+        assert_eq!(output.status.code(), Some(255), "{more:?}: {said}");
+        assert!(said.ends_with("xs: hint: check the connection by itself with `'./no shell' -p 22 me@host true`\n"), "{said}");
+    }
 }
 
 #[cfg(target_os = "macos")]
