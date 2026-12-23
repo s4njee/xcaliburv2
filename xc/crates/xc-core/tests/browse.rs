@@ -677,6 +677,22 @@ fn the_cache_returns_the_same_index_until_the_archive_changes() {
     let fourth = ArchiveIndex::open_with(&path, &options).unwrap();
     assert!(!fourth.is_cached());
     assert_eq!(fourth.len(), 5);
+
+    // Nor does a damaged count of members ask for memory the file could not fill (found by
+    // fuzzing). The count follows the identity, four codes, the prefix and three texts.
+    for entry in fs::read_dir(cache.dir()).unwrap() {
+        let file = entry.unwrap().path();
+        let mut bytes = fs::read(&file).unwrap();
+        let count = bytes
+            .windows(8)
+            .position(|window| window == 5u64.to_le_bytes())
+            .unwrap();
+        bytes[count..count + 8].copy_from_slice(&(1u64 << 26).to_le_bytes());
+        fs::write(&file, bytes).unwrap();
+    }
+    let fifth = ArchiveIndex::open_with(&path, &options).unwrap();
+    assert!(!fifth.is_cached());
+    assert_eq!(fifth.len(), 5);
 }
 
 #[test]

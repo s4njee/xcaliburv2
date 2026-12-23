@@ -125,7 +125,16 @@ impl Input {
         run: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
         let mut password = self.read(archive)?;
-        if password.is_none() && allow_prompt && terminal() && needs_password(archive) {
+        if password.is_none() && allow_prompt && terminal() && needs_password(archive, true) {
+            password = Some(prompt()?);
+        }
+        archive_secret::with(password, None, run)
+    }
+    /// Like [`access`](Self::access), for a command that reads only names, sizes and dates: it
+    /// asks for a password only when those are encrypted too.
+    pub fn access_names<T>(&self, archive: &Path, run: impl FnOnce() -> Result<T>) -> Result<T> {
+        let mut password = self.read(archive)?;
+        if password.is_none() && terminal() && needs_password(archive, false) {
             password = Some(prompt()?);
         }
         archive_secret::with(password, None, run)
@@ -134,7 +143,7 @@ impl Input {
 fn terminal() -> bool {
     io::stdin().is_terminal() && io::stderr().is_terminal()
 }
-fn needs_password(path: &Path) -> bool {
+fn needs_password(path: &Path, contents: bool) -> bool {
     if path == Path::new("-") {
         return false;
     }
@@ -161,7 +170,7 @@ fn needs_password(path: &Path) -> bool {
         Ok(index) => {
             let info = index.info();
             matches!(info.format, Format::Zip | Format::SevenZip)
-                && (info.encrypted_headers || info.encrypted_entries > 0)
+                && (info.encrypted_headers || (contents && info.encrypted_entries > 0))
         }
         Err(error) => *error.kind() == ErrorKind::PasswordRequired,
     }

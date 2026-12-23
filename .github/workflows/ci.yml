@@ -213,6 +213,58 @@ jobs:
             done
             cargo test --locked -p xc-cli --test signing_keys secret_service_unlocks_the_key_in_the_next_process -- --exact
           '
+      # The builds the main ones do not cover, and what the engine promises to other programs.
+      - name: Check xc's smaller builds
+        if: matrix.project == 'xc'
+        run: |
+          cargo clippy --locked -p xc-core --no-default-features --all-targets -- -D warnings
+          cargo clippy --locked -p xc-core --no-default-features --features libarchive --all-targets -- -D warnings
+          cargo clippy --locked -p xc-cli --no-default-features --all-targets -- -D warnings
+      - name: Check that xc's engine is headless
+        if: matrix.project == 'xc'
+        run: |
+          cargo tree --locked -p xc-core -e normal --prefix none > xc-core-tree.txt
+          if grep -E '^(clap|indicatif|console|shlex) ' xc-core-tree.txt; then
+            echo "::error::xc-core depends on a command-line crate"
+            exit 1
+          fi
+          rm xc-core-tree.txt
+      - name: Check xc's API documentation
+        if: matrix.project == 'xc'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked -p xc-core --no-deps
+      - name: bzip3 1.5.5 (prepare)
+        if: matrix.project == 'xc'
+        run: sudo install -d -o "$USER" /opt/bzip3
+      - name: bzip3 1.5.5 (cache)
+        if: matrix.project == 'xc'
+        id: bzip3
+        uses: actions/cache@v4
+        with:
+          path: /opt/bzip3
+          key: bzip3-1.5.5-ubuntu-24.04-${{ runner.arch }}
+      - name: bzip3 1.5.5 (build)
+        if: matrix.project == 'xc' && steps.bzip3.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            dc3bd8237178e1a2b99d8dcf1f4aeb3593c723788a9863606e121b40784e596d bzip3.tar.gz \
+            https://github.com/iczelia/bzip3/releases/download/1.5.5/bzip3-1.5.5.tar.gz
+          tar -xzf bzip3.tar.gz
+          cd bzip3-1.5.5
+          ./configure --prefix=/opt/bzip3 --disable-static
+          make -j"$(nproc)"
+          make install
+      - name: Check xc's bzip3 build against the bzip3 program
+        if: matrix.project == 'xc'
+        run: |
+          export PKG_CONFIG_PATH="/opt/bzip3/lib/pkgconfig:$PKG_CONFIG_PATH"
+          export LD_LIBRARY_PATH="/opt/bzip3/lib:$LD_LIBRARY_PATH"
+          export LIBRARY_PATH="/opt/bzip3/lib:$LIBRARY_PATH"
+          export PATH="/opt/bzip3/bin:$PATH"
+          cargo clippy --locked -p xc-cli --features experimental-bzip3 --all-targets -- -D warnings
+          env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli --features experimental-bzip3 bzip3
       - name: Format
         if: matrix.fmt
         run: cargo fmt ${{ matrix.packages }} --check
