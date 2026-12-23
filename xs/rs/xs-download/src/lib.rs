@@ -9,6 +9,7 @@ mod hosts;
 mod name;
 mod pieces;
 mod progress;
+mod save;
 mod stage;
 
 use sha2::{Digest, Sha256, Sha512};
@@ -29,7 +30,8 @@ pub use name::{disposition_name, remote_name, safe_name, url_name};
 use pieces::{even, Next, Piece, Pieces};
 use progress::Stream;
 pub use progress::{Progress, ServerAnswer, Snapshot, StreamSnapshot, StreamState, ValidatorKind};
-use stage::{check_destination, checkpoint, looks_complete, parent, resume_prefix, Stage};
+use save::Saver;
+use stage::{check_destination, looks_complete, parent, resume_prefix, Stage};
 pub use stage::{discard, saved};
 
 const BUFFER: usize = 128 << 10;
@@ -620,13 +622,13 @@ struct Job<'a> {
 
 impl Job<'_> {
     /// One stream: fetches pieces until none are left for it.
-    fn stream<'a>(&self, stage: &Stage, entity: &Representation, pieces: &'a Pieces<'a>) -> Result<()> {
+    fn stream<'a>(&self, stage: &Stage, saver: &Saver, entity: &Representation, pieces: &'a Pieces<'a>) -> Result<()> {
         let mut speed = None;
         loop {
             self.control.wait()?;
             match pieces.next(speed)? {
                 Next::Take(piece) => {
-                    self.segment(stage, entity, &piece)?;
+                    self.segment(stage, saver, entity, &piece)?;
                     speed = piece.finish().or(speed);
                 }
                 Next::Wait => {}
@@ -635,7 +637,7 @@ impl Job<'_> {
         }
     }
 
-    fn segment(&self, stage: &Stage, entity: &Representation, piece: &Piece) -> Result<()> {
+    fn segment(&self, stage: &Stage, saver: &Saver, entity: &Representation, piece: &Piece) -> Result<()> {
         let (client, control, progress) = (self.client, self.control, self.progress);
         let (id, first, stream) = (piece.id, piece.first, &*piece.stream);
         let (mut pos, mut sum) = resume_prefix(stage, id, first, piece.len())?;
@@ -679,7 +681,7 @@ impl Job<'_> {
                     pos += n as u64;
                     progress.add(stream, n as u64);
                     if entity.checkpoint_safe && pos < asked && pos - saved >= CHECKPOINT {
-                        checkpoint(stage, id, first, pos, &sum)?;
+                        saver.range(id, first, pos, &sum)?;
                         saved = pos;
                     }
                 }
@@ -700,7 +702,7 @@ impl Job<'_> {
                     || matches!(result, Err(Failure::Retry(_, _) | Failure::Paused | Failure::Interrupted) if pos < asked))
             {
                 if pos > saved {
-                    checkpoint(stage, id, first, pos, &sum)?;
+                    saver.range(id, first, pos, &sum)?;
                     saved = pos;
                 }
             } else if matches!(result, Err(Failure::Retry(_, _) | Failure::Paused)) {
@@ -829,25 +831,32 @@ impl Job<'_> {
         stage.prepare(&key, total, opts.resume && verifiable)?;
         progress.set_total(Some(total));
         let layout = stage.layout(total).unwrap_or_else(|| even(total, count));
-        let save = |layout: &[(u64, u64)]| if verifiable { stage.save_layout(layout) } else { Ok(()) };
+        let saver = Saver::new(stage);
+        let save = |layout: &[(u64, u64)]| if verifiable { saver.layout(layout) } else { Ok(()) };
         let complete = |id, first, len| looks_complete(stage, id, first, len);
         let pieces = Pieces::new(progress, &layout, opts.min_split, complete, &save);
         let entity = Representation { effective_url: &effective_url, total, validator, checkpoint_safe: verifiable };
         let results = std::thread::scope(|s| {
-            let (entity, pieces) = (&entity, &pieces);
+            let (entity, pieces, saver) = (&entity, &pieces, &saver);
+            let saving = std::thread::Builder::new().name("download-save".into()).spawn_scoped(s, || saver.run());
+            if let Err(e) = saving {
+                return vec![Err(Failure::Local(e))];
+            }
             let workers: Vec<_> = (0..count)
                 .map(|id| {
                     std::thread::Builder::new()
                         .name(format!("download-{id}"))
-                        .spawn_scoped(s, move || self.stream(stage, entity, pieces))
+                        .spawn_scoped(s, move || self.stream(stage, saver, entity, pieces))
                 })
                 .collect();
-            workers
+            let results = workers
                 .into_iter()
                 .map(|handle| {
                     handle.map_err(Failure::Local)?.join().map_err(|_| Failure::Invalid("range worker panicked".into()))?
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            saver.finish();
+            results
         });
         if results.iter().any(|r| matches!(r, Err(Failure::SingleStream))) {
             // Never mix different representations. Restart from one fresh HTTP response.
@@ -858,6 +867,7 @@ impl Job<'_> {
         for result in results {
             result?;
         }
+        saver.result()?;
         Ok(total)
     }
 

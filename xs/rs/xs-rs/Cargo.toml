@@ -19,5 +19,6 @@ name = "xs"
 path = "src/main.rs"
 
 [dev-dependencies]
+libc.workspace = true
 xs-wire = { path = "../xs-wire" }
 tempfile.workspace = true

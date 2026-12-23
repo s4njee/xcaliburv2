@@ -65,7 +65,7 @@ fn warning_log_keeps_all_unreadable_inputs_but_stderr_stays_short() {
             "strict.log",
         ],
     );
-    assert_eq!(strict.status.code(), Some(1), "{strict:?}");
+    assert_eq!(strict.status.code(), Some(7), "{strict:?}");
     let log = String::from_utf8(strict.stderr).unwrap();
     assert!(log.contains("skipped 1000 unreadable inputs"), "{log}");
     assert!(!log.contains("locked-"), "{log}");
@@ -89,12 +89,12 @@ fn warning_log_never_overwrites_an_existing_file_or_becomes_the_archive() {
         root,
         &["create", "out.tar", "input", "--warnings-file", "input"],
     );
-    assert_eq!(existing.status.code(), Some(1));
+    assert_eq!(existing.status.code(), Some(6));
     assert_eq!(fs::read(root.join("input")).unwrap(), b"original");
     let collision = run(
         root,
         &["create", "out.tar", "input", "--warnings-file", "out.tar"],
     );
-    assert_eq!(collision.status.code(), Some(1));
+    assert_eq!(collision.status.code(), Some(2));
     assert!(!root.join("out.tar").exists());
 }

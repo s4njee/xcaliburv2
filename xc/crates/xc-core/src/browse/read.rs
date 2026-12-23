@@ -273,6 +273,25 @@ pub(crate) fn open(
             inner: Inner::Direct(zip::Checked::new(cursor, record)),
         });
     }
+    #[cfg(feature = "libarchive")]
+    if record.has(flag::PROTECTED_7Z) {
+        let password = crate::archive_secret::current();
+        let encrypted = record.has(flag::ENCRYPTED);
+        if encrypted && password.is_none() {
+            return Err(Error::new(
+                ErrorKind::PasswordRequired,
+                "this 7z member is encrypted",
+            ));
+        }
+        let read = streamed(move |out| {
+            crate::archive_secret::with(password, None, || {
+                super::protected_7z::read(&source, id, encrypted, out)
+            })
+        })?;
+        return Ok(MemberReader {
+            inner: Inner::Decoded(zip::Checked::new(Box::new(read), record)),
+        });
+    }
     if record.has(flag::ENCRYPTED) {
         let password = crate::archive_secret::current()
             .ok_or_else(|| Error::new(ErrorKind::PasswordRequired, "this member is encrypted"))?;

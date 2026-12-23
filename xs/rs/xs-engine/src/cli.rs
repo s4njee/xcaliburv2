@@ -236,7 +236,9 @@ impl Cli {
                 }
             }
             "protect-args" | "secluded-args" | "blocking-io" | "motd"
-            | "clone" | "atomic" => {}
+            => {}
+            "clone" => self.options.no_clone = !on,
+            "atomic" => self.options.direct_new = !on,
             _ => {}
         }
     }
@@ -1799,8 +1801,16 @@ mod tests {
     }
 
     #[test]
+    fn clone_and_atomic_are_kept() {
+        let options = parse(args(&["--no-clone", "--no-atomic", "src", "dst"])).unwrap().options;
+        assert!(options.no_clone && options.direct_new);
+        let options = parse(args(&["--no-clone", "--clone", "--no-atomic", "--atomic", "src", "dst"])).unwrap().options;
+        assert!(!options.no_clone && !options.direct_new);
+    }
+
+    #[test]
     fn documented_no_ops_are_still_accepted() {
-        for option in ["-s", "-W", "--protect-args", "--blocking-io", "--no-blocking-io", "--no-motd", "--no-clone"] {
+        for option in ["-s", "-W", "--protect-args", "--blocking-io", "--no-blocking-io", "--no-motd"] {
             assert!(parse(args(&[option, "src", "dst"])).is_ok(), "{option}");
         }
     }

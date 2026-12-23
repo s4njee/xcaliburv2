@@ -8,7 +8,7 @@ xc\-test \- Read every archive member and check its integrity without extracting
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc test\fR [\fB\-\-password\-file\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-password\-fd\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-identity\fR] [\fB\-\-strict\fR] [\fB\-\-progress\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+\fBxc test\fR [\fB\-\-glob\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-password\-file\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-password\-fd\fR] [\fB\-\-strict\fR] [\fB\-\-identity\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-progress\fR] [\fB\-\-no\-config\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -17,23 +17,44 @@ Read every archive member and check its integrity without extracting it
 .el .ds Aq '
 .SH OPTIONS
 .TP
-\fB\-\-password\-file\fR \fI<FILE>\fR
-Read one password from a file. A final newline is optional
+\fB\-\-glob\fR \fI<PATTERN>\fR
+Match a glob against archive paths. May be repeated
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Hide progress and routine messages. Errors and warning summaries still print
 .TP
-\fB\-\-password\-fd\fR \fI<FD>\fR
-Read the password from an already\-open descriptor
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read one password from a file. A final newline is optional
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Print processed entries to stderr. Repeat to explain decisions
 .TP
-\fB\-\-identity\fR \fI<FILE>\fR
-Open an age\-encrypted archive with the identities in FILE: AGE\-SECRET\-KEY\-PQ\-1\[u2026] or AGE\-SECRET\-KEY\-1\[u2026] lines, as age\-keygen writes them. Repeat for more files
+\fB\-\-password\-fd\fR \fI<FD>\fR
+Read the password from an already\-open descriptor
 .TP
 \fB\-\-strict\fR
 Fail if the operation encounters any warnings
+.TP
+\fB\-\-identity\fR \fI<FILE>\fR
+Open an age\-encrypted archive with the identities in FILE: AGE\-SECRET\-KEY\-PQ\-1\[u2026] or AGE\-SECRET\-KEY\-1\[u2026] lines, as age\-keygen writes them. Repeat for more files
+.TP
+\fB\-\-warnings\-file\fR \fI<FILE>\fR
+Write every warning to a new file
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR
+Control terminal color (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.RE
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)
@@ -54,24 +75,6 @@ never: Do not show progress
 json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
 .RE
 .TP
-\fB\-\-warnings\-file\fR \fI<FILE>\fR
-Write every warning to a new file
-.TP
-\fB\-\-color\fR \fI<WHEN>\fR
-Control terminal color (default: auto)
-.br
-
-.br
-\fIPossible values:\fR
-.RS 14
-.IP \(bu 2
-auto
-.IP \(bu 2
-always
-.IP \(bu 2
-never
-.RE
-.TP
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
 .TP
@@ -80,5 +83,8 @@ Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 <\fIARCHIVE\fR>
 Archive to test. Use \- to read a tar stream from stdin
+.TP
+[\fIMEMBER\fR]
+Verify only these archive members or directory subtrees
 .SH "SEE ALSO"
 .BR xc (1)
