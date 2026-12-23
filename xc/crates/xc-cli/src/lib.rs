@@ -519,6 +519,9 @@ enum Action {
     ///
     /// A lone top-level folder is kept as is. Other archives get a new folder
     /// named after the archive. A raw compressed file unpacks next to itself.
+    ///
+    /// Entries that would land outside the destination are refused, and named with the reason:
+    /// https://github.com/s4njee/xcaliburv2/blob/main/xc/docs/security.md
     #[command(visible_alias = "x", after_help = help::SEE_ALSO, after_long_help = help::EXTRACT_EXAMPLES)]
     Extract {
         /// Archive to extract. Use - to read a tar stream from stdin.
@@ -1505,26 +1508,34 @@ fn run(cli: Cli) -> Result<()> {
                         return extract::dry_run(request, automatic, no_input, keep_mac_metadata);
                     }
                     return extract::run_selection(
-                        request,
+                        request.clone(),
                         automatic,
                         progress.mode(root),
                         no_input,
                         keep_mac_metadata,
                         options,
-                    );
+                    )
+                    .map_err(|error| {
+                        let request = Request::ExtractSelected(request);
+                        extract::explain_refusals(error, request, automatic, keep_mac_metadata)
+                    });
                 }
                 if dry_run {
                     let request = Request::Extract(request);
                     return extract::dry_run(request, automatic, no_input, keep_mac_metadata);
                 }
                 extract::run(
-                    request,
+                    request.clone(),
                     automatic,
                     progress.mode(root),
                     no_input,
                     keep_mac_metadata,
                     options,
                 )
+                .map_err(|error| {
+                    let request = Request::Extract(request);
+                    extract::explain_refusals(error, request, automatic, keep_mac_metadata)
+                })
             });
         }
         Action::Compress {

@@ -750,6 +750,7 @@ fn restore_selection(
         (
             archive_size(&request.archive, None),
             Mark::read(&request.archive, None)?,
+            identity(fs::metadata(&request.archive)),
         ),
         ledger,
         |visit| {
@@ -792,6 +793,7 @@ pub fn extract_raw_frontend(
     // EXT-4: the decoded size is known only once it is staged, so cap the staging itself.
     let compressed = file.metadata().ok().map(|m| m.len());
     let mark = Mark::read(&request.archive, Some(&file))?;
+    let identity = identity(file.metadata());
     let allowance = limits::Budget::stream_allowance(request.limits, compressed);
     let decode = Decompress {
         input: request.archive.clone(),
@@ -846,7 +848,7 @@ pub fn extract_raw_frontend(
         progress,
         None,
         Some(options),
-        (compressed, mark),
+        (compressed, mark, identity),
         &mut ledger,
         |visit| {
             let mut reader: &mut dyn Read = &mut stage;
@@ -1436,7 +1438,11 @@ fn extract_into(
         progress,
         asker,
         frontend,
-        (archive_bytes, mark),
+        (
+            archive_bytes,
+            mark,
+            opened.as_ref().and_then(|file| identity(file.metadata())),
+        ),
         ledger,
         |visit| {
             if verify_manifest {
@@ -1452,6 +1458,13 @@ fn extract_into(
             )
         },
     )
+}
+
+/// The device and inode of an archive that is a file.
+fn identity(archive: io::Result<fs::Metadata>) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = archive.ok().filter(fs::Metadata::is_file)?;
+    Some((metadata.dev(), metadata.ino()))
 }
 
 fn authenticate_archive(archive: &Path, file: &File, selection: &Selection<'_>) -> Result<()> {
@@ -1488,7 +1501,7 @@ fn restore_entries(
     progress: &Progress,
     asker: Option<&Asker>,
     frontend: Option<ExtractOptions<'_>>,
-    (archive_bytes, mark): (Option<u64>, Option<Mark>),
+    (archive_bytes, mark, identity): (Option<u64>, Option<Mark>, Option<(u64, u64)>),
     ledger: &mut Ledger,
     read: impl FnOnce(&mut RestoreVisitor<'_>) -> Result<()>,
 ) -> Result<u64> {
@@ -1509,6 +1522,7 @@ fn restore_entries(
         extractor.keep_backups();
     }
     extractor.mark_downloaded(mark);
+    extractor.protect_archive(identity);
     let compare = frontend
         .as_ref()
         .is_some_and(|options| options.skip_identical);

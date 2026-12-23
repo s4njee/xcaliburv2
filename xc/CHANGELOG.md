@@ -65,6 +65,10 @@ New options for `xc create`:
 
 New elsewhere:
 
+- `xc extract` names every unsafe entry of an archive and why it is refused, not just the first.
+  [Extracting safely](docs/security.md) tells what xc protects you from.
+- `--exclude` takes names such as `../x` and `/etc/passwd`, so that the rest can be extracted.
+- With `--overwrite`, an entry can no longer replace the archive that it comes from.
 - `xc extract --dry-run` shows what would be written, replaced, skipped or refused, and ends with the
   status that the extraction would have.
 - Stopping `xc create` (Ctrl-C, or a cancelled job) no longer waits for the zstd frame at hand. At

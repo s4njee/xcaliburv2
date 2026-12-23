@@ -67,6 +67,8 @@ pub struct Extractor {
     checked_links: Vec<CheckedLink>,
     transaction: Option<Transaction>,
     mark: Option<Mark>,
+    /// The device and inode of the archive being read, which no entry may replace.
+    archive: Option<(u64, u64)>,
 }
 
 struct DeferredLink {
@@ -444,12 +446,21 @@ impl std::error::Error for DestinationError {
 
 fn at_destination<T>(result: io::Result<T>, path: &Path, operation: &'static str) -> Result<T> {
     result.map_err(|source| {
-        anyhow::Error::new(DestinationError {
+        // cap-std's own refusal to follow a path out of the destination has no system error code.
+        let escapes =
+            source.kind() == io::ErrorKind::PermissionDenied && source.raw_os_error().is_none();
+        let error = Error::from(anyhow::Error::new(DestinationError {
             path: path.to_owned(),
             operation,
             source,
-        })
-        .into()
+        }));
+        if escapes {
+            error.with_kind(ErrorKind::UnsafePath {
+                entry: path.to_owned(),
+            })
+        } else {
+            error
+        }
     })
 }
 
@@ -568,6 +579,11 @@ impl Extractor {
         self.mark = mark;
     }
 
+    /// Refuse to replace the archive being read.
+    pub(crate) fn protect_archive(&mut self, archive: Option<(u64, u64)>) {
+        self.archive = archive;
+    }
+
     pub(crate) fn keep_backups(&mut self) {
         self.policy.backup = Some(backup::Policy::keep_previous());
     }
@@ -665,6 +681,7 @@ impl Extractor {
             checked_links: Vec::new(),
             transaction: None,
             mark: None,
+            archive: None,
         })
     }
 
@@ -859,6 +876,22 @@ impl Extractor {
         };
         if !self.policy.delay_directories {
             self.restore_directories(Some(&path))?;
+        }
+        if self.archive.is_some()
+            && self.policy.existing == Existing::Replace
+            && let Some(existing) = self.existing_entry(&path).ok().flatten()
+            && self.archive
+                == Some((
+                    cap_std::fs::MetadataExt::dev(&existing),
+                    cap_std::fs::MetadataExt::ino(&existing),
+                ))
+        {
+            fail!(
+                ErrorKind::UnsafePath {
+                    entry: entry.path.clone()
+                },
+                "extraction would replace the input archive"
+            );
         }
         if let (Some(target), Some(digest)) = (hardlink.as_ref(), data.extraction_digest())
             && matches!(self.root, Destination::Confined(_))

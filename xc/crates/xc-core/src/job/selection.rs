@@ -226,7 +226,11 @@ impl Exclusions {
                 let pattern = if trimmed.bytes().any(|byte| b"*?[]{}\\".contains(&byte)) {
                     Pattern::Glob(glob(trimmed, ignore_case)?)
                 } else {
-                    let name = entry::stripped(Path::new(trimmed), 0)?.unwrap_or_default();
+                    // An unsafe name can be left out too, so that the rest can be extracted.
+                    let name = entry::stripped(Path::new(trimmed), 0)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| trimmed.into());
                     Pattern::Name(folded(&name, ignore_case).into_owned())
                 };
                 Ok(Exclusion {
@@ -244,6 +248,8 @@ impl Exclusions {
     }
 
     fn has_folded(&self, path: &Path) -> bool {
+        // As in the rules, so that `/etc/passwd` leaves out a member with that name.
+        let path = path.strip_prefix("/").unwrap_or(path);
         self.rules.iter().any(|rule| {
             if rule.any_level {
                 path.components().any(|name| rule.pattern.is(name.as_ref()))

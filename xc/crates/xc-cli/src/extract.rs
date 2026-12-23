@@ -7,7 +7,7 @@ use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, FileTypeExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use xc_core::archive::{Format, NonTarStream};
 use xc_core::browse::{ArchiveIndex, EntryKind, OpenOptions};
 use xc_core::capabilities::{self, Availability, Build};
@@ -15,7 +15,7 @@ use xc_core::codec::Filter;
 use xc_core::error::Context;
 use xc_core::job::{
     self, Decompress, DestinationChoice, Extract, ExtractOptions, ExtractSummary, PlannedAction,
-    Request,
+    PlannedEntry, Request,
 };
 use xc_core::questions::{Conflict, FileKind, OnConflict};
 use xc_core::{Error, ErrorKind};
@@ -576,6 +576,65 @@ fn raw_output(request: &Extract, filter: Filter, automatic: bool) -> (&Path, OsS
     (dir, name)
 }
 
+/// Why a member is refused, in words for people, if it is because it is unsafe (TRUST-1).
+fn unsafe_reason(entry: &PlannedEntry) -> Option<String> {
+    let PlannedAction::Reject(report) = &entry.action else {
+        return None;
+    };
+    if !matches!(report.kind, ErrorKind::UnsafePath { .. }) {
+        return None;
+    }
+    Some(if entry.member.is_absolute() {
+        "its path starts at the root of the file system".into()
+    } else if entry
+        .member
+        .components()
+        .any(|part| part == Component::ParentDir)
+    {
+        "its path leads out of the destination".into()
+    } else if report.message.starts_with("refusing symlink")
+        || report.message.starts_with("refusing unsafe archive path")
+    {
+        "it links to something outside the destination".into()
+    } else {
+        report.message.clone()
+    })
+}
+
+/// An extraction stops at the first unsafe entry. Name every one, with its reason, so that people
+/// see what the archive tried.
+pub(crate) fn explain_refusals(
+    error: Diagnostic,
+    request: Request,
+    automatic: bool,
+    keep_mac_metadata: bool,
+) -> Diagnostic {
+    let (Request::Extract(extract)
+    | Request::ExtractSelected(job::ExtractSelected { extract, .. })) = &request
+    else {
+        return error;
+    };
+    if !matches!(error.error.kind(), ErrorKind::UnsafePath { .. })
+        || extract.archive == Path::new("-")
+    {
+        return error;
+    }
+    // What cannot be planned is left at the first error.
+    let Ok((preview, _)) = job::preview_extraction(request, automatic, !keep_mac_metadata) else {
+        return error;
+    };
+    for entry in &preview.entries {
+        if let Some(reason) = unsafe_reason(entry) {
+            let message = format!("refused {}: {reason}", entry.member.display());
+            crate::warnings::note(crate::warnings::Kind::Refused, message);
+        }
+    }
+    Diagnostic::with_hint(
+        error.error,
+        "Nothing was written outside the destination. To extract the rest, leave these entries out with --exclude, or name the members you want.",
+    )
+}
+
 /// Say what the extraction would do, and end as it would (SEL-4). Nothing is written.
 pub(crate) fn dry_run(
     mut request: Request,
@@ -663,7 +722,8 @@ pub(crate) fn dry_run(
             }
             PlannedAction::Reject(report) => {
                 *refused += 1;
-                let reason = crate::listing::safe(&report.message);
+                let reason = unsafe_reason(entry).unwrap_or_else(|| report.message.clone());
+                let reason = crate::listing::safe(&reason);
                 writeln!(out, "Would refuse {target}: {reason}")?;
             }
             _ => writeln!(out, "Would write {target}{size}")?,

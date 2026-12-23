@@ -79,7 +79,7 @@ line, tested option by option against the real thing.
 | Progress | none, or `pv` on the byte stream | **current file and a total bar** with rate, time left and live compression ratio |
 | Errors | one line of text | **the error and each of its causes**, crimson on a terminal, plain in logs |
 | Existing files on extract | replaced by default (GNU tar) | **kept by default**; `--overwrite` to replace |
-| Extraction safety | varies by tool | **confined to the destination**: unsafe paths and link targets are refused, and destination symlinks are not followed outside the root |
+| Extraction safety | varies by tool | **confined to the destination**: unsafe paths and link targets are refused and named, and destination symlinks are not followed outside the root ([how](docs/security.md)) |
 | Failed or cancelled create | `tar -cf` leaves a partial archive behind | **published only when complete**, through a same-directory temp file; an existing archive survives |
 | Pipes | tar only | tar family reads stdin and writes stdout; ZIP, 7z and RAR can be **written** to stdout |
 
@@ -611,6 +611,7 @@ bench/            progress and streaming benchmarks
 - **[Format matrix](docs/formats.md)** and **[container backends](docs/container-backends.md)**
 - **[Shared archive interface](docs/archive-engine.md)**, **[jobs](docs/jobs.md)**, **[progress events](docs/events.md)**, **[errors](docs/errors.md)** and the **[worker protocol](docs/worker.md)**
 - **[Architecture decisions](docs/adr/README.md)** for the embeddable engine and the GUI
+- **[Extracting safely](docs/security.md)**: what is refused, and what is not protected
 - **[Browsing archives](docs/browsing.md)** without extracting them
 - **[Embedding xc-core](docs/integration.md)** and its **[API stability policy](docs/api-stability.md)**
 - **[Installation](docs/install.md)**

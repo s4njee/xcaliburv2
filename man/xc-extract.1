@@ -15,6 +15,8 @@ xc\-extract \- Extract an archive or unpack one compressed file
 Extract an archive or unpack one compressed file.
 .PP
 A lone top\-level folder is kept as is. Other archives get a new folder named after the archive. A raw compressed file unpacks next to itself.
+.PP
+Entries that would land outside the destination are refused, and named with the reason: https://github.com/s4njee/xcaliburv2/blob/main/xc/docs/security.md
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS

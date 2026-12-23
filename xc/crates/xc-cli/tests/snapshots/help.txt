@@ -1999,6 +1999,8 @@ Extract an archive or unpack one compressed file.
 
 A lone top-level folder is kept as is. Other archives get a new folder named after the archive. A raw compressed file unpacks next to itself.
 
+Entries that would land outside the destination are refused, and named with the reason: https://github.com/s4njee/xcaliburv2/blob/main/xc/docs/security.md
+
 Usage: xc extract [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:

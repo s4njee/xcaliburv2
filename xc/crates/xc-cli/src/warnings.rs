@@ -10,6 +10,8 @@ use xc_core::diagnostics::Warning;
 use xc_core::error::Context;
 
 const EXAMPLES: usize = 3;
+/// Refused entries say what is wrong with an archive, so more of them are shown.
+const REFUSALS: usize = 50;
 
 #[derive(Debug)]
 pub(crate) struct StrictWarnings;
@@ -24,6 +26,7 @@ impl std::error::Error for StrictWarnings {}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
+    Refused,
     Unreadable,
     Vanished,
     Special,
@@ -43,6 +46,7 @@ impl Kind {
     /// The kind's name in a warning event.
     fn name(self) -> &'static str {
         match self {
+            Self::Refused => "refused",
             Self::Unreadable => "unreadable",
             Self::Vanished => "vanished",
             Self::Special => "special",
@@ -61,6 +65,8 @@ impl Kind {
 
     fn summary(self, n: usize) -> String {
         match self {
+            Self::Refused if n == 1 => "refused 1 unsafe entry".to_owned(),
+            Self::Refused => format!("refused {n} unsafe entries"),
             Self::Unreadable => format!("skipped {n} unreadable inputs"),
             Self::Vanished => format!("skipped {n} inputs that disappeared"),
             Self::Special => format!("skipped {n} unsupported special files"),
@@ -103,7 +109,12 @@ pub fn note(kind: Kind, message: impl AsRef<str>) {
             let mut log = log.borrow_mut();
             let count = log.counts.entry(kind).or_default();
             *count += 1;
-            let show = *count <= EXAMPLES && !crate::progress::quiet();
+            let most = if kind == Kind::Refused {
+                REFUSALS
+            } else {
+                EXAMPLES
+            };
+            let show = *count <= most && !crate::progress::quiet();
             if log.error.is_none()
                 && let Some((_, file)) = &mut log.output
                 && let Err(error) = writeln!(file, "{message}")
