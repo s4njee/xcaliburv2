@@ -499,6 +499,7 @@ struct GeneralControls {
     record_recent: Entity<Switch>,
     search_in: Entity<Select>,
     search_contents: Entity<Switch>,
+    search_archives: Entity<Switch>,
     search_hidden: Entity<Select>,
     search_exclude: Entity<mkit::text_field::TextField>,
     /// The pending save of `search_exclude`, replaced on each keystroke.
@@ -834,6 +835,8 @@ impl GeneralControls {
             ),
             search_contents: cx
                 .new(|_| Switch::controlled("Look inside files too", prefs.search_contents)),
+            search_archives: cx
+                .new(|_| Switch::controlled("Look inside archives too", prefs.search_archives)),
             search_hidden: select(
                 "Hidden items",
                 &[
@@ -1030,6 +1033,7 @@ impl GeneralControls {
             switch(&self.zfs_datasets, cx, |p, on| p.zfs_datasets = on),
             switch(&self.record_recent, cx, |p, on| p.record_recent = on),
             switch(&self.search_contents, cx, |p, on| p.search_contents = on),
+            switch(&self.search_archives, cx, |p, on| p.search_archives = on),
             select(&self.search_in, cx, |p, v| {
                 word(&mut p.search_in, xx_core::config::SearchIn::from_token(v))
             }),
@@ -1344,6 +1348,7 @@ impl GeneralControls {
             (&self.usage_bars, prefs.usage_bars),
             (&self.record_recent, prefs.record_recent),
             (&self.search_contents, prefs.search_contents),
+            (&self.search_archives, prefs.search_archives),
             (&self.title_full_path, prefs.title_full_path),
             (&self.location_editable, prefs.location_editable),
             (&self.system_mounts, prefs.system_mounts),
@@ -3619,14 +3624,16 @@ impl SettingsPane {
                         .debug_selector(|| "settings-search-defaults".into())
                         .child(self.general.search_in.clone())
                         .child(self.general.search_contents.clone())
+                        .child(self.general.search_archives.clone())
                         .child(self.general.search_hidden.clone())
                         .child(self.general.search_exclude.clone()),
                 )
                 .description(
                     "How a new search starts; its Options menu changes them for the pane. \
+                     Archives are looked through for names, which takes longer. \
                      Names to pass over are comma-separated, like node_modules or *.o.",
                 )
-                .also("search scope content hidden exclude skip ignore"),
+                .also("search scope content archives zip hidden exclude skip ignore"),
             )
             .row(
                 Row::new(

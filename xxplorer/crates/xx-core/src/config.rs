@@ -41,6 +41,7 @@
 //! # Where a search starts from (S35); its own menu changes these for the pane.
 //! scope = "here"     # here (the folder) or everywhere (This Mac; the home folder on Linux)
 //! content = false    # look for typed words inside files too, not only in names
+//! archives = false   # look at the names inside archives too, in folder searches
 //! hidden = "follow-view" # follow-view (as the folder shows them), include or exclude
 //! exclude = []       # names to pass over, with what is in such folders: ["node_modules"]
 //!
@@ -609,6 +610,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("search", "index"),
             ("search", "scope"),
             ("search", "content"),
+            ("search", "archives"),
             ("search", "hidden"),
             ("search", "exclude"),
             ("confirm", "run_executables"),
@@ -1163,6 +1165,8 @@ pub struct GeneralPrefs {
     pub search_in: SearchIn,
     /// Words typed alone are also looked for inside files.
     pub search_contents: bool,
+    /// Names inside archives are looked at too.
+    pub search_archives: bool,
     pub search_hidden: SearchHidden,
     /// Globs of names that searches pass over, with what is in such folders.
     pub search_exclude: Vec<String>,
@@ -1272,6 +1276,7 @@ impl Default for GeneralPrefs {
             search_index: SearchIndex::Auto,
             search_in: SearchIn::Here,
             search_contents: false,
+            search_archives: false,
             search_hidden: SearchHidden::FollowView,
             search_exclude: Vec::new(),
             extensions: Extensions::Show,
@@ -1338,7 +1343,7 @@ impl GeneralPrefs {
     }
 
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 39] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 40] {
         [
             ("general", "startup_split", &mut self.startup_split),
             ("files", "natural_sort", &mut self.natural_sort),
@@ -1380,6 +1385,7 @@ impl GeneralPrefs {
             ("preview", "play_media", &mut self.play_media),
             ("menu", "show_delete", &mut self.show_delete),
             ("search", "content", &mut self.search_contents),
+            ("search", "archives", &mut self.search_archives),
             ("privacy", "record_recent", &mut self.record_recent),
             ("general", "title_full_path", &mut self.title_full_path),
             ("general", "location_editable", &mut self.location_editable),
@@ -4148,7 +4154,7 @@ mod tests {
     #[test]
     fn search_defaults_round_trip() {
         let (config, problem) = Config::parse(
-            "[search]\nscope = \"everywhere\"\ncontent = true\nhidden = \"exclude\"\n\
+            "[search]\nscope = \"everywhere\"\ncontent = true\narchives = true\nhidden = \"exclude\"\n\
              exclude = [\"node_modules\", \"*.o\"]\n",
         );
         assert_eq!(problem, None);
@@ -4157,6 +4163,7 @@ mod tests {
             (g.search_in, g.search_contents, g.search_hidden),
             (SearchIn::Everywhere, true, SearchHidden::Exclude)
         );
+        assert!(g.search_archives && !GeneralPrefs::default().search_archives);
         assert_eq!(g.search_exclude, ["node_modules", "*.o"]);
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.toml");

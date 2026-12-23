@@ -379,6 +379,13 @@ pub fn plan(
     if setting == SearchIndex::Walk {
         return Plan::Walk { why: None };
     }
+    if options.archives.is_some() && query.suits_archives() {
+        // Not worth a word unless that index was asked for.
+        let why = "indexes don't know what is in archives".to_owned();
+        return Plan::Walk {
+            why: (setting != SearchIndex::Auto).then_some(why),
+        };
+    }
     let Ok(real_root) = std::fs::canonicalize(root) else {
         return Plan::Walk { why: None };
     };
@@ -1060,6 +1067,7 @@ impl<'a> Keep<'a> {
             size: candidate.size,
             modified: candidate.modified,
             path,
+            inside: None,
         };
         self.found.push(hit);
         if self.found.len() >= self.options.batch.max(1)

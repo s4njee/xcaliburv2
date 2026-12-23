@@ -100,6 +100,8 @@ struct ArchiveView {
     encoding: Entity<Select>,
     /// Whether the archive is a zip, which `encoding` is offered for.
     zip: bool,
+    /// A member to show once the names are read: what a search found (S35).
+    show: Option<PathBuf>,
     cancel: JobControl,
     _reading: Task<()>,
     _probe: Task<()>,
@@ -107,7 +109,12 @@ struct ArchiveView {
 }
 
 impl ArchiveView {
-    fn new(path: PathBuf, shell: WeakEntity<Shell>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        path: PathBuf,
+        show: Option<PathBuf>,
+        shell: WeakEntity<Shell>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let charset = crate::settings::archives(cx).zip_encoding;
         let encoding = crate::extract::options::encoding_select(&charset.unwrap_or_default(), cx);
         let changed = cx.subscribe(&encoding, |this, _, _: &ValueChanged, cx| this.read(cx));
@@ -131,6 +138,7 @@ impl ArchiveView {
             selected: BTreeSet::new(),
             encoding,
             zip: false,
+            show,
             cancel: JobControl::default(),
             _reading: Task::ready(()),
             _probe: probe,
@@ -164,10 +172,23 @@ impl ArchiveView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.result = Some(result);
+                this.show_member();
                 cx.notify();
             });
         });
         cx.notify();
+    }
+
+    /// Go to the member asked for, if it is there.
+    fn show_member(&mut self) {
+        let (Some(Ok(folders)), Some(member)) = (&self.result, self.show.take()) else {
+            return;
+        };
+        let folder = member.parent().unwrap_or(Path::new("")).to_path_buf();
+        if (folders.get(&folder)).is_some_and(|all| all.iter().any(|one| one.path == member)) {
+            self.folder = folder;
+            self.selected = BTreeSet::from([member]);
+        }
     }
 
     /// A click on a member: select it (Ctrl toggles it in the selection); a double click on a
@@ -959,7 +980,10 @@ impl Shell {
             self.open_disk_image(path, None, window, cx);
             return;
         }
-        let browse = crate::settings::archives(cx).open == xx_core::config::OpenArchives::Browse;
+        // Found for what is in it: that is what to show, whatever opens archives otherwise.
+        let inside = self.found_inside(&path).is_some();
+        let browse =
+            inside || crate::settings::archives(cx).open == xx_core::config::OpenArchives::Browse;
         if browse && !self.is_trash() && browsable(&path) {
             self.browse_archive(path, window, cx);
         } else {
@@ -978,8 +1002,9 @@ impl Shell {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        let show = self.found_inside(&path).map(|inside| inside.first.clone());
         let shell = cx.weak_entity();
-        let archive = cx.new(|cx| ArchiveView::new(path.clone(), shell, cx));
+        let archive = cx.new(|cx| ArchiveView::new(path.clone(), show, shell, cx));
         let dialog = cx.new(move |cx| {
             let mut dialog = Dialog::with_content(title, move || div().child(archive.clone()));
             dialog.set_open(true, cx);
@@ -1055,7 +1080,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let zip = folder.path().join("jp.zip");
         std::fs::write(&zip, SHIFT_JIS).unwrap();
-        let view = cx.new(|cx| ArchiveView::new(zip, WeakEntity::new_invalid(), cx));
+        let view = cx.new(|cx| ArchiveView::new(zip, None, WeakEntity::new_invalid(), cx));
         cx.run_until_parked();
         let in_root = |view: &ArchiveView| -> Vec<PathBuf> {
             let folders = view.result.as_ref().unwrap().as_ref().unwrap();
