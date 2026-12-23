@@ -595,17 +595,20 @@ mod kde {
         }
     }
 
-    fn virtual_capture(
-        epoch: u64,
-        requested: &DisplayLayout,
-        mode: Option<CurtainMode>,
-    ) -> Result<(
+    /// What to capture, where input goes, the picture's size, and what must outlive the session.
+    type Capture = (
         Source,
         OutputTarget,
         (u32, u32),
         Vec<ScreencastHandle>,
         Option<Curtain>,
-    )> {
+    );
+
+    fn virtual_capture(
+        epoch: u64,
+        requested: &DisplayLayout,
+        mode: Option<CurtainMode>,
+    ) -> Result<Capture> {
         let bounds = requested
             .bounds()
             .context("invalid virtual monitor geometry")?;
