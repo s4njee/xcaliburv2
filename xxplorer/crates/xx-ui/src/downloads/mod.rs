@@ -4,6 +4,7 @@
 //! The queue does its work on its own threads. This reads it a few times a second while anything
 //! runs, and not at all otherwise.
 
+mod notice;
 mod panel;
 mod text;
 
@@ -18,6 +19,7 @@ use gpui::{
     ParentElement, PathBuilder, Pixels, Role, StatefulInteractiveElement, Styled, Window, WindowId,
     canvas, div, point,
 };
+use xx_core::config::{ClearFinished, DownloadPrefs};
 use xx_ops::downloads::{
     DownloadId, DownloadOptions, DownloadQueue, DownloadRow, DownloadState, NewDownload,
 };
@@ -31,6 +33,8 @@ pub(crate) use panel::{DownloadPanel, PanelEvent, key_bindings};
 const TICK: Duration = Duration::from_millis(200);
 /// The stretch a speed is measured over.
 const SPAN: Duration = Duration::from_secs(4);
+const HOUR: Duration = Duration::from_secs(60 * 60);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 struct Ui(Entity<Downloads>);
 impl Global for Ui {}
@@ -59,13 +63,25 @@ pub(crate) fn init(cx: &mut App) {
     }
     let downloads = install(Err("The download list is still opening.".into()), cx);
     let database = crate::session::database_path();
+    let prefs = crate::settings::downloads(cx);
     let task = cx.background_spawn(async move {
-        DownloadQueue::open(&database, DownloadOptions::default())
-            .map_err(|error| format!("The download list can't be opened: {error:#}."))
+        let queue = DownloadQueue::open(&database, options(&prefs))
+            .map_err(|error| format!("The download list can't be opened: {error:#}."))?;
+        // Those of the last run, which "on quit" leaves for now so that quitting stays quick.
+        if prefs.clear_finished == ClearFinished::Quit
+            && let Err(error) = queue.clear_finished(Duration::ZERO)
+        {
+            tracing::warn!("finished downloads stay listed: {error:#}");
+        }
+        Ok(queue)
     });
     cx.spawn(async move |cx| {
         let queue = task.await;
         downloads.update(cx, |this, cx| this.opened(queue, cx));
+        loop {
+            downloads.update(cx, |this, cx| this.clear_old(cx));
+            cx.background_executor().timer(HOUR).await;
+        }
     })
     .detach();
     cx.on_app_quit(|cx| {
@@ -79,6 +95,42 @@ pub(crate) fn init(cx: &mut App) {
         })
     })
     .detach();
+}
+
+fn options(prefs: &DownloadPrefs) -> DownloadOptions {
+    DownloadOptions {
+        streams: prefs.streams as usize,
+        at_once: prefs.at_once as usize,
+        per_server: prefs.per_server as usize,
+        ..DownloadOptions::default()
+    }
+}
+
+/// Applies the `[downloads]` settings.
+pub(crate) fn settings_changed(cx: &mut App) {
+    let Some(downloads) = view(cx) else { return };
+    downloads.update(cx, |this, cx| {
+        if let Some(queue) = &this.queue {
+            queue.set_options(options(&crate::settings::downloads(cx)));
+        }
+        this.clear_old(cx);
+        this.refresh(cx);
+    });
+    // The toolbar's button.
+    cx.refresh_windows();
+}
+
+/// How many downloads run, and the part of them that is done, for the Dock (DL-03.9).
+pub(crate) fn activity(cx: &App) -> (usize, Option<f64>) {
+    let Some(view) = view(cx) else {
+        return (0, None);
+    };
+    let rows = &view.read(cx).rows;
+    let part = match badge(rows, false) {
+        Badge::Running(percent) if percent > 0 => Some(f64::from(percent) / 100.),
+        _ => None,
+    };
+    (rows.iter().filter(|row| row.is_active()).count(), part)
 }
 
 fn install(queue: Result<DownloadQueue, String>, cx: &mut App) -> Entity<Downloads> {
@@ -173,6 +225,16 @@ impl Downloads {
         self.refresh(cx);
     }
 
+    /// Takes what finished over a day ago off the list, when the settings say so.
+    fn clear_old(&mut self, cx: &mut Context<Self>) {
+        if crate::settings::downloads(cx).clear_finished == ClearFinished::Day
+            && self.queue.is_some()
+            && let Err(problem) = self.with(cx, |queue| queue.clear_finished(DAY))
+        {
+            tracing::warn!("finished downloads stay listed: {problem}");
+        }
+    }
+
     pub(crate) fn badge(&self) -> Badge {
         badge(&self.rows, self.news)
     }
@@ -205,14 +267,22 @@ impl Downloads {
         let rows = queue.rows();
         let ended =
             |state: &DownloadState| matches!(state, DownloadState::Done | DownloadState::Failed(_));
-        let news = rows.iter().any(|row| {
-            ended(&row.state)
-                && self
-                    .rows
-                    .iter()
-                    .any(|old| old.id == row.id && !ended(&old.state))
-        });
-        self.news = self.panels == 0 && (self.news || news);
+        let news: Vec<_> = rows
+            .iter()
+            .filter(|row| {
+                ended(&row.state)
+                    && self
+                        .rows
+                        .iter()
+                        .any(|old| old.id == row.id && !ended(&old.state))
+            })
+            .cloned()
+            .collect();
+        self.news = self.panels == 0 && (self.news || !news.is_empty());
+        // While a window is in front the button's dot and the new file's glow say it.
+        if !news.is_empty() && cx.active_window().is_none() {
+            notice::post(&news, cx);
+        }
         let now = Instant::now();
         self.speeds.retain(|id, _| {
             rows.iter()
@@ -225,6 +295,8 @@ impl Downloads {
         }
         self.rows = rows;
         cx.notify();
+        // Deferred: the jobs' side reads this entity.
+        cx.defer(crate::operations::sync_system);
         if !self.ticking && self.moving() {
             self.ticking = true;
             cx.spawn(async move |this, cx| {
@@ -291,6 +363,11 @@ impl Downloads {
 
     fn panel_closed(&mut self) {
         self.panels = self.panels.saturating_sub(1);
+    }
+
+    /// `window` shows no button now, so its panel hangs in the corner.
+    pub(crate) fn no_button(&self, window: WindowId) {
+        self.anchors.borrow_mut().remove(&window);
     }
 
     pub(crate) fn anchor(&self, window: WindowId) -> Option<Bounds<Pixels>> {
@@ -384,8 +461,12 @@ fn ring(bounds: Bounds<Pixels>, percent: u8, color: Hsla, window: &mut Window) {
     }
 }
 
-/// The user's Downloads folder, for when the folder in view can't take files.
-fn downloads_folder() -> PathBuf {
+/// Where links go when the folder in view can't take files: the one chosen in Settings, or the
+/// user's Downloads folder.
+pub(crate) fn downloads_folder(prefs: &DownloadPrefs) -> PathBuf {
+    if let Some(folder) = &prefs.folder {
+        return folder.clone();
+    }
     let home = xx_desktop::xdg::home();
     let named = std::fs::read_to_string(xx_desktop::xdg::config_home().join("user-dirs.dirs"))
         .ok()

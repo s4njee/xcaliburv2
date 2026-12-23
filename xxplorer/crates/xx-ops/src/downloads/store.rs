@@ -47,6 +47,8 @@ pub(super) struct Record {
     pub total: Option<u64>,
     pub saved: Saved,
     pub message: String,
+    /// When it finished, in seconds since 1970.
+    pub finished: Option<i64>,
 }
 
 pub(super) struct Store {
@@ -88,6 +90,13 @@ impl Store {
                  total INTEGER, saved INTEGER NOT NULL, message TEXT NOT NULL
              );",
         )?;
+        // Added after the first lists were written.
+        let dated = conn
+            .prepare("SELECT 1 FROM pragma_table_info('session_download') WHERE name = 'finished'")?
+            .exists([])?;
+        if !dated {
+            conn.execute_batch("ALTER TABLE session_download ADD COLUMN finished INTEGER")?;
+        }
         Ok(Self {
             conn,
             _owner: owner,
@@ -96,7 +105,8 @@ impl Store {
 
     pub fn load(&self) -> rusqlite::Result<Vec<Record>> {
         let mut query = self.conn.prepare(
-            "SELECT id, url, folder, name, named, placed, streams, total, saved, message
+            "SELECT id, url, folder, name, named, placed, streams, total, saved, message,
+                    finished
              FROM session_download ORDER BY position, id",
         )?;
         let rows = query.query_map([], |row| {
@@ -113,6 +123,7 @@ impl Store {
                     .and_then(|n| u64::try_from(n).ok()),
                 saved: Saved::from_i64(row.get(8)?),
                 message: row.get(9)?,
+                finished: row.get(10)?,
             })
         })?;
         rows.collect()
@@ -147,7 +158,8 @@ impl Store {
     /// Writes what can change after a download is added.
     pub fn update(&self, record: &Record) -> rusqlite::Result<()> {
         self.conn.execute(
-            "UPDATE session_download SET name = ?, placed = ?, total = ?, saved = ?, message = ?
+            "UPDATE session_download SET name = ?, placed = ?, total = ?, saved = ?, message = ?,
+                 finished = ?
              WHERE id = ?",
             params![
                 record.name.as_bytes(),
@@ -155,6 +167,7 @@ impl Store {
                 record.total.map(|n| n as i64),
                 record.saved as i64,
                 record.message,
+                record.finished,
                 record.id.0,
             ],
         )?;

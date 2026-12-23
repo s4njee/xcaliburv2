@@ -99,6 +99,17 @@ pub(crate) fn view(cx: &App) -> Option<Entity<Operations>> {
     cx.try_global::<JobUi>().map(|ui| ui.0.clone())
 }
 
+/// Downloads started, moved on or ended: the Dock, sleep and quitting count them too.
+pub(crate) fn sync_system(cx: &mut App) {
+    if let Some(operations) = view(cx) {
+        let downloads = crate::downloads::activity(cx);
+        operations.update(cx, |this, _| {
+            this.system.downloads = downloads;
+            this.system.sync(&this.jobs);
+        });
+    }
+}
+
 /// Undo the job a notice was about (MAC-H2).
 #[cfg(target_os = "macos")]
 pub(crate) fn undo_from_notice(undo: crate::notices::Undo, cx: &mut App) {

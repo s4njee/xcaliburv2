@@ -101,6 +101,7 @@ fn loaded_from_disk((config, problem): (Config, Option<Problem>), cx: &mut App) 
     let sorting = settings.config.general.clone();
     let previews = settings.config.previews;
     let gallery = settings.config.gallery.clone();
+    let downloads = settings.config.downloads.clone();
     // A broken file keeps the settings in effect rather than snapping back to defaults.
     if problem.is_none() {
         settings.config = config;
@@ -109,6 +110,7 @@ fn loaded_from_disk((config, problem): (Config, Option<Problem>), cx: &mut App) 
     let resort = settings.config.general != sorting;
     let thumbnails = settings.config.previews != previews;
     let gallery = settings.config.gallery != gallery;
+    let downloads = settings.config.downloads != downloads;
     crate::theme::refresh(cx);
     crate::hidden::settings_changed(cx);
     if thumbnails {
@@ -116,6 +118,9 @@ fn loaded_from_disk((config, problem): (Config, Option<Problem>), cx: &mut App) 
     }
     if gallery {
         crate::gallery::roots_changed(cx);
+    }
+    if downloads {
+        crate::downloads::settings_changed(cx);
     }
     // Sorting rules (S3) and the view for new folders (S16): panes re-read their view
     // settings when Views changes.
@@ -330,6 +335,34 @@ pub fn set_general(
     cx.background_spawn(async move {
         match file {
             Some(file) => Config::save_general(&file, &old, &prefs),
+            None => Ok(()),
+        }
+    })
+}
+
+/// The `[downloads]` settings (DL-03.8); the defaults when not set up (tests).
+pub fn downloads(cx: &App) -> xx_core::config::DownloadPrefs {
+    cx.try_global::<Settings>()
+        .map(|s| s.config.downloads.clone())
+        .unwrap_or_default()
+}
+
+/// Download settings picked in the settings pane: applied now, then the keys that changed are
+/// saved.
+pub fn set_downloads(
+    prefs: xx_core::config::DownloadPrefs,
+    cx: &mut App,
+) -> Task<std::io::Result<()>> {
+    if !cx.has_global::<Settings>() {
+        return Task::ready(Ok(()));
+    }
+    let settings = cx.global_mut::<Settings>();
+    let old = std::mem::replace(&mut settings.config.downloads, prefs.clone());
+    let file = settings.file.clone();
+    crate::downloads::settings_changed(cx);
+    cx.background_spawn(async move {
+        match file {
+            Some(file) => Config::save_downloads(&file, &old, &prefs),
             None => Ok(()),
         }
     })

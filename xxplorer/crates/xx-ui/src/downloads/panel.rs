@@ -144,7 +144,8 @@ impl DownloadPanel {
         };
         cx.notify();
         let look = wanted.clone();
-        let task = cx.background_spawn(async move { destination(&look) });
+        let fallback = super::downloads_folder(&crate::settings::downloads(cx));
+        let task = cx.background_spawn(async move { destination(&look, fallback) });
         cx.spawn(async move |this, cx| {
             let found = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -622,7 +623,7 @@ fn bar(row: &DownloadRow, p: Palette) -> Option<impl IntoElement + use<>> {
 }
 
 /// Where links go when `folder` was asked for: there, or to Downloads with the reason why.
-fn destination(folder: &Path) -> Destination {
+fn destination(folder: &Path, fallback: PathBuf) -> Destination {
     use rustix::fs::{Access, access};
     let name = folder.file_name().unwrap_or(folder.as_os_str());
     let name = name.to_string_lossy();
@@ -638,9 +639,13 @@ fn destination(folder: &Path) -> Destination {
             note: None,
         };
     };
+    let to = fallback.file_name().unwrap_or(fallback.as_os_str());
     Destination {
-        folder: super::downloads_folder(),
-        note: Some(format!("“{name}” {why}, so files go to Downloads.")),
+        note: Some(format!(
+            "“{name}” {why}, so files go to {}.",
+            to.to_string_lossy()
+        )),
+        folder: fallback,
     }
 }
 

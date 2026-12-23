@@ -390,6 +390,7 @@ impl DownloadQueue {
                     total: None,
                     saved: Saved::Unfinished,
                     message: String::new(),
+                    finished: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -468,6 +469,24 @@ impl DownloadQueue {
             }
         }
         self.0.start(&mut inner);
+        Ok(())
+    }
+
+    /// Takes the downloads that finished at least `ago` off the list; their files stay.
+    pub fn clear_finished(&self, ago: Duration) -> Result<()> {
+        let before = now().saturating_sub_unsigned(ago.as_secs());
+        let old: Vec<_> = (self.0.lock().rows.iter())
+            .filter(|row| row.state == State::Done)
+            // One from before the time was kept counts as old.
+            .filter(|row| row.record.finished.is_none_or(|at| at <= before))
+            .map(|row| row.record.id)
+            .collect();
+        for id in old {
+            // One the user has just removed is gone already.
+            if self.0.lock().known(id).is_ok() {
+                self.remove(id)?;
+            }
+        }
         Ok(())
     }
 
@@ -659,6 +678,7 @@ impl Shared {
             Ok(size) => {
                 row.state = State::Done;
                 row.record.saved = Saved::Done;
+                row.record.finished = Some(now());
                 row.record.total = Some(size);
                 if let Some(name) = download.path().file_name() {
                     row.record.name = name.to_owned();
@@ -897,6 +917,13 @@ impl Place for Placing<'_> {
             origin::mark(file, &url);
         }
     }
+}
+
+/// Seconds since 1970.
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs() as i64)
 }
 
 /// Whether `needed` bytes go into `free` with 1% to spare.
