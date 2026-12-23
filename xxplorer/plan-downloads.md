@@ -171,6 +171,15 @@ has a test (plan §6.5).
   before it gets its name.
 - Tests: `tests/downloads.rs` (17, and one ignored that fills a small disk image).
 
+**DL-02.7 done 2026-12-23**, tested on macOS; the Linux keyring only against a fake Secret Service.
+
+- Settings ▸ Downloads ▸ Sign-in headers saves a header for a site. The value is in the Keychain or
+  the Secret Service; `download-headers` in the settings folder lists the sites and header names.
+- A header goes to its own site only, over HTTPS (or to this computer), never after a redirect
+  elsewhere. A value that can't be read fails the download before any request.
+- A new token doesn't start a partial download over.
+- The `xs` command has `--header` and doesn't read these.
+
 ## DL-03 — The toolbar button and the panel (xx-ui)
 
 Aim: the panel in the mockup, working with the keyboard and the mouse.

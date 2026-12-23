@@ -15805,6 +15805,7 @@ dependencies = [
  "percent-encoding",
  "pulldown-cmark",
  "rustix 1.1.6",
+ "security-framework",
  "serde_json",
  "syntect",
  "tempfile",

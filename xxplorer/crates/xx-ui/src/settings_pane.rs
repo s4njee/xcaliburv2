@@ -1529,6 +1529,7 @@ struct DownloadControls {
     speed: Entity<Select>,
     clear: Entity<Select>,
     button: Entity<Switch>,
+    headers: Entity<crate::downloads::headers::HeaderList>,
 }
 
 /// The numbers a select offers, with the one in `config.toml` if it is another.
@@ -1597,6 +1598,7 @@ impl DownloadControls {
             }),
             button: cx
                 .new(|_| Switch::controlled("Show the Downloads button", prefs.toolbar_button)),
+            headers: cx.new(crate::downloads::headers::HeaderList::new),
         }
     }
 
@@ -2102,6 +2104,10 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("Save to", "download folder destination location links"),
     ("Finished downloads", "clear list remove history day quit"),
     ("Toolbar", "downloads button hide show"),
+    (
+        "Sign-in headers",
+        "downloads authorization token password site http keychain keyring",
+    ),
     ("Settings file", "config.toml edit text editor open"),
     (
         "Problem report",
@@ -3013,6 +3019,10 @@ impl SettingsPane {
                     row("settings-dl-button", c.button.clone().into_any_element()),
                 )
                 .description("The panel stays in the menus when the button is hidden."),
+            )
+            .row(
+                Row::new("Sign-in headers", c.headers.clone())
+                    .description(crate::downloads::headers::description(cx)),
             )
     }
 

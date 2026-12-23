@@ -10,6 +10,7 @@ mod name;
 mod pieces;
 mod progress;
 mod save;
+mod sites;
 mod speed;
 mod stage;
 
@@ -32,6 +33,7 @@ use pieces::{even, Next, Piece, Pieces};
 use progress::Stream;
 pub use progress::{Progress, ServerAnswer, Snapshot, StreamSnapshot, StreamState, ValidatorKind};
 use save::Saver;
+pub use sites::{private, site, site_header, SiteHeaders};
 pub use speed::SpeedLimit;
 use stage::{check_destination, looks_complete, parent, resume_prefix, Stage};
 pub use stage::{discard, saved};
@@ -53,6 +55,8 @@ pub struct Settings {
     pub server_connections: Option<usize>,
     /// The most bytes per second, shared by everything that has the same one.
     pub speed: Option<std::sync::Arc<SpeedLimit>>,
+    /// Headers for single sites, such as a sign-in.
+    pub sites: Option<std::sync::Arc<SiteHeaders>>,
     /// No file is split into pieces smaller than this, in bytes. A stream that takes over part of
     /// another's piece leaves and takes at least this much, and never less than 1 MiB.
     pub min_split: u64,
@@ -80,6 +84,7 @@ impl Default for Settings {
             host_connections: None,
             server_connections: None,
             speed: None,
+            sites: None,
             min_split: 1,
             tries: 3,
             retry_wait: Duration::from_secs(1),
@@ -371,6 +376,9 @@ impl Client {
             // Never forward caller-supplied credentials/headers to a different origin.
             if current.origin() == url.origin() {
                 for (name, value) in &self.settings.headers {
+                    req = req.header(name, value);
+                }
+                for (name, value) in self.settings.sites.iter().flat_map(|sites| sites.of(url)) {
                     req = req.header(name, value);
                 }
             }
