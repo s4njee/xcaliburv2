@@ -208,8 +208,11 @@ fn verified_sparse_files_keep_their_holes() {
     let mut marker = [0; 6];
     restored.read_exact_at(&mut marker, 8 << 20).unwrap();
     assert_eq!(&marker, b"marker");
-    if source.metadata().unwrap().blocks() < 512 {
-        assert!(restored.metadata().unwrap().blocks() < 512);
+    // APFS fills holes in when a file is closed, so compare closed files.
+    drop((source, restored));
+    let blocks = |name| fs::metadata(root.join(name)).unwrap().blocks();
+    if blocks("sparse") < 512 {
+        assert!(blocks("out/sparse") < 512);
     }
 }
 

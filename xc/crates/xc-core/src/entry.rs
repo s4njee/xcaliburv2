@@ -2,6 +2,7 @@ pub mod atime;
 pub mod backup;
 mod extract;
 pub(crate) mod selinux;
+mod transaction;
 #[doc(hidden)]
 pub use extract::check_symlink;
 pub use extract::{Destination, DestinationError, Existing};
@@ -60,6 +61,11 @@ pub trait EntryContent: Read {
 
     #[doc(hidden)]
     fn extraction_digest(&self) -> Option<&crate::manifest::ExtractionDigest> {
+        None
+    }
+
+    #[cfg(all(target_os = "macos", feature = "libarchive"))]
+    fn take_macos_metadata(&mut self) -> Option<Vec<u8>> {
         None
     }
 }

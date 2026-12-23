@@ -2,7 +2,7 @@
 //! between readers and writers; the RARLAB backend stages a filesystem tree.
 use crate::diagnostics::{self, Result};
 use crate::progress::{self, Job, Kind as ProgressKind, Mode};
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, BufRead, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
 use xc_core::archive::{self, Format, MemberSink};
@@ -95,6 +95,7 @@ pub(crate) fn run(
     display.progress().start(Some(info.unpacked_size));
     let mut stage = StagedRewrite::build(
         &dest,
+        &source_before,
         target,
         level,
         header.as_ref().map(manifest::Header::member_options),
@@ -186,18 +187,19 @@ pub(crate) struct StagedRewrite {
     manifest: Option<tempfile::NamedTempFile>,
     sha256: String,
     count: u64,
+    source: Metadata,
 }
 
 impl StagedRewrite {
     pub(crate) fn build(
         dest: &Path,
+        source: &Metadata,
         format: Format,
         level: Option<u32>,
         options: Option<manifest::MemberOptions<'_>>,
         encode: impl FnOnce(&mut dyn Write) -> CoreResult<Option<xc_core::codec::ZstdSeekIndex>>,
     ) -> CoreResult<Self> {
-        let parent = xc_core::parent_of(dest);
-        let archive = tempfile::NamedTempFile::new_in(parent)
+        let archive = xc_core::stage_output(dest, Some(source))
             .with_context(|| format!("staging {}", dest.display()))?;
         let mut writer = crate::backup::Hashing::new(archive.reopen()?);
         let manifest = if let Some(options) = options {
@@ -213,7 +215,8 @@ impl StagedRewrite {
                 digested.finish().1,
                 options.outboard,
             );
-            let mut sidecar = tempfile::NamedTempFile::new_in(parent)?;
+            let mut sidecar =
+                xc_core::stage_output(&crate::backup::manifest_path(dest), Some(source))?;
             let mut records = std::io::BufWriter::new(sidecar.as_file_mut());
             manifest::write_header(&mut records, &header)?;
             manifest::write_staged_members(archive.reopen()?, format, options, &mut records)?;
@@ -238,6 +241,7 @@ impl StagedRewrite {
             manifest,
             sha256,
             count,
+            source: source.clone(),
         })
     }
 }

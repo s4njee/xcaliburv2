@@ -127,7 +127,7 @@ impl Targets {
             sides.push((&self.manifest, file));
         }
         if self.checksum.before.is_some() {
-            let file = checksum_file(&self.archive.path, &staged.sha256)?;
+            let file = checksum_file(&self.archive.path, &staged.sha256, Some(&staged.source))?;
             self.checksum.preserve_permissions(file.as_file())?;
             file.as_file().sync_all()?;
             sides.push((&self.checksum, file));
@@ -306,6 +306,7 @@ mod tests {
             manifest: None,
             sha256: String::new(),
             count: 0,
+            source: fs::metadata(&archive).unwrap(),
         };
         assert!(targets.publish(stage).is_err());
         assert_eq!(fs::read(&archive).unwrap(), b"old archive");

@@ -30,6 +30,9 @@ mod errors;
 mod fallback;
 mod ffi;
 mod filter;
+/// What the fuzz targets call (`xs/rs/fuzz`); only `cargo fuzz` and `fuzz.sh` build it.
+#[cfg(fuzzing)]
+pub mod fuzz;
 mod idmap;
 mod journal;
 mod listing;
@@ -233,20 +236,34 @@ impl DataStreams {
 const VERSION: u64 = 4;
 const MAGIC: &[u8; 6] = b"XSYNC\x01";
 /// The `extended` feature bits this build has (`feature::EXTENDED`).
-pub(crate) const EXTENDED_SUPPORTED: u64 = extended::ERROR_RECORDS | extended::FILE_DIGESTS;
+pub(crate) const EXTENDED_SUPPORTED: u64 =
+    extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW;
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
     format!("xs {} (protocol {}, git {})", env!("CARGO_PKG_VERSION"), VERSION, env!("XS_RS_GIT"))
 }
 
-/// The `extended` bits a client asks for: what only `--progress=json` reports.
-fn client_extended(cli: &cli::Cli) -> u64 {
+/// The `extended` bits a client asks of a peer: what only `--progress=json` reports, and of a
+/// receiver how to write files. `local` is a local copy's own peer.
+fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
+    let mut wanted = 0;
     if cli.progress_mode == progress::Mode::Json {
-        extended::ERROR_RECORDS | extended::FILE_DIGESTS
-    } else {
-        0
+        wanted |= extended::ERROR_RECORDS | extended::FILE_DIGESTS;
     }
+    if local && push && transfer::suits_local_copy(&cli.options) {
+        wanted |= extended::LOCAL_COPY;
+    }
+    if push && cli.options.direct_new {
+        wanted |= extended::DIRECT_NEW;
+    }
+    wanted
+}
+
+/// The `extended` bits a server has. Only a local copy's peer reads the paths it is told to,
+/// and not from inside a sandbox, which hides them.
+fn server_extended(local_peer: bool, sandboxed: bool) -> u64 {
+    if local_peer && !sandboxed { EXTENDED_SUPPORTED } else { EXTENDED_SUPPORTED & !extended::LOCAL_COPY }
 }
 
 const SUPPORTED: u64 = feature::CORE
@@ -937,7 +954,7 @@ fn server<R: Read, W: Write + Send + 'static>(
     let mut answer = Encoder::new();
     answer.raw(MAGIC).var(VERSION).var(features);
     if features & feature::EXTENDED != 0 {
-        answer.var(EXTENDED_SUPPORTED).str(version_line());
+        answer.var(server_extended(server_options.local_peer, sandbox_root.is_some())).str(version_line());
     }
     xs_wire::write_frame(&mut writer, frame_type::HELLO, &answer.bytes)?;
     writer.flush()?;
@@ -947,6 +964,9 @@ fn server<R: Read, W: Write + Send + 'static>(
         writer.flush()?;
         return Ok(code);
     }
+    // Whatever the client asked for, only what was offered.
+    hello.options.extended &= server_extended(server_options.local_peer, sandbox_root.is_some());
+    hello.options.direct_new = hello.options.extended & extended::DIRECT_NEW != 0;
     if hello.role == b'R' {
         if hello.options.ownership.user_set {
             hello.options.owner = true;
@@ -1894,6 +1914,9 @@ fn open_peer(
         let _ = child.wait();
         return Ok(Err(4));
     }
+    if cfg!(target_os = "macos") && !list_only && cli.options.acls && cli.verbose >= 0 {
+        crate::progress::eprint("xs: warning: macOS ACLs are not copied yet (-A carries POSIX ACLs only)");
+    }
     Ok(Ok(Peer { extended, remote_version, local, child, control, watchdog: _watchdog, input, output, features }))
 }
 
@@ -1912,6 +1935,12 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
     if !peer.local {
         progress::set_remote_version(peer.remote_version.clone());
     }
+    if push && cli.options.direct_new && peer.extended & extended::DIRECT_NEW == 0 {
+        eprintln!("xs: peer does not support --no-atomic");
+        peer.stop();
+        return Ok(Err(4));
+    }
+    let local = peer.local;
     let Peer { child, control, input, output, features, extended: server_extended, .. } = peer;
     let features = *features;
     if features & feature::DELTA_SEED != 0 {
@@ -1923,7 +1952,7 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         control.note_write(true);
     }
     if features & feature::EXTENDED != 0 {
-        let wanted = client_extended(cli) & EXTENDED_SUPPORTED;
+        let wanted = client_extended(cli, local, push) & EXTENDED_SUPPORTED;
         cli.options.extended = wanted & *server_extended;
         // From here on, what this peer agreed to.
         *server_extended = cli.options.extended;
@@ -2778,6 +2807,10 @@ usage: xs [options] SRC... DEST
   -n, --dry-run             show what would change and write nothing
       --safe-links          skip symlinks whose targets leave the transfer root
       --inplace             update existing regular files in place, preserving hardlinks
+      --no-clone            write a local copy's bytes anew, instead of sharing large
+                            files' storage where the filesystem can clone them
+      --no-atomic           write a large new file under its own name, not under a
+                            temporary one until it is whole
       --append[-verify]     send only what a shorter destination file lacks (and check
                             what it has first)
       --partial-dir=DIR     keep an interrupted file in DIR and resume from it
@@ -2855,6 +2888,8 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(Some('n'), "dry-run", "show what would change and write nothing"),
     x_docs::Opt::flag(None, "safe-links", "skip symlinks whose targets leave the transfer root"),
     x_docs::Opt::flag(None, "inplace", "update existing regular files in place, preserving hardlinks"),
+    x_docs::Opt::flag(None, "no-clone", "write a local copy's bytes anew, instead of sharing large files' storage where the filesystem can clone them"),
+    x_docs::Opt::flag(None, "no-atomic", "write a large new file under its own name, not under a temporary one until it is whole"),
     x_docs::Opt::value(Some('j'), "jobs", "N", "worker threads or connections per download (default 4)"),
     x_docs::Opt::flag(Some('z'), "compress", "zstd frames"),
     x_docs::Opt::flag(

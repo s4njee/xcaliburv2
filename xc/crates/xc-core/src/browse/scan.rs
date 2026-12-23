@@ -79,12 +79,21 @@ pub(super) fn build(
             } else {
                 Container::Rar
             };
-            let facts = scan_native(&**source, container, &mut builder, progress)?;
             let mut headers = if detected == Format::SevenZip {
-                sevenzip::seven_zip(&**source)
+                sevenzip::seven_zip(&**source)?
             } else {
                 sevenzip::rar(&**source)
             };
+            #[cfg(feature = "libarchive")]
+            let facts = if detected == Format::SevenZip
+                && (headers.encrypted_headers || headers.encrypted_data)
+            {
+                super::protected_7z::index(source, &headers, &mut builder)?
+            } else {
+                scan_native(&**source, container, &mut builder, progress)?
+            };
+            #[cfg(not(feature = "libarchive"))]
+            let facts = scan_native(&**source, container, &mut builder, progress)?;
             packed = headers.members.take();
             (detected, facts.with(headers))
         }
@@ -127,7 +136,7 @@ fn apply_packed(store: &mut Store, packed: sevenzip::PackedSizes) {
 
 /// A ZIP stores a symlink's target as its contents: read them now, so
 /// that the index has every link target.
-fn zip_links(store: &mut Store, source: &Arc<dyn Source>) -> Result<()> {
+pub(super) fn zip_links(store: &mut Store, source: &Arc<dyn Source>) -> Result<()> {
     let links: Vec<usize> = (0..store.records.len())
         .filter(|&at| {
             let record = &store.records[at];

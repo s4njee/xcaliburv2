@@ -19,7 +19,9 @@ so a GUI can persist its queue or hand a job to a worker process:
 | `List { archive, print_names }` | Reads every member's metadata. `print_names` also streams names to standard output, as `xc list` does. | `Listed { members }` |
 | `Extract { archive, destination, conflicts, strip_components, members, keep_going }` | Extracts into `destination`, creating it. `conflicts` says what to do about existing files ([questions](#questions)); `members` limits it to those names and what is below them; `keep_going` records failed members and goes on. | `Extracted { entries }` |
 | `Create { archive, sources, format, level, overwrite }` | Creates an archive; `format` defaults to the one the name implies. | `Created { format }` |
+| `CreateMapped` | Creates an archive from disk paths with their own member names, exclusions, traversal rules, and encoding options. | `Created { format }` |
 | `Test { archive }` | Reads every member and checks every checksum, writing nothing. | `Tested { entries }` |
+| `TestSelected { archive, selection }` | Checks exact names, subtrees, globs, or entry IDs without extracting them. | `Tested { entries }` |
 | `Convert { archive, output, format, level, overwrite }` | Rewrites an archive in another format. | `Converted { format, entries }` |
 | `Compress { input, output, format, level, overwrite }` | Compresses one stream. | `Compressed { format }` |
 | `Decompress { input, output, overwrite }` | Decompresses one stream, detecting the codec. | `Decompressed { format }` |
@@ -138,7 +140,90 @@ with your own `Progress` observer and, as a `job::Stdout`, the writer a path
 of `-` should reach. Pass `None` to refuse such requests. `job::run` returns
 `Result<Outcome>`; a partial job is an error there.
 
+## Creating from explicit mappings
+
+`CreateMapped` takes one `SourceMapping` per root. For example, map
+`/home/user/photos` to `images` to place its descendants under `images/`.
+Exclude patterns apply to mapped paths, and a matching directory excludes
+its subtree. A mapped job may dereference symlinks or stay on each source
+root's filesystem. Duplicate member names and non-directory parents are
+reported before archive publication.
+
+`CreateEncoding` checks the requested format, level, method, and solid
+behavior against the selected writer. XZ accepts a dictionary size,
+experimental bzip3 accepts a block size, and seekable tar.zst accepts a
+compression-thread cap.
+
+`OverwritePolicy::Ask` gives the job a `ReplaceArchive` confirmation. If the
+destination changes while the question waits or before publication, a fresh
+confirmation is needed. Use `Engine::start` and answer through the normal
+job handle. The completed archive is published atomically.
+
+## Testing archive integrity
+
+`Test` reads each member's payload and verifies the checksums available in
+the format. `TestSelected` checks the members matched by its selectors.
+Compressed tar and solid containers may decode shared data to reach a
+selected member. A member failure appears in the job's failed entries with
+its path. A checksum failure in a shared codec stream can refer to the
+archive as a whole. Testing writes nothing.
+
+## Extraction preflight
+
+Call `Engine::plan(request)` for an explicit destination or
+`Engine::plan_here(request)` to choose a destination inside the requested
+directory. Both accept `Extract` and `ExtractSelected` requests for regular
+archive files. Run planning on a background thread. It can read the whole
+archive and never creates the destination.
+
+`plan.preview()` describes the selected destination, proposed member paths,
+conflict kinds, skipped or refused members, and the metadata classes that
+extraction omits. The preview's byte totals are logical estimates. They
+include the full size of sparse files and assume entries awaiting a conflict
+answer can be written. Available space is measured on the destination
+filesystem and can change before extraction.
+
+After review, pass the original plan to `Engine::start_planned(plan)`. The
+returned `JobHandle` uses the regular event and question APIs. If the archive
+was modified, the job returns `SourceChanged`. If an observed destination
+path changed before extraction started, the job returns `Conflict` before
+writing. In either case, build a fresh plan and present it for review.
+
+### Publication and recovery
+
+Planned extraction stages each member on the destination filesystem before
+publishing it by rename. The job keeps replaced entries in a private
+`.xc-extract-*` directory until commit. A failure or cancellation rolls the
+job back. Files can become visible while the job is running, so wait for
+success before treating the tree as complete.
+
+After a process terminates unexpectedly, the next planned extraction for
+the same destination replays its journal before checking the new plan.
+Recovery can therefore invalidate a plan prepared against the interrupted
+state. Present the refreshed plan when the job returns `Conflict`.
+
+`Engine::plan_with` accepts `ExtractPublication::PerFile` for a job that
+should keep completed members after a later failure. It still stages each
+member before publication and rolls back an unfinished member. Preflight
+reports the peak staged payload in either mode. Stage space and output space
+refer to the same bytes when a member is published by rename.
+
+The request's `limits` apply to a planned extraction too. A plan does not
+check them. Passing one while extracting rolls the job back.
+
 ## Questions
+
+Extraction requests accept the public `ConflictPolicy` type. A planned
+extraction previews both kinds in each conflict, including file-on-directory
+and directory-on-file. The first suggested name for keeping both is
+`name (2).ext`. On macOS the preview uses the destination volume's case
+rules and recognizes Unicode-equivalent names on APFS and HFS.
+
+On macOS, `Engine::with_appledouble_metadata(true)` includes AppleDouble
+sidecars for regular files when creating ZIPs. Whole-archive extraction
+applies the sidecar metadata to the corresponding output entry, including
+ACLs, extended attributes, quarantine and resource forks. The engine
+limits each sidecar to 10 MiB. Ordinary ZIP browsing exposes the sidecars as ZIP members.
 
 Some decisions are the user's. A job started with `Engine::start` asks by
 sending `Event::Question(Question { id, kind })` and waits for
@@ -147,8 +232,19 @@ sending `Event::Question(Question { id, kind })` and waits for
 | Question | Carries | Answers |
 |---|---|---|
 | `Conflict` | The destination-relative `path`; `existing` and `incoming` (kind, size, modified time); `keep_both_name`, the name "keep both" would use. | `Answer::Conflict { resolution, scope }` with `replace`, `skip`, `keep_both`, `rename { name }`, `replace_if_newer` or `cancel`; scope `item`, `directory` or `job`. |
-| `Password` | The archive, the member (none when headers are encrypted), the attempt number. | `Answer::Password { password }` or `Answer::Skip`. No format asks yet (ENC-1). |
+| `Password` | The archive, the member (none when headers are encrypted), the attempt number. | `Answer::Password { password }` or `Answer::Skip`. |
 | `Confirmation` | The action, such as keeping a setuid bit, its path and an English message. | `Answer::Confirm { yes }`. Nothing asks yet. |
+
+Protected ZIP and 7z extraction can ask for a password. An incorrect
+password produces another question with the next attempt number while the
+archive stays open. If the caller already has a password, use
+`Engine::start_with_password`, `Engine::run_with_password` or
+`Engine::plan_with_password`. Browsing accepts `OpenOptions::password`.
+A protected member can be retried with `ArchiveIndex::read_with_password`
+using the same entry ID. A password `Secret` can be passed to a live job
+or index. Ordinary JSON serialization rejects it. Worker password answers
+use the negotiated encrypted channel. ZipCrypto is marked as weak encryption.
+Encrypted RAR remains unsupported by the backend.
 
 The rules:
 
