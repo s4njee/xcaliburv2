@@ -304,13 +304,16 @@ pub fn apply_icon_label_lines(cx: &App) {
     ICON_LABEL_LINES.store(lines, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Write sizes everywhere in the chosen units (S5), Plasma's read from kdeglobals. Unit tests
-/// share the style, so they leave it alone.
+/// Write sizes everywhere in the chosen units (S5), Plasma's read from kdeglobals, permissions
+/// in the chosen style (S7), and dates in the chosen format (S6). Unit tests share the styles, so they leave it alone.
 pub fn apply_size_units(cx: &App) {
     let style = general(cx)
         .size_units
         .style(crate::plasma::size_dialect(cx));
     xx_core::entry::set_size_style(style);
+    let general = general(cx);
+    xx_core::entry::set_permission_style(general.permissions);
+    xx_core::dates::DateFormat::choose(&general.date_format, general.clock);
 }
 
 /// Apply S3/S10/S20 settings now (open listings re-sort), then save the keys that changed.

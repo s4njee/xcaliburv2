@@ -43,6 +43,9 @@ pub struct Term {
 pub enum Test {
     /// The name contains this, lowercased.
     Name(String),
+    /// The name or the file's text contains this, lowercased: a word typed while searches look
+    /// inside files too (S35).
+    Text(String),
     /// The name matches this glob (case-insensitive).
     Glob(GlobMatcher),
     /// The extension (lowercase, without the dot) is one of these.
@@ -121,11 +124,21 @@ pub trait Probe {
 impl Query {
     /// Parse `text`, with relative dates measured from `now`.
     pub fn parse(text: &str, now: &Zoned) -> anyhow::Result<Self> {
+        Self::parse_with(text, now, false)
+    }
+
+    /// [`parse`](Self::parse), with words typed alone looked for inside files too if `contents`.
+    pub fn parse_with(text: &str, now: &Zoned, contents: bool) -> anyhow::Result<Self> {
         let mut terms = Vec::new();
         for token in tokens(text)? {
-            terms.push(term(&token, now)?);
+            terms.push(term(&token, now, contents)?);
         }
         Ok(Self { terms })
+    }
+
+    /// Whether an index must know file contents to answer.
+    pub fn asks_contents(&self) -> bool {
+        (self.terms.iter()).any(|term| matches!(term.test, Test::Content(_) | Test::Text(_)))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -142,7 +155,12 @@ impl Query {
     /// Whether `candidate` matches. Cheap tests run first, so tags and content are read only
     /// for files every other term already accepts.
     pub fn matches(&self, candidate: &Candidate, probe: &mut dyn Probe) -> bool {
-        let costly = |test: &Test| matches!(test, Test::Tag(_) | Test::Content(_) | Test::Meta(..));
+        let costly = |test: &Test| {
+            matches!(
+                test,
+                Test::Tag(_) | Test::Content(_) | Test::Text(_) | Test::Meta(..)
+            )
+        };
         for pass in [false, true] {
             for term in self.terms.iter().filter(|term| costly(&term.test) == pass) {
                 if term.test.holds(candidate, probe) == term.negated {
@@ -159,6 +177,10 @@ impl Test {
         let name = || matching(&c.name.to_string_lossy());
         match self {
             Test::Name(part) => name().contains(part.as_str()),
+            Test::Text(part) => {
+                name().contains(part.as_str())
+                    || !c.is_dir && !c.is_symlink && probe.contains(c.path, part)
+            }
             Test::Glob(glob) => match c.name.to_str() {
                 Some(name) => glob.is_match(&*composed(name)),
                 None => glob.is_match(c.name),
@@ -278,7 +300,7 @@ fn tokens(text: &str) -> anyhow::Result<Vec<String>> {
     Ok(tokens)
 }
 
-fn term(token: &str, now: &Zoned) -> anyhow::Result<Term> {
+fn term(token: &str, now: &Zoned, contents: bool) -> anyhow::Result<Term> {
     let (negated, body) = match token.strip_prefix('-') {
         Some(rest) if !rest.is_empty() => (true, rest),
         _ => (false, token),
@@ -291,7 +313,10 @@ fn term(token: &str, now: &Zoned) -> anyhow::Result<Term> {
             }
             filter(&key.to_lowercase(), value, now)?
         }
-        _ => name_test(body)?,
+        _ => match name_test(body)? {
+            Test::Name(text) if contents => Test::Text(text),
+            test => test,
+        },
     };
     Ok(Term { negated, test })
 }

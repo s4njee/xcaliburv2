@@ -22,7 +22,8 @@ fn now() -> u64 {
 
 /// Count a visit to `folder` and save.
 pub fn visit(folder: &Path, cx: &mut App) {
-    if !cx.has_global::<Visits>() {
+    // S36: nothing is written while recording is off.
+    if !cx.has_global::<Visits>() || !crate::settings::general(cx).record_recent {
         return;
     }
     cx.update_global::<Visits, _>(|visits, _| {
@@ -31,6 +32,17 @@ pub fn visit(folder: &Path, cx: &mut App) {
             tracing::warn!("saving folder visits: {error}");
         }
     });
+}
+
+/// Forget them all (S36).
+pub fn clear(cx: &mut App) -> std::io::Result<()> {
+    if !cx.has_global::<Visits>() {
+        return Ok(());
+    }
+    cx.update_global::<Visits, _>(|visits, _| {
+        visits.0.clear();
+        visits.0.save()
+    })
 }
 
 /// The `n` best folders that still exist.
@@ -50,4 +62,31 @@ pub fn latest(n: usize, cx: &App) -> Vec<PathBuf> {
     cx.try_global::<Visits>()
         .map(|visits| visits.0.latest(n))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// S36: turned off, a visit writes nothing; forgetting empties the file.
+    #[gpui::test]
+    fn recording_can_be_turned_off_and_forgotten(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("frecency");
+        cx.update(|cx| {
+            crate::settings::install(Default::default(), cx);
+            cx.set_global(Visits(Frecency::load(file.clone())));
+            visit(Path::new("/srv/one"), cx);
+            let kept = std::fs::read(&file).unwrap();
+            let mut prefs = crate::settings::general(cx);
+            prefs.record_recent = false;
+            crate::settings::set_general(prefs, cx).detach();
+            visit(Path::new("/srv/two"), cx);
+            assert_eq!(std::fs::read(&file).unwrap(), kept);
+            assert_eq!(latest(5, cx), [PathBuf::from("/srv/one")]);
+            clear(cx).unwrap();
+            assert!(latest(5, cx).is_empty());
+            assert!(std::fs::read(&file).unwrap().is_empty());
+        });
+    }
 }

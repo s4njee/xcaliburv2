@@ -19,13 +19,32 @@
 //! typing = "select" # select (jump to the typed name), filter (filter the folder) or
 //!                    # search (filter, and search below the folder after a pause)
 //!
+//! drop = "menu"      # dropping with no key held: menu, move, or auto (move on the same disk,
+//!                    # copy to another; S22). Items from other apps are always copied
+//! spring_loading = "normal" # how long a drag rests on a folder to open it: off, short, normal
+//!                    # or long
+//! select_toggles = "single-click" # check marks on icons: single-click (while a single click
+//!                    # opens, on the item under the pointer), always or never (S25)
+//!
+//! [privacy]
+//! record_recent = true # count the folders visited, and on a Mac tell the system which files were
+//!                    # opened here (S36)
+//!
 //! [search]
 //! index = "auto"     # auto (Spotlight or Baloo where it indexes the folder, plocate for
 //!                    # searches of home or above, else a live walk), spotlight, baloo, plocate
 //!                    # or walk (never an index)
+//! # Where a search starts from (S35); its own menu changes these for the pane.
+//! scope = "here"     # here (the folder) or everywhere (This Mac; the home folder on Linux)
+//! content = false    # look for typed words inside files too, not only in names
+//! hidden = "follow-view" # follow-view (as the folder shows them), include or exclude
+//! exclude = []       # names to pass over, with what is in such folders: ["node_modules"]
 //!
 //! [view]
 //! dates = "relative" # relative ("Today, 14:02") or absolute
+//! date_format = "locale" # full dates: locale, iso (2026-12-01 14:02) or a strftime pattern for
+//!                    # the date, such as "%d/%m/%Y" (S6)
+//! clock = "locale"   # locale, 24-hour or 12-hour
 //! default_mode = "last"        # what folders with no view of their own open in (S16): last
 //!                              # (the view used last), list, icons, columns or gallery
 //! default_icon_size = 64       # with a mode chosen: icon view's icons, 32 to 512 px
@@ -38,6 +57,9 @@
 //! [general]                    # settings backlog S10
 //! startup = "session"          # session (reopen the last windows), home, or a folder's path
 //! startup_split = false        # begin new windows in split view
+//! new_window_size = "last"     # last (that of the window used last) or default (S13)
+//! title_full_path = false      # the window's title is the folder's whole path (S11)
+//! location_editable = false    # the location bar is always a field, not breadcrumbs (S11)
 //! terminal_app = "automatic"   # what Open Terminal Here starts: konsole, ghostty, iterm…
 //!
 //! [files]                      # hidden items (settings backlog S1)
@@ -54,6 +76,7 @@
 //! natural_sort = true          # "file2" before "file10" (S3)
 //! case_sensitive = false       # "B" before "a" when true
 //! folders_first = true         # for folders that haven't set their own
+//! permissions = "symbolic"     # symbolic (drwxr-xr-x), numeric (755) or combined (S7)
 //!
 //! [preview]                    # the preview pane, F11 (settings backlog S19)
 //! fields = ["kind", "size", "modified", "where"] # its rows, of: kind, size, created,
@@ -496,6 +519,10 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("general", "terminal_app"),
             ("general", "middle_click"),
             ("general", "split_close"),
+            ("privacy", "record_recent"),
+            ("general", "new_window_size"),
+            ("general", "title_full_path"),
+            ("general", "location_editable"),
         ],
     ),
     (
@@ -514,6 +541,8 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
         "view",
         &[
             ("view", "dates"),
+            ("view", "date_format"),
+            ("view", "clock"),
             ("view", "default_mode"),
             ("view", "default_icon_size"),
             ("view", "default_list_icon_size"),
@@ -526,6 +555,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("files", "extensions"),
             ("files", "folder_size"),
             ("files", "size_units"),
+            ("files", "permissions"),
             ("files", "companion_files"),
             ("files", "keep_pairs"),
             ("files", "git_status"),
@@ -555,7 +585,14 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("behaviour", "typing"),
             ("behaviour", "rename"),
             ("behaviour", "rename_select"),
+            ("behaviour", "drop"),
+            ("behaviour", "spring_loading"),
+            ("behaviour", "select_toggles"),
             ("search", "index"),
+            ("search", "scope"),
+            ("search", "content"),
+            ("search", "hidden"),
+            ("search", "exclude"),
             ("confirm", "run_executables"),
         ],
     ),
@@ -898,6 +935,127 @@ token_enum!(
     }
 );
 token_enum!(
+    /// Where a search looks until told otherwise (`[search] scope`, S35).
+    SearchIn {
+        Here = "here",
+        /// The whole Mac with Spotlight; the home folder elsewhere.
+        Everywhere = "everywhere",
+    }
+);
+
+token_enum!(
+    /// Whether searches find hidden items (`[search] hidden`, S35).
+    SearchHidden {
+        /// As the folder shows them.
+        FollowView = "follow-view",
+        Include = "include",
+        Exclude = "exclude",
+    }
+);
+
+token_enum!(
+    /// The clock that times are shown on (`[view] clock`, S6).
+    Clock {
+        Locale = "locale",
+        TwentyFour = "24-hour",
+        Twelve = "12-hour",
+    }
+);
+
+/// How full dates are written (`[view] date_format`, S6).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DatePattern {
+    /// As the session's region writes them.
+    #[default]
+    Locale,
+    /// `2026-12-01`
+    Iso,
+    /// A strftime pattern for the date, such as `%d/%m/%Y`.
+    Custom(String),
+}
+
+impl DatePattern {
+    pub fn token(&self) -> String {
+        match self {
+            Self::Locale => "locale".into(),
+            Self::Iso => "iso".into(),
+            Self::Custom(pattern) => pattern.clone(),
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<Self> {
+        match token {
+            "locale" => Some(Self::Locale),
+            "iso" => Some(Self::Iso),
+            pattern => {
+                crate::dates::is_date_pattern(pattern).then(|| Self::Custom(pattern.to_owned()))
+            }
+        }
+    }
+}
+
+token_enum!(
+    /// How permissions read in the list, the preview pane and Properties
+    /// (`[files] permissions`, S7).
+    PermissionStyle {
+        /// `drwxr-xr-x`
+        Symbolic = "symbolic",
+        /// `755`
+        Numeric = "numeric",
+        /// `drwxr-xr-x 755`
+        Combined = "combined",
+    }
+);
+token_enum!(
+    /// What dropping items does with no key held (`[behaviour] drop`, S22).
+    DropAction {
+        /// Ask: copy, move or link.
+        Menu = "menu",
+        Move = "move",
+        /// Explorer's rule: move on the same disk, copy to another.
+        Auto = "auto",
+    }
+);
+token_enum!(
+    /// How long a drag rests on a folder before it opens (`[behaviour] spring_loading`, S22).
+    SpringLoading {
+        Normal = "normal",
+        Off = "off",
+        Short = "short",
+        Long = "long",
+    }
+);
+token_enum!(
+    /// When icons carry a check mark that selects them (`[behaviour] select_toggles`, S25).
+    SelectToggles {
+        /// While the pointer is on an item, when a single click opens.
+        SingleClick = "single-click",
+        Always = "always",
+        Never = "never",
+    }
+);
+token_enum!(
+    /// The size new windows get (`[general] new_window_size`, S13).
+    NewWindowSize {
+        /// That of the window used last.
+        Last = "last",
+        Default = "default",
+    }
+);
+
+impl SpringLoading {
+    pub fn delay(self) -> Option<std::time::Duration> {
+        let ms = match self {
+            Self::Off => return None,
+            Self::Short => 400,
+            Self::Normal => 700,
+            Self::Long => 1200,
+        };
+        Some(std::time::Duration::from_millis(ms))
+    }
+}
+
+token_enum!(
     /// Which pane goes when split view is turned off (`[general] split_close`, S12).
     SplitClose { Inactive = "inactive", Active = "active" }
 );
@@ -916,8 +1074,30 @@ pub struct GeneralPrefs {
     /// How renaming starts, and what it selects (S21).
     pub rename: RenameStyle,
     pub rename_select: RenameSelect,
+    /// Dragging and dropping, and the check marks on icons (S22, S25).
+    pub drop: DropAction,
+    pub spring_loading: SpringLoading,
+    pub select_toggles: SelectToggles,
+    /// How permissions read (S7).
+    pub permissions: PermissionStyle,
+    /// Windows and their title and location bars (S11, S13).
+    pub new_window_size: NewWindowSize,
+    pub title_full_path: bool,
+    /// Full dates and the clock (S6).
+    pub date_format: DatePattern,
+    pub clock: Clock,
+    /// Count the folders visited, and tell the system which files were opened (S36).
+    pub record_recent: bool,
+    pub location_editable: bool,
     /// The search backend (`[search] index`).
     pub search_index: SearchIndex,
+    /// Defaults for a new search (S35), which its menu changes for the pane.
+    pub search_in: SearchIn,
+    /// Words typed alone are also looked for inside files.
+    pub search_contents: bool,
+    pub search_hidden: SearchHidden,
+    /// Globs of names that searches pass over, with what is in such folders.
+    pub search_exclude: Vec<String>,
     pub extensions: Extensions,
     /// What folders show for their size (S4).
     pub folder_size: FolderSize,
@@ -1001,7 +1181,21 @@ impl Default for GeneralPrefs {
             typing: Typing::Select,
             rename: RenameStyle::Inline,
             rename_select: RenameSelect::Stem,
+            drop: DropAction::Menu,
+            spring_loading: SpringLoading::Normal,
+            select_toggles: SelectToggles::SingleClick,
+            permissions: PermissionStyle::Symbolic,
+            new_window_size: NewWindowSize::Last,
+            title_full_path: false,
+            date_format: DatePattern::Locale,
+            clock: Clock::Locale,
+            record_recent: true,
+            location_editable: false,
             search_index: SearchIndex::Auto,
+            search_in: SearchIn::Here,
+            search_contents: false,
+            search_hidden: SearchHidden::FollowView,
+            search_exclude: Vec::new(),
             extensions: Extensions::Show,
             folder_size: FolderSize::Items,
             size_units: SizeUnits::Decimal,
@@ -1061,7 +1255,7 @@ impl GeneralPrefs {
     }
 
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 30] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 34] {
         [
             ("general", "startup_split", &mut self.startup_split),
             ("files", "natural_sort", &mut self.natural_sort),
@@ -1097,11 +1291,15 @@ impl GeneralPrefs {
             ("view", "match_contents", &mut self.match_contents),
             ("preview", "play_media", &mut self.play_media),
             ("menu", "show_delete", &mut self.show_delete),
+            ("search", "content", &mut self.search_contents),
+            ("privacy", "record_recent", &mut self.record_recent),
+            ("general", "title_full_path", &mut self.title_full_path),
+            ("general", "location_editable", &mut self.location_editable),
         ]
     }
 
     /// The keys with a word for a value: table, key, the value now.
-    fn words(&self) -> [(&'static str, &'static str, String); 15] {
+    fn words(&self) -> [(&'static str, &'static str, String); 24] {
         [
             ("general", "startup", self.startup.token()),
             ("behaviour", "typing", self.typing.token().into()),
@@ -1111,7 +1309,28 @@ impl GeneralPrefs {
                 "rename_select",
                 self.rename_select.token().into(),
             ),
+            ("view", "date_format", self.date_format.token()),
+            ("view", "clock", self.clock.token().into()),
+            ("behaviour", "drop", self.drop.token().into()),
+            (
+                "behaviour",
+                "spring_loading",
+                self.spring_loading.token().into(),
+            ),
+            (
+                "behaviour",
+                "select_toggles",
+                self.select_toggles.token().into(),
+            ),
+            ("files", "permissions", self.permissions.token().into()),
+            (
+                "general",
+                "new_window_size",
+                self.new_window_size.token().into(),
+            ),
             ("search", "index", self.search_index.token().into()),
+            ("search", "scope", self.search_in.token().into()),
+            ("search", "hidden", self.search_hidden.token().into()),
             ("files", "extensions", self.extensions.token().into()),
             ("files", "folder_size", self.folder_size.token().into()),
             ("files", "size_units", self.size_units.token().into()),
@@ -1147,6 +1366,15 @@ impl GeneralPrefs {
             "typing" => set(&mut self.typing, Typing::from_token(text)),
             "rename" => set(&mut self.rename, RenameStyle::from_token(text)),
             "rename_select" => set(&mut self.rename_select, RenameSelect::from_token(text)),
+            "date_format" => set(&mut self.date_format, DatePattern::from_token(text)),
+            "clock" => set(&mut self.clock, Clock::from_token(text)),
+            "drop" => set(&mut self.drop, DropAction::from_token(text)),
+            "spring_loading" => set(&mut self.spring_loading, SpringLoading::from_token(text)),
+            "select_toggles" => set(&mut self.select_toggles, SelectToggles::from_token(text)),
+            "permissions" => set(&mut self.permissions, PermissionStyle::from_token(text)),
+            "new_window_size" => set(&mut self.new_window_size, NewWindowSize::from_token(text)),
+            "scope" => set(&mut self.search_in, SearchIn::from_token(text)),
+            "hidden" => set(&mut self.search_hidden, SearchHidden::from_token(text)),
             "index" => set(&mut self.search_index, SearchIndex::from_token(text)),
             "extensions" => set(&mut self.extensions, Extensions::from_token(text)),
             "folder_size" => set(&mut self.folder_size, FolderSize::from_token(text)),
@@ -2108,6 +2336,10 @@ impl Config {
             let words: toml_edit::Array = new.default_columns.iter().map(|c| c.token()).collect();
             save_value(file, "view", "default_columns", words.into())?;
         }
+        if old.search_exclude != new.search_exclude {
+            let globs: toml_edit::Array = new.search_exclude.iter().collect();
+            save_value(file, "search", "exclude", globs.into())?;
+        }
         if old.menu_hidden != new.menu_hidden {
             let words: toml_edit::Array = new.menu_hidden.iter().collect();
             save_value(file, "menu", "hide", words.into())?;
@@ -2415,6 +2647,9 @@ fn parse_general(doc: &DocumentMut, prefs: &mut GeneralPrefs) -> Option<Problem>
         if !value.as_str().is_some_and(|text| prefs.set_word(key, text)) {
             let words = match key {
                 "startup" => "\"session\", \"home\" or a folder's path".to_owned(),
+                "date_format" => {
+                    "\"locale\", \"iso\" or a date pattern such as \"%d/%m/%Y\"".to_owned()
+                }
                 _ => word_list(key),
             };
             problem = Some(Problem(format!(
@@ -2466,12 +2701,23 @@ fn parse_general(doc: &DocumentMut, prefs: &mut GeneralPrefs) -> Option<Problem>
             }
         }
     }
-    // S34: lists of names; ids this version doesn't know are kept and do nothing.
-    for (key, slot) in [
-        ("hide", &mut prefs.menu_hidden),
-        ("servicemenus_disabled", &mut prefs.services_disabled),
+    // S34: lists of names; ids this version doesn't know are kept and do nothing. S35: globs.
+    for (table, key, slot, example) in [
+        ("menu", "hide", &mut prefs.menu_hidden, "paste-from"),
+        (
+            "menu",
+            "servicemenus_disabled",
+            &mut prefs.services_disabled,
+            "paste-from",
+        ),
+        (
+            "search",
+            "exclude",
+            &mut prefs.search_exclude,
+            "node_modules",
+        ),
     ] {
-        let Some(value) = get("menu", key) else {
+        let Some(value) = get(table, key) else {
             continue;
         };
         let words: Option<Vec<String>> = value.as_array().and_then(|array| {
@@ -2483,7 +2729,7 @@ fn parse_general(doc: &DocumentMut, prefs: &mut GeneralPrefs) -> Option<Problem>
             Some(words) => *slot = words,
             None => {
                 problem = Some(Problem(format!(
-                    "config.toml: menu.{key} must be a list of names, such as [\"paste-from\"]"
+                    "config.toml: {table}.{key} must be a list of names, such as [\"{example}\"]"
                 )))
             }
         }
@@ -2558,6 +2804,14 @@ fn word_list(key: &str) -> String {
         "typing" => Typing::ALL.iter().map(|v| v.token()).collect(),
         "rename" => RenameStyle::ALL.iter().map(|v| v.token()).collect(),
         "rename_select" => RenameSelect::ALL.iter().map(|v| v.token()).collect(),
+        "clock" => Clock::ALL.iter().map(|v| v.token()).collect(),
+        "drop" => DropAction::ALL.iter().map(|v| v.token()).collect(),
+        "spring_loading" => SpringLoading::ALL.iter().map(|v| v.token()).collect(),
+        "select_toggles" => SelectToggles::ALL.iter().map(|v| v.token()).collect(),
+        "permissions" => PermissionStyle::ALL.iter().map(|v| v.token()).collect(),
+        "new_window_size" => NewWindowSize::ALL.iter().map(|v| v.token()).collect(),
+        "scope" => SearchIn::ALL.iter().map(|v| v.token()).collect(),
+        "hidden" => SearchHidden::ALL.iter().map(|v| v.token()).collect(),
         "index" => SearchIndex::ALL.iter().map(|v| v.token()).collect(),
         "extensions" => Extensions::ALL.iter().map(|v| v.token()).collect(),
         "folder_size" => FolderSize::ALL.iter().map(|v| v.token()).collect(),
@@ -3719,6 +3973,78 @@ mod tests {
             "{text}"
         );
         assert_eq!(Config::parse(&text).0.general, dialog);
+    }
+
+    #[test]
+    fn search_defaults_round_trip() {
+        let (config, problem) = Config::parse(
+            "[search]\nscope = \"everywhere\"\ncontent = true\nhidden = \"exclude\"\n\
+             exclude = [\"node_modules\", \"*.o\"]\n",
+        );
+        assert_eq!(problem, None);
+        let g = &config.general;
+        assert_eq!(
+            (g.search_in, g.search_contents, g.search_hidden),
+            (SearchIn::Everywhere, true, SearchHidden::Exclude)
+        );
+        assert_eq!(g.search_exclude, ["node_modules", "*.o"]);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        Config::save_general(&file, &GeneralPrefs::default(), g).unwrap();
+        assert_eq!(&Config::load(&file).0.general, g);
+        let (_, problem) = Config::parse("[search]\nexclude = \"node_modules\"\n");
+        assert!(problem.unwrap().0.contains("search.exclude must be a list"));
+    }
+
+    #[test]
+    fn date_and_privacy_settings_round_trip() {
+        let (config, problem) = Config::parse(
+            "[view]\ndate_format = \"%d/%m/%Y\"\nclock = \"12-hour\"\n\
+             [privacy]\nrecord_recent = false\n",
+        );
+        assert_eq!(problem, None);
+        let g = &config.general;
+        assert_eq!(g.date_format, DatePattern::Custom("%d/%m/%Y".into()));
+        assert_eq!(g.clock, Clock::Twelve);
+        assert!(!g.record_recent);
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        Config::save_general(&file, &GeneralPrefs::default(), g).unwrap();
+        assert_eq!(&Config::load(&file).0.general, g);
+
+        for bad in ["", "today", "%", "%d/%Q", "%s\\n"] {
+            let (config, problem) = Config::parse(&format!("[view]\ndate_format = \"{bad}\"\n"));
+            assert!(problem.unwrap().0.contains("view.date_format"), "{bad:?}");
+            assert_eq!(config.general.date_format, DatePattern::Locale);
+        }
+    }
+
+    #[test]
+    fn window_drag_and_permission_settings_round_trip() {
+        let text = "[general]\nnew_window_size = \"default\"\ntitle_full_path = true\n\
+             location_editable = true\n[files]\npermissions = \"combined\"\n\
+             [behaviour]\ndrop = \"auto\"\nspring_loading = \"off\"\nselect_toggles = \"always\"\n";
+        let (config, problem) = Config::parse(text);
+        assert_eq!(problem, None);
+        let g = &config.general;
+        assert_eq!(g.new_window_size, NewWindowSize::Default);
+        assert!(g.title_full_path && g.location_editable);
+        assert_eq!(g.permissions, PermissionStyle::Combined);
+        assert_eq!(g.drop, DropAction::Auto);
+        assert_eq!(g.spring_loading.delay(), None);
+        assert_eq!(g.select_toggles, SelectToggles::Always);
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        Config::save_general(&file, &GeneralPrefs::default(), g).unwrap();
+        assert_eq!(&Config::load(&file).0.general, g);
+
+        let (_, problem) = Config::parse("[behaviour]\ndrop = \"copy\"\n");
+        assert_eq!(
+            problem.unwrap().0,
+            "config.toml: behaviour.drop must be \"menu\", \"move\" or \"auto\""
+        );
     }
 
     #[test]

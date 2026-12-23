@@ -208,6 +208,12 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("PreviousTab", Some((Tabs, "Previous tab"))),
     ("MoveTabLeft", Some((Tabs, "Move the tab left"))),
     ("MoveTabRight", Some((Tabs, "Move the tab right"))),
+    ("DuplicateTab", Some((Tabs, "Duplicate tab"))),
+    (
+        "MoveTabToNewWindow",
+        Some((Tabs, "Move the tab to a new window")),
+    ),
+    ("MergeAllWindows", Some((Tabs, "Merge all windows"))),
     ("NewWindow", Some((Tabs, "New window"))),
     ("Quit", Some((Tabs, "Quit"))),
     ("ToggleSplit", Some((Tabs, "Split view"))),

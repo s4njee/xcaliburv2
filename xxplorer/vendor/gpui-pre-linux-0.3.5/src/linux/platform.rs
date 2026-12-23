@@ -1374,8 +1374,45 @@ async fn await_idle_sleep_prevention(
     }
 }
 
+/// xxplorer patch: what a dropped `text/uri-list` holds. GPUI passes on files only, so links
+/// dragged from a browser are handed to the app as `ExternalPaths` entries that can never be a
+/// file's: the link itself, which isn't absolute. xxplorer reads them back with
+/// `xx_sys::link_dnd::from_paths`. A list with files in it gives only those.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(crate) fn dropped_paths(list: &str) -> smallvec::SmallVec<[PathBuf; 2]> {
+    let urls: Vec<url::Url> = list
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| url::Url::parse(line.trim()).ok())
+        .collect();
+    let files: smallvec::SmallVec<[PathBuf; 2]> =
+        urls.iter().filter_map(|url| url.to_file_path().ok()).collect();
+    if !files.is_empty() {
+        return files;
+    }
+    urls.iter()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map(|url| PathBuf::from(url.as_str()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn dropped_links_are_kept_when_there_are_no_files() {
+        let paths = |list| super::dropped_paths(list).into_vec();
+        assert_eq!(
+            paths("# from a browser\r\nhttps://a.org/x.iso\r\n"),
+            [std::path::PathBuf::from("https://a.org/x.iso")]
+        );
+        assert_eq!(
+            paths("file:///tmp/a%20b\r\nhttps://a.org/x\r\n"),
+            [std::path::PathBuf::from("/tmp/a b")]
+        );
+        assert!(paths("mailto:me@a.org\r\nnot a link").is_empty());
+    }
+
     use super::*;
     use gpui::{Point, px};
 

@@ -463,6 +463,13 @@ struct GeneralControls {
     typing: Entity<Select>,
     rename: Entity<Select>,
     rename_select: Entity<Select>,
+    drop: Entity<Select>,
+    spring_loading: Entity<Select>,
+    select_toggles: Entity<Select>,
+    permissions: Entity<Select>,
+    new_window_size: Entity<Select>,
+    title_full_path: Entity<Switch>,
+    location_editable: Entity<Switch>,
     /// The view for folders with none of their own (S16).
     new_mode: Entity<Select>,
     new_icon_size: Entity<Select>,
@@ -486,6 +493,15 @@ struct GeneralControls {
     folders_first: Entity<Switch>,
     zfs_datasets: Entity<Switch>,
     usage_bars: Entity<Switch>,
+    date_format: Entity<Select>,
+    clock: Entity<Select>,
+    record_recent: Entity<Switch>,
+    search_in: Entity<Select>,
+    search_contents: Entity<Switch>,
+    search_hidden: Entity<Select>,
+    search_exclude: Entity<mkit::text_field::TextField>,
+    /// The pending save of `search_exclude`, replaced on each keystroke.
+    search_exclude_apply: Rc<std::cell::RefCell<Option<gpui::Task<()>>>>,
     system_mounts: Entity<Switch>,
     empty_drives: Entity<Switch>,
     cloud_section: Entity<Switch>,
@@ -535,6 +551,16 @@ fn level_token(level: u8) -> &'static str {
     const LEVELS: [&str; 9] = ["0", "1", "2", "3", "4", "5", "6", "7", "8"];
     LEVELS[(level as usize).min(LEVELS.len() - 1)]
 }
+
+/// The date formats offered besides the region's (S6), with 1 December 2026 in each.
+const DATE_FORMATS: [(&str, &str); 6] = [
+    ("iso", "2026-12-01"),
+    ("%d/%m/%Y", "01/12/2026"),
+    ("%m/%d/%Y", "12/01/2026"),
+    ("%d.%m.%Y", "01.12.2026"),
+    ("%-d %b %Y", "1 Dec 2026"),
+    ("%a %-d %b %Y", "Tue 1 Dec 2026"),
+];
 
 impl GeneralControls {
     fn new(prefs: &GeneralPrefs, cx: &mut Context<SettingsPane>) -> Self {
@@ -660,6 +686,61 @@ impl GeneralControls {
                 prefs.rename.token(),
                 cx,
             ),
+            drop: select(
+                "Dropping items",
+                &[
+                    ("menu", "Asks what to do"),
+                    ("move", "Moves them"),
+                    ("auto", "Moves on the same disk, copies to another"),
+                ],
+                prefs.drop.token(),
+                cx,
+            ),
+            spring_loading: select(
+                "Folders open while dragging",
+                &[
+                    ("off", "Never"),
+                    ("short", "After a short rest"),
+                    ("normal", "After a moment"),
+                    ("long", "After a long rest"),
+                ],
+                prefs.spring_loading.token(),
+                cx,
+            ),
+            select_toggles: select(
+                "Check marks",
+                &[
+                    ("single-click", "When a single click opens"),
+                    ("always", "Always"),
+                    ("never", "Never"),
+                ],
+                prefs.select_toggles.token(),
+                cx,
+            ),
+            permissions: select(
+                "Permissions",
+                &[
+                    ("symbolic", "drwxr-xr-x"),
+                    ("numeric", "755"),
+                    ("combined", "drwxr-xr-x 755"),
+                ],
+                prefs.permissions.token(),
+                cx,
+            ),
+            new_window_size: select(
+                "New windows",
+                &[
+                    ("last", "The size of the last one"),
+                    ("default", "The standard size"),
+                ],
+                prefs.new_window_size.token(),
+                cx,
+            ),
+            title_full_path: cx
+                .new(|_| Switch::controlled("Full path in the title", prefs.title_full_path)),
+            location_editable: cx.new(|_| {
+                Switch::controlled("Location bar always editable", prefs.location_editable)
+            }),
             rename_select: select(
                 "Renaming selects",
                 &[
@@ -709,6 +790,57 @@ impl GeneralControls {
             cloud_section: cx
                 .new(|_| Switch::controlled("Show cloud folders", prefs.cloud_section)),
             zfs_datasets: cx.new(|_| Switch::controlled("Show ZFS datasets", prefs.zfs_datasets)),
+            date_format: {
+                let mut formats = vec![("locale", "As your region writes them")];
+                formats.extend(DATE_FORMATS);
+                let own = prefs.date_format.token();
+                if !formats.iter().any(|(id, _)| *id == own) {
+                    // A pattern written in config.toml: shown as itself.
+                    formats.push((&own, &own));
+                }
+                select("Date format", &formats, &own, cx)
+            },
+            clock: select(
+                "Clock",
+                &[
+                    ("locale", "Your region\u{2019}s clock"),
+                    ("24-hour", "24-hour clock"),
+                    ("12-hour", "12-hour clock"),
+                ],
+                prefs.clock.token(),
+                cx,
+            ),
+            search_in: select(
+                "Look in",
+                &[
+                    ("here", "The folder that is open"),
+                    ("everywhere", pick("The home folder", "This Mac")),
+                ],
+                prefs.search_in.token(),
+                cx,
+            ),
+            search_contents: cx
+                .new(|_| Switch::controlled("Look inside files too", prefs.search_contents)),
+            search_hidden: select(
+                "Hidden items",
+                &[
+                    ("follow-view", "Hidden items as the folder shows them"),
+                    ("include", "Include hidden items"),
+                    ("exclude", "Leave out hidden items"),
+                ],
+                prefs.search_hidden.token(),
+                cx,
+            ),
+            search_exclude: cx.new(|cx| {
+                let mut field = mkit::text_field::TextField::new(cx)
+                    .with_label("Pass over")
+                    .with_placeholder("node_modules, *.o");
+                field.set_value(prefs.search_exclude.join(", "), cx);
+                field
+            }),
+            search_exclude_apply: Rc::default(),
+            record_recent: cx
+                .new(|_| Switch::controlled("Remember what I open", prefs.record_recent)),
             usage_bars: cx
                 .new(|_| Switch::controlled("Show how full drives are", prefs.usage_bars)),
             system_mounts: cx
@@ -877,7 +1009,49 @@ impl GeneralControls {
                 p.locations_servers = on
             }),
             switch(&self.zfs_datasets, cx, |p, on| p.zfs_datasets = on),
+            switch(&self.record_recent, cx, |p, on| p.record_recent = on),
+            switch(&self.search_contents, cx, |p, on| p.search_contents = on),
+            select(&self.search_in, cx, |p, v| {
+                word(&mut p.search_in, xx_core::config::SearchIn::from_token(v))
+            }),
+            select(&self.search_hidden, cx, |p, v| {
+                word(
+                    &mut p.search_hidden,
+                    xx_core::config::SearchHidden::from_token(v),
+                )
+            }),
+            // Saved a moment after typing stops.
+            cx.subscribe(&self.search_exclude, {
+                let pending = self.search_exclude_apply.clone();
+                move |_, field, _: &mkit::text_field::InputChanged, cx| {
+                    let globs = split_patterns(field.read(cx).text());
+                    let done = pending.clone();
+                    *pending.borrow_mut() = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(600))
+                            .await;
+                        this.update(cx, |this, cx| {
+                            this.pick_general(|p| p.search_exclude = globs, cx);
+                        })
+                        .ok();
+                        done.borrow_mut().take();
+                    }));
+                }
+            }),
+            select(&self.date_format, cx, |p, v| {
+                word(
+                    &mut p.date_format,
+                    xx_core::config::DatePattern::from_token(v),
+                )
+            }),
+            select(&self.clock, cx, |p, v| {
+                word(&mut p.clock, xx_core::config::Clock::from_token(v))
+            }),
             switch(&self.usage_bars, cx, |p, on| p.usage_bars = on),
+            switch(&self.title_full_path, cx, |p, on| p.title_full_path = on),
+            switch(&self.location_editable, cx, |p, on| {
+                p.location_editable = on
+            }),
             switch(&self.system_mounts, cx, |p, on| p.system_mounts = on),
             switch(&self.empty_drives, cx, |p, on| p.empty_drives = on),
             switch(&self.companion_files, cx, |p, on| p.companion_files = on),
@@ -940,6 +1114,33 @@ impl GeneralControls {
             }),
             select(&self.rename, cx, |p, v| {
                 word(&mut p.rename, xx_core::config::RenameStyle::from_token(v))
+            }),
+            select(&self.drop, cx, |p, v| {
+                word(&mut p.drop, xx_core::config::DropAction::from_token(v))
+            }),
+            select(&self.spring_loading, cx, |p, v| {
+                word(
+                    &mut p.spring_loading,
+                    xx_core::config::SpringLoading::from_token(v),
+                )
+            }),
+            select(&self.select_toggles, cx, |p, v| {
+                word(
+                    &mut p.select_toggles,
+                    xx_core::config::SelectToggles::from_token(v),
+                )
+            }),
+            select(&self.permissions, cx, |p, v| {
+                word(
+                    &mut p.permissions,
+                    xx_core::config::PermissionStyle::from_token(v),
+                )
+            }),
+            select(&self.new_window_size, cx, |p, v| {
+                word(
+                    &mut p.new_window_size,
+                    xx_core::config::NewWindowSize::from_token(v),
+                )
             }),
             select(&self.rename_select, cx, |p, v| {
                 word(
@@ -1057,7 +1258,19 @@ impl GeneralControls {
 
     /// Show what `config.toml` says after a hand edit.
     fn show(&self, prefs: &GeneralPrefs, cx: &mut Context<SettingsPane>) {
+        let date_format = prefs.date_format.token();
+        // Not while it is being typed in.
+        let typed = split_patterns(self.search_exclude.read(cx).text());
+        if typed != prefs.search_exclude && self.search_exclude_apply.borrow().is_none() {
+            let text = prefs.search_exclude.join(", ");
+            self.search_exclude
+                .update(cx, |field, cx| field.set_value(&text, cx));
+        }
         for (select, token) in [
+            (&self.search_in, prefs.search_in.token()),
+            (&self.search_hidden, prefs.search_hidden.token()),
+            (&self.date_format, date_format.as_str()),
+            (&self.clock, prefs.clock.token()),
             (&self.startup, startup_id(&prefs.startup)),
             (&self.typing, prefs.typing.token()),
             (&self.rename, prefs.rename.token()),
@@ -1066,6 +1279,11 @@ impl GeneralControls {
             (&self.new_list_size, level_token(prefs.default_list_zoom)),
             (&self.icon_lines, level_token(prefs.icon_label_lines)),
             (&self.rename_select, prefs.rename_select.token()),
+            (&self.drop, prefs.drop.token()),
+            (&self.spring_loading, prefs.spring_loading.token()),
+            (&self.select_toggles, prefs.select_toggles.token()),
+            (&self.permissions, prefs.permissions.token()),
+            (&self.new_window_size, prefs.new_window_size.token()),
             (&self.search_index, prefs.search_index.token()),
             (&self.external_open, prefs.external_open.token()),
             (&self.tab_bar, prefs.tab_bar.token()),
@@ -1098,6 +1316,10 @@ impl GeneralControls {
             (&self.locations_servers, prefs.locations_servers),
             (&self.zfs_datasets, prefs.zfs_datasets),
             (&self.usage_bars, prefs.usage_bars),
+            (&self.record_recent, prefs.record_recent),
+            (&self.search_contents, prefs.search_contents),
+            (&self.title_full_path, prefs.title_full_path),
+            (&self.location_editable, prefs.location_editable),
             (&self.system_mounts, prefs.system_mounts),
             (&self.empty_drives, prefs.empty_drives),
             (&self.companion_files, prefs.companion_files),
@@ -3135,6 +3357,39 @@ impl SettingsPane {
             )
             .row(
                 Row::new(
+                    "Check marks",
+                    div()
+                        .debug_selector(|| "settings-select-toggles".into())
+                        .child(self.general.select_toggles.clone()),
+                )
+                .description("On an item\u{2019}s icon: click one to select or deselect the item."),
+            )
+            .row(
+                Row::new(
+                    "Drag and drop",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-drop".into())
+                                .child(self.general.drop.clone()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-spring".into())
+                                .child(self.general.spring_loading.clone()),
+                        ),
+                )
+                .description(pick(
+                    "With no key held; Ctrl copies, Shift moves. Items from other apps are copied. Below: when folders open under a drag.",
+                    "With no key held; ⌃ copies, ⇧ moves. Items from other apps are copied. Below: when folders open under a drag.",
+                ))
+                .also("spring loading"),
+            )
+            .row(
+                Row::new(
                     "Tooltips",
                     div()
                         .debug_selector(|| "settings-tooltips".into())
@@ -3209,6 +3464,25 @@ impl SettingsPane {
                     }
                     SearchIndex::Walk => "Always looks through the folder itself.",
                 }),
+            )
+            .row(
+                Row::new(
+                    "Searches",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .debug_selector(|| "settings-search-defaults".into())
+                        .child(self.general.search_in.clone())
+                        .child(self.general.search_contents.clone())
+                        .child(self.general.search_hidden.clone())
+                        .child(self.general.search_exclude.clone()),
+                )
+                .description(
+                    "How a new search starts; its Options menu changes them for the pane. \
+                     Names to pass over are comma-separated, like node_modules or *.o.",
+                )
+                .also("search scope content hidden exclude skip ignore"),
             )
             .row(
                 Row::new(
@@ -3333,6 +3607,29 @@ impl SettingsPane {
                 )
                 .description("Where a folder opens when another app or a second xxplorer asks."),
             )
+            .row(
+                Row::new(
+                    "Windows",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(row(
+                            "settings-new-window-size",
+                            g.new_window_size.clone().into_any_element(),
+                        ))
+                        .child(row(
+                            "settings-title-path",
+                            g.title_full_path.clone().into_any_element(),
+                        ))
+                        .child(row(
+                            "settings-location-editable",
+                            g.location_editable.clone().into_any_element(),
+                        )),
+                )
+                .description("Windows reopened from last time keep the size they had."),
+            )
+            .row(self.recent_row(cx))
             .row(Row::new(
                 "Tab bar",
                 row("settings-tab-bar", g.tab_bar.clone().into_any_element()),
@@ -3753,6 +4050,64 @@ impl SettingsPane {
         ))
     }
 
+    /// S36: whether folders and files are remembered, and forgetting those that are.
+    fn recent_row(&self, cx: &Context<Self>) -> Row {
+        let this = cx.entity().downgrade();
+        Row::new(
+            pick("Recent items", "Recent Items"),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .debug_selector(|| "settings-record-recent".into())
+                        .child(self.general.record_recent.clone()),
+                )
+                .child(
+                    div().flex().child(
+                        Button::new(pick("Forget them…", "Forget Them…"))
+                            .id(64)
+                            .variant(Variant::Outline)
+                            .on_click(move |_, window, cx| {
+                                let _ = this.update(cx, |_, cx| Self::forget_recent(window, cx));
+                            }),
+                    ),
+                ),
+        )
+        .description(pick(
+            "The folders you visit, for the command palette and Frequent folders. Recent files come from other apps, which keep their own lists.",
+            "The folders you visit, and the files you open from here, which the Mac lists as recent. Other apps keep their own lists.",
+        ))
+        .also("privacy history clear")
+    }
+
+    fn forget_recent(window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Forget the folders and files xxplorer remembers?",
+            Some(
+                "Only what xxplorer recorded. The files stay, and so do other apps\u{2019} lists.",
+            ),
+            &["Forget Them", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            cx.update(|cx| {
+                #[cfg(all(target_os = "macos", not(test)))]
+                xx_sys::activation::forget_recent();
+                if let Err(error) = crate::visits::clear(cx) {
+                    tracing::warn!("forgetting visited folders: {error}");
+                }
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+
     fn render_view(&self, cx: &Context<Self>) -> impl IntoElement {
         // An example in the session's own date format: an hour ago.
         let now = xx_core::dates::now();
@@ -3779,8 +4134,24 @@ impl SettingsPane {
                 Row::new(
                     "Dates",
                     div()
-                        .debug_selector(|| "settings-dates".into())
-                        .child(self.dates.clone()),
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-dates".into())
+                                .child(self.dates.clone()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-date-format".into())
+                                .child(self.general.date_format.clone()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-clock".into())
+                                .child(self.general.clock.clone()),
+                        ),
                 )
                 .description(description),
             )
@@ -3830,6 +4201,15 @@ impl SettingsPane {
                         .child(self.general.folder_size.clone()),
                 )
                 .description("In the Size column and under icons, worked out in the background."),
+            )
+            .row(
+                Row::new(
+                    "Permissions",
+                    div()
+                        .debug_selector(|| "settings-permissions".into())
+                        .child(self.general.permissions.clone()),
+                )
+                .description("In the list, the preview pane and Properties."),
             )
             .when(cfg!(not(target_os = "macos")), |form| {
                 form.row(
