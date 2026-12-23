@@ -10,9 +10,13 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
-use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
+use zstd::zstd_safe::{self, zstd_sys};
 
 /// The magic number of the skippable frame that holds the seek table.
 pub(crate) const SKIPPABLE_MAGIC: u32 = 0x184D_2A5E;
@@ -95,12 +99,122 @@ impl ZstdSeekIndex {
     }
 }
 
-/// A zstd compressor for one frame, with the content checksum on, so that
+/// A zstd compressor for whole frames, with the content checksum on, so that
 /// every frame checks itself when decoded.
-fn compressor(level: i32) -> io::Result<zstd::bulk::Compressor<'static>> {
-    let mut compressor = zstd::bulk::Compressor::new(level)?;
-    compressor.set_parameter(zstd::stream::raw::CParameter::ChecksumFlag(true))?;
-    Ok(compressor)
+struct Compressor {
+    context: NonNull<zstd_sys::ZSTD_CCtx>,
+    /// How much of a frame zstd takes between two checks.
+    piece: usize,
+}
+
+// SAFETY: a context may be used from any thread, by one at a time, which `&mut self` ensures.
+unsafe impl Send for Compressor {}
+
+impl Compressor {
+    fn new(level: i32) -> io::Result<Self> {
+        // SAFETY: it has no preconditions, and returns null when there is no memory.
+        let context = NonNull::new(unsafe { zstd_sys::ZSTD_createCCtx() })
+            .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
+        // Tens of milliseconds of work at the slowest level of each group, where a whole frame can
+        // take most of a minute. The fast levels get through their frames in that time. In one
+        // piece a frame is up to 0.3% smaller, because zstd then splits its blocks anywhere.
+        let piece = match level {
+            ..=5 => usize::MAX,
+            6..=12 => 1 << 20,
+            _ => 128 << 10,
+        };
+        let compressor = Self { context, piece };
+        for (parameter, value) in [
+            (zstd_sys::ZSTD_cParameter::ZSTD_c_compressionLevel, level),
+            (zstd_sys::ZSTD_cParameter::ZSTD_c_checksumFlag, 1),
+            // ZSTD_c_stableInBuffer: zstd reads the frame where it is. Otherwise it copies every
+            // piece, which costs up to a tenth of the time and makes the output larger.
+            (zstd_sys::ZSTD_cParameter::ZSTD_c_experimentalParam9, 1),
+        ] {
+            // SAFETY: the context is valid until drop.
+            check_code(unsafe {
+                zstd_sys::ZSTD_CCtx_setParameter(compressor.context.as_ptr(), parameter, value)
+            })?;
+        }
+        Ok(compressor)
+    }
+
+    /// Compress `input` as one frame, asking `check` between pieces whether to go on.
+    fn compress(
+        &mut self,
+        input: &[u8],
+        mut check: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<Vec<u8>> {
+        let context = self.context.as_ptr();
+        // SAFETY: the context is valid. The reset also ends a frame that was given up before, with
+        // the reference to its input.
+        unsafe {
+            check_code(zstd_sys::ZSTD_CCtx_reset(
+                context,
+                zstd_sys::ZSTD_ResetDirective::ZSTD_reset_session_only,
+            ))?;
+            check_code(zstd_sys::ZSTD_CCtx_setPledgedSrcSize(
+                context,
+                input.len() as u64,
+            ))?;
+        }
+        // Room for any result, so zstd never has to wait for more.
+        // SAFETY: it only computes a number.
+        let bound = check_code(unsafe { zstd_sys::ZSTD_compressBound(input.len()) })?;
+        let mut compressed = Vec::<u8>::with_capacity(bound);
+        let mut output = zstd_sys::ZSTD_outBuffer {
+            dst: compressed.as_mut_ptr().cast(),
+            size: compressed.capacity(),
+            pos: 0,
+        };
+        let mut source = zstd_sys::ZSTD_inBuffer {
+            src: input.as_ptr().cast(),
+            size: 0,
+            pos: 0,
+        };
+        loop {
+            check()?;
+            source.size = input.len().min(source.pos.saturating_add(self.piece));
+            let last = source.size == input.len();
+            let directive = if last {
+                zstd_sys::ZSTD_EndDirective::ZSTD_e_end
+            } else {
+                zstd_sys::ZSTD_EndDirective::ZSTD_e_continue
+            };
+            let before = (source.pos, output.pos);
+            // SAFETY: both buffers are valid for their sizes. The input stays borrowed, unchanged
+            // and in place until the frame ends or the next reset, and only its size grows, as
+            // ZSTD_c_stableInBuffer asks. Dropping the context does not read it.
+            let left = check_code(unsafe {
+                zstd_sys::ZSTD_compressStream2(context, &mut output, &mut source, directive)
+            })?;
+            if last && left == 0 {
+                break;
+            }
+            if before == (source.pos, output.pos) {
+                return Err(io::Error::other("zstd made no progress on a frame"));
+            }
+        }
+        // SAFETY: zstd wrote the first `pos` bytes, within the capacity.
+        unsafe { compressed.set_len(output.pos) };
+        Ok(compressed)
+    }
+}
+
+impl Drop for Compressor {
+    fn drop(&mut self) {
+        // SAFETY: created by ZSTD_createCCtx, and not used after this.
+        unsafe { zstd_sys::ZSTD_freeCCtx(self.context.as_ptr()) };
+    }
+}
+
+fn check_code(code: usize) -> io::Result<usize> {
+    // SAFETY: it only looks at the number.
+    if unsafe { zstd_sys::ZSTD_isError(code) } == 0 {
+        Ok(code)
+    } else {
+        Err(io::Error::other(zstd_safe::get_error_name(code)))
+    }
 }
 
 /// A frame's input, numbered in order.
@@ -112,6 +226,8 @@ type Done = (u64, io::Result<Vec<u8>>, usize);
 struct Pool {
     jobs: Option<SyncSender<Job>>,
     done: Receiver<Done>,
+    /// Set when the frames are no longer wanted.
+    given_up: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
     /// Frames sent, and frames written.
     sent: u64,
@@ -127,11 +243,13 @@ impl Pool {
         let (jobs, queue) = sync_channel::<Job>(threads);
         let (finished, done) = channel::<Done>();
         let queue = Arc::new(Mutex::new(queue));
+        let given_up = Arc::new(AtomicBool::new(false));
         let mut workers = Vec::with_capacity(threads);
         for _ in 0..threads {
             let queue = Arc::clone(&queue);
             let finished = finished.clone();
-            let mut local = compressor(level)?;
+            let given_up = Arc::clone(&given_up);
+            let mut local = Compressor::new(level)?;
             let worker = thread::Builder::new()
                 .name("xc-zstd-frame".into())
                 .spawn(move || {
@@ -140,7 +258,12 @@ impl Pool {
                         let Ok(Ok((number, input))) = job else {
                             return;
                         };
-                        let compressed = local.compress(&input);
+                        let compressed = local.compress(&input, || {
+                            if given_up.load(Ordering::Relaxed) {
+                                return Err(io::Error::other("the frame is no longer wanted"));
+                            }
+                            Ok(())
+                        });
                         if finished.send((number, compressed, input.len())).is_err() {
                             return;
                         }
@@ -151,6 +274,7 @@ impl Pool {
         Ok(Self {
             jobs: Some(jobs),
             done,
+            given_up,
             workers,
             sent: 0,
             written: 0,
@@ -161,17 +285,27 @@ impl Pool {
         })
     }
 
-    /// Wait for one more frame to come back.
+    /// Wait for one more frame to come back, or for the job to be cancelled.
     fn receive(&mut self) -> io::Result<()> {
-        let (number, compressed, input) = self
-            .done
-            .recv()
-            .map_err(|_| io::Error::other("a zstd compression thread stopped unexpectedly"))?;
+        let (number, compressed, input) = loop {
+            crate::check_interrupt()?;
+            match self.done.recv_timeout(Duration::from_millis(20)) {
+                Ok(done) => break done,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other(
+                        "a zstd compression thread stopped unexpectedly",
+                    ));
+                }
+            }
+        };
         self.waiting.insert(number, (compressed?, input));
         Ok(())
     }
 
+    /// End the threads. Frames that have not come back are given up.
     fn stop(&mut self) {
+        self.given_up.store(true, Ordering::Relaxed);
         self.jobs = None;
         for worker in self.workers.drain(..) {
             let _ = worker.join();
@@ -187,7 +321,7 @@ impl Drop for Pool {
 
 /// How frames are compressed: here, or on threads.
 enum Compress {
-    Here(Box<zstd::bulk::Compressor<'static>>),
+    Here(Box<Compressor>),
     Threads(Pool),
 }
 
@@ -221,7 +355,7 @@ impl<W: Write> Writer<W> {
         let compress = if threads > 1 {
             Compress::Threads(Pool::new(threads, level)?)
         } else {
-            Compress::Here(Box::new(compressor(level)?))
+            Compress::Here(Box::new(Compressor::new(level)?))
         };
         Ok(Self {
             output,
@@ -263,7 +397,7 @@ impl<W: Write> Writer<W> {
     fn cut(&mut self, input: Vec<u8>) -> io::Result<()> {
         match &mut self.compress {
             Compress::Here(compressor) => {
-                let compressed = compressor.compress(&input)?;
+                let compressed = compressor.compress(&input, crate::check_interrupt)?;
                 Self::put(&mut self.output, &mut self.frames, &compressed, input.len())
             }
             Compress::Threads(pool) => {
