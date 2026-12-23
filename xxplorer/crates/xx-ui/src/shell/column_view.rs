@@ -383,7 +383,7 @@ impl Shell {
                     .text_color(p.text_muted)
                     .child(if self.listing.loading {
                         "Loading…"
-                    } else if !self.listing.filter().is_empty() {
+                    } else if self.listing.is_filtered() {
                         "No items match the filter"
                     } else {
                         "Empty folder"

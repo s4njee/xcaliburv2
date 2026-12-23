@@ -518,19 +518,28 @@ fn image_info_in_stage(
     control: &JobControl,
     timeout: Duration,
 ) -> Result<ImageSourceInfo> {
-    let program = tools
-        .vipsheader
-        .as_ref()
-        .context("Install vipsheader (libvips-tools) to read image dimensions")?;
+    let mut command = if let Some(program) = &tools.vipsheader {
+        let mut command = Command::new(program);
+        command
+            .env("VIPS_BLOCK_UNTRUSTED", "1")
+            .env("VIPS_MAX_COORD", "32768")
+            .args(["-a", "./input[fail-on=truncated]"]);
+        command
+    } else {
+        // The ImageIO helper prints the same names.
+        let helper = tools
+            .imageio
+            .as_ref()
+            .context("Install vipsheader (libvips-tools) to read image dimensions")?;
+        let mut command = Command::new(helper);
+        command.args(["--probe", "input"]);
+        command
+    };
     let mut dims = (None, None);
     let mut orientation = 1u8;
     let mut dates = [None; 3];
     let capture = supervise(
-        Command::new(program)
-            .current_dir(stage)
-            .env("VIPS_BLOCK_UNTRUSTED", "1")
-            .env("VIPS_MAX_COORD", "32768")
-            .args(["-a", "./input[fail-on=truncated]"]),
+        command.current_dir(stage),
         control,
         Deadline::Wall(timeout),
         true,

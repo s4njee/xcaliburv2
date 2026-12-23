@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! xx-imageio --formats
+//! xx-imageio --probe SRC
 //! xx-imageio --in SRC --out DEST --format jpg|heic|avif|png|tiff [--quality 0.80]
 //!            [--longest PX] [--exif] [--gps] [--xmp] [--thumbnail]
 //! ```
@@ -11,7 +12,8 @@
 //! Pixels are turned upright, so the copy's orientation tag is always 1. Metadata is dropped
 //! unless asked for: `--exif` keeps the camera's EXIF and TIFF tags, `--gps` the location,
 //! `--xmp` the IPTC captions and keywords, `--thumbnail` an embedded preview. The colour profile
-//! always stays. Exit status 0 means DEST was written; anything else is explained on stderr.
+//! always stays. `--probe` prints the size, orientation and dates under the names `vipsheader`
+//! uses. Exit status 0 means DEST was written; anything else is explained on stderr.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -34,6 +36,12 @@ mod mac {
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
     use std::ptr::{self, NonNull};
+
+    /// The largest side, as `VIPS_MAX_COORD` is for libvips.
+    const MAX_SIDE: i64 = 32_768;
+    /// ImageIO holds the whole picture in memory, at 4 bytes or more a pixel. The largest
+    /// cameras make 200 megapixels.
+    const MAX_PIXELS: i64 = 500_000_000;
 
     type CFTypeRef = *const c_void;
     type CFIndex = isize;
@@ -90,6 +98,9 @@ mod mac {
         static kCGImagePropertyDPIHeight: CFTypeRef;
         static kCGImagePropertyExifDictionary: CFTypeRef;
         static kCGImagePropertyExifAuxDictionary: CFTypeRef;
+        static kCGImagePropertyExifDateTimeOriginal: CFTypeRef;
+        static kCGImagePropertyExifDateTimeDigitized: CFTypeRef;
+        static kCGImagePropertyTIFFDateTime: CFTypeRef;
         static kCGImagePropertyTIFFDictionary: CFTypeRef;
         static kCGImagePropertyTIFFOrientation: CFTypeRef;
         static kCGImagePropertyGPSDictionary: CFTypeRef;
@@ -241,7 +252,82 @@ mod mac {
             formats();
             return Ok(());
         }
+        if let [flag, path] = args
+            && flag == "--probe"
+        {
+            return probe(Path::new(path));
+        }
         convert(&parse(args)?)
+    }
+
+    fn text_of(string: CFTypeRef) -> Option<String> {
+        let mut buf = [0 as c_char; 128];
+        // SAFETY: string is a live CFString; buf has room for the C string.
+        let ok =
+            unsafe { CFStringGetCString(string, buf.as_mut_ptr(), buf.len() as CFIndex, UTF8) };
+        // SAFETY: CFStringGetCString wrote a NUL-terminated string.
+        ok.then(|| unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) })
+            .map(|text| text.to_string_lossy().into_owned())
+    }
+
+    /// The first image's properties. Nothing is decoded.
+    fn open(path: &Path) -> Result<(Cf, Cf), String> {
+        let input = url(path)?;
+        // SAFETY: input is a live CFURL; no options.
+        let source = Cf::new(unsafe { CGImageSourceCreateWithURL(input.get(), ptr::null()) })
+            .ok_or("macOS can't read this file")?;
+        // SAFETY: source is live.
+        if unsafe { CGImageSourceGetCount(source.get()) } == 0 {
+            return Err("macOS can't read an image in this file".into());
+        }
+        // SAFETY: source is live and holds image 0.
+        let properties =
+            Cf::new(unsafe { CGImageSourceCopyPropertiesAtIndex(source.get(), 0, ptr::null()) })
+                .ok_or("this image has no properties")?;
+        Ok((source, properties))
+    }
+
+    fn probe(path: &Path) -> Result<(), String> {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        let (_source, properties) = open(&cwd.join(path))?;
+        // SAFETY: framework constants, live for the process; the dictionaries are borrowed from
+        // `properties`, which outlives them.
+        unsafe {
+            for (name, key) in [
+                ("width", kCGImagePropertyPixelWidth),
+                ("height", kCGImagePropertyPixelHeight),
+                ("orientation", kCGImagePropertyOrientation),
+            ] {
+                if let Some(number) = lookup(&properties, key).and_then(integer_of) {
+                    println!("{name}: {number}");
+                }
+            }
+            for (name, group, key) in [
+                (
+                    "exif-ifd2-DateTimeOriginal",
+                    kCGImagePropertyExifDictionary,
+                    kCGImagePropertyExifDateTimeOriginal,
+                ),
+                (
+                    "exif-ifd2-DateTimeDigitized",
+                    kCGImagePropertyExifDictionary,
+                    kCGImagePropertyExifDateTimeDigitized,
+                ),
+                (
+                    "exif-ifd0-DateTime",
+                    kCGImagePropertyTIFFDictionary,
+                    kCGImagePropertyTIFFDateTime,
+                ),
+            ] {
+                if let Some(date) = lookup(&properties, group)
+                    .and_then(|group| lookup_raw(group, key))
+                    .and_then(text_of)
+                {
+                    println!("{name}: {date}");
+                }
+            }
+        }
+        Ok(())
     }
 
     fn formats() {
@@ -252,23 +338,9 @@ mod mac {
         // SAFETY: list is a live CFArray.
         let count = unsafe { CFArrayGetCount(list.get()) };
         for index in 0..count {
-            let mut buf = [0 as c_char; 128];
-            // SAFETY: index is in range; buf has room for the C string.
-            let ok = unsafe {
-                CFStringGetCString(
-                    CFArrayGetValueAtIndex(list.get(), index),
-                    buf.as_mut_ptr(),
-                    buf.len() as CFIndex,
-                    UTF8,
-                )
-            };
-            if !ok {
-                continue;
-            }
-            // SAFETY: CFStringGetCString wrote a NUL-terminated string.
-            let uti = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
-            if let Some((extension, _)) = TYPES.iter().find(|(_, t)| t.as_bytes() == uti.to_bytes())
-            {
+            // SAFETY: index is in range.
+            let uti = text_of(unsafe { CFArrayGetValueAtIndex(list.get(), index) });
+            if let Some((extension, _)) = TYPES.iter().find(|(_, t)| uti.as_deref() == Some(t)) {
                 println!("{extension}");
             }
         }
@@ -344,18 +416,7 @@ mod mac {
     }
 
     fn convert(request: &Request) -> Result<(), String> {
-        let input = url(&request.input)?;
-        // SAFETY: input is a live CFURL; no options.
-        let source = Cf::new(unsafe { CGImageSourceCreateWithURL(input.get(), ptr::null()) })
-            .ok_or("macOS can't read this file")?;
-        // SAFETY: source is live.
-        if unsafe { CGImageSourceGetCount(source.get()) } == 0 {
-            return Err("macOS can't read an image in this file".into());
-        }
-        // SAFETY: source is live and holds image 0.
-        let properties =
-            Cf::new(unsafe { CGImageSourceCopyPropertiesAtIndex(source.get(), 0, ptr::null()) })
-                .ok_or("this image has no properties")?;
+        let (source, properties) = open(&request.input)?;
         // SAFETY (all `kCG…` and `kCF…` statics below): framework constants, live for the process.
         let (width, height, orientation) = unsafe {
             (
@@ -366,10 +427,14 @@ mod mac {
                     .unwrap_or(1),
             )
         };
-        let full = width
-            .zip(height)
-            .map(|(w, h)| w.max(h))
-            .ok_or("this image has no size")?;
+        let (width, height) = width.zip(height).ok_or("this image has no size")?;
+        // Checked before anything is decoded: a small file can claim any size (CV-1201).
+        if width.max(height) > MAX_SIDE || width.saturating_mul(height) > MAX_PIXELS {
+            return Err(format!(
+                "this image says it is {width} × {height} pixels, which is too large to convert"
+            ));
+        }
+        let full = width.max(height);
         let image = if request.longest.is_none_or(|edge| edge >= full) && orientation == 1 {
             // Already upright and wanted whole: decode it as it is, keeping its depth.
             // SAFETY: source is live and holds image 0.

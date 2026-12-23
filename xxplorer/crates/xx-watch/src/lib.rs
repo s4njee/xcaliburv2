@@ -94,8 +94,26 @@ impl DirWatcher {
 
     /// Wait until the watches asked for so far are in place (or `timeout` passes).
     pub fn flush(&self, timeout: Duration) -> bool {
+        self.placed().wait(timeout)
+    }
+
+    /// Answers once the watches asked for so far are in place. Whoever reads a watched folder
+    /// waits for it first, on a background thread: what changes between the reading and the
+    /// watch would never be heard of (MAC-T6).
+    pub fn placed(&self) -> Placed {
         let (done, wait) = mpsc::channel();
-        self.requests.send(Request::Flush(done)).is_ok() && wait.recv_timeout(timeout).is_ok()
+        let _ = self.requests.send(Request::Flush(done));
+        Placed(wait)
+    }
+}
+
+/// See [`DirWatcher::placed`].
+pub struct Placed(mpsc::Receiver<()>);
+
+impl Placed {
+    /// False if `timeout` passed first.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        self.0.recv_timeout(timeout).is_ok()
     }
 }
 
