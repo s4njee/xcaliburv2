@@ -14215,6 +14215,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "nix 0.32.0",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

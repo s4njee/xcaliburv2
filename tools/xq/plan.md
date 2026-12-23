@@ -60,6 +60,9 @@ only when it is not shared with the shell that started it, because a `while read
 on a pipe would lose its own input otherwise. xq adds `--progress=json` for jobs on this machine
 only: another may have an older tool. Progress lives in the daemon's memory, not the ledger.
 
+**Done** (phase 6, 2026-12-23): QG-1 to QG-4 and QH-1, QH-2, QH-4, QH-5; QG-5 was there as
+`--queue-host`; QH-3 was dropped. Tried with a stand-in for ssh, not with a second machine.
+
 **Done** (2026-12-23): QA-2's completions, QC-6 (off unless `[pressure]` is set; tried with made-up
 figures only), QI-5 and QI-1 (timeouts are tested with real processes only, not in the simulation).
 
@@ -550,7 +553,11 @@ collected at the end. xq's remote jobs need more:
 - AC: a run's final event (`--progress=json`) says `drained`, `aborted` or `finished`, with the
   number of units left. xq reads that, not the code, when it is there.
 
-**QH-5: Host capacity leases.** M. *(suite: x-hosts, xdis, xq)*
+**QH-5: Host capacity leases.** M. *(suite: x-hosts, xdis, xq)* Done (`x_hosts::leases`) for xdis's
+workers; xdis2's do not read it yet. The worker looks every 2 s and moves itself, so xq sends no
+`SetCores`. A worker has priority 0 and yields to jobs of that priority or a higher one: it goes on
+with fewer cores, which a job cannot. A job of a lower priority waits. Without affinity (macOS)
+cores are counted, not assigned. Moving a worker's CPUs on Linux has not been tried on a machine.
 xq jobs and xdis workers on apollo use the same cores, and neither knows about the other.
 - AC: a small lease table per host (in `$XDG_RUNTIME_DIR/xcalibur/leases.db`, SQLite, by
   x-hosts) records who holds which cores, memory and GPUs, with a pid and an expiry renewed on

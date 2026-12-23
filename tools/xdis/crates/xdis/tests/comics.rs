@@ -78,6 +78,7 @@ impl Env {
             .env("XDIS_TOOL_AVIFENC", self.path().join("avifenc"))
             .env("XDIS_TOOL_AVIFDEC", self.path().join("avifdec"))
             .env("XDIS_TOOL_MAGICK", "/nonexistent/magick")
+            .env("XCAL_LEASES", self.path().join("leases.db"))
             .env_remove("XDIS_FAKE_FAIL")
             .env_remove("XDIS_FAKE_PAD");
         for (k, v) in vars {

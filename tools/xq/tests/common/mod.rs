@@ -45,6 +45,8 @@ impl Queue {
             .env("XDG_RUNTIME_DIR", root.join("run"))
             .env("XCAL_HOSTS", root.join("hosts.toml"))
             .env_remove("XCAL_XQ_LOG_MAX")
+            .env_remove("XCAL_LEASES")
+            .env_remove("XCAL_LEASE")
             .env("NO_COLOR", "1");
         for (k, v) in &self.extra {
             cmd.env(k, v);

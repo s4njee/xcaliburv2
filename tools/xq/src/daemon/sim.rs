@@ -128,6 +128,7 @@ impl World {
                 conditions: Default::default(),
                 retired_ms: 0,
                 strain: Default::default(),
+                share: Default::default(),
                 max_total: 0,
                 shutdown: false,
             },

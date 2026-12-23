@@ -304,6 +304,9 @@ pub fn main(args: WorkerArgs) -> anyhow::Result<u8> {
     let spare = crate::cpus::allowed()
         .map_or(0, |cpus| cpus.len())
         .saturating_sub(slots);
+    // What xq's jobs and others reserved here is theirs (QH-5).
+    let mut share = crate::share::Share::new(slots);
+    let mut next_look = Instant::now();
     let mut queue: VecDeque<(i64, Task)> = VecDeque::new();
     let mut running: HashMap<i64, (i64, CancelToken)> = HashMap::new();
     // Every task this session started, until `release`: its scratch directories.
@@ -315,6 +318,21 @@ pub fn main(args: WorkerArgs) -> anyhow::Result<u8> {
     let mut host = crate::host::HostSampler::new("/");
     let mut next_stats = Instant::now() + Duration::from_secs(STATS_SECS);
     let stop_reason = loop {
+        if Instant::now() >= next_look {
+            next_look = crate::share::next_look();
+            if let Some((cores, cpus, n)) = share.look(!running.is_empty() || !queue.is_empty()) {
+                slots = n;
+                let msg = FromWorker::Cores {
+                    cores,
+                    cpus: cpus.iter().filter_map(|&c| u16::try_from(c).ok()).collect(),
+                    slots: n as u32,
+                    error: None,
+                };
+                if out.send(&msg).is_err() {
+                    break "the coordinator's channel broke".into();
+                }
+            }
+        }
         // Start queued tasks while slots are free.
         while !draining && running.len() < slots {
             let Some((task_id, task)) = queue.pop_front() else {
@@ -341,9 +359,11 @@ pub fn main(args: WorkerArgs) -> anyhow::Result<u8> {
         }
         let timeout = next_heartbeat
             .min(next_stats)
+            .min(next_look)
             .saturating_duration_since(Instant::now());
         let input = match rx.recv_timeout(timeout) {
             Ok(input) => input,
+            Err(RecvTimeoutError::Timeout) if Instant::now() < next_heartbeat.min(next_stats) => continue,
             Err(RecvTimeoutError::Timeout) if Instant::now() < next_heartbeat => {
                 next_stats = Instant::now() + Duration::from_secs(STATS_SECS);
                 if let Some(stats) = host.sample() {
@@ -471,6 +491,8 @@ pub fn main(args: WorkerArgs) -> anyhow::Result<u8> {
                     let msg = match set_cores(cores as usize, spare) {
                         Ok((cores, cpus, n)) => {
                             slots = n;
+                            share.moved(cores as usize, cpus.iter().map(|&c| c.into()).collect(), n);
+                            next_look = Instant::now();
                             FromWorker::Cores {
                                 cores,
                                 cpus,

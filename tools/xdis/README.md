@@ -138,6 +138,9 @@ scratch = "~/.cache/xdis"
 `cores` pins the coordinator, its local encoders, packing and transfers to whole physical cores, one
 L3 cache group (CCD) at a time. A desktop can convert a library and stay responsive.
 
+A worker also makes room for xq's jobs: while one has reserved cores on that machine
+(`xq --needs cores=8`), the worker runs on the rest, and takes them back afterwards.
+
 ### How bytes move
 
 - **Control** runs over `ssh <host> xdis worker --stdio`: newline-delimited JSON on the ssh

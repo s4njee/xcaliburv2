@@ -816,6 +816,68 @@ fn a_batch_can_be_one_xdis_run() {
     assert_eq!(add(&shell).0, Some(2));
 }
 
+/// QH-5: jobs and xdis's workers share the cores through one table.
+#[test]
+fn reserved_cores_are_shared_with_xdis() {
+    use x_hosts::leases::{Lease, Leases};
+    let q = Queue::new();
+    q.config("[machine]\ncores = 4\n");
+    q.ok(&["-j", "8"]);
+    // This test plays the others.
+    let mut table = Leases::open(&q.path("run/xcalibur/leases.db")).unwrap();
+    let worker = Lease {
+        holder: "xdis worker".into(),
+        cores: 4,
+        elastic: true,
+        ..Lease::default()
+    };
+    table.hold(std::slice::from_ref(&worker)).unwrap();
+    // The worker can do with fewer: only a job of a lower priority waits for it.
+    let a = q.add(&[
+        "--needs",
+        "cores=3",
+        "-s",
+        "echo lease=$XCAL_LEASE; sleep 30",
+    ]);
+    q.until_state(a, "running");
+    q.until("its reservation", || {
+        let others = table.others().unwrap();
+        others.len() == 1 && others[0].cores == 3 && others[0].holder == format!("xq job {a}")
+    });
+    q.until("its log", || q.log(a).contains("lease=xq"));
+    q.ok(&["kill", &a.to_string()]);
+    q.until("its cores back", || table.others().unwrap().is_empty());
+    let b = q.add(&[
+        "--priority",
+        "-1",
+        "--needs",
+        "cores=1",
+        "-s",
+        "echo b=$XCAL_LEASE",
+    ]);
+    let c = q.add(&["--priority", "-1", "-s", "echo c=$XCAL_LEASE"]);
+    q.until_state(c, "succeeded");
+    assert_eq!(q.log(c).trim(), "c=", "it reserves nothing");
+    assert_eq!(q.state(b), "queued");
+    table.hold(&[]).unwrap();
+    q.until_state(b, "succeeded");
+
+    // What cannot do with fewer is waited for.
+    table
+        .hold(&[Lease {
+            elastic: false,
+            cores: 3,
+            ..worker
+        }])
+        .unwrap();
+    let d = q.add(&["--needs", "cores=2", "--", "true"]);
+    let e = q.add(&["--needs", "cores=1", "--priority", "5", "--", "true"]);
+    q.until_state(e, "succeeded");
+    assert_eq!(q.state(d), "queued");
+    drop(table);
+    q.until_state(d, "succeeded");
+}
+
 #[test]
 fn usage_errors_and_the_version() {
     let q = Queue::new();

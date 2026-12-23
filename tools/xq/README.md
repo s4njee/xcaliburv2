@@ -362,6 +362,13 @@ after. `xq show` says which one a job waits for. A group can have them too (`win
 
 ### xdis runs
 
+Jobs that reserve cores (`--needs`, `--cores`, `--cpus`) and xdis's workers on this machine share
+them, whoever started the worker. While a job has cores, a worker runs on the others, with fewer
+tasks at once, and takes them back when the job ends. Only a job with a priority below 0 waits for
+a busy worker. A worker keeps at least one core. The table of who has what is
+`$XDG_RUNTIME_DIR/xcalibur/leases.db` (else `~/.local/state/xcalibur/leases.db`; `XCAL_LEASES`
+names another), and `xq` works without it. xdis2's workers do not read it yet.
+
 Runs of `xdis`, `xdis2 job run` and `xd` go to the group `xdis`, one at a time, unless you name
 another with `-g`: each one already uses every worker. When stopped, they get 150 s to finish what
 is in hand (`--stop-timeout` changes it). A run that was interrupted ends as `interrupted`, not

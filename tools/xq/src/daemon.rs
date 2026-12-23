@@ -52,6 +52,7 @@ mod far;
 mod files;
 mod hosts;
 mod past;
+mod share;
 #[cfg(test)]
 mod sim;
 mod strain;
@@ -151,6 +152,7 @@ struct Inner {
     /// When old jobs were last moved to the history.
     retired_ms: i64,
     strain: strain::Strain,
+    share: share::Share,
     /// Jobs at once in all groups together; 0 for no limit.
     max_total: u32,
     shutdown: bool,
@@ -241,6 +243,7 @@ pub fn run(paths: Paths) -> Result<(), String> {
             conditions: Default::default(),
             retired_ms: 0,
             strain: Default::default(),
+            share: Default::default(),
             max_total: 0,
             shutdown: false,
         }),
@@ -668,6 +671,11 @@ fn plan(inner: &Inner, live: &[Job], states: &Deps, now: i64) -> Result<Plan, St
             }
         }
     }
+    // What others on this machine reserved is as good as used.
+    for grant in inner.share.fixed() {
+        used.entry(String::new()).or_default().add(&grant.needs);
+        grants.push(grant);
+    }
     let mut queued: Vec<&Job> = live.iter().filter(|j| j.state == State::Queued).collect();
     queued.sort_by_key(|j| j.start_key());
     let mut plan = Plan::default();
@@ -832,10 +840,12 @@ fn plan(inner: &Inner, live: &[Job], states: &Deps, now: i64) -> Result<Plan, St
             .filter(|_| !here)
             .map_or(String::new(), |h| h.name.clone());
         let grant = if here {
-            let room = inner
+            let mut room = inner
                 .machine
                 .capacity()
                 .minus(&used.get("").copied().unwrap_or_default());
+            let kept = inner.share.kept_from(job.priority);
+            room.cores = room.cores.saturating_sub(kept);
             let running: Vec<&Grant> = grants.iter().collect();
             match needs.over(&room) {
                 Some(lacks) => Err(lacks),
@@ -934,7 +944,21 @@ fn schedule(shared: &Arc<Shared>, inner: &mut Inner) -> Result<Option<i64>, Stri
         next = Some(next.map_or(at, |n| n.min(at)));
     }
     time::sync_conditions(shared, inner, &live);
+    inner.share.read(now);
     let plan = plan(inner, &live, &states, now)?;
+    // Reserved before they start, so that nobody takes the cores in between.
+    let here = |s: &&Start| s.host.as_ref().is_none_or(|h| h.is_local());
+    let starting: Vec<(i64, i64, Grant)> = plan
+        .starts
+        .iter()
+        .filter(here)
+        .map(|s| (s.job.id, s.job.priority, s.grant.clone()))
+        .collect();
+    share::hold(inner, &live, &starting, now);
+    let waits = |why: &Why| matches!(why, Why::Resources { .. });
+    if let Some(at) = inner.share.next(now, plan.whys.values().any(waits)) {
+        next = Some(next.map_or(at, |n| n.min(at)));
+    }
     for (host, program) in plan.ask {
         hosts::ask(shared, inner, &host, program.as_deref());
     }
@@ -1015,7 +1039,12 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
         }
     };
     let mut group = None;
-    let command: Result<Command, String> = match environment(&job, &inner.config) {
+    let command: Result<Command, String> = match environment(&job, &inner.config).map(|mut env| {
+        if share::covers(&grant) {
+            env.push((x_hosts::leases::COVERED.into(), "xq".into()));
+        }
+        env
+    }) {
         Err(e) => {
             note(shared, id, &format!("[xq: {e}]\n"));
             let reason = Some("its environment file".into());
