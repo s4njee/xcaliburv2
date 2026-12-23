@@ -389,7 +389,7 @@ fn relay<R, W>(
 {
     let mut open = true;
     loop {
-        let frame = match xs_wire::read_frame(input) {
+        let frame = match xs_wire::frame::read_frame_with_kind_limit(input, |kind| protocol::frame_limit(kind, u64::MAX)) {
             Ok(Some(frame)) => frame,
             Ok(None) => break,
             Err(error) => {

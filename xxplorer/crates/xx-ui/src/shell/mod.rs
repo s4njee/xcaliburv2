@@ -2754,6 +2754,11 @@ impl Shell {
             }
             items.push(MenuItem::new("new-window", "New window").shortcut(pick("Ctrl+N", "")));
             items.push(
+                MenuItem::new("downloads", "Downloads")
+                    .icon("icons/download.svg")
+                    .shortcut(pick("Ctrl+Shift+Y", "")),
+            );
+            items.push(
                 MenuItem::new("analyze-disk-usage", "Analyze disk usage")
                     .icon("icons/treemap.svg")
                     .shortcut(pick("Ctrl+Shift+U", "")),
@@ -3641,6 +3646,7 @@ impl Shell {
             "move-other-pane" => {
                 window.dispatch_action(Box::new(crate::workspace::MoveToOtherPane), cx)
             }
+            "downloads" => window.dispatch_action(Box::new(crate::workspace::ShowDownloads), cx),
             "split-view" => window.dispatch_action(Box::new(crate::workspace::ToggleSplit), cx),
             "in-step" => window.dispatch_action(Box::new(crate::workspace::SyncPanes), cx),
             "new-window" => window.dispatch_action(Box::new(crate::workspace::NewWindow), cx),
@@ -4283,6 +4289,10 @@ impl Shell {
                 ))
             })
             .map(|header| {
+                let downloads = fit
+                    .downloads
+                    .then(|| crate::downloads::button(fit.icon_button_width, p, window, cx))
+                    .flatten();
                 let more = tip(
                     "More options",
                     icon_button("more", "more", 32., p.text, p)
@@ -4297,9 +4307,14 @@ impl Shell {
                 let share = mac.then(|| self.share_button(fit.icon_button_width, p, cx));
                 // macOS: Share and More share a capsule, as Finder's action buttons do.
                 if p.mac {
-                    header.child(crate::widgets::capsule(p).children(share).child(more))
+                    header.child(
+                        crate::widgets::capsule(p)
+                            .children(downloads)
+                            .children(share)
+                            .child(more),
+                    )
                 } else {
-                    header.children(share).child(more)
+                    header.children(downloads).children(share).child(more)
                 }
             })
             .when(!mac, |header| {

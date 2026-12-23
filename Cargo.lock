@@ -9462,6 +9462,7 @@ version = "0.14.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e"
 dependencies = [
+ "aws-lc-rs",
  "pem 4.0.0",
  "ring",
  "rustls-pki-types",
@@ -14363,6 +14364,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202"
 dependencies = [
  "asn1-rs",
+ "aws-lc-rs",
  "data-encoding",
  "der-parser",
  "lazy_static",
@@ -15053,6 +15055,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "libc",
+ "percent-encoding",
  "rustls",
  "sha2 0.10.9",
  "tempfile",
@@ -15219,6 +15222,7 @@ dependencies = [
  "anyhow",
  "clap",
  "crossterm",
+ "getrandom 0.3.4",
  "ignore",
  "libc",
  "serde",
@@ -15645,13 +15649,19 @@ dependencies = [
  "objc2 0.6.4",
  "objc2-foundation 0.3.2",
  "pbkdf2 0.12.2",
+ "plist",
+ "rcgen",
+ "rusqlite",
  "rustix 1.1.6",
+ "rustls",
  "serde",
  "serde_json",
  "sevenz-rust2",
  "sha2 0.10.9",
  "tar",
  "tempfile",
+ "url",
+ "xs-download",
  "xx-archive",
  "xx-core",
  "zip",

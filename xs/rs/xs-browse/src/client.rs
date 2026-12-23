@@ -12,11 +12,11 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use xs_wire::frame::{read_frame, write_frame};
+use xs_wire::frame::{read_frame_with_limit, write_frame};
 use xs_wire::{Decoder, Encoder};
 
 use crate::{
-    Entry, Failure, Space, CANCEL, DATA, END, ENTRIES, ENTRY, ERROR, HELLO, LIST, MAX_READ, READ, SPACE, STAT, STATFS, VERSION,
+    Entry, Failure, Space, CANCEL, DATA, END, ENTRIES, ENTRY, ERROR, HELLO, LIST, MAX_READ, MAX_REPLY, READ, SPACE, STAT, STATFS, VERSION,
 };
 
 /// How long the server may take to start (ssh's own connect timeout is shorter).
@@ -221,7 +221,7 @@ impl Client {
         // The hello is read on its own thread, so a server that never answers times out.
         let (answer, hello) = mpsc::channel();
         let reader = thread::Builder::new().name("xs-browse".into()).spawn(move || {
-            let first = read_frame(&mut input);
+            let first = read_frame_with_limit(&mut input, MAX_REPLY);
             let _ = answer.send(first.map(|frame| (frame, ())));
             input
         })?;
@@ -441,7 +441,7 @@ impl Drop for Request<'_> {
 /// Hand each reply to its request until the connection ends.
 fn read_replies(mut input: impl Read, shared: &Shared) {
     let why = loop {
-        let frame = match read_frame(&mut input) {
+        let frame = match read_frame_with_limit(&mut input, MAX_REPLY) {
             Ok(Some(frame)) => frame,
             Ok(None) => break String::new(),
             Err(error) => break error.to_string(),
