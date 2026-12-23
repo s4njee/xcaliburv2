@@ -15,6 +15,7 @@ pub mod extract;
 pub mod gallery;
 pub mod hidden;
 pub mod image_lru;
+mod imager;
 pub mod keymap;
 mod keymap_editor;
 pub mod mac_frame;
@@ -302,6 +303,7 @@ pub fn init(cx: &mut App) {
     thumbnails::init(cx);
     plugged::init(cx);
     volumes::init(cx);
+    imager::init(cx);
     shell::watch_wakes(cx);
     places::init(cx);
     sidebar_mode::init(cx);

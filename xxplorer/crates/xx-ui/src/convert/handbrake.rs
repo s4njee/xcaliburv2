@@ -291,3 +291,60 @@ impl Convert {
         panel
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::convert::Kind;
+
+    /// CV-1003: the dialog reviews an export, with what it skips, before anything is saved.
+    #[gpui::test]
+    async fn an_export_is_reviewed_before_it_is_saved(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::settings::install(Default::default(), cx);
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+        });
+        let fixtures =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spikes/convert/fixtures");
+        // No video, which the dialog says once it has looked; the presets don't depend on it.
+        let source = xx_core::fs::stat_entry(&fixtures.join("handbrake-presets.json")).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| Convert::new(vec![source], Kind::Video, cx));
+        let stage = |view: &Convert| match view.preset_import.sheet.as_ref().map(|s| &s.stage) {
+            Some(Stage::Review(report)) => Some(report.clone()),
+            _ => None,
+        };
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.start_preset_import(window, cx);
+                view.review_import(fixtures.join("no-such-export.json"), cx);
+            })
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            let sheet = view.preset_import.sheet.as_ref().unwrap();
+            assert!(matches!(sheet.stage, Stage::Choose) && sheet.error.is_some());
+            view.review_import(fixtures.join("handbrake-presets.json"), cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            let report = stage(view).expect("the review");
+            assert_eq!((report.importable(), report.entries.len()), (3, 4));
+            let refused = report.entries.iter().find(|entry| entry.video.is_none());
+            assert!(!refused.unwrap().notes.is_empty());
+            assert!(
+                report
+                    .entries
+                    .iter()
+                    .any(|e| e.video.is_some() && !e.notes.is_empty())
+            );
+            let _ = view.render_preset_import(cx);
+            view.dismiss_import(cx);
+            assert!(!view.preset_import.active());
+        });
+    }
+}

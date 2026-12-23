@@ -134,6 +134,10 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("SelectAll", Some((Selection, "Select all"))),
     ("InvertSelection", Some((Selection, "Invert the selection"))),
     (
+        "SelectMatching",
+        Some((Selection, "Select names that match")),
+    ),
+    (
         "ClearSelection",
         Some((Selection, "Clear the selection, then the filter")),
     ),

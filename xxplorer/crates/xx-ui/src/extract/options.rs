@@ -80,6 +80,20 @@ pub const ENCODINGS: &[(&str, &str)] = &[
     ("UTF-8", "UTF-8"),
 ];
 
+/// The field for the encoding of zip names, showing `chosen` (empty: automatic). One that isn't
+/// in the list, from the settings file, is offered too.
+pub(crate) fn encoding_select(chosen: &str, cx: &mut gpui::App) -> Entity<Select> {
+    let mut encodings: Vec<OptionItem> = ENCODINGS
+        .iter()
+        .map(|(id, label)| OptionItem::new(*id, *label))
+        .collect();
+    if !ENCODINGS.iter().any(|(id, _)| *id == chosen) {
+        encodings.push(OptionItem::new(chosen.to_owned(), chosen.to_owned()));
+    }
+    let chosen = chosen.to_owned();
+    cx.new(|_| Select::new("Filename encoding", encodings, Some(chosen)))
+}
+
 pub struct ExtractOptions {
     destination: Entity<TextField>,
     /// The starting destination, kept as bytes: used if the field still shows it.
@@ -104,7 +118,13 @@ pub struct ExtractOptions {
 impl EventEmitter<OptionsEvent> for ExtractOptions {}
 
 impl ExtractOptions {
-    pub fn new(archive: &Path, only: Vec<PathBuf>, cx: &mut Context<Self>) -> Self {
+    /// `charset`: the encoding of zip names to start with.
+    pub fn new(
+        archive: &Path,
+        only: Vec<PathBuf>,
+        charset: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let settings = crate::settings::archives(cx);
         let remembered = cx
             .try_global::<Remembered>()
@@ -138,20 +158,7 @@ impl ExtractOptions {
                 .with_placeholder("Password")
                 .secure(true)
         });
-        // The setting's encoding is the default; one not in the list is offered too.
-        let default_encoding = settings.zip_encoding.clone().unwrap_or_default();
-        let mut encodings: Vec<OptionItem> = ENCODINGS
-            .iter()
-            .map(|(id, label)| OptionItem::new(*id, *label))
-            .collect();
-        if !ENCODINGS.iter().any(|(id, _)| *id == default_encoding) {
-            encodings.push(OptionItem::new(
-                default_encoding.clone(),
-                default_encoding.clone(),
-            ));
-        }
-        let encoding =
-            cx.new(|_| Select::new("Filename encoding", encodings, Some(default_encoding)));
+        let encoding = encoding_select(&charset.unwrap_or_default(), cx);
         let close_remembered = settings.close_when_done;
         let subfolder =
             cx.new(|_| Checkbox::new("Create a folder for the contents", remembered.subfolder));

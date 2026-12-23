@@ -131,7 +131,7 @@ impl Shell {
     /// covers the listing.
     pub(super) fn show_computer(&mut self, cx: &mut Context<Self>) {
         let home = xx_desktop::xdg::home();
-        if self.location != home || self.is_searching() || self.is_gallery() {
+        if self.location != home || self.is_searching() || self.covered() {
             self.navigate(home, cx);
         }
         self.search
@@ -297,6 +297,9 @@ impl Shell {
         // Blank sticks and ZFS sticks have no sidebar entry to right-click (2026-12-03).
         items.push(MenuItem::separator());
         items.push(MenuItem::new("format-drive", "Format a Drive…").icon("icons/drive.svg"));
+        if xx_sys::imager::available() {
+            items.push(MenuItem::new("flash-drive", "Flash an Image…").icon("icons/usb-stick.svg"));
+        }
         self.show_menu(items, Vec::new(), position, window, cx);
     }
 
@@ -543,6 +546,20 @@ impl Shell {
                             .text_color(if full { p.danger } else { p.text_muted })
                             .child(line),
                     )
+                    // An image dropped on a USB drive's card is flashed to it (IMG-I3).
+                    .when(super::flash::takes_images(&v), |d| {
+                        let (inside, outside) = (v.clone(), v.clone());
+                        d.drag_over::<super::DragFiles>(move |s, _, _, _| s.bg(p.hover))
+                            .drag_over::<gpui::ExternalPaths>(move |s, _, _, _| s.bg(p.hover))
+                            .on_drop(cx.listener(move |this, drag: &super::DragFiles, _, cx| {
+                                this.drop_image(&inside, &drag.paths(), cx)
+                            }))
+                            .on_drop(cx.listener(
+                                move |this, paths: &gpui::ExternalPaths, _, cx| {
+                                    this.drop_image(&outside, paths.paths(), cx)
+                                },
+                            ))
+                    })
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.open_volume(open.clone(), window, cx)
                     }))

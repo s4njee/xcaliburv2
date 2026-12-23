@@ -406,6 +406,18 @@ impl UDisks {
         Ok(())
     }
 
+    /// Lock an unlocked LUKS container.
+    pub fn lock(&self, block: &str) -> zbus::Result<()> {
+        self.conn.call_method(
+            Some(BUS),
+            block,
+            Some(ENCRYPTED),
+            "Lock",
+            &(Options::new(),),
+        )?;
+        Ok(())
+    }
+
     /// Set a filesystem's label (udisks2 runs fatlabel, e2label, xfs_io, … as the type needs).
     /// polkit allows it without a password on removable drives; an internal one may ask.
     pub fn set_label(&self, block: &str, label: &str) -> zbus::Result<()> {
@@ -472,13 +484,7 @@ impl UDisks {
         }
         for x in s.blocks.iter().filter(|x| on_drive(x)) {
             if let Some(Some(_)) = x.cleartext {
-                self.conn.call_method(
-                    Some(BUS),
-                    x.path.as_str(),
-                    Some(ENCRYPTED),
-                    "Lock",
-                    &(Options::new(),),
-                )?;
+                self.lock(&x.path)?;
             }
         }
         let method = if drive.can_power_off {
