@@ -318,7 +318,7 @@ Aim: fixes are checked as they land, and permissions survive a rebuild. These P0
 | MAC-T3 | Run end-to-end checks on a Mac. | Open, navigate, create, copy, paste, trash, undo, tag and relaunch run from one command. | P1 | M | open | [Mac T3](../docs/legacy/xxplorer/backlog-mac.md#t--tests-ci-and-speed) |
 | MAC-T4 | Take screenshots of every view. | One command makes the set in light and dark. | P1 | S | open | [Mac T4](../docs/legacy/xxplorer/backlog-mac.md#t--tests-ci-and-speed) |
 | MAC-T5 | Set speed budgets for Apple silicon. | Launch, 100,000 items, 120 Hz scrolling, memory and idle energy are in the plan's §8.1. | P1 | M | open | [Mac T5](../docs/legacy/xxplorer/backlog-mac.md#t--tests-ci-and-speed) |
-| MAC-T6 | Test FSEvents under load. | After 50,000 changes the listing matches the disk. | P1 | S | open | [Mac T6](../docs/legacy/xxplorer/backlog-mac.md#t--tests-ci-and-speed) |
+| MAC-T6 | Test FSEvents under load. | After 50,000 changes the listing matches the disk. | P1 | S | done 2026-12-23: `xx-watch/tests/load.rs` follows a folder as a pane does; it found three faults, now fixed (plan §11) | [Mac T6](../docs/legacy/xxplorer/backlog-mac.md#t--tests-ci-and-speed) |
 | MAC-T7 | Test the oldest and newest macOS. | Both run before a release. | P2 | S | open | [Mac T7](../docs/legacy/xxplorer/backlog-mac.md#t--tests-ci-and-speed) |
 
 ### macOS: permissions and distribution

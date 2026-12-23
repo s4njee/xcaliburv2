@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -143,6 +143,22 @@ pub fn stat_entry(path: &Path) -> Option<Entry> {
         .and_then(|p| std::fs::metadata(p).ok())
         .map(|m| m.dev());
     stat_entry_in(path, parent)
+}
+
+/// What a listing shows once the watcher has named `path`: the item there now, or `None` if it's
+/// gone. After "notes" became "Notes" a Mac still finds it by the old name, which would list it
+/// twice (MAC-T6): then the old name is gone, and the item is there under the name it has.
+pub fn stat_changed(path: PathBuf) -> Vec<(PathBuf, Option<Entry>)> {
+    match crate::names::respelled(&path) {
+        Some(real) => {
+            let entry = stat_entry(&real);
+            vec![(path, None), (real, entry)]
+        }
+        None => {
+            let entry = stat_entry(&path);
+            vec![(path, entry)]
+        }
+    }
 }
 
 /// [`stat_entry`] for an item of a folder whose device (`st_dev`) is `parent_dev`, which marks
