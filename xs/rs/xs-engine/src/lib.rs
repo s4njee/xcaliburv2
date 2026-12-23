@@ -48,6 +48,7 @@ mod many;
 mod mv;
 mod output;
 mod parallel;
+mod complete;
 mod confirm;
 mod defaults;
 mod describe;
@@ -2756,6 +2757,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
 /// `xs`: the whole program, as the `xs` binary and the `xcalibur` multicall binary run it.
 pub fn main() {
     buffers::limit_arenas();
+    if complete::run(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
+        return;
+    }
     let args = defaults::expand(std::env::args_os().skip(1).collect()).unwrap_or_else(|text| {
         eprintln!("xs: {text}");
         std::process::exit(1)
@@ -3300,7 +3304,7 @@ mod docs_tests {
             &all,
             Some("SRC... DEST"),
         );
-        x_docs::check(cmd, include_str!("../../xs-rs/man/xs.roff"));
+        x_docs::check_with(cmd, include_str!("../../xs-rs/man/xs.roff"), |shell, script| crate::complete::add_to(shell, &script));
     }
 }
 

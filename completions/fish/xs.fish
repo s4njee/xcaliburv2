@@ -78,3 +78,10 @@ complete -c xs -l browse -d 'serve a read-only browse session on stdin/stdout (f
 complete -c xs -l download -d 'select HTTP(S) mode explicitly for an input list'
 complete -c xs -s c -l continue -d 'resume HTTP(S) downloads from verified partial data (default on)'
 complete -c xs -l allow-overwrite -d 'allow HTTP(S) downloads to replace an existing regular file'
+# HOST:PATH: what is there, asked over ssh (xs --complete-path).
+function __xs_remote_paths
+    set -l word (commandline -ct | string unescape)
+    string match -qr '^[A-Za-z0-9_][^/:]*:(?!//)' -- "$word"
+    and command xs --complete-path "$word" 2>/dev/null
+end
+complete -c xs -a '(__xs_remote_paths)'

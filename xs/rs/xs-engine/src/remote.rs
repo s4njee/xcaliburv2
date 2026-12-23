@@ -56,7 +56,7 @@ pub fn shell_words(cli: &Cli) -> Vec<OsString> {
     words
 }
 
-fn is_ssh(words: &[OsString]) -> bool {
+pub fn is_ssh(words: &[OsString]) -> bool {
     words.first().is_some_and(|word| std::path::Path::new(word).file_name() == Some(OsStr::new("ssh")))
 }
 
