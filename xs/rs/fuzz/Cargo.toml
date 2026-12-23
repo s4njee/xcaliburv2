@@ -1,0 +1,79 @@
+[package]
+name = "xs-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+xs-browse = { path = "../xs-browse" }
+xs-engine = { path = "../xs-engine" }
+xs-wire = { path = "../xs-wire" }
+
+[[bin]]
+name = "wire"
+path = "fuzz_targets/wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream"
+path = "fuzz_targets/stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "configuration"
+path = "fuzz_targets/configuration.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "filters"
+path = "fuzz_targets/filters.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "payload"
+path = "fuzz_targets/payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "receiver"
+path = "fuzz_targets/receiver.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sender"
+path = "fuzz_targets/sender.rs"
+test = false
+doc = false
+bench = false
+
+# Writes the starting inputs from real transfers.
+[[bin]]
+name = "seeds"
+path = "seeds.rs"
+test = false
+doc = false
+bench = false
+
+# Fuzzing is only useful with the checks on, and only fast enough optimized.
+[profile.release]
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true
+
+[workspace]

@@ -1,0 +1,63 @@
+name: xs fuzzing
+
+# Runs the fuzz targets in xs/rs/fuzz (xs/backlog.md, K27) on what xs reads from another machine:
+# a minute for each target when xs changes, two hours for each every week.
+
+on:
+  push:
+    branches: [main]
+    paths: ['xs/rs/**', '.github/workflows/xs-fuzz.yml', 'rust-toolchain.toml']
+  pull_request:
+    paths: ['xs/rs/**', '.github/workflows/xs-fuzz.yml', 'rust-toolchain.toml']
+  schedule:
+    - cron: '41 3 * * 6'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xs-fuzz-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  LONG: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    # Seven targets on four processors: twice two hours, and the build.
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libxxhash-dev libzstd-dev
+          rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: xs/rs/fuzz
+      # Every run starts from the inputs the last weekly run found.
+      - uses: actions/cache/restore@v4
+        with:
+          path: xs/rs/fuzz/corpus
+          key: xs-fuzz-corpus-${{ github.run_id }}
+          restore-keys: xs-fuzz-corpus-
+      - name: Fuzz
+        run: |
+          if [ "$LONG" = true ]; then seconds=7200; else seconds=60; fi
+          xs/rs/fuzz/fuzz.sh "$seconds"
+      - uses: actions/cache/save@v4
+        if: always() && env.LONG == 'true'
+        with:
+          path: xs/rs/fuzz/corpus
+          key: xs-fuzz-corpus-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: failing-inputs
+          path: xs/rs/fuzz/artifacts
+          if-no-files-found: ignore

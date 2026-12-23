@@ -1,0 +1,404 @@
+//! Archive creation from explicit disk-to-member mappings.
+
+use super::{Asker, Ledger, Outcome, Stdout, archive_format, sink};
+use crate::archive::Format;
+use crate::capabilities::{Build, Solid};
+use crate::codec::{ArchiveCompression, Filter};
+use crate::entry::{self, Kind, WalkDecision, WalkSettings};
+use crate::progress::{Phase, Progress};
+use crate::questions::{Action, Answer, FileKind, QuestionKind, Snapshot};
+use crate::{Error, ErrorKind, Result};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// A file or directory to store under an explicit name in the archive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceMapping {
+    /// Source on disk.
+    pub source: PathBuf,
+    /// Relative, nonempty archive name. A directory's contents go below it.
+    pub member: PathBuf,
+}
+
+/// Create an archive with explicit member names and traversal options.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateMapped {
+    /// Output archive, or `-` for a caller-owned stream.
+    pub archive: PathBuf,
+    /// Files or roots to archive, in request order.
+    pub sources: Vec<SourceMapping>,
+    /// Glob patterns evaluated against the mapped paths. Excluding an
+    /// explicitly matched directory excludes its children too.
+    #[serde(default)]
+    pub excludes: Vec<String>,
+    /// Dereference symbolic links when reading the sources.
+    #[serde(default)]
+    pub follow_symlinks: bool,
+    /// Stay on the filesystem of each source root while descending into it.
+    #[serde(default)]
+    pub one_file_system: bool,
+    /// Compression choices checked against the output format.
+    #[serde(default)]
+    pub encoding: CreateEncoding,
+    /// When an existing archive may be replaced.
+    #[serde(default)]
+    pub overwrite: OverwritePolicy,
+}
+
+/// Compression options for mapped archive creation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CreateEncoding {
+    /// Output format. By default the archive suffix selects it.
+    pub format: Option<Format>,
+    /// Compression level, subject to the selected format's range.
+    pub level: Option<u32>,
+    /// One of the names reported by the format's supported methods.
+    pub method: Option<String>,
+    /// Require the format's fixed solid or per-member behavior.
+    pub solid: Option<bool>,
+    /// XZ dictionary bytes, from 4 KiB to 64 MiB.
+    pub dictionary_bytes: Option<u32>,
+    /// bzip3 block size, expressed in whole MiB.
+    pub block_bytes: Option<u64>,
+    /// Maximum number of compression threads for seekable tar.zst.
+    pub threads: Option<usize>,
+}
+
+/// Publication policy for an archive whose output name is already taken.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum OverwritePolicy {
+    /// Refuse to replace an existing destination.
+    #[default]
+    Refuse,
+    /// The caller has authorized replacement of the named destination.
+    Replace,
+    /// Ask the job's caller before replacing a particular destination revision.
+    Ask,
+}
+
+struct Validated {
+    format: Format,
+    level: Option<u32>,
+    compression: ArchiveCompression,
+    roots: Vec<(PathBuf, PathBuf)>,
+    excludes: GlobSet,
+}
+
+impl CreateMapped {
+    pub(super) fn validate(&self) -> Result<()> {
+        self.prepare().map(drop)
+    }
+
+    pub(super) fn asks_questions(&self) -> bool {
+        self.overwrite == OverwritePolicy::Ask && self.archive != Path::new("-")
+    }
+
+    fn prepare(&self) -> Result<Validated> {
+        if self.sources.is_empty() {
+            return Err(Error::invalid_request("no archive inputs"));
+        }
+        let mut roots = Vec::with_capacity(self.sources.len());
+        let mut names = HashSet::new();
+        for mapping in &self.sources {
+            let member = entry::stripped(&mapping.member, 0)?
+                .filter(|path| !path.as_os_str().is_empty())
+                .ok_or_else(|| Error::invalid_request("a source needs a nonempty archive name"))?;
+            if !names.insert(member.clone()) {
+                return Err(duplicate(&member));
+            }
+            roots.push((mapping.source.clone(), member));
+        }
+
+        let mut excludes = GlobSetBuilder::new();
+        for pattern in &self.excludes {
+            excludes.add(
+                GlobBuilder::new(pattern)
+                    .literal_separator(true)
+                    .build()
+                    .map_err(|error| Error::invalid_request(error.to_string()))?,
+            );
+        }
+        let excludes = excludes
+            .build()
+            .map_err(|error| Error::invalid_request(error.to_string()))?;
+        let format = archive_format(self.encoding.format, &self.archive)?;
+        let (level, compression) = self.encoding.prepare(format)?;
+        Ok(Validated {
+            format,
+            level,
+            compression,
+            roots,
+            excludes,
+        })
+    }
+
+    pub(super) fn run(
+        &self,
+        stdout: &mut Option<&mut Stdout<'_>>,
+        progress: &Progress,
+        asker: Option<&Asker>,
+        ledger: &mut Ledger,
+    ) -> Result<Outcome> {
+        let request = self.prepare()?;
+        let canonical = crate::canonical_output(&self.archive)?;
+        let destination = sink(stdout, canonical.as_deref().unwrap_or(&self.archive))?;
+        let outputs = canonical.as_deref().into_iter().collect::<Vec<_>>();
+        let mut approval = Approval {
+            policy: self.overwrite,
+            asker,
+            prior: None,
+        };
+        if let Some(path) = &canonical
+            && !approval.check(path)?
+            && fs::symlink_metadata(path).is_ok()
+        {
+            return Err(Error::new(
+                ErrorKind::Conflict,
+                format!("{} already exists", path.display()),
+            ));
+        }
+        progress.phase(Phase::Scanning);
+        let sources = entry::walk_sources(
+            request.roots,
+            &outputs,
+            WalkSettings {
+                depth_limit: usize::MAX,
+                one_file_system: self.one_file_system,
+                follow_symlinks: self.follow_symlinks,
+                archive_inode: destination.stream_file(),
+                report_output: true,
+                ..WalkSettings::default()
+            },
+            |item| {
+                Ok(if request.excludes.is_match(item.path) {
+                    WalkDecision::Skip
+                } else {
+                    WalkDecision::Include
+                })
+            },
+            |_, _, _| true,
+        )?;
+        check_members(&sources)?;
+        progress.start(request.format.payload_total(&sources)?);
+        crate::write_output_checked(
+            destination,
+            |path| approval.check(path),
+            None,
+            |output| {
+                request.format.encode_with(
+                    &mut progress.writer(output),
+                    request.level,
+                    request.compression,
+                    &sources,
+                    progress,
+                )
+            },
+        )?;
+        progress.finish();
+        ledger.wrote(&self.archive);
+        Ok(Outcome::Created {
+            format: request.format,
+        })
+    }
+}
+
+impl CreateEncoding {
+    fn prepare(&self, format: Format) -> Result<(Option<u32>, ArchiveCompression)> {
+        let support = format.support_with(&Build::compiled());
+        let mut level = self.level;
+        if let Some(method) = &self.method {
+            if !support
+                .methods
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(method))
+            {
+                return Err(Error::new(
+                    ErrorKind::UnsupportedMethod {
+                        method: method.clone(),
+                    },
+                    format!(
+                        "{} cannot write the compression method {method}",
+                        format.name()
+                    ),
+                ));
+            }
+            if format == Format::Zip {
+                if method.eq_ignore_ascii_case("store") {
+                    if level.is_some_and(|level| level != 0) {
+                        return Err(Error::invalid_request(
+                            "the ZIP store method requires level 0",
+                        ));
+                    }
+                    level = Some(0);
+                } else if level == Some(0) {
+                    return Err(Error::invalid_request(
+                        "ZIP deflate needs a compression level above 0",
+                    ));
+                }
+            }
+        }
+        if let Some(solid) = self.solid
+            && solid != matches!(support.solid, Solid::Always)
+        {
+            return Err(unsupported_setting(format, "solid mode"));
+        }
+        if let Some(bytes) = self.dictionary_bytes {
+            if format != Format::Tar(Filter::Xz) {
+                return Err(unsupported_setting(format, "dictionary size"));
+            }
+            if !(4096..=64 << 20).contains(&bytes) {
+                return Err(Error::invalid_request(
+                    "the XZ dictionary must be between 4 KiB and 64 MiB",
+                ));
+            }
+        }
+        if let Some(bytes) = self.block_bytes {
+            if format != Format::Tar(Filter::Bzip3) {
+                return Err(unsupported_setting(format, "block size"));
+            }
+            const MIB: u64 = 1 << 20;
+            let blocks = bytes / MIB;
+            if !bytes.is_multiple_of(MIB)
+                || !(1..=u64::from(crate::codec::BZIP3_MAX_BLOCK_MIB)).contains(&blocks)
+            {
+                return Err(Error::invalid_request(
+                    "the bzip3 block size must be a whole number of MiB from 1 to 32",
+                ));
+            }
+            if level.is_some_and(|level| u64::from(level) != blocks) {
+                return Err(Error::invalid_request(
+                    "the bzip3 level and block size select different block sizes",
+                ));
+            }
+            level = Some(blocks as u32);
+        }
+        if let Some(threads) = self.threads {
+            if format != Format::Tar(Filter::Zstd) {
+                return Err(unsupported_setting(format, "compression threads"));
+            }
+            if threads == 0 {
+                return Err(Error::invalid_request(
+                    "compression threads must be positive",
+                ));
+            }
+        }
+        format.check_create(level)?;
+        Ok((
+            level,
+            ArchiveCompression {
+                dictionary_bytes: self.dictionary_bytes,
+                threads: self.threads,
+            },
+        ))
+    }
+}
+
+fn unsupported_setting(format: Format, setting: &str) -> Error {
+    Error::invalid_request(format!(
+        "{} does not support selecting {setting}",
+        format.name()
+    ))
+}
+
+fn duplicate(path: &Path) -> Error {
+    Error::invalid_request(format!("more than one source maps to {}", path.display()))
+        .at_member(path)
+}
+
+fn check_members(sources: &[entry::Source]) -> Result<()> {
+    if sources.is_empty() {
+        return Err(Error::invalid_request(
+            "no archive inputs after applying exclusions",
+        ));
+    }
+    let mut members = HashMap::with_capacity(sources.len());
+    for source in sources {
+        crate::check_interrupt()?;
+        let entry = &source.entry;
+        if members
+            .insert(entry.path.as_path(), matches!(entry.kind, Kind::Directory))
+            .is_some()
+        {
+            return Err(duplicate(&entry.path));
+        }
+    }
+    for source in sources {
+        crate::check_interrupt()?;
+        let path = &source.entry.path;
+        if let Some(parent) = path
+            .ancestors()
+            .skip(1)
+            .find(|parent| members.get(parent) == Some(&false))
+        {
+            return Err(Error::invalid_request(format!(
+                "{} cannot contain {}",
+                parent.display(),
+                path.display()
+            ))
+            .at_member(path));
+        }
+    }
+    Ok(())
+}
+
+struct Approval<'a> {
+    policy: OverwritePolicy,
+    asker: Option<&'a Asker>,
+    prior: Option<Snapshot>,
+}
+
+impl Approval<'_> {
+    fn check(&mut self, path: &Path) -> Result<bool> {
+        if self.policy == OverwritePolicy::Refuse {
+            return Ok(false);
+        }
+        loop {
+            let Some(current) = destination_state(path)? else {
+                self.prior = None;
+                return Ok(false);
+            };
+            if !matches!(current.state.kind, FileKind::File | FileKind::Symlink) {
+                return Err(Error::new(
+                    ErrorKind::Conflict,
+                    format!("{} is not a regular archive destination", path.display()),
+                ));
+            }
+            if self.policy == OverwritePolicy::Replace || self.prior == Some(current) {
+                return Ok(true);
+            }
+            let answer = self
+                .asker
+                .ok_or_else(|| Error::invalid_request(super::NO_ANSWERS))?
+                .ask(QuestionKind::Confirmation {
+                    action: Action::ReplaceArchive,
+                    path: path.to_owned(),
+                    message: format!("Replace the existing archive {}?", path.display()),
+                })?;
+            if !matches!(answer, Some(Answer::Confirm { yes: true })) {
+                return Err(Error::new(
+                    ErrorKind::Cancelled,
+                    "archive replacement was declined",
+                ));
+            }
+            if destination_state(path)? == Some(current) {
+                self.prior = Some(current);
+                return Ok(true);
+            }
+            crate::check_interrupt()?;
+        }
+    }
+}
+
+fn destination_state(path: &Path) -> Result<Option<Snapshot>> {
+    Snapshot::from_metadata(
+        fs::symlink_metadata(path).map(cap_std::fs::Metadata::from_just_metadata),
+        path,
+    )
+}

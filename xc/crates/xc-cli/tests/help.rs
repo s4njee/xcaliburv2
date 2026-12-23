@@ -126,6 +126,9 @@ fn setup(root: &Path, archive: bool) {
     fs::write(root.join("project/README.md"), "project readme\n").unwrap();
     fs::write(root.join("project/src/main.rs"), "fn main() {}\n").unwrap();
     fs::write(root.join("notes.txt"), "release notes\n").unwrap();
+    fs::create_dir_all(root.join("build/out")).unwrap();
+    fs::write(root.join("build/out/app"), "program").unwrap();
+    fs::write(root.join("build/LICENSE"), "terms").unwrap();
     fs::write(root.join("input.log"), "sample log line\n").unwrap();
     if archive {
         for args in [

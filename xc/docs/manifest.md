@@ -149,7 +149,7 @@ below, zero-based record and frame indexes, and half-open byte ranges.
 The `archive` object reports expected and actual digests. The `members`
 object contains the member count, problems, and damage ranges when requested.
 An operational error, such as a missing input, goes to stderr.
-[JSON Schema](verify.schema.json) · [Exit status](errors.md#xc-verify-exit-status)
+[JSON Schema](verify.schema.json) · [Exit status](errors.md#exit-status)
 
 ## Signing a manifest
 
@@ -253,7 +253,7 @@ Successful verification reports the signer and full fingerprint. JSON
 reports include a `signer` object with the `fingerprint` and the `name`
 when known. An unknown signer exits with status 8. A known signer
 outside its configured scope exits with status 9.
-[Verification exit statuses](errors.md#xc-verify-exit-status)
+[Verification exit statuses](errors.md#exit-status)
 
 ### Signature format
 
