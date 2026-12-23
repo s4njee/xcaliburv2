@@ -1899,3 +1899,18 @@ fn nesting_limits_and_cancelling_leave_no_spools() {
     assert_eq!(error.kind(), &ErrorKind::Cancelled);
     assert!(spooled_files(&temp).is_empty());
 }
+
+/// Found by fuzzing: an end record cut short was read past its end.
+#[test]
+fn a_zip_end_record_that_is_cut_short_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("short.zip");
+    let mut record = b"PK\x05\x06".to_vec();
+    record.resize(22, 0);
+    for length in 4..22 {
+        std::fs::write(&path, &record[..length]).unwrap();
+        assert!(ArchiveIndex::open(&path).is_err(), "{length} bytes");
+    }
+    std::fs::write(&path, &record).unwrap();
+    assert_eq!(ArchiveIndex::open(&path).unwrap().len(), 0);
+}
