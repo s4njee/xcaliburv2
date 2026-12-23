@@ -96,8 +96,9 @@ jobs:
         if: (matrix.apt == 'archive' || matrix.apt == 'gui' || matrix.apt == 'multicall') && steps.libarchive.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
         run: |
-          curl -fsSL --connect-timeout 20 --max-time 120 --retry 3 --retry-all-errors -o libarchive.tar.xz https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
-          echo "a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2  libarchive.tar.xz" | sha256sum -c -
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2 libarchive.tar.xz \
+            https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
           tar -xJf libarchive.tar.xz
           cd libarchive-3.8.11
           ./configure --prefix=/opt/libarchive --disable-static
@@ -132,12 +133,12 @@ jobs:
         if: matrix.apt == 'archive' && steps.gnutar.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
         run: |
-          # ftp.gnu.org is slow or down at times; its mirrors have the same file.
-          for from in https://ftp.gnu.org/gnu https://ftpmirror.gnu.org/gnu; do
-            curl -fsSL --connect-timeout 20 --max-time 120 --retry 3 --retry-all-errors \
-              -o gnutar.tar.xz "$from/tar/tar-1.35.tar.xz" && break
-          done
-          echo "4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16  gnutar.tar.xz" | sha256sum -c -
+          # ftp.gnu.org is slow or down at times.
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16 gnutar.tar.xz \
+            https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz \
+            https://mirrors.kernel.org/gnu/tar/tar-1.35.tar.xz \
+            https://mirrors.ocf.berkeley.edu/gnu/tar/tar-1.35.tar.xz
           tar -xJf gnutar.tar.xz
           cd tar-1.35
           ./configure --prefix=/opt/gnutar --disable-nls --with-posix-acls --without-selinux
@@ -154,13 +155,15 @@ jobs:
         if: matrix.apt == 'gui'
         working-directory: ${{ runner.temp }}
         run: |
-          curl -fsSL --connect-timeout 20 --max-time 120 --retry 3 --retry-all-errors -o 7zip.tar.xz https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz
-          echo "2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e  7zip.tar.xz" | sha256sum -c -
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e 7zip.tar.xz \
+            https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz
           mkdir -p "$RUNNER_TEMP/7zip"
           tar -xJf 7zip.tar.xz -C "$RUNNER_TEMP/7zip" 7zz
           # The Linux archive has no self-extractor module; the installer of the same release does.
-          curl -fsSL --connect-timeout 20 --max-time 120 --retry 3 --retry-all-errors -o 7zip-setup.exe https://github.com/ip7z/7zip/releases/download/26.06/7z2606.exe
-          echo "5e38f80c3752de43887e7a99ad10668c14bf64dcc929a636510b54616ea7dec7  7zip-setup.exe" | sha256sum -c -
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            5e38f80c3752de43887e7a99ad10668c14bf64dcc929a636510b54616ea7dec7 7zip-setup.exe \
+            https://github.com/ip7z/7zip/releases/download/26.06/7z2606.exe
           "$RUNNER_TEMP/7zip/7zz" e -bso0 -bsp0 -o"$RUNNER_TEMP/7zip" 7zip-setup.exe 7zCon.sfx
           # Run by its full path, 7zz finds the module beside it.
           printf '#!/bin/sh\nexec "%s" "$@"\n' "$RUNNER_TEMP/7zip/7zz" > "$RUNNER_TEMP/7zip/7z"
@@ -210,6 +213,58 @@ jobs:
             done
             cargo test --locked -p xc-cli --test signing_keys secret_service_unlocks_the_key_in_the_next_process -- --exact
           '
+      # The builds the main ones do not cover, and what the engine promises to other programs.
+      - name: Check xc's smaller builds
+        if: matrix.project == 'xc'
+        run: |
+          cargo clippy --locked -p xc-core --no-default-features --all-targets -- -D warnings
+          cargo clippy --locked -p xc-core --no-default-features --features libarchive --all-targets -- -D warnings
+          cargo clippy --locked -p xc-cli --no-default-features --all-targets -- -D warnings
+      - name: Check that xc's engine is headless
+        if: matrix.project == 'xc'
+        run: |
+          cargo tree --locked -p xc-core -e normal --prefix none > xc-core-tree.txt
+          if grep -E '^(clap|indicatif|console|shlex) ' xc-core-tree.txt; then
+            echo "::error::xc-core depends on a command-line crate"
+            exit 1
+          fi
+          rm xc-core-tree.txt
+      - name: Check xc's API documentation
+        if: matrix.project == 'xc'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked -p xc-core --no-deps
+      - name: bzip3 1.5.5 (prepare)
+        if: matrix.project == 'xc'
+        run: sudo install -d -o "$USER" /opt/bzip3
+      - name: bzip3 1.5.5 (cache)
+        if: matrix.project == 'xc'
+        id: bzip3
+        uses: actions/cache@v4
+        with:
+          path: /opt/bzip3
+          key: bzip3-1.5.5-ubuntu-24.04-${{ runner.arch }}
+      - name: bzip3 1.5.5 (build)
+        if: matrix.project == 'xc' && steps.bzip3.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            dc3bd8237178e1a2b99d8dcf1f4aeb3593c723788a9863606e121b40784e596d bzip3.tar.gz \
+            https://github.com/iczelia/bzip3/releases/download/1.5.5/bzip3-1.5.5.tar.gz
+          tar -xzf bzip3.tar.gz
+          cd bzip3-1.5.5
+          ./configure --prefix=/opt/bzip3 --disable-static
+          make -j"$(nproc)"
+          make install
+      - name: Check xc's bzip3 build against the bzip3 program
+        if: matrix.project == 'xc'
+        run: |
+          export PKG_CONFIG_PATH="/opt/bzip3/lib/pkgconfig:$PKG_CONFIG_PATH"
+          export LD_LIBRARY_PATH="/opt/bzip3/lib:$LD_LIBRARY_PATH"
+          export LIBRARY_PATH="/opt/bzip3/lib:$LIBRARY_PATH"
+          export PATH="/opt/bzip3/bin:$PATH"
+          cargo clippy --locked -p xc-cli --features experimental-bzip3 --all-targets -- -D warnings
+          env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli --features experimental-bzip3 bzip3
       - name: Format
         if: matrix.fmt
         run: cargo fmt ${{ matrix.packages }} --check

@@ -45,6 +45,86 @@ pub(crate) enum Completion {
         job: i64,
         step: PublishStep,
     },
+    Piece {
+        host: usize,
+        task: i64,
+        result: Result<(Manifest, xdis_core::Fingerprint), PieceError>,
+        millis: u128,
+    },
+}
+
+/// A chunk's piece to cut on the coordinator's host, from its index, and send (G27).
+pub(crate) struct PieceRequest {
+    pub host: usize,
+    pub task: i64,
+    pub job: i64,
+    pub spec: xdis_core::Spec,
+    pub chunk: xdis_core::Chunk,
+    /// The coordinator's agent's scratch, with the source's index.
+    pub cutter: xdis_pipeline::Layout,
+    pub tools: xdis_pipeline::ResolvedTools,
+    /// Where the piece goes on the host.
+    pub to: PathBuf,
+    pub remote: Remote,
+}
+
+pub(crate) enum PieceError {
+    /// The job cannot have pieces: its chunks go as whole sources.
+    Refused(String),
+    Failed(anyhow::Error),
+}
+
+pub(crate) fn piece(request: PieceRequest, output: SyncSender<Completion>) -> Cancel {
+    let cancellation = Cancel::new();
+    let token = cancellation.clone();
+    std::thread::spawn(move || {
+        let begin = Instant::now();
+        let PieceRequest {
+            host,
+            task,
+            job,
+            spec,
+            chunk,
+            cutter,
+            tools,
+            to,
+            remote,
+        } = request;
+        let result = (|| {
+            let agent = xdis_agent::Agent::new("coordinator", tools, cutter)
+                .map_err(|e| PieceError::Failed(e.into()))?;
+            let cancel = xdis_agent::CancelToken::new();
+            let (path, fingerprint) = match agent.make_piece(job, &spec, &chunk, &cancel) {
+                Ok(made) => made,
+                Err(xdis_agent::TaskError::Failed {
+                    class: xdis_core::FailureClass::Capability,
+                    message,
+                }) => return Err(PieceError::Refused(message)),
+                Err(e) => return Err(PieceError::Failed(anyhow::anyhow!("cut: {e}"))),
+            };
+            let sent = (|| {
+                let (size, xxh3) =
+                    files::hash_file(&path).with_context(|| format!("hash {}", path.display()))?;
+                remote.run(path.clone().into(), remote.path(&to), &token)?;
+                Ok(Manifest {
+                    path: to.clone(),
+                    size,
+                    xxh3,
+                })
+            })();
+            // Here only on its way: the host keeps the piece.
+            let _ = agent.drop_piece(&spec.source_key(), chunk.index);
+            sent.map(|manifest| (manifest, fingerprint))
+                .map_err(PieceError::Failed)
+        })();
+        let _ = output.send(Completion::Piece {
+            host,
+            task,
+            result,
+            millis: begin.elapsed().as_millis(),
+        });
+    });
+    cancellation
 }
 
 /// An index on one host, wanted on another. `None` is the coordinator's own host.

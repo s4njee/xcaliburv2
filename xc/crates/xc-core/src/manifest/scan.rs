@@ -142,7 +142,7 @@ fn scan_stream(
 
 fn detect(prefix: &[u8]) -> Result<Option<Format>> {
     if prefix.is_empty() {
-        return Err(Error::new(ErrorKind::NotAnArchive, "empty archive input"));
+        return Err(crate::archive::empty_input());
     }
     let format = Format::detect(prefix);
     Ok(
@@ -416,6 +416,7 @@ pub(super) fn visit_native_members(
             file,
             container,
             true,
+            false,
             |_| true,
             |entry, mut input| {
                 let member = scan_member(entry, &mut input, options, &mut hashing);

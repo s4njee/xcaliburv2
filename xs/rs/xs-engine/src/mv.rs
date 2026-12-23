@@ -77,6 +77,7 @@ fn refuse(cli: &Cli) -> Result<(), Failure> {
         (o.relative || o.files_from_set || cli.files_from.is_some(), "does not work with -R or --files-from"),
         (o.journal || o.dest_index, "does not work with --journal or --dest-index"),
         (cli.watch, "does not work with --watch"),
+        (crate::after::asked(cli), "does not work with --then, --snapshot-dest, --notify or --remote-sudo"),
     ];
     match refused.iter().find(|(refused, _)| *refused) {
         Some((_, why)) => Err(usage(format!("mv {why}"))),

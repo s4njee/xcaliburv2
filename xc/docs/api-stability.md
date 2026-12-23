@@ -39,8 +39,9 @@ they offer, open an issue so it can be added to the supported API.
 - `xc-core` follows semantic versioning. While it is 0.x, a minor release
   (0.3 → 0.4) may break the supported API and a patch release (0.3.1 →
   0.3.2) may not. From 1.0, only a major release may break it.
-- CI runs `cargo semver-checks` against the last `v*` tag. A change it flags
-  needs a minor (0.x) or major (1.x) version bump before it is tagged.
+- From the first release on, `cargo semver-checks` compares each change with the
+  last xc release tag. There is no such tag yet, so CI does not run it. A change it
+  flags needs a minor (0.x) or major (1.x) version bump before it is tagged.
 - Every release lists its breaking changes in the changelog.
 - Enums marked `#[non_exhaustive]` may gain variants in any minor release.
   These include `ErrorKind`, `Event`, `Phase`, `EntryOutcome`, `Warning`,
@@ -71,8 +72,8 @@ store requests and results and read them back with a later engine.
 
 ## Rust versions
 
-The minimum supported Rust version is 1.85 (`rust-version` in
-`Cargo.toml`). CI builds and tests on 1.85.1. Raising it needs a minor release
+The minimum supported Rust version is 1.100 (`rust-version` in the workspace's
+`Cargo.toml`), the version `rust-toolchain.toml` pins and CI builds with. Raising it needs a minor release
 while 0.x.
 
 ## Features

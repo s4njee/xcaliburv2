@@ -36,4 +36,5 @@ The stability policy is [`docs/api-stability.md`](../api-stability.md). The
 supported modules are `job`, `questions`, `capabilities`, `worker`,
 `progress`, `cancel`, `diagnostics`, `error`, `archive::Format` and
 `codec::Filter`. The rest is `#[doc(hidden)]` and exists for the
-frontends only. `cargo semver-checks` runs in CI against the last `v*` tag.
+frontends only. `cargo semver-checks` runs in CI once
+there is a release tag to compare with.

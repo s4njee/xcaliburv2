@@ -11,11 +11,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
+use x_hosts::cpus::Choice;
 use x_term::event::Events;
 use x_term::exit;
-use xdis_wire::{FleetReply, FleetRequest, JobView, VERSION};
+use xdis_monitor::gib;
+use xdis_wire::{FleetReply, FleetRequest, HostChange, HostView, JobView, VERSION};
 
 use crate::cli::{Env, ProgressFormat, RunArgs};
+use crate::machines::{self, AddArgs, UpgradeArgs};
 
 #[derive(Debug, Args)]
 pub(crate) struct DaemonArgs {
@@ -32,8 +35,12 @@ pub(crate) struct DaemonArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct FleetArgs {
-    #[arg(long)]
+    /// Print JSON: the fleet, or the settings before and after a change
+    #[arg(long, global = true)]
     json: bool,
+    /// Where the change comes from, for the log
+    #[arg(long, global = true, hide = true, default_value = "command")]
+    source: String,
     #[command(subcommand)]
     action: Option<FleetAction>,
 }
@@ -42,18 +49,114 @@ pub(crate) struct FleetArgs {
 enum FleetAction {
     /// Change each named host's chunk slot target, as HOST=N.
     Slots {
-        #[arg(required = true)]
+        #[arg(required = true, value_name = "HOST=N")]
         targets: Vec<String>,
+        /// Give back the chunks that have done the least, instead of waiting for them
+        #[arg(long)]
+        now: bool,
+        #[command(flatten)]
+        time: TimeArgs,
     },
-    /// Stop assigning work to this host as its current tasks finish.
-    Drain { host: String },
-    /// Let this host accept new tasks again.
-    Resume { host: String },
-    /// Drop live changes of slots and the memory floor: the values in hosts.toml count again.
-    Reset {
-        #[arg(required = true)]
+    /// Change settings of one or more hosts, or of `all`: HOST... SETTING=VALUE.... Every value is
+    /// checked for every host before anything changes.
+    ///
+    /// SETTING is one of:
+    ///   slots=N           chunks at a time, 0 to 32
+    ///   min-free=6G       memory to keep free
+    ///   cores=N           cores that tasks may use, for running ones too; also -2 (all but two),
+    ///                     leave-threads=4, fast, slow or all
+    ///   yield=on|off      run tasks at the lowest priority, so that other programs go first
+    ///   staging=pieces|whole
+    #[command(verbatim_doc_comment)]
+    Set {
+        #[arg(required = true, value_name = "HOST|SETTING=VALUE")]
+        words: Vec<String>,
+        /// Give chunks back until the new slots and min-free fit, instead of waiting
+        #[arg(long)]
+        now: bool,
+        #[command(flatten)]
+        time: TimeArgs,
+    },
+    /// Freeze every task on the hosts at once. They keep their memory and their place, and
+    /// `resume` continues them at the same frame.
+    Pause {
+        /// The hosts, or `all`
+        #[arg(required = true, value_name = "HOST")]
+        hosts: Vec<String>,
+        /// After this time, give the paused chunks to other hosts (such as 30m)
+        #[arg(long, value_name = "TIME")]
+        give_back: Option<String>,
+        #[command(flatten)]
+        time: TimeArgs,
+    },
+    /// Stop assigning work to the hosts as their current tasks finish.
+    Drain {
+        /// The hosts, or `all`
+        #[arg(required = true, value_name = "HOST")]
+        hosts: Vec<String>,
+        #[command(flatten)]
+        time: TimeArgs,
+    },
+    /// End a pause or drain: the hosts continue and take new tasks again.
+    Resume {
+        /// The hosts, or `all`
+        #[arg(required = true, value_name = "HOST")]
         hosts: Vec<String>,
     },
+    /// Read hosts.toml and xdis2.toml again. The coordinator also does so by itself a moment after
+    /// they change.
+    Reload,
+    /// Bring a new machine from "ssh works" to its first chunk: check it, copy the program and the
+    /// runtime, encode two seconds there, and then add it to hosts.toml.
+    Add(AddArgs),
+    /// Copy this xdis2, and the runtime if it changed, to the machines, one after another. Chunks
+    /// that run carry on under the old program.
+    Upgrade(UpgradeArgs),
+    /// Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and
+    /// then what xdis2 made there is deleted.
+    Remove {
+        host: String,
+        /// Stop its chunks and give them to other machines, instead of waiting for them
+        #[arg(long)]
+        now: bool,
+        /// Leave sources, chunks and scripts where they are
+        #[arg(long)]
+        keep_files: bool,
+    },
+    /// Drop the live changes made with `set` and `slots`: the values in hosts.toml count again.
+    Reset {
+        /// The hosts, or `all`
+        #[arg(required = true, value_name = "HOST")]
+        hosts: Vec<String>,
+    },
+}
+
+/// For how long a change counts. Afterwards the earlier value returns.
+#[derive(Debug, Args)]
+struct TimeArgs {
+    /// Go back to the earlier value after this time (such as 2h)
+    #[arg(long = "for", value_name = "TIME", conflicts_with = "until")]
+    span: Option<String>,
+    /// Go back to the earlier value at this time (such as 18:00 or "tomorrow 09:00")
+    #[arg(long, value_name = "WHEN")]
+    until: Option<String>,
+}
+
+impl TimeArgs {
+    fn until_ms(&self) -> Result<Option<i64>> {
+        let now = x_time::now();
+        let at = match (&self.span, &self.until) {
+            (Some(span), _) => {
+                let span = x_time::parse_duration(span).context("--for")?;
+                ensure!(!span.is_zero(), "--for needs a time longer than zero");
+                x_time::after(&now, span)
+            }
+            (None, Some(until)) => x_time::parse_time(until, &now).context("--until")?,
+            (None, None) => return Ok(None),
+        };
+        ensure!(at > now, "--until {at} has passed already");
+        Ok(Some(at.timestamp().as_millisecond()))
+    }
 }
 
 pub(crate) fn daemon(env: &Env, args: DaemonArgs) -> Result<i32> {
@@ -348,72 +451,500 @@ pub(crate) fn stop(env: &Env, job: i64) -> Result<i32> {
 }
 
 pub(crate) fn fleet(env: &Env, args: FleetArgs) -> Result<i32> {
+    let args = match args {
+        FleetArgs {
+            action: Some(FleetAction::Add(add)),
+            json,
+            ..
+        } => {
+            ensure!(!json, "fleet add has no JSON output");
+            let mut messages = machines::add(env, add)?;
+            match Client::connect(&env.socket()) {
+                Ok(mut client) => messages.extend(done(client.request(FleetRequest::Reload))?),
+                Err(_) => messages.push("it gets work when the coordinator starts".into()),
+            }
+            messages.iter().for_each(|message| println!("{message}"));
+            return Ok(exit::OK);
+        }
+        FleetArgs {
+            action: Some(FleetAction::Upgrade(upgrade)),
+            json,
+            ..
+        } => {
+            let (hosts, code) = machines::upgrade(env, &upgrade, json)?;
+            let mut messages = Vec::new();
+            if !hosts.is_empty()
+                && let Ok(mut client) = Client::connect(&env.socket())
+            {
+                let own = xdis_pipeline::files::hash_file(&std::env::current_exe()?)?.1;
+                let request = FleetRequest::Reconnect {
+                    hosts: hosts.clone(),
+                    build: upgrade.is_own().then_some(own),
+                };
+                messages = done(client.request(request))
+                    .context("the machines are updated and use it when they connect again")?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "changed": hosts, "messages": messages })
+                );
+            } else {
+                messages.iter().for_each(|message| println!("{message}"));
+            }
+            return Ok(code);
+        }
+        args => args,
+    };
     let mut client = Client::connect(&env.socket())?;
     match args.action {
         None => {
             let reply = client.request(FleetRequest::Snapshot)?;
             if args.json {
                 println!("{}", serde_json::to_string(&reply)?);
-            } else if let FleetReply::Snapshot { hosts, .. } = reply {
-                for host in hosts {
-                    let state = if !host.online {
-                        "offline"
-                    } else if host.draining || host.slots == 0 {
-                        "draining"
-                    } else {
-                        "online"
-                    };
-                    let problem = host
-                        .blocked
-                        .map(|reason| format!(" · {reason}"))
-                        .unwrap_or_default();
-                    let normally = host
-                        .normal_slots
-                        .map(|slots| format!(" (normally {slots})"))
-                        .unwrap_or_default();
-                    let floor = host
-                        .normal_min_free_mib
-                        .map(|mib| {
-                            format!(" · keeps {} MiB free (normally {mib})", host.min_free_mib)
-                        })
-                        .unwrap_or_default();
-                    println!(
-                        "{} · {state} · {}/{} slots{normally}{floor}{problem}",
-                        host.name, host.running, host.slots
-                    );
+            } else if let FleetReply::Snapshot { hosts, notes, .. } = reply {
+                for host in &hosts {
+                    println!("{}", host_line(host));
+                }
+                for note in &notes {
+                    println!("note: {note}");
                 }
             }
         }
-        Some(FleetAction::Slots { targets }) => {
-            let slots = targets
-                .iter()
-                .map(|target| -> Result<_> {
-                    let (host, count) = target
-                        .split_once('=')
-                        .context("slot targets must be HOST=N")?;
-                    let slots: u16 = count.parse().context("invalid slot count")?;
-                    ensure!(
-                        !host.is_empty() && slots <= 32,
-                        "slot target must be HOST=N with N between 0 and 32"
-                    );
-                    Ok((host.to_owned(), slots))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            for (host, slots) in slots {
-                client.request(FleetRequest::SetSlots { host, slots })?;
+        Some(FleetAction::Reload) => {
+            let messages = done(client.request(FleetRequest::Reload))?;
+            if args.json {
+                println!("{}", serde_json::json!({ "messages": messages }));
+            } else if messages.is_empty() {
+                println!("nothing changed that the fleet has to do something for");
+            } else {
+                messages.iter().for_each(|message| println!("{message}"));
             }
         }
-        Some(FleetAction::Drain { host }) => {
-            client.request(FleetRequest::SetHost { host, drain: true })?;
+        Some(FleetAction::Remove {
+            host,
+            now,
+            keep_files,
+        }) => {
+            let store = env.store()?;
+            let (_, since) = store.event_bounds()?;
+            let request = FleetRequest::Remove {
+                host: host.clone(),
+                now,
+                keep_files,
+            };
+            let mut messages = done(client.request(request))?;
+            if !args.json {
+                messages.iter().for_each(|message| println!("{message}"));
+            }
+            if !keep_files && let Some(message) = cleaned(&mut client, &store, since, &host)? {
+                if !args.json {
+                    println!("{message}");
+                }
+                messages.push(message);
+            }
+            if args.json {
+                println!("{}", serde_json::json!({ "messages": messages }));
+            }
         }
-        Some(FleetAction::Resume { host }) => {
-            client.request(FleetRequest::SetHost { host, drain: false })?;
-        }
-        Some(FleetAction::Reset { hosts }) => {
-            for host in hosts {
-                client.request(FleetRequest::Reset { host })?;
+        Some(action) => {
+            let mut changed = Vec::new();
+            for (hosts, change, now, until_ms) in changes(action)? {
+                let request = FleetRequest::Change {
+                    hosts,
+                    change,
+                    now,
+                    until_ms,
+                    source: args.source.clone(),
+                };
+                let reply = client.request(request).context(
+                    "the coordinator did not change it; if it is older than this xdis2, restart it",
+                );
+                match reply? {
+                    FleetReply::Changed { hosts } => changed.extend(hosts),
+                    _ => bail!("the coordinator sent an unexpected reply"),
+                }
+            }
+            for host in &changed {
+                if let Some(warning) = &host.warning {
+                    eprintln!("xdis2: {}: {warning}", host.host);
+                }
+            }
+            if args.json {
+                println!("{}", serde_json::json!({ "hosts": changed }));
             }
         }
     }
     Ok(exit::OK)
+}
+
+fn done(reply: Result<FleetReply>) -> Result<Vec<String>> {
+    let reply = reply
+        .context("nothing was changed; if the coordinator is older than this xdis2, restart it")?;
+    match reply {
+        FleetReply::Done { messages } => Ok(messages),
+        _ => bail!("the coordinator sent an unexpected reply"),
+    }
+}
+
+/// How the clean-up of a removed machine ended, if that is a matter of seconds.
+fn cleaned(
+    client: &mut Client,
+    store: &xdis_store::Store,
+    mut since: i64,
+    name: &str,
+) -> Result<Option<String>> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        for event in store.events(since, 1000)? {
+            since = event.seq;
+            let text = event.body["message"].as_str().unwrap_or_default();
+            if event.kind == "log" && event.body["host"] == name && text.contains(" deleted: ") {
+                return Ok(Some(text.to_owned()));
+            }
+        }
+        let FleetReply::Snapshot { hosts, notes, .. } = client.request(FleetRequest::Snapshot)?
+        else {
+            bail!("the coordinator sent an unexpected reply");
+        };
+        let host = hosts.iter().find(|host| host.name == name);
+        let working = host
+            .and_then(|host| host.leaving.as_ref())
+            .is_some_and(|leaving| leaving.chunks + leaving.episodes > 0);
+        // One that cannot be reached says so at once.
+        let away = notes.iter().find(|note| {
+            note.starts_with(&format!("{name} has left")) && note.contains("can be reached")
+        });
+        if working || away.is_some() {
+            return Ok(away.cloned());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(None)
+}
+
+/// A machine's line in `xdis2 fleet`: its state, then every setting that is not the usual one.
+fn host_line(host: &HostView) -> String {
+    let clock = |setting: &str| {
+        host.timers
+            .get(setting)
+            .and_then(|&at| away(at))
+            .map(|left| format!(" for {left} more"))
+            .unwrap_or_default()
+    };
+    let state = if let Some(leaving) = &host.leaving {
+        let away = if host.online { "" } else { ", offline" };
+        format!("{}{away}", leaving.words())
+    } else if !host.online {
+        let word = if host.optional { "away" } else { "offline" };
+        word.to_owned()
+    } else if host.paused.is_some() {
+        format!("paused{}", clock("paused"))
+    } else if host.draining || host.slots == 0 {
+        format!("draining{}", clock("draining"))
+    } else {
+        "online".to_owned()
+    };
+    let normally = |normal: Option<String>, setting: &str| match normal {
+        Some(normal) => format!(" (normally {normal}{})", clock(setting)),
+        None => clock(setting),
+    };
+    let mut parts = vec![host.name.clone(), state];
+    let settling = match host.settling_seconds {
+        Some(seconds) if host.running > host.slots => format!(
+            ", {} → {} in about {}",
+            host.running,
+            host.slots,
+            x_time::format_short(Duration::from_secs(seconds))
+        ),
+        _ => String::new(),
+    };
+    parts.push(format!(
+        "{}/{} slots{}{settling}",
+        host.running,
+        host.slots,
+        normally(host.normal_slots.map(|n| n.to_string()), "slots"),
+    ));
+    if let Some(pause) = &host.paused {
+        let give_back = pause
+            .give_back_ms
+            .and_then(away)
+            .map(|left| format!(", given back in {left}"))
+            .unwrap_or_default();
+        parts.push(format!(
+            "{} chunks wait with about {} of memory{give_back}",
+            pause.chunks,
+            gib(pause.held_mib)
+        ));
+    }
+    if !matches!(host.cores.as_str(), "" | "all") || host.normal_cores.is_some() {
+        parts.push(format!(
+            "cores {}{}",
+            host.cores,
+            normally(host.normal_cores.clone(), "cores")
+        ));
+    }
+    if host.yields || host.normal_yield.is_some() {
+        let on = |on| if on { "on" } else { "off" };
+        parts.push(format!(
+            "yield {}{}",
+            on(host.yields),
+            normally(host.normal_yield.map(|n| on(n).to_owned()), "yield")
+        ));
+    }
+    if host.normal_min_free_mib.is_some() || host.timers.contains_key("min_free_mib") {
+        parts.push(format!(
+            "keeps {} free{}",
+            gib(host.min_free_mib),
+            normally(host.normal_min_free_mib.map(gib), "min_free_mib")
+        ));
+    }
+    if let Some(pieces) = host.pieces {
+        let name = |pieces| if pieces { "pieces" } else { "whole sources" };
+        parts.push(format!(
+            "{}{}",
+            name(pieces),
+            normally(host.normal_pieces.map(|n| name(n).to_owned()), "staging")
+        ));
+    }
+    parts.extend(host.blocked.clone());
+    // The state says these already.
+    let told = |reason: &&String| {
+        host.blocked.as_ref() == Some(reason)
+            || matches!(reason.as_str(), "offline" | "paused" | "drained")
+    };
+    parts.extend(host.idle.iter().filter(|reason| !told(reason)).cloned());
+    parts.join(" · ")
+}
+
+/// The time left until `at_ms`.
+fn away(at_ms: i64) -> Option<String> {
+    let left = at_ms.checked_sub(xdis_store::now_ms())?.max(0) as u64;
+    Some(x_time::format_short(Duration::from_millis(left)))
+}
+
+type Change = (Vec<String>, HostChange, bool, Option<i64>);
+
+/// `all` is every host, which the coordinator gets as no name.
+fn every(hosts: Vec<String>) -> Vec<String> {
+    if hosts.iter().any(|host| host == "all") {
+        Vec::new()
+    } else {
+        hosts
+    }
+}
+
+/// A command as changes, once every word is understood.
+fn changes(action: FleetAction) -> Result<Vec<Change>> {
+    Ok(match action {
+        FleetAction::Slots { targets, now, time } => {
+            let until = time.until_ms()?;
+            targets
+                .iter()
+                .map(|target| {
+                    let (host, slots) = target
+                        .split_once('=')
+                        .filter(|(host, _)| !host.is_empty())
+                        .context("slot targets must be HOST=N")?;
+                    let change = HostChange {
+                        slots: Some(parse_slots(slots)?),
+                        ..HostChange::default()
+                    };
+                    Ok((every(vec![host.to_owned()]), change, now, until))
+                })
+                .collect::<Result<_>>()?
+        }
+        FleetAction::Set { words, now, time } => {
+            let (hosts, change) = set_change(&words)?;
+            ensure!(
+                !now || change.slots.is_some() || change.min_free_mib.is_some(),
+                "--now gives chunks back for slots and min-free; the other settings already apply \
+                 at once"
+            );
+            vec![(hosts, change, now, time.until_ms()?)]
+        }
+        FleetAction::Pause {
+            hosts,
+            give_back,
+            time,
+        } => {
+            let give_back_ms = give_back
+                .map(|text| x_time::parse_duration(&text))
+                .transpose()
+                .context("--give-back")?
+                .map(|after| after.as_millis() as u64);
+            let change = HostChange {
+                paused: Some(true),
+                give_back_ms,
+                ..HostChange::default()
+            };
+            vec![(every(hosts), change, false, time.until_ms()?)]
+        }
+        FleetAction::Drain { hosts, time } => {
+            let change = HostChange {
+                draining: Some(true),
+                ..HostChange::default()
+            };
+            vec![(every(hosts), change, false, time.until_ms()?)]
+        }
+        FleetAction::Resume { hosts } => {
+            let change = HostChange {
+                draining: Some(false),
+                paused: Some(false),
+                ..HostChange::default()
+            };
+            vec![(every(hosts), change, false, None)]
+        }
+        FleetAction::Reload
+        | FleetAction::Remove { .. }
+        | FleetAction::Add(_)
+        | FleetAction::Upgrade(_) => unreachable!("handled by the caller"),
+        FleetAction::Reset { hosts } => {
+            let change = HostChange {
+                reset: true,
+                ..HostChange::default()
+            };
+            vec![(every(hosts), change, false, None)]
+        }
+    })
+}
+
+fn parse_slots(text: &str) -> Result<u16> {
+    text.parse()
+        .ok()
+        .filter(|slots| *slots <= 32)
+        .with_context(|| format!("slots is 0 to 32, not {text:?}"))
+}
+
+/// `6G`, `1.5GiB`, `800M` or a number of MiB.
+pub(crate) fn parse_mib(text: &str) -> Result<u64> {
+    let wrong = || format!("min-free is an amount of memory such as 6G or 800M, not {text:?}");
+    let lower = text.to_ascii_lowercase();
+    let number = lower.trim_end_matches("ib").trim_end_matches('b');
+    let (number, scale) = match number.strip_suffix(['m', 'g', 't']) {
+        Some(rest) if number.ends_with('g') => (rest, 1024.0),
+        Some(rest) if number.ends_with('t') => (rest, 1024.0 * 1024.0),
+        Some(rest) => (rest, 1.0),
+        None => (number, 1.0),
+    };
+    let amount: f64 = number.trim().parse().ok().with_context(wrong)?;
+    ensure!(
+        amount.is_finite() && (0.0..1e9).contains(&(amount * scale)),
+        wrong()
+    );
+    Ok((amount * scale).round() as u64)
+}
+
+/// `fleet set`'s words: hosts, then settings.
+fn set_change(words: &[String]) -> Result<(Vec<String>, HostChange)> {
+    let (settings, hosts): (Vec<_>, Vec<_>) =
+        words.iter().cloned().partition(|word| word.contains('='));
+    ensure!(
+        !hosts.is_empty() && !settings.is_empty(),
+        "name one or more hosts, then SETTING=VALUE, for example: fleet set apollo cores=-2 yield=on"
+    );
+    let mut change = HostChange::default();
+    for setting in settings {
+        let (key, value) = setting.split_once('=').expect("partitioned on '='");
+        let twice = match key {
+            "slots" => change.slots.replace(parse_slots(value)?).is_some(),
+            "min-free" => change.min_free_mib.replace(parse_mib(value)?).is_some(),
+            "staging" => {
+                let pieces = match value {
+                    "pieces" => true,
+                    "whole" => false,
+                    _ => bail!("staging is \"pieces\" or \"whole\", not {value:?}"),
+                };
+                change.pieces.replace(pieces).is_some()
+            }
+            "cores" | "leave-threads" => {
+                let text = if key == "cores" { value } else { &setting };
+                let choice: Choice = text.parse().map_err(anyhow::Error::msg)?;
+                change.cores.replace(choice.to_string()).is_some()
+            }
+            "yield" => {
+                let on = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => bail!("yield is \"on\" or \"off\", not {value:?}"),
+                };
+                change.yields.replace(on).is_some()
+            }
+            _ => bail!(
+                "{key} is not a setting; the settings are slots, min-free, cores, leave-threads, \
+                 yield and staging"
+            ),
+        };
+        ensure!(!twice, "{key} is given twice");
+    }
+    Ok((every(hosts), change))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn fleet_set_checks_every_word_first() {
+        assert_eq!(
+            set_change(&words(
+                "north south staging=whole slots=2 min-free=1.5G yield=on leave-threads=4"
+            ))
+            .unwrap(),
+            (
+                words("north south"),
+                HostChange {
+                    slots: Some(2),
+                    min_free_mib: Some(1536),
+                    pieces: Some(false),
+                    cores: Some("leave-threads=4".into()),
+                    yields: Some(true),
+                    ..HostChange::default()
+                }
+            )
+        );
+        assert_eq!(set_change(&words("all cores=-2")).unwrap().0, words(""));
+        for wrong in [
+            "north staging=some",
+            "north slots=33",
+            "north slots=2 slots=3",
+            "north cores=few",
+            "north min-free=-1",
+            "north min-free=lots",
+            "north yield=maybe",
+            "north speed=4",
+            "staging=whole",
+            "north",
+        ] {
+            assert!(set_change(&words(wrong)).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_machine_shows_what_is_not_as_usual() {
+        let mut host = HostView {
+            name: "north".into(),
+            online: true,
+            slots: 2,
+            running: 2,
+            cores: "all".into(),
+            ..HostView::default()
+        };
+        assert_eq!(host_line(&host), "north · online · 2/2 slots");
+        host.slots = 1;
+        host.normal_slots = Some(2);
+        host.settling_seconds = Some(360);
+        host.cores = "-2".into();
+        host.normal_cores = Some("all".into());
+        host.yields = true;
+        assert_eq!(
+            host_line(&host),
+            "north · online · 2/1 slots (normally 2), 2 → 1 in about 6m · \
+             cores -2 (normally all) · yield on"
+        );
+    }
 }

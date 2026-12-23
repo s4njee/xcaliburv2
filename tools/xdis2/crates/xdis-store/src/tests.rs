@@ -441,6 +441,77 @@ fn forgetting_a_new_job_removes_its_title() {
     assert_eq!(n, 0);
 }
 
+/// G13.4: a leaving mux host keeps only the jobs that have something there, and starts from
+/// hosts.toml when it comes back.
+#[test]
+fn a_leaving_host_keeps_the_muxes_it_has_results_for() {
+    let (_d, mut s) = store();
+    for name in ["here", "south", "north"] {
+        s.ensure_host(&HostRow {
+            name: name.into(),
+            slots: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let t = s.add_title("T", "q", None).unwrap();
+    let mut jobs = Vec::new();
+    for name in ["x", "y", "z"] {
+        let job = s
+            .add_job(t, &spec(&format!("/o/{name}.mkv")), name, name)
+            .unwrap()
+            .id();
+        s.ensure_tasks(job, &[encode(0), encode(1)]).unwrap();
+        s.choose_mux_host(job, "south", "here").unwrap();
+        s.set_job_state(job, JobState::Open, None).unwrap();
+        jobs.push(job);
+    }
+    let first = s.tasks(jobs[0]).unwrap()[0].id;
+    let epoch = s.lease(first, "north").unwrap();
+    s.started(first, epoch).unwrap();
+    let artifact = Artifact {
+        host: "south".into(),
+        path: "/scratch/1.mkv".into(),
+        size: 1,
+        xxh3: "ab".into(),
+    };
+    s.return_verified(first, epoch, Some(&artifact)).unwrap();
+    // The first job has a result there, the second has one on its way.
+    let waiting = s
+        .move_muxes("south", "north", "here", &[jobs[1]].into())
+        .unwrap();
+    assert_eq!(waiting, jobs[..2]);
+    assert_eq!(s.mux_host(jobs[2]).unwrap().as_deref(), Some("north"));
+    assert_eq!(s.mux_host(jobs[0]).unwrap().as_deref(), Some("south"));
+    let waiting = s
+        .move_muxes("south", "north", "here", &Default::default())
+        .unwrap();
+    assert_eq!(waiting, jobs[..1]);
+
+    let mut departure = Departure {
+        host: "south".into(),
+        entry: "[[host]]".into(),
+        handed_back: false,
+    };
+    s.record_departure(&departure).unwrap();
+    departure.handed_back = true;
+    s.record_departure(&departure).unwrap();
+    assert_eq!(s.departures().unwrap(), [departure]);
+    s.change_hosts(&[HostEdit {
+        host: "south".into(),
+        setting: HostSetting::Slots,
+        value: Some("4".into()),
+        until_ms: Some(now_ms() + 60_000),
+    }])
+    .unwrap();
+    s.reset_departed("south").unwrap();
+    s.forget_departure("south").unwrap();
+    let row = |s: &Store| s.hosts().unwrap().into_iter().find(|h| h.name == "south");
+    let south = row(&s).unwrap();
+    assert_eq!((south.slots, south.normal_slots), (1, None));
+    assert!(south.timers.is_empty() && s.departures().unwrap().is_empty());
+}
+
 #[test]
 fn a_host_that_left_the_fleet_gives_back_its_work() {
     let (_d, mut s) = store();
@@ -576,24 +647,100 @@ fn hosts_toml_gives_the_normal_values_and_a_live_change_stays_on_top() {
         ..Default::default()
     };
     let west = |s: &Store| s.hosts().unwrap().remove(0);
+    let edit = |host: &str, setting, value: Option<&str>| HostEdit {
+        host: host.into(),
+        setting,
+        value: value.map(Into::into),
+        until_ms: None,
+    };
+    let reset = |host: &str| HostSetting::IN_FILE.map(|setting| edit(host, setting, None));
+    let slots = |n: &str| [edit("west", HostSetting::Slots, Some(n))];
     s.ensure_host(&file(4, 100)).unwrap();
     assert_eq!((west(&s).slots, west(&s).normal_slots), (4, None));
     // An edit of hosts.toml counts at the next start.
     s.ensure_host(&file(3, 200)).unwrap();
     assert_eq!((west(&s).slots, west(&s).min_free_mib), (3, 200));
-    s.set_host_slots("west", 1).unwrap();
+    s.change_hosts(&slots("1")).unwrap();
     assert_eq!((west(&s).slots, west(&s).normal_slots), (1, Some(3)));
     // A live change stays while the file changes underneath it.
     s.ensure_host(&file(5, 200)).unwrap();
     assert_eq!((west(&s).slots, west(&s).normal_slots), (1, Some(5)));
-    s.reset_host("west").unwrap();
+    s.change_hosts(&reset("west")).unwrap();
     assert_eq!((west(&s).slots, west(&s).normal_slots), (5, None));
     // Going back to the file's value by hand ends the live change too.
-    s.set_host_slots("west", 2).unwrap();
-    s.set_host_slots("west", 5).unwrap();
+    s.change_hosts(&slots("2")).unwrap();
+    s.change_hosts(&slots("5")).unwrap();
     s.ensure_host(&file(6, 200)).unwrap();
     assert_eq!((west(&s).slots, west(&s).normal_slots), (6, None));
-    assert!(s.reset_host("east").is_err());
+    assert!(s.change_hosts(&reset("east")).is_err());
+    // Staging (G27.3): a live change stays across starts, and reset ends it.
+    assert_eq!(west(&s).pieces, None);
+    s.change_hosts(&[edit("west", HostSetting::Staging, Some("whole"))])
+        .unwrap();
+    s.ensure_host(&file(6, 200)).unwrap();
+    assert_eq!(west(&s).pieces, Some(false));
+    s.change_hosts(&reset("west")).unwrap();
+    assert_eq!(west(&s).pieces, None);
+    // All of a request or none of it.
+    let wrong = [
+        edit("west", HostSetting::Slots, Some("1")),
+        edit("east", HostSetting::Staging, Some("pieces")),
+    ];
+    assert!(s.change_hosts(&wrong).is_err());
+    assert!(s.change_hosts(&slots("33")).is_err());
+    assert_eq!(west(&s).slots, 6);
+}
+
+#[test]
+fn a_change_for_a_while_goes_back_to_the_value_before_it() {
+    let (_d, mut s) = store();
+    s.ensure_host(&HostRow {
+        name: "west".into(),
+        slots: 4,
+        min_free_mib: 100,
+        ..Default::default()
+    })
+    .unwrap();
+    let west = |s: &Store| s.hosts().unwrap().remove(0);
+    let edit = |setting, value: &str, until_ms| HostEdit {
+        host: "west".into(),
+        setting,
+        value: Some(value.into()),
+        until_ms,
+    };
+    s.change_hosts(&[
+        edit(HostSetting::Slots, "3", None),
+        edit(HostSetting::Cores, "-2", Some(500)),
+        edit(HostSetting::Paused, "7", Some(900)),
+    ])
+    .unwrap();
+    s.change_hosts(&[edit(HostSetting::Slots, "2", Some(500))])
+        .unwrap();
+    // The second one still goes back to 3.
+    s.change_hosts(&[edit(HostSetting::Slots, "1", Some(600))])
+        .unwrap();
+    let now = west(&s);
+    assert_eq!((now.slots, now.normal_slots), (1, Some(4)));
+    assert_eq!((now.cores.as_deref(), now.paused_ms), (Some("-2"), Some(7)));
+    assert_eq!(
+        now.timers.into_iter().collect::<Vec<_>>(),
+        [
+            ("cores".to_owned(), 500),
+            ("paused".to_owned(), 900),
+            ("slots".to_owned(), 600)
+        ]
+    );
+    assert!(s.expired_timers(499).unwrap().is_empty());
+    let ended = s.expired_timers(600).unwrap();
+    s.change_hosts(&ended).unwrap();
+    let now = west(&s);
+    assert_eq!((now.slots, now.cores, now.paused_ms), (3, None, Some(7)));
+    assert_eq!(now.timers.len(), 1);
+    // A change that stays ends the timer.
+    s.change_hosts(&[edit(HostSetting::Paused, "8", None)])
+        .unwrap();
+    assert!(s.expired_timers(i64::MAX).unwrap().is_empty());
+    assert_eq!(west(&s).paused_ms, Some(8));
 }
 
 #[test]

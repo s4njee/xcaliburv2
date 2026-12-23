@@ -9403,7 +9403,9 @@ assert open('empty64.zip', 'rb').read().startswith(b'PK\x06\x06')
         .unwrap();
     unknown[central + 10..central + 12].copy_from_slice(&u16::MAX.to_le_bytes());
     fs::write(root.join("unknown.zip"), unknown).unwrap();
-    let outcome = cmd(root, XC, &["list", "unknown.zip"], None);
+    // The names need no decompression.
+    ok(root, XC, &["list", "unknown.zip"], None);
+    let outcome = cmd(root, XC, &["test", "unknown.zip"], None);
     assert!(!outcome.status.success());
     let diagnostic = String::from_utf8_lossy(&outcome.stderr).to_lowercase();
     assert!(
