@@ -389,6 +389,14 @@ pub enum ServerAction {
     },
     /// Forget a device and end its session; it must pair again.
     Revoke { device: String },
+    /// Who connected in the last 90 days, from where, for how long and what they did.
+    Log {
+        /// Only this device: its name or fingerprint.
+        device: Option<String>,
+        /// One JSON object per session.
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage file offers for the current viewer session.
     Files {
         #[command(subcommand)]

@@ -423,7 +423,7 @@ impl Shared {
     }
 }
 
-fn device_permissions(client: &PairedClient) -> Vec<String> {
+pub(crate) fn device_permissions(client: &PairedClient) -> Vec<String> {
     let mut permissions = crate::perms::names(client.permissions);
     if client.gamepad {
         permissions.push("gamepad".into());
@@ -609,6 +609,7 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
         }
     })?);
     guard.bind_service(&service);
+    let peers = forwarded.clone();
     let remote = defaults
         .remote
         .as_ref()
@@ -740,6 +741,29 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
     let lines = stdin_lines();
     let mut stdin_open = true;
     let mut watch = Watch::default();
+    let mut log = crate::audit::Log::new(&data_dir);
+    let hooks = crate::hooks::Runner::new(defaults.hooks.as_ref());
+    let run_hooks = |changes: Vec<crate::audit::Change>| {
+        use crate::audit::Change;
+        use crate::hooks::{About, Event};
+        for change in changes {
+            let (event, entry) = match change {
+                Change::Connected(entry) => (Event::Connect, entry),
+                Change::Control(entry) => (Event::Control, entry),
+                Change::Left(entry) => (Event::Disconnect, entry),
+            };
+            hooks.run(
+                event,
+                About {
+                    host: name.clone(),
+                    device: entry.device,
+                    fingerprint: entry.fingerprint,
+                    address: entry.address,
+                    reason: entry.ended.unwrap_or_default(),
+                },
+            );
+        }
+    };
     let mut had_session = false;
     let mut decided: Option<String> = None;
     // Accessibility can be allowed while the server runs (BL-106).
@@ -806,6 +830,7 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
             }
         }
         watch.update(&shared, &out);
+        run_hooks(log.tick(&service, &guard, |peer| peers.describe(peer)));
         had_session |= watch.client.is_some();
         if args.once && had_session && watch.client.is_none() && !guard.lock_pending() {
             out("the viewer left; stopping (--once)".into());
@@ -845,11 +870,13 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
     let stopping = Instant::now();
     service.halt();
     guard.lock_due();
+    run_hooks(log.stop(&guard));
     drop(frames);
     drop(shared);
     drop(service);
     // The listener thread lives until exit; take its socket away now so `status` says "not running".
     let _ = std::fs::remove_file(&control_path);
+    drop(hooks);
     tracing::debug!(ms = stopping.elapsed().as_millis() as u64, "stopped");
     out("stopped".into());
     Ok(())

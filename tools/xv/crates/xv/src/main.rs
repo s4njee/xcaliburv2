@@ -361,6 +361,9 @@ fn server_command(paths: &Paths, config: &Config, mut args: ServerArgs, quiet: b
             },
             false,
         ),
+        ServerAction::Log { device, json } => {
+            return xv::audit::show(paths, device.as_deref(), json);
+        }
         ServerAction::Revoke { device } => (Request::Revoke { device }, false),
         ServerAction::Files { action } => {
             use xv::cli::FilesAction;

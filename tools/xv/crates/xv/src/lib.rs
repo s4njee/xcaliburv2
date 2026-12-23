@@ -10,6 +10,8 @@ pub mod exit;
 pub mod hosts;
 pub mod iface;
 // Only Linux can capture the screen edge so far.
+pub mod audit;
+pub mod hooks;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod kvm;
 pub mod launcher;

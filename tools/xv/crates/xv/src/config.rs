@@ -218,6 +218,8 @@ pub struct ViewerDefaults {
     pub keymap: Option<KeyMap>,
     pub clipboard: Option<bool>,
     pub clipboard_background: Option<bool>,
+    /// Commands to run when a session starts and ends (BL-305).
+    pub hooks: Option<crate::hooks::Hooks>,
 }
 
 pub struct ViewerProfile {
@@ -238,6 +240,8 @@ pub struct ServerDefaults {
     /// Omit to lock only after viewing from outside the host's LAN.
     pub lock_on_leave: Option<bool>,
     pub remote: Option<crate::remote::ServerConfig>,
+    /// Commands to run when a viewer connects, takes control and leaves (BL-305).
+    pub hooks: Option<crate::hooks::Hooks>,
     /// The VA-API device to encode on, default /dev/dri/renderD128.
     pub render_node: Option<String>,
     /// HDR10 mastering and content-light metadata for the captured content.
@@ -317,6 +321,7 @@ impl Config {
             keymap: resolve!(keymap, None),
             clipboard: resolve!(clipboard, Some(true)),
             clipboard_background: resolve!(clipboard_background, Some(false)),
+            hooks: resolve!(hooks, None),
         };
         ViewerProfile {
             mode,

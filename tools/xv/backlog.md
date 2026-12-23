@@ -484,6 +484,9 @@ As a power user, I can run my own commands when sessions start and end.
 - **Done when:** `config.toml` hooks `on_connect`, `on_disconnect`, `on_control` run a command with
   host and device in the environment (for example lock the server screen when the viewer leaves,
   or pause music); hooks have a timeout and their failures are logged, never fatal.
+- **Status (2026-12-23) · Built.** `[server.hooks]`, `[viewer.hooks]` and `[hosts.NAME.hooks]`. An
+  end-to-end test covers the server's connect and disconnect hooks and a unit test the timeout, on
+  macOS. `xv kvm` does not run the viewer's hooks yet, and Windows is untested.
 
 ### BL-306 · Screenshots and short recordings
 As a user, `xv shot HOST out.png` and `xv record HOST --for 30s out.mp4` capture the remote screen.
@@ -518,6 +521,9 @@ As a user with xv on several machines, they stay on matching versions.
 As a server owner, I can see who connected, when, from where, and what they could do.
 - **Done when:** `xv server log` lists sessions with device, address, duration, permissions used and
   files transferred, kept for 90 days in the server's data directory.
+- **Status (2026-12-23) · Built.** `xv server log [DEVICE] [--json]`. End-to-end tests cover paired
+  devices, guests and a received folder on macOS. Refused pairings are not sessions and are not
+  listed.
 
 ### BL-312 · Time-limited guest access
 As a server owner helping someone, I can let them in for an hour without pairing their device for

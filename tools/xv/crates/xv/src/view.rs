@@ -35,6 +35,7 @@ pub struct Options {
     pub keymap: Option<crate::config::KeyMap>,
     pub clipboard: bool,
     pub clipboard_background: bool,
+    pub hooks: Option<crate::hooks::Hooks>,
     pub other_presentation: Option<xv_viewer::PresentationProfile>,
     pub vsync: Option<xv_viewer::render::Vsync>,
     pub display: Option<String>,
@@ -95,6 +96,7 @@ impl Options {
             keymap: defaults.keymap,
             clipboard: !flags.no_clipboard && defaults.clipboard.unwrap_or(true),
             clipboard_background: defaults.clipboard_background.unwrap_or(false),
+            hooks: defaults.hooks.clone(),
             audio_buffer_ms: defaults
                 .audio_buffer_ms
                 .unwrap_or(xv_viewer::audio::DEFAULT_BUFFER_MS),
@@ -1100,6 +1102,10 @@ pub fn exchange_files(
         }
         Ok(())
     })();
+    if result.is_ok() {
+        // Time for the host to note how the transfer ended before its session does (BL-311).
+        std::thread::sleep(Duration::from_millis(200));
+    }
     client.stop();
     client.disconnect();
     result
@@ -1416,6 +1422,18 @@ fn supervised<S: MediaSink, T>(
         selection_reason(profile, info.color),
     ));
     let record = crate::sessions::Recorder::start(&plan, &info, &connection.path, opts);
+    let hooks = crate::hooks::Runner::new(opts.hooks.as_ref());
+    let mut about = crate::hooks::About {
+        host: plan.label.clone(),
+        device: crate::this_computer(),
+        fingerprint: plan.fingerprint.clone(),
+        address: connection.address.clone(),
+        reason: String::new(),
+    };
+    hooks.run(crate::hooks::Event::Connect, about.clone());
+    if !opts.view_only && client.permissions().is_some_and(|p| p.control) {
+        hooks.run(crate::hooks::Event::Control, about.clone());
+    }
     let link = Link::new(client, info, true);
     link.set_play(opts.mode == crate::config::Mode::Play);
     link.set_frame_rate_prompt_available(!opts.headless);
@@ -1436,11 +1454,12 @@ fn supervised<S: MediaSink, T>(
     let record = recorder.join();
     let _connection = supervisor.join().ok();
     if let Ok(record) = record {
-        record.finish(&link);
+        about.reason = record.finish(&link);
     }
     let client = link.client();
     client.stop();
     client.disconnect();
+    hooks.run(crate::hooks::Event::Disconnect, about);
     Ok((out, link))
 }
 

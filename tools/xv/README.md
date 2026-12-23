@@ -310,6 +310,7 @@ xv server pair 4821       approve the viewer showing 4821
 xv server devices         paired viewers and what each may do
 xv server allow|deny DEVICE view|control|gamepad|audio|clipboard|files|apps|wake|curtain|all
 xv server revoke|kick|status|stop
+xv server log [DEVICE]    who connected in the last 90 days and what they did; --json
 
 xv send HOST PATH...     offer files or folders for the host to approve
 xv recv HOST [DIR]       receive the host's offer (defaults to Downloads)
@@ -341,6 +342,29 @@ with `key_format` set to `spki-der-hex`.
 session. The last 20 sessions with each host are kept in the viewer's own folder. A running session
 is updated every 10 seconds, so `xv note` can be used while something is wrong. Input latency needs
 a test pattern on the server to measure, so it is not in the report; use `xv bench input`.
+
+`xv server log` lists each session's device, address, length, what the device was allowed to do,
+what it did, and the files that went either way. It is kept for 90 days in the server's folder.
+
+`config.toml` can name commands to run when a session starts and ends:
+
+```toml
+[server.hooks]               # on the computer being viewed
+on_connect = "notify-send \"$XV_DEVICE connected\""
+on_control = "playerctl pause"      # the viewer first used the keyboard or mouse
+on_disconnect = "loginctl lock-session"
+
+[viewer.hooks]               # on the computer viewing; [hosts.NAME.hooks] replaces it for one host
+on_connect = "playerctl pause"
+timeout = 5                  # seconds each may take, 10 unless set
+```
+
+Each is a line for `sh` (`cmd` on Windows). Its environment has `XV_HOOK`, `XV_HOST`, `XV_DEVICE`,
+the other computer's `XV_FINGERPRINT` and `XV_ADDRESS`, and `XV_REASON` for a disconnect. The other
+computer chooses its own name, so keep `"$XV_DEVICE"` in quotes and never pass it to `eval`. Hooks
+run one at a time and never hold up the session. One that fails or runs too long is logged. A server
+counts a viewer that drops out and comes back as two sessions; a viewer counts it as one. `xv kvm`,
+`xv send` and `xv recv` run the server's hooks but not the viewer's.
 
 Work requests 60 fps and starts with a 20 ms adaptive audio buffer. Play requests the
 viewer's current display rate, falling back to 60 fps when it is unavailable. Play prefers

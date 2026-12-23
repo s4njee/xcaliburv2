@@ -455,6 +455,16 @@ fn control_channel_devices_guests_and_stop() {
     let viewer_dir = tempfile::tempdir().unwrap();
     let port = free_port_pair();
     let addr = format!("127.0.0.1:{port}");
+    #[cfg(unix)]
+    std::fs::write(
+        server_dir.path().join("config.toml"),
+        format!(
+            "[server.hooks]\non_connect = \"echo $XV_HOOK $XV_DEVICE >> {0}\"\n\
+             on_disconnect = \"echo $XV_HOOK $XV_REASON >> {0}\"\n",
+            server_dir.path().join("hooks.txt").display()
+        ),
+    )
+    .unwrap();
     let mut server = Server::start(server_dir.path(), port);
     let dir = server_dir.path();
 
@@ -572,6 +582,17 @@ fn control_channel_devices_guests_and_stop() {
         l.contains("gave up or disconnected")
     });
 
+    #[cfg(unix)]
+    {
+        let ran = std::fs::read_to_string(dir.join("hooks.txt")).unwrap();
+        assert!(
+            ran.contains("on_connect ") && ran.contains("on_disconnect the viewer left"),
+            "{ran}"
+        );
+        let (_, log, _) = xv(dir, &["server", "log", "--json"]);
+        assert!(log.contains("\"guest\":true"), "{log}");
+    }
+
     // Stop through the control channel.
     assert_eq!(xv(dir, &["server", "stop"]).0, 0);
     assert!(server.wait_exit(Duration::from_secs(2)).success());
@@ -638,6 +659,14 @@ fn exchanges_selected_files_and_folders_with_host_approval() {
     let (code, err) = sender.finish();
     assert_eq!(code, 0, "{err}");
     assert_eq!(fs::read(upload.join("source")).unwrap(), b"keep");
+    let (_, log, _) = host(&["server", "log"]);
+    assert!(
+        log.contains("from 127.0.0.1")
+            && log.contains("the viewer left")
+            && log.contains("received \"source\"")
+            && log.contains("bytes: complete"),
+        "{log}"
+    );
     let received = upload.join("saved/資料/content");
     assert_eq!(fs::read(&received).unwrap(), payload);
     assert!(upload.join("saved/資料/empty").is_dir());

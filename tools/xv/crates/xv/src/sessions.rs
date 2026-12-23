@@ -130,13 +130,16 @@ impl Recorder {
         self
     }
 
-    pub fn finish(mut self, link: &Link) {
-        self.record.ended = Some(match link.state() {
+    /// Writes the last record, and says why the session ended.
+    pub fn finish(mut self, link: &Link) -> String {
+        let why = match link.state() {
             LinkState::Down(why) => why,
             LinkState::Reconnecting(why) => format!("closed while reconnecting ({why})"),
             LinkState::Up => "closed by the viewer".into(),
-        });
+        };
+        self.record.ended = Some(why.clone());
         self.save(link);
+        why
     }
 
     fn save(&mut self, link: &Link) {
@@ -242,7 +245,7 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn length(seconds: f64) -> String {
+pub(crate) fn length(seconds: f64) -> String {
     match seconds as u64 {
         s if s < 60 => format!("{s} s"),
         s if s < 3600 => format!("{} min {} s", s / 60, s % 60),
