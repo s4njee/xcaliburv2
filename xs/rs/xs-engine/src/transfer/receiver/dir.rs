@@ -22,6 +22,7 @@ use xs_wire::{Decoder, Encoder, Frame};
 
 use crate::acls;
 use crate::delta;
+use crate::errors::{perms_set, times_set};
 use crate::ffi;
 use crate::idmap;
 use crate::protocol::{
@@ -32,7 +33,7 @@ use crate::scan;
 use crate::xattr;
 
 use crate::transfer::file::{
-    destination_listing, make_dir, remove_any, set_dir_working_mode_with, write_error, DestDir, MetadataDiffers, Stat,
+    destination_listing, make_dir, refused, remove_any, set_dir_working_mode_with, write_error, DestDir, MetadataDiffers, Stat,
 };
 use crate::transfer::hardlink::{hardlink_member, HardLinks};
 use crate::transfer::event::{
@@ -434,7 +435,7 @@ pub(super) fn apply_final(opts: &Options, final_dir: &FinalDir) {
     let mode = final_dir.attrs.mode & if owned { 0o7777 } else { 0o1777 };
     // `attrs.mode` is the directory's final mode, with or without -p.
     if !final_dir.mode_ok || (!final_dir.owner_ok && mode & 0o6000 != 0) {
-        let _ = fs::set_permissions(&final_dir.path, fs::Permissions::from_mode(mode));
+        perms_set(&final_dir.path, fs::set_permissions(&final_dir.path, fs::Permissions::from_mode(mode)));
     }
     if opts.preserve_mtime(T_DIR) {
         let time_ok = final_dir.time_ok
@@ -443,7 +444,8 @@ pub(super) fn apply_final(opts: &Options, final_dir: &FinalDir) {
                     metadata.mtime() == final_dir.attrs.mtime && metadata.mtime_nsec() == final_dir.attrs.mtime_ns as i64
                 }));
         if !time_ok {
-            let _ = ffi::set_mtime(&final_dir.path, final_dir.attrs.mtime, final_dir.attrs.mtime_ns as i64, false);
+            let set = ffi::set_mtime(&final_dir.path, final_dir.attrs.mtime, final_dir.attrs.mtime_ns as i64, false);
+            times_set(&final_dir.path, set);
         }
     }
     if opts.xattrs != 0 {
@@ -971,7 +973,7 @@ fn set_owner_and_perms(opts: &Options, target: &Path, kind: u8, before: &Stat, a
     if let Some(mode) = wanted_perms(opts, kind, before, attrs.mode) {
         let set_id = mode & 0o6000 != 0;
         if (mode != before.mode() & 0o7777 && !(set_id && owner == Some(false))) || (set_id && owner == Some(true)) {
-            let _ = fs::set_permissions(target, fs::Permissions::from_mode(mode));
+            perms_set(target, fs::set_permissions(target, fs::Permissions::from_mode(mode)));
         }
     }
 }
@@ -1132,6 +1134,10 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 true
             };
             let before = exists.as_ref().map(Stat::from);
+            if let Some(before) = before.as_ref().filter(|_| flags & protocol::DF_ATTRS != 0 && opts.perms && !opts.dry_run) {
+                // It gets the source's mode in the end, as rsync gives it at once.
+                working_changed = set_dir_working_mode_with(dest_arg, before);
+            }
             (dest_arg.to_path_buf(), None, flags & protocol::DF_ATTRS != 0, before, created, exists)
         }
     } else {
@@ -1169,7 +1175,16 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         if deferred {
             // The parent left this directory to be made now, just before its own files are
             // asked for. Something else may have made it meanwhile.
-            if make_dir(&path, mode)? {
+            let made = match make_dir(&path, mode) {
+                Err(error) if refused(&error) => {
+                    // As rsync: it and what is in it are left out, and the rest goes on.
+                    r.write_refused(&path, error);
+                    let rest = more.then(|| SplitDir::skipped(id, path.clone(), rel.clone()));
+                    return skip_listing(r, id, parent_plus1, rel, path, entries, child_count, pruned_count, rest);
+                }
+                made => made.map_err(|error| write_error(&path, error))?,
+            };
+            if made {
                 r.created_dirs.fetch_add(1, Ordering::Relaxed);
             } else {
                 created = false;
@@ -1184,7 +1199,16 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             created = true;
         } else if !created {
             remove_any(&path)?;
-            if make_dir(&path, mode)? {
+            let made = match make_dir(&path, mode) {
+                Err(error) if refused(&error) => {
+                    // As rsync: it and what is in it are left out, and the rest goes on.
+                    r.write_refused(&path, error);
+                    let rest = more.then(|| SplitDir::skipped(id, path.clone(), rel.clone()));
+                    return skip_listing(r, id, parent_plus1, rel, path, entries, child_count, pruned_count, rest);
+                }
+                made => made.map_err(|error| write_error(&path, error))?,
+            };
+            if made {
                 r.created_dirs.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -1350,7 +1374,15 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                         dir_deferred[index] = true;
                         true
                     } else {
-                        let made = make_dir(&target, entry.attrs.mode)?;
+                        let made = match make_dir(&target, entry.attrs.mode) {
+                            Err(error) if refused(&error) => {
+                                r.write_refused(&target, error);
+                                skipped[index] = true;
+                                existing_entries.push(before);
+                                continue;
+                            }
+                            made => made.map_err(|error| write_error(&target, error))?,
+                        };
                         if made {
                             r.created_dirs.fetch_add(1, Ordering::Relaxed);
                         }
@@ -1396,7 +1428,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                             .then_some((entry.attrs.mtime, entry.attrs.mtime_ns as i64));
                         let atime = atime_differs(opts, T_REG, metadata, &entry.attrs).then_some(entry.attrs.atime);
                         if mtime.is_some() || atime.is_some() {
-                            let _ = ffi::set_times(&target, atime, mtime, false);
+                            times_set(&target, ffi::set_times(&target, atime, mtime, false));
                         }
                     }
                     if opts.xattrs != 0 && !opts.dry_run && existing.is_some_and(|m| m.differs().xattr) {
@@ -1512,7 +1544,14 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 if !same {
                     dir_modified = true;
                     if !opts.dry_run {
-                        std::os::unix::fs::symlink(OsStr::from_bytes(value), &target)?;
+                        if let Err(error) = std::os::unix::fs::symlink(OsStr::from_bytes(value), &target) {
+                            if !refused(&error) {
+                                return Err(write_error(&target, error));
+                            }
+                            r.write_refused(&target, error);
+                            existing_entries.push(before);
+                            continue;
+                        }
                     }
                     r.created_links.fetch_add(1, Ordering::Relaxed);
                     let code = link_code(opts, existing, entry);
@@ -1536,7 +1575,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                         _ => true,
                     };
                     if need {
-                        let _ = ffi::set_mtime(&target, entry.attrs.mtime, entry.attrs.mtime_ns as i64, true);
+                        times_set(&target, ffi::set_mtime(&target, entry.attrs.mtime, entry.attrs.mtime_ns as i64, true));
                     }
                 }
                 chown_changed(&target, opts, &entry.attrs, true, if same { existing } else { None });
@@ -1604,7 +1643,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 let mtime = (opts.times && mtime_needed).then_some((entry.attrs.mtime, entry.attrs.mtime_ns as i64));
                 let atime = atime_needed.then_some(entry.attrs.atime);
                 if mtime.is_some() || atime.is_some() {
-                    let _ = ffi::set_times(&target, atime, mtime, false);
+                    times_set(&target, ffi::set_times(&target, atime, mtime, false));
                 }
                 if !same {
                     chown_changed(&target, opts, &entry.attrs, false, None);

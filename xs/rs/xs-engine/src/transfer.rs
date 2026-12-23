@@ -43,6 +43,7 @@ pub(crate) fn connection_closed(side: &str) -> i32 {
         CONNECTION_CLOSED,
         &format!("xs: connection unexpectedly closed ({received} bytes received so far) [{side}]"),
     );
+    crate::hints::connection_lost();
     CONNECTION_CLOSED
 }
 

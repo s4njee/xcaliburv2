@@ -73,8 +73,12 @@ impl Trees {
         let group = format!("-{}", child.id());
         assert!(Command::new("kill").args([signal, "--", &group]).status().unwrap().success());
         child.wait().unwrap();
-        // The other end is not this process's child.
-        std::thread::sleep(Duration::from_millis(200));
+        // The other end is not this process's child, and may still be saving what it has.
+        let running = || Command::new("kill").args(["-0", "--", &group]).stderr(Stdio::null()).status().unwrap().success();
+        while running() {
+            assert!(Instant::now() < limit, "{way}: the other end does not stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn stop(&self, signal: &str, way: &str, args: &[&str], size: u64) {

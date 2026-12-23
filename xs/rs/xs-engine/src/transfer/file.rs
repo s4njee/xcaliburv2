@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::acls;
+use crate::errors::{perms_set, times_set};
 use crate::ffi;
 use crate::idmap;
 use crate::protocol::{Attrs, EntryMeta, HardlinkKey, Options};
@@ -24,6 +25,13 @@ pub(super) const WRITE_FAILED: &str = "write failed on ";
 pub(super) fn write_error(path: &Path, error: io::Error) -> io::Error {
     let text = format!("{WRITE_FAILED}\"{}\": {}", path.display(), crate::errors::describe(&error));
     crate::errors::FileError::wrap(path, &error, text)
+}
+
+/// Whether the destination would not have one file written, which says nothing of the next.
+/// A full disk or a lost one does, and ends the transfer.
+pub(super) fn refused(error: &io::Error) -> bool {
+    let errno = crate::errors::FileError::of(error).map_or(error.raw_os_error(), |file| file.errno);
+    matches!(errno, Some(libc::EACCES | libc::EPERM))
 }
 
 /// What the receiver keeps of a destination entry: from a bulk listing on macOS
@@ -621,9 +629,9 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
 /// times, xattrs and ACLs. It is to become `final_path`, which an error names.
 pub(super) fn set_temp_attrs(file: &File, temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) {
     let mode = idmap::chown_file(file, final_path, opts, attrs);
-    let _ = file.set_permissions(fs::Permissions::from_mode(mode));
+    perms_set(final_path, file.set_permissions(fs::Permissions::from_mode(mode)));
     if let Some((atime, mtime)) = file_times(opts, attrs) {
-        let _ = ffi::set_times(temp, atime, mtime, false);
+        times_set(final_path, ffi::set_times(temp, atime, mtime, false));
     }
     if opts.xattrs != 0 {
         let _ = xattr::apply(&attrs.xattrs, temp, crate::protocol::T_REG, &opts.filters, opts);
@@ -873,7 +881,7 @@ fn finish_inplace(file: &File, path: &Path, length: u64, attrs: &Attrs, opts: &O
     let gid = gid.filter(|&id| id != open.gid());
     let mode = idmap::chown_open(file, path, (uid, gid), attrs.mode);
     if open.mode() & 0o7777 != mode || mode & 0o6000 != 0 {
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        perms_set(path, file.set_permissions(fs::Permissions::from_mode(mode)));
     }
     if opts.xattrs != 0 {
         let _ = xattr::apply(&attrs.xattrs, path, crate::protocol::T_REG, &opts.filters, opts);
@@ -882,7 +890,7 @@ fn finish_inplace(file: &File, path: &Path, length: u64, attrs: &Attrs, opts: &O
         let _ = acls::apply(&attrs.acls, path, crate::protocol::T_REG, attrs.mode, opts);
     }
     if let Some((atime, mtime)) = file_times(opts, attrs) {
-        let _ = ffi::set_file_times(file, atime, mtime);
+        times_set(path, ffi::set_file_times(file, atime, mtime));
     }
     if opts.fsync {
         file.sync_all()?;
@@ -993,7 +1001,7 @@ fn fill(dir: &DestDir, written: &[u8], final_path: &Path, file: File, created: u
     let mode = idmap::chown_open(&file, final_path, (uid, gid), attrs.mode);
     // Set-id and sticky bits are always set explicitly: create may drop them, and so does fchown.
     if wanted & 0o7000 != 0 || created & 0o777 & !ffi::current_umask() != mode {
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        perms_set(final_path, file.set_permissions(fs::Permissions::from_mode(mode)));
     }
     if opts.xattrs != 0 || opts.acls {
         let path = dir.path.join(OsStr::from_bytes(written));
@@ -1005,7 +1013,7 @@ fn fill(dir: &DestDir, written: &[u8], final_path: &Path, file: File, created: u
         }
     }
     if let Some((atime, mtime)) = file_times(opts, attrs) {
-        let _ = ffi::set_file_times(&file, atime, mtime);
+        times_set(final_path, ffi::set_file_times(&file, atime, mtime));
     }
     Ok(())
 }
@@ -1016,9 +1024,9 @@ fn write_whole_by_path(path_dir: &Path, name: &[u8], final_path: &Path, attrs: &
     let result = (|| {
         write_contents(&file, bytes, opts)?;
         let mode = idmap::chown_file(&file, final_path, opts, attrs);
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        perms_set(final_path, file.set_permissions(fs::Permissions::from_mode(mode)));
         if let Some((atime, mtime)) = file_times(opts, attrs) {
-            let _ = ffi::set_times(&temp, atime, mtime, false);
+            times_set(final_path, ffi::set_times(&temp, atime, mtime, false));
         }
         if opts.xattrs != 0 {
             let _ = xattr::apply(&attrs.xattrs, &temp, crate::protocol::T_REG, &opts.filters, opts);
@@ -1040,10 +1048,10 @@ fn write_whole_by_path(path_dir: &Path, name: &[u8], final_path: &Path, attrs: &
 fn device_attrs(file: &File, path: &Path, attrs: &Attrs, opts: &Options) {
     let mode = idmap::chown_file(file, path, opts, attrs);
     if opts.perms {
-        let _ = file.set_permissions(fs::Permissions::from_mode(mode));
+        perms_set(path, file.set_permissions(fs::Permissions::from_mode(mode)));
     }
     if let Some((atime, mtime)) = file_times(opts, attrs) {
-        let _ = ffi::set_file_times(file, atime, mtime);
+        times_set(path, ffi::set_file_times(file, atime, mtime));
     }
 }
 

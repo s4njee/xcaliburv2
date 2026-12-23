@@ -43,6 +43,7 @@ mod output;
 mod parallel;
 mod confirm;
 mod defaults;
+mod hints;
 mod plan;
 mod perms;
 mod progress;
@@ -255,8 +256,12 @@ pub fn version_line() -> String {
 /// receiver how to write files. `local` is a local copy's own peer.
 fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     let mut wanted = 0;
+    // The client's display counts and groups them, and knows what to advise.
+    if cli.progress_mode == progress::Mode::Json || !cli::as_rsync() {
+        wanted |= extended::ERROR_RECORDS;
+    }
     if cli.progress_mode == progress::Mode::Json {
-        wanted |= extended::ERROR_RECORDS | extended::FILE_DIGESTS;
+        wanted |= extended::FILE_DIGESTS;
     }
     if local && push && transfer::suits_local_copy(&cli.options) {
         wanted |= extended::LOCAL_COPY;
@@ -1745,6 +1750,7 @@ fn open_peer(
                 // (ssh's 255).
                 let side = if push { "sender" } else { "Receiver" };
                 eprintln!("xs: connection unexpectedly closed (0 bytes received so far) [{side}]");
+                hints::no_connection(cli, host);
                 return Ok(Err(status.code().map_or(12, |code| code.max(12))));
             }
             return Ok(Err(status.code().unwrap_or(12)));
@@ -2774,6 +2780,7 @@ pub fn main() {
     let code = exit_code(&result);
     if !cli.server {
         progress::complete(code);
+        hints::say(&cli);
     }
     std::process::exit(code);
 }

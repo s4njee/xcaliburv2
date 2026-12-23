@@ -493,11 +493,10 @@ impl Receiving<'_> {
                 *failed = Some(code);
                 // XDO-02: a client that asked hears which file, with its errno, in a record;
                 // the fatal message that ends the transfer then carries only the code.
-                // A pulling client in --progress=json says it here, rather than have the sender
-                // echo it on its stderr.
+                // A pulling client says it here, rather than have the sender echo it on its stderr.
                 let text = match crate::errors::FileError::of(error) {
                     Some(file) if crate::errors::forward_record(code, &text, &self.detail(&file.path, file.errno)) => String::new(),
-                    Some(file) if !self.opts.am_server && crate::progress::json() => {
+                    Some(file) if !self.opts.am_server => {
                         crate::progress::eprint_detail(code, &format!("xs: {text}"), &self.detail(&file.path, file.errno));
                         String::new()
                     }
@@ -515,6 +514,15 @@ impl Receiving<'_> {
     /// said, naming it, and the transfer is partial.
     fn file_failed(&self, path: &std::path::Path, error: Option<&io::Error>, message: &str) {
         crate::errors::receiver_failed(message, &self.detail(path, error.and_then(io::Error::raw_os_error)));
+        self.partial_failure.store(true, Ordering::Relaxed);
+    }
+
+    /// `path` may not be written: said, and the rest goes on.
+    fn write_refused(&self, path: &std::path::Path, error: io::Error) {
+        use crate::errors::FileError;
+        let error = if FileError::of(&error).is_some() { error } else { super::file::write_error(path, error) };
+        let errno = FileError::of(&error).and_then(|file| file.errno);
+        crate::errors::receiver_failed(&error.to_string(), &self.detail(path, errno));
         self.partial_failure.store(true, Ordering::Relaxed);
     }
 
@@ -1141,7 +1149,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
     let mut hardlinks = r.hardlinks.lock().unwrap();
     if hardlinks.enabled {
         let local = r.local.lock().unwrap().take();
-        finalize_hardlinks(&mut hardlinks, output, features, opts, &mut created_files, local)?;
+        finalize_hardlinks(&mut hardlinks, output, features, opts, &mut created_files, local, &|path, error| r.write_refused(path, error))?;
         let linked = std::mem::take(&mut hardlinks.linked);
         r.confirm(&linked)?;
     }

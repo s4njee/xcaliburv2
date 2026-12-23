@@ -26,6 +26,7 @@ use crate::xattr;
 use crate::parallel::{WriteDone, WritePool};
 
 use crate::transfer::file::{
+    refused,
     add_range, adopt_partial, covered_from, create_direct, create_temp, direct_create, drop_partial, file_mode, is_device, finish_infile, partial_path, reserve_chunk, write_error, write_whole, DestDir, InFile,
     Stat, TempGuard,
 };
@@ -104,12 +105,23 @@ pub(in crate::transfer) fn decode_data(payload: Vec<u8>, features: u64) -> io::R
     Ok((records, base))
 }
 
+/// `error`, saying which file it was about.
+fn named(path: &std::path::Path, error: io::Error) -> io::Error {
+    if error.raw_os_error().is_some() { write_error(path, error) } else { error }
+}
+
 /// Write one small file and report it.
 pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
     let mut event = job.event;
     match &job.contents {
         Contents::Records(records, bytes) => {
-            write_whole(&job.dir, &job.name, &job.final_path, &job.attrs, &records[bytes.clone()], r.opts, job.before.as_ref())?;
+            match write_whole(&job.dir, &job.name, &job.final_path, &job.attrs, &records[bytes.clone()], r.opts, job.before.as_ref()) {
+                Err(error) if refused(&error) => {
+                    r.write_refused(&job.final_path, error);
+                    return Ok(());
+                }
+                written => written.map_err(|error| named(&job.final_path, error))?,
+            }
         }
         Contents::Local(source, total) => {
             let copied = local::copy(source, *total, &job.final_path, &job.attrs, r.opts, |bytes| {
@@ -120,6 +132,10 @@ pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
             match copied {
                 Ok(file) if r.digests => event.digest = delta::file_digest(&file, *total as i64).ok().flatten(),
                 Ok(_) => {}
+                Err(local::Failed::Write(error)) if refused(&error) => {
+                    r.write_refused(&job.final_path, error);
+                    return Ok(());
+                }
                 Err(local::Failed::Write(error)) => return Err(error),
                 Err(local::Failed::Source(error)) => {
                     let text = format!("read errors mapping \"{}\": {}", source.display(), crate::errors::describe(&error));
@@ -153,15 +169,16 @@ pub(super) fn open_infile(
     resume_digest: FileDigest,
     delta: bool,
     attempt: u32,
-    opts: &Options,
+    r: &Receiving,
 ) -> io::Result<InFile> {
+    let opts = r.opts;
     // By default, not a file whose older version is here: its next copy sends only what differs.
     let keeps = opts.keeps(total) && !(delta && opts.keeps_large());
     let name = dir.rename_to.clone().unwrap_or_else(|| entry.name.clone());
     let final_path = dir.dest.join(OsStr::from_bytes(&name));
-    let device = opts.write_devices && is_device(&final_path);
+    let mut device = opts.write_devices && is_device(&final_path);
     let existing = before.as_ref().filter(|before| opts.inplace && before.is_file());
-    let inplace = !device && existing.is_some();
+    let mut inplace = !device && existing.is_some();
     let mut direct = false;
     // --partial-dir: what an earlier run kept there is the prefix NEED offered.
     let kept_at = partial_path(opts, &final_path).filter(|_| opts.keeps(total));
@@ -173,10 +190,10 @@ pub(super) fn open_infile(
     let temp_dir = opts.temp_dir.as_deref().unwrap_or(&dir.dest);
     let adopted = earlier.filter(|_| !prefix.is_empty()).and_then(|earlier| adopt_partial(earlier, temp_dir, &name, opts));
     let in_place = adopted.is_some();
-    let (temp, file) = if let Some(adopted) = adopted {
-        adopted
+    let opened = if let Some(adopted) = adopted {
+        Ok(adopted)
     } else if device {
-        (final_path.clone(), crate::disk_image::open_sync_device(&final_path, total.max(0) as u64)?)
+        crate::disk_image::open_sync_device(&final_path, total.max(0) as u64).map(|file| (final_path.clone(), file))
     } else if let Some(before) = existing {
         let fallback;
         let out = if let Some(out) = dir.out.as_deref() {
@@ -185,21 +202,35 @@ pub(super) fn open_infile(
             fallback = DestDir::by_path(&dir.dest);
             &fallback
         };
-        crate::transfer::file::backup(opts, &final_path, true)?;
-        (final_path.clone(), out.open_inplace(&name, &final_path, before, delta)?)
+        crate::transfer::file::backup(opts, &final_path, true)
+            .and_then(|_| out.open_inplace(&name, &final_path, before, delta))
+            .map(|file| (final_path.clone(), file))
     } else {
         // --no-atomic, where an interrupted file is sent again by its time (`direct_create`).
         let new = opts.direct_new && before.is_none() && attempt == 0 && opts.temp_dir.is_none() && !keeps && direct_create(opts);
-        let made = new.then(|| create_direct(&final_path)).transpose()?.flatten();
-        direct = made.is_some();
-        match made {
-            Some(file) => (final_path.clone(), file),
-            None => create_temp(temp_dir, &name)?,
+        match new.then(|| create_direct(&final_path)).transpose().map(Option::flatten) {
+            Ok(Some(file)) => {
+                direct = true;
+                Ok((final_path.clone(), file))
+            }
+            Ok(None) => create_temp(temp_dir, &name),
+            Err(error) => Err(error),
         }
     };
+    let (temp, file, denied) = match opened {
+        Ok((temp, file)) => (temp, file, false),
+        // Only this file is lost: what comes for it is read and dropped, as when the prefix of
+        // a file written in place has changed.
+        Err(error) if refused(&error) => {
+            r.write_refused(&final_path, error);
+            (device, inplace) = (false, true);
+            (final_path.clone(), std::fs::File::options().write(true).open("/dev/null")?, true)
+        }
+        Err(error) => return Err(named(&final_path, error)),
+    };
     let basis = if in_place { &temp } else { earlier.unwrap_or(&final_path) };
-    let prefix_ok = prefix.is_empty()
-        || (!device && resume::restore_prefix(&file, basis, &prefix, resume_digest, inplace || in_place).is_ok());
+    let prefix_ok = !denied && (prefix.is_empty()
+        || (!device && resume::restore_prefix(&file, basis, &prefix, resume_digest, inplace || in_place).is_ok()));
     if opts.preallocate && !device && prefix_ok {
         crate::sparse::preallocate(&file, u64::try_from(total).unwrap_or(0));
     }
@@ -461,7 +492,7 @@ pub(super) fn process_data(
                             added_bytes += prefix.size as u64;
                         }
                         let restore = if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
-                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, attempt, opts)?)
+                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, attempt, r)?)
                     }
                 };
                 if infile.total != Some(total) {
@@ -569,7 +600,7 @@ pub(super) fn process_data(
                             added_bytes += prefix.size as u64;
                         }
                         let restore = if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
-                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, attempt, opts)?)
+                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, attempt, r)?)
                     }
                 };
                 if infile.prefix != prefix.size || infile.delta != is_delta {
@@ -734,8 +765,16 @@ pub(super) fn finish_ready(
         return Ok(0);
     }
     let infile = infiles.get_mut(&key).unwrap();
-    if !finish_infile(infile, opts)? {
-        return Ok(0);
+    match finish_infile(infile, opts) {
+        Ok(true) => {}
+        Ok(false) => return Ok(0),
+        // Its new name was refused: a failed file, taken care of above.
+        Err(error) if refused(&error) => {
+            infile.ok = false;
+            r.write_refused(&infile.final_path, error);
+            return finish_ready(r, dirs, infiles, key);
+        }
+        Err(error) => return Err(named(&infile.final_path, error)),
     }
     // XDO-05.1: what is now on disk, whichever workers wrote its ranges.
     let digest = if r.digests && !infile.device { delta::file_digest(&infile.file, total).ok().flatten() } else { None };

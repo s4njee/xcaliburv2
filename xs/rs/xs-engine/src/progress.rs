@@ -1398,6 +1398,7 @@ pub fn eprint_code(code: i32, line: &str) {
 
 /// As [`eprint_code`], naming the file, side and errno in the `error` event (XDO-02).
 pub fn eprint_detail(code: i32, line: &str, detail: &crate::errors::Detail) {
+    crate::hints::note(line, detail);
     eprint_full(Some(code), line, Some(detail));
 }
 

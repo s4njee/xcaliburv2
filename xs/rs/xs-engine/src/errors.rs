@@ -154,6 +154,22 @@ pub(crate) fn attribute_failed(path: &Path, error: &io::Error, message: &str) {
     receiver_failed(message, &detail);
 }
 
+/// The mode of `path` was set, or not: then said, as rsync says it.
+pub(crate) fn perms_set(path: &Path, result: io::Result<()>) {
+    set(path, "permissions", result);
+}
+
+/// The times of `path` were set, or not.
+pub(crate) fn times_set(path: &Path, result: io::Result<()>) {
+    set(path, "times", result);
+}
+
+fn set(path: &Path, what: &str, result: io::Result<()>) {
+    if let Err(error) = result {
+        attribute_failed(path, &error, &format!("failed to set {what} on \"{}\": {}", path.display(), describe(&error)));
+    }
+}
+
 /// The receiver starts on `dest`, which [`attribute_failed`] names files under.
 pub(crate) fn receiving(dest: &Path) {
     crate::context::with(|context| {
