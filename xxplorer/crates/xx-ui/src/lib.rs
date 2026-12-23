@@ -231,6 +231,7 @@ pub fn init(cx: &mut App) {
     {
         mac_icons::init(cx);
         text_keys::init(cx);
+        shell::network::init(cx);
     }
     // SFTP and xs:// mounts a killed xxplorer left behind (XXPLORER-N4).
     #[cfg(target_os = "linux")]
