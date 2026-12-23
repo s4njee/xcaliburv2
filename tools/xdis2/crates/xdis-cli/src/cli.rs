@@ -31,6 +31,8 @@ struct Cli {
 enum Command {
     /// List what a title would make, one line per file, without adding or running anything.
     Plan(PlanArgs),
+    /// Set xdis2 up on this machine and others, with a few questions.
+    Setup(crate::setup::Args),
     /// Encode samples of a file with several settings, to choose one.
     Compare(crate::compare::Args),
     /// Plan and submit every file of a title to xq.
@@ -290,6 +292,16 @@ pub(crate) struct Env {
 }
 
 impl Env {
+    /// With the settings file as it is now.
+    pub fn reloaded(&self) -> Result<Self> {
+        Ok(Self {
+            config: Config::load(&self.config_path)?,
+            config_path: self.config_path.clone(),
+            db: self.db.clone(),
+            socket: self.socket.clone(),
+        })
+    }
+
     pub fn database(&self) -> Result<PathBuf> {
         self.db
             .clone()
@@ -405,6 +417,7 @@ pub fn main() -> Result<i32> {
         Command::Fleet(args) => crate::fleet::fleet(&env, args),
         Command::Verify(args) => crate::verify::run(&env, &args),
         Command::Redo(command) => crate::redo::run(&env, command),
+        Command::Setup(args) => crate::setup::run(&env, &args),
         Command::Compare(args) => crate::compare::run(&env, &args),
         Command::Report(args) => crate::report::run(&env, &args),
         Command::Ledger(command) => crate::ledger::run(&env, command),

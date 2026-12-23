@@ -76,7 +76,7 @@ was encoding are done again.
 | Audio and subtitle tabs | `audio` and `subtitles` in a profile or recipe |
 | Simultaneous encodes | **Slots**: how many pieces one machine encodes at once |
 
-Some things HandBrake does are missing: **cropping, resizing, denoising, burned-in subtitles, Dolby
+Some things HandBrake does are missing: **resizing, denoising, burned-in subtitles, Dolby
 Vision, and any codec other than AV1**. Files with a variable frame rate are refused. HDR10 and HLG
 are kept as they are; a Dolby Vision file becomes its HDR10 base layer, and `xdis2 plan` says what
 is dropped.
@@ -119,6 +119,14 @@ Pieces that run carry on under the old program. If the new one gives trouble, `x
 brings the old one back.
 
 ### 2. List your machines
+
+`xdis2 setup` does this step and steps 4 and 5 with a few questions, once you have the encoding tools of step 3. It
+writes `hosts.toml` and `xdis2.toml`, checks this machine, and adds the workers you name. What is set already stays.
+The rest of this section is for doing it by hand:
+
+```bash
+xdis2 setup
+```
 
 Create `~/.config/xcalibur/hosts.toml`. The machine without an `ssh` line is the coordinator.
 
@@ -205,6 +213,7 @@ All audio and subtitle tracks are kept unless you choose some. `tracks = [0]` ke
 | `subtitles.prefer_text` | `true` keeps only the text subtitles when the source has any. Needs `mode = "tesseract"`. |
 | `subtitles.style` | `plain` (SRT, the default) or `roboto`: white Roboto with a black outline, as ASS with the font in the file. Tracks in languages that Roboto has no letters for, such as Japanese or Arabic, stay SRT. |
 | `video.deinterlace` | `auto`, `qtgmc`, `none` |
+| `video.crop` | `none` (the default) or `auto`: black bars go when they are the same all through the file. `plan` says why bars stay. |
 | `video.pixel_format` | `"yuv420p10le"` for 10-bit output, `"yuv420p"` for 8-bit. If you leave it out, the output matches the source, or is 10-bit after deinterlacing. |
 | `video.svt_av1_params` | Extra encoder options, like HandBrake's Advanced Options box: `"tune=0:film-grain=10"` |
 | `track_names` | `"clean"` gives audio tracks names such as "English 5.1". `"source"` keeps the original names. This one goes on its own line, beside `video` and `audio`. |

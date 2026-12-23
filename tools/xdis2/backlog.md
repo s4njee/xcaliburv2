@@ -408,11 +408,11 @@ yield = true
 - AC: `xdis2 runtime install` downloads a released one and checks its signature.
 - AC: the licenses of all parts allow sharing it, and the list is in the package.
 
-**G18.2 `xdis2 setup`.** P1 · M
+**G18.2 `xdis2 setup`.** P1 · M · **partly built** 2026-12-23
 - AC: it asks for the machines, the folders and a quality, then writes both settings files and does G13.3 for each
-  worker.
+  worker. *Built*, and tested with stand-in machines. It needs the runtime to be there (G18.1).
 - AC: from a fresh Linux with ssh between two machines, the first finished episode needs no file edited by hand.
-  Tried by someone who has not used it before.
+  Tried by someone who has not used it before. *Open:* it needs G18.1, two real machines and that person.
 
 **G18.3 Releases.** P1 · M
 - AC: ready programs for x86-64 Linux with checksums, and the monitor alone for macOS and Windows.

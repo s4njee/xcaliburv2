@@ -50,6 +50,17 @@ _arguments "${_arguments_options[@]}" : \
 '*::inputs -- Recipe files (.toml), or video files and folders:_files' \
 && ret=0
 ;;
+(setup)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--yes[Take the proposed answer to every question, and add only the machines named here]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::machines -- Machines to add, as ssh knows them \[default\: asks\]:_default' \
+&& ret=0
+;;
 (compare)
 _arguments "${_arguments_options[@]}" : \
 '*--crf=[The qualities to try; lower is better and larger \[default\: the profile'\''s, and 6 each way\]]:N,N:_default' \
@@ -1157,6 +1168,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(setup)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (compare)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1486,6 +1501,7 @@ esac
 _xdis2_commands() {
     local commands; commands=(
 'plan:List what a title would make, one line per file, without adding or running anything' \
+'setup:Set xdis2 up on this machine and others, with a few questions' \
 'compare:Encode samples of a file with several settings, to choose one' \
 'add:Plan and submit every file of a title to xq' \
 'migrate:Turn a legacy runner'\''s job.json into a recipe of the episodes it has not published' \
@@ -1686,6 +1702,7 @@ _xdis2__subcmd__fleet__subcmd__upgrade_commands() {
 _xdis2__subcmd__help_commands() {
     local commands; commands=(
 'plan:List what a title would make, one line per file, without adding or running anything' \
+'setup:Set xdis2 up on this machine and others, with a few questions' \
 'compare:Encode samples of a file with several settings, to choose one' \
 'add:Plan and submit every file of a title to xq' \
 'migrate:Turn a legacy runner'\''s job.json into a recipe of the episodes it has not published' \
@@ -2043,6 +2060,11 @@ _xdis2__subcmd__help__subcmd__service_commands() {
 _xdis2__subcmd__help__subcmd__service__subcmd__install_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 help service install commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__setup_commands] )) ||
+_xdis2__subcmd__help__subcmd__setup_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help setup commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__help__subcmd__verify_commands] )) ||
 _xdis2__subcmd__help__subcmd__verify_commands() {
@@ -2530,6 +2552,11 @@ _xdis2__subcmd__service__subcmd__help__subcmd__install_commands() {
 _xdis2__subcmd__service__subcmd__install_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 service install commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__setup_commands] )) ||
+_xdis2__subcmd__setup_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 setup commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__verify_commands] )) ||
 _xdis2__subcmd__verify_commands() {

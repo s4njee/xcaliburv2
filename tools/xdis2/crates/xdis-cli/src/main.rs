@@ -22,6 +22,7 @@ mod report;
 mod run;
 mod runtime;
 mod service;
+mod setup;
 mod show;
 mod space;
 mod title;

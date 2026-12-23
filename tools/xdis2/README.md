@@ -103,7 +103,8 @@ cargo build --release --locked -p xdis-cli -p xq
 install -m755 target/release/xdis2 target/release/xq ~/.local/bin/
 ```
 
-List your machines in `~/.config/xcalibur/hosts.toml`. The one without an `ssh` line is the coordinator:
+With the runtime in place, `xdis2 setup` asks a few questions and writes the settings for you. By hand, list your
+machines in `~/.config/xcalibur/hosts.toml`. The one without an `ssh` line is the coordinator:
 
 ```toml
 [[host]]

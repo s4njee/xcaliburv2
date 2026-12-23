@@ -4052,6 +4052,66 @@ fn one_command_adds_a_machine() {
     assert!(!add().status.success());
 }
 
+/// G18.2: from nothing but ssh and the tools to a fleet of two, by a few answers.
+#[test]
+fn setup_asks_and_makes_a_fleet() {
+    let f = FleetFixture::empty();
+    let root = f.fixture.root();
+    let runtime = root.join("fake-runtime");
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::write(runtime.join("pinned"), "fixture runtime").unwrap();
+    let config = root.join("xdis2.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let tools = format!("[tools]\nruntime = {:?}\n", runtime.to_str().unwrap());
+    std::fs::write(&config, text.replace("[tools]\n", &tools)).unwrap();
+    std::fs::remove_file(&f.hosts).unwrap();
+    let setup = |args: &[&str], answers: &str| {
+        let mut child = f
+            .command(&["setup"])
+            .args(args)
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It may have ended before it read them all.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), answers.as_bytes());
+        let done = child.wait_with_output().unwrap();
+        let text = String::from_utf8(done.stdout.clone()).unwrap();
+        (done.status.code(), format!("{text}{}", err(&done)))
+    };
+    // No answers, and nothing is written.
+    let (code, said) = setup(&[], "");
+    assert!(code != Some(0) && said.contains("--yes"), "{said}");
+    assert!(!f.hosts.exists());
+
+    let scratch = root.join("work").display().to_string();
+    let answers = format!("all\nmain\n99\n2\n1G\n{scratch}\n3\nsouth\n");
+    let (code, said) = setup(&[], &answers);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("a number from 1 to 32") && said.contains("cannot be the name"));
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    assert!(
+        hosts.contains("name = \"main\"") && hosts.contains("ssh = \"south\""),
+        "{hosts}"
+    );
+    let made = xdis_core::Config::load(&config).unwrap();
+    assert_eq!(made.settings(Some("default"), None).unwrap().video.crf, 18);
+    assert_eq!(made.fleet.coordinator_scratch, Some(root.join("work")));
+    let coordinator = f.daemon();
+    assert_eq!(host_names(&f), ["main", "south"]);
+    drop(coordinator);
+
+    // Again: there is nothing left to do.
+    let before = std::fs::read_to_string(&config).unwrap();
+    let (code, said) = setup(&["--yes", "south"], "");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("in the fleet already"), "{said}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(&f.hosts).unwrap(), hosts);
+}
+
 /// The same program as another build: with another hash, and it still runs.
 fn other_build(to: &Path) {
     std::fs::create_dir_all(to.parent().unwrap()).unwrap();

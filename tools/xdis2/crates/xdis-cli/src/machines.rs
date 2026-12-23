@@ -48,6 +48,30 @@ pub(crate) struct AddArgs {
     agent: Option<String>,
 }
 
+impl AddArgs {
+    /// A machine as `xdis2 fleet add NAME` adds it.
+    pub fn named(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            ssh: None,
+            slots: None,
+            min_free: None,
+            scratch: None,
+            agent: None,
+        }
+    }
+}
+
+pub(crate) fn check_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.is_empty()
+            && !name.contains(|c: char| c == '/' || c == '=' || c.is_whitespace())
+            && name != "all",
+        "{name:?} cannot be the name of a machine"
+    );
+    Ok(())
+}
+
 #[derive(Debug, clap::Args)]
 pub(crate) struct UpgradeArgs {
     /// The machines [default: all whose program hosts.toml names]
@@ -67,14 +91,14 @@ impl UpgradeArgs {
     }
 }
 
-struct Proposal {
-    slots: u16,
-    min_free_mib: u64,
+pub(crate) struct Proposal {
+    pub slots: u16,
+    pub min_free_mib: u64,
     scratch: String,
-    why: String,
+    pub why: String,
 }
 
-fn propose(found: &Resources) -> Proposal {
+pub(crate) fn propose(found: &Resources) -> Proposal {
     let min_free_mib = (found.memory_mib / 8).clamp(2048, 8192) / 256 * 256;
     let by_threads = found.threads / CHUNK_THREADS;
     let by_memory = found.memory_mib.saturating_sub(min_free_mib) / CHUNK_MIB;
@@ -114,10 +138,7 @@ pub(crate) fn add(env: &Env, args: AddArgs) -> Result<Vec<String>> {
     let path = x_hosts::default_path().context("no home for hosts.toml")?;
     let hosts = Hosts::load()?.unwrap_or_default();
     let name = &args.name;
-    ensure!(
-        !name.is_empty() && !name.contains(['/', '=']) && name != "all",
-        "{name:?} cannot be the name of a machine"
-    );
+    check_name(name)?;
     let mut host = match hosts.get(name) {
         Some(host) => {
             ensure!(
@@ -238,7 +259,7 @@ pub(crate) fn add(env: &Env, args: AddArgs) -> Result<Vec<String>> {
         );
     }
     let ssh = host.ssh.as_deref().unwrap_or_default();
-    hosts_file::add(&path, name, ssh, &settings)?;
+    hosts_file::add(&path, name, Some(ssh), &settings)?;
     Ok(vec![format!("{name} is in {}", path.display())])
 }
 
