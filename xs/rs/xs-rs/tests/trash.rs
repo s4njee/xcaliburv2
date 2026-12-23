@@ -217,6 +217,8 @@ fn a_whole_restore_and_then_the_copy_are_undone() {
     // Two of its files became folders, or the other way round, and are left.
     place.code(23, &["trash", "restore", "dst", &run]);
     // Changed since it was restored: it is kept, but is not what the copy had replaced.
+    // Later than the restore, where the clock of file times moves every few milliseconds.
+    std::thread::sleep(std::time::Duration::from_millis(20));
     fs::write(place.path("dst/a"), "mine").unwrap();
     place.code(23, &["undo", "dst"]);
     assert_eq!(fs::read(place.path("dst/a")).unwrap(), b"mine");

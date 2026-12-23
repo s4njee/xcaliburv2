@@ -36,11 +36,16 @@ pub fn feature_bit() -> u64 {
 }
 
 fn cache_file() -> Option<PathBuf> {
+    cached("ssh-aes")
+}
+
+/// The file called `name` in this user's cache.
+pub fn cached(name: &str) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").filter(|dir| !dir.is_empty()).map(|home| PathBuf::from(home).join(".cache")))?;
-    Some(base.join("xs-rs").join("ssh-aes"))
+    Some(base.join("xs-rs").join(name))
 }
 
 /// The cache's lines: `HOST yes` or `HOST no`.
