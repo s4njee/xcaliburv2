@@ -121,3 +121,42 @@ fn commands_that_would_ignore_them_refuse_them() {
         assert!(output.status.code() == Some(1) && said.contains("does not work with --then"), "{said}");
     }
 }
+
+#[test]
+fn a_snapshot_is_taken_after_a_copy_that_worked() {
+    for remote in [false, true] {
+        let lab = Lab::new();
+        fs::create_dir(lab.path("dst")).unwrap();
+        let zfs = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_zfs.py");
+        let state = |mountpoint: &str, deny: &str| {
+            let state = format!(r#"{{"datasets": [{{"name": "tank", "mountpoint": "{0}", "guid": 1}}, {{"name": "tank/my files", "mountpoint": "{0}/{mountpoint}", "guid": 2}}], "snapshots": {{}}, "deny": [{deny}], "calls": []}}"#, lab.0.path().display());
+            fs::write(lab.path("zfs.json"), state).unwrap();
+        };
+        fs::write(lab.path("bin/zfs"), format!("#!/bin/sh\nexport FAKE_ZFS_STATE='{}'\nexec python3 '{zfs}' \"$@\"\n", lab.path("zfs.json").display())).unwrap();
+        fs::set_permissions(lab.path("bin/zfs"), fs::Permissions::from_mode(0o755)).unwrap();
+        let taken = || fs::read_to_string(lab.path("zfs.json")).unwrap().matches("\"snapshot\", \"tank/my files@nightly-2").count();
+
+        state("dst", "");
+        let output = lab.run(&["-n", "--snapshot-dest=nightly"], remote);
+        assert!(output.status.success() && taken() == 0 && String::from_utf8_lossy(&output.stdout).contains("Would take a snapshot"), "{output:?}");
+        let then = format!("touch '{}'", lab.path("ran").display());
+        let output = lab.run(&["--snapshot-dest=nightly", "--then", &then], remote);
+        assert!(output.status.success() && taken() == 1 && lab.path("ran").exists(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Snapshot tank/my files@nightly-2"), "{output:?}");
+        fs::remove_file(lab.path("ran")).unwrap();
+
+        // Refused, and not on ZFS: the copy stays, nothing follows it, and the exit code says so.
+        state("dst", "\"snapshot\"");
+        let output = lab.run(&["--snapshot-dest", "--then", &then], remote);
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.code() == Some(11) && said.contains("permission denied") && said.contains("snapshot,mount tank/my files"), "{said}");
+        fs::write(lab.path("zfs.json"), r#"{"datasets": [], "snapshots": {}, "calls": []}"#).unwrap();
+        let output = lab.run(&["--snapshot-dest", "--then", &then], remote);
+        assert!(output.status.code() == Some(11) && String::from_utf8_lossy(&output.stderr).contains("not a ZFS filesystem"), "{output:?}");
+        assert!(!lab.path("ran").exists() && lab.path("dst/file").exists());
+        for wrong in ["--snapshot-dest=xs-mine", "--snapshot-dest=a b", "--snapshot-dest="] {
+            assert_eq!(lab.run(&[wrong], remote).status.code(), Some(1), "{wrong}");
+        }
+        assert_eq!(lab.run(&["--snapshot-dest", "--watch"], remote).status.code(), Some(1));
+    }
+}

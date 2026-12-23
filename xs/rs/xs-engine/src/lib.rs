@@ -3068,6 +3068,8 @@ usage: xs [options] SRC... DEST
       --older-than=WHEN     copy only files last changed before WHEN
       --eject               unmount the destination's removable disk after a copy
                             without errors
+      --snapshot-dest[=NAME]  after a copy without errors, take a snapshot of the ZFS
+                            dataset that received it, called NAME and the time
       --then=COMMAND        after a copy without errors, run COMMAND on the computer that
                             received it; --then-if-changed only if the copy changed files
       --notify[=COMMAND]    say on the desktop when the run has ended, or run COMMAND with
@@ -3190,6 +3192,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::value(None, "contimeout", "SECONDS", "give up connecting over ssh after this long"),
     x_docs::Opt::value(None, "newer-than", "WHEN", "copy only files changed since WHEN: an age such as 7d, or a date"),
     x_docs::Opt::value(None, "older-than", "WHEN", "copy only files last changed before WHEN"),
+    x_docs::Opt { optional: true, ..x_docs::Opt::value(None, "snapshot-dest", "NAME", "after a copy without errors, take a snapshot of the ZFS dataset that received it, called NAME and the time") },
     x_docs::Opt::value(None, "then", "COMMAND", "after a copy without errors, run COMMAND on the computer that received it"),
     x_docs::Opt::value(None, "then-if-changed", "COMMAND", "as --then, if the copy changed files"),
     x_docs::Opt::flag(None, "notify", "say on the desktop when the run has ended, or run COMMAND"),

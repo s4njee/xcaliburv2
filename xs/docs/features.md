@@ -147,6 +147,7 @@ the wire-protocol reference and interop peer; its own features are in [reference
 | Why a file is sent | `--explain=PATH` | Available | Size, time, contents or missing, and why another is left alone. Changes nothing |
 | Short names | `xs place add NAME PLACE` | Available | `photos:` then works wherever xs takes a path, with the place's own options |
 | Moved files | `--detect-renames` | Available | A file over 1 MiB that was only moved in the source is made at the destination from the copy there. Contents are compared, never assumed. Smaller files are sent again |
+| A snapshot after a copy | `--snapshot-dest` | Available for ZFS, tested with a stand-in for `zfs` only | Taken on the computer that received the copy, and never removed by xs. Datasets below the destination's are not in it |
 | After a copy | `--then`, `--then-if-changed`, `--notify` | Available | The command runs on the computer that received the copy. `--notify` uses the desktop's notifications, or a command of yours |
 | Staying awake | `--allow-sleep` | Available | From a minute into a copy this computer does not sleep while idle. Uses `caffeinate` or `systemd-inhibit` |
 | Far end as root | `--remote-sudo` | Available | Where sudo runs xs without a password; otherwise xs says the sudoers line |

@@ -247,7 +247,7 @@ fn refuse(cli: &Cli) -> Result<(), Failure> {
     let refused = [
         (cli.server || cli.install.is_some() || cli.upgrade || options.list_only || cli.version, "makes a copy: xs backup [options] SRC... DST"),
         (cli.watch, "does not work with --watch; xt can run it on a schedule"),
-        (crate::after::asked(cli), "does not work with --then, --notify or --remote-sudo"),
+        (crate::after::asked(cli), "does not work with --then, --snapshot-dest, --notify or --remote-sudo"),
         (options.alt_dest != 0, "chooses what to link to by itself, without --link-dest, --compare-dest or --copy-dest"),
         (options.inplace || options.append != 0 || options.write_devices, "does not work with --inplace, --append or --write-devices"),
         (options.del, "needs no --delete: each backup is a new folder"),

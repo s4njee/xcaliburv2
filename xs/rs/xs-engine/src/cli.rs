@@ -120,6 +120,9 @@ pub struct Cli {
     /// `--then` and `--then-if-changed`: a command for the receiving computer after a copy
     /// without errors, and whether it needs the copy to have changed something.
     pub then: Option<(OsString, bool)>,
+    /// `--snapshot-dest`: what a snapshot of the destination's ZFS dataset is called, before
+    /// its time (FEAT-F4).
+    pub snapshot_dest: Option<OsString>,
     /// `--notify[=CMD]`: say that the run has ended; empty for the desktop's own notification.
     pub notify: Option<OsString>,
     pub allow_sleep: bool,
@@ -782,6 +785,16 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             // a remote shell rsync ignores them, and so does xs.
             if !as_rsync() && inline.is_none() && matches!(name, "allow-sleep" | "remote-sudo") {
                 *(if name == "allow-sleep" { &mut cli.allow_sleep } else { &mut cli.remote_sudo }) = true;
+                continue;
+            }
+            if !as_rsync() && name == "snapshot-dest" {
+                let name = inline.unwrap_or_else(|| "copy".into());
+                let plain = |byte: &u8| byte.is_ascii_alphanumeric() || b"_.:-".contains(byte);
+                // `xs-` is what --journal calls its own, which it also removes.
+                if name.is_empty() || !name.as_bytes().iter().all(plain) || name.as_bytes().starts_with(b"-") || name.as_bytes().starts_with(b"xs-") {
+                    return Err("--snapshot-dest=NAME needs a name of letters, digits and _.:- that does not start with - or xs-".into());
+                }
+                cli.snapshot_dest = Some(name);
                 continue;
             }
             if !as_rsync() && name == "notify" {

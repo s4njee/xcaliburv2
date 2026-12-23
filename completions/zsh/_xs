@@ -27,6 +27,7 @@ _xs() {
 '*--contimeout=[give up connecting over ssh after this long]:SECONDS:_default' \
 '*--newer-than=[copy only files changed since WHEN\: an age such as 7d, or a date]:WHEN:_default' \
 '*--older-than=[copy only files last changed before WHEN]:WHEN:_default' \
+'*--snapshot-dest=[after a copy without errors, take a snapshot of the ZFS dataset that received it, called NAME and the time]::NAME:_default' \
 '*--then=[after a copy without errors, run COMMAND on the computer that received it]:COMMAND:_default' \
 '*--then-if-changed=[as --then, if the copy changed files]:COMMAND:_default' \
 '*--usermap=[give files of some owners to others]:FROM:TO,...:_default' \

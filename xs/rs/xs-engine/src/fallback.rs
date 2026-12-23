@@ -58,6 +58,7 @@ const LONG_WITH_VALUE: &[&str] = &[
 const XS_ONLY: &[&str] = &[
     "allow-sleep",
     "notify",
+    "snapshot-dest",
     "remote-sudo",
     "then",
     "then-if-changed",

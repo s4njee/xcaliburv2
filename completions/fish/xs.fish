@@ -9,6 +9,7 @@ complete -c xs -l port -d 'the port of the remote ssh server' -r
 complete -c xs -l contimeout -d 'give up connecting over ssh after this long' -r
 complete -c xs -l newer-than -d 'copy only files changed since WHEN: an age such as 7d, or a date' -r
 complete -c xs -l older-than -d 'copy only files last changed before WHEN' -r
+complete -c xs -l snapshot-dest -d 'after a copy without errors, take a snapshot of the ZFS dataset that received it, called NAME and the time' -r
 complete -c xs -l then -d 'after a copy without errors, run COMMAND on the computer that received it' -r
 complete -c xs -l then-if-changed -d 'as --then, if the copy changed files' -r
 complete -c xs -l usermap -d 'give files of some owners to others' -r
