@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -145,6 +145,22 @@ pub fn stat_entry(path: &Path) -> Option<Entry> {
     stat_entry_in(path, parent)
 }
 
+/// What a listing shows once the watcher has named `path`: the item there now, or `None` if it's
+/// gone. After "notes" became "Notes" a Mac still finds it by the old name, which would list it
+/// twice (MAC-T6): then the old name is gone, and the item is there under the name it has.
+pub fn stat_changed(path: PathBuf) -> Vec<(PathBuf, Option<Entry>)> {
+    match crate::names::respelled(&path) {
+        Some(real) => {
+            let entry = stat_entry(&real);
+            vec![(path, None), (real, entry)]
+        }
+        None => {
+            let entry = stat_entry(&path);
+            vec![(path, entry)]
+        }
+    }
+}
+
 /// [`stat_entry`] for an item of a folder whose device (`st_dev`) is `parent_dev`, which marks
 /// mount points without a stat of the parent per item. Dotfiles are marked hidden; names in
 /// `.hidden` are marked by the caller, who has read it.
@@ -283,25 +299,21 @@ pub fn merge_sorted_by(
         return;
     }
     batch.sort_by(&entry_order);
-    let old = std::mem::take(entries);
-    let mut out = Vec::with_capacity(old.len() + batch.len());
-    let mut a = old.into_iter().peekable();
-    let mut b = batch.into_iter().peekable();
-    loop {
-        match (a.peek(), b.peek()) {
-            (Some(x), Some(y)) => {
-                if entry_order(y, x) == std::cmp::Ordering::Less {
-                    out.push(b.next().unwrap());
-                } else {
-                    out.push(a.next().unwrap());
-                }
-            }
-            (Some(_), None) => out.extend(a.by_ref()),
-            (None, Some(_)) => out.extend(b.by_ref()),
-            (None, None) => break,
+    // In place, from the end: a new buffer for each batch of a big folder left hundreds of
+    // megabytes of old ones with the allocator (MAC-T5).
+    let mut end = entries.len();
+    let mut gap = batch.len();
+    entries.resize_with(end + gap, Entry::default);
+    for item in batch.into_iter().rev() {
+        // After its equals, which came first.
+        let at = entries[..end].partition_point(|e| entry_order(&item, e).is_ge());
+        for i in (at..end).rev() {
+            entries.swap(i, i + gap);
         }
+        entries[at + gap - 1] = item;
+        end = at;
+        gap -= 1;
     }
-    *entries = out;
 }
 
 /// Items a folder would show under `opts` (the icon view's "14 items"). `None` if unreadable,
@@ -689,6 +701,26 @@ mod tests {
         merge_sorted(&mut v, vec![mk("a2", false), mk("a", true), mk("z", false)]);
         let names: Vec<_> = v.iter().map(|e| e.display_name.as_str()).collect();
         assert_eq!(names, ["a", "b", "a1", "a2", "a10", "z"]);
+    }
+
+    #[test]
+    fn merging_batches_is_a_stable_sort_of_all() {
+        // Sizes repeat; the name tells which came first.
+        let all: Vec<Entry> = (0..1000u64)
+            .map(|i| Entry::new(i.to_string().into(), false, i * 7919 % 37, None))
+            .collect();
+        let by_size = |a: &Entry, b: &Entry| a.size.cmp(&b.size);
+        let mut merged = Vec::new();
+        let mut rest = all.as_slice();
+        for n in [1, 250, 3, 0, 700, 46] {
+            let (batch, after) = rest.split_at(n);
+            merge_sorted_by(&mut merged, batch.to_vec(), by_size);
+            rest = after;
+        }
+        let mut sorted = all.clone();
+        sorted.sort_by(by_size);
+        let names = |v: &[Entry]| v.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&merged), names(&sorted));
     }
 
     #[test]

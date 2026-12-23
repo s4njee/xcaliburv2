@@ -791,6 +791,33 @@ fn losses(source: &Path, copy: &Path) -> BTreeSet<(PathBuf, String)> {
     lost
 }
 
+/// XXPLORER-N2 on the real thing, where renaming can't refuse to replace and nothing has links.
+#[test]
+fn an_interrupted_move_on_exfat_resumes() {
+    let mut f = Fixture::new();
+    let volume = Volume::new(&f, "ExFAT");
+    f.src = volume.0.join("from");
+    f.dst = volume.0.join("to");
+    fs::create_dir(&f.src).unwrap();
+    fs::create_dir(&f.dst).unwrap();
+    fs::write(f.src.join("file"), "text").unwrap();
+    fs::write(f.src.join("empty"), "").unwrap();
+    fs::create_dir(f.src.join("folder")).unwrap();
+    fs::write(f.src.join("folder/inner"), "inner").unwrap();
+    for name in ["file", "empty", "folder"] {
+        let mut job = f.job(&f.src.join(name), Transfer::Move);
+        with(CRASH_AFTER_CLAIM, || job.run(quiet).unwrap_err());
+        assert!(f.src.join(name).exists());
+        assert!(f.dst.join(name).exists(), "the claim");
+        drop(job);
+        clean(&f.resume());
+        assert!(!f.src.join(name).exists());
+    }
+    assert_eq!(fs::read(f.dst.join("file")).unwrap(), b"text");
+    assert_eq!(fs::read(f.dst.join("empty")).unwrap(), b"");
+    assert_eq!(fs::read(f.dst.join("folder/inner")).unwrap(), b"inner");
+}
+
 /// MAC-T2: every kind of metadata, after each operation and on each format, against `cp -Rp`.
 #[test]
 fn no_operation_loses_metadata_that_cp_keeps() {

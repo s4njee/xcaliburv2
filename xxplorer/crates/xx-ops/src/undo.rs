@@ -59,47 +59,57 @@ impl EntryRef {
         if self.current()?.is_none() {
             return Ok(None);
         }
-        #[cfg(target_os = "macos")]
-        let stamp = self.unsealed(&expected_child, aliases)?;
-        #[cfg(target_os = "linux")]
-        let stamp = self.stamp;
-        let trashed = trash.put_checked(
-            &self.parent,
-            component(&self.name.0)?,
-            stamp,
-            |parent, name, stamp| {
+        let stamp = self.released(&expected_child, aliases)?;
+        let name = component(&self.name.0)?;
+        let trashed = trash
+            .put_checked(&self.parent, name, stamp, |parent, name, stamp| {
                 verify_children(parent, name, stamp, Path::new(""), &expected_child, aliases)
-            },
-        )?;
+            })
+            .inspect_err(|_| {
+                // It stays, so it is read-only again.
+                if stamp != self.stamp
+                    && let Ok(parent) = self.parent.open()
+                {
+                    let _ = parent.tighten(name, self.stamp);
+                }
+            })?;
         Ok(Some(trashed))
     }
 
-    /// A copied lock or access list would keep the copy out of the Trash. Check everything,
-    /// then remove them from the copy; the original keeps its own.
+    /// A copied lock or access list would keep the copy out of the Trash, and so would being a
+    /// folder that its owner can't write to. Check everything, then remove them from the copy;
+    /// the original keeps its own.
     ///
     /// Unlocking changes only the ctime, so an Undo interrupted right after it finds an item
-    /// that differs in nothing else.
-    #[cfg(target_os = "macos")]
-    fn unsealed(
+    /// that differs in nothing else. A folder's permission is allowed for as well.
+    fn released(
         &self,
         expected_child: &impl Fn(&Path) -> Option<Stamp>,
         aliases: &StampAliases,
     ) -> anyhow::Result<Stamp> {
+        #[cfg(target_os = "linux")]
+        if !self.stamp.is_read_only_folder() {
+            return Ok(self.stamp);
+        }
         let parent = self.parent.open()?;
         let name = component(&self.name.0)?;
         let current = || -> anyhow::Result<Stamp> {
             parent
                 .stamp(name)?
-                .filter(|stamp| self.stamp.matches_after_rename(*stamp))
+                .filter(|stamp| self.stamp.matches_loosened(*stamp))
                 .with_context(|| format!("Item changed or moved: {}", self.path().display()))
         };
         let stamp = current()?;
+        #[cfg(target_os = "macos")]
         let file = parent.open_metadata(name)?;
-        if !crate::native::is_sealed(&file)? {
+        #[cfg(target_os = "macos")]
+        if !stamp.is_read_only_folder() && !crate::native::is_sealed(&file)? {
             return Ok(stamp);
         }
         verify_children(&parent, name, stamp, Path::new(""), expected_child, aliases)?;
+        #[cfg(target_os = "macos")]
         crate::native::unseal(&file)?;
+        parent.loosen(name, self.stamp)?;
         if crate::quirks::take(crate::quirks::CRASH_AFTER_UNSEAL) {
             return Err(crate::quirks::crashed().into());
         }

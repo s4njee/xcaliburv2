@@ -28,6 +28,7 @@ mod run;
 mod subtitles;
 mod tools;
 mod video_presets;
+mod whole;
 
 pub use audio::{
     AudioCodec, AudioPassthrough, AudioTemplate, AudioTrack, CopyAudio, Mixdown, PresetAudio,

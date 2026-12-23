@@ -121,6 +121,13 @@ fn fixed() -> Vec<(
         (
             true,
             Items,
+            "copy-to",
+            "Copy to and Move to",
+            &["copy-to", "move-to"],
+        ),
+        (
+            true,
+            Items,
             "other-pane",
             "Copy and move to other pane",
             &["copy-other-pane", "move-other-pane"],

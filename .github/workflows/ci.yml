@@ -379,6 +379,15 @@ jobs:
         run: |
           xxplorer/scripts/bundle-macos.sh --debug "$RUNNER_TEMP/bundle"
           codesign --verify --deep "$RUNNER_TEMP/bundle/XXplorer.app"
+      - name: End to end
+        run: xxplorer/scripts/mac/e2e.py --keep "$RUNNER_TEMP/e2e"
+      - name: Logs and screenshots of failed checks
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xxplorer-mac-e2e
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: ignore
 
   # Every crate's license and every dependency's source, for the whole workspace (was xxplorer's).
   deny:
