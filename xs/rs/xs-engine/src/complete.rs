@@ -22,7 +22,7 @@ fn names(cli: &mut cli::Cli, host: &[u8], folder: &[u8]) -> Option<Vec<Vec<u8>>>
         let mut quiet = shell;
         quiet.push(" -oBatchMode=yes");
         cli.rsh = Some(quiet);
-        cli.ssh_wait.get_or_insert(WAIT.into());
+        cli.ssh_wait.get_or_insert(WAIT);
     }
     // A path from the home directory, where the remote shell starts, and never an option.
     let folder = match folder {
