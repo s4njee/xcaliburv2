@@ -94,6 +94,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
 '--overwrite[Replace an existing archive after creation succeeds]' \
+'--dry-run[Show what would go into the archive, without writing anything]' \
 '--verify[Read back and verify every member before publishing the new archive]' \
 '--no-verify[Don'\''t verify, even when create.verify is set]' \
 '--checksum[Write a SHA-256 checksum to ARCHIVE.sha256]' \
@@ -176,6 +177,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
 '--overwrite[Replace an existing archive after creation succeeds]' \
+'--dry-run[Show what would go into the archive, without writing anything]' \
 '--verify[Read back and verify every member before publishing the new archive]' \
 '--no-verify[Don'\''t verify, even when create.verify is set]' \
 '--checksum[Write a SHA-256 checksum to ARCHIVE.sha256]' \
@@ -994,6 +996,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(--skip-identical)--dry-run[Show what would be written, replaced, skipped or refused, without writing anything]' \
 '(-C --directory)--here[Extract into the current directory, the same as -C ]' \
 '--overwrite[Replace existing files when they conflict with archive members]' \
 '--skip-existing[Keep existing files and continue extracting other members]' \
@@ -1051,6 +1054,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(--skip-identical)--dry-run[Show what would be written, replaced, skipped or refused, without writing anything]' \
 '(-C --directory)--here[Extract into the current directory, the same as -C ]' \
 '--overwrite[Replace existing files when they conflict with archive members]' \
 '--skip-existing[Keep existing files and continue extracting other members]' \

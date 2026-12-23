@@ -668,6 +668,20 @@ pub fn stage_selection(
     )
 }
 
+/// What an extraction by the CLI would do, and the first error that would stop it: a refused member
+/// or a limit. `here` chooses the destination as [`Engine::plan_here`] does. `skip_mac_metadata`
+/// counts for ZIPs only. Nothing is written.
+#[doc(hidden)]
+pub fn preview_extraction(
+    request: Request,
+    here: bool,
+    skip_mac_metadata: bool,
+) -> Result<(ExtractPreview, Option<Error>)> {
+    let publication = ExtractPublication::PerFile;
+    ExtractPlan::prepare(request, here, publication, skip_mac_metadata)
+        .map(ExtractPlan::into_preview)
+}
+
 /// Restore an indexed selection with the CLI's synchronous conflict prompts.
 #[doc(hidden)]
 pub fn extract_selected_frontend(
@@ -2238,7 +2252,7 @@ impl Engine {
     ) -> Result<ExtractPlan> {
         let appledouble = self.appledouble_for(&request)?;
         crate::macos_metadata::scope(appledouble, || {
-            ExtractPlan::prepare(request, here, publication)
+            ExtractPlan::prepare(request, here, publication, false)
         })
     }
 

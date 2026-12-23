@@ -276,6 +276,15 @@ option, unless you pass `--no-xcignore`. It has the last word over `.gitignore`.
 name goes in whatever these files say, and a file of rules that cannot be read stops the command.
 xc says how many files and folders it left out, and `-vv` names them.
 
+### Trying it first
+
+`xc create --dry-run` lists what would go into the archive and asks for no password. `xc extract
+--dry-run` lists what would be written, replaced, skipped or refused, and where, by the conflict
+policy you give. It ends with the exit status that the extraction would have, so a script can use
+it as a check. Neither writes anything. A dry run reads the names and sizes in the archive and
+applies the limits; it does not check the contents against a manifest. It needs an archive file,
+not a pipe, and cannot be combined with `--skip-identical`.
+
 ### Raw streams
 
 ```bash

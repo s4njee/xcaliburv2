@@ -61,8 +61,12 @@ New options for `xc create`:
   same form, counts without an option; `--no-xcignore` turns that off. A note says how much was
   left out and why, and `-vv` names each one.
 
+- `--dry-run` shows what would go into the archive, without writing anything.
+
 New elsewhere:
 
+- `xc extract --dry-run` shows what would be written, replaced, skipped or refused, and ends with the
+  status that the extraction would have.
 - `xc test` goes on past a damaged member and names every one, or says that the rest could not
   be checked, as when a compressed tar breaks. It used to stop at the first.
 - `xc list` reads only names, so it lists an encrypted ZIP or 7z without the password, and is quicker on

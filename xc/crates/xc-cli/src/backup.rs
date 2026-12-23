@@ -16,6 +16,9 @@ use xc_core::{Error, ErrorKind};
 
 #[derive(clap::Args, Default)]
 pub(crate) struct Options {
+    /// Show what would go into the archive, without writing anything.
+    #[arg(long)]
+    pub dry_run: bool,
     /// Read back and verify every member before publishing the new archive.
     #[arg(long, overrides_with = "no_verify")]
     pub verify: bool,
@@ -428,6 +431,10 @@ pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> R
             .into());
         }
     }
+    if options.dry_run {
+        // Nothing gets encrypted, so there is no password to ask for.
+        return create_inner(request, options, mode);
+    }
     let password = std::mem::take(&mut options.password);
     let destination = request.archive.clone();
     password.create(&destination, options.encrypt, options.weak.weak_ok, || {
@@ -473,12 +480,14 @@ fn seal_request(request: &mut Create, options: &mut Options, inner: Option<&Path
             "Name it NAME.tar.zst.age, or encrypt a ZIP with --encrypt aes.",
         ));
     }
-    options.sealing = Some(options.age.sealing(
-        &options.password,
-        options.weak.weak_ok,
-        &request.archive,
-        &request.sources,
-    )?);
+    if !options.dry_run {
+        options.sealing = Some(options.age.sealing(
+            &options.password,
+            options.weak.weak_ok,
+            &request.archive,
+            &request.sources,
+        )?);
+    }
     Ok(())
 }
 
@@ -563,6 +572,9 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
         };
         diagnostics::Diagnostic::interrupted(error, message)
     })?;
+    if creation.dry_run {
+        return Ok(());
+    }
     if let Some((count, oversized)) = creation.shard_counts {
         let mut message = format!("Created {count} independent shards");
         if oversized != 0 {
@@ -597,11 +609,43 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
 
 #[derive(Default)]
 struct Creation {
+    dry_run: bool,
     verified: Option<u64>,
     checksummed: bool,
     signed: bool,
     release_sums: bool,
     shard_counts: Option<(usize, usize)>,
+}
+
+/// The end of a dry run (SEL-4): what the archive would hold.
+fn show_sources(archive: &Path, sources: &[Source]) -> xc_core::Result<()> {
+    let mut out = crate::stdout::stdout();
+    let mut bytes = 0u64;
+    for source in sources {
+        let name = source.entry.path.to_string_lossy();
+        let name = crate::listing::safe(&name);
+        match source.entry.kind {
+            entry::Kind::Directory => writeln!(out, "Would add {}/", name.trim_end_matches('/'))?,
+            entry::Kind::File => {
+                bytes = bytes.saturating_add(source.entry.size);
+                let size = progress::amount(source.entry.size);
+                writeln!(out, "Would add {name} ({size})")?;
+            }
+            _ => writeln!(out, "Would add {name}")?,
+        }
+    }
+    let (count, noun) = match sources.len() {
+        1 => (1, "entry"),
+        count => (count, "entries"),
+    };
+    writeln!(
+        out,
+        "Dry run: {count} {noun} into {}, {} before compression. Nothing was written.",
+        crate::listing::safe(&crate::target(archive)),
+        progress::amount(bytes)
+    )?;
+    out.flush()?;
+    Ok(())
 }
 
 fn run_create(
@@ -670,7 +714,7 @@ fn run_create(
         .iter()
         .flat_map(|paths| [paths.hybrid.as_path(), paths.minisign.as_path()])
         .chain(sums_path.as_deref());
-    let signed_bundle = if let Some(paths) = &signature_paths {
+    let signed_bundle = if let Some(paths) = signature_paths.as_ref().filter(|_| !options.dry_run) {
         let output = output.as_deref().expect("named output");
         if sums_path.as_deref() == Some(output) {
             return Err(Error::invalid_request(
@@ -692,7 +736,11 @@ fn run_create(
         if let Some(output) = output.as_ref().filter(|_| options.split_size.is_none()) {
             check_output(output, request.overwrite)?;
         }
-        for path in sidecar.iter().chain(&manifest_path) {
+        let signatures = signature_paths
+            .iter()
+            .flat_map(|paths| [&paths.hybrid, &paths.minisign])
+            .chain(&sums_path);
+        for path in sidecar.iter().chain(&manifest_path).chain(signatures) {
             check_output(path, request.overwrite)?;
         }
         None
@@ -757,6 +805,14 @@ fn run_create(
     crate::release::check_collisions(&sources)?;
     if let Some(epoch) = epoch {
         crate::release::normalize(&mut sources, epoch);
+    }
+    if options.dry_run {
+        display.clear_live_rows();
+        show_sources(&request.archive, &sources)?;
+        return Ok(Creation {
+            dry_run: true,
+            ..Creation::default()
+        });
     }
     progress.start(format.payload_total(&sources)?);
     if let Some(limit) = options.split_size {

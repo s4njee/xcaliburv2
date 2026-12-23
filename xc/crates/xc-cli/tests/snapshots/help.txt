@@ -137,12 +137,13 @@ Options:
   -v, --verbose...              Print processed entries to stderr. Repeat to explain decisions
       --overwrite               Replace an existing archive after creation succeeds
       --strict                  Fail if the operation encounters any warnings
-      --verify                  Read back and verify every member before publishing the new archive
+      --dry-run                 Show what would go into the archive, without writing anything
       --warnings-file <FILE>    Write every warning to a new file
       --color <WHEN>            Control terminal color (default: auto) [possible values: auto, always, never]
+      --verify                  Read back and verify every member before publishing the new archive
+      --no-config               Ignore the configuration file. XC_* variables still apply
       --no-verify               Don't verify, even when create.verify is set
       --checksum                Write a SHA-256 checksum to ARCHIVE.sha256
-      --no-config               Ignore the configuration file. XC_* variables still apply
       --manifest                Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3
       --no-manifest             Skip manifest creation, even when create.manifest is set
       --sign <KEY>              Sign the manifest with a managed key name or key file prefix. Implies --manifest
@@ -235,8 +236,8 @@ Options:
       --strict
           Fail if the operation encounters any warnings
 
-      --verify
-          Read back and verify every member before publishing the new archive
+      --dry-run
+          Show what would go into the archive, without writing anything
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -246,14 +247,17 @@ Options:
 
           [possible values: auto, always, never]
 
+      --verify
+          Read back and verify every member before publishing the new archive
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
       --no-verify
           Don't verify, even when create.verify is set
 
       --checksum
           Write a SHA-256 checksum to ARCHIVE.sha256
-
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
 
       --manifest
           Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3
@@ -1911,24 +1915,26 @@ Arguments:
   [MEMBER]...  Extract only these archive members or directory subtrees
 
 Options:
-  -C, --directory <DIR>
-          Use this destination instead of choosing one automatically
+      --dry-run
+          Show what would be written, replaced, skipped or refused, without writing anything
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
-      --here
-          Extract into the current directory, the same as -C
+  -C, --directory <DIR>
+          Use this destination instead of choosing one automatically
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
-      --overwrite
-          Replace existing files when they conflict with archive members
+      --here
+          Extract into the current directory, the same as -C
       --strict
           Fail if the operation encounters any warnings
-      --skip-existing
-          Keep existing files and continue extracting other members
+      --overwrite
+          Replace existing files when they conflict with archive members
       --warnings-file <FILE>
           Write every warning to a new file
       --color <WHEN>
           Control terminal color (default: auto) [possible values: auto, always, never]
+      --skip-existing
+          Keep existing files and continue extracting other members
       --keep-newer
           Replace an existing entry only if the archive's copy is newer
       --no-config
@@ -2003,26 +2009,26 @@ Arguments:
           Extract only these archive members or directory subtrees
 
 Options:
-  -C, --directory <DIR>
-          Use this destination instead of choosing one automatically
+      --dry-run
+          Show what would be written, replaced, skipped or refused, without writing anything
 
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-      --here
-          Extract into the current directory, the same as -C
+  -C, --directory <DIR>
+          Use this destination instead of choosing one automatically
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --overwrite
-          Replace existing files when they conflict with archive members
+      --here
+          Extract into the current directory, the same as -C
 
       --strict
           Fail if the operation encounters any warnings
 
-      --skip-existing
-          Keep existing files and continue extracting other members
+      --overwrite
+          Replace existing files when they conflict with archive members
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -2031,6 +2037,9 @@ Options:
           Control terminal color (default: auto)
 
           [possible values: auto, always, never]
+
+      --skip-existing
+          Keep existing files and continue extracting other members
 
       --keep-newer
           Replace an existing entry only if the archive's copy is newer
@@ -2135,7 +2144,7 @@ Options:
 
 Examples:
   xc extract backup.tar.zst -C restored/
-  xc extract backup.tar.gz --here --skip-existing
+  xc extract backup.tar.gz --here --skip-existing --dry-run
   xc extract backup.tar.gz --strip-components 1 -C contents/
   xc extract backup.tar.zst project/src --glob '**/*.md' -C selected/
 

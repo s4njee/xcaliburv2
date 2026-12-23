@@ -114,6 +114,7 @@ complete -c xc -n "__fish_xc_using_subcommand create" -l color -d 'Control termi
 always\t''
 never\t''"
 complete -c xc -n "__fish_xc_using_subcommand create" -l overwrite -d 'Replace an existing archive after creation succeeds'
+complete -c xc -n "__fish_xc_using_subcommand create" -l dry-run -d 'Show what would go into the archive, without writing anything'
 complete -c xc -n "__fish_xc_using_subcommand create" -l verify -d 'Read back and verify every member before publishing the new archive'
 complete -c xc -n "__fish_xc_using_subcommand create" -l no-verify -d 'Don\'t verify, even when create.verify is set'
 complete -c xc -n "__fish_xc_using_subcommand create" -l checksum -d 'Write a SHA-256 checksum to ARCHIVE.sha256'
@@ -181,6 +182,7 @@ complete -c xc -n "__fish_xc_using_subcommand c" -l color -d 'Control terminal c
 always\t''
 never\t''"
 complete -c xc -n "__fish_xc_using_subcommand c" -l overwrite -d 'Replace an existing archive after creation succeeds'
+complete -c xc -n "__fish_xc_using_subcommand c" -l dry-run -d 'Show what would go into the archive, without writing anything'
 complete -c xc -n "__fish_xc_using_subcommand c" -l verify -d 'Read back and verify every member before publishing the new archive'
 complete -c xc -n "__fish_xc_using_subcommand c" -l no-verify -d 'Don\'t verify, even when create.verify is set'
 complete -c xc -n "__fish_xc_using_subcommand c" -l checksum -d 'Write a SHA-256 checksum to ARCHIVE.sha256'
@@ -776,6 +778,7 @@ complete -c xc -n "__fish_xc_using_subcommand extract" -l warnings-file -d 'Writ
 complete -c xc -n "__fish_xc_using_subcommand extract" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
 always\t''
 never\t''"
+complete -c xc -n "__fish_xc_using_subcommand extract" -l dry-run -d 'Show what would be written, replaced, skipped or refused, without writing anything'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l here -d 'Extract into the current directory, the same as -C '
 complete -c xc -n "__fish_xc_using_subcommand extract" -l overwrite -d 'Replace existing files when they conflict with archive members'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l skip-existing -d 'Keep existing files and continue extracting other members'
@@ -824,6 +827,7 @@ complete -c xc -n "__fish_xc_using_subcommand x" -l warnings-file -d 'Write ever
 complete -c xc -n "__fish_xc_using_subcommand x" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
 always\t''
 never\t''"
+complete -c xc -n "__fish_xc_using_subcommand x" -l dry-run -d 'Show what would be written, replaced, skipped or refused, without writing anything'
 complete -c xc -n "__fish_xc_using_subcommand x" -l here -d 'Extract into the current directory, the same as -C '
 complete -c xc -n "__fish_xc_using_subcommand x" -l overwrite -d 'Replace existing files when they conflict with archive members'
 complete -c xc -n "__fish_xc_using_subcommand x" -l skip-existing -d 'Keep existing files and continue extracting other members'

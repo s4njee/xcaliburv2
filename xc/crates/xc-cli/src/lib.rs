@@ -523,6 +523,9 @@ enum Action {
     Extract {
         /// Archive to extract. Use - to read a tar stream from stdin.
         archive: PathBuf,
+        /// Show what would be written, replaced, skipped or refused, without writing anything.
+        #[arg(long, conflicts_with = "skip_identical")]
+        dry_run: bool,
         /// Use this destination instead of choosing one automatically.
         #[arg(short = 'C', long, value_name = "DIR")]
         directory: Option<PathBuf>,
@@ -1444,6 +1447,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Extract {
             archive,
+            dry_run,
             directory,
             here,
             conflict,
@@ -1490,19 +1494,28 @@ fn run(cli: Cli) -> Result<()> {
                     let (selection, matching) = selection
                         .map(|selection| (selection.selectors, selection.matching))
                         .unwrap_or_default();
+                    let request = job::ExtractSelected {
+                        extract: request,
+                        selection,
+                        re_root,
+                        matching,
+                    };
+                    if dry_run {
+                        let request = Request::ExtractSelected(request);
+                        return extract::dry_run(request, automatic, no_input, keep_mac_metadata);
+                    }
                     return extract::run_selection(
-                        job::ExtractSelected {
-                            extract: request,
-                            selection,
-                            re_root,
-                            matching,
-                        },
+                        request,
                         automatic,
                         progress.mode(root),
                         no_input,
                         keep_mac_metadata,
                         options,
                     );
+                }
+                if dry_run {
+                    let request = Request::Extract(request);
+                    return extract::dry_run(request, automatic, no_input, keep_mac_metadata);
                 }
                 extract::run(
                     request,
