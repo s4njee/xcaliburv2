@@ -130,7 +130,10 @@ fn sampler_replaces_old_snapshots_recovers_errors_and_stops_promptly() {
     }
     let snapshot = sampler.take().unwrap().unwrap();
     assert!(snapshot.collection_ms >= 3);
-    assert!(sampler.take().is_none());
+    // A sample is handed out once. A newer one may have come since.
+    if let Some(next) = sampler.take() {
+        assert!(next.unwrap().collection_ms > snapshot.collection_ms);
+    }
     drop(sampler);
     let before = count.load(Ordering::Relaxed);
     thread::sleep(Duration::from_millis(30));

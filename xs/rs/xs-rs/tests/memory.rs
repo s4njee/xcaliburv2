@@ -23,8 +23,10 @@ fn noise(seed: u64, size: usize) -> Vec<u8> {
     bytes
 }
 
-/// Runs the program its second argument names and writes that program's peak memory to the first.
-const FAR_END: &str = "import resource, subprocess, sys
+/// Runs the program its second argument names and writes that program's peak memory to the
+/// first. A small program has to start it: Linux counts what the starting process held, and
+/// this test holds whole files.
+const MEASURED: &str = "import resource, subprocess, sys
 code = subprocess.call(sys.argv[2:])
 with open(sys.argv[1], 'w') as report:
     report.write(str(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss))
@@ -33,38 +35,40 @@ sys.exit(code)
 
 /// Copy through the stand-in for ssh and check the copy. Returns the sender's peak memory, in
 /// bytes: the client's, or with `pull` the far end's.
-#[allow(clippy::zombie_processes)] // `wait4` waits for it, and gives its peak.
 fn peak(args: &[&str], source: &Path, dest: &Path, pull: bool) -> u64 {
     let (from, to) = (format!("{}/", source.display()), format!("{}/", dest.display()));
     let (from, to) = if pull { (format!("host:{from}"), to) } else { (from, format!("host:{to}")) };
     let (script, report) = (dest.with_extension("py"), dest.with_extension("peak"));
-    fs::write(&script, FAR_END).unwrap();
-    let far = format!("python3 {} {} {}", script.display(), report.display(), support::xs_rs().display());
-    let mut command = Command::new(support::xs_rs());
+    fs::write(&script, MEASURED).unwrap();
+    let xs = support::xs_rs().display();
+    let measured = format!("python3 {} {} {xs}", script.display(), report.display());
+    let (mut command, far) = if pull {
+        (Command::new(support::xs_rs()), measured)
+    } else {
+        let mut command = Command::new("python3");
+        command.arg(&script).arg(&report).arg(support::xs_rs());
+        (command, xs.to_string())
+    };
     command.arg("-a").arg("-e").arg(support::fakessh()).arg(format!("--rsync-path={far}"));
     command.args(["--no-fallback", "--no-auto-compress"]).args(args).args([from, to]);
-    let child = command.env("XSYNC_CONFIG", "").stdin(Stdio::null()).spawn().unwrap();
-    let mut status = 0;
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    let waited = unsafe { libc::wait4(child.id() as i32, &mut status, 0, &mut usage) };
-    assert_eq!((waited, status), (child.id() as i32, 0), "{args:?}, pull {pull}");
+    let status = command.env("XSYNC_CONFIG", "").stdin(Stdio::null()).status().unwrap();
+    assert!(status.success(), "{args:?}, pull {pull}: {status}");
     for entry in fs::read_dir(source).unwrap().flatten() {
         let copy = dest.join(entry.file_name());
         assert!(fs::read(entry.path()).unwrap() == fs::read(&copy).unwrap(), "{} differs", copy.display());
     }
-    let peak = if pull { far_peak(&report) } else { usage.ru_maxrss as u64 };
-    peak * if cfg!(target_os = "macos") { 1 } else { 1024 }
+    reported(&report) * if cfg!(target_os = "macos") { 1 } else { 1024 }
 }
 
 /// The client is done when the far end says so, a little before that one exits and reports.
-fn far_peak(report: &Path) -> u64 {
+fn reported(report: &Path) -> u64 {
     for _ in 0..200 {
         if let Some(peak) = fs::read_to_string(report).ok().and_then(|text| text.parse().ok()) {
             return peak;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("the far end reported nothing");
+    panic!("nothing was reported");
 }
 
 /// Over a slow link the sender's queue fills, whichever end sends.

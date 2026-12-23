@@ -1088,8 +1088,8 @@ def check_audit(fixture):
     assert not (fixture.server / "audited-killed").exists()
     ends = {record["id"]: record for record in fixture.records("end") if "id" in record}
     starts = fixture.records("start")
-    unended = [record["argv"] for record in starts if record["id"] not in {*ends, *fixture.killed}]
-    assert starts and not unended, unended
+    unended = [record for record in starts if record["id"] not in {*ends, *fixture.killed}]
+    assert starts and not unended, (unended, fixture.sessions(), fixture.log())
     three = next(record for record in starts if record["argv"] == ["printf out; printf err >&2; exit 7"])
     assert ends[three["id"]]["exit"] == {"code": 7} and three["peer"] == "laptop" and three["user"], three
     assert any(record.get("service", "").startswith("xs") and record["in"] > 1 << 20 for record in fixture.records("end"))
@@ -1304,6 +1304,9 @@ except OSError: print(0)"""
     term.expect(rb"reconnected", timeout=30)
     term.type("exit 4\r")
     assert term.finish() == 4
+    # The client leaves its last words to the local daemon. The restarts below must not overtake them, or
+    # the session waits for a client to return.
+    wait_for(lambda: "quiet" not in fixture.sessions(), "the session outlived its shell")
     # The peer goes away during an upload. The client says why, not only that its socket broke.
     for _ in range(4):
         with subprocess.Popen([fixture.xsh, "apollo", "sha256sum"], env=fixture.env(), stdin=subprocess.PIPE,
