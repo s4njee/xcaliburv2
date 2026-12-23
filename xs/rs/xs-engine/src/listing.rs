@@ -357,7 +357,7 @@ pub fn path_valid(path: &[u8]) -> bool {
     })
 }
 
-fn decode(payload: &[u8], features: u64) -> Option<Item> {
+pub(crate) fn decode(payload: &[u8], features: u64) -> Option<Item> {
     let mut d = Decoder::new(payload);
     let path = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES).ok()?;
     let kind = d.byte().ok()?;

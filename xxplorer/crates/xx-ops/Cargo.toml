@@ -37,6 +37,7 @@ objc2-foundation = { workspace = true, features = ["std", "block2", "NSError", "
 objc2-foundation = { workspace = true, features = ["NSFilePresenter", "NSFileVersion", "NSOperation"] }
 
 [dev-dependencies]
+rustix = { workspace = true, features = ["net"] }
 # A server whose certificate nobody trusts.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std"] }

@@ -203,7 +203,13 @@ fn a_host_can_have_direct_by_default() {
         (DIRECT, &["--no-direct"], false, true),
         (PLAIN, &["--direct"], true, false),
     ] {
-        let (output, asked) = push_to_named_host(&lab, hosts, args);
+        let (mut output, mut asked) = push_to_named_host(&lab, hosts, args);
+        // xs gives xsh 300 ms and then goes on over ssh. On a busy machine the script here may not
+        // have started by then.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while xsh && !asked && std::time::Instant::now() < end {
+            (output, asked) = push_to_named_host(&lab, hosts, args);
+        }
         let text = stderr(&output);
         assert!(output.status.success(), "{args:?}: {text}");
         assert_eq!(text.contains("TCP connections to 127.0.0.1"), direct, "{hosts} {args:?}: {text}");
