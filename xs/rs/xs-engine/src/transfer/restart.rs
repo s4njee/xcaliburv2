@@ -292,6 +292,9 @@ mod tests {
         let note = File::open(note_path(dir, &temp)).unwrap();
         let free = (0..500).any(|_| lock(&note) || { std::thread::sleep(std::time::Duration::from_millis(10)); false });
         assert!(free, "the note is still locked");
+        // Closing it is not enough, for the same reason: such a program has this lock too.
+        // SAFETY: a plain call on a descriptor held open.
+        assert_eq!(unsafe { libc::flock(note.as_raw_fd(), libc::LOCK_UN) }, 0);
         temp
     }
 

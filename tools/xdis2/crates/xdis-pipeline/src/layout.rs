@@ -4,6 +4,7 @@
 //! <scratch>/xdis2/
 //!   runtime/frames.vpy, ocr.py          the scripts this build runs
 //!   sources/<source-key>/source-index…  BestSource's index, shared by every job of the source
+//!   pieces/<source-key>/00014.mkv        a chunk's piece of the source (G27), and its index
 //!   jobs/<job>/chunks/00014.mkv          verified chunks (+ .partial.mkv while encoding)
 //!   jobs/<job>/audio/audio.mka
 //!   jobs/<job>/subs/<track>.srt
@@ -69,6 +70,22 @@ impl Layout {
     pub fn index_file(&self, source_key: &str, track: u32) -> PathBuf {
         self.source_dir(source_key)
             .join(format!("source-index.{track}.bsindex"))
+    }
+
+    /// A chunk's piece of a source (backlog.md G27): only its video, cut from keyframes.
+    pub fn piece(&self, source_key: &str, chunk: u32) -> PathBuf {
+        self.root
+            .join("pieces")
+            .join(source_key)
+            .join(format!("{chunk:05}.mkv"))
+    }
+
+    /// BestSource's `cachepath` for a piece: its own, as a piece is another file.
+    pub fn piece_index_prefix(&self, source_key: &str, chunk: u32) -> PathBuf {
+        self.root
+            .join("pieces")
+            .join(source_key)
+            .join(format!("{chunk:05}-index"))
     }
 
     pub fn job_dir(&self, job: i64) -> PathBuf {

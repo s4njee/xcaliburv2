@@ -14,6 +14,8 @@ while i < len(args) and args[i].startswith('-'):
     i += 2 if args[i] in ('-F', '-l', '-p', '-o') else 1
 host, *command = args[i:]
 os.environ['XDIS2_FAKE_HOST'] = host
+if (Path(os.environ.get('XDIS2_FAKE_DOWN', '/nowhere')) / host).exists():
+    sys.exit(f'ssh: connect to host {host} port 22: No route to host')
 command = ['/bin/sh', '-c', ' '.join(command)]
 if len(args[i + 1:]) == 1:
     words = shlex.split(args[i + 1])

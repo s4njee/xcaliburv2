@@ -25,6 +25,7 @@ impl Coordinator {
         let has_index = |host: &usize| {
             let session = &self.hosts[*host];
             *host != index
+                && session.present()
                 && session.facts.is_some()
                 && sources.iter().any(|source| {
                     source.host == session.target.defaults.name

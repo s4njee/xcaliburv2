@@ -1,6 +1,6 @@
 //! `fleet.db`'s migrations. Append; never edit a released one.
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
 
 /// Version 1: every table of plan.md §4.3. Hosts and staged sources are used from phase 2.
 const V1: &str = r#"
@@ -195,4 +195,50 @@ ALTER TABLE hosts ADD COLUMN file_slots INTEGER CHECK (file_slots BETWEEN 0 AND 
 ALTER TABLE hosts ADD COLUMN file_min_free_mib INTEGER;
 ALTER TABLE hosts ADD COLUMN slots_override INTEGER NOT NULL DEFAULT 0 CHECK (slots_override IN (0, 1));
 ALTER TABLE hosts ADD COLUMN min_free_override INTEGER NOT NULL DEFAULT 0 CHECK (min_free_override IN (0, 1));
+"#;
+
+/// Pieces of sources on the hosts that will encode them (backlog.md G27): checked when they came,
+/// and kept across a restart. `whole_only` says why a job's chunks go as whole sources.
+const V9: &str = r#"
+CREATE TABLE pieces (
+    task INTEGER PRIMARY KEY REFERENCES tasks (id) ON DELETE CASCADE,
+    host TEXT NOT NULL REFERENCES hosts (name),
+    path BLOB NOT NULL,
+    fingerprint TEXT NOT NULL
+) STRICT;
+ALTER TABLE jobs ADD COLUMN whole_only TEXT;
+"#;
+
+/// A live change of how a host gets sources (G27.3): 'pieces' or 'whole' on top of hosts.toml,
+/// NULL when the file counts.
+const V10: &str = r#"
+ALTER TABLE hosts ADD COLUMN staging TEXT CHECK (staging IN ('pieces', 'whole'));
+"#;
+
+/// More live changes on top of hosts.toml (G12, G14, G15): the cores, as x-hosts' `Choice` writes
+/// them, and the priority. A pause has its start, and the time its chunks go back to the pile.
+/// `file_settings` is what hosts.toml said at the last start. A timer says when a setting goes
+/// back to `value`, the live change of before, or to the file's value if that is NULL.
+const V11: &str = r#"
+ALTER TABLE hosts ADD COLUMN cores TEXT;
+ALTER TABLE hosts ADD COLUMN yield TEXT CHECK (yield IN ('on', 'off'));
+ALTER TABLE hosts ADD COLUMN paused_ms INTEGER;
+ALTER TABLE hosts ADD COLUMN give_back_ms INTEGER;
+ALTER TABLE hosts ADD COLUMN file_settings TEXT;
+CREATE TABLE host_timers (
+    host TEXT NOT NULL REFERENCES hosts (name),
+    setting TEXT NOT NULL,
+    until_ms INTEGER NOT NULL,
+    value TEXT,
+    PRIMARY KEY (host, setting)
+) STRICT;
+"#;
+
+/// Machines that leave the fleet while others work (G13.4).
+const V12: &str = r#"
+CREATE TABLE departures (
+    host TEXT PRIMARY KEY REFERENCES hosts (name),
+    entry TEXT NOT NULL,
+    handed_back INTEGER NOT NULL CHECK (handed_back IN (0, 1))
+) STRICT;
 "#;

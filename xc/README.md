@@ -10,7 +10,7 @@ Ships with **`xct`**, a Rust port of the GNU tar command line.
 
 [![CI](https://github.com/s4njee/xcompress/actions/workflows/ci.yml/badge.svg)](https://github.com/s4njee/xcompress/actions/workflows/ci.yml)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20edition-b7410e?logo=rust&logoColor=white)](Cargo.toml)
-[![MSRV 1.85](https://img.shields.io/badge/MSRV-1.85-b7410e?logo=rust&logoColor=white)](Cargo.toml)
+[![MSRV 1.100](https://img.shields.io/badge/MSRV-1.100-b7410e?logo=rust&logoColor=white)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-555?logo=linux&logoColor=white)](docs/install.md)
 [![Version](https://img.shields.io/badge/version-0.1.0-DC143C)](Cargo.toml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](../LICENSE-MIT)
@@ -101,7 +101,7 @@ xc create backup.tar.zst project/ && xc list backup.tar.zst
 
 ### Build from source
 
-You need Rust 1.85 or newer, a C toolchain, `pkg-config`, and the libarchive development headers.
+You need Rust 1.100 or newer, a C toolchain, `pkg-config`, and the libarchive development headers.
 ZIP, 7z and RAR also need an installed UTF-8 locale at runtime.
 
 ```bash
@@ -145,7 +145,9 @@ verifying and installing it, and the runtime libraries it needs.
 | Raw `.gz` `.bz2` `.xz` `.zst` | ✅ `xc compress` | ✅ `xc decompress` | both |
 | `.tar.bz3`, raw `.bz3` | 🧪 experimental build | 🧪 experimental build | both |
 
-Encrypted, split and self-extracting archives are not supported yet; see the [roadmap](#roadmap).
+ZIP and 7z archives with a password open, and xc can write an encrypted ZIP or put a whole tar inside
+[age](docs/encryption.md). Encrypted RAR, split and self-extracting archives are not supported yet; see the
+[roadmap](#roadmap).
 Formats differ in what metadata they can hold. The [format matrix](docs/formats.md) and
 [container notes](docs/container-backends.md) have the details.
 
@@ -517,7 +519,7 @@ per-file overhead. Both are on the [roadmap](#roadmap).
 
 | Layer | Technology | Used for |
 |---|---|---|
-| Language | **Rust** (2024 edition, MSRV 1.85) | both binaries and the shared engine |
+| Language | **Rust** (2024 edition, MSRV 1.100) | both binaries and the shared engine |
 | Tar | [`tar`](https://crates.io/crates/tar) plus xc's own GNU, PAX, sparse and volume record code | reading and writing every tar dialect |
 | Compression | [`flate2`](https://crates.io/crates/flate2), [`bzip2`](https://crates.io/crates/bzip2), [`xz2`](https://crates.io/crates/xz2) (liblzma), [`zstd`](https://crates.io/crates/zstd) | gzip, bzip2, xz and Zstandard filters |
 | Other containers | [**libarchive**](https://libarchive.org/) through a thin FFI adapter | ZIP/ZIP64, 7z, RAR4 and RAR5 |
