@@ -52,7 +52,9 @@ pub use publish::{finish_publications, publish_complete, publish_noreplace};
 pub use remove::{RemoveProgress, Removed, erase_items, trash_items};
 pub use trash::{NoTrash, Trash, TrashEntry, TrashHidden, without_trash};
 pub use tree::without_companions;
-pub use undo::{ConversionUndo, LastOperation, OperationKind, TrashSnapshot, UndoHistory};
+pub use undo::{
+    ConversionUndo, EditBatch, LastOperation, OperationKind, TrashSnapshot, UndoHistory,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Transfer {

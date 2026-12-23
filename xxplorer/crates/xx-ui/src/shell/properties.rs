@@ -1,6 +1,6 @@
 //! Properties dialog (plan §5 "Metadata", §9 M6; tabs and parallel totals 2026-12-03, plan
 //! §11): a General tab with the size, dates and default application, a Permissions tab with
-//! ownership, a Checksums tab for files, and a Drive tab for a volume's mount point (drive
+//! ownership, a Checksums tab for files, a Details tab for songs and photos, and a Drive tab for a volume's mount point (drive
 //! health, scrub and TRIM; research.md "Drive tools"). Several selected items get one
 //! combined total.
 //! Every filesystem read and write runs off the UI thread.
@@ -29,6 +29,7 @@ use xx_core::info::{Checksums, DirSize};
 use xx_core::{Entry, format_size};
 use xx_ops::EntryAttributes;
 
+mod details;
 #[cfg(target_os = "macos")]
 mod get_info;
 mod look;
@@ -50,6 +51,7 @@ enum SizeState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     General,
+    Details,
     Permissions,
     Checksums,
     Drive,
@@ -59,6 +61,7 @@ impl Tab {
     fn token(self) -> &'static str {
         match self {
             Tab::General => "general",
+            Tab::Details => "details",
             Tab::Permissions => "permissions",
             Tab::Checksums => "checksums",
             Tab::Drive => "drive",
@@ -68,6 +71,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Tab::General => "General",
+            Tab::Details => "Details",
             Tab::Permissions => "Permissions",
             Tab::Checksums => "Checksums",
             Tab::Drive => "Drive",
@@ -146,6 +150,8 @@ pub(crate) struct PropertiesView {
     is_file: Option<bool>,
     /// Drive tools when the item is a volume's mount point.
     drive: Option<xx_sys::drive_tools::Tools>,
+    /// For songs and photos (V10).
+    details: Option<details::DetailsTab>,
     /// A scrub or trim being started (its pkexec prompt may be up).
     drive_busy: bool,
     /// The last drive action's outcome, and whether it failed.
@@ -231,6 +237,7 @@ impl PropertiesView {
             notice: None,
             is_file: None,
             drive: None,
+            details: None,
             drive_busy: false,
             drive_note: None,
             preferred: None,
@@ -354,6 +361,7 @@ impl PropertiesView {
             this.update(cx, |this, cx| {
                 this.selection = Some(selection);
                 this.count(this.paths.clone(), cx);
+                this.load_details(cx);
                 cx.notify();
             })
             .ok();
@@ -364,7 +372,13 @@ impl PropertiesView {
     /// The tabs this item has: Checksums only for regular files, Drive only for a volume's
     /// mount point. Keeps the current tab when it still exists.
     fn make_tabs(&mut self, cx: &mut Context<Self>) {
-        let mut tabs = vec![Tab::General, Tab::Permissions];
+        let mut tabs = vec![Tab::General];
+        if self.details.is_some() {
+            tabs.push(Tab::Details);
+        }
+        if self.paths.len() == 1 {
+            tabs.push(Tab::Permissions);
+        }
         if self.is_file == Some(true) {
             tabs.push(Tab::Checksums);
         }
@@ -487,6 +501,9 @@ impl PropertiesView {
         }
         self.is_file = Some(info.entry.is_regular_file() && !info.entry.is_symlink);
         self.make_tabs(cx);
+        if self.is_file == Some(true) {
+            self.load_details(cx);
+        }
         if info.entry.is_dir && !info.entry.is_symlink {
             self.count(vec![info.entry.path.clone()], cx);
         } else {
@@ -1854,10 +1871,15 @@ impl Render for PropertiesView {
         };
         let body = if let Some(selection) = &self.selection {
             body.child(title(format!("{} items", self.paths.len())))
-                .child(self.summary(selection, p, cx))
+                .when_some(self.tabs.clone(), |d, tabs| d.child(tabs))
+                .child(match self.tab {
+                    Tab::Details => self.details_panel(p, cx),
+                    _ => self.summary(selection, p, cx),
+                })
         } else if let Some(info) = &self.info {
             let panel = match self.tab {
                 Tab::General => self.general(info, p, cx),
+                Tab::Details => self.details_panel(p, cx),
                 Tab::Permissions => self.permissions(info, p, cx),
                 Tab::Checksums => self.checksums(info, p, cx),
                 Tab::Drive => self.drive_panel(p, cx),
