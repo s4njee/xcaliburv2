@@ -1040,8 +1040,29 @@ impl FleetFixture {
         process
     }
 
+    /// The coordinator's log and what the ledger says of its jobs.
     fn diagnostics(&self) -> String {
-        std::fs::read_to_string(self.fixture.root().join("daemon.log")).unwrap_or_default()
+        use std::fmt::Write;
+        let root = self.fixture.root();
+        let mut text = std::fs::read_to_string(root.join("daemon.log")).unwrap_or_default();
+        let db = root.join("fleet.db");
+        let Some(store) = db
+            .exists()
+            .then(|| xdis_store::Store::open(&db).ok())
+            .flatten()
+        else {
+            return text;
+        };
+        for job in store.jobs(None).unwrap_or_default() {
+            let _ = writeln!(text, "job {}: {:?}", job.id, job.state);
+            for task in store.tasks(job.id).unwrap_or_default() {
+                let _ = writeln!(text, "  {task:?}");
+            }
+        }
+        for event in store.events(0, 500).unwrap_or_default() {
+            let _ = writeln!(text, "{event:?}");
+        }
+        text
     }
 }
 
@@ -2450,17 +2471,21 @@ fn a_host_removed_from_hosts_toml_gives_back_its_work() {
     std::fs::write(&config, format!("{text}\n[fleet]\nmux_host = \"north\"\n")).unwrap();
 
     let mut resumed = f.daemon();
-    let second = f
+    let mut second = f
         .command(&["job", "run", "1"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    await_child(
-        resumed.0.as_mut().unwrap(),
-        || f.fixture.output().is_file(),
-        || f.diagnostics(),
-    );
+    // The client ends with the job, and says why if the job failed.
+    let deadline = Instant::now() + PATIENCE;
+    while second.try_wait().unwrap().is_none() {
+        if resumed.0.as_mut().unwrap().try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            let _ = second.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
     let output = second.wait_with_output().unwrap();
     assert!(
         output.status.success(),

@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+import errno
 import json
 import os
 from pathlib import Path
@@ -210,16 +211,30 @@ def check_status(xsh, server, xs, owner, fingerprint, port, size, lane_mode):
 
 @contextlib.contextmanager
 def listeners(inherited):
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-        udp.bind(("127.0.0.1", 0))
-        address = udp.getsockname()
+    udp, tcp = free_pair()
+    with udp, tcp:
+        port = udp.getsockname()[1]
         if inherited:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp:
-                tcp.bind(address)
-                tcp.listen()
-                yield address[1], (udp.fileno(), tcp.fileno())
+            tcp.listen()
+            yield port, (udp.fileno(), tcp.fileno())
             return
-    yield address[1], ()
+    yield port, ()
+
+
+def free_pair():
+    """A UDP and a TCP socket on one port. A free UDP port may be in use for TCP."""
+    for attempt in range(20):
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            udp.bind(("127.0.0.1", 0))
+            tcp.bind(udp.getsockname())
+            return udp, tcp
+        except OSError as error:
+            udp.close()
+            tcp.close()
+            if error.errno != errno.EADDRINUSE or attempt == 19:
+                raise
 
 
 def plain_hosts(binaries, owner, server, guest, payload):
