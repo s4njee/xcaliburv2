@@ -143,9 +143,8 @@ impl Diagnostic<'_> {
             }
         };
         let ready = (|| -> Result<_> {
-            let message = session.until(Duration::from_secs(60), |reply| {
-                matches!(reply, AgentReply::Hello { .. })
-            })?;
+            let message =
+                session.until(REPLY, |reply| matches!(reply, AgentReply::Hello { .. }))?;
             let AgentReply::Hello { version, facts, .. } = message else {
                 unreachable!()
             };
@@ -216,9 +215,7 @@ impl Diagnostic<'_> {
             },
         );
 
-        let stats = session.until(Duration::from_secs(10), |reply| {
-            matches!(reply, AgentReply::Stats { .. })
-        });
+        let stats = session.until(REPLY, |reply| matches!(reply, AgentReply::Stats { .. }));
         match stats {
             Ok(AgentReply::Stats { stats }) if stats.scratch_free_bytes.is_some() => {
                 let bytes = stats.scratch_free_bytes.unwrap_or_default();
@@ -237,10 +234,15 @@ impl Diagnostic<'_> {
                     ),
                 );
             }
-            Ok(_) | Err(_) => report.check(
+            Ok(_) => report.check(
                 "scratch",
                 false,
                 "cannot read scratch capacity. Check [host.xdis] scratch and its filesystem",
+            ),
+            Err(error) => report.check(
+                "scratch",
+                false,
+                format!("{error:#}. The agent did not report its scratch capacity"),
             ),
         }
 
@@ -340,7 +342,7 @@ impl Diagnostic<'_> {
         session.send(AgentRequest::PrepareSource {
             key: key.to_owned(),
         })?;
-        let ready = session.until(Duration::from_secs(15), |reply| {
+        let ready = session.until(REPLY, |reply| {
             matches!(reply,
                 AgentReply::SourceReady { key: known, .. } if known == key
             )
@@ -372,7 +374,7 @@ impl Diagnostic<'_> {
                 xxh3: self.source_hash.into(),
             },
         })?;
-        let checked = session.until(Duration::from_secs(15), |reply| {
+        let checked = session.until(REPLY, |reply| {
             matches!(reply,
                 AgentReply::SourceChecked { key: known, .. } if known == key
             )
@@ -395,7 +397,7 @@ impl Diagnostic<'_> {
                 cores: self.target.cores,
             },
         })?;
-        let reply = session.until(Duration::from_secs(15), |reply| {
+        let reply = session.until(REPLY, |reply| {
             matches!(
                 reply,
                 AgentReply::LimitsSet { .. } | AgentReply::LimitsRejected { .. }
@@ -434,7 +436,7 @@ impl Diagnostic<'_> {
                 source: source.to_owned(),
             }),
         })?;
-        let result = session.until(Duration::from_secs(60), |reply| {
+        let result = session.until(REPLY, |reply| {
             matches!(reply,
                 AgentReply::Done { lease: done, .. } | AgentReply::Refused { lease: done, .. }
                 | AgentReply::Failed { lease: done, .. } | AgentReply::Cancelled { lease: done }
@@ -478,6 +480,10 @@ impl Diagnostic<'_> {
         check::check_chunk(self.sample, chunk, &probe).map_err(anyhow::Error::msg)
     }
 }
+
+/// How long a connected agent may take to answer. A busy host can be slow, and an agent that
+/// exits ends the wait at once.
+const REPLY: Duration = Duration::from_secs(60);
 
 struct Session {
     connection: Connection,
