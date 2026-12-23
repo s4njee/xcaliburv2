@@ -544,7 +544,7 @@ pub fn visit(
     path: &Path,
     visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
-    visit_impl(path, None, None, false, |_| true, visitor)
+    visit_impl(path, None, None, false, false, |_| true, visitor)
 }
 
 /// Visit members using the name bytes stored in the archive.
@@ -553,7 +553,7 @@ pub fn visit_stored(
     path: &Path,
     visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
-    visit_impl(path, None, None, true, |_| true, visitor)
+    visit_impl(path, None, None, true, false, |_| true, visitor)
 }
 
 pub(crate) fn visit_with_progress(
@@ -579,6 +579,7 @@ pub(crate) fn visit_with_progress_hint(
         file,
         progress.is_active().then_some((progress, phase, hint)),
         false,
+        false,
         |_| true,
         visitor,
     )
@@ -597,6 +598,28 @@ pub(crate) fn visit_selected(
             .is_active()
             .then_some((progress, Phase::Reading, None)),
         false,
+        false,
+        include,
+        visitor,
+    )
+}
+
+/// Visit members for a visitor that reads each one to its end and records the damaged ones, as
+/// `native::visit` describes.
+pub(crate) fn visit_past_damage(
+    path: &Path,
+    progress: &Progress,
+    include: impl FnMut(&Entry) -> bool,
+    visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
+) -> Result<()> {
+    visit_impl(
+        path,
+        None,
+        progress
+            .is_active()
+            .then_some((progress, Phase::Reading, None)),
+        false,
+        true,
         include,
         visitor,
     )
@@ -607,13 +630,14 @@ fn visit_impl(
     file: Option<File>,
     report: Option<(&Progress, Phase, Option<u64>)>,
     stored_names: bool,
+    past_damage: bool,
     include: impl FnMut(&Entry) -> bool,
     visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
     if file.is_none() && path == Path::new("-") {
         let (prefix, input) = crate::probe(crate::open_input(path)?)?;
         if prefix.is_empty() {
-            return Err(Error::new(ErrorKind::NotAnArchive, "empty archive input"));
+            return Err(crate::archive::empty_input());
         }
         if crate::envelope::is_age(&prefix) {
             return visit_age(input, None, report, visit_if(include, visitor));
@@ -645,7 +669,7 @@ fn visit_impl(
     // than the file signature, so fill the probe before selecting a reader.
     let (prefix, _) = crate::probe(&mut input)?;
     if prefix.is_empty() {
-        return Err(Error::new(ErrorKind::NotAnArchive, "empty archive input"));
+        return Err(crate::archive::empty_input());
     }
     if crate::envelope::is_age(&prefix) {
         let expected = input
@@ -736,12 +760,22 @@ fn visit_impl(
                         continue;
                     }
                     if matches!(entry.kind, crate::entry::Kind::File) {
-                        let mut reader = index.read(info.id)?;
-                        let mut data: &mut dyn Read = &mut reader;
+                        let mut reader = match index.read(info.id) {
+                            Ok(reader) => Ok(reader),
+                            Err(error) if past_damage => Err(FailedRead(Some(error))),
+                            Err(error) => return Err(error),
+                        };
+                        let mut data: &mut dyn Read = match &mut reader {
+                            Ok(reader) => reader,
+                            Err(failed) => failed,
+                        };
                         visitor(&entry, &mut data)?;
-                        crate::copy(&mut data, &mut std::io::sink())
+                        let rest = crate::copy(&mut data, &mut std::io::sink())
                             .map_err(Error::from)
-                            .map_err(|error| error.at_member(&entry.path))?;
+                            .map_err(|error| error.at_member(&entry.path));
+                        if !past_damage {
+                            rest?;
+                        }
                     } else {
                         let mut empty = std::io::empty();
                         let mut data: &mut dyn Read = &mut empty;
@@ -751,13 +785,24 @@ fn visit_impl(
                 return Ok(());
             }
         }
-        native::visit(file, native, stored_names, include, visitor)?;
+        native::visit(file, native, stored_names, past_damage, include, visitor)?;
         Ok(())
     }
     #[cfg(not(feature = "libarchive"))]
     {
-        let _ = (file, native, stored_names);
+        let _ = (file, native, stored_names, past_damage);
         crate::error::fail!(ErrorKind::UnsupportedFormat, "{NO_LIBARCHIVE}")
+    }
+}
+
+/// The contents of a member that could not be opened: its first read fails with the reason.
+pub(crate) struct FailedRead(pub Option<Error>);
+
+impl Read for FailedRead {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        self.0
+            .take()
+            .map_or(Ok(0), |error| Err(std::io::Error::other(error)))
     }
 }
 
@@ -875,6 +920,23 @@ impl std::fmt::Display for NonTarStream {
 }
 
 impl std::error::Error for NonTarStream {}
+
+/// The archive has no bytes at all, as when the program before a pipe failed.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct EmptyInput;
+
+impl std::fmt::Display for EmptyInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no input: the archive is empty")
+    }
+}
+
+impl std::error::Error for EmptyInput {}
+
+pub(crate) fn empty_input() -> Error {
+    Error::from(anyhow::Error::new(EmptyInput)).with_kind(ErrorKind::NotAnArchive)
+}
 
 fn non_tar_stream(filter: Filter) -> Error {
     Error::from(anyhow::Error::new(NonTarStream(filter))).with_kind(ErrorKind::NotAnArchive)

@@ -11,7 +11,7 @@ use std::io::{self, BufRead};
 use xdis_wire::MonitorRecord;
 
 pub use model::{Local, Model};
-pub use render::{Pane, Screen, Selection, duration, jobs};
+pub use render::{Pane, Screen, Selection, duration, gib, jobs};
 
 /// Apply a saved NDJSON event stream and return its final state.
 pub fn replay(input: &mut impl BufRead) -> io::Result<Model> {

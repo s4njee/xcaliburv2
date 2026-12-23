@@ -112,6 +112,8 @@ enum JobCommand {
     Resume { job: i64 },
     /// Retry a finished xq job with its checked chunks.
     Retry { job: i64 },
+    #[command(hide = true)]
+    Piece(crate::piece::PieceArgs),
     /// Change a queued job's start order in xq.
     Move {
         job: i64,
@@ -178,7 +180,7 @@ enum RuntimeCommand {
         /// The installed runtime to send [default: [tools] runtime, else ~/.local/share/xdis-runtime]
         #[arg(long, value_name = "DIR")]
         from: Option<PathBuf>,
-        /// Destination on the host [default: ~/.local/share/xdis-runtime]
+        /// Destination on the host [default: its runtime in hosts.toml, else ~/.local/share/xdis-runtime]
         #[arg(long, value_name = "DIR")]
         to: Option<String>,
     },
@@ -296,6 +298,7 @@ pub fn main() -> Result<i32> {
         Command::Job(JobCommand::Retry { job }) => {
             crate::queue::control_job(&env, job, crate::queue::JobControl::Retry)
         }
+        Command::Job(JobCommand::Piece(args)) => crate::piece::run(&env, &args),
         Command::Job(JobCommand::Move { job, before, after }) => {
             crate::queue::control_job(&env, job, crate::queue::JobControl::Move { before, after })
         }

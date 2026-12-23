@@ -127,8 +127,8 @@ the wire-protocol reference and interop peer; its own features are in [reference
 | Preallocation | `--preallocate` | Available | xs-rs-only on the wire; a C++ receiver refuses it |
 | Flush each file | `--fsync` | Available | xs-rs-only on the wire |
 | Omit directory or link times | `-O`, `-J` | Planned (P1-10) | |
-| User and group maps | `--usermap`, `--groupmap` | Planned (P2-1) | |
-| Super and fake-super | `--super`, `--fake-super` | Planned (P2-1) | |
+| User and group maps | `--usermap`, `--groupmap` | Yes | |
+| Super and fake-super | `--super`, `--fake-super` | Yes | rsync's own attribute, so either can restore the other's copy. Not with `-A` |
 | Creation times | `-N` | Planned (P2-6) | macOS |
 | macOS file flags | `--fileflags` | Planned (P2-6) | |
 
@@ -142,6 +142,15 @@ the wire-protocol reference and interop peer; its own features are in [reference
 | Interrupt cleanup | Ctrl-C, SIGTERM, SIGHUP | Available | Exit 20; temporary files are removed |
 | Choosing files | `--gitignore`, `--no-git-dir`, `--skip`, `--only`, `--newer-than`, `--older-than` | Available | `.gitignore` files as git reads them, folder by folder; named sets of clutter, caches and build output (`--skip=list`); some paths of a source in their places; files by age or date. `--delete` leaves what they leave out (UX-U35 to UX-U38). `--gitignore` and, when sending, the age options need this version at the other end |
 | Sticks and cards | `--eject` | Available | FAT and exFAT get names, contents and times, with one note on what they cannot keep, and a second copy sends nothing. A copy to a removable disk ends with `Synced. Safe to unplug.` once the disk has everything (UX-U14, UX-U15). Recognised on Linux and macOS |
+| Help by example | `xs help examples`, `xs help OPTION` | Available | Everyday commands, and what one option does, rsync's common ones too |
+| Comparing | `xs diff A B` | Available | Only in A, only in B, content, time and metadata, in words or with `--json`. Exits with 1 when they differ |
+| Why a file is sent | `--explain=PATH` | Available | Size, time, contents or missing, and why another is left alone. Changes nothing |
+| Short names | `xs place add NAME PLACE` | Available | `photos:` then works wherever xs takes a path, with the place's own options |
+| Moved files | `--detect-renames` | Available | A file over 1 MiB that was only moved in the source is made at the destination from the copy there. Contents are compared, never assumed. Smaller files are sent again |
+| A snapshot after a copy | `--snapshot-dest` | Available for ZFS, tested with a stand-in for `zfs` only | Taken on the computer that received the copy, and never removed by xs. Datasets below the destination's are not in it |
+| After a copy | `--then`, `--then-if-changed`, `--notify` | Available | The command runs on the computer that received the copy. `--notify` uses the desktop's notifications, or a command of yours |
+| Staying awake | `--allow-sleep` | Available | From a minute into a copy this computer does not sleep while idle. Uses `caffeinate` or `systemd-inhibit` |
+| Far end as root | `--remote-sudo` | Available | Where sudo runs xs without a password; otherwise xs says the sudoers line |
 | Errors that name what to do | | Available | A file, folder or link the destination refuses is named and left out, and the rest arrives (exit 23). After the common errors one line starting `xs: hint:` says what may help (UX-U32) |
 | rsync's exit codes | | Partial | 23 for partial transfers, 24 for vanished files, 20 for signals; some argument errors still differ (P1-7) |
 | Unreadable and vanished sources reported | | Available | Exit 23 or 24, never a silent 0 |
@@ -162,8 +171,8 @@ the wire-protocol reference and interop peer; its own features are in [reference
 | Append | `--append`, `--append-verify` | Planned (P1-11) | |
 | Partial directory, temp directory | `--partial-dir`, `-T` | Available | |
 | Delayed updates | `--delay-updates` | Planned (P1-11) | |
-| Delta tuning | `-B`, `--checksum-choice` | Planned (P2-7) | |
-| Fuzzy basis | `-y` | Planned (P2-10) | |
+| Delta tuning | `-B`, `--checksum-choice` | Yes | Blocks of 1K to 256K; `xxh128` and `xxh3` only |
+| Fuzzy basis | `-y` | Yes | Same size and time, else the most alike name in the folder |
 | Delta chosen per file by cost | | Planned (W4) | Weighs link time saved against the receiver's basis read |
 | Pause and restart after a crash | | Planned (F19) | Skips finished directories after a restart |
 
@@ -203,7 +212,8 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 | Works with the C++ `xs` | | Available | Either can be client or server; feature bits decide what is used |
 | Server mode | `--server` | Available | Started by the client through ssh |
 | Idle timeout | `--timeout=SECONDS` | Available | |
-| ssh options | `-4`, `-6`, `--port`, `--contimeout`, `-M` | Planned (P2-8) | |
+| ssh options | `-4`, `-6`, `--port`, `--contimeout` | Yes | Given to ssh |
+| Options for the other end | `-M` | Yes | `--fake-super` and `--super` only |
 | Filename conversion | `--iconv` | Planned (P2-9) | |
 | Serve a tree to many small requests | `xs-rs --serve-fs` | Branch (`mount/serve-fs`) | The request/response mode behind the mount (section 15) |
 | iroh/QUIC transport | `iroh:KEY` | Planned (F8) | Dial by key, through NAT; designed in `mc.md` on `iroh` |

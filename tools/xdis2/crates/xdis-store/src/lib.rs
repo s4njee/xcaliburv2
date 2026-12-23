@@ -13,11 +13,15 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use xdis_core::{FailureClass, JobState, QueuePolicy, Spec, TaskKind, TaskState};
 
+mod departures;
 mod fleet;
 mod notifications;
 mod queues;
 mod schema;
-pub use fleet::{CapabilityFailures, ForgottenHost, HostRow, SourceRow};
+pub use departures::Departure;
+pub use fleet::{
+    CapabilityFailures, ForgottenHost, HostEdit, HostRow, HostSetting, PieceRow, SourceRow,
+};
 pub use queues::{EncodedJob, LegacyPublication, SubmissionBuilder};
 
 #[derive(Debug, thiserror::Error)]

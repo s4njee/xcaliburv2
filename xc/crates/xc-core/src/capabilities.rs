@@ -30,7 +30,6 @@
 use crate::archive::{Format, Metadata, ReadAccess, WriteAccess};
 use crate::codec::Filter;
 use crate::error::{Context, Result};
-use crate::{Error, ErrorKind};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -448,7 +447,12 @@ impl Format {
                 Unsupported,
                 Availability::not_implemented("FMT-1"),
             ),
-            Self::Zip | Self::SevenZip => (
+            Self::Zip => (
+                read.clone(),
+                read.clone(),
+                Availability::not_implemented("FMT-1"),
+            ),
+            Self::SevenZip => (
                 read.clone(),
                 Availability::not_implemented("ENC-2"),
                 Availability::not_implemented("FMT-1"),
@@ -513,7 +517,7 @@ pub fn of_archive(path: &Path) -> Result<ArchiveSupport> {
             .is_file();
     let (prefix, _) = crate::probe(crate::open_input(path)?)?;
     if prefix.is_empty() {
-        return Err(Error::new(ErrorKind::NotAnArchive, "empty archive input"));
+        return Err(crate::archive::empty_input());
     }
     let format = Format::detect(&prefix);
     // Only RAR needs a helper; skip running it for every other format.

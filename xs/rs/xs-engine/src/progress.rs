@@ -1507,7 +1507,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn json_string(value: &[u8]) -> String {
+pub(crate) fn json_string(value: &[u8]) -> String {
     let mut out = String::from("\"");
     for chunk in value.utf8_chunks() {
         for c in chunk.valid().chars() {

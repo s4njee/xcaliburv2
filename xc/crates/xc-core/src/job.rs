@@ -553,6 +553,32 @@ pub fn run(
     Ok(outcome)
 }
 
+/// The damage an integrity test found.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Damage {
+    /// One report for each damaged member, in the order they were read.
+    pub members: Vec<EntryReport>,
+    /// The archive could not be read to its end, so some members were not checked.
+    pub incomplete: bool,
+}
+
+/// Run an integrity test and report every damaged member. The error is the first one's.
+#[doc(hidden)]
+pub fn run_test(
+    request: &Request,
+    stdout: Option<&mut Stdout<'_>>,
+    progress: &Progress,
+) -> (Result<Outcome>, Damage) {
+    let mut ledger = Ledger::default();
+    let outcome = run_recording(request, stdout, progress, None, &mut ledger);
+    let damage = Damage {
+        members: ledger.failed,
+        incomplete: ledger.stopped,
+    };
+    (outcome, damage)
+}
+
 /// Extract from the same open file that a caller already inspected. The
 /// file starts at the beginning of the archive, and `request.archive` is
 /// its name for diagnostics. Counts restored entries, not stripped paths.
@@ -870,6 +896,8 @@ struct Ledger {
     written: Vec<PathBuf>,
     skipped: Vec<EntryReport>,
     failed: Vec<EntryReport>,
+    /// A test ended before it reached every member.
+    stopped: bool,
     unchanged: usize,
     renamed: usize,
     backed_up: usize,
@@ -919,7 +947,7 @@ fn run_recording(
                 (true, Some(stdout)) => Some(stdout),
                 (true, None) => return Err(Error::invalid_request(NO_STDOUT)),
             };
-            read_members(&list.archive, progress, |entry, _| {
+            read_headers(&list.archive, progress, |entry| {
                 if let Some(stdout) = names.as_deref_mut() {
                     entry::write_name(
                         &mut *stdout.writer,
@@ -1049,6 +1077,8 @@ fn run_recording(
     }
 }
 
+/// Check that every member, or the selected ones, decodes in full. A damaged member goes into
+/// `ledger.failed` and the check goes on; the error is the first one's.
 fn test_members(
     archive: &Path,
     selectors: &[selection::Selector],
@@ -1057,9 +1087,16 @@ fn test_members(
 ) -> Result<u64> {
     let mut position = 0;
     let mut checked = 0;
-    let mut failure_event = false;
+    let mut first_error = None;
     let mut matched = vec![false; selectors.len()];
-    let include = |entry: &entry::Entry| {
+    // The members the reader reached, in case it stops at a damaged one. Paths can repeat.
+    let mut reached = std::collections::HashMap::<PathBuf, u32>::new();
+    let indexed_zip = selectors
+        .iter()
+        .any(|selector| matches!(selector, selection::Selector::Id(_)))
+        && zip_file(archive).map_err(|error| error.in_archive(archive))?;
+    let resumable = !indexed_zip && zip_file(archive).unwrap_or(false);
+    let mut include = |entry: &entry::Entry| {
         if selectors.is_empty() {
             return true;
         }
@@ -1076,11 +1113,8 @@ fn test_members(
         }
         include
     };
-    let indexed_zip = selectors
-        .iter()
-        .any(|selector| matches!(selector, selection::Selector::Id(_)))
-        && zip_file(archive).map_err(|error| error.in_archive(archive))?;
-    let result = visit_test_source(archive, progress, indexed_zip, include, |entry, data| {
+    let failed = &mut ledger.failed;
+    let mut check = |entry: &entry::Entry, data: &mut dyn Read| {
         progress.file(&entry.path, Some(entry.size));
         let read = (|| -> Result<()> {
             let count = crate::copy(data, &mut io::sink())?;
@@ -1089,34 +1123,95 @@ fn test_members(
             }
             Ok(())
         })();
-        if let Err(error) = read {
-            let error = error.in_archive(archive).at_member(&entry.path);
-            if error.is_cancelled() {
-                progress.file_skipped();
-            } else {
-                progress.file_failed();
-                failure_event = true;
-            }
+        let Err(error) = read else {
+            checked += 1;
+            progress.file_done();
+            return Ok(());
+        };
+        let error = error
+            .context(format!("archive member {}", entry.path.display()))
+            .in_archive(archive)
+            .at_member(&entry.path);
+        if error.is_cancelled() {
+            progress.file_skipped();
             return Err(error);
         }
-        checked += 1;
-        progress.file_done();
+        progress.file_failed();
+        failed.push(EntryReport {
+            path: entry.path.clone(),
+            reason: ErrorReport::from(&error),
+        });
+        // Only damage is particular to a member. A wrong password or a failing disk is not.
+        if !matches!(
+            error.kind(),
+            crate::ErrorKind::Corrupt { .. } | crate::ErrorKind::Truncated
+        ) {
+            return Err(error);
+        }
+        first_error.get_or_insert(error);
         Ok(())
-    });
+    };
+    let mut result = visit_test_source(
+        archive,
+        progress,
+        indexed_zip,
+        |entry| {
+            if resumable {
+                *reached.entry(entry.path.clone()).or_default() += 1;
+            }
+            include(entry)
+        },
+        |entry, mut data| check(entry, &mut data),
+    );
+    // libarchive gives up on the whole ZIP when a member's compressed data is damaged. Each of
+    // the others can still be read on its own.
+    if resumable
+        && !reached.is_empty()
+        && result.as_ref().is_err_and(|error| {
+            matches!(
+                error.kind(),
+                crate::ErrorKind::Corrupt { .. } | crate::ErrorKind::Truncated
+            )
+        })
+        && let Ok(index) = crate::browse::ArchiveIndex::open(archive)
+    {
+        result = visit_index(
+            &index,
+            |entry| match reached.get_mut(&entry.path) {
+                Some(count) if *count > 0 => {
+                    *count -= 1;
+                    false
+                }
+                _ => include(entry),
+            },
+            |entry, mut data| check(entry, &mut data),
+        );
+    }
     if let Err(error) = result {
-        let error = error.in_archive(archive);
+        // A stream that breaks inside a member fails again when the visit goes on.
+        let error = first_error
+            .filter(|_| {
+                matches!(
+                    error.kind(),
+                    crate::ErrorKind::Corrupt { .. } | crate::ErrorKind::Truncated
+                )
+            })
+            .unwrap_or_else(|| error.in_archive(archive));
         if let Some(member) = error.member()
             && !error.is_cancelled()
+            && ledger.failed.is_empty()
         {
-            if !failure_event {
-                progress.file(member, None);
-                progress.file_failed();
-            }
+            progress.file(member, None);
+            progress.file_failed();
             ledger.failed.push(EntryReport {
                 path: member.to_owned(),
                 reason: ErrorReport::from(&error),
             });
         }
+        ledger.stopped = true;
+        return Err(error);
+    }
+    if let Some(error) = first_error {
         return Err(error);
     }
     if let Some(position) = matched.iter().position(|matched| !matched) {
@@ -1145,11 +1240,11 @@ fn visit_test_source(
     path: &Path,
     progress: &Progress,
     indexed_zip: bool,
-    mut include: impl FnMut(&entry::Entry) -> bool,
-    mut visit: impl FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()>,
+    include: impl FnMut(&entry::Entry) -> bool,
+    visit: impl FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
     if !indexed_zip {
-        return archive::visit_selected(path, progress, include, visit);
+        return archive::visit_past_damage(path, progress, include, visit);
     }
 
     // ZIP entry IDs identify central-directory positions. Local headers
@@ -1157,16 +1252,34 @@ fn visit_test_source(
     progress.phase(Phase::Scanning);
     let index = crate::browse::ArchiveIndex::open(path)?;
     progress.begin(None, Phase::Reading);
+    visit_index(&index, include, visit)
+}
+
+/// Visit members one at a time through an index, each read on its own.
+fn visit_index(
+    index: &crate::browse::ArchiveIndex,
+    mut include: impl FnMut(&entry::Entry) -> bool,
+    mut visit: impl FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()>,
+) -> Result<()> {
     for info in index.entries() {
         crate::check_interrupt()?;
         let entry = index.extraction_entry(&info);
-        if include(&entry) {
-            if matches!(entry.kind, Kind::File) {
-                let mut reader = index.read(info.id)?;
+        if !include(&entry) {
+            continue;
+        }
+        if !matches!(entry.kind, Kind::File) {
+            let mut data: &mut dyn Read = &mut io::empty();
+            visit(&entry, &mut data)?;
+            continue;
+        }
+        match index.read(info.id) {
+            Ok(mut reader) => {
                 let mut data: &mut dyn Read = &mut reader;
                 visit(&entry, &mut data)?;
-            } else {
-                let mut data: &mut dyn Read = &mut io::empty();
+            }
+            Err(error) => {
+                let mut failed = archive::FailedRead(Some(error));
+                let mut data: &mut dyn Read = &mut failed;
                 visit(&entry, &mut data)?;
             }
         }
@@ -1174,24 +1287,35 @@ fn visit_test_source(
     Ok(())
 }
 
-/// Visit every member, reporting one entry per member. Returns the number of
-/// members.
-fn read_members(
+/// Visit every member's header, reporting one entry per member. Contents are skipped: the names
+/// in a ZIP are readable without its password.
+fn read_headers(
     archive: &Path,
     progress: &Progress,
-    mut visitor: impl FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()>,
-) -> Result<u64> {
-    let mut entries = 0;
-    archive::visit_with_progress(archive, None, progress, Phase::Reading, |entry, data| {
-        // The byte counter here tracks archive input, not individual payloads.
-        progress.file(&entry.path, None);
-        visitor(entry, data)?;
-        progress.file_done();
-        entries += 1;
-        Ok(())
-    })?;
+    mut visitor: impl FnMut(&entry::Entry) -> Result<()>,
+) -> Result<()> {
+    let failed = std::cell::RefCell::new(None);
+    let header = |entry: &entry::Entry| {
+        if failed.borrow().is_none() {
+            // The byte counter here tracks archive input, not individual payloads.
+            progress.file(&entry.path, None);
+            match visitor(entry) {
+                Ok(()) => progress.file_done(),
+                Err(error) => *failed.borrow_mut() = Some(error),
+            }
+        }
+        // Asking for a member after a failure is what stops the visit.
+        failed.borrow().is_some()
+    };
+    let result = archive::visit_selected(archive, progress, header, |_, _| {
+        Err(Error::invalid_request("the listing stopped"))
+    });
+    if let Some(error) = failed.take() {
+        return Err(error);
+    }
+    result?;
     progress.finish();
-    Ok(entries)
+    Ok(())
 }
 
 /// Which members to extract, and how.

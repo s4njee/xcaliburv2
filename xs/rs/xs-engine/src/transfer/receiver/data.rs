@@ -320,9 +320,9 @@ pub(super) fn process_delta_request(
         return bad("protocol error: duplicate delta request");
     }
     let name = dir.rename_to.clone().unwrap_or_else(|| entry.name.clone());
-    let path = dir.dest.join(OsStr::from_bytes(&name));
+    let path = dir.dest.join(dir.similar.get(&idx).map_or(OsStr::from_bytes(&name), |similar| similar.as_os_str()));
     let checksums = ChecksumSuite::from_features(features).delta;
-    let basis = delta::destination_basis(&path, checksums, opts.delta_seed, opts.inplace).ok().flatten().map(Arc::new);
+    let basis = delta::destination_basis(&path, checksums, opts.delta_seed, opts.inplace, opts.block_size).ok().flatten().map(Arc::new);
     let signature = basis.as_ref().map(|basis| basis.signature.clone());
     let reply = delta::signature_reply(id, idx, signature.as_ref(), opts.compress, opts.compress_level);
     if let Some(basis) = basis {

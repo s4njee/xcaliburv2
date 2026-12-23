@@ -53,6 +53,23 @@ impl Hint {
     }
 }
 
+/// Whether nothing has said yet how to install xs on `host` (UX-U25). It is remembered, so the
+/// next run is told only that rsync does the copy.
+pub(crate) fn first_install_hint(host: &[u8]) -> bool {
+    use std::io::Write;
+    let Some(path) = crate::ciphers::cached("install-hints") else { return true };
+    let known = std::fs::read(&path).unwrap_or_default();
+    if known.split(|&byte| byte == b'\n').any(|line| line == host) {
+        return false;
+    }
+    let _ = path.parent().map(std::fs::create_dir_all);
+    // What cannot be remembered is said again.
+    if let Ok(mut file) = std::fs::OpenOptions::new().append(true).create(true).open(&path) {
+        let _ = file.write_all(&[host, b"\n"].concat());
+    }
+    true
+}
+
 /// An error was said: `line`, about `detail`.
 pub(crate) fn note(line: &str, detail: &Detail) {
     if let Some(hint) = Hint::of(line, detail) {

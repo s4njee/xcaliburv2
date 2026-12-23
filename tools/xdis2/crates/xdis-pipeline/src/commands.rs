@@ -19,6 +19,8 @@ pub struct Ctx<'a> {
     pub tools: &'a ResolvedTools,
     pub layout: &'a Layout,
     pub job: i64,
+    /// BestSource's index of `source`, when it is not the shared source's: a piece's (G27).
+    pub index: Option<&'a Path>,
 }
 
 impl Ctx<'_> {
@@ -47,7 +49,9 @@ fn vspipe(ctx: &Ctx) -> Command {
     c.arg("--arg").arg(arg("source", ctx.source));
     c.arg("--arg").arg(arg(
         "index_path",
-        ctx.layout.index_prefix(&ctx.source_key()),
+        ctx.index
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| ctx.layout.index_prefix(&ctx.source_key())),
     ));
     c.arg("--arg").arg(format!("track={}", d.video_index));
     c.arg("--arg").arg(format!(
@@ -72,6 +76,70 @@ fn vspipe(ctx: &Ctx) -> Command {
 pub fn index(ctx: &Ctx) -> Command {
     let mut c = vspipe(ctx);
     c.arg("--info").arg(ctx.layout.frames_vpy()).arg("-");
+    c
+}
+
+/// Decoded frames `first` to `last` as Y4M on stdout, to be hashed (G27).
+pub fn frames(ctx: &Ctx, first: u64, last: u64) -> Command {
+    let mut c = vspipe(ctx);
+    c.args(["--start", &first.to_string(), "--end", &last.to_string()]);
+    c.args(["-c", "y4m"]).arg(ctx.layout.frames_vpy()).arg("-");
+    c
+}
+
+/// The video's keyframes in the intervals, in seconds: `pts_time,flags` lines. Packets only,
+/// with no decoding; FFprobe seeks to each interval.
+pub fn keyframes(tools: &ResolvedTools, source: &Path, intervals: &[(f64, f64)]) -> Command {
+    let read: Vec<String> = intervals
+        .iter()
+        .map(|(a, b)| format!("{a:.6}%{b:.6}"))
+        .collect();
+    let mut c = Command::new(&tools.ffprobe);
+    c.args(["-v", "error", "-select_streams", "v:0"]);
+    c.args(["-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"]);
+    c.args(["-read_intervals", &read.join(",")]).arg(source);
+    c
+}
+
+/// Seconds past a cut's keyframe that `-ss` is given: more than FFmpeg's 3/23 s.
+pub const CUT_PAST: f64 = 0.2;
+
+/// A chunk's piece: the video stream copied from the keyframe at `cut.from` to just before the
+/// one at `cut.to` (G27). Nothing else of the source: no audio, subtitles, chapters or tags.
+pub fn cut(
+    tools: &ResolvedTools,
+    source: &Path,
+    cut: &xdis_core::piece::Cut,
+    out: &Path,
+) -> Command {
+    let mut c = Command::new(&tools.ffmpeg);
+    c.args(["-nostdin", "-hide_banner", "-v", "error", "-nostats", "-y"]);
+    // FFmpeg seeks 3/23 s before `-ss` in a stream with B-frames, which from a keyframe's own
+    // time lands on the keyframe before it: a GOP more than planned. A stream copy keeps the
+    // packets between the keyframe and `-ss`, and `-t` counts from `-ss`.
+    let at = if cut.from > 0.0 {
+        cut.from + CUT_PAST
+    } else {
+        0.0
+    };
+    if at > 0.0 {
+        c.args(["-ss", &format!("{at:.6}")]);
+    }
+    c.arg("-i").arg(source);
+    if let Some(to) = cut.to {
+        c.args(["-t", &format!("{:.6}", to - at)]);
+    }
+    c.args([
+        "-map",
+        "0:v:0",
+        "-c",
+        "copy",
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+    ]);
+    c.args(["-f", "matroska"]).arg(out);
     c
 }
 
@@ -624,6 +692,7 @@ mod tests {
             tools: &tools,
             layout: &layout,
             job: 7,
+            index: None,
         };
         let chunk = &spec.decision.chunks[1];
         let (src, ff) = encode(
@@ -677,6 +746,7 @@ mod tests {
             tools: &tools,
             layout: &layout,
             job: 7,
+            index: None,
         };
         let (src, ff) = encode(&ctx, &spec.decision.chunks[0], Path::new("/p.mkv"));
         let src = argv(&src).join(" ");
@@ -745,6 +815,7 @@ mod tests {
             tools: &tools,
             layout: &layout,
             job: 7,
+            index: None,
         };
         let (_, ff) = encode(&ctx, &spec.decision.chunks[0], Path::new("/p.mkv"));
         assert_eq!(
@@ -798,6 +869,7 @@ mod tests {
             tools: &tools,
             layout: &layout,
             job: 7,
+            index: None,
         };
         let a = argv(&audio(&ctx, Path::new("/a.mka"))).join(" ");
         assert!(a.contains("-map 0:a:0 -c:a:0 libopus -b:a:0 512k -vbr:a:0 on -compression_level:a:0 10 -mapping_family:a:0 1 -filter:a:0 aresample=out_chlayout=5.1"), "{a}");

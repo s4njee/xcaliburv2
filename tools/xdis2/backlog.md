@@ -42,6 +42,7 @@ built or run for it.
 |---|---|---|
 | Change the slots of a machine | `xdis2 fleet slots workstation1=4`, or `+` and `-` in the monitor; `xdis2 fleet reset workstation1` goes back to `hosts.toml` | **Yes.** Applies at the next pass, survives a restart. A lower number lets running chunks finish |
 | Stop giving work to a machine | `xdis2 fleet drain`, `resume`, or `d` in the monitor | **Yes** |
+| Send a machine pieces or whole sources | `staging` in `hosts.toml`, or `xdis2 fleet set workstation1 staging=whole`; `fleet reset` goes back to the file | **Yes.** Pieces already there are still used |
 | Add a machine | Edit `hosts.toml`, copy the program, push the runtime, restart the coordinator | **No.** The file is read at start only |
 | Remove a machine | Drain it, edit `hosts.toml`, restart the coordinator. Its unfinished work goes to the others (G13.1) | **No** |
 | Choose its cores | `cores` or `cpus` in `hosts.toml`, then restart the coordinator | **No.** Running chunks keep the cores they started with |
@@ -82,7 +83,7 @@ They are easy to confuse, so each has one job and one name everywhere: in comman
 
 **P0 · M.** The other epics stand on this one.
 
-**G12.1 A machine has an identity, not a position.** P0 · M
+**G12.1 A machine has an identity, not a position.** P0 · M · **done 2026-12-23**
 *As the coordinator, I want to know machines by an id that is never used again, so that one can leave while others
 work.*
 - Today the machines are a `Vec`, and copies, index jobs, reservations and cancellations refer to them by position. If
@@ -90,6 +91,9 @@ work.*
 - AC: positions are replaced by an id. A message, transfer or timer for a machine that has gone is dropped.
 - AC: the order on screen is still the order in `hosts.toml`.
 - AC: no `expect` assumes that every machine has a row in the ledger.
+- Done: a machine keeps its place in the coordinator's list for good, and the place is used again only for a machine of
+  the same name. A second list has the machines in the fleet, in the file's order. Test:
+  `hosts_toml_counts_without_a_restart`.
 
 **G12.2 `hosts.toml` and the live value.** P0 · S · **done 2026-12-15**
 *As the owner, I want to know which of the two numbers counts.*
@@ -106,7 +110,7 @@ work.*
 - AC: `xdis2 fleet reset workstation1` drops the overrides.
 - AC: existing ledgers keep the numbers they have now, as overrides where they differ from the file.
 
-**G12.3 One command for every setting.** P1 · S
+**G12.3 One command for every setting.** P1 · S · **done 2026-12-23**
 
 ```bash
 xdis2 fleet set workstation1 slots=4 cores=12 cpu=75% yield=on min-free=6G
@@ -116,18 +120,27 @@ xdis2 fleet set workstation1 slots=4 cores=12 cpu=75% yield=on min-free=6G
 - AC: several machines at once, and `all`. `--json` prints the settings before and after.
 - AC: a wrong value says what is allowed on that machine: `workstation1 has 12 cores`.
 - AC: shell completion offers the machines and the settings.
+- Done: `fleet set` takes hosts or `all`, then `slots`, `min-free`, `cores`, `leave-threads`, `yield` and `staging`.
+  Ledger schema 11 applies all of it in one transaction. `cpu=` waits for G15.4. Test:
+  `one_command_changes_settings_for_a_while_and_logs_them`.
+- Not done: the shell offers the settings' names in the help only, not the machines. xs is getting shared code for
+  completions that ask the tool; use that when it is in main.
 
-**G12.4 Say what changed.** P1 · S
+**G12.4 Say what changed.** P1 · S · **done 2026-12-23**
 - AC: each change is an event with the machine, the old and the new value, and where it came from: command, monitor,
   file, timer or rule. It is in the monitor's log.
 - AC: the event stream's version and [docs/events.md](docs/events.md) are updated with the new fields.
+- Done: a `setting` event per change, from `command`, `monitor`, `file` (an edit of `hosts.toml`, seen at the next
+  start), `timer` or `agent` (it refused the cores). New fields are optional, so the protocol's version stays 2.
 
-**G12.5 Old agents keep working.** P1 · S
+**G12.5 Old agents keep working.** P1 · S · **done 2026-12-23**
 *As the owner, I want to update the coordinator first, so that nine hours of encodes don't depend on the order.*
 - Today both sides stop if the protocol's version differs, and an agent refuses a request it does not know.
 - AC: new abilities are announced in the agent's `Hello`, as `sensors` and `remote_mux` are now. The coordinator does
   not send what an agent can't do.
 - AC: a control that the agent is too old for is refused with "update workstation1 first", not ignored.
+- Done: the agent announces `live_limits` and `core_kinds`. An older one still gets the memory floor and a number of
+  cores from `hosts.toml`.
 
 ---
 
@@ -151,15 +164,20 @@ xdis2 fleet set workstation1 slots=4 cores=12 cpu=75% yield=on min-free=6G
 - AC: an episode whose results were collected there (`mux_host`) says so, and offers to collect again elsewhere. Today
   the coordinator refuses to start at all.
 
-**G13.2 Read `hosts.toml` again without a restart.** P1 · M
+**G13.2 Read `hosts.toml` again without a restart.** P1 · M · **done 2026-12-23**
 *As the owner, I want to edit the file and see the machine appear.*
 - AC: `xdis2 fleet reload`, and also by itself when the file changes.
 - AC: new machines connect. Missing ones are removed as in G13.4. A changed address, scratch folder or runtime
   reconnects that machine only. The others notice nothing, and no copy to them is interrupted.
 - AC: a file with a mistake changes nothing. The error, with its line, is in the log and in `xdis2 fleet`.
 - AC: the same for `[[sensor]]` and `[fleet] mux_host` in `xdis2.toml`, which are read at start only too.
+- Done: the coordinator looks at both files every second and takes up a change once it stays the same for a second.
+  A new scratch folder is used when the work in the old one is done; the old one stays, and the log names it. A machine
+  that is taken out of the file by hand drains and keeps its files; only `fleet remove` deletes them. The name and
+  scratch folder of the coordinator's own machine still need a restart. Tests: `hosts_toml_counts_without_a_restart`,
+  `a_host_that_is_away_is_cleaned_when_it_returns`, `a_mistake_names_its_line`.
 
-**G13.3 `xdis2 fleet add`.** P1 · M
+**G13.3 `xdis2 fleet add`.** P1 · M · **in progress:** built, tested on a Mac only; user docs are missing
 *As the owner of a new machine, I want one command that takes it from "ssh works" to "encodes".*
 
 ```bash
@@ -175,7 +193,7 @@ xdis2 fleet add workstation3 --slots 4
 - AC: a failed step says how to fix it, and running the command again goes on from there.
 - AC: while this runs, the fleet works as before. The runtime's copy does not slow the encodes' copies down (G25.4).
 
-**G13.4 `xdis2 fleet remove`.** P1 · M
+**G13.4 `xdis2 fleet remove`.** P1 · M · **done 2026-12-23**
 - AC: by default it drains: no new chunks, the running ones finish and are collected, then the machine leaves.
   The monitor shows "leaving, 2 chunks left".
 - AC: `--now` stops the running chunks, gives them back and leaves within 15 seconds. It also works for a machine that
@@ -184,13 +202,19 @@ xdis2 fleet add workstation3 --slots 4
   `--keep-files` leaves it. A machine that cannot be reached is cleaned up if it ever comes back.
 - AC: it refuses to remove the coordinator's own machine. `slots=0` is the way to keep that one from encoding.
 - AC: statistics and the history of finished work keep the machine's name.
+- Done: ledger schema 12 remembers a machine that is still to be cleaned. The command takes only the `xdis` role and
+  `[host.xdis]` out of `hosts.toml`; the entry stays for the other tools. The agent deletes its known folders, not links
+  or anything else in the scratch folder. What stays: its small folder of leases, a program that you installed yourself
+  (`agent = …`), and the runtime. The fleet's `mux_host` is refused too. Tests:
+  `a_removed_host_finishes_its_chunk_and_is_cleaned`, `a_host_removed_now_gives_its_chunk_back_at_once`,
+  `a_host_that_is_away_is_cleaned_when_it_returns`, `cleaning_removes_only_what_xdis2_made`.
 
-**G13.5 Machines that come and go.** P2 · S
+**G13.5 Machines that come and go.** P2 · S · **in progress:** `optional = true` is built; the second AC waits for G25.1
 *As the owner of a gaming PC or a laptop, I want it to help when it is on, and not to hear about it when it is off.*
 - AC: `optional = true`: no notification when it goes offline, and a quiet line in the monitor.
 - AC: sources are copied to it only when the work left is worth the copy (G25.1).
 
-**G13.6 Update every machine.** P1 · M
+**G13.6 Update every machine.** P1 · M · **in progress:** built, tested on a Mac only; user docs are missing
 *As the owner, I want one command after a build, so that I never copy a program by hand.*
 - Today a worker with `agent` set in `hosts.toml` has to be updated by hand, and two different builds fail in the
   middle of a copy with `protocol error`.
@@ -205,12 +229,13 @@ xdis2 fleet add workstation3 --slots 4
 
 **P1 · M.** Slots are live already. These stories finish the job.
 
-**G14.1 Fewer slots, now.** P1 · S
+**G14.1 Fewer slots, now.** P1 · S · **done 2026-12-23**
 - AC: `xdis2 fleet slots workstation1=2 --now` gives back the chunks that have done the least, instead of waiting
   for them.
 - AC: without `--now`, `xdis2 fleet` and the monitor show the way down: `4 → 2, about 6 minutes`.
+- Done. Test: `fewer_slots_now_gives_a_chunk_back`.
 
-**G14.2 Pause a machine.** P1 · S
+**G14.2 Pause a machine.** P1 · S · **done 2026-12-23**
 *As someone about to start a game, I want the whole processor back this second, and to lose nothing.*
 - AC: `xdis2 fleet pause workstation1` freezes its encodes at once. `xdis2 fleet resume` continues them at the same
   frame.
@@ -219,8 +244,11 @@ xdis2 fleet add workstation3 --slots 4
 - AC: a pause survives a restart of the coordinator.
 - AC: after a time that you can set (`--give-back 30m`), paused chunks go back to the pile for the others.
 - Note: the request, the agent's side and their tests exist. Only the coordinator and the command are missing.
+- Done. The memory shown is the scheduler's estimate for each chunk, not a measurement. The coordinator still cuts
+  pieces for the other machines while its own machine is paused. Test:
+  `a_paused_host_keeps_its_chunk_until_it_resumes_or_gives_it_back`.
 
-**G14.3 For a while.** P1 · S
+**G14.3 For a while.** P1 · S · **done 2026-12-23**
 
 ```bash
 xdis2 fleet set workstation1 slots=1 --for 2h
@@ -229,10 +257,12 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 - AC: `--for` and `--until 18:00` work for every setting, for `pause` and for `drain`. Afterwards the earlier value
   returns.
 - AC: the monitor shows the time left. It works across a restart, also if the time ran out meanwhile.
+- Done: a second change for a while still goes back to the value before the first.
 
-**G14.4 Change the memory floor.** P1 · S
+**G14.4 Change the memory floor.** P1 · S · **done 2026-12-23**
 - AC: `min-free=6G` applies to the next chunk, on both sides: the coordinator's plan and the agent's own check.
 - AC: if free memory is already under the new floor, nothing is stopped. `--now` gives chunks back until it fits.
+- Done.
 
 **G14.5 Find the right number of slots.** P2 · M
 *As the owner, I want to know whether a fifth slot helps.*
@@ -247,7 +277,7 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 
 **P1 · M.**
 
-**G15.1 Change the cores of running encodes.** P1 · M
+**G15.1 Change the cores of running encodes.** P1 · M · **done 2026-12-23**
 *As the owner, I want to take four cores back now, not when the current chunks are done.*
 - Today the list of cores is set once, when a chunk's process starts.
 - AC: `xdis2 fleet set workstation1 cores=8` moves every thread of the running encodes, audio and index tasks, as well
@@ -255,19 +285,27 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 - AC: threads and processes that start during the change end up on the right cores.
 - AC: a warning appears if the number of slots no longer suits the cores.
 - Note: `x-hosts` can already move a whole tree of running processes (`pin_tree`), and picks cores that share a cache.
+- Done: `pin_session` in `x-hosts` moves every thread of a worker's session until nothing is left to move. A worker
+  that is starting reads its limits under the same lock, so it cannot miss a change. Linux only. The warning appears
+  below two cores a slot.
 
-**G15.2 Say what to leave free.** P1 · S
+**G15.2 Say what to leave free.** P1 · S · **done 2026-12-23**
 *As someone who works on this machine, I want to keep four threads for myself, and not to count the rest.*
 - AC: `cores=-2` means all but two. `leave-threads=4` is the same in threads, for a processor with two per core.
 - AC: the free ones include core 0, where the system's own work tends to run.
 - AC: on processors with fast and slow cores, you can choose by kind: `cores=fast`, `cores=slow`.
 - AC: the monitor marks which cores are off limits, as it does now, within a second of the change.
+- Done, also in `hosts.toml`: `cores = "-2"`, `"leave-threads=4"`, `"fast"`.
 
-**G15.3 Let my programs go first.** P1 · S
+**G15.3 Let my programs go first.** P1 · S · **built 2026-12-23, not measured**
 *As someone who works on this machine, I want encodes to use every idle core and never to slow me down.*
 - AC: `yield=on` runs encodes at the lowest priority. Without other work they lose no more than 2% of their speed.
 - AC: it applies to running encodes. Their disk access yields too, where the system allows.
 - AC: the measurement is in the story's notes: the time of a build with and without encodes, for `yield` on and off.
+- Built: `yield=on` gives every thread of the encodes nice 19, and disk access follows that where the scheduler uses
+  priorities. On kernels that share by session it also lowers the session, which is what counts there. An ordinary
+  user may not raise a priority again, so after `yield=off` running chunks keep it until they end, and the log says so.
+- Open: the measurement needs a real build on a real worker.
 - Decision: on by default for the coordinator's machine, off for the others?
 
 **G15.4 A limit in percent.** P2 · M
@@ -291,18 +329,20 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 
 **P1 · M.** Every control above, without leaving the picture. Every key is also a command, as in plan.md's G8.3.
 
-**G16.1 Edit a machine.** P1 · M
+**G16.1 Edit a machine.** P1 · M · **done 2026-12-23**
 *As someone looking at a hot machine, I want to turn it down right there.*
 - AC: `Enter` on a machine opens its settings: slots, cores, percent, yield, memory. Arrow keys change a value, and
   it is applied when you leave the line. `Esc` closes.
 - AC: next to each value: the normal one, what is used right now, and what is still on its way.
 - AC: `+`, `-` and `d` work as before, `Space` pauses a machine, and `z` takes back your last change.
 - AC: quick presses of `+` do not get lost. Today a key is ignored while the previous command runs.
+- Done, without percent (G15.4). `Esc` closes without the value of the line that was not left yet.
 
-**G16.2 See why a machine does not work.** P1 · S
+**G16.2 See why a machine does not work.** P1 · S · **done 2026-12-23**
 - AC: an idle slot has a reason in plain words: waiting for the source, not enough memory, too hot, paused,
   drained, no work left, the runtime differs.
 - AC: the same in `xdis2 fleet`, with all reasons in `--json`.
+- Done, without "too hot", which comes with G17.
 
 **G16.3 Add and remove.** P2 · S
 - AC: `a` adds a machine: it lists those of `hosts.toml` that do not encode yet, then shows the steps of G13.3 as they
@@ -310,7 +350,7 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 
 **G16.4 From another computer.** P2 · S
 - AC: all of it works with `xdis2 monitor --on main`, also from a Mac.
-- AC: `--kiosk` changes nothing by accident: there every changing key is off.
+- AC: `--kiosk` changes nothing by accident: there every changing key is off. (Done 2026-12-23.)
 
 ---
 
@@ -647,25 +687,63 @@ Not tested: an interlaced source (none is left in the library) and QTGMC.
 
 ### Stories
 
-**G27.1 Cut and check a piece.** P1 · M
-- AC: `xdis2 piece SOURCE CHUNK` (hidden, for tests) cuts a piece and prints its fingerprint. The agent finds the
-  position, checks the four hashes, and encodes from the piece. The argv and the check have unit tests.
+**G27.1 Cut and check a piece.** P1 · M · **done 2026-12-16** (branch `xdis2-g27-pieces`)
+- AC: `xdis2 job piece JOB CHUNK --scratch DIR` (hidden, for tests) cuts a piece and prints its fingerprint
+  (`--cut-only`), encodes from it, or encodes from the whole source (`--whole`). The agent finds the position,
+  checks the four hashes, and encodes from the piece. The argv and the check have unit tests.
 - AC: an end-to-end test on the fake tools, and one on real tools (`XDIS2_TEST_RUNTIME`) with a generated open-GOP
   x264 source with B-frames, where the chunk made from a piece is byte-for-byte the chunk made from the whole file.
 - AC: a piece with one frame removed, or a fingerprint off by one frame, is refused before the encode starts.
 
-**G27.2 Pieces in the scheduler.** P1 · L
+How it went:
+- `xdis-core/src/piece.rs`: the `Fingerprint`, where to cut, and finding the chunk in the piece's hashes.
+  `xdis-pipeline`: the keyframe, cut and frame commands, and hashing Y4M frames. `xdis-agent`: `make_piece`
+  (on the host with the source) and `encode_piece` (on the host with the piece).
+- "Byte for byte" is the AV1 packets and their timestamps (`-f framemd5`). The Matroska files differ, as two
+  encodes of the whole file do: each gets a random segment ID.
+- Found on the way: FFmpeg seeks 3/23 s before `-ss` in a stream with B-frames, so a seek to a keyframe's own
+  time lands on the keyframe before it, a GOP more than planned. `-ss` is given 0.2 s past the keyframe. The
+  chunk is now found where its timestamps say (frame 72 of 242 in the test, not 120 of 290).
+- The real test's refusals: a piece missing a frame ("its last frames differ at 190 and 191: a frame is missing
+  or repeated"), and a fingerprint whose first frame is the chunk's second ("its first frames are not in frames
+  24 to 122"). Neither leaves a chunk.
+- Not done here: the wire task, the scheduler and transfers (G27.2). A refusal is a capability failure, for
+  G27.2 to turn into "whole sources only".
+
+**G27.2 Pieces in the scheduler.** P1 · L · **done 2026-12-16** (branch `xdis2-g27-pieces`)
 - AC: a chunk goes to a machine that has its piece or the whole source. Pieces are cut and sent one chunk ahead
   per slot, so that a slot waits for a transfer only at the start of a queue.
 - AC: a piece is deleted when its chunk is verified, or when the chunk goes to another machine. A machine's disk
   holds only the pieces of running and next chunks.
 - AC: a failed check makes the job "whole sources only" and staging carries on as today, without a lost attempt.
 - AC: after a coordinator restart, pieces that arrived are kept and pieces in transit are sent again.
+- Done: `[host.xdis] staging = "pieces"` turns it on per machine (the default since G27.3). The
+  coordinator's host cuts every piece from its own index, so it indexes a piece job's source even when it has no
+  slots or is outside the queue's hosts. A piece host gets at most one piece per slot ahead and one transfer at a
+  time; a chunk with a piece goes only to that machine. Checked pieces are in the ledger (`pieces`, V9), and a
+  job's "whole sources only" reason is `jobs.whole_only`. The agent deletes a piece when its encode ends; the
+  coordinator has it deleted when its chunk goes elsewhere, finishes, or its job ends. Needs agents from this
+  build: older ones say nothing about pieces and are sent whole sources.
+- Tests: the simulation's piece test, and three fleet tests on the fake tools (only pieces reach north and south;
+  a bad piece turns the job to whole sources with no attempt used; a checked piece outlives a coordinator crash
+  and is not cut again). Not yet run on real machines.
 
-**G27.3 Choose per machine.** P1 · S
+**G27.3 Choose per machine.** P1 · S · **done 2026-12-16** (branch `xdis2-g27-pieces`), except the report
 - AC: `[host.xdis] staging = "pieces"` or `"whole"`. Pieces by default for machines without `library`.
   `xdis2 fleet set apollo staging=whole` changes it live (G12.1).
 - AC: the monitor shows "piece 14 → apollo 62%", and `xdis2 report` (G24.1) shows the bytes sent per episode.
+- Done: owner decision 5, 2026-12-16: pieces by default for every machine without `library`. A live change is kept
+  in the ledger (`hosts.staging`, schema 10) on top of `hosts.toml`, like `slots`, and `fleet reset` ends it.
+  `xdis2 fleet` shows "pieces" or "whole sources", with "(normally …)" during a live change. `fleet set` is the
+  start of G12.3: it takes hosts, then `slots=N` and `staging=…`, and checks every value before it sends any.
+  Pieces already on a machine are still used after it is switched to whole sources. Chunks are numbered from 0 on
+  screen, as in the logs.
+- Not done: `xdis2 report` does not exist yet (G24.1). Every piece's bytes are already in the ledger, as a
+  `transfer` event with `direction = "piece"`, for G24.1 to add up per episode.
+- Tests: `a_live_change_sends_one_host_whole_sources`, `fleet_set_checks_every_value_before_sending_any`,
+  `a_piece_on_its_way_names_its_chunk_and_machine`, and the staging part of
+  `hosts_toml_gives_the_normal_values_and_a_live_change_stays_on_top`. The G27.2 fleet tests now rely on the
+  default.
 
 **G27.4 Pieces with QTGMC.** P2 · M
 - AC: on an interlaced source, every chunk filtered by QTGMC from a piece is bit-for-bit the one filtered from the
@@ -676,11 +754,12 @@ Not tested: an interlaced source (none is left in the library) and QTGMC.
 ## Order of work
 
 1. ~~**G13.1 and G12.2.**~~ Done 2026-12-15.
-2. **G14.2, G14.4 and G15.3.** Pause, memory and yield. They help at once and need no new structure.
-3. **G15.1 and G15.2.** Cores, live.
-4. **G12.3 to G12.5, then G16.1 and G16.2.** The command and the monitor for all of them.
-5. **G12.1, then G13.2 to G13.4 and G13.6.** Machines come and go without a restart.
-6. **G14.1, G14.3, then G17.**
+2. ~~**G14.2, G14.4 and G15.3.**~~ Done 2026-12-23, except the measurement of G15.3.
+3. ~~**G15.1 and G15.2.**~~ Done 2026-12-23.
+4. ~~**G12.3 to G12.5, then G16.1 and G16.2.**~~ Done 2026-12-23.
+5. ~~**G12.1, G13.2 and G13.4**~~ (done 2026-12-23), then **G13.3, G13.5 and G13.6.** Machines come and go without a
+   restart.
+6. ~~**G14.1, G14.3**~~ (done 2026-12-23), then **G17.**
 
 **G27** (pieces, not sources) can go next to these: it touches the agent, the transfers and the scheduler, and
 not the controls of part 1. G27.1 comes first and decides the rest: if the check fails on real sources, stop.
@@ -699,6 +778,8 @@ From part 2, **G23.1** and **G22.1** are small and protect finished work, so the
 
 1. ~~**Who wins**~~: decided 2026-12-15. A live change stays on top of `hosts.toml` until it is reset (G12.2).
 2. **`yield`:** on by default for the machine you sit at (G15.3)?
-3. **Watching `hosts.toml`:** apply an edit by itself, or only after `xdis2 fleet reload` (G13.2)?
-4. **Removing a machine:** delete its sources and chunks by default, as G13.4 proposes, or keep them?
-5. **Pieces by default (G27.3)** for every machine without `library`, or only for machines you name?
+3. **Watching `hosts.toml`:** apply an edit by itself, or only after `xdis2 fleet reload` (G13.2)? Built as the story
+   says: by itself.
+4. **Removing a machine:** delete its sources and chunks by default, as G13.4 proposes, or keep them? Built as proposed;
+   a machine taken out by editing the file keeps them.
+5. ~~**Pieces by default (G27.3)**~~: decided 2026-12-16. Every machine without `library`.

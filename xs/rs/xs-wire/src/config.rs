@@ -41,7 +41,7 @@ pub enum Config {
     DeleteGuard { share: Option<u32>, unrelated: bool },
     /// The client's word of `extended` feature bits, `--memory` with `extended::MEMORY`, and
     /// which run it is with `extended::TRASH` or `VERIFY`.
-    Extended { word: u64, memory: Option<u64>, age: Option<(i64, i64)>, run: Option<Vec<u8>> },
+    Extended { word: u64, memory: Option<u64>, age: Option<(i64, i64)>, block: Option<u64>, maps: Option<(Vec<u8>, Vec<u8>)>, run: Option<Vec<u8>> },
 }
 
 impl Config {
@@ -97,13 +97,19 @@ impl Config {
                 e.byte(*attrs as u8).byte(*unchanged as u8).byte(*mkpath as u8).byte(*delete_before as u8)
             }
             Self::DeleteGuard { share, unrelated } => e.var(share.map_or(0, |share| u64::from(share) + 1)).byte(*unrelated as u8),
-            Self::Extended { word, memory, age, run } => {
+            Self::Extended { word, memory, age, block, maps, run } => {
                 e.var(*word);
                 if let Some(memory) = memory {
                     e.var(*memory);
                 }
                 if let Some((from, before)) = age {
                     e.svar(*from).svar(*before);
+                }
+                if let Some(block) = block {
+                    e.var(*block);
+                }
+                if let Some((users, groups)) = maps {
+                    e.str(users).str(groups);
                 }
                 if let Some(run) = run {
                     e.str(run);
@@ -146,11 +152,13 @@ impl Config {
                 let word = d.var()?;
                 let memory = if word & extended::MEMORY != 0 { Some(d.var()?) } else { None };
                 let age = if word & extended::AGE != 0 { Some((d.svar()?, d.svar()?)) } else { None };
+                let block = if word & extended::BLOCK_SIZE != 0 { Some(d.var()?) } else { None };
+                let maps = if word & extended::ID_MAPS != 0 { Some((d.str()?.to_vec(), d.str()?.to_vec())) } else { None };
                 let run = if word & (extended::TRASH | extended::VERIFY) != 0 { Some(d.str()?.to_vec()) } else { None };
                 if !d.is_empty() || run.as_ref().is_some_and(|run| run.len() > 256) {
                     return Err(bad("malformed extended features"));
                 }
-                Self::Extended { word, memory, age, run }
+                Self::Extended { word, memory, age, block, maps, run }
             }
             frame_type::DELETE_GUARD_CONFIG => {
                 let mut d = Decoder::new(payload);
@@ -352,10 +360,12 @@ mod tests {
         case!(Config::Prune, 21, [1]);
         case!(Config::DeleteGuard { share: Some(1000), unrelated: false }, 73, [0xe9, 0x07, 0]);
         case!(Config::DeleteGuard { share: None, unrelated: true }, 73, [0, 1]);
-        case!(Config::Extended { word: 3, memory: None, age: None, run: None }, 74, [3]);
-        case!(Config::Extended { word: 16, memory: Some(64), age: None, run: None }, 74, [16, 64]);
-        case!(Config::Extended { word: 1 << 11, memory: None, age: Some((-1, 2)), run: None }, 74, [128, 16, 1, 4]);
-        case!(Config::Extended { word: 1 << 16, memory: None, age: None, run: Some(b"1 a".to_vec()) }, 74, [128, 128, 4, 3, b'1', b' ', b'a']);
+        case!(Config::Extended { word: 3, memory: None, age: None, block: None, maps: None, run: None }, 74, [3]);
+        case!(Config::Extended { word: 16, memory: Some(64), age: None, block: None, maps: None, run: None }, 74, [16, 64]);
+        case!(Config::Extended { word: 1 << 11, memory: None, age: Some((-1, 2)), block: None, maps: None, run: None }, 74, [128, 16, 1, 4]);
+        case!(Config::Extended { word: 1 << 14, memory: None, age: None, block: None, maps: Some((b"a:b".to_vec(), vec![])), run: None }, 74, [128, 128, 1, 3, b'a', b':', b'b', 0]);
+        case!(Config::Extended { word: 1 << 12, memory: None, age: None, block: Some(4096), maps: None, run: None }, 74, [128, 32, 128, 32]);
+        case!(Config::Extended { word: 1 << 16, memory: None, age: None, block: None, maps: None, run: Some(b"1 a".to_vec()) }, 74, [128, 128, 4, 3, b'1', b' ', b'a']);
         assert!(Config::decode(74, &[128, 128, 4], feature::EXTENDED).is_err());
         assert!(Config::decode(74, &[16], feature::EXTENDED).is_err());
         assert!(Config::decode(74, &[3, 64], feature::EXTENDED).is_err());

@@ -12,16 +12,18 @@ metadata preservation across formats.
 | 7z | Libarchive writes solid LZMA2. It stages compressed streams in an internal temporary file to assemble the final archive, so stdout may remain quiet during compression. | Both solid and non-solid LZMA2 are exercised independently. Other codecs and dictionary limits are determined by libarchive and its linked decoders. There is no `xc` dictionary-memory budget. |
 | RAR | A separately installed RARLAB `rar` writes the archive. The adapter verifies it with `rar t` before publishing. Only regular files and directories can be staged for creation, and not all Unix metadata are copied. | Libarchive reads single-volume legacy RAR (the RAR4 generation) and RAR5 without the external tool. Validated cases include directories, regular files and a legacy symlink. |
 
-Encrypted, split and self-extracting archives are not supported.
+Encrypted ZIP and 7z archives open with a password, and `xc create --encrypt aes`
+writes an encrypted ZIP; see [encryption](encryption.md). Encrypted RAR, split and
+self-extracting archives are not supported.
 
 ## Why use libarchive for 7z?
 
 The `sevenz-rust2` upstream crate supports solid and non-solid 7z and exposes
-Rust reader/writer APIs. The upstream 0.27 manifest requires Rust 1.93, above
-this project's 1.85 toolchain floor. Retaining the same libarchive backend
+Rust reader/writer APIs. The upstream 0.27 manifest requires Rust 1.93, within
+this project's 1.100 toolchain. Retaining the same libarchive backend
 used for ZIP and RAR reads also keeps the two verified 7z modes on the same
 extraction and error path. Revisit the native Rust backend if the project
-raises its MSRV or needs application-managed dictionary budgets.
+needs application-managed dictionary budgets.
 [sevenz-rust2 source](https://github.com/hasenbanck/sevenz-rust2)
 [sevenz-rust2 manifest](https://raw.githubusercontent.com/hasenbanck/sevenz-rust2/main/Cargo.toml)
 

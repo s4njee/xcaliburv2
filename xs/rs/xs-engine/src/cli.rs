@@ -117,6 +117,23 @@ pub struct Cli {
     pub eject: bool,
     /// An option chose files in a way that rsync does not know.
     pub chosen: bool,
+    /// `--then` and `--then-if-changed`: a command for the receiving computer after a copy
+    /// without errors, and whether it needs the copy to have changed something.
+    pub then: Option<(OsString, bool)>,
+    /// `--snapshot-dest`: what a snapshot of the destination's ZFS dataset is called, before
+    /// its time (FEAT-F4).
+    pub snapshot_dest: Option<OsString>,
+    /// `--notify[=CMD]`: say that the run has ended; empty for the desktop's own notification.
+    pub notify: Option<OsString>,
+    pub allow_sleep: bool,
+    /// `--remote-sudo`: the other end runs as root.
+    pub remote_sudo: bool,
+    /// `-M--fake-super`.
+    pub remote_fake_super: bool,
+    /// `-4` or `-6`, as that digit; 0 for either. With `--port` and `--contimeout`, for ssh.
+    pub ip_version: u8,
+    pub ssh_port: Option<u32>,
+    pub ssh_wait: Option<u32>,
     /// `--gitignore` and `--no-git-dir`.
     pub gitignore: bool,
     pub no_git_dir: bool,
@@ -300,15 +317,10 @@ pub const OPEN_FAILED: &str = "failed to open ";
 /// Options `main.cpp` names explicitly as unsupported. They are refused rather
 /// than ignored, before a destination is touched.
 const UNSUPPORTED: &[&str] = &[
-    "usermap",
-    "groupmap",
-    "fuzzy",
     "daemon",
     "write-batch",
     "read-batch",
     "only-write-batch",
-    "super",
-    "fake-super",
     "iconv",
     "checksum-seed",
     "stop-after",
@@ -319,17 +331,11 @@ const UNSUPPORTED: &[&str] = &[
     "trust-sender",
     "copy-as",
     "early-input",
-    "remote-option",
-    "block-size",
-    "checksum-choice",
-    "cc",
     "debug",
     "outbuf",
     "inc-recursive",
     "i-r",
     "no-protect-args",
-    "ipv4",
-    "ipv6",
     "msgs2stderr",
     "new-compress",
     "old-compress",
@@ -460,11 +466,41 @@ fn layout_options(options: &mut Options) -> Result<(), String> {
     Ok(())
 }
 
+/// `-B`: what delta blocks can be. rsync's own sizes start lower.
+fn block_size(value: &str) -> Result<u32, String> {
+    let size = xs_wire::io_control::parse_size(value, "block-size")?;
+    match u32::try_from(size) {
+        Ok(0) => Ok(0),
+        Ok(size) if size <= crate::delta::DELTA_MAX_BLOCK => Ok(size.max(1024)),
+        _ => Err(format!("--block-size must be at most 256K: {value}")),
+    }
+}
+
+/// `-M`: an option for the other end only, of the few that differ from one end to the other.
+fn remote_option(cli: &mut Cli, option: &str) -> Result<(), String> {
+    match option {
+        "--fake-super" => cli.remote_fake_super = true,
+        "--no-fake-super" => cli.remote_fake_super = false,
+        "--super" => cli.options.super_user = Some(true),
+        "--no-super" => cli.options.super_user = Some(false),
+        _ => return Err(format!("-M{option}: xs sends only --fake-super and --super to the other end by themselves")),
+    }
+    Ok(())
+}
+
+/// `--checksum-choice`: rsync's names for the only checksums xs has.
+fn checksum_choice(value: &str) -> Result<(), String> {
+    let known = |name: &str| ["auto", "xxh128", "xxh3"].iter().any(|known| name.eq_ignore_ascii_case(known));
+    if value.split(',').count() <= 2 && value.split(',').all(known) {
+        return Ok(());
+    }
+    Err(format!("--checksum-choice={value}: xs has xxh128 for whole files and xxh3 for blocks, and no other"))
+}
+
 /// What the backlog plans for an option xs refuses, for its error message (UX-U44).
 fn planned(name: &str) -> Option<&'static str> {
     Some(match name {
-        "usermap" | "groupmap" | "super" | "fake-super" | "checksum-choice" | "block-size" | "ipv4" | "ipv6"
-        | "remote-option" | "iconv" | "fuzzy" => "planned",
+        "fake-super" | "iconv" => "planned",
         _ => return None,
     })
 }
@@ -747,9 +783,104 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             // For an rsync daemon, which xs leaves to rsync with the arguments as given. Over
             // a remote shell rsync ignores them, and so does xs.
+            if !as_rsync() && inline.is_none() && matches!(name, "allow-sleep" | "remote-sudo") {
+                *(if name == "allow-sleep" { &mut cli.allow_sleep } else { &mut cli.remote_sudo }) = true;
+                continue;
+            }
+            if !as_rsync() && name == "snapshot-dest" {
+                let name = inline.unwrap_or_else(|| "copy".into());
+                let plain = |byte: &u8| byte.is_ascii_alphanumeric() || b"_.:-".contains(byte);
+                // `xs-` is what --journal calls its own, which it also removes.
+                if name.is_empty() || !name.as_bytes().iter().all(plain) || name.as_bytes().starts_with(b"-") || name.as_bytes().starts_with(b"xs-") {
+                    return Err("--snapshot-dest=NAME needs a name of letters, digits and _.:- that does not start with - or xs-".into());
+                }
+                cli.snapshot_dest = Some(name);
+                continue;
+            }
+            if !as_rsync() && name == "notify" {
+                cli.notify = Some(inline.unwrap_or_default());
+                continue;
+            }
+            if !as_rsync() && matches!(name, "then" | "then-if-changed") {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a command"))?,
+                };
+                if value.is_empty() || cli.then.is_some() {
+                    return Err(format!("--{name} needs one command, and is given once"));
+                }
+                cli.then = Some((value, name == "then-if-changed"));
+                continue;
+            }
+            if inline.is_none() && matches!(name, "fake-super" | "no-fake-super") {
+                cli.options.fake_super = name == "fake-super";
+                continue;
+            }
+            if name == "remote-option" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                remote_option(&mut cli, &text(&value))?;
+                continue;
+            }
+            if inline.is_none() && matches!(name, "super" | "no-super") {
+                cli.options.super_user = Some(name == "super");
+                continue;
+            }
+            if matches!(name, "usermap" | "groupmap") {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                let user = name == "usermap";
+                let ownership = &mut cli.options.ownership;
+                let (map, set) = if user { (&mut ownership.user_map, ownership.user_set) } else { (&mut ownership.group_map, ownership.group_set) };
+                if set || !map.is_empty() || value.is_empty() || value.as_bytes().contains(&0) {
+                    return Err(format!("Invalid or repeated --{name} ({})", text(&value)));
+                }
+                crate::idmap::rules(value.as_bytes(), name, |_| Some(0))?;
+                *map = value.into_vec();
+                *(if user { &mut cli.options.owner } else { &mut cli.options.group }) = true;
+                continue;
+            }
+            if !as_rsync() && inline.is_none() && matches!(name, "detect-renames" | "no-detect-renames") {
+                cli.options.detect_renames = name == "detect-renames";
+                continue;
+            }
+            if inline.is_none() && matches!(name, "fuzzy" | "no-fuzzy") {
+                cli.options.fuzzy = name == "fuzzy";
+                continue;
+            }
+            if inline.is_none() && matches!(name, "ipv4" | "ipv6") {
+                cli.ip_version = name.as_bytes()[3];
+                continue;
+            }
+            if matches!(name, "block-size" | "checksum-choice" | "cc") {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                if name == "block-size" {
+                    cli.options.block_size = block_size(&text(&value))?;
+                } else {
+                    checksum_choice(&text(&value))?;
+                }
+                continue;
+            }
             if matches!(name, "port" | "address" | "sockopts" | "contimeout" | "password-file") {
-                if inline.is_none() {
-                    iter.next().ok_or_else(|| format!("--{name} needs a value"))?;
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                // ssh has these two as well.
+                if matches!(name, "port" | "contimeout") && !as_rsync() {
+                    let number = value.to_str().and_then(|value| value.parse::<u32>().ok());
+                    let most = if name == "port" { 65535 } else { i32::MAX as u32 };
+                    let number = number.filter(|&number| number > 0 && number <= most);
+                    let number = number.ok_or_else(|| format!("--{name} needs a number from 1 to {most}: {}", value.to_string_lossy()))?;
+                    *(if name == "port" { &mut cli.ssh_port } else { &mut cli.ssh_wait }) = Some(number);
+                    continue;
                 }
                 if matches!(name, "contimeout" | "password-file") {
                     cli.daemon_only = Some(name.to_string());
@@ -798,8 +929,8 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     let ownership = &mut cli.options.ownership;
                     if text.contains(&b',')
                         || text.contains(&0)
-                        || (!user.is_empty() && ownership.user_set)
-                        || (!group.is_empty() && ownership.group_set)
+                        || (!user.is_empty() && (ownership.user_set || !ownership.user_map.is_empty()))
+                        || (!group.is_empty() && (ownership.group_set || !ownership.group_map.is_empty()))
                     {
                         false
                     } else {
@@ -1135,7 +1266,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 continue;
             }
             // `plan::run` and `confirm::run` take these from a command line before it is parsed.
-            if matches!(name, "plan" | "apply" | "confirm") {
+            if matches!(name, "plan" | "apply" | "confirm" | "explain" | "explain-cmd") {
                 return Err(format!("--{name} works only on a command line of its own"));
             }
             if name == "max-delete" || name == "modify-window" {
@@ -1428,9 +1559,17 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         };
                         cli.options.filters.add_filter(value.as_bytes())?;
                     }
-                    '4' => return Err(refused("ipv4", "xs")),
-                    '6' => return Err(refused("ipv6", "xs")),
-                    'B' => return Err(refused("block-size", "xs")),
+                    '4' | '6' => cli.ip_version = bytes[index - 1],
+                    'B' => {
+                        let value = if index < bytes.len() {
+                            let value = OsString::from_vec(bytes[index..].to_vec());
+                            index = bytes.len();
+                            value
+                        } else {
+                            iter.next().ok_or_else(|| "-B needs a size".to_string())?
+                        };
+                        cli.options.block_size = block_size(&text(&value))?;
+                    }
                     'T' => {
                         let value = if index < bytes.len() {
                             let value = OsString::from_vec(bytes[index..].to_vec());
@@ -1441,9 +1580,18 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         };
                         cli.options.temp_dir = Some(std::path::PathBuf::from(value));
                     }
-                    'M' => return Err(refused("remote-option", "xs")),
+                    'M' => {
+                        let value = if index < bytes.len() {
+                            let value = OsString::from_vec(bytes[index..].to_vec());
+                            index = bytes.len();
+                            value
+                        } else {
+                            iter.next().ok_or_else(|| "-M needs an option".to_string())?
+                        };
+                        remote_option(&mut cli, &text(&value))?;
+                    }
                     'b' => cli.options.backup = true,
-                    'y' => return Err(refused("fuzzy", "xs")),
+                    'y' => cli.options.fuzzy = true,
                     _ => return Err(format!("-{ch}: unknown option")),
                 }
             }
@@ -1459,6 +1607,9 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     // `-A --no-perms` still keeps permissions.
     if cli.options.acls {
         cli.options.perms = true;
+    }
+    if cli.options.acls && (cli.options.fake_super || cli.remote_fake_super) {
+        return Err("--fake-super does not keep ACLs, so it cannot be used with -A".into());
     }
     // -C: rsync's CVS list and each directory's .cvsignore, after every other rule
     // (`add_cvs_option`), so an include given anywhere can keep a name.
@@ -1907,7 +2058,7 @@ mod tests {
         for option in ["--bogus", "--bogus=1", "-Z"] {
             assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
         }
-        for option in ["--fuzzy", "--block-size=4096", "--old-args", "--no-protect-args", "-B4096", "-y", "-4"] {
+        for option in ["--block-size=1M", "--old-args", "--no-protect-args", "-B1x", "--cc=md5", "--port=0", "--contimeout=x"] {
             assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
         }
         assert!(parse(args(&["--jobs", "src", "dst"])).is_err());
@@ -1915,10 +2066,8 @@ mod tests {
 
     #[test]
     fn a_refused_option_says_whether_it_is_planned() {
-        let error = parse(args(&["--fuzzy", "src", "dst"])).unwrap_err();
-        assert_eq!(error, "--fuzzy is not supported by xs yet (planned)");
-        let error = parse(args(&["-y", "src", "dst"])).unwrap_err();
-        assert!(error.ends_with("(planned)"), "{error}");
+        let error = parse(args(&["--iconv=utf8", "src", "dst"])).unwrap_err();
+        assert_eq!(error, "--iconv is not supported by xs yet (planned)");
         assert_eq!(parse(args(&["--daemon", "src", "dst"])).unwrap_err(), "--daemon is not supported by xs");
     }
 

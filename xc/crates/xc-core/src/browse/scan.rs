@@ -5,13 +5,13 @@ use super::source::{Cursor, Source, read_at_most};
 use super::store::{Builder, Store, Time, flag, kind};
 use super::zip;
 use super::{Facts, sevenzip};
+use crate::Error;
 use crate::archive::{Container, Format};
 use crate::codec::Filter;
 use crate::entry::Kind;
 use crate::error::Result;
 use crate::progress::Progress;
 use crate::tarball::reader as tar_reader;
-use crate::{Error, ErrorKind};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -33,7 +33,7 @@ pub(super) fn build(
     let mut prefix = [0u8; 8];
     let read = read_at_most(&**source, &mut prefix, 0)?;
     if read == 0 {
-        return Err(Error::new(ErrorKind::NotAnArchive, "the archive is empty"));
+        return Err(crate::archive::empty_input());
     }
     let mut detected = Format::detect(&prefix[..read]);
     if detected == Format::Tar(Filter::None)
@@ -391,7 +391,7 @@ fn scan_native(
 #[cfg(not(feature = "libarchive"))]
 fn scan_native(_: &dyn Source, _: Container, _: &mut Builder, _: &Progress) -> Result<Facts> {
     crate::error::fail!(
-        ErrorKind::UnsupportedFormat,
+        crate::ErrorKind::UnsupportedFormat,
         "7z and RAR need libarchive, and this build has the libarchive feature turned off"
     )
 }

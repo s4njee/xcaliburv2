@@ -229,6 +229,11 @@ fn dowild(p: &[u8], t: &[u8]) -> Wild {
 
 /// `wildmatch` with filter.cpp's `where`: n > 0 matches the last n path components (none
 /// when there are fewer), n < 0 also retries after every '/', 0 matches at the start only.
+/// Whether `pat` matches all of `name`, as rsync's wildmatch.
+pub(crate) fn name_matches(pat: &[u8], name: &[u8]) -> bool {
+    wildmatch(pat, name, 0)
+}
+
 fn wildmatch(pat: &[u8], text: &[u8], mut where_: i32) -> bool {
     let mut t = text;
     if where_ > 0 {
