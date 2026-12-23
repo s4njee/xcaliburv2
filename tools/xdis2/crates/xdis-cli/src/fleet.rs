@@ -67,6 +67,7 @@ enum FleetAction {
     ///                     leave-threads=4, fast, slow or all
     ///   yield=on|off      run tasks at the lowest priority, so that other programs go first
     ///   staging=pieces|whole
+    ///   bandwidth=50M     the most that copies to the host take a second, and those from it; or off
     #[command(verbatim_doc_comment)]
     Set {
         #[arg(required = true, value_name = "HOST|SETTING=VALUE")]
@@ -707,6 +708,15 @@ fn host_line(host: &HostView) -> String {
             normally(host.normal_pieces.map(|n| name(n).to_owned()), "staging")
         ));
     }
+    if host.bandwidth.is_some() || host.normal_bandwidth.is_some() {
+        parts.push(format!(
+            "copies {}{}",
+            host.bandwidth
+                .as_ref()
+                .map_or("without a limit".into(), |limit| format!("at {limit}/s")),
+            normally(host.normal_bandwidth.clone(), "bandwidth")
+        ));
+    }
     parts.extend(host.blocked.clone());
     // The state says these already.
     let told = |reason: &&String| {
@@ -870,9 +880,14 @@ fn set_change(words: &[String]) -> Result<(Vec<String>, HostChange)> {
                 };
                 change.yields.replace(on).is_some()
             }
+            "bandwidth" => {
+                let limit = xdis_core::bandwidth::parse(value).map_err(anyhow::Error::msg)?;
+                let text = xdis_core::bandwidth::show(limit);
+                change.bandwidth.replace(text).is_some()
+            }
             _ => bail!(
                 "{key} is not a setting; the settings are slots, min-free, cores, leave-threads, \
-                 yield and staging"
+                 yield, staging and bandwidth"
             ),
         };
         ensure!(!twice, "{key} is given twice");
@@ -910,6 +925,7 @@ mod tests {
         assert_eq!(set_change(&words("all cores=-2")).unwrap().0, words(""));
         for wrong in [
             "north staging=some",
+            "north bandwidth=50",
             "north slots=33",
             "north slots=2 slots=3",
             "north cores=few",

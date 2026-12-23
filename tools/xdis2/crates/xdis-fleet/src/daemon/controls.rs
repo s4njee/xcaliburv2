@@ -25,6 +25,7 @@ impl Coordinator {
                     .map(staging_name),
                 cores: target.file_cores(),
                 yields: target.yields,
+                bandwidth: limit_name(target.bandwidth),
                 ..HostSettings::default()
             })?;
             if let Some(before) = self.store.file_settings(&name, &file)? {
@@ -36,6 +37,9 @@ impl Coordinator {
             host.paused = rows
                 .iter()
                 .any(|row| row.name == host.target.defaults.name && row.paused_ms.is_some());
+        }
+        for index in self.order.clone() {
+            self.set_pace(index, &self.row(index)?);
         }
         Ok(())
     }
@@ -49,6 +53,19 @@ impl Coordinator {
             .with_context(|| format!("unknown fleet host {name}"))
     }
 
+    /// The limit of copies in force, in bytes a second, or 0.
+    pub(super) fn bandwidth(&self, index: usize, row: &HostRow) -> u64 {
+        let live = row.bandwidth.as_deref();
+        live.and_then(|text| xdis_core::bandwidth::parse(text).ok())
+            .unwrap_or(self.hosts[index].target.bandwidth)
+    }
+
+    fn set_pace(&self, index: usize, row: &HostRow) {
+        if let Some(remote) = &self.hosts[index].target.remote {
+            remote.pace().set(self.bandwidth(index, row));
+        }
+    }
+
     fn settings(&self, index: usize, row: &HostRow) -> HostSettings {
         let target = &self.hosts[index].target;
         HostSettings {
@@ -57,6 +74,7 @@ impl Coordinator {
             staging: self.wants_pieces(index, row.pieces).map(staging_name),
             cores: row.cores.clone().unwrap_or_else(|| target.file_cores()),
             yields: row.yields.unwrap_or(target.yields),
+            bandwidth: limit_name(self.bandwidth(index, row)),
             paused: row.paused_ms.is_some(),
             draining: row.draining,
         }
@@ -144,6 +162,19 @@ impl Coordinator {
                 }
                 let live = (yields != target.yields).then(|| on_off(yields).to_owned());
                 edit(HostSetting::Yield, live);
+            }
+            if let Some(text) = &change.bandwidth {
+                let limit = xdis_core::bandwidth::parse(text).map_err(anyhow::Error::msg)?;
+                if target.remote.is_some() {
+                    let live =
+                        (limit != target.bandwidth).then(|| xdis_core::bandwidth::show(limit));
+                    edit(HostSetting::Bandwidth, live);
+                } else {
+                    ensure!(
+                        names.is_empty(),
+                        "{name} is the coordinator's machine: nothing is copied to it over a network"
+                    );
+                }
             }
             if let Some(paused) = change.paused {
                 // A second pause keeps the start of the first.
@@ -256,6 +287,7 @@ impl Coordinator {
             {
                 self.hosts[index].lose(error.to_string());
             }
+            self.set_pace(index, &row);
             if before.paused != after.paused {
                 self.hosts[index].paused = after.paused;
                 self.sync_pause(index)?;
@@ -302,8 +334,11 @@ impl Coordinator {
         let (Some(old), Some(new)) = (before.as_object(), after.as_object()) else {
             return Ok(());
         };
-        for (setting, value) in new {
+        // One without a value is left out, before or after.
+        let settings: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+        for setting in settings {
             let earlier = old.get(setting).unwrap_or(&Value::Null);
+            let value = new.get(setting).unwrap_or(&Value::Null);
             if earlier == value {
                 continue;
             }
@@ -585,6 +620,11 @@ impl Coordinator {
 
 pub(super) fn staging_name(pieces: bool) -> String {
     if pieces { "pieces" } else { "whole" }.to_owned()
+}
+
+/// As the views and the log have it: none without a limit.
+pub(super) fn limit_name(limit: u64) -> Option<String> {
+    (limit > 0).then(|| xdis_core::bandwidth::show(limit))
 }
 
 fn on_off(on: bool) -> &'static str {

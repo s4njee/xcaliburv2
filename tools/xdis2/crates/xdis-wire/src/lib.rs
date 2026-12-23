@@ -406,6 +406,9 @@ pub struct HostChange {
     pub cores: Option<String>,
     #[serde(rename = "yield", skip_serializing_if = "Option::is_none")]
     pub yields: Option<bool>,
+    /// The limit of copies to and from the host, as `xdis_core::bandwidth` writes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bandwidth: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
     /// After this many milliseconds of a pause, its chunks go back to the pile.
@@ -429,6 +432,9 @@ pub struct HostSettings {
     pub cores: String,
     #[serde(rename = "yield")]
     pub yields: bool,
+    /// Such as `50M`; none without a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bandwidth: Option<String>,
     #[serde(default)]
     pub paused: bool,
     #[serde(default)]
@@ -596,6 +602,12 @@ pub struct HostView {
     pub yields: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normal_yield: Option<bool>,
+    /// The limit of copies to and from the host, such as `50M`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bandwidth: Option<String>,
+    /// hosts.toml's limit or `off`, when `bandwidth` is a live change that differs from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_bandwidth: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<PauseView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

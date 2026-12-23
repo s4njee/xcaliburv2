@@ -2577,6 +2577,9 @@ impl Coordinator {
                     .yields
                     .filter(|yields| *yields != session.target.yields)
                     .map(|_| session.target.yields),
+                bandwidth: controls::limit_name(self.bandwidth(i, settings)),
+                normal_bandwidth: (self.bandwidth(i, settings) != session.target.bandwidth)
+                    .then(|| xdis_core::bandwidth::show(session.target.bandwidth)),
                 paused: self.pause_view(settings, &active)?,
                 leaving: self.leaving_view(i, running),
                 optional: session.target.optional,

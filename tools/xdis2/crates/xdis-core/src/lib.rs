@@ -2,6 +2,7 @@
 //! the decisions made from it, output names, the frozen job spec, and the job and task state
 //! machines. Everything here is a pure function of its inputs, so it is tested without tools.
 
+pub mod bandwidth;
 pub mod config;
 pub mod decide;
 pub mod naming;

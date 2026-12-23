@@ -342,6 +342,7 @@ min_free_mib = 4500
 # staging = "whole"         # whole sources, not each chunk's piece (G27); pieces unless library is set
 # cores = 8                 # physical cores to use for tasks, or "-2" (all but two), "leave-threads=4",
                             # "fast" or "slow"; or set cpus to logical CPU IDs
+# bandwidth = "50M"          # the most that copies to it take a second, and those from it
 # yield = true              # tasks run at the lowest priority, so other programs go first
 # runtime = "~/.local/share/xdis-runtime"   # override the runtime path on this host
 # keepalive = ["ssh", "windows-native", "wsl.exe", "-d", "archlinux", "…"]   for the WSL guest

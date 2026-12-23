@@ -622,9 +622,12 @@ would do before.
 - AC: the second worker can take a source from the first, so that the coordinator's link is not used twice. Checked
   against the same hash.
 
-**G25.4 Limit the copies.** P1 · S
+**G25.4 Limit the copies.** P1 · S · **done 2026-12-23**
 - AC: `xdis2 fleet set workstation1 bandwidth=50M` limits copies to and from it, live. The copy engine already has
   a limit. Useful over Wi-Fi.
+- Done, also as `bandwidth = "50M"` in hosts.toml. The limit counts for each direction. While there is one, copies in
+  one direction take turns. A copy that runs starts again with the new limit from where it was. Test:
+  `a_running_copy_follows_a_new_bandwidth`. Not measured on a real network.
 
 ---
 

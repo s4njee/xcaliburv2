@@ -82,6 +82,7 @@ impl Machine {
             remote: Remote::Ssh {
                 ssh: Ssh::for_host(&ssh::shared_dir()?.join("xdis2-deploy"), host)?,
                 xs: options.xs.unwrap_or_else(|| "xs-rs".into()),
+                pace: Default::default(),
             },
         })
     }

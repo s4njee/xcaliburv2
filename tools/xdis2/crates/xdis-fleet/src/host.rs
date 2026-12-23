@@ -1,6 +1,7 @@
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -43,6 +44,8 @@ pub(crate) struct Options {
     /// `"pieces"`, the default for a machine without `library`: chunks come as pieces of their
     /// source (backlog.md G27). `"whole"`: the whole source is staged.
     staging: Option<String>,
+    /// Such as `"50M"`: the most that copies to it take a second, and those from it.
+    bandwidth: Option<String>,
     optional: bool,
 }
 
@@ -67,6 +70,8 @@ pub(crate) struct Target {
     /// hosts.toml's choice: chunks as pieces of their source (G27). By default, for a machine
     /// without `library`.
     pub pieces: bool,
+    /// hosts.toml's limit of copies in bytes a second, or 0.
+    pub bandwidth: u64,
     /// It comes and goes, so nobody is told when it does.
     pub optional: bool,
     pub(crate) scratch: PathBuf,
@@ -139,7 +144,7 @@ impl Target {
     }
 
     pub(crate) fn uses_xsh(&self) -> bool {
-        matches!(self.remote, Some(Remote::Xsh(_)))
+        matches!(self.remote, Some(Remote::Xsh(..)))
     }
 
     pub(crate) fn command(
@@ -149,7 +154,7 @@ impl Target {
         deployed: Option<&str>,
         scratch: &Path,
     ) -> Command {
-        if let Some(Remote::Xsh(peer)) = &self.remote {
+        if let Some(Remote::Xsh(peer, _)) = &self.remote {
             let program = std::env::var_os("XS_XSH_BIN")
                 .filter(|program| !program.is_empty())
                 .unwrap_or_else(|| "xsh".into());
@@ -326,16 +331,27 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
         ),
     };
     let remote = if host.transport == Transport::Xsh {
-        Some(Remote::Xsh(host.name.clone()))
+        Some(Remote::Xsh(host.name.clone(), Arc::default()))
     } else if host.is_local() {
         None
     } else {
         Some(Remote::Ssh {
             ssh: Ssh::for_host(&defaults.ssh, &host)?,
             xs: options.xs.clone().unwrap_or_else(|| "xs-rs".into()),
+            pace: Arc::default(),
         })
     };
     let local = remote.is_none();
+    let bandwidth = options
+        .bandwidth
+        .as_deref()
+        .map_or(Ok(0), xdis_core::bandwidth::parse)
+        .map_err(|error| anyhow::anyhow!("{}: xdis {error}", host.name))?;
+    ensure!(
+        !local || bandwidth == 0,
+        "{}: nothing is copied to this machine over a network, so bandwidth has no use",
+        host.name
+    );
     Ok(Target {
         entry,
         remote,
@@ -350,6 +366,7 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
         cores,
         yields: options.yields,
         pieces,
+        bandwidth,
         optional: options.optional,
         xs: options.xs,
         scratch_floor: options
@@ -476,8 +493,12 @@ impl Session {
 
     /// Takes up a changed hosts.toml entry. True when that needs a new connection, which this
     /// starts; tasks run on meanwhile.
-    pub fn retarget(&mut self, target: Target) -> bool {
+    pub fn retarget(&mut self, mut target: Target) -> bool {
         let reconnect = self.target.connection() != target.connection();
+        // Copies that run now keep to the limit of the new entry too.
+        if let (Some(new), Some(old)) = (&mut target.remote, &self.target.remote) {
+            new.keep_pace(old);
+        }
         self.target = target;
         if reconnect {
             self.reconnect("hosts.toml changed");

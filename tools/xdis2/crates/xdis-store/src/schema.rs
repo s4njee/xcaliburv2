@@ -1,6 +1,7 @@
 //! `fleet.db`'s migrations. Append; never edit a released one.
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
+pub(crate) const MIGRATIONS: &[&str] =
+    &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
 
 /// Version 1: every table of plan.md §4.3. Hosts and staged sources are used from phase 2.
 const V1: &str = r#"
@@ -249,4 +250,9 @@ CREATE TABLE job_numbers (
     one INTEGER PRIMARY KEY CHECK (one = 1),
     last INTEGER NOT NULL
 ) STRICT;
+"#;
+
+/// A live limit of the copies to and from a host (G25.4), such as `50M`, or `off`.
+const V14: &str = r#"
+ALTER TABLE hosts ADD COLUMN bandwidth TEXT;
 "#;

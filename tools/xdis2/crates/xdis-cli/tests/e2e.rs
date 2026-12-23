@@ -3181,6 +3181,73 @@ fn a_host_that_is_away_is_cleaned_when_it_returns() {
     assert!(log.contains("deleted: 5.0 MiB freed"), "{log}");
 }
 
+/// G25.4: a limit in hosts.toml slows a source on its way to a worker, and lifting it counts for
+/// the copy that runs. At 64 KiB a second this one would need more than a minute.
+#[test]
+fn a_running_copy_follows_a_new_bandwidth() {
+    let f = FleetFixture::empty();
+    let source = f.fixture.root().join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+    // Text that does not shrink on the way.
+    let mut word = 1_u64;
+    let noise: Vec<String> = std::iter::repeat_with(|| {
+        word = word.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        format!("{word:016x}")
+    })
+    .take(5 << 16)
+    .collect();
+    media["noise"] = json!(noise.concat());
+    std::fs::write(&source, media.to_string()).unwrap();
+    f.fixture.add();
+    let text = std::fs::read_to_string(&f.hosts).unwrap();
+    std::fs::write(
+        &f.hosts,
+        text.replace("slots = 1\n", "slots = 1\nbandwidth = \"64K\"\n"),
+    )
+    .unwrap();
+    let mut coordinator = f.daemon();
+    let mut client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let copying = || {
+        let snapshot = fleet_json(&f, &["fleet", "--json"]);
+        !f.fixture.log().iter().any(|line| line.contains("index"))
+            && snapshot["jobs"][0]["state"] != "added"
+    };
+    await_child(coordinator.0.as_mut().unwrap(), copying, || f.diagnostics());
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(copying(), "the limit was not kept: {}", f.diagnostics());
+    assert_eq!(fleet_host(&f, "north")["bandwidth"], "64K");
+    let refused = f
+        .command(&["fleet", "set", "here", "bandwidth=1M"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+
+    let lifted = Instant::now();
+    let changed = fleet_json(&f, &["fleet", "set", "all", "bandwidth=off", "--json"]);
+    let north = changed["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|host| host["host"] == "north")
+        .unwrap();
+    assert_eq!(north["before"]["bandwidth"], "64K");
+    assert!(north["after"].get("bandwidth").is_none(), "{north}");
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || f.fixture.output().is_file(),
+        || f.diagnostics(),
+    );
+    assert!(lifted.elapsed() < Duration::from_secs(50));
+    assert!(client.wait().unwrap().success());
+    let north = fleet_host(&f, "north");
+    assert_eq!(north["normal_bandwidth"], "64K");
+}
+
 /// G22.1: a file that changed or went away is found, and `--decode` finds one that does not play,
 /// also when a worker is away.
 #[test]
