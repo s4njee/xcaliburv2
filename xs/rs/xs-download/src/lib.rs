@@ -13,6 +13,7 @@ mod save;
 mod sites;
 mod speed;
 mod stage;
+mod waiting;
 
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::HashMap;
@@ -311,7 +312,9 @@ impl Client {
             .timeout_per_write(Some(settings.timeout))
             .user_agent(settings.user_agent.as_str())
             .build();
-        Self { agent: config.into(), settings, claims: Mutex::default(), hosts: Hosts::default() }
+        let agent =
+            ureq::Agent::with_parts(config, waiting::connector(), ureq::unversioned::resolver::DefaultResolver::default());
+        Self { agent, settings, claims: Mutex::default(), hosts: Hosts::default() }
     }
 
     pub fn settings(&self) -> &Settings {
@@ -388,7 +391,11 @@ impl Client {
             if let Some(v) = validator {
                 req = req.header("if-range", v.value());
             }
-            let response = req.call().map_err(|e| {
+            let answer = waiting::heeding(control, || req.call());
+            if answer.is_err() {
+                control.check()?;
+            }
+            let response = answer.map_err(|e| {
                 // Do not place signed URLs or credentials in progress/error output.
                 if untrusted(&e) {
                     return Failure::Final(Error::Certificate);
@@ -527,8 +534,10 @@ fn content_range(headers: &HeaderMap) -> Option<(u64, u64, u64)> {
 fn network_read(control: &Control, body: &mut impl Read, buf: &mut [u8]) -> Result<usize> {
     loop {
         control.check()?;
-        match body.read(buf) {
+        match waiting::heeding(control, || body.read(buf)) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            // Loops to say which: paused or cancelled.
+            Err(_) if control.check().is_err() => continue,
             Err(_) => return Err(Failure::Retry("HTTP body interrupted or timed out".into(), None)),
             Ok(n) => return Ok(n),
         }
