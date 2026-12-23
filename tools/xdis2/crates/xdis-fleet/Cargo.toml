@@ -27,7 +27,8 @@ xdis-store = { path = "../xdis-store" }
 xdis-wire = { path = "../xdis-wire" }
 xs-engine = { path = "../../../../xs/rs/xs-engine" }
 xq = { path = "../../../xq" }
-xx-ops.workspace = true
+# Only for the trash: without archives it needs no libarchive, also on the workers.
+xx-ops = { path = "../../../../xxplorer/crates/xx-ops", default-features = false }
 
 [dev-dependencies]
 toml = { workspace = true, features = ["parse", "serde", "std"] }
