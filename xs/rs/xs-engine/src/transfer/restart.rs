@@ -23,7 +23,7 @@ use std::sync::{Arc, OnceLock};
 
 use xs_wire::{Decoder, Encoder};
 
-use crate::protocol::Options;
+use crate::protocol::{Options, KEEP_LARGE_DIR};
 
 use super::file::{is_temp_of, keep_partial, partial_path};
 
@@ -85,6 +85,25 @@ struct Note {
     syncing: Arc<AtomicBool>,
 }
 
+impl Note {
+    /// Have the first `length` bytes on the disk and say so, beside the copy, which does not
+    /// wait for the disk.
+    fn write_out(&mut self, length: i64) {
+        if self.syncing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.durable = length;
+        let (file, data, syncing) = (self.file.clone(), self.data.clone(), self.syncing.clone());
+        let started = std::thread::Builder::new().name("xs-durable".into()).spawn(move || {
+            let _ = sync(&data).and_then(|()| file.write_all_at(&length.to_le_bytes(), DURABLE_AT)).and_then(|()| sync(&file));
+            syncing.store(false, Ordering::Release);
+        });
+        if started.is_err() {
+            self.syncing.store(false, Ordering::Release);
+        }
+    }
+}
+
 /// The note of one file being written: made once enough of it is there, gone with this.
 pub(super) struct Notes {
     path: PathBuf,
@@ -118,19 +137,17 @@ impl Notes {
             return self.end();
         }
         self.written = length;
-        let Some(note) = &mut self.note else { return };
-        if length - note.durable < DURABLE_STEP || note.syncing.swap(true, Ordering::AcqRel) {
-            return;
+        if let Some(note) = self.note.as_mut().filter(|note| length - note.durable >= DURABLE_STEP) {
+            note.write_out(length);
         }
-        note.durable = length;
-        let (file, data, syncing) = (note.file.clone(), note.data.clone(), note.syncing.clone());
-        // Beside the copy, which does not wait for the disk.
-        let started = std::thread::Builder::new().name("xs-durable".into()).spawn(move || {
-            let _ = sync(&data).and_then(|()| file.write_all_at(&length.to_le_bytes(), DURABLE_AT)).and_then(|()| sync(&file));
-            syncing.store(false, Ordering::Release);
-        });
-        if started.is_err() {
-            note.syncing.store(false, Ordering::Release);
+    }
+
+    /// `temp` is what an earlier run kept, `length` bytes: noted at once, as it is nowhere else.
+    pub(super) fn adopted(&mut self, length: i64, temp: &Path, data: &File, final_path: &Path) {
+        self.written = length - STEP;
+        self.update(length, temp, data, final_path);
+        if let Some(note) = self.note.as_mut().filter(|note| note.durable == 0) {
+            note.write_out(length);
         }
     }
 
@@ -198,6 +215,21 @@ fn read(file: &File) -> Option<Left> {
     (plain && is_temp_of(&temp, &name)).then_some(Left { temp, name, ino, length: if same_boot { written } else { durable } })
 }
 
+/// What this default keeps (`Options::keeps_large`) goes once it is of no use: `useful` says
+/// which names' starts still are. Whether anything went.
+pub(super) fn tidy(dir: &Path, useful: impl Fn(&[u8]) -> bool) -> bool {
+    let kept = dir.join(OsStr::from_bytes(KEEP_LARGE_DIR));
+    let Ok(items) = fs::read_dir(&kept) else { return false };
+    let mut changed = false;
+    for item in items.flatten() {
+        if !useful(item.file_name().as_bytes()) && item.file_type().is_ok_and(|kind| kind.is_file()) {
+            changed |= fs::remove_file(item.path()).is_ok();
+        }
+    }
+    // Only when nothing is left in it.
+    fs::remove_dir(&kept).is_ok() || changed
+}
+
 /// Keep what a run that was killed left in `dir`, as that run would have kept it, given the
 /// names there. Whether anything changed.
 pub(super) fn recover<'a>(opts: &Options, dir: &Path, names: impl Iterator<Item = &'a Vec<u8>>) -> bool {
@@ -235,7 +267,7 @@ fn keep(opts: &Options, dir: &Path, left: &Left, temp: &Path) {
         // the run that was killed had left whole.
         None => fs::symlink_metadata(&final_path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
     };
-    let kept = better && length > 0 && file.set_len(length as u64).is_ok() && keep_partial(temp, kept_at.as_deref().unwrap_or(&final_path));
+    let kept = better && length >= opts.least_kept() && file.set_len(length as u64).is_ok() && keep_partial(temp, kept_at.as_deref().unwrap_or(&final_path));
     if !kept {
         let _ = fs::remove_file(temp);
     }

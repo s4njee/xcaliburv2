@@ -173,6 +173,8 @@ pub(super) struct InFile {
     pub(super) direct: bool,
     /// With --partial: the verified prefix a signal may keep (`kept_prefix`).
     pub(super) kept: Option<Arc<AtomicI64>>,
+    /// Less than this is not worth keeping.
+    pub(super) least_kept: i64,
     /// What the next run needs if this one is killed.
     pub(super) notes: super::restart::Notes,
     pub(super) file: File,
@@ -204,6 +206,12 @@ pub(super) struct InFile {
 }
 
 impl InFile {
+    /// The transfer of this file stopped: how much of its start to keep, if it is worth it.
+    pub(super) fn worth_keeping(&self, opts: &Options) -> Option<i64> {
+        self.kept.as_ref()?;
+        Some(kept_prefix(&self.ranges, self.prefix, self.total.unwrap_or(0))).filter(|&length| length >= opts.least_kept())
+    }
+
     /// Drop a failed attempt's temporary output.
     pub(super) fn discard(&mut self) {
         // Under its final name, a later attempt's file may have taken its place.
@@ -245,7 +253,7 @@ impl InFile {
     pub(super) fn note_kept(&mut self) {
         if let Some(kept) = &self.kept {
             let length = kept_prefix(&self.ranges, self.prefix, self.total.unwrap_or(0));
-            kept.store(length, Ordering::Relaxed);
+            kept.store(if length < self.least_kept { 0 } else { length }, Ordering::Relaxed);
             self.notes.update(length, &self.temp, &self.file, &self.final_path);
         }
     }
@@ -278,20 +286,6 @@ pub(super) fn covered_from(ranges: &[(i64, i64)], prefix: i64, total: i64) -> bo
         }
     }
     position >= total
-}
-
-/// The bytes to keep from a partly transferred file: the contiguous run from zero.
-pub(super) fn contiguous(ranges: &[(i64, i64)], total: i64) -> i64 {
-    let mut position = 0i64;
-    for &(start, end) in ranges {
-        if start > position {
-            break;
-        }
-        if end > position {
-            position = end;
-        }
-    }
-    position.min(total)
 }
 
 /// The permissions a received regular file ends with (`fs.cpp`, rsync's `dest_mode`): the
@@ -611,7 +605,9 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
     match publish(&infile.temp, &infile.final_path, &attrs, opts) {
         Ok(()) => {
             infile.notes.end();
-            drop_partial(opts, &infile.final_path);
+            if opts.keeps(total) {
+                drop_partial(opts, &infile.final_path);
+            }
             Ok(true)
         }
         Err(error) => {
@@ -794,7 +790,7 @@ pub(super) fn discard_delayed() {
 /// Where `--partial-dir` keeps `final_path` when its transfer stops: in the directory beside
 /// it, or in an absolute one.
 pub(super) fn partial_path(opts: &Options, final_path: &Path) -> Option<PathBuf> {
-    let dir = Path::new(OsStr::from_bytes(opts.partial_dir.as_deref()?));
+    let dir = Path::new(OsStr::from_bytes(opts.kept_in()?));
     let name = final_path.file_name()?;
     Some(if dir.is_absolute() { dir.join(name) } else { final_path.parent().unwrap_or(Path::new("")).join(dir).join(name) })
 }
@@ -811,16 +807,40 @@ pub(super) fn keep_partial(temp: &Path, keep_at: &Path) -> bool {
     }
 }
 
+/// Go on in the very file an earlier run kept, under a temporary name of `name`'s in `dir`, so
+/// that the disk never holds its start twice. `None` where it cannot be moved there, or has
+/// another name or owner: its bytes are copied then.
+pub(super) fn adopt_partial(kept: &Path, dir: &Path, name: &[u8], opts: &Options) -> Option<(PathBuf, File)> {
+    let file = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(kept).ok()?;
+    let found = file.metadata().ok()?;
+    // SAFETY: geteuid has no preconditions.
+    if !found.is_file() || found.nlink() != 1 || found.uid() != unsafe { libc::geteuid() } {
+        return None;
+    }
+    // Made first: the name is then this run's own to replace.
+    let (temp, _) = create_temp(dir, name).ok()?;
+    if fs::rename(kept, &temp).is_err() {
+        let _ = fs::remove_file(&temp);
+        return None;
+    }
+    remove_partial_dir(opts, kept);
+    Some((temp, file))
+}
+
 /// A file is in place: what `--partial-dir` kept of it goes, and its directory too once
 /// empty, as rsync's `handle_partial_dir` does.
 pub(super) fn drop_partial(opts: &Options, final_path: &Path) {
     let Some(partial) = partial_path(opts, final_path) else { return };
-    if fs::remove_file(&partial).is_ok()
-        && !Path::new(OsStr::from_bytes(opts.partial_dir.as_deref().unwrap_or_default())).is_absolute()
-    {
-        if let Some(dir) = partial.parent() {
-            let _ = fs::remove_dir(dir);
-        }
+    if fs::remove_file(&partial).is_ok() {
+        remove_partial_dir(opts, &partial);
+    }
+}
+
+/// `kept` has left its directory, which goes too once empty, but not one given by its full path.
+fn remove_partial_dir(opts: &Options, kept: &Path) {
+    let given = Path::new(OsStr::from_bytes(opts.kept_in().unwrap_or_default())).is_absolute();
+    if let Some(dir) = kept.parent().filter(|_| !given) {
+        let _ = fs::remove_dir(dir);
     }
 }
 

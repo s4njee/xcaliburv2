@@ -70,6 +70,8 @@ pub struct Cli {
     recursive_setting: i8,
     relative_explicit: bool,
     dirs_explicit: bool,
+    /// `--partial` or `--no-partial`: not left to the default (`Options::keep_large`).
+    partial_given: bool,
     /// Which `--delete-WHEN` options were given: rsync allows one.
     delete_modes: u8,
     /// `--progress`, `-P`, `--info=progress2` or their negations; unset is on for a terminal.
@@ -179,7 +181,10 @@ impl Cli {
             "list-only" => self.options.list_only = on,
             "dry-run" => self.options.dry_run = on,
             "inplace" => self.options.inplace = on,
-            "partial" => self.options.partial = on,
+            "partial" => {
+                self.options.partial = on;
+                self.partial_given = true;
+            }
             "delay-updates" => self.options.delay_updates = on,
             "backup" => self.options.backup = on,
             "remove-source-files" => self.options.remove_source = on,
@@ -1406,6 +1411,22 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     let itemized = cli.options.itemize_level > 0 || has_escape(&cli.options.out_format, b'i');
     cli.options.announce_created = cli.verbose_given > 0 || itemized;
     cli.options.configure_output();
+    // UX-U30, where no option says what becomes of a file whose copy stops, or how it is
+    // written. rsync keeps nothing it was not asked to.
+    let options = &cli.options;
+    cli.options.keep_large = !(cli.partial_given
+        || options.partial
+        || options.partial_dir.is_some()
+        || options.inplace
+        || options.append != 0
+        || options.delay_updates
+        || options.direct_new
+        || options.whole_file
+        || options.write_devices
+        || options.dry_run
+        || options.list_only
+        || as_rsync());
+    cli.options.announce_resumed = cli.options.keep_large && cli.verbose >= 0;
     Ok(cli)
 }
 
@@ -1840,6 +1861,19 @@ mod tests {
         assert_eq!(parse(args(&["-axx", "src", "dst"])).unwrap().options.one_fs, 2);
         let error = parse(args(&["--delete-before", "--delete-after", "src", "dst"])).unwrap_err();
         assert!(error.contains("You may not combine multiple --delete-WHEN options."), "{error}");
+    }
+
+    #[test]
+    fn large_files_are_kept_unless_an_option_says_what_becomes_of_them() {
+        let keeps = |option: &str| parse(args(&["-a", option, "src", "dst"])).unwrap().options.keep_large;
+        for option in ["-v", "-q", "--delete", "--backup", "-Tscratch", "-z", "--no-clone"] {
+            assert!(keeps(option), "{option}");
+        }
+        for option in
+            ["--partial", "--no-partial", "-P", "--partial-dir=.p", "--inplace", "--append", "--delay-updates", "--no-atomic", "-W", "-n"]
+        {
+            assert!(!keeps(option), "{option}");
+        }
     }
 
     #[test]

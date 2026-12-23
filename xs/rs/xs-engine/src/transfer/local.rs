@@ -62,11 +62,16 @@ pub(super) fn copy(
     let name = final_path.file_name().map_or(&b""[..], |name| name.as_bytes());
     let kept_at = partial_path(opts, final_path);
     let keep_at = kept_at.as_deref().unwrap_or(final_path);
-    let kept = opts.partial.then(|| Arc::new(AtomicI64::new(0)));
+    if opts.keeps_large() && opts.keeps(total as i64) && keep_at.is_file() {
+        // It starts none of what is copied now, and may be large.
+        drop_partial(opts, final_path);
+    }
+    let keeps = opts.keeps(total as i64);
+    let kept = keeps.then(|| Arc::new(AtomicI64::new(0)));
 
     // Made first, so that a signal finds the name whichever way it is filled.
     let (temp, mut file) = create_temp(dir, name).map_err(failed)?;
-    let note = opts.partial.then(|| note_path(final_path.parent().unwrap_or(Path::new("")), &temp));
+    let note = keeps.then(|| note_path(final_path.parent().unwrap_or(Path::new("")), &temp));
     let mut notes = note.clone().map_or_else(Notes::off, |note| Notes::new(note, 0));
     let _guard = TempGuard::kept(&temp, keep_at, kept.clone(), note);
     let discard = |temp: &Path| {
@@ -91,7 +96,7 @@ pub(super) fn copy(
         Ok(None) => {
             let result = copy_bytes(&from, &file, total, |bytes, at| {
                 if let Some(kept) = &kept {
-                    kept.store(at as i64, Ordering::Relaxed);
+                    kept.store(if (at as i64) < opts.least_kept() { 0 } else { at as i64 }, Ordering::Relaxed);
                     notes.update(at as i64, &temp, &file, final_path);
                 }
                 wrote(bytes)
@@ -130,7 +135,9 @@ pub(super) fn copy(
         return Err(failed(error));
     }
     notes.end();
-    drop_partial(opts, final_path);
+    if keeps {
+        drop_partial(opts, final_path);
+    }
     Ok(file)
 }
 

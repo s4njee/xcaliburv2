@@ -241,7 +241,7 @@ const VERSION: u64 = 4;
 const MAGIC: &[u8; 6] = b"XSYNC\x01";
 /// The `extended` feature bits this build has (`feature::EXTENDED`).
 pub(crate) const EXTENDED_SUPPORTED: u64 =
-    extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY;
+    extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY | extended::KEEP_LARGE;
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
@@ -264,6 +264,9 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     if cli.options.memory != 0 {
         wanted |= extended::MEMORY;
     }
+    if cli.options.keep_large {
+        wanted |= extended::KEEP_LARGE;
+    }
     wanted
 }
 
@@ -271,6 +274,17 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
 /// and not from inside a sandbox, which hides them.
 fn server_extended(local_peer: bool, sandboxed: bool) -> u64 {
     if local_peer && !sandboxed { EXTENDED_SUPPORTED } else { EXTENDED_SUPPORTED & !extended::LOCAL_COPY }
+}
+
+/// Starts of large files that wait for the next run (`Options::keeps_large`) are neither sent
+/// as files of the source's nor taken by `--delete`, until their directory goes.
+fn kept_starts_stay(options: &mut Options, sending: bool) {
+    if options.keeps_large() {
+        let mut rule = if sending { b"H ".to_vec() } else { b"Pp ".to_vec() };
+        rule.extend_from_slice(protocol::KEEP_LARGE_DIR);
+        rule.push(b'/');
+        let _ = options.filters.add_filter(&rule);
+    }
 }
 
 const SUPPORTED: u64 = feature::CORE
@@ -974,6 +988,7 @@ fn server<R: Read, W: Write + Send + 'static>(
     // Whatever the client asked for, only what was offered.
     hello.options.extended &= server_extended(server_options.local_peer, sandbox_root.is_some());
     hello.options.direct_new = hello.options.extended & extended::DIRECT_NEW != 0;
+    kept_starts_stay(&mut hello.options, hello.role == b'S');
     if hello.role == b'R' {
         if hello.options.ownership.user_set {
             hello.options.owner = true;
@@ -1966,6 +1981,7 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         cli.options.extended = wanted & *server_extended;
         // From here on, what this peer agreed to.
         *server_extended = cli.options.extended;
+        kept_starts_stay(&mut cli.options, push);
         // An older peer would not expect the value that follows this bit.
         let wanted = if *server_extended & extended::MEMORY != 0 { wanted } else { wanted & !extended::MEMORY };
         let memory = (wanted & extended::MEMORY != 0).then_some(cli.options.memory);
@@ -2851,6 +2867,8 @@ usage: xs [options] SRC... DEST
                             temporary one until it is whole
       --append[-verify]     send only what a shorter destination file lacks (and check
                             what it has first)
+      --no-partial          leave nothing of a large file (64M or more) whose copy stops;
+                            without this its start waits in .xs-partial for the next run
       --partial-dir=DIR     keep an interrupted file in DIR and resume from it, also after
                             a crash
       --delay-updates       put every updated file in place at the end

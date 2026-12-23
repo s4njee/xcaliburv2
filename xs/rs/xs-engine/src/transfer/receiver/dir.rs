@@ -1195,7 +1195,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         _ => (destination_listing(&dir_path), None),
     };
     // --partial: what a killed run left here is kept first, before --delete takes it.
-    if opts.partial && !opts.dry_run && !created && split.is_none() {
+    if (opts.partial || opts.keeps_large()) && !opts.dry_run && !created && split.is_none() {
         let notes = listing.range(restart::PREFIX.to_vec()..).map(|(name, _)| name).take_while(|name| name.starts_with(restart::PREFIX));
         if restart::recover(opts, &dir_path, notes) {
             listing = destination_listing(&dir_path);
@@ -1210,7 +1210,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         && parent_plus1 == 0
         && rename_to.is_none()
         && !in_parts
-        && !listing.is_empty()
+        && listing.keys().any(|name| name.as_slice() != protocol::KEEP_LARGE_DIR)
         && !entries.is_empty()
         && !entries.iter().any(|entry| listing.contains_key(&entry.name))
     {
@@ -1595,6 +1595,21 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         }
         existing_entries.push(before);
     }
+    // What was kept of large files goes, once it is of no use: they are in place or no longer
+    // large, or with --delete the source has none of that name.
+    if opts.keeps_large()
+        && !opts.dry_run
+        && rename_to.is_none()
+        && listing.get(protocol::KEEP_LARGE_DIR).is_some_and(|stat| stat.is_dir())
+    {
+        let needed: HashSet<u32> = need.iter().copied().collect();
+        let useful: HashMap<&[u8], bool> = (0u32..)
+            .zip(&entries)
+            .map(|(index, entry)| (entry.name.as_slice(), needed.contains(&index) && opts.keeps(entry.size)))
+            .collect();
+        let whole = opts.del && flags & protocol::DF_NODELETE == 0 && !in_parts;
+        dir_modified |= restart::tidy(&dir_path, |name| useful.get(name).copied().unwrap_or(!whole));
+    }
     // --delete: what the destination has here and the source does not, unless this
     // directory is only partly listed or is a single file's.
     let mut extras = false;
@@ -1713,7 +1728,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         }
         need.clear();
     }
-    let resume_enabled = (opts.partial || opts.append != 0) && features & feature::RESUME != 0;
+    let resume_enabled = opts.resumes() && features & feature::RESUME != 0;
     let resume_digest = ChecksumSuite::from_features(features).resume_prefix;
     let delta_enabled = features & feature::DELTA != 0;
     let mut prefixes = HashMap::new();
@@ -1735,8 +1750,14 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 let name = rename_to.as_deref().unwrap_or(&entry.name);
                 let path = dir_path.join(OsStr::from_bytes(name));
                 // --partial-dir: resume from what an earlier run kept there.
-                let kept = crate::transfer::file::partial_path(opts, &path).filter(|kept| kept.is_file());
-                resume::destination_prefix(kept.as_deref().unwrap_or(&path), entry.size, resume_digest)
+                let kept = crate::transfer::file::partial_path(opts, &path).filter(|kept| opts.keeps(entry.size) && kept.is_file());
+                match kept {
+                    // An older version here is a better start: only what differs is sent.
+                    _ if opts.keeps_large() && delta_enabled && existing_entries[index as usize].is_some() => ResumePrefix::default(),
+                    Some(kept) => resume::destination_prefix(&kept, entry.size, resume_digest),
+                    None if opts.keeps_large() => ResumePrefix::default(),
+                    None => resume::destination_prefix(&path, entry.size, resume_digest),
+                }
             } else {
                 ResumePrefix::default()
             };

@@ -677,6 +677,11 @@ pub struct Options {
     pub no_clone: bool,
     /// `--no-atomic`: the receiver writes a new file under its own name, not a temporary one.
     pub direct_new: bool,
+    /// Keep the start of a large file whose copy stops (UX-U30): what a client asks for when
+    /// its options say nothing of such files. `keeps_large` is whether both ends do.
+    pub keep_large: bool,
+    /// Say which files go on from where an earlier run stopped.
+    pub announce_resumed: bool,
     /// `--memory`: what this end's buffers may take, in bytes (`memory`). 0 is for it to choose.
     pub memory: u64,
     /// The `extended` feature bits both ends have (`feature::EXTENDED`).
@@ -805,6 +810,8 @@ impl Default for Options {
             refuse_unrelated: false,
             no_clone: false,
             direct_new: false,
+            keep_large: false,
+            announce_resumed: false,
             memory: 0,
             extended: 0,
             ignore_errors: false,
@@ -818,7 +825,47 @@ impl Default for Options {
     }
 }
 
+/// The smallest file whose start is kept without being asked for (UX-U30), the least of it worth
+/// keeping, and the directory beside the file where it waits.
+pub(crate) const KEEP_LARGE_FILE: i64 = 64 << 20;
+const KEEP_LARGE_START: i64 = 8 << 20;
+pub(crate) const KEEP_LARGE_DIR: &[u8] = b".xs-partial";
+
 impl Options {
+    /// Large files are kept because both ends do so by default, not by an option.
+    pub(crate) fn keeps_large(&self) -> bool {
+        self.extended & xs_wire::consts::extended::KEEP_LARGE != 0
+    }
+
+    /// Whether the start of a file of `total` bytes is kept when its copy stops.
+    pub(crate) fn keeps(&self, total: i64) -> bool {
+        self.partial || (self.keeps_large() && total >= KEEP_LARGE_FILE)
+    }
+
+    /// The least worth keeping of such a file.
+    pub(crate) fn least_kept(&self) -> i64 {
+        if self.partial { 1 } else { KEEP_LARGE_START }
+    }
+
+    /// Where interrupted files wait: `--partial-dir`, or the default's.
+    pub(crate) fn kept_in(&self) -> Option<&[u8]> {
+        self.partial_dir.as_deref().or((!self.partial && self.keeps_large()).then_some(KEEP_LARGE_DIR))
+    }
+
+    /// Whether NEED and the data records carry resume prefixes, where both ends can.
+    pub(crate) fn resumes(&self) -> bool {
+        self.partial || self.append != 0 || self.keeps_large()
+    }
+
+    /// Say that `name` goes on after its first `bytes`, on the end that has the terminal.
+    pub(crate) fn resumed(&self, name: &[u8], bytes: i64) {
+        if self.announce_resumed && !self.am_server && !crate::progress::json() {
+            let name = String::from_utf8_lossy(&crate::output::escape_name(name, self.raw_names)).into_owned();
+            let size = crate::output::fmt_size(bytes.max(0) as u64);
+            crate::progress::eprint(&format!("xs: resuming {name} ({size} already sent)"));
+        }
+    }
+
     pub(crate) fn preserve_mtime(&self, kind: u8) -> bool {
         self.times && !(kind == T_DIR && self.omit_dir_times || kind == T_LNK && self.omit_link_times)
     }
