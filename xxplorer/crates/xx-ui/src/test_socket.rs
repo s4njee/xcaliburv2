@@ -11,6 +11,7 @@
 //! - `size W H`: resize the front window
 //! - `usage`: seconds of processor time, bytes of memory and wakeups so far
 //! - `draw`: draw the front window, and how many milliseconds that took on the UI thread
+//! - `undo`: what Edit ▸ Undo would take back, null for nothing, false while it is busy
 //! - `open PATH`: show a folder; the milliseconds until its first items are drawn, and all
 //! - `scroll X Y DELTA FRAMES`: turn the wheel at a point by DELTA before each of FRAMES frames;
 //!   the milliseconds each took on the UI thread
@@ -86,6 +87,8 @@ pub fn serve(path: PathBuf, snapshot: LocationsSnapshot, cx: &mut App) {
             });
             if line == "quit" {
                 test_input::release_clipboard();
+                // A job that is just ending would have it ask first.
+                xx_sys::quit::allow();
                 cx.update(|cx| cx.quit());
             }
         }
@@ -174,6 +177,14 @@ fn run(line: &str, snapshot: &LocationsSnapshot, cx: &mut App) -> Result<Value, 
     };
     match words[0] {
         "locations" => Ok(json!(*snapshot.lock().unwrap())),
+        "undo" => {
+            let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
+            Ok(match history.last_operation() {
+                Ok(last) => json!(last.as_ref().map(crate::menubar::undo_name)),
+                // An operation has it locked.
+                Err(_) => json!(false),
+            })
+        }
         "windows" => Ok(json!(cx.windows().len())),
         "usage" => {
             let usage = test_input::usage();

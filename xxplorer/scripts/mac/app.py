@@ -129,7 +129,13 @@ class App:
 
     def quit(self):
         self.ask("quit")
-        self.process.wait(20)
+        try:
+            self.process.wait(20)
+        except subprocess.TimeoutExpired:
+            stacks = subprocess.run(
+                ["sample", str(self.process.pid), "1", "-mayDie"], capture_output=True, text=True
+            ).stdout
+            raise Failed(f"xxplorer didn't quit in 20 s:\n{stacks}") from None
 
     def pane(self):
         """The front pane: its folder, how many items it lists (None while it loads), and the

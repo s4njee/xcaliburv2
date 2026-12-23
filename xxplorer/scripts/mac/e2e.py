@@ -148,13 +148,17 @@ def trash_and_undo(ui, home):
     ui.at(alpha, 2)
     trash = home.parent / ".Trashes" / str(os.getuid())
     that((trash / "three.txt").is_file(), f"three.txt is in the disk's Trash, {trash}")
+    # The file has left the folder a moment before the history knows.
+    ui.wait("something to undo", lambda: ui.ask("undo"))
     ui.keys("cmd-z")
     ui.at(alpha, 3)
     after = (alpha / "three.txt").stat()
     that((after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns),
          "the same file came back")
+    ui.wait("nothing to undo", lambda: ui.ask("undo") is None)
     ui.keys("cmd-shift-z")
     ui.at(alpha, 2)
+    ui.wait("something to undo", lambda: ui.ask("undo"))
     ui.keys("cmd-z")
     ui.at(alpha, 3)
 
