@@ -34,3 +34,7 @@ zeroize.workspace = true
 x-docs.workspace = true
 # Checks that xs-download's Rust stage hash matches the C library's.
 xxhash-rust = { workspace = true, features = ["xxh3"] }
+
+# Set by the fuzz build (../fuzz/fuzz.sh).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

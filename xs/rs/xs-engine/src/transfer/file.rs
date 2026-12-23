@@ -169,6 +169,8 @@ pub(super) struct InFile {
     pub(super) device: bool,
     /// `--inplace`: a regular file at the final name. Failed transfers leave the inode in place.
     pub(super) inplace: bool,
+    /// `--no-atomic`: a new file already under its final name, which is removed if it fails.
+    pub(super) direct: bool,
     /// With --partial: the verified prefix a signal may keep (`kept_prefix`).
     pub(super) kept: Option<Arc<AtomicI64>>,
     pub(super) file: File,
@@ -202,7 +204,13 @@ pub(super) struct InFile {
 impl InFile {
     /// Drop a failed attempt's temporary output.
     pub(super) fn discard(&self) {
-        if self.is_temporary() {
+        // Under its final name, a later attempt's file may have taken its place.
+        let ours = !self.direct
+            || match (self.file.metadata(), fs::symlink_metadata(&self.temp)) {
+                (Ok(open), Ok(named)) => (open.dev(), open.ino()) == (named.dev(), named.ino()),
+                _ => false,
+            };
+        if self.is_temporary() && ours {
             let _ = fs::remove_file(&self.temp);
         }
     }
@@ -497,6 +505,15 @@ pub(super) fn create_temp(dir: &Path, name: &[u8]) -> io::Result<(PathBuf, File)
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "cannot create a temporary file"))
 }
 
+/// `--no-atomic`: a new file under its own name; `None` when something is there already.
+pub(super) fn create_direct(path: &Path) -> io::Result<Option<File>> {
+    match OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn remove_any(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
@@ -556,6 +573,9 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
     }
     let attrs = infile.attrs.clone().unwrap_or_default();
     set_temp_attrs(&infile.file, &infile.temp, &attrs, opts);
+    if infile.direct {
+        return Ok(true);
+    }
     match publish(&infile.temp, &infile.final_path, &attrs, opts) {
         Ok(()) => {
             drop_partial(opts, &infile.final_path);
@@ -570,7 +590,7 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
 
 /// A finished temporary file's owner, mode (`attrs.mode` is already `file_mode`'s answer),
 /// times, xattrs and ACLs.
-fn set_temp_attrs(file: &File, temp: &Path, attrs: &Attrs, opts: &Options) {
+pub(super) fn set_temp_attrs(file: &File, temp: &Path, attrs: &Attrs, opts: &Options) {
     idmap::chown_file(file, opts, attrs);
     let _ = file.set_permissions(fs::Permissions::from_mode(attrs.mode & 0o7777));
     if let Some((atime, mtime)) = file_times(opts, attrs) {

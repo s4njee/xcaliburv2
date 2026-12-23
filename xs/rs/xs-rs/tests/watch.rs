@@ -41,8 +41,25 @@ impl Watch {
         assert!(found, "no {what:?} in the log:\n{}", self.log());
     }
 
-    /// SIGTERM, then its exit code and everything it said.
+    /// Wait until it is between runs. A run is a child process, and it goes on for a moment after
+    /// the last file is in place. The quiet time is longer than the watch delay of these tests, so
+    /// that a run for the last changes has begun.
+    fn wait_for_rest(&self) {
+        let pid = self.child.id();
+        let children = format!("/proc/{pid}/task/{pid}/children");
+        let mut busy = Instant::now();
+        let rested = wait_until(|| {
+            if !fs::read_to_string(&children).unwrap_or_default().is_empty() {
+                busy = Instant::now();
+            }
+            busy.elapsed() >= Duration::from_millis(500)
+        });
+        assert!(rested, "the runs did not end:\n{}", self.log());
+    }
+
+    /// SIGTERM between runs, then its exit code and everything it said.
     fn stop(mut self) -> (Option<i32>, String) {
+        self.wait_for_rest();
         Command::new("kill").arg("-TERM").arg(self.child.id().to_string()).status().unwrap();
         let status = self.child.wait().unwrap();
         (status.code(), self.log())
@@ -158,6 +175,7 @@ impl Drop for Lab {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
 fn a_watch_copies_what_changes() {
     for push in [false, true] {
         let lab = Lab::new("changes");
@@ -189,6 +207,7 @@ fn a_watch_copies_what_changes() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
 fn a_run_lists_only_the_directories_that_changed() {
     let lab = Lab::new("only");
     let watch = lab.watch(&["-av"], None);
@@ -202,6 +221,7 @@ fn a_run_lists_only_the_directories_that_changed() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
 fn a_file_with_other_hard_links_sets_off_a_full_run() {
     let lab = Lab::new("links");
     fs::hard_link(lab.src.join("a/one"), lab.src.join("b/one")).unwrap();
@@ -213,6 +233,7 @@ fn a_file_with_other_hard_links_sets_off_a_full_run() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
 fn excluded_directories_set_off_nothing() {
     let lab = Lab::new("excluded");
     lab.write("skip/x", "x");
@@ -227,6 +248,7 @@ fn excluded_directories_set_off_nothing() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
 fn a_failed_run_is_followed_by_a_full_one() {
     let lab = Lab::new("retry");
     // A remote shell that fails while `down` exists: a dropped connection.
@@ -251,6 +273,7 @@ fn a_failed_run_is_followed_by_a_full_one() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
 fn the_source_going_away_ends_the_watch() {
     let lab = Lab::new("gone");
     let watch = lab.watch(&["-a"], None);

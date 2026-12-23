@@ -43,11 +43,14 @@ def exercise(binaries, root, left, right):
 
     def transfer(name):
         """How much of a transfer each link carried."""
-        with subprocess.Popen([*prefixes[0], xsh, "server", "head -c 1M /dev/zero; sleep 1; head -c 128M /dev/zero"],
-                              stdout=subprocess.PIPE, env=environment(xsh, client)) as process:
+        with subprocess.Popen([*prefixes[0], xsh, "server", "head -c 1M /dev/zero; read -r go; head -c 128M /dev/zero"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment(xsh, client)) as process:
             assert len(process.stdout.read(MIB)) == MIB
-            time.sleep(.8)
+            # Time to find the better link. The rest starts only once the counters have been read.
+            time.sleep(1)
             counts = received(left)
+            process.stdin.write(b"go\n")
+            process.stdin.close()
             assert len(process.stdout.read()) == 128 * MIB
         assert process.returncode == 0
         share = {link: (count - counts[link]) / MIB for link, count in received(left).items()}
