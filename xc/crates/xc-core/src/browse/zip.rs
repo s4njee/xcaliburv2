@@ -6,6 +6,7 @@
 //! decode fall back to libarchive.
 
 use super::store::{Builder, Record, Time, flag, kind};
+use crate::codec::{Decoded, Source};
 use crate::error::{Context, Result};
 use crate::{Error, ErrorKind};
 use std::io::{Read, Seek, SeekFrom};
@@ -579,8 +580,8 @@ pub(crate) fn decoder<'a>(
             "this member is encrypted; reading encrypted members is not supported yet",
         ));
     }
-    let raw = input.take(record.packed);
-    Ok(Some(match record.method {
+    let raw = Source(input).take(record.packed);
+    let decoder: Box<dyn Read + Send + 'a> = match record.method {
         STORED => Box::new(raw),
         DEFLATE => Box::new(flate2::read::DeflateDecoder::new(raw)),
         BZIP2 => Box::new(bzip2::read::BzDecoder::new(raw)),
@@ -614,7 +615,9 @@ pub(crate) fn decoder<'a>(
             ))
         }
         _ => return Ok(None),
-    }))
+    };
+    // Decoders disagree on how they report bad data.
+    Ok(Some(Box::new(Decoded(decoder))))
 }
 
 /// Checks a member's size and CRC as it is read, so that a damaged or

@@ -59,7 +59,7 @@ impl fmt::Display for FromSource {
 impl std::error::Error for FromSource {}
 
 /// The compressed input of a decoder.
-struct Source<R>(R);
+pub(crate) struct Source<R>(pub R);
 
 impl<R: Read> Read for Source<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -70,7 +70,7 @@ impl<R: Read> Read for Source<R> {
 }
 
 /// A decoder's output, with its errors sorted into input and data errors.
-struct Decoded<D>(D);
+pub(crate) struct Decoded<D>(pub D);
 
 impl<D: Read> Read for Decoded<D> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {

@@ -1914,3 +1914,21 @@ fn a_zip_end_record_that_is_cut_short_is_an_error() {
     std::fs::write(&path, &record).unwrap();
     assert_eq!(ArchiveIndex::open(&path).unwrap().len(), 0);
 }
+
+/// Each decoder has its own way to report bad data; flate2 calls it invalid input. Callers need
+/// one, to tell a damaged member from a disk that fails.
+#[test]
+fn a_member_that_does_not_decode_is_damage_whatever_the_decoder_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("damaged.zip");
+    let mut member = zip::Member::file("m.txt", &[b'x'; 10_000]);
+    member.method = 8;
+    let mut bytes = zip::build(&[member], b"", b"");
+    // Deflate has no block of type 3.
+    let at = bytes.windows(5).position(|w| w == b"m.txt").unwrap() + 5;
+    bytes[at] |= 0b110;
+    fs::write(&path, &bytes).unwrap();
+    let mut reader = ArchiveIndex::open(&path).unwrap().read(EntryId(0)).unwrap();
+    let error = reader.read_to_end(&mut Vec::new()).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{error}");
+}
