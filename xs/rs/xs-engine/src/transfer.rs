@@ -91,6 +91,8 @@ mod receiver;
 /// sender's `--copy-unsafe-links`.
 pub(crate) use receiver::dir::{unsafe_link, MUNGE_PREFIX};
 mod sender;
+#[cfg(fuzzing)]
+pub(crate) mod fuzz;
 #[cfg(test)]
 mod lane_tests;
 
