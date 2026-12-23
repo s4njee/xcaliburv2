@@ -837,17 +837,29 @@ impl Dir {
 
     /// Remove a private staged copy without following directory links or mount points.
     pub fn remove_private(&self, name: &OsStr) -> io::Result<()> {
-        self.remove_tree(name, true, true)
+        self.remove_tree(name, true, true, &mut || Ok(()))
     }
 
     /// Delete `name` and everything in it. `unlock` also deletes locked items, if the user
-    /// agreed to that.
-    pub fn erase(&self, name: &OsStr, unlock: bool) -> io::Result<()> {
-        self.remove_tree(name, false, unlock)
+    /// agreed to that. `step` is called before each file and folder; its error stops there.
+    pub fn erase(
+        &self,
+        name: &OsStr,
+        unlock: bool,
+        step: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.remove_tree(name, false, unlock, step)
     }
 
     #[cfg_attr(target_os = "linux", allow(clippy::only_used_in_recursion))]
-    fn remove_tree(&self, name: &OsStr, staged: bool, unlock: bool) -> io::Result<()> {
+    fn remove_tree(
+        &self,
+        name: &OsStr,
+        staged: bool,
+        unlock: bool,
+        step: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        step()?;
         let meta = self.entry_metadata(name);
         // A staged copy can already carry its source's lock or access list.
         #[cfg(target_os = "macos")]
@@ -871,7 +883,7 @@ impl Dir {
                     set_mode(&dir.0, 0o700)?;
                 }
                 for child in dir.names()? {
-                    dir.remove_tree(&child, staged, unlock)?;
+                    dir.remove_tree(&child, staged, unlock, step)?;
                 }
                 if self.stamp(name)?.map(|stamp| stamp.inode) != Some(inode) {
                     return Err(changed());

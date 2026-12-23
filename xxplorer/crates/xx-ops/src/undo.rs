@@ -962,6 +962,17 @@ impl UndoHistory {
     }
 
     pub fn trash(&self, trash: &Trash, paths: &[PathBuf]) -> (usize, Vec<anyhow::Error>) {
+        self.trash_until(trash, paths, &mut |_| true)
+    }
+
+    /// [`trash`](Self::trash), asking `go_on` before each item, with how many are done with.
+    /// Those moved before it says no are still one undo step.
+    pub(crate) fn trash_until(
+        &self,
+        trash: &Trash,
+        paths: &[PathBuf],
+        go_on: &mut dyn FnMut(usize) -> bool,
+    ) -> (usize, Vec<anyhow::Error>) {
         let mut inverses = Vec::new();
         let mut errors = Vec::new();
         // Disk by disk: a Mac waits a few seconds each time the Trash changes.
@@ -972,7 +983,10 @@ impl UndoHistory {
             paths.sort_by_cached_key(|path| fs::symlink_metadata(path).map(|meta| meta.dev()).ok());
             paths
         };
-        for path in paths {
+        for (done, path) in paths.iter().enumerate() {
+            if !go_on(done) {
+                break;
+            }
             let result = (|| {
                 let source = PinnedDir::resolve(path.parent().context("Missing parent folder")?)?;
                 let name = path

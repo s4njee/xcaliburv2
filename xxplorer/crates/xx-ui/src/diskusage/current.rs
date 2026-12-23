@@ -211,6 +211,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_delete_from_the_map_is_a_job(cx: &mut TestAppContext) {
+        // As below.
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/a"), b"1234").unwrap();
+        let (view, cx) = view(&root, cx);
+        let jobs = tempfile::tempdir().unwrap();
+        cx.update(|_, cx| crate::operations::init_in(jobs.path().to_owned(), cx));
+        let cards = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let operations = crate::operations::view(cx).unwrap();
+                operations.read(cx).cards()
+            })
+        };
+        let delete = |path: PathBuf, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |v, cx| v.delete(vec![path], false, cx));
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| v.notice.clone().unwrap())
+        };
+        let said = delete(root.join("sub"), cx);
+        assert!(said.starts_with("Deleted 1 item"), "{said}");
+        assert!(!root.join("sub").exists());
+        let gone = view.read_with(cx, |v, _| {
+            v.tree.as_ref().unwrap().find(&root.join("sub")).is_none()
+        });
+        assert!(gone);
+        assert!(cards(cx).is_empty(), "the map said it");
+    }
+
+    #[gpui::test]
     fn trash_from_the_map_asks_when_the_setting_is_on(cx: &mut TestAppContext) {
         // A Mac's own folder for temporary files is one it won't clean.
         let dir = tempfile::tempdir_in("/tmp").unwrap();

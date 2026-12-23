@@ -5,6 +5,7 @@ mod compare;
 mod conversion_notice;
 mod conversion_queue;
 mod conversion_sleep;
+mod remove;
 mod speed;
 mod system;
 
@@ -23,6 +24,7 @@ use mkit::button::{Button, Size, Variant};
 use mkit::checkbox::Checkbox;
 use mkit::dialog::{Dialog, OpenChanged};
 use mkit::progress::Progress;
+pub(crate) use remove::{RemoveRequest, enqueue_remove};
 use xx_core::format_size;
 use xx_core::fs::format_modified;
 use xx_ops::archive::{self, Action as ArchiveAction, ArchiveJob, PendingArchive};
@@ -545,6 +547,10 @@ pub(crate) enum CardOperation {
     DiskImage,
     /// An image written to a drive (IMG-I3).
     Flash,
+    /// Items moved to the Trash, or deleted for good (DU-JOBS).
+    Remove {
+        trash: bool,
+    },
     /// A rename (a same-folder move job). A clean finish removes its card at once, as Dolphin
     /// shows nothing for one; conflicts and errors keep it.
     Rename,
@@ -727,6 +733,8 @@ enum Work {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     DiskImage(Box<xx_sys::images::Create>),
     Flash(Box<FlashRequest>),
+    /// And where to send what it did.
+    Remove(Box<RemoveRequest>, async_channel::Sender<xx_ops::Removed>),
     Attributes {
         root: PathBuf,
         expected: xx_ops::EntryAttributes,
@@ -782,9 +790,9 @@ enum Message {
     /// How far a disk image is, in percent (MAC-D7).
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     ImageProgress(f32),
-    /// An image being written to a drive: the card's text, and how far it is where that is
-    /// known. The last text stays on the finished card.
-    Flashing(String, Option<f32>),
+    /// The card's text, and how far the job is where that is known: writing a drive, removing
+    /// items. The last text stays on the finished card.
+    Status(String, Option<f32>),
     XsProgress(xx_sys::network::xs::copy::Progress),
     Converted(Vec<PathBuf>),
     Finished(anyhow::Result<Option<JobOutcome>>),
@@ -824,6 +832,18 @@ struct ConflictPrompt {
 }
 
 impl Operations {
+    /// What the cards say, for tests.
+    #[cfg(test)]
+    pub(crate) fn cards(&self) -> Vec<String> {
+        (self.jobs.values())
+            .map(|card| match &card.state {
+                State::Running { status, .. } | State::Recoverable { status, .. } => status.clone(),
+                State::Complete(status) => status.clone(),
+                State::ConversionQueued => String::new(),
+            })
+            .collect()
+    }
+
     fn insert(&mut self, card: Card) -> usize {
         let id = self.next_id;
         self.next_id += 1;
@@ -1037,6 +1057,7 @@ impl Operations {
             CardOperation::Convert
             | CardOperation::Cloud(_)
             | CardOperation::DiskImage
+            | CardOperation::Remove { .. }
             | CardOperation::Flash => return,
             CardOperation::Attributes => Work::ExistingAttributes {
                 journal,
@@ -1530,6 +1551,8 @@ impl Operations {
         // A transfer that finished cleanly: its card offers Undo and goes away by itself.
         let mut finished_cleanly = false;
         let mut leaves = false;
+        let mut goes = false;
+        let mut trashed = false;
         #[cfg(target_os = "macos")]
         let mut mac_notice = None;
         let Some(card) = self.jobs.get_mut(&id) else {
@@ -1723,7 +1746,7 @@ impl Operations {
                 progress.convert_fraction = Some(percent / 100.);
                 *status = format!("Making disk image · {percent:.0}%");
             }
-            Message::Flashing(text, fraction) => {
+            Message::Status(text, fraction) => {
                 let State::Running {
                     status, progress, ..
                 } = &mut card.state
@@ -1840,6 +1863,8 @@ impl Operations {
                     && matches!(&result, Ok(Some(r)) if r.errors.is_empty() && r.completed > 0);
                 // A cloud command leaves nothing to undo, only a card that can go.
                 leaves = matches!(card.operation, CardOperation::Cloud(_)) && result.is_ok();
+                goes = matches!(card.operation, CardOperation::Remove { .. }) && result.is_ok();
+                trashed = matches!(card.operation, CardOperation::Remove { trash: true });
                 if matches!(card.operation, CardOperation::Rename)
                     && let Ok(Some(report)) = &result
                     && report.errors.is_empty()
@@ -1854,6 +1879,7 @@ impl Operations {
                     // No card; the pane that asked says so, with Undo (UI-32).
                     let folder = card.destination.clone();
                     self.jobs.remove(&id);
+                    self.system.sync(&self.jobs);
                     crate::shell::rename_finished(folder, cx);
                     cx.notify();
                     return;
@@ -1866,12 +1892,21 @@ impl Operations {
                         });
                     }
                     self.jobs.remove(&id);
+                    self.system.sync(&self.jobs);
+                    if trashed {
+                        crate::shell::trash_changed(cx);
+                    }
                     cx.notify();
                     return;
                 }
                 card.state = match result {
                     Ok(None) => State::Complete("Partial files discarded".into()),
-                    Ok(Some(_)) if matches!(card.operation, CardOperation::Flash) => {
+                    Ok(Some(_))
+                        if matches!(
+                            card.operation,
+                            CardOperation::Flash | CardOperation::Remove { .. }
+                        ) =>
+                    {
                         State::Complete(last)
                     }
                     Ok(Some(_)) if matches!(card.operation, CardOperation::DiskImage) => {
@@ -1907,6 +1942,7 @@ impl Operations {
                                     CardOperation::Archive(_)
                                     | CardOperation::Cloud(_)
                                     | CardOperation::DiskImage
+                                    | CardOperation::Remove { .. }
                                     | CardOperation::Flash => unreachable!(),
                                 },
                                 if count == 1 { "item" } else { "items" },
@@ -2023,6 +2059,12 @@ impl Operations {
         cx.notify();
         self.report(id);
         self.ask_about_lock(id, cx);
+        if goes {
+            self.jobs.remove(&id);
+        }
+        if trashed {
+            crate::shell::trash_changed(cx);
+        }
         if conversion_done {
             self.conversion_finished(id, cx);
         }
@@ -2255,6 +2297,8 @@ impl CardOperation {
             Self::Rename => "Renaming",
             Self::DiskImage => "Making disk image",
             Self::Flash => "Writing to a drive",
+            Self::Remove { trash: true } => "Moving to the Trash",
+            Self::Remove { trash: false } => "Deleting",
         }
     }
 }
@@ -2429,9 +2473,10 @@ fn run(
         }
         Work::Xs(_) => unreachable!("run above"),
         Work::Refused(why) => anyhow::bail!(why),
+        Work::Remove(request, done) => return remove::run(*request, done, root, control, tx),
         Work::Flash(request) => {
             return crate::imager::run(*request, control, |text, fraction| {
-                let _ = tx.try_send(Message::Flashing(text, fraction));
+                let _ = tx.try_send(Message::Status(text, fraction));
             })
             .map(|()| {
                 Some(JobOutcome {

@@ -177,6 +177,7 @@ impl Render for DiskUsageWindow {
             .line_height(px(p.text_size.1))
             .when(!cfg!(target_os = "macos"), |root| root.child(header))
             .child(div().flex_1().min_h_0().child(self.view.clone()))
+            .children(crate::operations::view(cx))
             .into_any_element();
         crate::csd::decorate(content, crate::theme::frame(p.chrome_edge), window, cx)
     }
