@@ -11,7 +11,8 @@ use xdis_pipeline::plan::{TitlePlan, plan_file};
 use xdis_pipeline::{PlanError, Planned, ResolvedTools};
 use xdis_store::{JobRow, LegacyPublication, Replaced, Store};
 
-use crate::cli::{Env, ReplaceArgs, TitleArgs};
+use crate::bench::{self, Bench};
+use crate::cli::{AimArgs, Env, ReplaceArgs, TitleArgs};
 
 pub(crate) struct Title {
     pub name: String,
@@ -30,7 +31,7 @@ fn is_recipe(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "toml") && !path.is_dir()
 }
 
-fn resolve_titles(env: &Env, args: &TitleArgs) -> Result<Vec<Title>> {
+pub(crate) fn resolve_titles(env: &Env, args: &TitleArgs) -> Result<Vec<Title>> {
     if args.inputs.iter().any(|path| is_recipe(path)) {
         if args.inputs.iter().any(|path| !is_recipe(path)) {
             bail!("give recipe files together, or give media files and directories with --output");
@@ -236,7 +237,7 @@ fn name_of(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-pub(crate) fn plan(env: &Env, args: &TitleArgs) -> Result<i32> {
+pub(crate) fn plan(env: &Env, args: &TitleArgs, estimate: bool) -> Result<i32> {
     let titles = resolve_titles(env, args)?;
     if titles.iter().all(|title| title.sources.is_empty()) {
         eprintln!("xdis2: no video files found");
@@ -255,12 +256,80 @@ pub(crate) fn plan(env: &Env, args: &TitleArgs) -> Result<i32> {
         let planned = results
             .iter()
             .filter_map(|(_, result)| result.as_ref().ok());
+        let files: Vec<_> = planned.clone().collect();
+        if estimate && !files.is_empty() {
+            print_estimate(env, args, &title, &files)?;
+        }
         wanted.extend(planned.filter(|p| !p.spec.output.exists()).map(need));
     }
     for warning in crate::space::warnings(env, &args.queue, &wanted) {
         eprintln!("xdis2: {warning}");
     }
     Ok(if refused > 0 { exit::PARTIAL } else { exit::OK })
+}
+
+/// What the title will come to, from samples of a few files.
+fn print_estimate(env: &Env, args: &TitleArgs, title: &Title, files: &[&Planned]) -> Result<()> {
+    let mut bench = Bench::new(env, &title.name, &title.tools, &title.recipe_tools)?;
+    let contents = bench::contents(bench.tools(), files)?;
+    bench::spread(&mut bench, files)?;
+    let row = bench
+        .encode(std::slice::from_ref(&title.settings))?
+        .remove(0);
+    let all = bench::expect(&contents, &row)?;
+    if args.json {
+        let line = serde_json::json!({"title": title.name, "files": files.len(),
+            "expected_bytes": all.bytes, "margin_bytes": all.margin, "vmaf": bench::mean_vmaf(&row)});
+        println!("{line}");
+        return Ok(());
+    }
+    let n = files.len() as u64;
+    println!(
+        "  expected: {} together, {} a file{}",
+        crate::compare::size_text(&all),
+        x_term::fmt::size(all.bytes / n),
+        if all.more_sound {
+            ", and the copied sound on top"
+        } else {
+            ""
+        }
+    );
+    Ok(())
+}
+
+/// The title's CRF from `--vmaf`. Files of a title that are there already had one, and the others
+/// get the same.
+fn aim(env: &Env, title: &Title, results: &Plans, aim: &AimArgs, target: f64) -> Result<u8> {
+    let files: Vec<_> = results
+        .iter()
+        .filter_map(|(_, result)| result.as_ref().ok())
+        .collect();
+    let known = env.store()?.jobs(None)?.into_iter().rev().find(|job| {
+        job.state != xdis_core::JobState::Withdrawn
+            && files.iter().any(|p| p.spec.output == job.spec.output)
+    });
+    if let Some(job) = known {
+        let crf = job.spec.settings.video.crf;
+        eprintln!(
+            "xdis2: {}: CRF {crf}, as job {} of this title has",
+            title.name, job.id
+        );
+        return Ok(crf);
+    }
+    let limit = aim.max_size;
+    let mut bench = Bench::new(env, &title.name, &title.tools, &title.recipe_tools)?;
+    let found = bench::aim(&mut bench, &title.settings, &files, target, limit)?;
+    eprintln!(
+        "xdis2: {}: CRF {}, VMAF {:.1}, about {} together",
+        title.name,
+        found.crf,
+        found.vmaf,
+        crate::compare::size_text(&found.expected)
+    );
+    if found.limited {
+        eprintln!("xdis2: VMAF {target} would make a file larger than --max-size");
+    }
+    Ok(found.crf)
 }
 
 fn need(planned: &Planned) -> crate::space::Wanted {
@@ -314,6 +383,7 @@ pub(crate) fn add(
     env: &Env,
     args: &TitleArgs,
     replace: &ReplaceArgs,
+    wanted: &AimArgs,
     submit: Option<&crate::queue::AddArgs>,
 ) -> Result<i32> {
     let keep = replace
@@ -324,12 +394,19 @@ pub(crate) fn add(
     let mut titles = Vec::new();
     let mut problems = Vec::new();
     let mut outputs = BTreeSet::new();
-    for title in resolve_titles(env, args)? {
+    for mut title in resolve_titles(env, args)? {
         if title.sources.is_empty() {
             eprintln!("xdis2: {}: no video files found", title.name);
             return Ok(exit::NO_INPUT);
         }
-        let (tools, results) = plan_all(env, &title)?;
+        let (tools, mut results) = plan_all(env, &title)?;
+        // With a file that is refused, nothing is added.
+        if let Some(target) = wanted.vmaf
+            && results.iter().all(|(_, result)| result.is_ok())
+        {
+            title.settings.video.crf = aim(env, &title, &results, wanted, target)?;
+            results = plan_all(env, &title)?.1;
+        }
         let mut planned = Vec::new();
         for (src, r) in results {
             match r {

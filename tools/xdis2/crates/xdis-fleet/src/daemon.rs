@@ -155,6 +155,8 @@ struct Coordinator {
     idle: BTreeMap<String, String>,
     daily: backup::Daily,
     concerns: concerns::Concerns,
+    /// Jobs that come out much larger than their title's others, and how many times.
+    oversize: BTreeMap<i64, f64>,
     meter: usage::Meter,
 }
 
@@ -264,6 +266,7 @@ pub fn run(options: Options) -> Result<()> {
         idle: BTreeMap::new(),
         daily: backup::Daily::default(),
         concerns: concerns::Concerns::default(),
+        oversize: BTreeMap::new(),
         meter: usage::Meter::default(),
     };
     coordinator.note_file_settings()?;
@@ -1077,6 +1080,9 @@ impl Coordinator {
         )?;
         if let Some(host) = &task.host {
             self.note_success(host)?;
+        }
+        if task.kind == TaskKind::Encode {
+            self.judge_size(task.job)?;
         }
         if task.kind == TaskKind::Mux {
             let job = self.store.job(task.job)?;
@@ -2598,6 +2604,7 @@ impl Coordinator {
             frames,
             total_frames: row.spec.decision.frames,
             fps,
+            oversize: self.oversize.get(&row.id).copied(),
         }
     }
 

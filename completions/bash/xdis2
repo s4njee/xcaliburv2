@@ -25,6 +25,9 @@ _xdis2() {
             xdis2,agent-worker)
                 cmd="xdis2__subcmd__agent__subcmd__worker"
                 ;;
+            xdis2,compare)
+                cmd="xdis2__subcmd__compare"
+                ;;
             xdis2,daemon)
                 cmd="xdis2__subcmd__daemon"
                 ;;
@@ -147,6 +150,9 @@ _xdis2() {
                 ;;
             xdis2__subcmd__help,agent-worker)
                 cmd="xdis2__subcmd__help__subcmd__agent__subcmd__worker"
+                ;;
+            xdis2__subcmd__help,compare)
+                cmd="xdis2__subcmd__help__subcmd__compare"
                 ;;
             xdis2__subcmd__help,daemon)
                 cmd="xdis2__subcmd__help__subcmd__daemon"
@@ -530,7 +536,7 @@ _xdis2() {
 
     case "${cmd}" in
         xdis2)
-            opts="-h -V --config --db --socket --help --version plan add migrate queue events monitor job runtime agent daemon fleet doctor verify redo report ledger service agent-worker help"
+            opts="-h -V --config --db --socket --help --version plan compare add migrate queue events monitor job runtime agent daemon fleet doctor verify redo report ledger service agent-worker help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -556,7 +562,7 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__add)
-            opts="-o -p -q -h --output --profile --name --queue --json --replace --keep-old --priority --after --at --config --db --socket --help"
+            opts="-o -p -q -h --output --profile --name --queue --json --vmaf --max-size --replace --keep-old --priority --after --at --config --db --socket --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -587,6 +593,14 @@ _xdis2() {
                     return 0
                     ;;
                 -q)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --vmaf)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --max-size)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -679,6 +693,72 @@ _xdis2() {
                     return 0
                     ;;
                 --runtime-dir)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --db)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__compare)
+            opts="-p -q -o -h --crf --film-grain --profile --queue --output --seconds --save --json --config --db --socket --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --crf)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --film-grain)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --profile)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -p)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --queue)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -q)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --output)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -o)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --seconds)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --save)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1358,7 +1438,7 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__help)
-            opts="plan add migrate queue events monitor job runtime agent daemon fleet doctor verify redo report ledger service agent-worker help"
+            opts="plan compare add migrate queue events monitor job runtime agent daemon fleet doctor verify redo report ledger service agent-worker help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1400,6 +1480,20 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__help__subcmd__agent__subcmd__worker)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__help__subcmd__compare)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -2210,7 +2304,7 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__job__subcmd__add)
-            opts="-o -p -q -h --output --profile --name --queue --json --replace --keep-old --config --db --socket --help"
+            opts="-o -p -q -h --output --profile --name --queue --json --vmaf --max-size --replace --keep-old --config --db --socket --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2241,6 +2335,14 @@ _xdis2() {
                     return 0
                     ;;
                 -q)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --vmaf)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --max-size)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -3128,7 +3230,7 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__plan)
-            opts="-o -p -q -h --output --profile --name --queue --json --config --db --socket --help"
+            opts="-o -p -q -h --output --profile --name --queue --json --estimate --config --db --socket --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

@@ -8,7 +8,7 @@ xdis2\-plan \- List what a title would make, one line per file, without adding o
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxdis2 plan\fR [\fB\-\-config\fR] [\fB\-o\fR|\fB\-\-output\fR] [\fB\-\-db\fR] [\fB\-p\fR|\fB\-\-profile\fR] [\fB\-\-name\fR] [\fB\-\-socket\fR] [\fB\-q\fR|\fB\-\-queue\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIRECIPE|PATH\fR> 
+\fBxdis2 plan\fR [\fB\-\-config\fR] [\fB\-o\fR|\fB\-\-output\fR] [\fB\-\-db\fR] [\fB\-p\fR|\fB\-\-profile\fR] [\fB\-\-name\fR] [\fB\-\-socket\fR] [\fB\-q\fR|\fB\-\-queue\fR] [\fB\-\-json\fR] [\fB\-\-estimate\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIRECIPE|PATH\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -40,6 +40,9 @@ The queue, whose profile applies when none is given
 .TP
 \fB\-\-json\fR
 One JSON object per file
+.TP
+\fB\-\-estimate\fR
+Encode a few samples on the fleet, and say how large the files will be
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

@@ -30,7 +30,9 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// List what a title would make, one line per file, without adding or running anything.
-    Plan(TitleArgs),
+    Plan(PlanArgs),
+    /// Encode samples of a file with several settings, to choose one.
+    Compare(crate::compare::Args),
     /// Plan and submit every file of a title to xq.
     Add(crate::queue::AddArgs),
     /// Turn a legacy runner's job.json into a recipe of the episodes it has not published.
@@ -96,9 +98,63 @@ pub(crate) struct TitleArgs {
 }
 
 #[derive(Debug, Args)]
+struct PlanArgs {
+    #[command(flatten)]
+    title: TitleArgs,
+    /// Encode a few samples on the fleet, and say how large the files will be
+    #[arg(long)]
+    estimate: bool,
+}
+
+#[derive(Debug, Default, Args)]
+pub(crate) struct AimArgs {
+    /// Find the CRF of each title from samples, so that they reach this score. One CRF goes for
+    /// all of its files
+    #[arg(long, value_name = "SCORE", value_parser = score)]
+    pub vmaf: Option<f64>,
+    /// Take a higher CRF than --vmaf needs when a file would be larger, such as 2G
+    #[arg(long, value_name = "SIZE", requires = "vmaf", value_parser = size)]
+    pub max_size: Option<u64>,
+}
+
+fn score(text: &str) -> Result<f64, String> {
+    let score = text.parse().ok();
+    score
+        .filter(|score| (50.0..100.0).contains(score))
+        .ok_or_else(|| "a VMAF score from 50 to below 100".into())
+}
+
+/// `1.5G` or `1.5GiB`, and `1.5GB` with thousands.
+fn size(text: &str) -> Result<u64, String> {
+    let split = text
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+        .len();
+    let (number, unit) = text.split_at(split);
+    let unit = unit.to_ascii_uppercase();
+    let (letter, step) = match unit.strip_suffix("IB") {
+        Some(letter) => (letter, 1024.0),
+        None => match unit.strip_suffix('B') {
+            Some(letter) => (letter, 1000.0),
+            None => (unit.as_str(), 1024.0),
+        },
+    };
+    let power = ["", "K", "M", "G", "T"].iter().position(|l| *l == letter);
+    let number: Option<f64> = number
+        .parse()
+        .ok()
+        .filter(|n: &f64| n.is_finite() && *n > 0.0);
+    match (number, power) {
+        (Some(number), Some(power)) => Ok((number * f64::powi(step, power as i32)) as u64),
+        _ => Err("a size such as 2G or 700M".into()),
+    }
+}
+
+#[derive(Debug, Args)]
 struct JobAddArgs {
     #[command(flatten)]
     title: TitleArgs,
+    #[command(flatten)]
+    aim: AimArgs,
     #[command(flatten)]
     replace: ReplaceArgs,
 }
@@ -306,14 +362,16 @@ pub fn main() -> Result<i32> {
         socket: cli.socket,
     };
     match cli.command {
-        Command::Plan(args) => crate::title::plan(&env, &args),
-        Command::Add(args) => crate::title::add(&env, &args.title, &args.replace, Some(&args)),
+        Command::Plan(args) => crate::title::plan(&env, &args.title, args.estimate),
+        Command::Add(args) => {
+            crate::title::add(&env, &args.title, &args.replace, &args.aim, Some(&args))
+        }
         Command::Migrate(args) => crate::migrate::run(&args),
         Command::Queue(args) => crate::queue::run(&env, args),
         Command::Events(args) => crate::events::run(&env, args),
         Command::Monitor(args) => crate::monitor::run(&env, args),
         Command::Job(JobCommand::Add(args)) => {
-            crate::title::add(&env, &args.title, &args.replace, None)
+            crate::title::add(&env, &args.title, &args.replace, &args.aim, None)
         }
         Command::Job(JobCommand::List { json }) => crate::show::list(&env, json),
         Command::Job(JobCommand::Show { job, json }) => crate::show::show(&env, job, json),
@@ -347,6 +405,7 @@ pub fn main() -> Result<i32> {
         Command::Fleet(args) => crate::fleet::fleet(&env, args),
         Command::Verify(args) => crate::verify::run(&env, &args),
         Command::Redo(command) => crate::redo::run(&env, command),
+        Command::Compare(args) => crate::compare::run(&env, &args),
         Command::Report(args) => crate::report::run(&env, &args),
         Command::Ledger(command) => crate::ledger::run(&env, command),
         Command::Doctor(args) => crate::doctor::run(&env, args),

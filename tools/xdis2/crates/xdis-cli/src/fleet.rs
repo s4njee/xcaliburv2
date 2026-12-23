@@ -294,6 +294,65 @@ fn ensure_coordinator(env: &Env, args: &RunArgs) -> Result<Client> {
     )
 }
 
+/// Makes sure that a coordinator runs.
+pub(crate) fn start(env: &Env) -> Result<()> {
+    let args = RunArgs {
+        job: 0,
+        local: false,
+        slots: 2,
+        min_free_mib: 2048,
+        scratch: None,
+        every: 15,
+        progress: None,
+    };
+    ensure_coordinator(env, &args).map(drop)
+}
+
+/// The error of a job that [`follow`] was told to stop.
+pub(crate) const STOPPED: &str = "it was stopped";
+
+/// Runs a job on the fleet to its end, saying nothing.
+pub(crate) fn follow(env: &Env, job: i64, stop: &dyn Fn() -> bool) -> Result<()> {
+    let Client { mut output, input } = Client::connect(&env.socket())?;
+    xdis_wire::write(&mut output, &FleetRequest::Attach { job })?;
+    let (send, receive) = mpsc::sync_channel(4);
+    let mut input = input;
+    std::thread::spawn(move || {
+        while let Ok(Some(message)) = xdis_wire::read(&mut input) {
+            if send.send(message).is_err() {
+                return;
+            }
+        }
+    });
+    let mut heartbeat = Instant::now();
+    let mut stopped: Option<Instant> = None;
+    loop {
+        if heartbeat.elapsed() >= Duration::from_secs(2) {
+            xdis_wire::write(&mut output, &FleetRequest::Heartbeat { job })?;
+            heartbeat = Instant::now();
+        }
+        if stop() && stopped.is_none() {
+            xdis_wire::write(&mut output, &FleetRequest::Stop { job })?;
+            stopped = Some(Instant::now());
+        }
+        ensure!(
+            stopped.is_none_or(|at| at.elapsed() < Duration::from_secs(3)),
+            STOPPED
+        );
+        match receive.recv_timeout(Duration::from_millis(200)) {
+            Ok(FleetReply::Published { .. }) => return Ok(()),
+            Ok(FleetReply::Finished { message, .. } | FleetReply::Error { message, .. }) => {
+                if stopped.is_some() {
+                    bail!(STOPPED);
+                }
+                bail!("job {job}: {message}");
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("the coordinator went away"),
+            _ => {}
+        }
+    }
+}
+
 pub(crate) fn run_job(env: &Env, args: RunArgs) -> Result<i32> {
     let mut events = matches!(args.progress, Some(ProgressFormat::Json))
         .then(|| Events::stderr("xdis2", env!("CARGO_PKG_VERSION")));

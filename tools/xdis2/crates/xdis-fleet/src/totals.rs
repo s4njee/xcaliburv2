@@ -70,6 +70,7 @@ mod tests {
                 frames: 40,
                 total_frames: 100,
                 fps: 5.0,
+                oversize: None,
             },
             xq_id: None,
             xq_state: None,

@@ -647,6 +647,9 @@ pub struct JobView {
     pub frames: u64,
     pub total_frames: u64,
     pub fps: f64,
+    /// How many times the usual size of its title it comes to, when that is much.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oversize: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -169,6 +169,9 @@ xdis2 monitor
 | Encode fewer or more pieces at once | `xdis2 fleet slots workstation1=2` |
 | Send a machine whole sources, not pieces | `xdis2 fleet set workstation1 staging=whole` |
 | Go back to the settings in `hosts.toml` | `xdis2 fleet reset workstation1` |
+| Choose a quality and film grain by eye | `xdis2 compare FILE --crf 16,20,24,28 --film-grain 0,8` (`--save tv` keeps the choice in a profile) |
+| Hear how large a season will be, before it starts | `xdis2 plan --estimate …` |
+| Aim for a quality, and let xdis2 find the CRF | `xdis2 add … --vmaf 94` (`--max-size 2G` limits each file) |
 | See subtitle lines that may be read wrongly, with their pictures | `xdis2 job doubts JOB --html > doubts.html` |
 | Put a subtitle line right | `xdis2 job correct JOB 0:12:03.5 "First row" "Second row"`, then `xdis2 redo subtitles JOB` |
 | Read picture subtitles of finished files again | `xdis2 redo subtitles TITLE` (nothing is encoded) |

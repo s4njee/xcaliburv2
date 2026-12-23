@@ -842,3 +842,35 @@ fn a_report_has_what_was_added_up_and_what_failed() {
     assert_eq!(changes.len(), 2);
     assert_eq!(changes[1].before.as_deref(), Some("8.0"));
 }
+
+#[test]
+fn an_episode_much_larger_than_the_others_is_found() {
+    let (_dir, mut s) = store();
+    let t = s.add_title("T", "q", None).unwrap();
+    let add = |s: &mut Store, n: usize, sizes: [u64; 2]| {
+        let output = format!("/o/{n}.mkv");
+        let job = s.add_job(t, &spec(&output), &output, &output).unwrap().id();
+        s.ensure_tasks(job, &[encode(0), encode(1)]).unwrap();
+        for (task, size) in s.tasks(job).unwrap().iter().zip(sizes) {
+            let epoch = s.lease(task.id, "freya").unwrap();
+            s.started(task.id, epoch).unwrap();
+            let chunk = Artifact {
+                host: "freya".into(),
+                path: "/s/chunk.mkv".into(),
+                size,
+                xxh3: "ab".into(),
+            };
+            s.return_verified(task.id, epoch, Some(&chunk)).unwrap();
+        }
+        job
+    };
+    let first = add(&mut s, 1, [100, 100]);
+    let big = add(&mut s, 2, [110, 500]);
+    assert_eq!(s.oversize(big).unwrap(), None, "one other says little");
+    add(&mut s, 3, [90, 120]);
+    let over = s.oversize(big).unwrap().unwrap();
+    assert!((2.8..3.1).contains(&over.times), "{over:?}");
+    assert_eq!(over.chunks.len(), 1);
+    assert_eq!(over.chunks[0].0, 1);
+    assert_eq!(s.oversize(first).unwrap(), None);
+}

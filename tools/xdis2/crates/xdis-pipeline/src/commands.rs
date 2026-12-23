@@ -105,11 +105,12 @@ pub fn keyframes(tools: &ResolvedTools, source: &Path, intervals: &[(f64, f64)])
 pub const CUT_PAST: f64 = 0.2;
 
 /// A chunk's piece: the video stream copied from the keyframe at `cut.from` to just before the
-/// one at `cut.to` (G27). Nothing else of the source: no audio, subtitles, chapters or tags.
+/// one at `cut.to` (G27), with `more` options for the output. Nothing else of the source: no audio, subtitles, chapters or tags.
 pub fn cut(
     tools: &ResolvedTools,
     source: &Path,
     cut: &xdis_core::piece::Cut,
+    more: &[&str],
     out: &Path,
 ) -> Command {
     let mut c = Command::new(&tools.ffmpeg);
@@ -139,7 +140,7 @@ pub fn cut(
         "-map_chapters",
         "-1",
     ]);
-    c.args(["-f", "matroska"]).arg(out);
+    c.args(more).args(["-f", "matroska"]).arg(out);
     c
 }
 

@@ -398,6 +398,10 @@ impl Screen<'_> {
         if let Some(episode) = episode(job) {
             head.push_str(&format!("  {}", clean(&episode)));
         }
+        // Before the title, which is cut where there is no room.
+        if let Some(times) = job.view.oversize {
+            head.push_str(&format!("  LARGE {times:.1}x"));
+        }
         let head = format!("{head}  {}", job.view.title);
         let room = width.saturating_sub(state.len() + 2);
         Line::from(vec![

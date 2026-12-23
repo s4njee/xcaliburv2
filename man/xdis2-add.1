@@ -8,7 +8,7 @@ xdis2\-add \- Plan and submit every file of a title to xq
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxdis2 add\fR [\fB\-\-config\fR] [\fB\-o\fR|\fB\-\-output\fR] [\fB\-\-db\fR] [\fB\-p\fR|\fB\-\-profile\fR] [\fB\-\-name\fR] [\fB\-\-socket\fR] [\fB\-q\fR|\fB\-\-queue\fR] [\fB\-\-json\fR] [\fB\-\-replace\fR] [\fB\-\-keep\-old\fR] [\fB\-\-priority\fR] [\fB\-\-after\fR] [\fB\-\-at\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIRECIPE|PATH\fR> 
+\fBxdis2 add\fR [\fB\-\-config\fR] [\fB\-o\fR|\fB\-\-output\fR] [\fB\-\-db\fR] [\fB\-p\fR|\fB\-\-profile\fR] [\fB\-\-name\fR] [\fB\-\-socket\fR] [\fB\-q\fR|\fB\-\-queue\fR] [\fB\-\-json\fR] [\fB\-\-vmaf\fR] [\fB\-\-max\-size\fR] [\fB\-\-replace\fR] [\fB\-\-keep\-old\fR] [\fB\-\-priority\fR] [\fB\-\-after\fR] [\fB\-\-at\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIRECIPE|PATH\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -40,6 +40,12 @@ The queue, whose profile applies when none is given
 .TP
 \fB\-\-json\fR
 One JSON object per file
+.TP
+\fB\-\-vmaf\fR \fI<SCORE>\fR
+Find the CRF of each title from samples, so that they reach this score. One CRF goes for all of its files
+.TP
+\fB\-\-max\-size\fR \fI<SIZE>\fR
+Take a higher CRF than \-\-vmaf needs when a file would be larger, such as 2G
 .TP
 \fB\-\-replace\fR
 Encode files that xdis2 published once more, with other settings. The new file takes the old one\*(Aqs name when it is done and checked, and the old one goes to the trash

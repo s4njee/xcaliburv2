@@ -71,6 +71,48 @@ impl Coordinator {
         Ok(())
     }
 
+    /// Marks a job that comes out much larger than its title's others, and says once which of its
+    /// chunks are to blame.
+    pub(super) fn judge_size(&mut self, job: i64) -> Result<()> {
+        const NAMED: usize = 5;
+        let decision = self.store.job(job)?.spec.decision;
+        // Samples are each their own scene.
+        if decision.chunks.len() < 2 {
+            return Ok(());
+        }
+        let Some(over) = self.store.oversize(job)? else {
+            self.oversize.remove(&job);
+            return Ok(());
+        };
+        // In tenths, so that each chunk is not an update for the monitors.
+        let times = (over.times * 10.0).round() / 10.0;
+        if self.oversize.insert(job, times).is_some() {
+            return Ok(());
+        }
+        let named: Vec<_> = over
+            .chunks
+            .iter()
+            .take(NAMED)
+            .filter_map(|(n, times)| {
+                let chunk = decision.chunks.iter().find(|chunk| chunk.index == *n)?;
+                let at = decision.rate.seconds(chunk.start) as u64;
+                let (h, m, s) = (at / 3600, at / 60 % 60, at % 60);
+                Some(format!("{n} at {h}:{m:02}:{s:02} ({times:.1}x)"))
+            })
+            .collect();
+        let more = match over.chunks.len().saturating_sub(NAMED) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let message = format!(
+            "comes to {times:.1} times the size of the title's others; the large chunks are {}{more}",
+            named.join(", ")
+        );
+        self.store
+            .event("log", Some(job), &json!({"message": message}))?;
+        Ok(())
+    }
+
     pub(super) fn tick_concerns(&mut self) -> Result<()> {
         if let Some(measuring) = &self.concerns.measuring {
             match measuring.try_recv() {

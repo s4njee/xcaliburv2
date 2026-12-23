@@ -5,6 +5,15 @@ use xdis_core::{FailureClass, TaskKind, settings::Video};
 
 use crate::{Result, Store, now_ms, parse};
 
+/// A job that is larger than the others of its title.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Oversize {
+    /// How many times the usual size.
+    pub times: f64,
+    /// The chunks to blame by their number, with the same for each. The worst is first.
+    pub chunks: Vec<(u32, f64)>,
+}
+
 /// What a host spent on a job beside its tasks' own times.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Used {
@@ -223,6 +232,71 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether a job comes out much larger than its title's others, going by the encoded chunks
+    /// and the bytes for each frame in them. It must have a quarter of its picture, and two others
+    /// with the same quality and size must have that too.
+    pub fn oversize(&self, job: i64) -> Result<Option<Oversize>> {
+        /// Seasons differ by less.
+        const MUCH: f64 = 1.6;
+        let mut query = self.conn.prepare_cached(
+            "SELECT j.id, SUM(a.size) * 1.0 / SUM(t.frames)
+             FROM jobs own JOIN jobs j ON j.title = own.title
+                AND (j.id = own.id OR j.state NOT IN ('failed', 'stopped', 'withdrawn'))
+                AND json_extract(j.spec, '$.settings.video.crf')
+                    = json_extract(own.spec, '$.settings.video.crf')
+                AND json_extract(j.spec, '$.decision.width')
+                    = json_extract(own.spec, '$.decision.width')
+             JOIN tasks t ON t.job = j.id AND t.kind = 'encode' AND t.state = 'verified'
+             JOIN artifacts a ON a.task = t.id
+             WHERE own.id = ?1
+             GROUP BY j.id
+             HAVING SUM(t.frames) * 4 >= json_extract(j.spec, '$.decision.frames')",
+        )?;
+        let sizes: Vec<(i64, f64)> = query
+            .query_map([job], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let Some(own) = sizes
+            .iter()
+            .find(|(id, _)| *id == job)
+            .map(|(_, size)| *size)
+        else {
+            return Ok(None);
+        };
+        let mut others: Vec<_> = sizes
+            .iter()
+            .filter(|(id, _)| *id != job)
+            .map(|(_, size)| *size)
+            .collect();
+        others.sort_by(f64::total_cmp);
+        if others.len() < 2 {
+            return Ok(None);
+        }
+        // The larger of the two in the middle.
+        let usual = others[others.len() / 2];
+        if usual <= 0.0 || own < usual * MUCH {
+            return Ok(None);
+        }
+        let mut query = self.conn.prepare_cached(
+            "SELECT t.ordinal, a.size, t.frames FROM tasks t JOIN artifacts a ON a.task = t.id
+             WHERE t.job = ?1 AND t.kind = 'encode' AND t.state = 'verified' AND t.frames > 0",
+        )?;
+        let mut chunks: Vec<(u32, i64, f64)> = query
+            .query_map([job], |r| {
+                let (size, frames): (i64, i64) = (r.get(1)?, r.get(2)?);
+                Ok((r.get(0)?, size, size as f64 / frames as f64 / usual))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        // First those that add the most bytes, not a short one that is odd.
+        chunks.retain(|(_, _, times)| *times >= MUCH);
+        let extra = |(_, size, times): &(u32, i64, f64)| *size as f64 * (1.0 - 1.0 / times);
+        chunks.sort_by(|a, b| extra(b).total_cmp(&extra(a)));
+        let chunks = chunks.into_iter().map(|(n, _, times)| (n, times));
+        Ok(Some(Oversize {
+            times: own / usual,
+            chunks: chunks.collect(),
+        }))
     }
 
     /// Remembers what a host works with, when it is not what it was.

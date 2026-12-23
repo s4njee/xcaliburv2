@@ -44,9 +44,31 @@ _arguments "${_arguments_options[@]}" : \
 '--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
 '--json[One JSON object per file]' \
+'--estimate[Encode a few samples on the fleet, and say how large the files will be]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '*::inputs -- Recipe files (.toml), or video files and folders:_files' \
+&& ret=0
+;;
+(compare)
+_arguments "${_arguments_options[@]}" : \
+'*--crf=[The qualities to try; lower is better and larger \[default\: the profile'\''s, and 6 each way\]]:N,N:_default' \
+'*--film-grain=[The amounts of film grain to try \[default\: the profile'\''s\]]:N,N:_default' \
+'-p+[The profile that everything else comes from]:PROFILE:_default' \
+'--profile=[The profile that everything else comes from]:PROFILE:_default' \
+'-q+[The queue, whose profile applies when none is given]:QUEUE:_default' \
+'--queue=[The queue, whose profile applies when none is given]:QUEUE:_default' \
+'-o+[The folder for the samples to look at \[default\: the file'\''s name with -compare, here\]]:DIR:_files' \
+'--output=[The folder for the samples to look at \[default\: the file'\''s name with -compare, here\]]:DIR:_files' \
+'--seconds=[The length of each sample in seconds]:SECONDS:_default' \
+'--save=[Ask which one is best, and write it into this profile of the settings file]:PROFILE:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'(--save)--json[One JSON object per setting]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':file -- The video file to take samples from:_files' \
 && ret=0
 ;;
 (add)
@@ -58,6 +80,8 @@ _arguments "${_arguments_options[@]}" : \
 '--name=[The title'\''s name \[default\: the recipe'\''s, or the first input'\''s name\]]:NAME:_default' \
 '-q+[The queue, whose profile applies when none is given]:QUEUE:_default' \
 '--queue=[The queue, whose profile applies when none is given]:QUEUE:_default' \
+'--vmaf=[Find the CRF of each title from samples, so that they reach this score. One CRF goes for all of its files]:SCORE:_default' \
+'--max-size=[Take a higher CRF than --vmaf needs when a file would be larger, such as 2G]:SIZE:_default' \
 '--keep-old=[The folder for the old files, instead of the trash]:DIR:_files' \
 '--priority=[xq job priority within the group]:PRIORITY:_default' \
 '*--after=[Wait for these xq job references to succeed]:JOB:_default' \
@@ -273,6 +297,8 @@ _arguments "${_arguments_options[@]}" : \
 '--name=[The title'\''s name \[default\: the recipe'\''s, or the first input'\''s name\]]:NAME:_default' \
 '-q+[The queue, whose profile applies when none is given]:QUEUE:_default' \
 '--queue=[The queue, whose profile applies when none is given]:QUEUE:_default' \
+'--vmaf=[Find the CRF of each title from samples, so that they reach this score. One CRF goes for all of its files]:SCORE:_default' \
+'--max-size=[Take a higher CRF than --vmaf needs when a file would be larger, such as 2G]:SIZE:_default' \
 '--keep-old=[The folder for the old files, instead of the trash]:DIR:_files' \
 '--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
 '--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
@@ -1131,6 +1157,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(compare)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (add)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1456,6 +1486,7 @@ esac
 _xdis2_commands() {
     local commands; commands=(
 'plan:List what a title would make, one line per file, without adding or running anything' \
+'compare:Encode samples of a file with several settings, to choose one' \
 'add:Plan and submit every file of a title to xq' \
 'migrate:Turn a legacy runner'\''s job.json into a recipe of the episodes it has not published' \
 'queue:Show queues or change their policies' \
@@ -1491,6 +1522,11 @@ _xdis2__subcmd__agent_commands() {
 _xdis2__subcmd__agent-worker_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 agent-worker commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__compare_commands] )) ||
+_xdis2__subcmd__compare_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 compare commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__daemon_commands] )) ||
 _xdis2__subcmd__daemon_commands() {
@@ -1650,6 +1686,7 @@ _xdis2__subcmd__fleet__subcmd__upgrade_commands() {
 _xdis2__subcmd__help_commands() {
     local commands; commands=(
 'plan:List what a title would make, one line per file, without adding or running anything' \
+'compare:Encode samples of a file with several settings, to choose one' \
 'add:Plan and submit every file of a title to xq' \
 'migrate:Turn a legacy runner'\''s job.json into a recipe of the episodes it has not published' \
 'queue:Show queues or change their policies' \
@@ -1685,6 +1722,11 @@ _xdis2__subcmd__help__subcmd__agent_commands() {
 _xdis2__subcmd__help__subcmd__agent-worker_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 help agent-worker commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__compare_commands] )) ||
+_xdis2__subcmd__help__subcmd__compare_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help compare commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__help__subcmd__daemon_commands] )) ||
 _xdis2__subcmd__help__subcmd__daemon_commands() {

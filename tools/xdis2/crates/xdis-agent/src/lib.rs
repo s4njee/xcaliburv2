@@ -321,7 +321,7 @@ impl Agent {
         std::fs::create_dir_all(dest.parent().unwrap()).map_err(process::io_failed)?;
         let part = Layout::partial(&dest);
         process::run(
-            &mut commands::cut(&self.tools, &spec.source, &cut, &part),
+            &mut commands::cut(&self.tools, &spec.source, &cut, &[], &part),
             &log,
             cancel,
             |_| {},

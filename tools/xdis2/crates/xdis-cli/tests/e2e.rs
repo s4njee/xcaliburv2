@@ -3629,6 +3629,128 @@ fn subtitles_are_read_again_without_an_encode() {
     assert!(f.fixture.run(&["verify"], &[]).status.success());
 }
 
+/// G19.1: samples of one file with several settings, on the whole fleet. The table says what each
+/// setting does, the choice goes into the settings file, and the ledger is left without the jobs.
+#[test]
+fn settings_are_compared_on_samples() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let _daemon = f.daemon();
+    let source = root.join("library").join(EPISODE);
+    let out = root.join("looks");
+    let compare = |more: &[&str]| {
+        let mut command = f.command(&["compare", "-p", "test", "--seconds", "2"]);
+        command.env("XDG_CACHE_HOME", root.join("cache"));
+        command.args(more).arg("-o").arg(&out).arg(&source);
+        command
+    };
+    let mut asked = compare(&["--crf", "20,40", "--film-grain", "8", "--save", "best"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut asked.stdin.take().unwrap(), b"2\n").unwrap();
+    let told = asked.wait_with_output().unwrap();
+    let text = String::from_utf8(told.stdout.clone()).unwrap();
+    assert_eq!(
+        told.status.code(),
+        Some(0),
+        "{text}{}{}",
+        err(&told),
+        f.diagnostics()
+    );
+    assert!(text.contains(" 95.0 ") && text.contains(" 90.0 "), "{text}");
+    assert!(text.contains("choose the grain with your eyes"), "{text}");
+    let config = xdis_core::Config::load(&root.join("xdis2.toml")).unwrap();
+    let video = config.settings(Some("best"), None).unwrap().video;
+    assert_eq!((video.crf, video.chunk_seconds), (40, 5));
+    assert_eq!(
+        video.svt_av1_params.as_deref(),
+        Some("keyint=10s:film-grain=8")
+    );
+
+    let files: Vec<_> = std::fs::read_dir(&out).unwrap().collect();
+    assert_eq!(files.len(), 4);
+    let dark = std::fs::read_to_string(out.join("1-dark.mkv")).unwrap();
+    let dark: Value = serde_json::from_str(&dark).unwrap();
+    assert_eq!(dark["chapters"].as_array().unwrap().len(), 2);
+    assert_eq!(dark["chapters"][0]["tags"]["title"], "CRF 20, film grain 8");
+    let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let samples = store.jobs(None).unwrap();
+    let samples: Vec<_> = samples
+        .iter()
+        .filter(|job| job.queue == "samples")
+        .collect();
+    assert_eq!(samples.len(), 8);
+    for job in samples {
+        assert_eq!(job.state, xdis_core::JobState::Withdrawn);
+    }
+    assert_eq!(
+        std::fs::read_dir(root.join("cache/xcalibur/xdis2"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+/// G19.2 and G19.3: samples say how large a title will be, and find the CRF for a score. A later
+/// file of the title gets the same one without a new search.
+#[test]
+fn a_title_is_estimated_and_aimed_at_a_score() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let _daemon = f.daemon();
+    let library = root.join("library");
+    let run = |args: &[&str]| {
+        let mut command = f.command(args);
+        command.env("XDG_CACHE_HOME", root.join("cache"));
+        let done = command
+            .args(["-p", "test", "-o"])
+            .arg(root.join("aimed"))
+            .arg(&library)
+            .output()
+            .unwrap();
+        assert_eq!(
+            done.status.code(),
+            Some(0),
+            "{}{}",
+            err(&done),
+            f.diagnostics()
+        );
+        (
+            String::from_utf8(done.stdout.clone()).unwrap(),
+            err(&done).to_string(),
+        )
+    };
+    let (told, _) = run(&["plan", "--estimate"]);
+    assert!(
+        told.contains("expected: ") && told.contains(" together"),
+        "{told}"
+    );
+    assert!(!root.join("aimed").exists());
+
+    // The stand-in encoder has 100 - crf / 4.
+    let (_, said) = run(&["job", "add", "--vmaf", "92.6"]);
+    assert!(said.contains("CRF 29, VMAF 92.8"), "{said}");
+    let crf = || {
+        let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+        let jobs = store.jobs(None).unwrap();
+        let mine = jobs
+            .iter()
+            .filter(|job| job.spec.output.starts_with(root.join("aimed")));
+        mine.map(|job| job.spec.settings.video.crf)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(crf(), [29]);
+    let (_, said) = run(&["job", "add", "--vmaf", "92.6"]);
+    assert!(said.contains("CRF 29, as job"), "{said}");
+    assert_eq!(crf(), [29]);
+
+    let mut small = f.command(&["job", "add", "--max-size", "1M"]);
+    assert_eq!(small.arg(&library).output().unwrap().status.code(), Some(2));
+}
+
 /// G25.4: a limit in hosts.toml slows a source on its way to a worker, and lifting it counts for
 /// the copy that runs. At 64 KiB a second this one would need more than a minute.
 #[test]

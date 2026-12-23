@@ -19,12 +19,14 @@ use xdis_store::{JobRow, Store};
 use xq::ledger::{Group, Job, NewJob, Retry, State, Why};
 use xq::proto::{Request, Response};
 
-use crate::cli::{Env, ReplaceArgs, TitleArgs};
+use crate::cli::{AimArgs, Env, ReplaceArgs, TitleArgs};
 
 #[derive(Debug, Args)]
 pub(crate) struct AddArgs {
     #[command(flatten)]
     pub title: TitleArgs,
+    #[command(flatten)]
+    pub aim: AimArgs,
     #[command(flatten)]
     pub replace: ReplaceArgs,
     /// xq job priority within the group
@@ -43,6 +45,7 @@ impl AddArgs {
     pub fn plain(title: TitleArgs) -> Self {
         Self {
             title,
+            aim: AimArgs::default(),
             replace: ReplaceArgs {
                 replace: false,
                 keep_old: None,

@@ -3,7 +3,9 @@
 //! intent.
 
 mod agent;
+mod bench;
 mod cli;
+mod compare;
 mod doctor;
 mod doubts;
 mod events;

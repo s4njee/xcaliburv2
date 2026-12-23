@@ -427,28 +427,34 @@ yield = true
 **P1 · L.** Picking a quality and a grain setting for a show takes a whole test queue today: add the same episode
 several times with other settings, wait, and compare by hand.
 
-**G19.1 Compare settings on samples.** P1 · M
+**G19.1 Compare settings on samples.** P1 · M · **built** 2026-12-23
 
 ```bash
 xdis2 compare "My.Show.S01E01.mkv" --crf 16,20,24,28 --film-grain 0,8
 ```
 
 - AC: it picks a few short samples (dark, bright, moving, grainy) and encodes them on the whole fleet, ahead of the
-  queue.
+  queue. *Built:* 40 places are looked at, and the four samples go to a queue `samples` with the highest priority.
+  Their jobs leave the queue afterwards.
 - AC: a table per setting: size of the whole episode (estimated), VMAF, speed. And files with the versions one after
-  another, to look at.
+  another, to look at. *Built:* one file per sample, with a chapter for each setting.
 - AC: it says that VMAF punishes added grain, so grain settings are for your eyes.
-- AC: `--save tv` writes the one you choose into a profile.
+- AC: `--save tv` writes the one you choose into a profile. *Built:* it asks for the row, and leaves the rest of the
+  settings file as it was.
+- Tested with stand-in tools only. A real source and real encoders have not been through it.
 
-**G19.2 Say how big it will be.** P1 · S
+**G19.2 Say how big it will be.** P1 · S · **built** 2026-12-23
 *As the owner, I want to hear about a 4 GB episode before the season is done.*
 - AC: `plan --estimate` encodes a few samples and gives the size of the season, with a margin.
+  *Built:* twelve samples from up to four files.
 - AC: while a season runs, an episode that is much larger than the others is marked in the monitor, and the log says
-  which chunks are to blame.
+  which chunks are to blame. *Built:* `LARGE 2.3x` from 1.6 times the bytes per frame of the title's others, once a
+  quarter of the episode is encoded and two others are that far.
 
-**G19.3 Aim for a quality, not a number.** P2 · L
+**G19.3 Aim for a quality, not a number.** P2 · L · **built** 2026-12-23
 - plan.md's G11.2: the CRF is found for each title from samples so that it reaches a VMAF score.
 - AC: one value per episode, so that every chunk still has the same setting. A limit for the size can be given too.
+  *Built:* `add --vmaf 94 --max-size 2G` finds one CRF for the title, and files added to it later get the same.
 
 ---
 

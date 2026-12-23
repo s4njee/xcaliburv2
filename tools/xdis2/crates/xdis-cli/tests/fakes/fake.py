@@ -184,6 +184,19 @@ def ffmpeg(args):
     if value(args, "-c:v") == "libsvtav1" and value(args, "-f") == "null":
         print("Svt[info]: SVT [version]:\tSVT-AV1 Encoder Lib v9.9-fake", file=sys.stderr)
         return
+    if "metadata=print" in (value(args, "-vf") or ""):
+        # The picture gets brighter, and is the most restless and grainy in the middle.
+        at = float(value(args, "-ss"))
+        near = 100 - abs(at - 15)
+        for key, n in {"YAVG": 30 + at, "YDIF": near, "YBITDEPTH": 8, "TOUT": near / 100}.items():
+            print(f"lavfi.signalstats.{key}={n}")
+        return
+    if "libvmaf" in (value(args, "-lavfi") or ""):
+        video, reference = load(inputs[0])["streams"][0], y4m(sys.stdin.buffer.read())
+        if video["packets"] != reference["frames"]:
+            die(f"{video['packets']} frames against {reference['frames']}")
+        print(f"[Parsed_libvmaf_4 @ 0x1] VMAF score: {100 - video['test_crf'] / 4}", file=sys.stderr)
+        return
     if value(args, "-f") == "streamhash":
         for i, s in enumerate(load(inputs[0])["streams"]):
             if s["codec_type"] in ("video", "audio"):
@@ -218,7 +231,7 @@ def ffmpeg(args):
     if value(args, "-f") == "sup":
         save(out, {"pgs": value(args, "-map")})
         return
-    if "-map_chapters" in args:
+    if value(args, "-map_chapters") == "1":
         return mux(args, inputs, out)
     if value(args, "-f") == "matroska" and value(args, "-map") == "0:v:0":
         return cut(args, inputs[0], out)
@@ -236,6 +249,9 @@ def encode(args, out):
     video = {
         "codec_type": "video", "codec_name": "av1", "pix_fmt": value(args, "-pix_fmt"),
         "packets": stream["frames"], "start_time": "0.000000", "avg_frame_rate": stream["rate"],
+        "test_crf": int(value(args, "-crf")),
+        # A frame takes less with a higher CRF.
+        "test_data": "x" * (stream["frames"] * (64 - int(value(args, "-crf"))) // 8),
     }
     video.update(colours(args))
     side = side_data(args)
@@ -372,7 +388,11 @@ def mux(args, inputs, out):
         of[int(n)]["tags"] = dict(of[int(n)].get("tags", {}), **{key: text})
     log("mux")
     progress(video["packets"], 100, video["avg_frame_rate"])
-    chapters = load(inputs[1]).get("chapters", []) if value(args, "-map_chapters") == "1" else []
+    if inputs[1].endswith(".ffmeta"):
+        titles = re.findall("title=(.*)", Path(inputs[1]).read_text())
+        chapters = [{"tags": {"title": title}} for title in titles]
+    else:
+        chapters = load(inputs[1]).get("chapters", []) if value(args, "-map_chapters") == "1" else []
     save(out, {"streams": streams, "chapters": chapters})
 
 

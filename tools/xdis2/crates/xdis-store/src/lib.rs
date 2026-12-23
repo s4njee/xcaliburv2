@@ -27,7 +27,7 @@ pub use fleet::{
 };
 pub use notifications::HostSpeed;
 pub use queues::{EncodedJob, LegacyPublication, NewFile, SubmissionBuilder};
-pub use report::{Encoded, FailedTask, HostChange, TaskTimes, Usage, Used};
+pub use report::{Encoded, FailedTask, HostChange, Oversize, TaskTimes, Usage, Used};
 pub use xdis_ledger::format_utc_ms;
 
 #[derive(Debug, thiserror::Error)]

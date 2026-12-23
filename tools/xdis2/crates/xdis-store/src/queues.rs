@@ -287,6 +287,22 @@ impl Store {
         Ok(())
     }
 
+    /// Takes jobs that were only a try out of the way, with whatever they published. One that is
+    /// still at work stays.
+    pub fn discard(&mut self, jobs: &[i64]) -> Result<()> {
+        let tx = self.write()?;
+        for job in jobs {
+            tx.execute(
+                "UPDATE jobs SET state = 'withdrawn', error = 'a sample',
+                        ended_ms = COALESCE(ended_ms, ?2)
+                 WHERE id = ?1 AND state NOT IN ('open', 'muxing')",
+                params![job, now_ms()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn withdraw_queued(&mut self, job: i64) -> Result<bool> {
         let tx = self.write()?;
         let changed = tx.execute(
