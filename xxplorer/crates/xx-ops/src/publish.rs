@@ -198,7 +198,14 @@ mod tests {
         let place = Place::new();
         place.publish(crash).unwrap_err();
         assert_eq!(place.film(), b"");
-        assert_eq!(place.finish(), 1);
+        // Another test starting a program can hold a copy of the note's lock for a moment.
+        let done = (0..200).any(|_| {
+            place.finish() == 1 || {
+                std::thread::sleep(Duration::from_millis(10));
+                false
+            }
+        });
+        assert!(done);
         assert_eq!(place.film(), b"complete");
         assert!(!place.stage().exists());
         assert_eq!(place.finish(), 0);

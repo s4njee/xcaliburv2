@@ -1001,8 +1001,8 @@ pub(crate) fn image_command(
     control: &JobControl,
 ) -> Result<PreparedImage> {
     if tools.native_images() {
-        // A Mac without libvips (MAC-Z5). Its helper draws no previews.
-        ensure!(viewport.is_none(), "Previews need libvips");
+        // A Mac without libvips (MAC-Z5). Its helper can't cut out a part.
+        ensure!(viewport.is_none(), "Zooming in needs libvips; choose Fit");
         crate::whole::check(source)?;
         return crate::apple::image_command(tools, image, source, encoded);
     }

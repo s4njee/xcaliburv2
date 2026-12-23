@@ -275,6 +275,35 @@ pub(crate) fn image_command(
     })
 }
 
+/// Draw `before.png` and `after.png` from `input` and `encoded` in `stage`, no larger than
+/// `edge`, for the comparison.
+pub(crate) fn display_images(
+    tools: &crate::Tools,
+    stage: &Path,
+    encoded: &str,
+    edge: u32,
+    control: &JobControl,
+) -> Result<()> {
+    let helper = tools
+        .imageio
+        .as_ref()
+        .context("The ImageIO helper is missing")?;
+    for (from, to) in [("input", "before.png"), (encoded, "after.png")] {
+        let mut command = Command::new(helper);
+        command
+            .current_dir(stage)
+            .args(["--in", from, "--out", to, "--format", "png", "--longest"])
+            .arg(edge.to_string());
+        crate::preview::run_step(
+            &mut command,
+            control,
+            Deadline::Wall(Duration::from_secs(15)),
+            "Preview failed",
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
