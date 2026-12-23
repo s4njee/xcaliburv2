@@ -38,6 +38,8 @@ struct Rule {
     sides: u8,
     prefix: u8,
     modifiers: Vec<u8>,
+    /// The directory whose merge file has this rule, if the pattern is anchored there.
+    dir: Vec<u8>,
     merged: Option<Box<FilterList>>,
     merge: bool,
     cvs: bool,
@@ -256,6 +258,14 @@ fn wildmatch(pat: &[u8], text: &[u8], mut where_: i32) -> bool {
 /// Whether `path` (or, for an xattr rule, a name) is matched by `rule`'s pattern, ignoring
 /// `dir_only` and negation.
 fn rule_matches(rule: &Rule, path: &[u8], is_dir: bool) -> bool {
+    let path = match path.strip_prefix(&rule.dir[..]) {
+        Some(inside) if !rule.dir.is_empty() => match inside.strip_prefix(b"/") {
+            Some(inside) => inside,
+            None => return false,
+        },
+        Some(path) => path,
+        None => return false,
+    };
     let base = path.iter().rposition(|&c| c == b'/').map_or(path, |at| &path[at + 1..]);
     let pat = &rule.pat[..];
     match rule.kind {
@@ -482,6 +492,7 @@ impl FilterList {
             sides,
             prefix,
             modifiers: modifiers.to_vec(),
+            dir: Vec::new(),
             merged: None,
             merge: false,
             cvs: false,
@@ -647,7 +658,9 @@ impl FilterList {
         None
     }
 
-    pub fn in_directory(&self, physical: &Path, receiver: bool) -> FilterList {
+    /// The rules inside the directory `rel` of the transfer, at `physical`: those of its merge
+    /// files come before the ones `self`, its parent's, already has.
+    pub fn in_directory(&self, physical: &Path, rel: &[u8], receiver: bool) -> FilterList {
         let mut result = self.clone();
         for rule in &mut result.rules {
             if !rule.merge || (rule.sides != 0 && rule.sides & if receiver { 2 } else { 1 } == 0) {
@@ -661,13 +674,16 @@ impl FilterList {
             if let Ok(content) = fs::read(file) {
                 let no_prefix = rule.modifiers.iter().any(|m| matches!(m, b'+' | b'-' | b'C'));
                 local.load_merge(&content, rule, no_prefix);
+                for rule in local.rules.iter_mut().filter(|rule| rule.text.starts_with(b"/") && !rule.merge) {
+                    rule.dir = rel.to_vec();
+                }
             }
             if let Some(inherited) = &rule.merged {
                 if !rule.modifiers.iter().any(|m| matches!(m, b'n' | b'C')) {
                     local.rules.extend(inherited.rules.iter().cloned());
                 }
             }
-            rule.merged = Some(Box::new(local.in_directory(physical, receiver)));
+            rule.merged = Some(Box::new(local.in_directory(physical, rel, receiver)));
         }
         result
     }
