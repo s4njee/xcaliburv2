@@ -8,6 +8,7 @@ Test knobs, from the environment:
   XDIS2_FAKE_LOG    append one line per encode, audio, OCR and mux run
   XDIS2_FAKE_FAIL   an encode whose output path contains this fails, with "broken frame"
   XDIS2_FAKE_DELAY  seconds to sleep per progress block of an encode
+  XDIS2_FAKE_HOLD   an encode waits after its first progress block until this file exists
 """
 import json
 import re
@@ -72,7 +73,16 @@ def progress(frames, total_size, rate, delay=0.0):
         print(f"out_time_us={done * d * 1_000_000 // n}\nprogress={'end' if last else 'continue'}", flush=True)
         if last:
             return
+        hold()
         time.sleep(delay)
+
+
+def hold():
+    path = os.environ.get("XDIS2_FAKE_HOLD")
+    while path and not os.path.exists(path):
+        if not os.path.isdir(os.path.dirname(path)):
+            die("the test has ended")
+        time.sleep(0.02)
 
 
 def ffprobe(args):
