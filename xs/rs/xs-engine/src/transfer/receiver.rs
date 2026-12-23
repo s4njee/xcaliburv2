@@ -187,6 +187,16 @@ mod queue_tests {
         assert!(budget.reserve(1).is_none());
     }
 }
+/// The text of a fatal message for the sender. A pulling client says it itself and sends only
+/// the code: the sender would say it on its stderr, which the connection's end can cut off.
+fn said_here(opts: &Options, code: i32, text: String) -> String {
+    if opts.am_server {
+        return text;
+    }
+    crate::progress::eprint_code(code, &format!("xs: {text}"));
+    String::new()
+}
+
 /// Past this much queued data, even the workers that prefer listings write files first
 /// (`q1_soft_limit`, `remote.cpp:2707`).
 const WRITES_FIRST: usize = 4 << 20;
@@ -480,7 +490,7 @@ impl Receiving<'_> {
                         crate::progress::eprint_detail(code, &format!("xs: {text}"), &self.detail(&file.path, file.errno));
                         String::new()
                     }
-                    _ => text,
+                    _ => said_here(self.opts, code, text),
                 };
                 let message = xs_wire::Message { kind: protocol::msg_kind::FATAL, code: code as u64, text };
                 let _ = self.tx.send(frame_type::MSG, message.encode());
@@ -685,10 +695,8 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
             let full = base.join(dir);
             if !full.is_dir() {
                 let text = format!("The temp-dir does not exist: {}", dir.display());
-                if !opts.am_server {
-                    crate::progress::eprint(&format!("xs: {text}"));
-                }
                 // rsync's syntax error, 1.
+                let text = said_here(opts, 1, text);
                 let message = xs_wire::Message { kind: protocol::msg_kind::FATAL, code: 1, text };
                 let _ = output.send(frame_type::MSG, &message.encode());
                 return Ok(1);
@@ -886,10 +894,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
                     if !opts.am_server && super::lost_connection(&error) {
                         return super::connection_closed("receiver");
                     }
-                    if !opts.am_server {
-                        crate::progress::eprint_code(2, &format!("xs: {error}"));
-                    }
-                    let _ = send_fatal(output, &error.to_string());
+                    let _ = send_fatal(output, &said_here(opts, 2, error.to_string()));
                     2
                 });
                 r.close();
@@ -1024,7 +1029,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
     let mut data = r.data.lock().unwrap();
     let DataState { infiles, pool } = &mut *data;
     if !r.streams.lock().unwrap().drained() {
-        let _ = send_fatal(output, "protocol error: unreferenced xattr value stream");
+        let _ = send_fatal(output, &said_here(opts, 2, "protocol error: unreferenced xattr value stream".into()));
         cleanup_partial(infiles, opts);
         return Ok((2, true));
     }
@@ -1047,7 +1052,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
     crate::progress::stats().done_files.fetch_add(finished, Ordering::Relaxed);
     let missing = !table.waiting.is_empty() || table.dirs.iter().flatten().any(|dir| !dir.need.is_empty());
     if !infiles.is_empty() || missing {
-        let _ = send_fatal(output, "protocol error: incomplete file data");
+        let _ = send_fatal(output, &said_here(opts, 2, "protocol error: incomplete file data".into()));
         cleanup_partial(infiles, opts);
         return Ok((2, true));
     }
