@@ -1,6 +1,6 @@
 //! `fleet.db`'s migrations. Append; never edit a released one.
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
 
 /// Version 1: every table of plan.md §4.3. Hosts and staged sources are used from phase 2.
 const V1: &str = r#"
@@ -231,5 +231,14 @@ CREATE TABLE host_timers (
     until_ms INTEGER NOT NULL,
     value TEXT,
     PRIMARY KEY (host, setting)
+) STRICT;
+"#;
+
+/// Machines that leave the fleet while others work (G13.4).
+const V12: &str = r#"
+CREATE TABLE departures (
+    host TEXT PRIMARY KEY REFERENCES hosts (name),
+    entry TEXT NOT NULL,
+    handed_back INTEGER NOT NULL CHECK (handed_back IN (0, 1))
 ) STRICT;
 "#;

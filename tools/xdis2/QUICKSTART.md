@@ -312,6 +312,7 @@ This works when the source names contain the season and episode, such as `My.Sho
 | Give it back | `xdis2 fleet resume workstation1` |
 | Use fewer or more slots | `xdis2 fleet slots workstation1=2` |
 | Go back to the slots in `hosts.toml` | `xdis2 fleet reset workstation1` |
+| Take a workstation out of the fleet for good | `xdis2 fleet remove workstation1` |
 | Pause or continue a queue | `xdis2 queue pause tv`, `xdis2 queue resume tv` |
 | Find job numbers | `xdis2 job list` |
 | Stop one episode | `xdis2 job stop 3` |
@@ -320,6 +321,11 @@ This works when the source names contain the season and episode, such as `My.Sho
 | Encode an episode sooner | `xdis2 job move 7 --before 4` |
 
 `drain` lets the machine finish the pieces it has started. It gets no new ones until you resume it.
+`remove` does the same, then deletes what xdis2 made on the machine and takes it out of `hosts.toml`;
+add `--now` to stop its pieces, or `--keep-files` to delete nothing.
+
+Edit `hosts.toml` or `xdis2.toml` at any time: the coordinator reads them again a moment later. If
+there is a mistake in them, nothing changes and `xdis2 fleet` says what is wrong.
 
 ## If something is wrong
 

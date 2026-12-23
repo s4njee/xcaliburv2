@@ -153,6 +153,10 @@ impl Model {
             MonitorChange::QueueRemoved { name } => {
                 self.state.queues.remove(&name);
             }
+            MonitorChange::HostRemoved { name } => {
+                self.state.hosts.remove(&name);
+            }
+            MonitorChange::Notes { notes } => self.state.notes = notes,
             MonitorChange::Job { job } => {
                 self.state.jobs.insert(job.view.id, *job);
             }

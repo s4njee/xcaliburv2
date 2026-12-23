@@ -103,6 +103,7 @@ pub(crate) fn serve(env: &Env, args: AgentArgs) -> Result<i32> {
         remote_mux: true,
         pieces: true,
         live_limits: true,
+        cleans: true,
         core_kinds: x_hosts::cpus::allowed()
             .ok()
             .and_then(|allowed| x_hosts::cpus::fast_cpus(&allowed))

@@ -70,6 +70,12 @@ _xdis2() {
             xdis2__subcmd__fleet,pause)
                 cmd="xdis2__subcmd__fleet__subcmd__pause"
                 ;;
+            xdis2__subcmd__fleet,reload)
+                cmd="xdis2__subcmd__fleet__subcmd__reload"
+                ;;
+            xdis2__subcmd__fleet,remove)
+                cmd="xdis2__subcmd__fleet__subcmd__remove"
+                ;;
             xdis2__subcmd__fleet,reset)
                 cmd="xdis2__subcmd__fleet__subcmd__reset"
                 ;;
@@ -90,6 +96,12 @@ _xdis2() {
                 ;;
             xdis2__subcmd__fleet__subcmd__help,pause)
                 cmd="xdis2__subcmd__fleet__subcmd__help__subcmd__pause"
+                ;;
+            xdis2__subcmd__fleet__subcmd__help,reload)
+                cmd="xdis2__subcmd__fleet__subcmd__help__subcmd__reload"
+                ;;
+            xdis2__subcmd__fleet__subcmd__help,remove)
+                cmd="xdis2__subcmd__fleet__subcmd__help__subcmd__remove"
                 ;;
             xdis2__subcmd__fleet__subcmd__help,reset)
                 cmd="xdis2__subcmd__fleet__subcmd__help__subcmd__reset"
@@ -153,6 +165,12 @@ _xdis2() {
                 ;;
             xdis2__subcmd__help__subcmd__fleet,pause)
                 cmd="xdis2__subcmd__help__subcmd__fleet__subcmd__pause"
+                ;;
+            xdis2__subcmd__help__subcmd__fleet,reload)
+                cmd="xdis2__subcmd__help__subcmd__fleet__subcmd__reload"
+                ;;
+            xdis2__subcmd__help__subcmd__fleet,remove)
+                cmd="xdis2__subcmd__help__subcmd__fleet__subcmd__remove"
                 ;;
             xdis2__subcmd__help__subcmd__fleet,reset)
                 cmd="xdis2__subcmd__help__subcmd__fleet__subcmd__reset"
@@ -670,7 +688,7 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__fleet)
-            opts="-h --json --source --config --db --socket --help slots set pause drain resume reset help"
+            opts="-h --json --source --config --db --socket --help slots set pause drain resume reload remove reset help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -738,7 +756,7 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__fleet__subcmd__help)
-            opts="slots set pause drain resume reset help"
+            opts="slots set pause drain resume reload remove reset help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -780,6 +798,34 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__fleet__subcmd__help__subcmd__pause)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__fleet__subcmd__help__subcmd__reload)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__fleet__subcmd__help__subcmd__remove)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -868,6 +914,66 @@ _xdis2() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --db)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__fleet__subcmd__reload)
+            opts="-h --json --source --config --db --socket --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --source)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --db)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__fleet__subcmd__remove)
+            opts="-h --now --keep-files --json --source --config --db --socket --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
                 --source)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -1126,7 +1232,7 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__help__subcmd__fleet)
-            opts="slots set pause drain resume reset"
+            opts="slots set pause drain resume reload remove reset"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1154,6 +1260,34 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__help__subcmd__fleet__subcmd__pause)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__help__subcmd__fleet__subcmd__reload)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__help__subcmd__fleet__subcmd__remove)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )

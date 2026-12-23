@@ -14729,6 +14729,7 @@ dependencies = [
  "serde_json",
  "signal-hook 0.4.6",
  "tempfile",
+ "toml_edit 0.25.21+spec-1.1.0",
  "x-hosts",
  "x-term",
  "x-time",

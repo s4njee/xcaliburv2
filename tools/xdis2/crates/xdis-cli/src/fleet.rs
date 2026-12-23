@@ -102,6 +102,20 @@ enum FleetAction {
         #[arg(required = true, value_name = "HOST")]
         hosts: Vec<String>,
     },
+    /// Read hosts.toml and xdis2.toml again. The coordinator also does so by itself a moment after
+    /// they change.
+    Reload,
+    /// Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and
+    /// then what xdis2 made there is deleted.
+    Remove {
+        host: String,
+        /// Stop its chunks and give them to other machines, instead of waiting for them
+        #[arg(long)]
+        now: bool,
+        /// Leave sources, chunks and scripts where they are
+        #[arg(long)]
+        keep_files: bool,
+    },
     /// Drop the live changes made with `set` and `slots`: the values in hosts.toml count again.
     Reset {
         /// The hosts, or `all`
@@ -436,10 +450,49 @@ pub(crate) fn fleet(env: &Env, args: FleetArgs) -> Result<i32> {
             let reply = client.request(FleetRequest::Snapshot)?;
             if args.json {
                 println!("{}", serde_json::to_string(&reply)?);
-            } else if let FleetReply::Snapshot { hosts, .. } = reply {
+            } else if let FleetReply::Snapshot { hosts, notes, .. } = reply {
                 for host in &hosts {
                     println!("{}", host_line(host));
                 }
+                for note in &notes {
+                    println!("note: {note}");
+                }
+            }
+        }
+        Some(FleetAction::Reload) => {
+            let messages = done(client.request(FleetRequest::Reload))?;
+            if args.json {
+                println!("{}", serde_json::json!({ "messages": messages }));
+            } else if messages.is_empty() {
+                println!("nothing changed that the fleet has to do something for");
+            } else {
+                messages.iter().for_each(|message| println!("{message}"));
+            }
+        }
+        Some(FleetAction::Remove {
+            host,
+            now,
+            keep_files,
+        }) => {
+            let store = env.store()?;
+            let (_, since) = store.event_bounds()?;
+            let request = FleetRequest::Remove {
+                host: host.clone(),
+                now,
+                keep_files,
+            };
+            let mut messages = done(client.request(request))?;
+            if !args.json {
+                messages.iter().for_each(|message| println!("{message}"));
+            }
+            if !keep_files && let Some(message) = cleaned(&mut client, &store, since, &host)? {
+                if !args.json {
+                    println!("{message}");
+                }
+                messages.push(message);
+            }
+            if args.json {
+                println!("{}", serde_json::json!({ "messages": messages }));
             }
         }
         Some(action) => {
@@ -473,6 +526,51 @@ pub(crate) fn fleet(env: &Env, args: FleetArgs) -> Result<i32> {
     Ok(exit::OK)
 }
 
+fn done(reply: Result<FleetReply>) -> Result<Vec<String>> {
+    let reply = reply
+        .context("nothing was changed; if the coordinator is older than this xdis2, restart it")?;
+    match reply {
+        FleetReply::Done { messages } => Ok(messages),
+        _ => bail!("the coordinator sent an unexpected reply"),
+    }
+}
+
+/// How the clean-up of a removed machine ended, if that is a matter of seconds.
+fn cleaned(
+    client: &mut Client,
+    store: &xdis_store::Store,
+    mut since: i64,
+    name: &str,
+) -> Result<Option<String>> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        for event in store.events(since, 1000)? {
+            since = event.seq;
+            let text = event.body["message"].as_str().unwrap_or_default();
+            if event.kind == "log" && event.body["host"] == name && text.contains(" deleted: ") {
+                return Ok(Some(text.to_owned()));
+            }
+        }
+        let FleetReply::Snapshot { hosts, notes, .. } = client.request(FleetRequest::Snapshot)?
+        else {
+            bail!("the coordinator sent an unexpected reply");
+        };
+        let host = hosts.iter().find(|host| host.name == name);
+        let working = host
+            .and_then(|host| host.leaving.as_ref())
+            .is_some_and(|leaving| leaving.chunks + leaving.episodes > 0);
+        // One that cannot be reached says so at once.
+        let away = notes.iter().find(|note| {
+            note.starts_with(&format!("{name} has left")) && note.contains("can be reached")
+        });
+        if working || away.is_some() {
+            return Ok(away.cloned());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(None)
+}
+
 /// A machine's line in `xdis2 fleet`: its state, then every setting that is not the usual one.
 fn host_line(host: &HostView) -> String {
     let clock = |setting: &str| {
@@ -482,7 +580,10 @@ fn host_line(host: &HostView) -> String {
             .map(|left| format!(" for {left} more"))
             .unwrap_or_default()
     };
-    let state = if !host.online {
+    let state = if let Some(leaving) = &host.leaving {
+        let away = if host.online { "" } else { ", offline" };
+        format!("{}{away}", leaving.words())
+    } else if !host.online {
         "offline".to_owned()
     } else if host.paused.is_some() {
         format!("paused{}", clock("paused"))
@@ -641,6 +742,7 @@ fn changes(action: FleetAction) -> Result<Vec<Change>> {
             };
             vec![(every(hosts), change, false, None)]
         }
+        FleetAction::Reload | FleetAction::Remove { .. } => unreachable!("handled by the caller"),
         FleetAction::Reset { hosts } => {
             let change = HostChange {
                 reset: true,

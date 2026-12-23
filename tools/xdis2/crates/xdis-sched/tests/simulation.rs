@@ -11,6 +11,7 @@ fn host(name: &str, slots: u16) -> Host {
     Host {
         name: name.into(),
         accepting: true,
+        leaving: false,
         slots,
         running_slots: 0,
         memory: Memory {
@@ -401,6 +402,43 @@ fn a_held_jobs_pieces_do_not_keep_a_host_idle() {
     // Work ahead of its turn does not add to them.
     state.queues[1].jobs[0].status = JobStatus::Queued;
     assert_eq!(plan(&state), []);
+}
+
+/// G13.4: a host on its way out gets no chunk, finishes the mux of a job whose results it holds,
+/// and does not keep a chunk whose piece waits there. Neither does a host without slots.
+#[test]
+fn a_leaving_host_finishes_its_muxes_and_takes_no_chunks() {
+    use xdis_sched::{Piece, SourceState::Indexed};
+    let mut collected = job(1, 0);
+    let mut mux = task(100, TaskKind::Mux);
+    mux.on_host = Some("apollo".into());
+    collected.tasks.push(mux);
+    let mut open = job(2, 1);
+    open.tasks[0].piece = Some(Piece {
+        host: "apollo".into(),
+        ready: true,
+    });
+    let mut state = State {
+        hosts: vec![host("apollo", 2), host("freya", 2)],
+        queues: vec![queue("tv", 1, vec![collected, open])],
+        ..State::default()
+    };
+    for host in &mut state.hosts {
+        host.sources.insert("source-1".into(), Indexed);
+        host.sources.insert("source-2".into(), Indexed);
+    }
+    assert_eq!(
+        plan(&state),
+        [assign("apollo", 1, 100), assign("apollo", 2, 200)]
+    );
+    state.hosts[0].leaving = true;
+    assert_eq!(
+        plan(&state),
+        [assign("apollo", 1, 100), assign("freya", 2, 200)]
+    );
+    state.hosts[0].leaving = false;
+    state.hosts[0].slots = 0;
+    assert_eq!(plan(&state), [assign("freya", 2, 200)]);
 }
 
 #[test]

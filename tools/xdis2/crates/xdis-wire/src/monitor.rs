@@ -16,6 +16,9 @@ pub struct MonitorState {
     pub jobs: BTreeMap<i64, MonitorJob>,
     pub hosts: BTreeMap<String, HostView>,
     pub today: PublishTotals,
+    /// What needs the owner's eye, such as a mistake in hosts.toml.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -169,6 +172,12 @@ pub enum MonitorChange {
     },
     Host {
         host: Box<HostView>,
+    },
+    HostRemoved {
+        name: String,
+    },
+    Notes {
+        notes: Vec<String>,
     },
     Stats {
         host: String,

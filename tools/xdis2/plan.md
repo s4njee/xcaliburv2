@@ -347,6 +347,11 @@ min_free_mib = 4500
 # keepalive = ["ssh", "windows-native", "wsl.exe", "-d", "archlinux", "…"]   for the WSL guest
 ```
 
+The coordinator reads both files again when they change, or on `xdis2 fleet reload`. A mistake changes
+nothing. Only the name and scratch folder of its own machine wait for a restart. A machine that is
+taken out of the file finishes its chunks first and keeps its files; `xdis2 fleet remove` also
+deletes what xdis2 made there.
+
 Install the agent and its runtime on the worker and pair the two machines. On `apollo`, add
 the following to the worker's `xsh.toml`, then apply it with `xsh reload`.
 

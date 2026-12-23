@@ -441,6 +441,77 @@ fn forgetting_a_new_job_removes_its_title() {
     assert_eq!(n, 0);
 }
 
+/// G13.4: a leaving mux host keeps only the jobs that have something there, and starts from
+/// hosts.toml when it comes back.
+#[test]
+fn a_leaving_host_keeps_the_muxes_it_has_results_for() {
+    let (_d, mut s) = store();
+    for name in ["here", "south", "north"] {
+        s.ensure_host(&HostRow {
+            name: name.into(),
+            slots: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let t = s.add_title("T", "q", None).unwrap();
+    let mut jobs = Vec::new();
+    for name in ["x", "y", "z"] {
+        let job = s
+            .add_job(t, &spec(&format!("/o/{name}.mkv")), name, name)
+            .unwrap()
+            .id();
+        s.ensure_tasks(job, &[encode(0), encode(1)]).unwrap();
+        s.choose_mux_host(job, "south", "here").unwrap();
+        s.set_job_state(job, JobState::Open, None).unwrap();
+        jobs.push(job);
+    }
+    let first = s.tasks(jobs[0]).unwrap()[0].id;
+    let epoch = s.lease(first, "north").unwrap();
+    s.started(first, epoch).unwrap();
+    let artifact = Artifact {
+        host: "south".into(),
+        path: "/scratch/1.mkv".into(),
+        size: 1,
+        xxh3: "ab".into(),
+    };
+    s.return_verified(first, epoch, Some(&artifact)).unwrap();
+    // The first job has a result there, the second has one on its way.
+    let waiting = s
+        .move_muxes("south", "north", "here", &[jobs[1]].into())
+        .unwrap();
+    assert_eq!(waiting, jobs[..2]);
+    assert_eq!(s.mux_host(jobs[2]).unwrap().as_deref(), Some("north"));
+    assert_eq!(s.mux_host(jobs[0]).unwrap().as_deref(), Some("south"));
+    let waiting = s
+        .move_muxes("south", "north", "here", &Default::default())
+        .unwrap();
+    assert_eq!(waiting, jobs[..1]);
+
+    let mut departure = Departure {
+        host: "south".into(),
+        entry: "[[host]]".into(),
+        handed_back: false,
+    };
+    s.record_departure(&departure).unwrap();
+    departure.handed_back = true;
+    s.record_departure(&departure).unwrap();
+    assert_eq!(s.departures().unwrap(), [departure]);
+    s.change_hosts(&[HostEdit {
+        host: "south".into(),
+        setting: HostSetting::Slots,
+        value: Some("4".into()),
+        until_ms: Some(now_ms() + 60_000),
+    }])
+    .unwrap();
+    s.reset_departed("south").unwrap();
+    s.forget_departure("south").unwrap();
+    let row = |s: &Store| s.hosts().unwrap().into_iter().find(|h| h.name == "south");
+    let south = row(&s).unwrap();
+    assert_eq!((south.slots, south.normal_slots), (1, None));
+    assert!(south.timers.is_empty() && s.departures().unwrap().is_empty());
+}
+
 #[test]
 fn a_host_that_left_the_fleet_gives_back_its_work() {
     let (_d, mut s) = store();

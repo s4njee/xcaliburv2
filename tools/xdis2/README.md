@@ -170,6 +170,7 @@ xdis2 monitor
 | Encode fewer or more pieces at once | `xdis2 fleet slots workstation1=2` |
 | Send a machine whole sources, not pieces | `xdis2 fleet set workstation1 staging=whole` |
 | Go back to the settings in `hosts.toml` | `xdis2 fleet reset workstation1` |
+| Take a machine out of the fleet and delete what xdis2 made there | `xdis2 fleet remove workstation1` |
 | Pause a queue and continue it | `xdis2 queue pause tv`, `xdis2 queue resume tv` |
 | Encode an episode sooner | `xdis2 job move 7 --before 4` |
 | Stop an episode, and go on later | `xdis2 job stop 3`, `xdis2 job retry 3` |

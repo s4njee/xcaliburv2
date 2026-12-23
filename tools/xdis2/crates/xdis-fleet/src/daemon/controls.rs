@@ -14,7 +14,7 @@ impl Coordinator {
     /// What hosts.toml says of a host, and an event for each value that was edited since the last
     /// start.
     pub(super) fn note_file_settings(&mut self) -> Result<()> {
-        for index in 0..self.hosts.len() {
+        for index in self.order.clone() {
             let target = &self.hosts[index].target;
             let name = target.defaults.name.clone();
             let file = serde_json::to_value(HostSettings {
@@ -72,7 +72,7 @@ impl Coordinator {
         source: &str,
     ) -> Result<Vec<HostChanged>> {
         let indexes: BTreeSet<usize> = if names.is_empty() {
-            (0..self.hosts.len()).collect()
+            self.order.iter().copied().collect()
         } else {
             names
                 .iter()
@@ -336,7 +336,7 @@ impl Coordinator {
                 .collect();
             self.apply(&indexes, &expired, "timer")?;
         }
-        for index in 0..self.hosts.len() {
+        for index in self.order.clone() {
             if !self.hosts[index].paused || self.hosts[index].facts.is_none() {
                 continue;
             }
@@ -540,6 +540,9 @@ impl Coordinator {
     /// Every reason for the host's free slots (G16.2).
     pub(super) fn idle_reasons(&self, index: usize, row: &HostRow, running: u16) -> Vec<String> {
         let host = &self.hosts[index];
+        if host.leaving().is_some() {
+            return Vec::new();
+        }
         let blocked = self
             .compatible(index)
             .or_else(|| host.unavailable.clone())

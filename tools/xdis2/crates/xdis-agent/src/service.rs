@@ -432,8 +432,72 @@ fn handle(
             records.retain(|record| record.lease.job != job);
             Ok(AgentReply::Released { job })
         }),
+        AgentRequest::Clean => {
+            let cleaned = registry.update(|records| {
+                if records
+                    .iter()
+                    .any(|record| record.state == LeaseState::Running)
+                {
+                    return Err(io::Error::other("tasks still run here"));
+                }
+                let freed = clean(&agent.layout)?;
+                records.clear();
+                Ok(freed)
+            });
+            Ok(match cleaned {
+                Ok(bytes) => AgentReply::Cleaned { bytes, error: None },
+                Err(error) => AgentReply::Cleaned {
+                    bytes: 0,
+                    error: Some(error.to_string()),
+                },
+            })
+        }
         AgentRequest::Ping { sequence } => Ok(AgentReply::Pong { sequence }),
     }
+}
+
+/// Removes what xdis2 made on this machine: sources, pieces, jobs, uploads, scripts and copied
+/// agents. Whatever else is in the folder stays, and links are removed, not followed. The
+/// agent's own folder with the lease inventory stays until the session ends; it is tiny.
+fn clean(layout: &xdis_pipeline::Layout) -> io::Result<u64> {
+    let mut freed = 0;
+    for path in [
+        layout.root.join("sources"),
+        layout.source_uploads(),
+        layout.root.join("pieces"),
+        layout.root.join("jobs"),
+        layout.root.join("agent/jobs"),
+        layout.mux_uploads(),
+        layout.runtime(),
+        layout.root.join("bin"),
+    ] {
+        let kind = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata.file_type(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if kind.is_dir() {
+            freed += size_of_tree(&path)?;
+            fs::remove_dir_all(&path)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(freed)
+}
+
+fn size_of_tree(folder: &std::path::Path) -> io::Result<u64> {
+    let mut bytes = 0;
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        bytes += if metadata.is_dir() {
+            size_of_tree(&entry.path())?
+        } else {
+            metadata.len()
+        };
+    }
+    Ok(bytes)
 }
 
 fn collect(
@@ -912,4 +976,39 @@ fn verify_source(assignment: &Assignment) -> Result<(), TaskError> {
     Err(check_failed(
         "the source changed since the job was planned".into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleaning_removes_only_what_xdis2_made() {
+        let scratch = tempfile::tempdir().unwrap();
+        let library = scratch.path().join("library");
+        fs::create_dir(&library).unwrap();
+        fs::write(library.join("film.mkv"), b"mine").unwrap();
+        let layout = xdis_pipeline::Layout::new(scratch.path());
+        let write = |path: std::path::PathBuf, bytes: &[u8]| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        };
+        write(layout.source_dir("abc").join("source.mkv"), &[0; 1000]);
+        write(layout.chunk(1, 0), &[0; 200]);
+        write(layout.root.join("bin/xdis2-1"), &[0; 30]);
+        write(layout.root.join("notes.txt"), b"mine");
+        std::os::unix::fs::symlink(&library, layout.root.join("pieces")).unwrap();
+        std::os::unix::fs::symlink(&library, layout.root.join("sources/linked")).unwrap();
+        let link = fs::symlink_metadata(layout.root.join("sources/linked"))
+            .unwrap()
+            .len();
+        assert_eq!(clean(&layout).unwrap(), 1230 + link);
+        assert_eq!(clean(&layout).unwrap(), 0);
+        assert!(library.join("film.mkv").exists());
+        let left: Vec<_> = fs::read_dir(&layout.root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["notes.txt"]);
+    }
 }

@@ -35,6 +35,7 @@ use crate::{
 mod collect;
 mod controls;
 mod indexes;
+mod machines;
 mod monitor;
 mod notifications;
 mod peers;
@@ -108,7 +109,14 @@ struct Coordinator {
     monitor: monitor::Publisher,
     notifications: SyncSender<Value>,
     releases: HashMap<(usize, i64), (u64, Instant)>,
+    /// Every machine since the start; one that left keeps its place. See `machines.rs`.
     hosts: Vec<Session>,
+    /// The machines in the fleet, as hosts.toml orders them.
+    order: Vec<usize>,
+    defaults: host::Defaults,
+    watch: machines::Watch,
+    /// A mistake in hosts.toml or xdis2.toml, which are read again when they change.
+    problem: Option<String>,
     here: usize,
     default_mux: usize,
     clients: BTreeMap<u64, Client>,
@@ -148,12 +156,14 @@ pub fn run(options: Options) -> Result<()> {
         .socket
         .parent()
         .context("socket has no parent directory")?;
-    let targets = host::load_targets(
-        &state_dir.join("xdis2-ssh"),
-        &options.scratch,
-        options.slots,
-        options.min_free_mib,
-    )?;
+    let defaults = host::Defaults {
+        ssh: state_dir.join("xdis2-ssh"),
+        scratch: options.scratch.clone(),
+        slots: options.slots,
+        floor: options.min_free_mib,
+    };
+    let watch = machines::Watch::new(&options.config);
+    let targets = host::load_targets(&defaults)?;
     let here = targets
         .iter()
         .position(|host| host.remote.is_none())
@@ -178,6 +188,12 @@ pub fn run(options: Options) -> Result<()> {
     } else {
         here
     };
+    let departing = machines::departing(&mut store, &targets, &defaults)?;
+    let mut hosts: Vec<_> = targets.into_iter().map(Session::new).collect();
+    hosts.extend(departing);
+    let order = (0..hosts.len())
+        .filter(|&index| hosts[index].present())
+        .collect();
     let queues = queue::watch(options.database.clone());
     let mut coordinator = Coordinator {
         options,
@@ -188,7 +204,11 @@ pub fn run(options: Options) -> Result<()> {
         monitor: monitor::Publisher::default(),
         notifications: notifications::start()?,
         releases: HashMap::new(),
-        hosts: targets.into_iter().map(Session::new).collect(),
+        hosts,
+        order,
+        defaults,
+        watch,
+        problem: None,
         here,
         default_mux,
         clients: BTreeMap::new(),
@@ -275,6 +295,7 @@ pub fn run(options: Options) -> Result<()> {
             if draining.is_none() {
                 coordinator.tick_hosts(&agent_tx)?;
                 coordinator.tick_controls()?;
+                coordinator.tick_machines()?;
                 for snapshot in queues.try_iter().take(4) {
                     coordinator.update_queues(snapshot)?;
                 }
@@ -360,38 +381,46 @@ impl Coordinator {
         }
         Ok(())
     }
-    /// Gives back what hosts that left hosts.toml still hold in the ledger. Nothing else would:
-    /// only hosts in the fleet have sessions whose leases expire.
+    /// Gives back what hosts that left hosts.toml while no coordinator ran still hold in the
+    /// ledger. Nothing else would: only hosts in the fleet have sessions whose leases expire.
     fn forget_removed_hosts(&mut self) -> Result<()> {
         let known: Vec<String> = self
-            .hosts
+            .order
             .iter()
-            .map(|host| host.target.defaults.name.clone())
+            .map(|&index| self.name(index).to_owned())
             .collect();
-        let mux = &known[self.default_mux];
-        let coordinator = &known[self.here];
-        for host in self.store.forget_hosts(&known, mux, coordinator)? {
+        self.forget(&known, "is no longer in hosts.toml")?;
+        Ok(())
+    }
+
+    /// Hands back the work of every host that is not `known`, and says so. `why` is what the
+    /// messages say of such a host.
+    fn forget(&mut self, known: &[String], why: &str) -> Result<Vec<String>> {
+        let mux = self.name(self.default_mux).to_owned();
+        let coordinator = self.name(self.here).to_owned();
+        let mut messages = Vec::new();
+        for host in self.store.forget_hosts(known, &mux, &coordinator)? {
             let name = &host.name;
             let message = match host.released {
-                0 => format!("{name} is no longer in hosts.toml; work meant for it goes elsewhere"),
-                n => format!(
-                    "{name} is no longer in hosts.toml; its {n} unfinished tasks go elsewhere"
-                ),
+                0 => format!("{name} {why}; work meant for it goes elsewhere"),
+                n => format!("{name} {why}; its {n} unfinished tasks go elsewhere"),
             };
             eprintln!("xdis2: {message}");
             self.store
                 .event("log", None, &json!({"host": name, "message": message}))?;
+            messages.push(message);
             for (job, count) in host.lost {
                 let message = format!(
-                    "job {job}: {count} checked results were kept on {name}, which is no longer \
-                     in hosts.toml; they will be made again"
+                    "job {job}: {count} checked results were kept on {name}, which {why}; they \
+                     will be made again"
                 );
                 eprintln!("xdis2: {message}");
                 self.store
                     .event("log", Some(job), &json!({"host": name, "message": message}))?;
+                messages.push(message);
             }
         }
-        Ok(())
+        Ok(messages)
     }
 
     fn send(&mut self, id: u64, reply: FleetReply) {
@@ -465,6 +494,16 @@ impl Coordinator {
             } => FleetReply::Changed {
                 hosts: self.change(&hosts, &change, now, until_ms, &source)?,
             },
+            FleetRequest::Reload => FleetReply::Done {
+                messages: self.reload()??,
+            },
+            FleetRequest::Remove {
+                host,
+                now,
+                keep_files,
+            } => FleetReply::Done {
+                messages: self.remove_machine(&host, now, keep_files)?,
+            },
             FleetRequest::SetSlots { host, slots } => self.change_one(
                 host,
                 HostChange {
@@ -517,9 +556,10 @@ impl Coordinator {
     }
 
     fn require_host(&self, name: &str) -> Result<usize> {
-        self.hosts
+        self.order
             .iter()
-            .position(|host| host.target.defaults.name == name)
+            .copied()
+            .find(|&index| self.name(index) == name)
             .with_context(|| format!("unknown fleet host {name}"))
     }
 
@@ -661,6 +701,9 @@ impl Coordinator {
 
     fn tick_hosts(&mut self, agents: &SyncSender<host::Message>) -> Result<()> {
         for (index, host) in self.hosts.iter_mut().enumerate() {
+            if matches!(host.stay, host::Stay::Gone) {
+                continue;
+            }
             let was_online = host.facts.is_some();
             host.tick(
                 index,
@@ -823,6 +866,7 @@ impl Coordinator {
             }
             AgentReply::Collected { lease, error } => self.collected(index, lease, error)?,
             AgentReply::CollectionBusy { lease } => self.collection_busy(index, lease),
+            AgentReply::Cleaned { bytes, error } => self.cleaned(index, bytes, error)?,
             AgentReply::Error { message } => {
                 self.store.event(
                     "log",
@@ -1563,9 +1607,10 @@ impl Coordinator {
         let mut tasks_by_host = BTreeMap::new();
         for (job, name) in self.store.scratch_releases()? {
             let Some(index) = self
-                .hosts
+                .order
                 .iter()
-                .position(|host| host.facts.is_some() && host.target.defaults.name == name)
+                .copied()
+                .find(|&index| self.hosts[index].facts.is_some() && self.name(index) == name)
             else {
                 continue;
             };
@@ -1698,7 +1743,8 @@ impl Coordinator {
 
     fn evict_sources(&mut self, sources: &mut [SourceRow]) -> Result<()> {
         let now = Instant::now();
-        for (index, host) in self.hosts.iter().enumerate() {
+        for &index in &self.order {
+            let host = &self.hosts[index];
             let Some(facts) = host.facts.as_ref().filter(|facts| facts.cache_eviction) else {
                 continue;
             };
@@ -1811,12 +1857,12 @@ impl Coordinator {
         let settings = self.store.hosts()?;
         let mut hosts = Vec::new();
         let here = &self.hosts[self.here].target.defaults.name;
-        for (index, host) in self.hosts.iter().enumerate() {
+        for &index in &self.order {
+            let host = &self.hosts[index];
             let name = &host.target.defaults.name;
-            let settings = settings
-                .iter()
-                .find(|row| row.name == *name)
-                .expect("host settings seeded");
+            let Some(settings) = settings.iter().find(|row| row.name == *name) else {
+                continue;
+            };
             let mut data = BTreeMap::new();
             for job in jobs {
                 if self.in_place(index, &job.spec).is_some() {
@@ -1875,8 +1921,9 @@ impl Coordinator {
             hosts.push(sched::Host {
                 pieces,
                 name: name.clone(),
+                leaving: host.leaving().is_some(),
                 accepting: host.facts.is_some()
-                    && !settings.draining
+                    && (!settings.draining || host.leaving().is_some())
                     && !host.paused
                     && self.compatible(index).is_none(),
                 slots: settings.slots,
@@ -2087,11 +2134,9 @@ impl Coordinator {
                 | Action::Cancel { host, job, .. }
                 | Action::SendPiece { host, job, .. } => (host, *job),
             };
-            let index = self
-                .hosts
-                .iter()
-                .position(|host| host.target.defaults.name == *name)
-                .expect("scheduler host exists");
+            let Ok(index) = self.require_host(name) else {
+                continue;
+            };
             let Some(job) = jobs.iter().find(|job| job.id == job_id) else {
                 continue;
             };
@@ -2227,7 +2272,8 @@ impl Coordinator {
                     .hosts
                     .iter()
                     .filter(|host| {
-                        allowed_hosts.is_none_or(|allow| allow.contains(&host.name))
+                        !host.leaving
+                            && allowed_hosts.is_none_or(|allow| allow.contains(&host.name))
                             && job.file_host.as_ref().is_none_or(|pin| pin == &host.name)
                     })
                     .collect();
@@ -2313,6 +2359,7 @@ impl Coordinator {
                     .iter()
                     .filter(|host| {
                         host.accepting
+                            && !host.leaving
                             && host.slots > 0
                             && job.tools.is_subset(&host.tools)
                             && queue
@@ -2354,7 +2401,9 @@ impl Coordinator {
         {
             self.store
                 .place_file(job.id, &self.hosts[index].target.defaults.name)?;
-            self.next_file_host = index + 1;
+            // The scheduler counts the machines as it gets them.
+            let place = self.order.iter().position(|&other| other == index);
+            self.next_file_host = place.map_or(0, |place| place + 1);
         }
         Ok(())
     }
@@ -2464,12 +2513,12 @@ impl Coordinator {
     fn host_views(&self) -> Result<Vec<HostView>> {
         let settings = self.store.hosts()?;
         let mut hosts = Vec::new();
-        for (i, session) in self.hosts.iter().enumerate() {
+        for &i in &self.order {
+            let session = &self.hosts[i];
             let name = &session.target.defaults.name;
-            let settings = settings
-                .iter()
-                .find(|row| row.name == *name)
-                .expect("seeded host");
+            let Some(settings) = settings.iter().find(|row| row.name == *name) else {
+                continue;
+            };
             let active = self.store.active_on(name)?;
             let running = active
                 .iter()
@@ -2504,6 +2553,8 @@ impl Coordinator {
                     .filter(|yields| *yields != session.target.yields)
                     .map(|_| session.target.yields),
                 paused: self.pause_view(settings, &active)?,
+                leaving: self.leaving_view(i, running),
+                optional: session.target.optional,
                 timers: settings.timers.clone(),
                 settling_seconds: self.settling_seconds(settings, &active),
                 idle: self.idle_reasons(i, settings, running),
@@ -2527,7 +2578,11 @@ impl Coordinator {
             .iter()
             .map(|job| self.job_view(job))
             .collect::<Result<_>>()?;
-        Ok(FleetReply::Snapshot { hosts, jobs })
+        Ok(FleetReply::Snapshot {
+            hosts,
+            jobs,
+            notes: self.notes(),
+        })
     }
 
     fn report_clients(&mut self) -> Result<()> {

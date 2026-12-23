@@ -227,6 +227,9 @@ impl Screen<'_> {
             "  ·  REPLAY".into()
         } else if !state.xq_available {
             "  ·  xq offline".into()
+        } else if let Some(note) = state.notes.first() {
+            // The whole text is in the log and in `xdis2 fleet`.
+            format!("  ·  {}", self.fit(note, usize::from(rect.width) / 3))
         } else {
             String::new()
         };

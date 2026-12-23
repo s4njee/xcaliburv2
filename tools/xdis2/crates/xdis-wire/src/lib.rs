@@ -211,6 +211,9 @@ pub enum AgentRequest {
     Release {
         job: i64,
     },
+    /// The host has left the fleet: delete what xdis2 made there. Only an agent with
+    /// [`AgentFacts::cleans`] gets it.
+    Clean,
     Ping {
         sequence: u64,
     },
@@ -243,6 +246,9 @@ pub struct AgentFacts {
     /// The processor has fast and slow cores, so tasks can be kept to either kind.
     #[serde(default)]
     pub core_kinds: bool,
+    /// Can remove everything that xdis2 made on the host (G13.4).
+    #[serde(default)]
+    pub cleans: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -361,6 +367,11 @@ pub enum AgentReply {
         chunk: u32,
         error: Option<String>,
     },
+    Cleaned {
+        /// What was freed.
+        bytes: u64,
+        error: Option<String>,
+    },
     Collected {
         lease: Lease,
         error: Option<String>,
@@ -465,6 +476,18 @@ pub enum FleetRequest {
         /// Where the change comes from, for the log: `command` or `monitor`.
         source: String,
     },
+    /// Read hosts.toml and xdis2.toml again (G13.2).
+    Reload,
+    /// Take a host out of the fleet and of hosts.toml (G13.4).
+    Remove {
+        host: String,
+        /// Stop its chunks and give them back, instead of waiting for them.
+        #[serde(default)]
+        now: bool,
+        /// Leave what xdis2 made there.
+        #[serde(default)]
+        keep_files: bool,
+    },
     Subscribe {
         since: Option<i64>,
     },
@@ -496,6 +519,38 @@ pub struct PauseView {
     /// When the chunks go back to the pile for other hosts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub give_back_ms: Option<i64>,
+}
+
+/// A host on its way out of the fleet, or to other settings that need its work done first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeavingView {
+    /// Chunks that still run there.
+    pub chunks: u16,
+    /// Open episodes whose results are collected there.
+    pub episodes: u16,
+    /// It comes back at once, with a new scratch folder.
+    #[serde(default)]
+    pub returns: bool,
+}
+
+impl LeavingView {
+    /// Such as `leaving, 2 chunks left`.
+    pub fn words(&self) -> String {
+        let what = if self.returns {
+            "moving to a new scratch folder"
+        } else {
+            "leaving"
+        };
+        let count = |n: u16, one: &str| match n {
+            1 => format!("1 {one}"),
+            n => format!("{n} {one}s"),
+        };
+        match (self.chunks, self.episodes) {
+            (0, 0) => what.to_owned(),
+            (0, episodes) => format!("{what}, {} to finish", count(episodes, "episode")),
+            (chunks, _) => format!("{what}, {} left", count(chunks, "chunk")),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -536,6 +591,11 @@ pub struct HostView {
     pub normal_yield: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<PauseView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaving: Option<LeavingView>,
+    /// A machine that comes and goes (`optional = true`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
     /// When a setting goes back to its earlier value, by its name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub timers: BTreeMap<String, i64>,
@@ -579,6 +639,9 @@ pub enum FleetReply {
     Snapshot {
         hosts: Vec<HostView>,
         jobs: Vec<JobView>,
+        /// What needs the owner's eye: a mistake in hosts.toml, or a machine still to clean up.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<String>,
     },
     StreamSnapshot {
         snapshot: Box<MonitorSnapshot>,
@@ -602,6 +665,10 @@ pub enum FleetReply {
     Updated,
     Changed {
         hosts: Vec<HostChanged>,
+    },
+    /// What a reload or a removal did, in words.
+    Done {
+        messages: Vec<String>,
     },
     Error {
         code: u8,

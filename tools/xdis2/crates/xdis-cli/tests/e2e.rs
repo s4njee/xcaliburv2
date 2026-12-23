@@ -2891,6 +2891,296 @@ fn a_host_removed_from_hosts_toml_gives_back_its_work() {
     assert_eq!(probe["streams"][0]["nb_read_packets"], "750");
 }
 
+/// Waits until the hold file exists, so that a chunk runs as long as the test needs.
+fn held_fleet(f: &FleetFixture) -> (DaemonProcess, DaemonProcess) {
+    let coordinator = f.daemon_with(|command| {
+        command.env("XDIS2_FAKE_HOLD", f.fixture.root().join("go-on"));
+    });
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    (coordinator, DaemonProcess(Some(client)))
+}
+
+fn encodes(f: &FleetFixture) -> Vec<xdis_store::TaskRow> {
+    xdis_store::Store::open(&f.fixture.root().join("fleet.db"))
+        .unwrap()
+        .tasks(1)
+        .unwrap()
+        .into_iter()
+        .filter(|task| task.kind == xdis_core::TaskKind::Encode)
+        .collect()
+}
+
+/// The chunk that runs on `host`.
+fn running_on(f: &FleetFixture, host: &str) -> Option<xdis_store::TaskRow> {
+    encodes(f).into_iter().find(|task| {
+        task.host.as_deref() == Some(host) && task.state == xdis_core::TaskState::Running
+    })
+}
+
+fn host_names(f: &FleetFixture) -> Vec<String> {
+    fleet_json(f, &["fleet", "--json"])["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|host| host["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// G12.1 and G13.2: a machine written into hosts.toml joins without a restart, a mistake changes
+/// nothing and is shown with its line, and running work stays.
+#[test]
+fn hosts_toml_counts_without_a_restart() {
+    let f = FleetFixture::new();
+    let full = std::fs::read_to_string(&f.hosts).unwrap();
+    let (first, south) = full.split_at(full.rfind("\n[[host]]").unwrap());
+    std::fs::write(&f.hosts, first).unwrap();
+    let (mut coordinator, _client) = held_fleet(&f);
+    let daemon = coordinator.0.as_mut().unwrap();
+    await_child(
+        daemon,
+        || running_on(&f, "north").is_some(),
+        || f.diagnostics(),
+    );
+    let task = running_on(&f, "north").unwrap();
+
+    // By itself, soon after the change.
+    std::fs::write(&f.hosts, &full).unwrap();
+    await_child(
+        daemon,
+        || running_on(&f, "south").is_some(),
+        || f.diagnostics(),
+    );
+    assert_eq!(host_names(&f), ["here", "north", "south"]);
+
+    let wrong = full.replacen("slots = 1", "slots = 99", 1);
+    std::fs::write(&f.hosts, &wrong).unwrap();
+    let out = f.command(&["fleet", "reload"]).output().unwrap();
+    assert!(!out.status.success());
+    let line = 1 + full[..full.find("name = \"north\"").unwrap()]
+        .matches('\n')
+        .count()
+        - 1;
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        text.contains(&format!("the [[host]] on line {line}: ")),
+        "{text}"
+    );
+    let fleet = f.command(&["fleet"]).output().unwrap();
+    let fleet = String::from_utf8(fleet.stdout).unwrap();
+    assert!(
+        fleet.contains("note: ") && fleet.contains("between 0 and 32"),
+        "{fleet}"
+    );
+    assert_eq!(fleet_host(&f, "north")["slots"], 1);
+
+    // Another order, other slots and a new connection: the chunk runs on.
+    let changed = first.replace("slots = 1", "slots = 2\nkeepalive = [\"sleep\", \"600\"]");
+    let (here, north) = changed.split_at(changed.find("\n[[host]]").unwrap());
+    std::fs::write(&f.hosts, format!("{here}{south}{north}")).unwrap();
+    let out = f.command(&["fleet", "reload"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("north reconnects"));
+    assert_eq!(host_names(&f), ["here", "south", "north"]);
+    assert_eq!(fleet_json(&f, &["fleet", "--json"])["notes"], Value::Null);
+    await_child(
+        daemon,
+        || {
+            let north = fleet_host(&f, "north");
+            north["online"] == true && north["slots"] == 2
+        },
+        || f.diagnostics(),
+    );
+    std::fs::write(f.fixture.root().join("go-on"), "").unwrap();
+    await_child(daemon, || f.fixture.output().is_file(), || f.diagnostics());
+    let after = encodes(&f).into_iter().find(|t| t.id == task.id).unwrap();
+    assert_eq!(after.epoch, task.epoch, "{after:?}");
+}
+
+/// G13.4: a removed machine finishes its chunk, hands its muxes over, and leaves only the folder
+/// of the agent behind. Its other uses in hosts.toml stay.
+#[test]
+fn a_removed_host_finishes_its_chunk_and_is_cleaned() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    let hosts = hosts.replace(
+        "ssh = \"north\"\nroles = [\"xdis\"]",
+        "ssh = \"north\" # the old one\nroles = [\"xs\", \"xdis\"]",
+    );
+    std::fs::write(&f.hosts, hosts).unwrap();
+    let (mut coordinator, _client) = held_fleet(&f);
+    let daemon = coordinator.0.as_mut().unwrap();
+    await_child(
+        daemon,
+        || running_on(&f, "north").is_some() && running_on(&f, "south").is_some(),
+        || f.diagnostics(),
+    );
+    let task = running_on(&f, "north").unwrap();
+    assert!(root.join("north/xdis2/sources").is_dir());
+    let refused = f.command(&["fleet", "remove", "here"]).output().unwrap();
+    assert!(!refused.status.success());
+
+    let out = f.command(&["fleet", "remove", "north"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("when its chunk is done"), "{text}");
+    assert_eq!(fleet_host(&f, "north")["leaving"]["chunks"], 1);
+    let written = std::fs::read_to_string(&f.hosts).unwrap();
+    assert!(
+        written.contains("ssh = \"north\" # the old one\nroles = [\"xs\"]\n"),
+        "{written}"
+    );
+    assert!(written.contains("name = \"south\"") && !written.contains("/north"));
+
+    // A restart in between changes nothing.
+    coordinator.crash();
+    let mut coordinator = f.daemon_with(|command| {
+        command.env("XDIS2_FAKE_HOLD", root.join("go-on"));
+    });
+    let daemon = coordinator.0.as_mut().unwrap();
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _client = DaemonProcess(Some(client));
+    assert_eq!(fleet_host(&f, "north")["leaving"]["chunks"], 1);
+    std::fs::write(root.join("go-on"), "").unwrap();
+    await_child(daemon, || f.fixture.output().is_file(), || f.diagnostics());
+    let after = encodes(&f).into_iter().find(|t| t.id == task.id).unwrap();
+    assert_eq!(
+        (after.epoch, after.host.as_deref()),
+        (task.epoch, Some("north"))
+    );
+    await_child(
+        daemon,
+        || {
+            f.diagnostics()
+                .contains("what xdis2 made on north is deleted: ")
+        },
+        || f.diagnostics(),
+    );
+    assert_eq!(host_names(&f), ["here", "south"]);
+    let left: Vec<_> = std::fs::read_dir(root.join("north/xdis2"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["agent"]);
+}
+
+/// G13.4 with `--now`: the machine is out within seconds, its chunk runs elsewhere, and it can
+/// come back.
+#[test]
+fn a_host_removed_now_gives_its_chunk_back_at_once() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let before = std::fs::read_to_string(&f.hosts).unwrap();
+    let (mut coordinator, _client) = held_fleet(&f);
+    let daemon = coordinator.0.as_mut().unwrap();
+    await_child(
+        daemon,
+        || running_on(&f, "north").is_some() && running_on(&f, "south").is_some(),
+        || f.diagnostics(),
+    );
+    let started = Instant::now();
+    let out = f
+        .command(&["fleet", "remove", "north", "--now"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success() && text.contains("freed"),
+        "{text}\n{}",
+        f.diagnostics()
+    );
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert_eq!(host_names(&f), ["here", "south"]);
+    assert!(!root.join("north/xdis2/sources").exists());
+    assert!(
+        encodes(&f)
+            .iter()
+            .all(|task| task.host.as_deref() != Some("north"))
+    );
+
+    std::fs::write(&f.hosts, before).unwrap();
+    await_child(
+        daemon,
+        || running_on(&f, "north").is_some(),
+        || f.diagnostics(),
+    );
+    std::fs::write(root.join("go-on"), "").unwrap();
+    await_child(daemon, || f.fixture.output().is_file(), || f.diagnostics());
+}
+
+/// G13.4: a machine that is away when it is removed is cleaned when it can be reached again, also
+/// after a restart. And one with a new scratch folder changes over when it has no work.
+#[test]
+fn a_host_that_is_away_is_cleaned_when_it_returns() {
+    let f = FleetFixture::empty();
+    let root = f.fixture.root();
+    let down = root.join("down");
+    std::fs::create_dir(&down).unwrap();
+    std::fs::write(down.join("south"), "").unwrap();
+    let sources = root.join("south/xdis2/sources/abc");
+    std::fs::create_dir_all(&sources).unwrap();
+    std::fs::write(sources.join("source.mkv"), vec![0; 5 << 20]).unwrap();
+    let start = || {
+        f.daemon_with(|command| {
+            command.env("XDIS2_FAKE_DOWN", &down);
+        })
+    };
+    let mut first = start();
+    let out = f.command(&["fleet", "remove", "south"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success() && text.contains("when it can be reached"),
+        "{text}"
+    );
+    assert_eq!(host_names(&f), ["here", "north"]);
+    first.crash();
+    let mut second = start();
+    let daemon = second.0.as_mut().unwrap();
+    assert_eq!(host_names(&f), ["here", "north"]);
+    assert!(sources.exists());
+
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    let old = root.join("north").display().to_string();
+    std::fs::write(&f.hosts, hosts.replace(&old, &format!("{old}-new"))).unwrap();
+    await_child(
+        daemon,
+        || root.join("north-new/xdis2/agent").exists() && fleet_host(&f, "north")["online"] == true,
+        || f.diagnostics(),
+    );
+    assert!(
+        f.diagnostics()
+            .contains("north works in its new scratch folder")
+    );
+
+    std::fs::remove_file(down.join("south")).unwrap();
+    await_child(daemon, || !sources.exists(), || f.diagnostics());
+    await_child(
+        daemon,
+        || fleet_json(&f, &["fleet", "--json"])["notes"].is_null(),
+        || f.diagnostics(),
+    );
+    let log = f.diagnostics();
+    assert!(log.contains("deleted: 5.0 MiB freed"), "{log}");
+}
+
 #[test]
 fn one_host_indexes_and_the_other_copies_it() {
     let f = FleetFixture::new();

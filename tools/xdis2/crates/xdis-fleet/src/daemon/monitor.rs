@@ -64,9 +64,10 @@ impl Coordinator {
 
     fn refresh_peers(&mut self) {
         let mut remote_names = self
-            .hosts
+            .order
             .iter()
-            .filter_map(|host| {
+            .filter_map(|&index| {
+                let host = &self.hosts[index];
                 host.target
                     .remote
                     .as_ref()
@@ -146,6 +147,7 @@ impl Coordinator {
     fn monitor_state(&mut self) -> Result<MonitorState> {
         let mut state = MonitorState {
             xq_available: self.queue.is_some(),
+            notes: self.notes(),
             hosts: self
                 .host_views()?
                 .into_iter()
@@ -276,7 +278,8 @@ impl Coordinator {
             JobState::Open | JobState::Muxing | JobState::Preparing | JobState::Ready
         ) {
             let key = row.spec.source_key();
-            for (index, host) in self.hosts.iter().enumerate() {
+            for &index in &self.order {
+                let host = &self.hosts[index];
                 let name = &host.target.defaults.name;
                 let stage = self.staging.get(&index).and_then(|stages| stages.get(&key));
                 if let Some(Stage {
@@ -499,6 +502,18 @@ fn diff(before: &MonitorState, after: &MonitorState) -> Vec<Change> {
         }
         changes.push(Change::Host {
             host: Box::new(host.clone()),
+        });
+    }
+    for name in before
+        .hosts
+        .keys()
+        .filter(|name| !after.hosts.contains_key(*name))
+    {
+        changes.push(Change::HostRemoved { name: name.clone() });
+    }
+    if before.notes != after.notes {
+        changes.push(Change::Notes {
+            notes: after.notes.clone(),
         });
     }
     for (name, queue) in &after.queues {

@@ -86,11 +86,7 @@ impl Coordinator {
     /// coordinator, and are sent again.
     pub(super) fn load_pieces(&mut self) -> Result<()> {
         for row in self.store.pieces()? {
-            let Some(host) = self
-                .hosts
-                .iter()
-                .position(|h| h.target.defaults.name == row.host)
-            else {
+            let Ok(host) = self.require_host(&row.host) else {
                 self.store.remove_piece(row.task)?;
                 continue;
             };
@@ -404,7 +400,7 @@ impl Coordinator {
             } else if row.state != TaskState::Planned {
                 // Verified, or returned, failed, or leased elsewhere.
                 Some(!here)
-            } else if leased {
+            } else if leased || self.hosts[piece.host].leaving().is_some() {
                 // Its lease ended, and the agent deleted it.
                 Some(true)
             } else if !ready && self.hosts[piece.host].facts.is_none() {

@@ -83,7 +83,7 @@ They are easy to confuse, so each has one job and one name everywhere: in comman
 
 **P0 · M.** The other epics stand on this one.
 
-**G12.1 A machine has an identity, not a position.** P0 · M
+**G12.1 A machine has an identity, not a position.** P0 · M · **done 2026-12-23**
 *As the coordinator, I want to know machines by an id that is never used again, so that one can leave while others
 work.*
 - Today the machines are a `Vec`, and copies, index jobs, reservations and cancellations refer to them by position. If
@@ -91,6 +91,9 @@ work.*
 - AC: positions are replaced by an id. A message, transfer or timer for a machine that has gone is dropped.
 - AC: the order on screen is still the order in `hosts.toml`.
 - AC: no `expect` assumes that every machine has a row in the ledger.
+- Done: a machine keeps its place in the coordinator's list for good, and the place is used again only for a machine of
+  the same name. A second list has the machines in the fleet, in the file's order. Test:
+  `hosts_toml_counts_without_a_restart`.
 
 **G12.2 `hosts.toml` and the live value.** P0 · S · **done 2026-12-15**
 *As the owner, I want to know which of the two numbers counts.*
@@ -161,13 +164,18 @@ xdis2 fleet set workstation1 slots=4 cores=12 cpu=75% yield=on min-free=6G
 - AC: an episode whose results were collected there (`mux_host`) says so, and offers to collect again elsewhere. Today
   the coordinator refuses to start at all.
 
-**G13.2 Read `hosts.toml` again without a restart.** P1 · M
+**G13.2 Read `hosts.toml` again without a restart.** P1 · M · **done 2026-12-23**
 *As the owner, I want to edit the file and see the machine appear.*
 - AC: `xdis2 fleet reload`, and also by itself when the file changes.
 - AC: new machines connect. Missing ones are removed as in G13.4. A changed address, scratch folder or runtime
   reconnects that machine only. The others notice nothing, and no copy to them is interrupted.
 - AC: a file with a mistake changes nothing. The error, with its line, is in the log and in `xdis2 fleet`.
 - AC: the same for `[[sensor]]` and `[fleet] mux_host` in `xdis2.toml`, which are read at start only too.
+- Done: the coordinator looks at both files every second and takes up a change once it stays the same for a second.
+  A new scratch folder is used when the work in the old one is done; the old one stays, and the log names it. A machine
+  that is taken out of the file by hand drains and keeps its files; only `fleet remove` deletes them. The name and
+  scratch folder of the coordinator's own machine still need a restart. Tests: `hosts_toml_counts_without_a_restart`,
+  `a_host_that_is_away_is_cleaned_when_it_returns`, `a_mistake_names_its_line`.
 
 **G13.3 `xdis2 fleet add`.** P1 · M
 *As the owner of a new machine, I want one command that takes it from "ssh works" to "encodes".*
@@ -185,7 +193,7 @@ xdis2 fleet add workstation3 --slots 4
 - AC: a failed step says how to fix it, and running the command again goes on from there.
 - AC: while this runs, the fleet works as before. The runtime's copy does not slow the encodes' copies down (G25.4).
 
-**G13.4 `xdis2 fleet remove`.** P1 · M
+**G13.4 `xdis2 fleet remove`.** P1 · M · **done 2026-12-23**
 - AC: by default it drains: no new chunks, the running ones finish and are collected, then the machine leaves.
   The monitor shows "leaving, 2 chunks left".
 - AC: `--now` stops the running chunks, gives them back and leaves within 15 seconds. It also works for a machine that
@@ -194,6 +202,12 @@ xdis2 fleet add workstation3 --slots 4
   `--keep-files` leaves it. A machine that cannot be reached is cleaned up if it ever comes back.
 - AC: it refuses to remove the coordinator's own machine. `slots=0` is the way to keep that one from encoding.
 - AC: statistics and the history of finished work keep the machine's name.
+- Done: ledger schema 12 remembers a machine that is still to be cleaned. The command takes only the `xdis` role and
+  `[host.xdis]` out of `hosts.toml`; the entry stays for the other tools. The agent deletes its known folders, not links
+  or anything else in the scratch folder. What stays: its small folder of leases, a program that you installed yourself
+  (`agent = …`), and the runtime. The fleet's `mux_host` is refused too. Tests:
+  `a_removed_host_finishes_its_chunk_and_is_cleaned`, `a_host_removed_now_gives_its_chunk_back_at_once`,
+  `a_host_that_is_away_is_cleaned_when_it_returns`, `cleaning_removes_only_what_xdis2_made`.
 
 **G13.5 Machines that come and go.** P2 · S
 *As the owner of a gaming PC or a laptop, I want it to help when it is on, and not to hear about it when it is off.*
@@ -743,7 +757,8 @@ How it went:
 2. ~~**G14.2, G14.4 and G15.3.**~~ Done 2026-12-23, except the measurement of G15.3.
 3. ~~**G15.1 and G15.2.**~~ Done 2026-12-23.
 4. ~~**G12.3 to G12.5, then G16.1 and G16.2.**~~ Done 2026-12-23.
-5. **G12.1, then G13.2 to G13.4 and G13.6.** Machines come and go without a restart.
+5. ~~**G12.1, G13.2 and G13.4**~~ (done 2026-12-23), then **G13.3, G13.5 and G13.6.** Machines come and go without a
+   restart.
 6. ~~**G14.1, G14.3**~~ (done 2026-12-23), then **G17.**
 
 **G27** (pieces, not sources) can go next to these: it touches the agent, the transfers and the scheduler, and
@@ -763,6 +778,8 @@ From part 2, **G23.1** and **G22.1** are small and protect finished work, so the
 
 1. ~~**Who wins**~~: decided 2026-12-15. A live change stays on top of `hosts.toml` until it is reset (G12.2).
 2. **`yield`:** on by default for the machine you sit at (G15.3)?
-3. **Watching `hosts.toml`:** apply an edit by itself, or only after `xdis2 fleet reload` (G13.2)?
-4. **Removing a machine:** delete its sources and chunks by default, as G13.4 proposes, or keep them?
+3. **Watching `hosts.toml`:** apply an edit by itself, or only after `xdis2 fleet reload` (G13.2)? Built as the story
+   says: by itself.
+4. **Removing a machine:** delete its sources and chunks by default, as G13.4 proposes, or keep them? Built as proposed;
+   a machine taken out by editing the file keeps them.
 5. ~~**Pieces by default (G27.3)**~~: decided 2026-12-16. Every machine without `library`.

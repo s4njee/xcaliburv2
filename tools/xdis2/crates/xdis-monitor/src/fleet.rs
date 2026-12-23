@@ -169,7 +169,13 @@ impl Screen<'_> {
     }
 
     fn host_summary(&self, host: &HostView, selected: bool) -> String {
-        let mode = if !host.online {
+        let leaving = host
+            .leaving
+            .as_ref()
+            .map(|leaving| format!(" {}", leaving.words()));
+        let mode = if let Some(leaving) = &leaving {
+            leaving
+        } else if !host.online {
             if host.xsh.is_some() {
                 " agent offline"
             } else {

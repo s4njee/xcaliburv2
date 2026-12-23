@@ -63,6 +63,9 @@ pub struct Host {
     pub name: String,
     /// Whether the agent is online and the host is accepting new work.
     pub accepting: bool,
+    /// On its way out of the fleet: it gets no chunks, and finishes the audio and the muxes of
+    /// the jobs whose results it holds.
+    pub leaving: bool,
     pub slots: u16,
     pub running_slots: u16,
     pub memory: Memory,
@@ -231,7 +234,7 @@ pub fn plan(state: &State) -> Vec<Action> {
 /// Why a host that accepts work has a free slot, in plain words (backlog.md G16.2). `None` when it
 /// has none, or gets a chunk in this pass.
 pub fn idle(state: &State, host: &Host) -> Option<String> {
-    if !host.accepting || host.running_slots >= host.slots {
+    if !host.accepting || host.leaving || host.running_slots >= host.slots {
         return None;
     }
     // The furthest any chunk got on its way to this host.
@@ -466,7 +469,7 @@ fn assignment_host(
     let eligible = |host: &Host| {
         let placement = match (&task.on_host, task.kind) {
             (Some(target), kind) if kind != TaskKind::Encode => {
-                host.accepting && host.slots > 0 && host.name == *target
+                host.accepting && (host.slots > 0 || host.leaving) && host.name == *target
             }
             (pin, _) => {
                 can_prepare(host, queue, job)
@@ -477,10 +480,11 @@ fn assignment_host(
         placement && task.tools.is_subset(&host.tools) && !task.excluded_hosts.contains(&host.name)
     };
     // A piece on its way to a host that can take it is that host's chunk.
-    let reserved = task
-        .piece
-        .as_ref()
-        .filter(|piece| hosts.iter().any(|h| h.name == piece.host && h.accepting));
+    let reserved = task.piece.as_ref().filter(|piece| {
+        hosts
+            .iter()
+            .any(|h| h.name == piece.host && h.accepting && h.slots > 0 && !h.leaving)
+    });
     let eligible = |host: &Host| {
         eligible(host) && reserved.is_none_or(|piece| piece.host == host.name && piece.ready)
     };
@@ -511,6 +515,7 @@ fn assignment_host(
 
 fn can_prepare(host: &Host, queue: &Queue, job: &Job) -> bool {
     host.accepting
+        && !host.leaving
         && host.slots > 0
         && queue
             .policy
@@ -640,7 +645,7 @@ fn prepare_sources(
                                 .for_job(queue, job)
                                 .is_none_or(|target| target == host.name));
                     let for_mux = host.accepting
-                        && host.slots > 0
+                        && (host.slots > 0 || host.leaving)
                         && job.tasks.iter().any(|task| {
                             task.kind == TaskKind::Mux
                                 && task.state == TaskState::Planned

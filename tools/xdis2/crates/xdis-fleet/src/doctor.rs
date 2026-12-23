@@ -54,7 +54,12 @@ pub fn run(options: Options<'_>, tools: &ResolvedTools, sample: &Spec) -> Result
     let tag = work.path().file_name().context("missing diagnostic tag")?;
     let (size, hash) = files::hash_file(&sample.source)?;
     let build = files::hash_file(options.executable)?.1;
-    let targets = host::load_targets(&work.path().join("ssh"), options.scratch, 1, 2048)?;
+    let targets = host::load_targets(&host::Defaults {
+        ssh: work.path().join("ssh"),
+        scratch: options.scratch.to_owned(),
+        slots: 1,
+        floor: 2048,
+    })?;
     for name in options.hosts {
         ensure!(
             targets.iter().any(|host| &host.defaults.name == name),
