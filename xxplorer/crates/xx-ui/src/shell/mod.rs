@@ -67,6 +67,7 @@ mod send_to;
 mod server_bar;
 pub(crate) mod service_menus;
 mod share;
+mod transfer_to;
 #[cfg(target_os = "macos")]
 mod uninstall;
 
@@ -392,6 +393,8 @@ pub struct Shell {
     in_step: bool,
     /// The item menu's Send to entries, for `send:N` picks.
     send_targets: Vec<xx_sys::send_to::Target>,
+    /// The folders of Copy to and Move to, for `copy-to:N` and `move-to:N` picks.
+    transfer_targets: Vec<transfer_to::Destination>,
     listing: Listing,
     /// Why the folder isn't shown as asked, in a bar above the view (B7).
     problem: Option<problems::FolderProblem>,
@@ -606,6 +609,7 @@ impl Shell {
             in_split: false,
             in_step: false,
             send_targets: Vec::new(),
+            transfer_targets: Vec::new(),
             listing: Listing::default(),
             problem: None,
             home_volume: None,
@@ -3124,19 +3128,7 @@ impl Shell {
             if let Some(send) = self.send_to_menu(cx) {
                 items.push(send);
             }
-            let mut organise = Vec::new();
-            if self.in_split {
-                organise.push(
-                    MenuItem::new("copy-other-pane", "Copy to other pane")
-                        .icon("icons/columns.svg")
-                        .shortcut("F5"),
-                );
-                organise.push(
-                    MenuItem::new("move-other-pane", "Move to other pane")
-                        .icon("icons/columns.svg")
-                        .shortcut("F6"),
-                );
-            }
+            let mut organise = self.transfer_menus(&targets, cx);
             if targets.len() == 1 && targets[0].is_dir() {
                 let placed = crate::places::get(cx)
                     .places
@@ -3220,12 +3212,7 @@ impl Shell {
             "make-alias",
             "folder-with-selection",
         ];
-        let removes: &[&str] = &[
-            "cut-files",
-            "rename-files",
-            "trash-files",
-            "move-other-pane",
-        ];
+        let removes: &[&str] = &["cut-files", "rename-files", "trash-files", "move-to"];
         // One is enough, and a huge selection needn't be looked through.
         let no_removing =
             (targets.iter().take(500)).any(|path| refused_by_system(path, Need::Remove).is_some());
@@ -3570,6 +3557,9 @@ impl Shell {
             .and_then(|i| i.parse::<usize>().ok())
         {
             self.run_send_to(index, targets, window, cx);
+            return;
+        }
+        if self.run_transfer_item(id, &targets, window, cx) {
             return;
         }
         if let Some(tag) = id.strip_prefix("tag-toggle:") {

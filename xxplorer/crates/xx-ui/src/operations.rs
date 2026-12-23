@@ -44,6 +44,25 @@ pub(crate) fn job_directory() -> PathBuf {
     xx_desktop::xdg::state_home().join("xxplorer/jobs")
 }
 
+/// Jobs that keep their journals in `dir`, for tests.
+#[cfg(test)]
+pub(crate) fn init_in(dir: PathBuf, cx: &mut App) {
+    let operations = cx.new(|_| Operations {
+        dir,
+        jobs: BTreeMap::new(),
+        next_id: 0,
+        undoable: None,
+        templates: Vec::new(),
+        conflict: None,
+        conversions: conversion_queue::Scheduler::default(),
+        system: system::System::default(),
+        expanded: BTreeSet::new(),
+        expand_new: false,
+        reopen: BTreeMap::new(),
+    });
+    cx.set_global(JobUi(operations));
+}
+
 pub(crate) fn init(cx: &mut App) {
     let dir = job_directory();
     let operations = cx.new(|cx| {
@@ -1368,6 +1387,12 @@ impl Operations {
         let root = self.dir.clone();
         let companions = crate::settings::general(cx).companion_files;
         let (tx, rx) = async_channel::unbounded();
+        // GPUI's test scheduler refuses other threads: the job runs here.
+        if cfg!(test) {
+            let result = run(work, &root, companions, &control, &tx);
+            self.message(id, Message::Finished(result), cx);
+            return;
+        }
         let thread = std::thread::Builder::new()
             .name("xxplorer-operation".into())
             .spawn(move || {
@@ -3209,20 +3234,7 @@ mod tests {
                 gpui::WindowAppearance::Dark,
                 cx,
             );
-            let operations = cx.new(|_| Operations {
-                dir: jobs.clone(),
-                jobs: BTreeMap::new(),
-                next_id: 0,
-                undoable: None,
-                templates: Vec::new(),
-                conflict: None,
-                conversions: conversion_queue::Scheduler::default(),
-                system: system::System::default(),
-                expanded: BTreeSet::new(),
-                expand_new: false,
-                reopen: BTreeMap::new(),
-            });
-            cx.set_global(JobUi(operations));
+            init_in(jobs.clone(), cx);
         });
         let (_, visual) = cx.add_window_view(|_, _| Host);
         let ui = visual.update(|_, cx| view(cx).unwrap());
