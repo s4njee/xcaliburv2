@@ -240,7 +240,11 @@ pub fn check_with(cmd: Command, extra: &str, amend: impl Fn(&str, String) -> Str
     let mut stale = Vec::new();
     for (path, mut content) in files(cmd, extra) {
         if let Ok(rest) = path.strip_prefix("completions") {
-            let shell = rest.iter().next().and_then(|shell| shell.to_str()).expect("a shell");
+            let shell = rest
+                .iter()
+                .next()
+                .and_then(|shell| shell.to_str())
+                .expect("a shell");
             let script = String::from_utf8(content).expect("a script is text");
             content = amend(shell, script).into_bytes();
         }
