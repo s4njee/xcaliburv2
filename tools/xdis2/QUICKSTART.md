@@ -167,6 +167,11 @@ It looks at the machine, proposes slots, memory and a scratch folder (set your o
 **How many slots?** Start with one for every 6 to 8 CPU threads, so 4 for a 24- or 32-thread CPU.
 Allow about 1.6 GB of memory for each slot, or 3.5 GB when deinterlacing. You can change the number
 while encodes run with `xdis2 fleet slots`; that change stays on top of this file until `xdis2 fleet reset`.
+
+`xdis2 fleet tune workstation1` measures it: during a real encode it tries one slot fewer, the present number and one
+more, each for three minutes in which nothing is copied, and shows the speed, free memory and temperature. It
+recommends the fewest slots within 5 % of the fastest, and puts the number back unless you add `--apply`. The machine
+needs enough chunks of one title left.
 An edit of this file counts a moment after you save it.
 
 ### 3. Install the encoding tools
@@ -376,6 +381,7 @@ reported once, and again when the file or the settings change. The output must b
 | Use a workstation for something else | `xdis2 fleet drain workstation1` |
 | Give it back | `xdis2 fleet resume workstation1` |
 | Use fewer or more slots | `xdis2 fleet slots workstation1=2` |
+| Find out whether another slot helps | `xdis2 fleet tune workstation1` |
 | Go back to the slots in `hosts.toml` | `xdis2 fleet reset workstation1` |
 | Take a workstation out of the fleet for good | `xdis2 fleet remove workstation1` |
 | Pause or continue a queue | `xdis2 queue pause tv`, `xdis2 queue resume tv` |

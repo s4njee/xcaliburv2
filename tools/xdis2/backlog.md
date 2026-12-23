@@ -273,12 +273,14 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 - AC: if free memory is already under the new floor, nothing is stopped. `--now` gives chunks back until it fits.
 - Done.
 
-**G14.5 Find the right number of slots.** P2 · M
+**G14.5 Find the right number of slots.** P2 · M · **done 2026-12-23, not tried on a real machine**
 *As the owner, I want to know whether a fifth slot helps.*
 - AC: `xdis2 fleet tune workstation1` tries several numbers during a real encode, each long enough to settle, and
   shows frames per second, memory and temperature for each.
 - AC: it compares like with like: the same kind of source, and no measurement while a copy or an index runs.
 - AC: it recommends one and changes nothing without `--apply`.
+- Done: only time counts in which the same chunks of one title run and nothing is copied or indexed. The coordinator
+  puts the number back by a timer, also when `tune` dies. Test: `tune_measures_slots_and_puts_them_back`.
 
 ---
 

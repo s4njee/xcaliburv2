@@ -124,6 +124,9 @@ enum FleetAction {
         #[arg(long)]
         keep_files: bool,
     },
+    /// Try several numbers of slots during a real encode, and say which is fastest. Nothing is
+    /// changed for good without --apply.
+    Tune(crate::tune::Args),
     /// Drop the live changes made with `set` and `slots`: the values in hosts.toml count again.
     Reset {
         /// The hosts, or `all`
@@ -184,13 +187,13 @@ pub(crate) fn daemon(env: &Env, args: DaemonArgs) -> Result<i32> {
     Ok(exit::OK)
 }
 
-struct Client {
+pub(crate) struct Client {
     output: UnixStream,
     input: BufReader<UnixStream>,
 }
 
 impl Client {
-    fn connect(path: &std::path::Path) -> Result<Self> {
+    pub(crate) fn connect(path: &std::path::Path) -> Result<Self> {
         let output =
             UnixStream::connect(path).with_context(|| format!("connect to {}", path.display()))?;
         Self::hello(output)
@@ -214,7 +217,7 @@ impl Client {
         Ok(Self { output, input })
     }
 
-    fn request(&mut self, request: FleetRequest) -> Result<FleetReply> {
+    pub(crate) fn request(&mut self, request: FleetRequest) -> Result<FleetReply> {
         xdis_wire::write(&mut self.output, &request)?;
         let reply = xdis_wire::read(&mut self.input)?.context("coordinator went away")?;
         if let FleetReply::Error { message, .. } = &reply {
@@ -559,6 +562,11 @@ pub(crate) fn fleet(env: &Env, args: FleetArgs) -> Result<i32> {
             }
             return Ok(code);
         }
+        FleetArgs {
+            action: Some(FleetAction::Tune(tune)),
+            json,
+            ..
+        } => return crate::tune::run(env, &tune, json),
         args => args,
     };
     let mut client = Client::connect(&env.socket())?;
@@ -882,6 +890,7 @@ fn changes(action: FleetAction) -> Result<Vec<Change>> {
         FleetAction::Reload
         | FleetAction::Remove { .. }
         | FleetAction::Add(_)
+        | FleetAction::Tune(_)
         | FleetAction::Upgrade(_) => unreachable!("handled by the caller"),
         FleetAction::Reset { hosts } => {
             let change = HostChange {

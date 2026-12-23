@@ -2569,6 +2569,68 @@ fn fleet_host(f: &FleetFixture, name: &str) -> Value {
         .clone()
 }
 
+/// G14.5: numbers of slots are measured during an encode, and nothing stays changed without --apply.
+#[test]
+fn tune_measures_slots_and_puts_them_back() {
+    let f = FleetFixture::empty();
+    let episode = f.fixture.root().join("library").join(EPISODE);
+    let media = std::fs::read_to_string(&episode).unwrap();
+    let longer = media.replace("\"packets\":375", "\"packets\":6000");
+    assert_ne!(media, longer);
+    std::fs::write(&episode, longer).unwrap();
+    f.fixture.add();
+    let _daemon = f.daemon_with(|daemon| {
+        daemon.env("XDIS2_FAKE_DELAY", "0.6");
+    });
+    let mut client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    fleet_json(&f, &["fleet", "drain", "south", "--json"]);
+    let tune = |more: &[&str]| {
+        let mut args = vec!["fleet", "tune", "north", "--json"];
+        args.extend([
+            "--slots",
+            "2,1",
+            "--for",
+            "2s",
+            "--settle",
+            "0s",
+            "--patience",
+            "40s",
+        ]);
+        args.extend(more);
+        let out = f.command(&args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}\n{}", f.diagnostics());
+        let tuned: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let tried = tuned["tried"].as_array().unwrap();
+        let slots: Vec<_> = tried.iter().map(|row| &row["slots"]).collect();
+        assert_eq!(slots, [&json!(1), &json!(2)]);
+        assert!(
+            tried.iter().all(|row| row["fps"].as_f64().unwrap() > 0.0),
+            "{tuned}"
+        );
+        tuned
+    };
+    assert_eq!(tune(&[])["applied"], false);
+    let deadline = Instant::now() + PATIENCE;
+    while fleet_host(&f, "north").get("timers").is_some() {
+        assert!(Instant::now() < deadline, "{}", f.diagnostics());
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let north = fleet_host(&f, "north");
+    assert_eq!(north["slots"], 1);
+    assert!(north.get("normal_slots").is_none(), "{north}");
+
+    let tuned = tune(&["--apply"]);
+    let north = fleet_host(&f, "north");
+    assert_eq!(north["slots"], tuned["recommended"]);
+    client.kill().unwrap();
+    client.wait().unwrap();
+}
+
 /// G12.3, G12.4 and G14.3: one request changes several settings of several hosts or nothing, says
 /// so in the log, and goes back when its time is over, also across a restart.
 #[test]

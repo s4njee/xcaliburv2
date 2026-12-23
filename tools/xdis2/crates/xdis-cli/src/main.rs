@@ -26,6 +26,7 @@ mod setup;
 mod show;
 mod space;
 mod title;
+mod tune;
 mod verify;
 mod watch;
 
