@@ -473,3 +473,7 @@ complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcomman
 complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from uninstall" -s q -l quiet -d 'Print less: errors only'
 complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from uninstall" -s v -l verbose -d 'Print more'
 complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from uninstall" -s h -l help -d 'Print help'
+# Names and ids of jobs, services and timers, from the daemon (xq __complete).
+complete -c xq -n "__fish_xq_using_subcommand list edit grep graph show log signal env pause resume kill restart remove wait first move bump priority" -f -k -a "(command xq __complete jobs 2>/dev/null)"
+complete -c xq -n "__fish_xq_using_subcommand start stop logs reload" -f -k -a "(command xq __complete services 2>/dev/null)"
+complete -c xq -n "__fish_xq_using_subcommand timers; and __fish_seen_subcommand_from remove pause resume run" -f -a "(command xq __complete timers 2>/dev/null)"

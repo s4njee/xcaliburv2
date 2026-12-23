@@ -45,6 +45,19 @@ pub struct Config {
     pub log: LogConfig,
     pub queue: QueueConfig,
     pub history: HistoryConfig,
+    pub pressure: PressureConfig,
+}
+
+/// Percent of the last ten seconds in which something waited for the CPU or for memory
+/// (Linux PSI; macOS tells only of memory: 50 is its warning, 100 critical).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PressureConfig {
+    /// Over this no job starts.
+    pub cpu: Option<f64>,
+    pub memory: Option<f64>,
+    /// Over `memory`, also pause running jobs, the lowest priority first.
+    pub pause: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -147,6 +160,16 @@ impl Config {
 
     /// What a value says that its type allows but xq does not.
     pub fn check(&self) -> Result<(), String> {
+        for (name, limit) in [("cpu", self.pressure.cpu), ("memory", self.pressure.memory)] {
+            if let Some(limit) = limit.filter(|l| !(*l > 0.0 && *l < 100.0)) {
+                return Err(format!(
+                    "[pressure] {name} = {limit}: give 1 to 99 (percent)"
+                ));
+            }
+        }
+        if self.pressure.pause && self.pressure.memory.is_none() {
+            return Err("[pressure] pause: give memory, over which jobs are paused".into());
+        }
         if let Some(text) = &self.history.keep
             && self.history.keep_ms().is_none_or(|ms| ms <= 0)
         {

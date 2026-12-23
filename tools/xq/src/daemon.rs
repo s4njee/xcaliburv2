@@ -49,6 +49,7 @@ use crate::when;
 
 mod apps;
 mod past;
+mod strain;
 mod time;
 
 /// How long a job has to stop after SIGTERM (`xq kill`, a timeout) before it gets SIGKILL.
@@ -104,6 +105,8 @@ struct Running {
     /// Whether it does its work: a service with health checks, once one passed.
     ready: bool,
     window: WindowState,
+    /// Paused because the machine struggles.
+    pressed: WindowState,
     progress: Option<Progress>,
 }
 
@@ -133,6 +136,7 @@ struct Inner {
     conditions: time::Conditions,
     /// When old jobs were last moved to the history.
     retired_ms: i64,
+    strain: strain::Strain,
     /// Jobs at once in all groups together; 0 for no limit.
     max_total: u32,
     shutdown: bool,
@@ -220,6 +224,7 @@ pub fn run(paths: Paths) -> Result<(), String> {
             fresh: HashMap::new(),
             conditions: Default::default(),
             retired_ms: 0,
+            strain: Default::default(),
             max_total: 0,
             shutdown: false,
         }),
@@ -732,6 +737,14 @@ fn plan(inner: &Inner, live: &[Job], states: &Deps, now: i64) -> Result<Plan, St
             },
         };
         let here = host.as_ref().is_none_or(|h| h.is_local());
+        if here
+            && !job.immediate
+            && job.spec.service.is_none()
+            && let Some(detail) = inner.strain.over.clone()
+        {
+            plan.whys.insert(job.id, Why::Pressure { detail });
+            continue;
+        }
         let place = host
             .as_ref()
             .filter(|_| !here)
@@ -834,6 +847,9 @@ fn schedule(shared: &Arc<Shared>, inner: &mut Inner) -> Result<Option<i64>, Stri
     };
     apps::sync_watchers(shared, inner, &live);
     if let Some(at) = time::sync_windows(shared, inner, &live)? {
+        next = Some(next.map_or(at, |n| n.min(at)));
+    }
+    if let Some(at) = strain::sync(shared, inner, &live, now)? {
         next = Some(next.map_or(at, |n| n.min(at)));
     }
     time::sync_conditions(shared, inner, &live);
@@ -1043,6 +1059,7 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
             stop: stop_rule(&job),
             ready: !apps::checked(&job),
             window: WindowState::In,
+            pressed: WindowState::In,
             progress: None,
         },
     );
@@ -1122,6 +1139,7 @@ fn track_delegation(
             stop: (libc::SIGTERM, KILL_GRACE),
             ready: true,
             window: WindowState::In,
+            pressed: WindowState::In,
             progress: None,
         },
     );
@@ -2025,6 +2043,10 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
             let entries = inner.ledger.history(&query).map_err(failed)?;
             Ok(Response::History { entries })
         }
+        Request::Hello => Ok(Response::Hello {
+            protocol: proto::PROTOCOL,
+            version: env!("CARGO_PKG_VERSION").into(),
+        }),
         Request::Grep { .. } => Err(usage("grep: a connection of its own")),
         Request::Samples => Ok(Response::Samples {
             samples: apps::samples(shared),
@@ -2116,6 +2138,9 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
             let running = inner.running.get_mut(&job.id).ok_or("it has no process")?;
             if running.window == WindowState::Paused {
                 running.window = WindowState::Over;
+            }
+            if running.pressed == WindowState::Paused {
+                running.pressed = WindowState::Over;
             }
             signal_job(running, libc::SIGCONT);
             inner.ledger.set_state(job.id, State::Running)?;

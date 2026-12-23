@@ -391,6 +391,19 @@ It is all queued or, when something in it is wrong, not at all; `--dry-run` prin
 A batch is one line in `xq`: `%3  release  1/2 done, 1 running`. `%release` means the newest one of
 that name, and `%3/publish` one of its jobs.
 
+### Hold back when the machine struggles
+
+```toml
+[pressure]          # in xq.toml: percent of the last ten seconds in which something waited
+cpu = 80            # over this no job starts (Linux)
+memory = 20
+pause = true        # over `memory`, also pause running jobs, the lowest priority first
+```
+
+These are Linux's pressure figures (`/proc/pressure`, `some avg10`). macOS tells only of memory: 50
+for its warning, 100 for critical. A paused job goes on when the figure is down to half; one job
+always keeps running. `--now` jobs, services and jobs on other machines do not wait.
+
 ### Share the machine between groups
 
 `xq --max-total 6` lets six jobs run at once in all groups together (`max_total` under `[queue]` in
@@ -715,11 +728,16 @@ and cancels any outstanding attempt before retrying with `--retry-interrupted`. 
 its slot until the worker confirms the outcome. This can take until the worker is reachable
 again.
 
+**Versions** (`src/version.rs`, QI-5). A client asks the daemon which protocol it speaks. An older
+one without running jobs is told to end, and the client starts its own version (services start
+again with it). With jobs running it is left alone: xq still shows, waits and kills, but queues
+nothing, since an older daemon would silently drop options it does not know.
+
 ## Files and settings
 
 | | |
 |---|---|
-| `~/.config/xcalibur/xq.toml` | hooks, notifications, `[history] keep`, `[env] exclude` (`XCAL_XQ_CONFIG` for another file) |
+| `~/.config/xcalibur/xq.toml` | hooks, notifications, `[history] keep`, `[pressure]`, `[env] exclude` (`XCAL_XQ_CONFIG` for another file) |
 | `~/.local/state/xcalibur/xq/xq.db` | the queue (SQLite, WAL; 0600) |
 | `~/.local/state/xcalibur/xq/logs/<id>.log` | each job's output (0600, in a 0700 folder) |
 | `~/.local/state/xcalibur/xq/daemon.log` | the daemon's own messages, when a client started it |
@@ -761,8 +779,6 @@ command line (`scripts/gen-docs.sh`).
 
 [plan.md](plan.md) has the rest; these are the gaps in what is here.
 
-- **Completions of job names** (QA-2). The shell completions know the subcommands and options,
-  not the names and ids in the queue.
 - **Inputs and outputs for remote jobs (XQ-7).** A remote job runs in the same folder path and
   copies nothing. The plan wants xs-engine to send inputs and fetch outputs, and xdis's worker
   protocol in place of a plain ssh command.

@@ -55,8 +55,8 @@ _arguments "${_arguments_options[@]}" : \
 '--label=[A note to show in the queue]:LABEL:_default' \
 '-p+[Higher starts first (default 0); equal ones start in queue order]:N:_default' \
 '--priority=[Higher starts first (default 0); equal ones start in queue order]:N:_default' \
-'(--after-any)*--after=[Start after these jobs have succeeded (3\:exit=2\: ended with 2); blocked if one does not]:JOBS:_default' \
-'*--after-any=[Start after these jobs have finished, however they ended]:JOBS:_default' \
+'(--after-any)*--after=[Start after these jobs have succeeded (3\:exit=2\: ended with 2); blocked if one does not]:JOBS: _xq_names jobs' \
+'*--after-any=[Start after these jobs have finished, however they ended]:JOBS: _xq_names jobs' \
 '--at=[Not before TIME\: 02\:00, tomorrow 9\:00, in 2h, 2026-12-24 18\:00]:TIME:_default' \
 '(--cron)--every=[Queue it again every so often, starting now or at --at\: 1h, 30m]:DURATION:_default' \
 '--cron=[Queue it at these times\: '\''0 2 * * *'\'' (minute, hour, day, month, weekday), @daily]:EXPRESSION:_default' \
@@ -137,7 +137,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::jobs -- Only these\: a batch (%3) and its jobs, a range, …:_default' \
+'*::jobs -- Only these\: a batch (%3) and its jobs, a range, …: _xq_names jobs' \
 && ret=0
 ;;
 (run)
@@ -195,7 +195,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job: _xq_names jobs' \
 && ret=0
 ;;
 (history)
@@ -231,7 +231,7 @@ _arguments "${_arguments_options[@]}" : \
 '-h[Print help]' \
 '--help[Print help]' \
 ':pattern -- A regular expression:_default' \
-'*::jobs:_default' \
+'*::jobs: _xq_names jobs' \
 && ret=0
 ;;
 (graph)
@@ -244,7 +244,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::jobs -- Only the jobs joined to these:_default' \
+'*::jobs -- Only the jobs joined to these: _xq_names jobs' \
 && ret=0
 ;;
 (timers)
@@ -278,7 +278,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::names:_default' \
+'*::timers: _xq_names timers' \
 && ret=0
 ;;
 (pause)
@@ -291,7 +291,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::names:_default' \
+'*::timers: _xq_names timers' \
 && ret=0
 ;;
 (resume)
@@ -304,7 +304,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::names:_default' \
+'*::timers: _xq_names timers' \
 && ret=0
 ;;
 (run)
@@ -317,7 +317,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::names:_default' \
+'*::timers: _xq_names timers' \
 && ret=0
 ;;
         esac
@@ -338,7 +338,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job: _xq_names jobs' \
 && ret=0
 ;;
 (log)
@@ -360,7 +360,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job: _xq_names jobs' \
 && ret=0
 ;;
 (start)
@@ -384,7 +384,7 @@ _arguments "${_arguments_options[@]}" : \
 '--group=[Take a slot in this group (without one, a service takes none)]:GROUP:_default' \
 '-l+[A note to show in \`xq ps\`]:LABEL:_default' \
 '--label=[A note to show in \`xq ps\`]:LABEL:_default' \
-'*--after=[Start after these have succeeded, or are ready if they are services]:JOBS:_default' \
+'*--after=[Start after these have succeeded, or are ready if they are services]:JOBS: _xq_names jobs' \
 '*-e+[Set a variable for it]:NAME=VALUE:_default' \
 '*--env=[Set a variable for it]:NAME=VALUE:_default' \
 '--on-failure=[Run this shell line when it is errored, or has ended for good with a failure]:CMD:_default' \
@@ -417,7 +417,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::names -- The service to define, with its command after `--`; or stopped services to start again:_default' \
+'*::names -- The service to define, with its command after `--`; or stopped services to start again: _xq_names services' \
 && ret=0
 ;;
 (stop)
@@ -431,7 +431,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::names:_default' \
+'*::names: _xq_names services' \
 && ret=0
 ;;
 (ps)
@@ -465,7 +465,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::names -- Only these (default\: every service):_default' \
+'*::names -- Only these (default\: every service): _xq_names services' \
 && ret=0
 ;;
 (up)
@@ -511,7 +511,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job: _xq_names jobs' \
 ':signal:_default' \
 && ret=0
 ;;
@@ -526,7 +526,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job: _xq_names jobs' \
 '*::set -- Variables to change, from its next start:_default' \
 && ret=0
 ;;
@@ -555,7 +555,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::jobs:_default' \
+'*::jobs: _xq_names jobs' \
 && ret=0
 ;;
 (resume)
@@ -570,7 +570,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::jobs:_default' \
+'*::jobs: _xq_names jobs' \
 && ret=0
 ;;
 (kill)
@@ -584,7 +584,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::jobs:_default' \
+'*::jobs: _xq_names jobs' \
 && ret=0
 ;;
 (restart)
@@ -598,7 +598,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::jobs:_default' \
+'*::jobs: _xq_names jobs' \
 && ret=0
 ;;
 (stats)
@@ -674,7 +674,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::names:_default' \
+'*::names: _xq_names services' \
 && ret=0
 ;;
 (remove)
@@ -687,7 +687,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::jobs:_default' \
+'*::jobs: _xq_names jobs' \
 && ret=0
 ;;
 (clean)
@@ -714,7 +714,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::jobs:_default' \
+'*::jobs: _xq_names jobs' \
 && ret=0
 ;;
 (first)
@@ -727,13 +727,13 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job: _xq_names jobs' \
 && ret=0
 ;;
 (move)
 _arguments "${_arguments_options[@]}" : \
-'--before=[Just before this job]:JOB:_default' \
-'--after=[Just after this job]:JOB:_default' \
+'--before=[Just before this job]:JOB: _xq_names jobs' \
+'--after=[Just after this job]:JOB: _xq_names jobs' \
 '-g+[Put the job at the end of this group'\''s jobs of the same priority]:GROUP:_default' \
 '--group=[Put the job at the end of this group'\''s jobs of the same priority]:GROUP:_default' \
 '--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
@@ -744,7 +744,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job: _xq_names jobs' \
 && ret=0
 ;;
 (bump)
@@ -757,7 +757,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job: _xq_names jobs' \
 && ret=0
 ;;
 (priority)
@@ -770,7 +770,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job: _xq_names jobs' \
 ':value:_default' \
 && ret=0
 ;;
@@ -1157,6 +1157,17 @@ _xq__subcmd__up_commands() {
 _xq__subcmd__wait_commands() {
     local commands; commands=()
     _describe -t commands 'xq wait commands' commands "$@"
+}
+
+# Names and ids of jobs, services and timers, from the daemon (xq __complete).
+(( $+functions[_xq_names] )) ||
+_xq_names() {
+    local -a lines shown
+    local line
+    for line in ${(f)"$(command xq __complete $1 2>/dev/null)"}; do
+        shown+=("${${line%%$'\t'*}//:/\\:}:${line#*$'\t'}")
+    done
+    _describe -V $1 shown
 }
 
 if [ "$funcstack[1]" = "_xq" ]; then

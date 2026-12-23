@@ -252,3 +252,158 @@ fn the_status_line_never_starts_a_daemon() {
     assert_eq!(q.run(&["top"]).status.code(), Some(2));
     q.ok(&["kill", &id.to_string()]);
 }
+
+#[test]
+fn tab_offers_names_and_ids() {
+    let q = Queue::new();
+    let ask = |what: &str| q.ok(&["__complete", what]);
+    assert_eq!(ask("jobs"), "");
+    assert!(!q.path("state/xq.db").exists());
+    let id = q.add(&["-n", "film", "--", "sleep", "30"]);
+    q.until_state(id, "running");
+    q.ok(&["start", "web", "--", "sleep", "30"]);
+    q.ok(&["--every", "1h", "-n", "hourly", "--", "true"]);
+    let jobs = ask("jobs");
+    for name in [
+        "film\trunning: sleep 30",
+        &format!("{id}\t"),
+        "last\t",
+        "@default\t",
+        "web\t",
+    ] {
+        assert!(jobs.lines().any(|l| l.starts_with(name)), "{name}:\n{jobs}");
+    }
+    assert!(ask("services").starts_with("web\t"));
+    assert!(ask("timers").starts_with("hourly\t"));
+
+    // The bash script, as bash uses it. (macOS has bash 3, which has all that it needs.)
+    let bin = q.path("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_xq"), bin.join("xq")).unwrap();
+    let completions = concat!(env!("CARGO_MANIFEST_DIR"), "/../../completions/bash/xq");
+    let tab = |line: &str| {
+        let script = "source \"$1\" 2>/dev/null; COMP_WORDS=($2); COMP_CWORD=$((${#COMP_WORDS[@]} - 1))\n\
+                      _xq_or_names xq \"${COMP_WORDS[COMP_CWORD]}\" \"${COMP_WORDS[COMP_CWORD-1]}\" 2>/dev/null\n\
+                      printf '%s\\n' \"${COMPREPLY[@]}\"";
+        let mut bash = std::process::Command::new("bash");
+        bash.args(["--norc", "-c", script, "bash", completions, line]);
+        for (key, value) in q.command(&[]).get_envs() {
+            if let Some(value) = value {
+                bash.env(key, value);
+            }
+        }
+        let path = std::env::var("PATH").unwrap();
+        bash.env("PATH", format!("{}:{path}", bin.display()));
+        String::from_utf8(bash.output().unwrap().stdout).unwrap()
+    };
+    assert_eq!(tab("xq log fi"), "film\n");
+    assert_eq!(tab("xq stop w"), "web\n");
+    assert_eq!(tab("xq timers remove h"), "hourly\n");
+    assert_eq!(tab("xq add --after fi"), "film\n");
+    assert!(tab("xq log --fol").contains("--follow"));
+    assert!(tab("xq hist").contains("history"));
+}
+
+#[test]
+fn a_struggling_machine_starts_nothing_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = |cpu: u32, memory: u32| {
+        for (name, value) in [("cpu", cpu), ("memory", memory)] {
+            // In one step: the daemon may read at any time.
+            let new = dir.path().join("new");
+            std::fs::write(&new, format!("some avg10={value}.00 avg60=0.00\n")).unwrap();
+            std::fs::rename(new, dir.path().join(name)).unwrap();
+        }
+    };
+    set(90, 0);
+    let q = Queue::with(&[("XCAL_XQ_PRESSURE", dir.path().to_str().unwrap())]);
+    q.config("[pressure]\ncpu = 80\nmemory = 20\npause = true\n");
+    q.ok(&["-j", "3"]);
+    let first = q.add(&["--", "sleep", "60"]);
+    q.until("it to wait", || q.ok(&[]).contains("queued (pressure)"));
+    assert!(
+        q.ok(&["show", &first.to_string()])
+            .contains("cpu pressure is 90%, over 80%")
+    );
+    // --now does not wait.
+    let now = q.add(&["--now", "-p", "5", "--", "sleep", "60"]);
+    q.until_state(now, "running");
+    set(10, 10);
+    q.until_state(first, "running");
+
+    // Too little memory: the one that matters least stops, and the last one never does.
+    set(10, 50);
+    q.until_state(first, "paused");
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert_eq!(q.state(now), "running");
+    // Below the limit is not enough; half of it is.
+    set(10, 15);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(q.state(first), "paused");
+    set(10, 5);
+    q.until_state(first, "running");
+    assert!(
+        q.ok(&["log", &first.to_string()])
+            .contains("memory pressure is 50%")
+    );
+}
+
+/// Answers as a daemon from before versions were exchanged, until it is told to end.
+fn old_daemon(q: &Queue, busy: bool) -> std::thread::JoinHandle<Vec<String>> {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+    let state = q.path("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let socket = state.join("xq.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        let mut heard = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let answer = if line.contains("shutdown") && !busy {
+                r#"{"reply":"done","lines":["the daemon is stopping"]}"#
+            } else if line.contains("shutdown") {
+                r#"{"reply":"error","message":"1 job(s) running","code":3}"#
+            } else if line.contains("kill") {
+                r#"{"reply":"done","lines":["killed"]}"#
+            } else {
+                r#"{"reply":"error","message":"bad request: unknown variant","code":76}"#
+            };
+            let end = answer.contains("stopping") || answer.contains("killed");
+            heard.push(line);
+            if end {
+                std::fs::remove_file(&socket).unwrap();
+            }
+            // It may have gone: a client that only looked whether something answers.
+            let _ = writeln!(stream, "{answer}");
+            if end {
+                return heard;
+            }
+        }
+        heard
+    })
+}
+
+#[test]
+fn an_older_daemon_is_replaced_unless_it_has_jobs() {
+    let q = Queue::new();
+    let old = old_daemon(&q, false);
+    q.ok(&["-w", "--", "true"]);
+    assert_eq!(old.join().unwrap().len(), 2);
+    q.ok(&["shutdown"]);
+
+    let q = Queue::new();
+    let old = old_daemon(&q, true);
+    let out = q.run(&["add", "--", "true"]);
+    assert_eq!(out.status.code(), Some(3));
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        said.contains("older xq") && said.contains("shutdown --force"),
+        "{said}"
+    );
+    // What an old daemon can do still works.
+    assert_eq!(q.ok(&["kill", "1"]), "killed\n");
+    assert!(!old.join().unwrap().iter().any(|line| line.contains("argv")));
+}

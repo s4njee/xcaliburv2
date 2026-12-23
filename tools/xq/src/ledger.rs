@@ -373,6 +373,10 @@ pub enum Why {
     Resources {
         lacks: String,
     },
+    /// The machine struggles (`[pressure]` in xq.toml).
+    Pressure {
+        detail: String,
+    },
     /// Jobs ahead of it in its group.
     Behind {
         ahead: u32,

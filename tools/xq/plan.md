@@ -60,7 +60,8 @@ only when it is not shared with the shell that started it, because a `while read
 on a pipe would lose its own input otherwise. xq adds `--progress=json` for jobs on this machine
 only: another may have an older tool. Progress lives in the daemon's memory, not the ledger.
 
-**Left from phase 1:** completions of job names (QA-2).
+**Done** (2026-12-23): QA-2's completions, QC-6 (off unless `[pressure]` is set; tried with made-up
+figures only) and QI-5.
 
 Decided for services: a service is a job row for each instance, not a second kind of thing, so that
 names, logs, limits, events, `show` and `remove` work as they do for jobs. It is left out of the
@@ -291,7 +292,7 @@ or my desktop.*
 - AC: shown in `xq show`, kept in the ledger, and summed by `xq stats` per group, command or
   day.
 
-**QC-6: Pressure.** S.
+**QC-6: Pressure.** S. Done.
 *As a user, I want xq to stop adding load when the machine is struggling.*
 - AC: new starts wait while memory or CPU pressure (Linux PSI) is over a threshold.
 - AC: optionally, the lowest-priority running job is paused under memory pressure, and resumed
@@ -578,7 +579,7 @@ xq jobs and xdis workers on apollo use the same cores, and neither knows about t
   the daemon ends, and also tells the supervisor which jobs run.
 - AC: limits fall back as QC-3 says. The tests run on macOS in CI.
 
-**QI-5: Protocol versioning.** S.
+**QI-5: Protocol versioning.** S. Done.
 - AC: the client and daemon exchange versions. A client newer than the daemon asks it to restart
   when no job is running, or says how.
 - AC: the JSON protocol only grows; unknown fields are ignored.

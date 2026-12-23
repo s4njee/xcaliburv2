@@ -8,6 +8,7 @@
 mod apps;
 mod batches;
 mod cgroup;
+mod complete;
 pub mod config;
 pub mod daemon;
 mod delegation;
@@ -17,6 +18,7 @@ pub mod logs;
 mod machine;
 pub mod notify;
 pub mod paths;
+mod pressure;
 mod process;
 pub mod progress;
 mod project;
@@ -29,6 +31,7 @@ mod services;
 pub mod spec;
 pub mod timers;
 mod top;
+mod version;
 mod when;
 
 use std::collections::BTreeMap;
@@ -392,21 +395,21 @@ enum ServiceAction {
 enum TimerCommand {
     /// Queue no more jobs for these timers; the jobs there are stay
     Remove {
-        #[arg(required = true)]
+        #[arg(required = true, id = "timers", value_name = "NAMES")]
         names: Vec<String>,
     },
     /// Queue none until resumed
     Pause {
-        #[arg(required = true)]
+        #[arg(required = true, id = "timers", value_name = "NAMES")]
         names: Vec<String>,
     },
     Resume {
-        #[arg(required = true)]
+        #[arg(required = true, id = "timers", value_name = "NAMES")]
         names: Vec<String>,
     },
     /// Queue a run now, too
     Run {
-        #[arg(required = true)]
+        #[arg(required = true, id = "timers", value_name = "NAMES")]
         names: Vec<String>,
     },
 }
@@ -692,7 +695,11 @@ pub fn queue_shorthand(mut args: Vec<OsString>) -> Vec<OsString> {
 }
 
 pub fn main() -> ExitCode {
-    let cli = match Cli::try_parse_from(queue_shorthand(std::env::args_os().collect())) {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    if complete::answered(&args) {
+        return ExitCode::SUCCESS;
+    }
+    let cli = match Cli::try_parse_from(queue_shorthand(args)) {
         Ok(cli) => cli,
         Err(e) => {
             let code = if e.use_stderr() {
@@ -918,6 +925,7 @@ pub fn connect_with(
     executable: impl FnOnce() -> Result<std::path::PathBuf, (String, i32)>,
 ) -> Result<UnixStream, (String, i32)> {
     paths.check_socket().map_err(|e| (e, exit::CONFIG))?;
+    version::meet(paths);
     if let Ok(stream) = UnixStream::connect(&paths.socket) {
         return Ok(stream);
     }
@@ -971,6 +979,9 @@ fn start_daemon(paths: &Paths, exe: &std::path::Path) -> Result<(), (String, i32
 
 fn ask(paths: &Queue, request: &Request) -> Result<Response, (String, i32)> {
     let mut stream = paths.connect()?;
+    if paths.local() {
+        version::may_send(request)?;
+    }
     let io = |e: std::io::Error| (format!("talking to the daemon: {e}"), exit::UNAVAILABLE);
     proto::send(&mut stream, request).map_err(io)?;
     match proto::receive::<Response>(&mut stream).map_err(io)? {
@@ -1506,6 +1517,7 @@ fn state_text(job: &Job) -> String {
             Some(Why::Window { ms }) => format!("queued (from {})", time_text(*ms)),
             Some(Why::When { condition, .. }) => format!("queued ({condition})"),
             Some(Why::Resources { .. }) => "queued (needs room)".into(),
+            Some(Why::Pressure { .. }) => "queued (pressure)".into(),
             Some(Why::Change) => "waiting for a change".into(),
             _ => "queued".into(),
         },
@@ -1548,6 +1560,7 @@ fn why_text(why: &Why) -> String {
         Why::Window { ms } => format!("until {}, when its window opens", time_text(*ms)),
         Why::When { condition, detail } => format!("for {condition} ({detail})"),
         Why::Resources { lacks } => format!("for {lacks}"),
+        Why::Pressure { detail } => format!("for the machine: {detail}"),
         Why::Change => "for a watched file to change".into(),
     }
 }
@@ -2706,6 +2719,7 @@ mod shorthand_tests {
 mod docs_tests {
     #[test]
     fn man_page_and_completions() {
-        x_docs::check(super::command(), include_str!("../man/xq.roff"));
+        let sections = include_str!("../man/xq.roff");
+        x_docs::check_with(super::command(), sections, crate::complete::amend);
     }
 }

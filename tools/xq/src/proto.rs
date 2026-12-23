@@ -15,9 +15,16 @@ use serde::{Deserialize, Serialize};
 use crate::ledger::{Attempt, Batch, Cost, Group, Job, NewJob, Past, State, Variables};
 use crate::timers::Timer;
 
+/// Goes up when a request or a field of one is added. The protocol only grows: nothing is taken
+/// away or changes its meaning, each new field has a default, and unknown ones are ignored.
+/// 1 (phases 1 and 2) had no `Hello`.
+pub const PROTOCOL: u32 = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    /// Which protocol the daemon speaks.
+    Hello,
     Ping,
     Add {
         job: Box<NewJob>,
@@ -239,6 +246,10 @@ pub enum DelegationAction {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Response {
+    Hello {
+        protocol: u32,
+        version: String,
+    },
     Pong {
         pid: u32,
         version: String,
@@ -434,4 +445,34 @@ pub(crate) fn receive_line<T: for<'de> Deserialize<'de>>(
         ));
     }
     serde_json::from_str(&line).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What clients of protocol 1 send. These lines never change.
+    #[test]
+    fn requests_of_older_clients_are_understood() {
+        for line in [
+            r#"{"op":"list","since_ms":null,"all":true,"ids":null}"#,
+            r#"{"op":"resolve","refs":["last"]}"#,
+            r#"{"op":"restart","refs":["3"]}"#,
+            r#"{"op":"clean","all":false}"#,
+            r#"{"op":"shutdown","force":false,"from_the_future":[1]}"#,
+        ] {
+            let read = serde_json::from_str::<Request>(line);
+            assert!(read.is_ok(), "{line}: {read:?}");
+        }
+        let line = concat!(
+            r#"{"op":"add","job":{"group":"default","name":null,"label":null,"shell":false,"#,
+            r#""argv":[[101,99,104,111],[104,105]],"cwd":[47],"env":[[[72,79,77,69],[47]]],"#,
+            r#""start_at_ms":null,"after":[],"after_any":false,"retry_interrupted":false,"on":null,"#,
+            r#""priority":0,"immediate":false,"timeout_ms":null,"#,
+            r#""retry":{"retries":0,"delay_ms":0,"backoff":false,"on":null},"#,
+            r#""hooks":{"on_failure":"true"},"notify":false,"spec":{"limits":{"nice":5}}}}"#
+        );
+        let read = serde_json::from_str::<Request>(line);
+        assert!(read.is_ok(), "{read:?}");
+    }
 }
