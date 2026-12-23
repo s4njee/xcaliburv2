@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
+use xdis_core::settings::Denoise;
 use xdis_core::{AudioAction, Chunk, Spec, SubAction, SubTrack};
 
 use crate::layout::Layout;
@@ -144,12 +145,36 @@ pub fn cut(
     c
 }
 
-/// The frame source passes the whole picture, so that a crop does not change what it is.
-pub fn crop_filter(crop: &xdis_core::Crop) -> String {
-    format!(
-        "crop={}:{}:{}:{}",
-        crop.width, crop.height, crop.left, crop.top
-    )
+/// What is done to the picture before the encoder. The frame source passes the whole picture as it
+/// is, so that these settings do not change what the frame source is. Each frame is filtered by
+/// itself, so chunks join without a seam.
+pub fn picture_filters(spec: &Spec) -> Vec<String> {
+    let d = &spec.decision;
+    let mut filters = Vec::new();
+    if let Some(crop) = &d.crop {
+        filters.push(format!(
+            "crop={}:{}:{}:{}",
+            crop.width, crop.height, crop.left, crop.top
+        ));
+    }
+    let light = spec.settings.video.denoise == Denoise::Light;
+    let (width, height) = spec.picture();
+    let scale = (width, height) != d.part();
+    if (light || scale) && d.pix_fmt == "yuv420p10le" {
+        // An 8-bit source keeps what the filters make between its steps.
+        filters.push("format=yuv420p10le".into());
+    }
+    if light {
+        filters.push("fftdnoiz=sigma=2:prev=0:next=0".into());
+    }
+    if scale {
+        filters.push(format!(
+            "scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int"
+        ));
+        // The even size is a pixel off the source's shape, which must not make the pixels oblong.
+        filters.push(r"setsar=if(lt(abs(sar-1)\,0.01)\,1\,sar)".into());
+    }
+    filters
 }
 
 /// The frame source and the encoder of one chunk: `vspipe … | ffmpeg …`. FFmpeg's `-progress`
@@ -199,8 +224,7 @@ pub fn encode(ctx: &Ctx, chunk: &Chunk, part: &Path) -> (Command, Command) {
         "-an",
         "-sn",
     ]);
-    let mut filters = Vec::new();
-    filters.extend(d.crop.as_ref().map(crop_filter));
+    let mut filters = picture_filters(ctx.spec);
     if d.hdr.is_some() {
         // A Y4M frame has a range and a matrix, and no primaries or transfer: the output options
         // below lose to the frames' "unknown", so the frames are tagged.
@@ -447,6 +471,13 @@ fn settings_tag(spec: &Spec, svt: Option<&str>) -> String {
         "svt_av1_params": v.svt_av1_params,
         "ffmpeg_version": spec.ffmpeg_version,
     });
+    if v.denoise == Denoise::Light {
+        tag["denoise"] = "light".into();
+    }
+    if spec.picture() != spec.decision.part() {
+        let (width, height) = spec.picture();
+        tag["scaled_to"] = format!("{width}x{height}").into();
+    }
     if let Some(hdr) = &spec.decision.hdr {
         tag["hdr"] = hdr.name().into();
         if !spec.decision.dropped.is_empty() {
@@ -831,6 +862,32 @@ mod tests {
 
     /// The words of the House M.D. runner's `worker.py` (2026-12): its SVT-AV1 settings follow
     /// `lp`, and the keyframe interval is the encoder's.
+    #[test]
+    fn the_picture_is_cropped_cleaned_and_scaled() {
+        let mut spec = spec();
+        let key = spec.video_key("");
+        (spec.decision.width, spec.decision.height) = (3840, 2160);
+        assert_eq!(picture_filters(&spec), Vec::<String>::new());
+        spec.settings.video.height = Some(2160);
+        assert_eq!(spec.video_key(""), key);
+        spec.settings.video.height = Some(1080);
+        spec.settings.video.denoise = Denoise::Light;
+        spec.decision.pix_fmt = "yuv420p10le".into();
+        spec.decision.crop = Some(xdis_core::Crop {
+            width: 3840,
+            height: 1606,
+            left: 0,
+            top: 276,
+        });
+        assert_eq!(
+            picture_filters(&spec).join(","),
+            "crop=3840:1606:0:276,format=yuv420p10le,fftdnoiz=sigma=2:prev=0:next=0,\
+             scale=1920:804:flags=lanczos+accurate_rnd+full_chroma_int,\
+             setsar=if(lt(abs(sar-1)\\,0.01)\\,1\\,sar)"
+        );
+        assert_ne!(spec.video_key(""), key);
+    }
+
     #[test]
     fn the_house_encode_is_its_runners() {
         let mut spec = spec();

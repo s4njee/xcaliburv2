@@ -67,7 +67,10 @@ pub fn output_name(
         let scene = SceneName::parse(stem);
         let mut values = BTreeMap::new();
         values.insert("stem", stem.to_string());
-        values.insert("height", decision.height.to_string());
+        values.insert(
+            "height",
+            decision.shown_height(settings.video.height).to_string(),
+        );
         if let Some(c) = decision.channels() {
             values.insert("channels", channels_label(c));
         }

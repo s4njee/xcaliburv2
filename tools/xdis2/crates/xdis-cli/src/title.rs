@@ -217,7 +217,7 @@ pub(crate) fn describe(p: &Planned) -> String {
         } else {
             "i"
         },
-        d.height,
+        d.shown_height(p.spec.settings.video.height),
         d.rate.as_f64(),
         if d.qtgmc { " QTGMC" } else { "" }
     )];
@@ -230,6 +230,13 @@ pub(crate) fn describe(p: &Planned) -> String {
             "cropped to {}x{} from {}x{}",
             crop.width, crop.height, d.width, d.height
         ));
+    }
+    if p.spec.picture() != d.part() {
+        let (width, height) = p.spec.picture();
+        parts.push(format!("scaled to {width}x{height}"));
+    }
+    if p.spec.settings.video.denoise != xdis_core::settings::Denoise::None {
+        parts.push("denoised".into());
     }
     parts.extend(p.note.clone());
     for dropped in &d.dropped {

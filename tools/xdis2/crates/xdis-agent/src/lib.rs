@@ -807,9 +807,10 @@ impl Agent {
                 let mut command = commands::extract_pgs(ctx, track.ordinal, &whole);
                 process::run(&mut command, log, cancel, |_| {})?;
                 let sup = std::fs::read(&whole).map_err(process::io_failed)?;
-                let sup = xdis_pipeline::crop::moved(&sup, crop).ok_or_else(|| {
-                    check_failed(format!("subtitle track {} is not whole", track.ordinal))
-                })?;
+                let sup = xdis_pipeline::crop::moved(&sup, crop, (decision.width, decision.height))
+                    .ok_or_else(|| {
+                        check_failed(format!("subtitle track {} is not whole", track.ordinal))
+                    })?;
                 files::write_atomic(&made, &sup).map_err(process::io_failed)?;
                 let _ = std::fs::remove_file(&whole);
                 subs.push((track.ordinal, made));
@@ -823,13 +824,10 @@ impl Agent {
             let mut command = commands::plain_ass(ctx, from, track.ordinal, &plain);
             process::run(&mut command, log, cancel, |_| {})?;
             let lines = std::fs::read_to_string(&plain).map_err(process::io_failed)?;
-            let size = match &decision.crop {
-                Some(crop) => (crop.width, crop.height),
-                None => (decision.width, decision.height),
-            };
-            let styled = xdis_pipeline::ass::styled(&lines, size).ok_or_else(|| {
-                check_failed(format!("subtitle track {} has no lines", track.ordinal))
-            })?;
+            let styled =
+                xdis_pipeline::ass::styled(&lines, ctx.spec.picture()).ok_or_else(|| {
+                    check_failed(format!("subtitle track {} has no lines", track.ordinal))
+                })?;
             files::write_atomic(&made, styled.as_bytes()).map_err(process::io_failed)?;
             let _ = std::fs::remove_file(&plain);
             match text {

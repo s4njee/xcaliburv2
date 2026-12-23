@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::Tools;
 use crate::decide::Decision;
 use crate::path_serde::PathBytes;
-use crate::settings::Settings;
+use crate::settings::{Denoise, Settings};
 
 /// A source file's identity, as legacy's `file_identity`: the same device, inode, size and
 /// modification time mean the same bytes.
@@ -67,6 +67,11 @@ impl Spec {
         if self.decision.qtgmc { 3500 } else { 1600 }
     }
 
+    /// The size of the made picture.
+    pub fn picture(&self) -> (u32, u32) {
+        self.decision.picture(self.settings.video.height)
+    }
+
     /// What the encoded video depends on: the source, the picture settings, the FFmpeg version
     /// and `salt` (the pipeline's scripts). Verified chunks are kept by this key.
     pub fn video_key(&self, salt: &str) -> String {
@@ -98,6 +103,12 @@ impl Spec {
         }
         if let Some(crop) = &d.crop {
             list.push(serde_json::json!({ "crop": crop }));
+        }
+        if v.denoise != Denoise::None {
+            list.push(serde_json::json!({ "denoise": v.denoise }));
+        }
+        if self.picture() != d.part() {
+            list.push(serde_json::json!({ "scale": self.picture() }));
         }
         if let Some(hdr) = &d.hdr {
             // Tagged, with its metadata in every chunk: never an SDR chunk's.

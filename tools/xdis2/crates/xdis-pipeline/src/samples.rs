@@ -153,16 +153,17 @@ pub fn vmaf(ctx: &Ctx, encoded: &Path) -> (Command, Command) {
     ff.args(["-nostdin", "-hide_banner", "-v", "info", "-nostats", "-i"]);
     ff.arg(encoded);
     ff.args(["-f", "yuv4mpegpipe", "-i", "pipe:0", "-lavfi"]);
-    let model = if d.height > 1200 {
+    let model = if ctx.spec.picture().1 > 1200 {
         "vmaf_4k_v0.6.1"
     } else {
         "vmaf_v0.6.1"
     };
     let same = format!("format={},settb=1/1000,setpts=N", d.pix_fmt);
-    let crop = d.crop.as_ref().map(commands::crop_filter);
-    let crop = crop.map(|filter| filter + ",").unwrap_or_default();
+    let mut picture = commands::picture_filters(ctx.spec);
+    picture.push(same.clone());
+    let picture = picture.join(",");
     ff.arg(format!(
-        "[0:v]{same}[a];[1:v]{crop}{same}[b];[a][b]libvmaf=n_threads=4:model=version={model}"
+        "[0:v]{same}[a];[1:v]{picture}[b];[a][b]libvmaf=n_threads=4:model=version={model}"
     ));
     ff.args(["-f", "null", "-"]);
     (frames, ff)

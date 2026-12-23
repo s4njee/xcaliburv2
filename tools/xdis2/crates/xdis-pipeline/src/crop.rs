@@ -216,13 +216,32 @@ fn put(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 2].copy_from_slice(&value.to_be_bytes());
 }
 
-/// A PGS stream (`.sup`) for the cropped picture. What was on a bar goes to the nearest edge.
-/// `None`: it is not a whole PGS stream.
-pub fn moved(sup: &[u8], crop: &Crop) -> Option<Vec<u8>> {
+/// `crop` in the pixels of a PGS stream's own screen: a 4K disc's is often 1920 by 1080.
+fn on_screen(crop: &Crop, whole: (u32, u32), composition: &[u8]) -> Option<Crop> {
+    let screen = (number(composition, 0)?, number(composition, 2)?);
+    let of = |n: u32, screen: u32, whole: u32| match u64::from(whole) {
+        0 => n,
+        whole => {
+            let n = (u64::from(n) * u64::from(screen) + whole / 2) / whole;
+            u32::try_from(n).unwrap_or(u32::MAX)
+        }
+    };
+    Some(Crop {
+        width: of(crop.width, screen.0, whole.0),
+        height: of(crop.height, screen.1, whole.1),
+        left: of(crop.left, screen.0, whole.0),
+        top: of(crop.top, screen.1, whole.1),
+    })
+}
+
+/// A PGS stream (`.sup`) for the cropped picture of a source of the size `whole`. What was on a bar
+/// goes to the nearest edge. `None`: it is not a whole PGS stream.
+pub fn moved(sup: &[u8], crop: &Crop, whole: (u32, u32)) -> Option<Vec<u8>> {
     let mut out = sup.to_vec();
     let mut sizes = BTreeMap::<u32, (u32, u32)>::new();
     // The compositions and windows of the display set so far, by where their contents start.
     let (mut compositions, mut windows) = (Vec::new(), Vec::new());
+    let mut first = None;
     let mut at = 0;
     while at < sup.len() {
         let head = sup.get(at..at + 13)?;
@@ -241,6 +260,16 @@ pub fn moved(sup: &[u8], crop: &Crop) -> Option<Vec<u8>> {
             WINDOWS => windows.push(from..to),
             END => {
                 let mut deltas = BTreeMap::new();
+                // Its screen says how large the places are.
+                let Some(composition) = compositions.first().cloned() else {
+                    if windows.is_empty() {
+                        at = to;
+                        continue;
+                    }
+                    return None;
+                };
+                let crop = &on_screen(crop, whole, &sup[composition])?;
+                first.get_or_insert(*crop);
                 for range in windows.drain(..) {
                     move_windows(&mut out[range], crop, &mut deltas)?;
                 }
@@ -258,18 +287,19 @@ pub fn moved(sup: &[u8], crop: &Crop) -> Option<Vec<u8>> {
     }
     // FFmpeg starts a file of pictures at its first one. An empty screen at zero keeps the times.
     let mut screen = [0; 11];
+    let crop = first.as_ref().unwrap_or(crop);
     put(&mut screen, 0, crop.width);
     put(&mut screen, 2, crop.height);
     (screen[4], screen[7]) = (0x10, 0x80);
-    let mut whole = Vec::with_capacity(out.len() + EMPTY);
+    let mut made = Vec::with_capacity(out.len() + EMPTY);
     for (kind, body) in [(COMPOSITION, &screen[..]), (WINDOWS, &[0]), (END, &[])] {
-        whole.extend(b"PG");
-        whole.extend([0; 8]);
-        whole.extend([kind, 0, body.len() as u8]);
-        whole.extend(body);
+        made.extend(b"PG");
+        made.extend([0; 8]);
+        made.extend([kind, 0, body.len() as u8]);
+        made.extend(body);
     }
-    whole.extend(out);
-    Some(whole)
+    made.extend(out);
+    Some(made)
 }
 
 /// `at` less the bar before it, with `size` inside `most`.
@@ -436,7 +466,7 @@ mod tests {
     fn picture_subtitles_move_onto_the_cropped_picture() {
         let crop = area(1920, 800);
         let place = |sup: &[u8]| {
-            let made = moved(sup, &crop).unwrap();
+            let made = moved(sup, &crop, (1920, 1080)).unwrap();
             let made = &made[EMPTY..];
             assert_eq!(made.len(), sup.len());
             assert_eq!(
@@ -456,7 +486,16 @@ mod tests {
         // A window of the whole screen.
         assert_eq!(place(&picture(1000, [0, 0], [1920, 1080])), (740, 0, 800));
         let sup = picture(700, [760, 700], [400, 60]);
-        assert_eq!(moved(&sup[..sup.len() - 13], &crop), None);
-        assert_eq!(moved(&sup[..sup.len() - 3], &crop), None);
+        let whole = (1920, 1080);
+        assert_eq!(moved(&sup[..sup.len() - 13], &crop, whole), None);
+        assert_eq!(moved(&sup[..sup.len() - 3], &crop, whole), None);
+        // The same screen on a 4K picture.
+        let large = Crop {
+            width: 3840,
+            height: 1600,
+            left: 0,
+            top: 280,
+        };
+        assert_eq!(moved(&sup, &large, (3840, 2160)), moved(&sup, &crop, whole));
     }
 }

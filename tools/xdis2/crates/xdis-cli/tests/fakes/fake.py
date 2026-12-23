@@ -268,8 +268,8 @@ def encode(args, out):
     }
     video.update(colours(args))
     vf = value(args, "-vf") or ""
-    if vf.startswith("crop="):
-        video["width"], video["height"] = (int(n) for n in vf[len("crop="):].split(":")[:2])
+    for size in re.findall(r"(?:^|,)(?:crop|scale)=(\d+):(\d+)", vf):
+        video["width"], video["height"] = map(int, size)
     side = side_data(args)
     if side:
         video["side_data_list"] = side

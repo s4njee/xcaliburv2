@@ -219,6 +219,8 @@ All audio and subtitle tracks are kept unless you choose some. `tracks = [0]` ke
 | `subtitles.style` | `plain` (SRT, the default) or `roboto`: white Roboto with a black outline, as ASS with the font in the file. Tracks in languages that Roboto has no letters for, such as Japanese or Arabic, stay SRT. |
 | `video.deinterlace` | `auto`, `qtgmc`, `none` |
 | `video.crop` | `none` (the default) or `auto`: black bars go when they are the same all through the file. `plan` says why bars stay. |
+| `video.height` | `1080` makes a larger picture that high, and leaves a smaller one alone. It counts for the whole picture: a wide film without its bars becomes 1920x800. |
+| `video.denoise` | `none` (the default) or `light`, for old film. Grain goes with the noise. |
 | `video.pixel_format` | `"yuv420p10le"` for 10-bit output, `"yuv420p"` for 8-bit. If you leave it out, the output matches the source, or is 10-bit after deinterlacing. |
 | `video.svt_av1_params` | Extra encoder options, like HandBrake's Advanced Options box: `"tune=0:film-grain=10"` |
 | `track_names` | `"clean"` gives audio tracks names such as "English 5.1". `"source"` keeps the original names. This one goes on its own line, beside `video` and `audio`. |

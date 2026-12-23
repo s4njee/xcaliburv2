@@ -551,9 +551,18 @@ would do before.
   without encoding again (`ffmpeg -i F -map 0 -c copy -bsf:v av1_metadata=color_primaries=1:transfer_characteristics=1`),
   but that rewrites library files, which is the owner's call.
 
-**G21.3 Resize and denoise.** P2 · M
+**G21.3 Resize and denoise.** P2 · M · **built** 2026-12-23
 - AC: `height = 1080` for a 4K source, with a good filter. Light denoising for old film. Both run before the cut, so
   chunks join without a seam.
+- Built differently: both filter each frame by itself (Lanczos, and FFmpeg's `fftdnoiz` without neighbours), so there
+  is no seam to begin with. In the frame source, before the cut, they would have changed the key of every chunk that
+  is already made. On a made-up picture with noise of 6 steps, `fftdnoiz` was the best that costs little (44.5 dB
+  against 38.4 dB without; `hqdn3d` 39.4, `vaguedenoiser` 41.6, `bm3d` 38.9; `nlmeans` 45.5 takes six times as long).
+- The height and the denoising are part of the chunk's key. `height` counts for the whole picture, before a crop.
+- Found with it: the subtitles of a cropped 4K disc went to wrong places when the disc counts them on a 1920x1080
+  screen. They now follow that screen.
+- Test: `a_picture_is_scaled_and_denoised` with stand-in tools, and the filters with a real FFmpeg. Not tried on real
+  film.
 
 **G21.4 DVDs.** P2 · L
 - plan.md's G11.4: inverse telecine and variable frame rates.

@@ -3954,6 +3954,45 @@ fn black_bars_are_cropped() {
     assert_eq!(made["streams"][2]["tags"]["title"], "SDH");
 }
 
+/// G21.3: the profile's height counts for the whole picture, and a smaller source stays as it is.
+#[test]
+fn a_picture_is_scaled_and_denoised() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let config = root.join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(
+        "\n[profile.small]\nvideo = { chunk_seconds = 5, height = 720, denoise = \"light\" }\n\
+         \n[profile.large]\nvideo = { chunk_seconds = 5, height = 2160 }\n",
+    );
+    std::fs::write(config, text).unwrap();
+    let title = |command: &[&str], profile: &str| {
+        let mut command = f.command(command);
+        command.args(["-p", profile, "-o"]).arg(root.join("made"));
+        let done = command.arg(root.join("library")).output().unwrap();
+        assert_eq!(done.status.code(), Some(0), "{}", err(&done));
+        String::from_utf8(done.stdout).unwrap()
+    };
+    let told = title(&["plan"], "small");
+    assert!(told.contains("scaled to 1280x720, denoised"), "{told}");
+    assert!(!title(&["plan"], "large").contains("scaled"));
+
+    let _daemon = f.daemon();
+    title(&["job", "add"], "small");
+    let ran = f.command(&["job", "run", "2"]).output().unwrap();
+    assert_eq!(
+        ran.status.code(),
+        Some(0),
+        "{}{}",
+        err(&ran),
+        f.diagnostics()
+    );
+    let mut made = std::fs::read_dir(root.join("made")).unwrap();
+    let made = std::fs::read(made.next().unwrap().unwrap().path()).unwrap();
+    let made: Value = serde_json::from_slice(&made).unwrap();
+    assert_eq!(made["streams"][0]["height"], 720);
+}
+
 /// G25.4: a limit in hosts.toml slows a source on its way to a worker, and lifting it counts for
 /// the copy that runs. At 64 KiB a second this one would need more than a minute.
 #[test]

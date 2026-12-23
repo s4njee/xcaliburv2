@@ -77,6 +77,15 @@ pub enum BlackBars {
     Auto,
 }
 
+/// Whether the grain and noise of old film go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Denoise {
+    #[default]
+    None,
+    Light,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PixelFormat {
@@ -100,6 +109,12 @@ pub struct Video {
     pub deinterlace: Deinterlace,
     #[serde(skip_serializing_if = "is_default")]
     pub crop: BlackBars,
+    #[serde(skip_serializing_if = "is_default")]
+    pub denoise: Denoise,
+    /// A higher picture is made this high. A crop comes on top: a 4K film without its bars is as
+    /// wide as other 1080p films.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u16>,
     pub crf: u8,
     pub preset: i8,
     pub lp: u8,
@@ -122,6 +137,8 @@ impl Default for Video {
             schedule: Schedule::Chunks,
             deinterlace: Deinterlace::Auto,
             crop: BlackBars::None,
+            denoise: Denoise::None,
+            height: None,
             crf: 23,
             preset: 4,
             lp: 3,
@@ -176,6 +193,13 @@ impl Video {
             return Err(format!(
                 "video.chunk_seconds must be 5–600, not {}",
                 self.chunk_seconds
+            ));
+        }
+        if let Some(height) = self.height
+            && (!(144..=4320).contains(&height) || height % 2 != 0)
+        {
+            return Err(format!(
+                "video.height must be an even number from 144 to 4320, not {height}"
             ));
         }
         if let Some(params) = &self.svt_av1_params {

@@ -222,6 +222,7 @@ audio = { tracks = [0] }
 | **Video** | AV1 at constant quality, 8 or 10 bit, with any SVT-AV1 option, film grain included |
 | **Interlaced sources** | QTGMC, at the full field rate |
 | **Black bars** | Cropped with `crop = "auto"`, when they are the same all through the file. Copied Blu-ray subtitles move with the picture |
+| **Smaller or cleaner** | `height = 1080` scales a 4K source down, and `denoise = "light"` calms old film |
 | **HDR** | HDR10 and HLG kept in 10 bits, with their mastering display and light levels |
 | **Audio** | Opus, or copied. All tracks or the ones you choose |
 | **Subtitles** | Copied, or Blu-ray pictures read as text |

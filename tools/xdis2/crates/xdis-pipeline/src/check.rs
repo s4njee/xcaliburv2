@@ -196,12 +196,13 @@ pub fn check_mux(spec: &Spec, out: &Probe, source: &Probe) -> Result<(), String>
             {
                 problems.push(format!("frame rate {:?}, not {}", v.avg_frame_rate, d.rate));
             }
-            if let Some(crop) = &d.crop
-                && (v.width, v.height) != (Some(crop.width), Some(crop.height))
+            let (width, height) = spec.picture();
+            if (width, height) != (d.width, d.height)
+                && (v.width, v.height) != (Some(width), Some(height))
             {
                 problems.push(format!(
-                    "a picture of {:?} by {:?}, not cropped to {} by {}",
-                    v.width, v.height, crop.width, crop.height
+                    "a picture of {:?} by {:?}, not {width} by {height}",
+                    v.width, v.height
                 ));
             }
             check_hdr(spec, v, &mut problems);

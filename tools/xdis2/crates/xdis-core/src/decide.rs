@@ -121,6 +121,38 @@ pub struct Crop {
     pub top: u32,
 }
 
+impl Decision {
+    /// The size of the part of the source that is encoded.
+    pub fn part(&self) -> (u32, u32) {
+        match &self.crop {
+            Some(crop) => (crop.width, crop.height),
+            None => (self.width, self.height),
+        }
+    }
+
+    /// What people call it: `1080` for a film of 1920 by 800 too.
+    pub fn shown_height(&self, height: Option<u16>) -> u32 {
+        height.map_or(self.height, |height| self.height.min(height.into()))
+    }
+
+    /// The size of the made picture. `height` is `video.height`, which counts for the whole
+    /// picture of the source.
+    pub fn picture(&self, height: Option<u16>) -> (u32, u32) {
+        let (width, part) = self.part();
+        match height.map(u32::from) {
+            Some(height) if height < self.height => {
+                let even = |n: u32| {
+                    let twice = u64::from(self.height) * 2;
+                    let half = (u64::from(n) * u64::from(height) + twice / 2) / twice;
+                    u32::try_from(half * 2).unwrap_or(n).max(2)
+                };
+                (even(width), even(part))
+            }
+            _ => (width, part),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Decision {
     /// The video stream's absolute index in the source.
