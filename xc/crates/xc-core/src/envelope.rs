@@ -2,8 +2,8 @@
 //! so stock `age -d backup.tar.zst.age | tar -x --zstd` restores it without xc.
 //!
 //! Writing wraps the archive's output in age's [`StreamWriter`]: nothing but ciphertext reaches
-//! the disk. Reading has two ways in. A stream decrypts as it goes ([`decrypt`]), for
-//! extraction. A file decrypts at any offset ([`AgeSource`]), for browsing: age authenticates
+//! the disk. Reading has two ways in. A stream decrypts as it goes (`decrypt`), for
+//! extraction. A file decrypts at any offset (`AgeSource`), for browsing: age authenticates
 //! each 64 KiB chunk on its own, so `xc cat` of one member of a seekable `.tar.zst.age` reads
 //! and checks only the chunks that hold it.
 //!

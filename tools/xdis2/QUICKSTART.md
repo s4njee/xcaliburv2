@@ -305,10 +305,14 @@ This works when the source names contain the season and episode, such as `My.Sho
 
 | You want to | Command |
 |---|---|
+| Have a workstation's whole processor at once | `xdis2 fleet pause workstation1 --for 2h` |
+| Keep two cores for yourself, and let your programs go first | `xdis2 fleet set workstation1 cores=-2 yield=on` |
+| Keep more memory free | `xdis2 fleet set workstation1 min-free=6G` |
 | Use a workstation for something else | `xdis2 fleet drain workstation1` |
 | Give it back | `xdis2 fleet resume workstation1` |
 | Use fewer or more slots | `xdis2 fleet slots workstation1=2` |
 | Go back to the slots in `hosts.toml` | `xdis2 fleet reset workstation1` |
+| Take a workstation out of the fleet for good | `xdis2 fleet remove workstation1` |
 | Pause or continue a queue | `xdis2 queue pause tv`, `xdis2 queue resume tv` |
 | Find job numbers | `xdis2 job list` |
 | Stop one episode | `xdis2 job stop 3` |
@@ -317,6 +321,11 @@ This works when the source names contain the season and episode, such as `My.Sho
 | Encode an episode sooner | `xdis2 job move 7 --before 4` |
 
 `drain` lets the machine finish the pieces it has started. It gets no new ones until you resume it.
+`remove` does the same, then deletes what xdis2 made on the machine and takes it out of `hosts.toml`;
+add `--now` to stop its pieces, or `--keep-files` to delete nothing.
+
+Edit `hosts.toml` or `xdis2.toml` at any time: the coordinator reads them again a moment later. If
+there is a mistake in them, nothing changes and `xdis2 fleet` says what is wrong.
 
 ## If something is wrong
 
@@ -329,7 +338,10 @@ This works when the source names contain the season and episode, such as `My.Sho
 - **The CPU is not fully used.** Add a slot and watch free memory: `xdis2 fleet slots main=5`.
 - **The working disk is filling up.** Source copies stay on each machine until free space drops below
   4 GB, and then unused ones are deleted. To delete them sooner, set a higher limit in that machine's
-  `[host.xdis]`, for example `min_scratch_free_mib = 100000` for about 100 GB.
+  `[host.xdis]`, for example `min_scratch_free_mib = 100000` for about 100 GB. Machines without
+  `library` get only the part of each source they encode, a chunk at a time, and delete it when
+  the chunk is done; QTGMC jobs still send whole sources. `staging = "whole"` there sends whole
+  sources instead, or `xdis2 fleet set workstation1 staging=whole` while it runs.
 - **`plan` refuses a file.** The reason is on the next line. `add` queues nothing until every file in
   the list is accepted, so leave that file out or fix it.
 - **`already exists without a matching publication receipt`.** The output folder has a file with that

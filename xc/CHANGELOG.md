@@ -22,6 +22,14 @@ New options for `xc create`:
 
 New elsewhere:
 
+- `xc test` goes on past a damaged member and names every one, or says that the rest could not
+  be checked, as when a compressed tar breaks. It used to stop at the first.
+- `xc list` reads only names, so it lists an encrypted ZIP or 7z without the password, and is quicker on
+  large archives. It asks for the password when the names are encrypted too.
+- Empty input is named as such: "no input: the archive is empty" from `xc … -` and from `xct`, which
+  said "This does not look like a tar archive". `xct --test-label` keeps GNU tar's words.
+- The engine reports that ZIP archives can be written encrypted.
+- A damaged index cache could make xc ask for gigabytes of memory; it is rebuilt instead.
 - `xc test ARCHIVE [MEMBER…]` and `--glob` check only those members.
 - 7z archives with encrypted data or headers can be read with a password.
 - ZIP and 7z archives keep the exact Unicode form of file names and link targets. An `é` stored as

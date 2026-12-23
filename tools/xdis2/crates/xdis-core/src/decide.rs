@@ -589,7 +589,7 @@ fn hdr(probe: &Probe, video: &Stream) -> Result<(Option<Hdr>, Vec<String>), Refu
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::settings::Subtitles;
 

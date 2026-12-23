@@ -150,9 +150,7 @@ pub(crate) fn run(env: &Env, args: &RunArgs) -> Result<i32> {
         return Ok(exit::REFUSED);
     }
     let layout = Layout::new(&scratch(env, args)?);
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .map(|h| h.trim().to_string())
-        .unwrap_or_else(|_| "local".into());
+    let host = xdis_agent::host_name().unwrap_or_else(|| "local".into());
     let agent = Arc::new(Agent::new(&host, tools, layout).context("prepare scratch")?);
 
     let tasks = task_list(&spec);

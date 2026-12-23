@@ -176,9 +176,16 @@ pub(super) fn test_archive(options: &Options, archive: &Path, listing: &Listing)
     });
     let (label, legacy, fields) = match prefix {
         Ok(result) => result,
-        Err(error) if error.to_string() == "This does not look like a tar archive" => {
+        Err(error)
+            if [
+                crate::filters::NO_INPUT,
+                "This does not look like a tar archive",
+            ]
+            .contains(&error.to_string().as_str()) =>
+        {
+            // A script that reads labels gets GNU tar's words, for an empty archive too.
             return Err(anyhow::anyhow!(
-                "{error}\nxct: Exiting with failure status due to previous errors"
+                "This does not look like a tar archive\nxct: Exiting with failure status due to previous errors"
             ));
         }
         Err(error) if error.to_string() == format!("opening {}", archive.display()) => {

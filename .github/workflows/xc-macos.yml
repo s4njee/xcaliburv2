@@ -11,6 +11,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
+      - 'scripts/fetch.sh'
       - '.github/workflows/xc-macos.yml'
   pull_request:
     paths:
@@ -21,6 +22,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
+      - 'scripts/fetch.sh'
       - '.github/workflows/xc-macos.yml'
   workflow_dispatch:
 
@@ -76,8 +78,9 @@ jobs:
         if: steps.libarchive.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
         run: |
-          curl -fsSLo libarchive.tar.xz https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
-          echo "a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2  libarchive.tar.xz" | shasum -a 256 -c -
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2 libarchive.tar.xz \
+            https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
           tar -xf libarchive.tar.xz
           cd libarchive-3.8.11
           export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix xz)/lib/pkgconfig:$(brew --prefix zstd)/lib/pkgconfig:$(brew --prefix lz4)/lib/pkgconfig"
@@ -103,12 +106,12 @@ jobs:
       - name: Build the GNU tar interoperability reference
         working-directory: ${{ runner.temp }}
         run: |
-          # ftp.gnu.org is slow or down at times; its mirrors have the same file.
-          for from in https://ftp.gnu.org/gnu https://ftpmirror.gnu.org/gnu; do
-            curl -fsSL --connect-timeout 20 --max-time 120 --retry 3 --retry-all-errors \
-              -o gnutar.tar.xz "$from/tar/tar-1.35.tar.xz" && break
-          done
-          echo "4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16  gnutar.tar.xz" | shasum -a 256 -c -
+          # ftp.gnu.org is slow or down at times.
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16 gnutar.tar.xz \
+            https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz \
+            https://mirrors.kernel.org/gnu/tar/tar-1.35.tar.xz \
+            https://mirrors.ocf.berkeley.edu/gnu/tar/tar-1.35.tar.xz
           tar -xf gnutar.tar.xz
           cd tar-1.35
           # tar 1.35 finds that macOS needs -liconv but leaves it out when linking.

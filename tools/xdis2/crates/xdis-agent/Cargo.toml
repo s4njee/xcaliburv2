@@ -11,6 +11,7 @@ description = "xdis2: runs tasks on a host: process groups, live FFmpeg progress
 x-hosts.workspace = true
 x-process.workspace = true
 nix = { workspace = true, features = ["signal", "process", "sched", "fs"] }
+rustix = { workspace = true, features = ["process"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 signal-hook = { workspace = true, features = ["default"] }
