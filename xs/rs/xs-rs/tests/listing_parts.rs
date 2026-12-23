@@ -165,9 +165,11 @@ fn copy(how: &str, source: &Path, dest: &Path, extra: &[&str]) -> String {
     copy_with(how, xs_rs(), source, dest, extra, Some(PART))
 }
 
-/// Itemized lines in order, less the one that names the destination itself.
+/// Itemized lines in order, less the one that names the destination itself, and what a dry run
+/// says is free on its disk, which other programs change.
 fn sorted_lines(text: &str) -> Vec<&str> {
-    let mut lines: Vec<&str> = text.lines().filter(|line| !line.starts_with("created directory ")).collect();
+    let lines = text.lines().filter(|line| !line.starts_with("created directory "));
+    let mut lines: Vec<&str> = lines.map(|line| line.split(" more, and ").next().unwrap_or(line)).collect();
     lines.sort();
     lines
 }
