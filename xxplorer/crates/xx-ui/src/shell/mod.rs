@@ -470,6 +470,8 @@ pub struct Shell {
     /// nothing was typed since.
     typed_search: u64,
     location_bar: Option<Entity<TextField>>,
+    /// The bar is there because Settings says so, not because someone is editing (S11).
+    location_resident: bool,
     /// The item whose name is being edited in place (backlog B4).
     renaming: Option<inline_rename::InlineRename>,
     /// Path segments folded into the breadcrumb's "…" menu while it is open (B6).
@@ -657,6 +659,7 @@ impl Shell {
             gallery: None,
             typed_search: 0,
             location_bar: None,
+            location_resident: false,
             renaming: None,
             folded_crumbs: Vec::new(),
             status_path_width: Default::default(),
@@ -3990,6 +3993,32 @@ impl Shell {
         cx.notify();
     }
 
+    /// S11: with the location bar always editable, it is a field from the start, and shows the
+    /// folder in view whenever it isn't being typed in.
+    fn sync_location_bar(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let always = crate::settings::general(cx).location_editable && self.pane_active;
+        let typing = (self.location_bar.as_ref())
+            .is_some_and(|field| field.focus_handle(cx).is_focused(window));
+        if typing {
+            return;
+        }
+        if !always {
+            if std::mem::take(&mut self.location_resident) {
+                self.location_bar = None;
+            }
+            return;
+        }
+        self.location_resident = true;
+        let text = self.location.display().to_string();
+        let field = self
+            .location_bar
+            .get_or_insert_with(|| cx.new(TextField::new))
+            .clone();
+        if field.read(cx).text() != text {
+            field.update(cx, |field, cx| field.set_value(text, cx));
+        }
+    }
+
     fn cancel_location(&mut self, _: &CancelLocation, window: &mut Window, cx: &mut Context<Self>) {
         self.location_bar = None;
         window.focus(&self.list_focus, cx);
@@ -5231,6 +5260,19 @@ impl Shell {
     }
 
     /// The selection as the hidden status bar would say it, for the window's title (S33).
+    /// The folder's whole path for the window's title (S11); a view that isn't a folder keeps
+    /// its name.
+    pub(crate) fn title_path(&self) -> String {
+        let named = self.is_computer()
+            || self.gallery_crumbs().is_some()
+            || self.location == xx_desktop::places::trash_files_dir();
+        if self.location.is_absolute() && !named {
+            self.location.display().to_string()
+        } else {
+            self.tab_title().to_string()
+        }
+    }
+
     pub(crate) fn title_selection(&self, cx: &App) -> Option<String> {
         if crate::settings::general(cx).status_bar != xx_core::config::StatusBar::Hidden {
             return None;
@@ -6217,6 +6259,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_groups(cx);
+        self.sync_location_bar(window, cx);
         if let Some((server, inside, open)) = self.remount_first.take() {
             cx.defer_in(window, move |this, window, cx| {
                 this.remount_then(server, inside, open, window, cx)
@@ -6857,6 +6900,69 @@ mod tests {
             assert_eq!(dims("small.png"), Some((2, 2)));
             assert_eq!(dims("notes.txt"), None, "text files aren't read");
         });
+    }
+
+    /// S11: a location bar that is always a field follows the folder, and typing is kept.
+    #[gpui::test]
+    fn an_always_editable_location_bar_follows_the_folder(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        let path = dir.path().to_path_buf();
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(Views(xx_core::ViewStore::default()));
+            crate::settings::install(Default::default(), cx);
+        });
+        let set = |on: bool, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let mut prefs = crate::settings::general(cx);
+                prefs.location_editable = on;
+                crate::settings::set_general(prefs, cx).detach();
+            });
+            cx.run_until_parked();
+        };
+        let start = path.clone();
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(start, cx));
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            shell.read_with(cx, |shell, cx| {
+                (shell.location_bar.as_ref()).map(|field| field.read(cx).text().to_string())
+            })
+        };
+        cx.run_until_parked();
+        assert_eq!(shown(cx), None);
+        assert_eq!(
+            shell.read_with(cx, |shell, _| shell.title_path()),
+            path.display().to_string()
+        );
+        set(true, cx);
+        assert_eq!(shown(cx), Some(path.display().to_string()));
+        shell.update(cx, |shell, cx| shell.navigate(inner.clone(), cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), Some(inner.display().to_string()));
+        // What is being typed stays, until it is cancelled.
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.edit_location(&EditLocation, window, cx);
+                let field = shell.location_bar.clone().unwrap();
+                field.update(cx, |field, cx| field.set_value("/typed", cx));
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), Some("/typed".into()));
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.cancel_location(&CancelLocation, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), Some(inner.display().to_string()));
+        set(false, cx);
+        assert_eq!(shown(cx), None);
     }
 
     #[gpui::test]

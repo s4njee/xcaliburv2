@@ -9,6 +9,7 @@ use gpui::{
     ParentElement, Render, Stateful, Styled, Window, div, prelude::*,
 };
 use mkit::context_menu::MenuItem;
+use xx_core::config::DropAction;
 use xx_ops::Transfer;
 use xx_sys::clipboard::{self, FileClipboard};
 
@@ -74,7 +75,12 @@ impl Render for DragPreview {
 }
 
 /// The words for [`drop_cursor`]'s cases, which [`Shell::drop_files`] carries out.
-pub(super) fn drop_hint(paths: &[PathBuf], target: &Path, keys: gpui::Modifiers) -> String {
+pub(super) fn drop_hint(
+    paths: &[PathBuf],
+    target: &Path,
+    keys: gpui::Modifiers,
+    drop: DropAction,
+) -> String {
     if target == xx_desktop::places::trash_files_dir() {
         return "Move to Trash".into();
     }
@@ -100,6 +106,7 @@ pub(super) fn drop_hint(paths: &[PathBuf], target: &Path, keys: gpui::Modifiers)
         (true, false) => format!("Copy to {name}"),
         (false, true) => format!("Move to {name}"),
         (false, false) if installs_apps(paths, target) => format!("Copy to {name}"),
+        (false, false) if drop == DropAction::Move => format!("Move to {name}"),
         (false, false) => format!(
             "Into {name} · {}",
             crate::words::pick("Ctrl copies, Shift moves", "⌃ copies, ⇧ moves")
@@ -181,6 +188,17 @@ pub(super) fn drop_cursor(paths: &[PathBuf], target: &Path, keys: gpui::Modifier
 
 /// Apps brought from a disk image or another disk into an Applications folder: there is only one
 /// thing that can mean (MAC-S8).
+fn on_one_disk(paths: &[PathBuf], destination: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(disk) = destination.metadata().map(|meta| meta.dev()) else {
+        return false;
+    };
+    // An item that is a link moves as the link.
+    paths
+        .iter()
+        .all(|path| path.symlink_metadata().is_ok_and(|meta| meta.dev() == disk))
+}
+
 fn installs_apps(paths: &[PathBuf], destination: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let device = |path: &Path| path.metadata().map(|meta| meta.dev()).ok();
@@ -446,8 +464,11 @@ impl Shell {
         let Some(generation) = self.spring.moved(path, bounds, pointer) else {
             return;
         };
+        let Some(delay) = crate::spring::delay(cx) else {
+            return;
+        };
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(crate::spring::DELAY).await;
+            cx.background_executor().timer(delay).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let pointer = window.mouse_position();
                 if let Some(path) = this.spring.fire(generation, pointer)
@@ -552,7 +573,7 @@ impl Shell {
         // MAC-E9: a read-only drive says so before the drop, as a read-only share does.
         let hint = match crate::volumes::read_only_drive(&crate::volumes::list(cx), &target) {
             Some(_) => format!("{} is read-only", folder_name(&target)),
-            None => drop_hint(&paths, &target, keys),
+            None => drop_hint(&paths, &target, keys, crate::settings::general(cx).drop),
         };
         let hint = Some((cx.entity_id(), hint));
         if cx.try_global::<DropHint>().map(|h| &h.0) != Some(&hint) {
@@ -631,7 +652,14 @@ impl Shell {
             (false, false) if external || installs_apps(&paths, &destination) => {
                 Some(Transfer::Copy)
             }
-            (false, false) => None,
+            (false, false) => match crate::settings::general(cx).drop {
+                DropAction::Menu => None,
+                DropAction::Move => Some(Transfer::Move),
+                DropAction::Auto => {
+                    self.drop_by_disk(paths, destination, window, cx);
+                    return;
+                }
+            },
         };
         if let Some(operation) = operation {
             if operation == Transfer::Move {
@@ -655,6 +683,30 @@ impl Shell {
         if let Some(menu) = &mut self.menu {
             menu.drop_destination = Some(destination);
         }
+    }
+
+    /// Explorer's rule (S22): move on the same disk, copy to another. Disks are compared off
+    /// the UI thread, because a share can take its time; what can't be told is copied.
+    fn drop_by_disk(
+        &mut self,
+        paths: Vec<PathBuf>,
+        destination: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (from, to) = (paths.clone(), destination.clone());
+        let same = cx.background_spawn(async move { on_one_disk(&from, &to) });
+        cx.spawn_in(window, async move |this, cx| {
+            let same = same.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if same {
+                    this.move_files(paths, destination, window, cx);
+                } else if !this.held_by_draft("Copying and linking", cx) {
+                    crate::operations::enqueue(paths, destination, Transfer::Copy, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// A drag out of Ark dropped on `destination`: ask Ark to extract there, as Dolphin
@@ -729,37 +781,62 @@ mod drag_cursor_tests {
         let docs = Path::new("/srv/xx-hint/Documents");
         let file = vec![PathBuf::from("/srv/xx-hint/Downloads/a.txt")];
         assert_eq!(
-            drop_hint(&file, docs, keys(true, false)),
+            drop_hint(&file, docs, keys(true, false), DropAction::Menu),
             "Copy to Documents"
         );
         assert_eq!(
-            drop_hint(&file, docs, keys(false, true)),
+            drop_hint(&file, docs, keys(false, true), DropAction::Menu),
             "Move to Documents"
         );
         assert_eq!(
-            drop_hint(&file, docs, keys(true, true)),
+            drop_hint(&file, docs, keys(true, true), DropAction::Menu),
             "Link in Documents"
         );
-        assert!(drop_hint(&file, docs, keys(false, false)).starts_with("Into Documents · "));
+        assert!(
+            drop_hint(&file, docs, keys(false, false), DropAction::Menu)
+                .starts_with("Into Documents · ")
+        );
+        assert_eq!(
+            drop_hint(&file, docs, keys(false, false), DropAction::Move),
+            "Move to Documents"
+        );
         // Where it is already, or into itself: nothing happens.
         let downloads = Path::new("/srv/xx-hint/Downloads");
         assert_eq!(
-            drop_hint(&file, downloads, keys(true, false)),
+            drop_hint(&file, downloads, keys(true, false), DropAction::Menu),
             "Already in Downloads"
         );
         let folder = vec![PathBuf::from("/srv/xx-hint/Documents")];
         assert_eq!(
-            drop_hint(&folder, &docs.join("inner"), keys(false, true)),
+            drop_hint(
+                &folder,
+                &docs.join("inner"),
+                keys(false, true),
+                DropAction::Menu
+            ),
             "Can't move a folder into itself"
         );
         assert_eq!(
             drop_hint(
                 &file,
                 &xx_desktop::places::trash_files_dir(),
-                keys(false, false)
+                keys(false, false),
+                DropAction::Menu
             ),
             "Move to Trash"
         );
+    }
+
+    #[test]
+    fn items_on_the_same_disk_move_and_what_cannot_be_told_is_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a");
+        std::fs::write(&file, "a").unwrap();
+        let gone = dir.path().join("gone");
+        assert!(on_one_disk(std::slice::from_ref(&file), dir.path()));
+        assert!(!on_one_disk(&[file.clone(), gone.clone()], dir.path()));
+        assert!(!on_one_disk(std::slice::from_ref(&file), &gone));
+        assert!(!on_one_disk(&[file], Path::new("/dev")));
     }
 
     fn keys(control: bool, shift: bool) -> gpui::Modifiers {

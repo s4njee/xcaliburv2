@@ -593,6 +593,24 @@ pub(crate) fn workspace_windows(cx: &App) -> usize {
         .count()
 }
 
+/// The size of the window used last, for the next new one (S13).
+pub(crate) struct LastWindowSize(pub gpui::Size<gpui::Pixels>);
+impl Global for LastWindowSize {}
+
+/// The bounds for a new window: the last one's size if Settings says so, on the screen.
+fn new_window_bounds(cx: &App) -> Option<WindowBounds> {
+    use xx_core::config::NewWindowSize;
+    let last = cx.try_global::<LastWindowSize>()?.0;
+    if crate::settings::general(cx).new_window_size != NewWindowSize::Last {
+        return None;
+    }
+    let bounds = Bounds::centered(None, last, cx);
+    Some(WindowBounds::Windowed(match cx.primary_display() {
+        Some(display) => fit(bounds, display.visible_bounds()),
+        None => bounds,
+    }))
+}
+
 /// A window at `geometry` with the workspace `build` makes.
 pub(crate) fn open_window_with(
     geometry: Option<xx_core::session::Geometry>,
@@ -601,6 +619,11 @@ pub(crate) fn open_window_with(
     build: impl FnOnce(&mut gpui::Window, &mut gpui::Context<Workspace>) -> Workspace + 'static,
 ) -> anyhow::Result<WindowHandle<Workspace>> {
     let mut options = window_options(cx);
+    if geometry.is_none()
+        && let Some(bounds) = new_window_bounds(cx)
+    {
+        options.window_bounds = Some(bounds);
+    }
     if let Some(g) = geometry {
         let bounds = Bounds::new(
             // The saved geometry is the compositor's logical pixels, not design units.

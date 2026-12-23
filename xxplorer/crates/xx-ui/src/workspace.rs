@@ -1336,8 +1336,11 @@ impl Workspace {
         let Some(generation) = self.tab_spring.moved(id, bounds, pointer) else {
             return;
         };
+        let Some(delay) = crate::spring::delay(cx) else {
+            return;
+        };
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(crate::spring::DELAY).await;
+            cx.background_executor().timer(delay).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let pointer = window.mouse_position();
                 if let Some(id) = this.tab_spring.fire(generation, pointer)
@@ -1736,6 +1739,9 @@ impl Workspace {
         };
         let id = window.window_handle().window_id();
         crate::visible_panes(id, panes, cx);
+        cx.set_global(crate::LastWindowSize(
+            window.window_bounds().get_bounds().size,
+        ));
         let state = WindowState {
             tabs: self.tabs.iter().map(|tab| tab.save(cx)).collect(),
             active_tab: self.selected,
@@ -2055,7 +2061,13 @@ impl Render for Workspace {
         // The focused pane's folder, as Dolphin titles its windows; with the status bar hidden,
         // the selection too (S33).
         let tab = &self.tabs[self.selected];
-        let mut folder = tab.title(cx);
+        let mut folder = match tab.disk_usage() {
+            // S11: the whole path, as Dolphin's "Show full path inside title bar".
+            None if crate::settings::general(cx).title_full_path => {
+                tab.active().browser.read(cx).title_path()
+            }
+            _ => tab.title(cx),
+        };
         if tab.disk_usage().is_none()
             && let Some(selection) = tab.active().browser.read(cx).title_selection(cx)
         {

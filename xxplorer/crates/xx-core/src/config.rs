@@ -19,6 +19,13 @@
 //! typing = "select" # select (jump to the typed name), filter (filter the folder) or
 //!                    # search (filter, and search below the folder after a pause)
 //!
+//! drop = "menu"      # dropping with no key held: menu, move, or auto (move on the same disk,
+//!                    # copy to another; S22). Items from other apps are always copied
+//! spring_loading = "normal" # how long a drag rests on a folder to open it: off, short, normal
+//!                    # or long
+//! select_toggles = "single-click" # check marks on icons: single-click (while a single click
+//!                    # opens, on the item under the pointer), always or never (S25)
+//!
 //! [search]
 //! index = "auto"     # auto (Spotlight or Baloo where it indexes the folder, plocate for
 //!                    # searches of home or above, else a live walk), spotlight, baloo, plocate
@@ -38,6 +45,9 @@
 //! [general]                    # settings backlog S10
 //! startup = "session"          # session (reopen the last windows), home, or a folder's path
 //! startup_split = false        # begin new windows in split view
+//! new_window_size = "last"     # last (that of the window used last) or default (S13)
+//! title_full_path = false      # the window's title is the folder's whole path (S11)
+//! location_editable = false    # the location bar is always a field, not breadcrumbs (S11)
 //! terminal_app = "automatic"   # what Open Terminal Here starts: konsole, ghostty, iterm…
 //!
 //! [files]                      # hidden items (settings backlog S1)
@@ -54,6 +64,7 @@
 //! natural_sort = true          # "file2" before "file10" (S3)
 //! case_sensitive = false       # "B" before "a" when true
 //! folders_first = true         # for folders that haven't set their own
+//! permissions = "symbolic"     # symbolic (drwxr-xr-x), numeric (755) or combined (S7)
 //!
 //! [preview]                    # the preview pane, F11 (settings backlog S19)
 //! fields = ["kind", "size", "modified", "where"] # its rows, of: kind, size, created,
@@ -496,6 +507,9 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("general", "terminal_app"),
             ("general", "middle_click"),
             ("general", "split_close"),
+            ("general", "new_window_size"),
+            ("general", "title_full_path"),
+            ("general", "location_editable"),
         ],
     ),
     (
@@ -526,6 +540,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("files", "extensions"),
             ("files", "folder_size"),
             ("files", "size_units"),
+            ("files", "permissions"),
             ("files", "companion_files"),
             ("files", "keep_pairs"),
             ("files", "git_status"),
@@ -555,6 +570,9 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("behaviour", "typing"),
             ("behaviour", "rename"),
             ("behaviour", "rename_select"),
+            ("behaviour", "drop"),
+            ("behaviour", "spring_loading"),
+            ("behaviour", "select_toggles"),
             ("search", "index"),
             ("confirm", "run_executables"),
         ],
@@ -898,6 +916,67 @@ token_enum!(
     }
 );
 token_enum!(
+    /// How permissions read in the list, the preview pane and Properties
+    /// (`[files] permissions`, S7).
+    PermissionStyle {
+        /// `drwxr-xr-x`
+        Symbolic = "symbolic",
+        /// `755`
+        Numeric = "numeric",
+        /// `drwxr-xr-x 755`
+        Combined = "combined",
+    }
+);
+token_enum!(
+    /// What dropping items does with no key held (`[behaviour] drop`, S22).
+    DropAction {
+        /// Ask: copy, move or link.
+        Menu = "menu",
+        Move = "move",
+        /// Explorer's rule: move on the same disk, copy to another.
+        Auto = "auto",
+    }
+);
+token_enum!(
+    /// How long a drag rests on a folder before it opens (`[behaviour] spring_loading`, S22).
+    SpringLoading {
+        Normal = "normal",
+        Off = "off",
+        Short = "short",
+        Long = "long",
+    }
+);
+token_enum!(
+    /// When icons carry a check mark that selects them (`[behaviour] select_toggles`, S25).
+    SelectToggles {
+        /// While the pointer is on an item, when a single click opens.
+        SingleClick = "single-click",
+        Always = "always",
+        Never = "never",
+    }
+);
+token_enum!(
+    /// The size new windows get (`[general] new_window_size`, S13).
+    NewWindowSize {
+        /// That of the window used last.
+        Last = "last",
+        Default = "default",
+    }
+);
+
+impl SpringLoading {
+    pub fn delay(self) -> Option<std::time::Duration> {
+        let ms = match self {
+            Self::Off => return None,
+            Self::Short => 400,
+            Self::Normal => 700,
+            Self::Long => 1200,
+        };
+        Some(std::time::Duration::from_millis(ms))
+    }
+}
+
+token_enum!(
     /// Which pane goes when split view is turned off (`[general] split_close`, S12).
     SplitClose { Inactive = "inactive", Active = "active" }
 );
@@ -916,6 +995,16 @@ pub struct GeneralPrefs {
     /// How renaming starts, and what it selects (S21).
     pub rename: RenameStyle,
     pub rename_select: RenameSelect,
+    /// Dragging and dropping, and the check marks on icons (S22, S25).
+    pub drop: DropAction,
+    pub spring_loading: SpringLoading,
+    pub select_toggles: SelectToggles,
+    /// How permissions read (S7).
+    pub permissions: PermissionStyle,
+    /// Windows and their title and location bars (S11, S13).
+    pub new_window_size: NewWindowSize,
+    pub title_full_path: bool,
+    pub location_editable: bool,
     /// The search backend (`[search] index`).
     pub search_index: SearchIndex,
     pub extensions: Extensions,
@@ -1001,6 +1090,13 @@ impl Default for GeneralPrefs {
             typing: Typing::Select,
             rename: RenameStyle::Inline,
             rename_select: RenameSelect::Stem,
+            drop: DropAction::Menu,
+            spring_loading: SpringLoading::Normal,
+            select_toggles: SelectToggles::SingleClick,
+            permissions: PermissionStyle::Symbolic,
+            new_window_size: NewWindowSize::Last,
+            title_full_path: false,
+            location_editable: false,
             search_index: SearchIndex::Auto,
             extensions: Extensions::Show,
             folder_size: FolderSize::Items,
@@ -1061,7 +1157,7 @@ impl GeneralPrefs {
     }
 
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 30] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 32] {
         [
             ("general", "startup_split", &mut self.startup_split),
             ("files", "natural_sort", &mut self.natural_sort),
@@ -1097,11 +1193,13 @@ impl GeneralPrefs {
             ("view", "match_contents", &mut self.match_contents),
             ("preview", "play_media", &mut self.play_media),
             ("menu", "show_delete", &mut self.show_delete),
+            ("general", "title_full_path", &mut self.title_full_path),
+            ("general", "location_editable", &mut self.location_editable),
         ]
     }
 
     /// The keys with a word for a value: table, key, the value now.
-    fn words(&self) -> [(&'static str, &'static str, String); 15] {
+    fn words(&self) -> [(&'static str, &'static str, String); 20] {
         [
             ("general", "startup", self.startup.token()),
             ("behaviour", "typing", self.typing.token().into()),
@@ -1110,6 +1208,23 @@ impl GeneralPrefs {
                 "behaviour",
                 "rename_select",
                 self.rename_select.token().into(),
+            ),
+            ("behaviour", "drop", self.drop.token().into()),
+            (
+                "behaviour",
+                "spring_loading",
+                self.spring_loading.token().into(),
+            ),
+            (
+                "behaviour",
+                "select_toggles",
+                self.select_toggles.token().into(),
+            ),
+            ("files", "permissions", self.permissions.token().into()),
+            (
+                "general",
+                "new_window_size",
+                self.new_window_size.token().into(),
             ),
             ("search", "index", self.search_index.token().into()),
             ("files", "extensions", self.extensions.token().into()),
@@ -1147,6 +1262,11 @@ impl GeneralPrefs {
             "typing" => set(&mut self.typing, Typing::from_token(text)),
             "rename" => set(&mut self.rename, RenameStyle::from_token(text)),
             "rename_select" => set(&mut self.rename_select, RenameSelect::from_token(text)),
+            "drop" => set(&mut self.drop, DropAction::from_token(text)),
+            "spring_loading" => set(&mut self.spring_loading, SpringLoading::from_token(text)),
+            "select_toggles" => set(&mut self.select_toggles, SelectToggles::from_token(text)),
+            "permissions" => set(&mut self.permissions, PermissionStyle::from_token(text)),
+            "new_window_size" => set(&mut self.new_window_size, NewWindowSize::from_token(text)),
             "index" => set(&mut self.search_index, SearchIndex::from_token(text)),
             "extensions" => set(&mut self.extensions, Extensions::from_token(text)),
             "folder_size" => set(&mut self.folder_size, FolderSize::from_token(text)),
@@ -2558,6 +2678,11 @@ fn word_list(key: &str) -> String {
         "typing" => Typing::ALL.iter().map(|v| v.token()).collect(),
         "rename" => RenameStyle::ALL.iter().map(|v| v.token()).collect(),
         "rename_select" => RenameSelect::ALL.iter().map(|v| v.token()).collect(),
+        "drop" => DropAction::ALL.iter().map(|v| v.token()).collect(),
+        "spring_loading" => SpringLoading::ALL.iter().map(|v| v.token()).collect(),
+        "select_toggles" => SelectToggles::ALL.iter().map(|v| v.token()).collect(),
+        "permissions" => PermissionStyle::ALL.iter().map(|v| v.token()).collect(),
+        "new_window_size" => NewWindowSize::ALL.iter().map(|v| v.token()).collect(),
         "index" => SearchIndex::ALL.iter().map(|v| v.token()).collect(),
         "extensions" => Extensions::ALL.iter().map(|v| v.token()).collect(),
         "folder_size" => FolderSize::ALL.iter().map(|v| v.token()).collect(),
@@ -3719,6 +3844,33 @@ mod tests {
             "{text}"
         );
         assert_eq!(Config::parse(&text).0.general, dialog);
+    }
+
+    #[test]
+    fn window_drag_and_permission_settings_round_trip() {
+        let text = "[general]\nnew_window_size = \"default\"\ntitle_full_path = true\n\
+             location_editable = true\n[files]\npermissions = \"combined\"\n\
+             [behaviour]\ndrop = \"auto\"\nspring_loading = \"off\"\nselect_toggles = \"always\"\n";
+        let (config, problem) = Config::parse(text);
+        assert_eq!(problem, None);
+        let g = &config.general;
+        assert_eq!(g.new_window_size, NewWindowSize::Default);
+        assert!(g.title_full_path && g.location_editable);
+        assert_eq!(g.permissions, PermissionStyle::Combined);
+        assert_eq!(g.drop, DropAction::Auto);
+        assert_eq!(g.spring_loading.delay(), None);
+        assert_eq!(g.select_toggles, SelectToggles::Always);
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        Config::save_general(&file, &GeneralPrefs::default(), g).unwrap();
+        assert_eq!(&Config::load(&file).0.general, g);
+
+        let (_, problem) = Config::parse("[behaviour]\ndrop = \"copy\"\n");
+        assert_eq!(
+            problem.unwrap().0,
+            "config.toml: behaviour.drop must be \"menu\", \"move\" or \"auto\""
+        );
     }
 
     #[test]

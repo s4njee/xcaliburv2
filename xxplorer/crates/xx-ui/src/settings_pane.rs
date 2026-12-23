@@ -463,6 +463,13 @@ struct GeneralControls {
     typing: Entity<Select>,
     rename: Entity<Select>,
     rename_select: Entity<Select>,
+    drop: Entity<Select>,
+    spring_loading: Entity<Select>,
+    select_toggles: Entity<Select>,
+    permissions: Entity<Select>,
+    new_window_size: Entity<Select>,
+    title_full_path: Entity<Switch>,
+    location_editable: Entity<Switch>,
     /// The view for folders with none of their own (S16).
     new_mode: Entity<Select>,
     new_icon_size: Entity<Select>,
@@ -660,6 +667,61 @@ impl GeneralControls {
                 prefs.rename.token(),
                 cx,
             ),
+            drop: select(
+                "Dropping items",
+                &[
+                    ("menu", "Asks what to do"),
+                    ("move", "Moves them"),
+                    ("auto", "Moves on the same disk, copies to another"),
+                ],
+                prefs.drop.token(),
+                cx,
+            ),
+            spring_loading: select(
+                "Folders open while dragging",
+                &[
+                    ("off", "Never"),
+                    ("short", "After a short rest"),
+                    ("normal", "After a moment"),
+                    ("long", "After a long rest"),
+                ],
+                prefs.spring_loading.token(),
+                cx,
+            ),
+            select_toggles: select(
+                "Check marks",
+                &[
+                    ("single-click", "When a single click opens"),
+                    ("always", "Always"),
+                    ("never", "Never"),
+                ],
+                prefs.select_toggles.token(),
+                cx,
+            ),
+            permissions: select(
+                "Permissions",
+                &[
+                    ("symbolic", "drwxr-xr-x"),
+                    ("numeric", "755"),
+                    ("combined", "drwxr-xr-x 755"),
+                ],
+                prefs.permissions.token(),
+                cx,
+            ),
+            new_window_size: select(
+                "New windows",
+                &[
+                    ("last", "The size of the last one"),
+                    ("default", "The standard size"),
+                ],
+                prefs.new_window_size.token(),
+                cx,
+            ),
+            title_full_path: cx
+                .new(|_| Switch::controlled("Full path in the title", prefs.title_full_path)),
+            location_editable: cx.new(|_| {
+                Switch::controlled("Location bar always editable", prefs.location_editable)
+            }),
             rename_select: select(
                 "Renaming selects",
                 &[
@@ -878,6 +940,10 @@ impl GeneralControls {
             }),
             switch(&self.zfs_datasets, cx, |p, on| p.zfs_datasets = on),
             switch(&self.usage_bars, cx, |p, on| p.usage_bars = on),
+            switch(&self.title_full_path, cx, |p, on| p.title_full_path = on),
+            switch(&self.location_editable, cx, |p, on| {
+                p.location_editable = on
+            }),
             switch(&self.system_mounts, cx, |p, on| p.system_mounts = on),
             switch(&self.empty_drives, cx, |p, on| p.empty_drives = on),
             switch(&self.companion_files, cx, |p, on| p.companion_files = on),
@@ -940,6 +1006,33 @@ impl GeneralControls {
             }),
             select(&self.rename, cx, |p, v| {
                 word(&mut p.rename, xx_core::config::RenameStyle::from_token(v))
+            }),
+            select(&self.drop, cx, |p, v| {
+                word(&mut p.drop, xx_core::config::DropAction::from_token(v))
+            }),
+            select(&self.spring_loading, cx, |p, v| {
+                word(
+                    &mut p.spring_loading,
+                    xx_core::config::SpringLoading::from_token(v),
+                )
+            }),
+            select(&self.select_toggles, cx, |p, v| {
+                word(
+                    &mut p.select_toggles,
+                    xx_core::config::SelectToggles::from_token(v),
+                )
+            }),
+            select(&self.permissions, cx, |p, v| {
+                word(
+                    &mut p.permissions,
+                    xx_core::config::PermissionStyle::from_token(v),
+                )
+            }),
+            select(&self.new_window_size, cx, |p, v| {
+                word(
+                    &mut p.new_window_size,
+                    xx_core::config::NewWindowSize::from_token(v),
+                )
             }),
             select(&self.rename_select, cx, |p, v| {
                 word(
@@ -1066,6 +1159,11 @@ impl GeneralControls {
             (&self.new_list_size, level_token(prefs.default_list_zoom)),
             (&self.icon_lines, level_token(prefs.icon_label_lines)),
             (&self.rename_select, prefs.rename_select.token()),
+            (&self.drop, prefs.drop.token()),
+            (&self.spring_loading, prefs.spring_loading.token()),
+            (&self.select_toggles, prefs.select_toggles.token()),
+            (&self.permissions, prefs.permissions.token()),
+            (&self.new_window_size, prefs.new_window_size.token()),
             (&self.search_index, prefs.search_index.token()),
             (&self.external_open, prefs.external_open.token()),
             (&self.tab_bar, prefs.tab_bar.token()),
@@ -1098,6 +1196,8 @@ impl GeneralControls {
             (&self.locations_servers, prefs.locations_servers),
             (&self.zfs_datasets, prefs.zfs_datasets),
             (&self.usage_bars, prefs.usage_bars),
+            (&self.title_full_path, prefs.title_full_path),
+            (&self.location_editable, prefs.location_editable),
             (&self.system_mounts, prefs.system_mounts),
             (&self.empty_drives, prefs.empty_drives),
             (&self.companion_files, prefs.companion_files),
@@ -3135,6 +3235,39 @@ impl SettingsPane {
             )
             .row(
                 Row::new(
+                    "Check marks",
+                    div()
+                        .debug_selector(|| "settings-select-toggles".into())
+                        .child(self.general.select_toggles.clone()),
+                )
+                .description("On an item\u{2019}s icon: click one to select or deselect the item."),
+            )
+            .row(
+                Row::new(
+                    "Drag and drop",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-drop".into())
+                                .child(self.general.drop.clone()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-spring".into())
+                                .child(self.general.spring_loading.clone()),
+                        ),
+                )
+                .description(pick(
+                    "With no key held; Ctrl copies, Shift moves. Items from other apps are copied. Below: when folders open under a drag.",
+                    "With no key held; ⌃ copies, ⇧ moves. Items from other apps are copied. Below: when folders open under a drag.",
+                ))
+                .also("spring loading"),
+            )
+            .row(
+                Row::new(
                     "Tooltips",
                     div()
                         .debug_selector(|| "settings-tooltips".into())
@@ -3332,6 +3465,28 @@ impl SettingsPane {
                     ),
                 )
                 .description("Where a folder opens when another app or a second xxplorer asks."),
+            )
+            .row(
+                Row::new(
+                    "Windows",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(row(
+                            "settings-new-window-size",
+                            g.new_window_size.clone().into_any_element(),
+                        ))
+                        .child(row(
+                            "settings-title-path",
+                            g.title_full_path.clone().into_any_element(),
+                        ))
+                        .child(row(
+                            "settings-location-editable",
+                            g.location_editable.clone().into_any_element(),
+                        )),
+                )
+                .description("Windows reopened from last time keep the size they had."),
             )
             .row(Row::new(
                 "Tab bar",
@@ -3830,6 +3985,15 @@ impl SettingsPane {
                         .child(self.general.folder_size.clone()),
                 )
                 .description("In the Size column and under icons, worked out in the background."),
+            )
+            .row(
+                Row::new(
+                    "Permissions",
+                    div()
+                        .debug_selector(|| "settings-permissions".into())
+                        .child(self.general.permissions.clone()),
+                )
+                .description("In the list, the preview pane and Properties."),
             )
             .when(cfg!(not(target_os = "macos")), |form| {
                 form.row(
