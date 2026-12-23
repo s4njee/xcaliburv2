@@ -17,6 +17,7 @@ use xs_wire::{Decoder, Encoder, OutputEvent};
 
 use crate::ffi;
 use crate::idmap;
+use crate::memory::Sizes;
 use crate::output::Output;
 use crate::protocol::{self, bad, decode_err, feature, frame_type, Attrs, Options};
 use crate::xattr;
@@ -106,12 +107,10 @@ fn take_writes(writes: &mut VecDeque<WholeJob>) -> Option<Vec<WholeJob>> {
     Some(batch)
 }
 
-/// The receiver holds at most this much queued for its workers (`remote.cpp:2705`).
-const QUEUE_MAX: usize = 16 << 20;
-
 /// Buffer capacity charged to one receive lane until its final writer lets go.
-#[derive(Default)]
 struct ReceiveBudget {
+    /// `Sizes::receive_queue`.
+    max: usize,
     state: Mutex<ReceiveBudgetState>,
     room: Condvar,
 }
@@ -123,10 +122,14 @@ struct ReceiveBudgetState {
 }
 
 impl ReceiveBudget {
+    fn new(max: usize) -> Arc<Self> {
+        Arc::new(Self { max, state: Mutex::default(), room: Condvar::new() })
+    }
+
+    /// Waits for room. A frame larger than the whole budget goes through alone.
     fn reserve(self: &Arc<Self>, bytes: usize) -> Option<ReceiveCredit> {
-        debug_assert!(bytes <= QUEUE_MAX);
         let mut state = self.state.lock().unwrap();
-        while !state.closed && bytes > QUEUE_MAX - state.queued {
+        while !state.closed && state.queued != 0 && bytes > self.max.saturating_sub(state.queued) {
             state = self.room.wait(state).unwrap();
         }
         if state.closed {
@@ -185,11 +188,11 @@ mod queue_tests {
 
     #[test]
     fn receive_credit_follows_the_data_into_the_write_pool() {
-        let budget = Arc::new(ReceiveBudget::default());
-        let frame = Arc::new(ReceivedData { records: vec![1], _credit: budget.reserve(QUEUE_MAX).unwrap() });
+        let budget = ReceiveBudget::new(4);
+        let frame = Arc::new(ReceivedData { records: vec![1], _credit: budget.reserve(9).unwrap() });
         let writer = frame.clone();
         drop(frame);
-        assert_eq!(budget.state.lock().unwrap().queued, QUEUE_MAX);
+        assert_eq!(budget.state.lock().unwrap().queued, 9, "a frame larger than the budget goes through alone");
         drop(writer);
         assert_eq!(budget.state.lock().unwrap().queued, 0);
         budget.close();
@@ -205,23 +208,6 @@ fn said_here(opts: &Options, code: i32, text: String) -> String {
     crate::progress::eprint_code(code, &format!("xs: {text}"));
     String::new()
 }
-
-/// Past this much queued data, even the workers that prefer listings write files first
-/// (`q1_soft_limit`, `remote.cpp:2707`).
-const WRITES_FIRST: usize = 4 << 20;
-/// The reader stops taking frames while listings holding more entries than this wait to be
-/// compared (about 11 MB of parsed entries), unless some directory is waiting for files.
-/// The sender walks far faster than a receiver compares, so without a bound a whole tree's
-/// listings sit parsed in memory at once; TCP carries the wait back to the sender. One
-/// listing is always taken whatever its size.
-///
-/// The exception matters. While files are owed, the DATA that brings them comes through
-/// the same reader, and holding it back keeps every directory that waits for it, each far
-/// larger than its parsed listing: on the Pi stand-in a 400k-file copy peaked at 185-221
-/// MiB with the reader held, against 153-168 without. With nothing owed (a no-op, an
-/// update of a few files) the backlog is all comparing, and the bound took a no-op of the
-/// same tree from 92-107 MiB to 13-14.
-const LISTED_MAX: usize = 32 << 10;
 
 // One per turn of a worker's loop, moved once: its size does not matter.
 #[allow(clippy::large_enum_variant)]
@@ -286,6 +272,7 @@ struct Receiving<'a> {
     skipped: Mutex<Vec<(Vec<u8>, DirectoryCharge)>>,
     lanes: Mutex<Lanes>,
     data_budgets: Vec<Arc<ReceiveBudget>>,
+    sizes: Sizes,
     work: Condvar,
     settled: Condvar,
     /// Threads waiting on `settled`, counted under the `lanes` lock, so that a worker wakes
@@ -441,7 +428,10 @@ impl Receiving<'_> {
         let charge = data_charge(&payload).max(payload.capacity());
         let Some(credit) = self.data_budgets[lane].reserve(charge) else { return };
         let mut lanes = self.lanes.lock().unwrap();
-        while !lanes.closed && charge > QUEUE_MAX.saturating_sub(lanes.write_bytes) {
+        while !lanes.closed
+            && lanes.write_bytes != 0
+            && charge > self.sizes.receive_queue.saturating_sub(lanes.write_bytes)
+        {
             lanes = self.wait_settled(lanes);
         }
         if !lanes.closed {
@@ -605,9 +595,14 @@ fn receive_worker(r: &Receiving, prefers_dirs: bool) {
         let job = {
             let mut lanes = r.lanes.lock().unwrap();
             loop {
-                let dirs_first = prefers_dirs && lanes.write_bytes < WRITES_FIRST;
+                let dirs_first = prefers_dirs && lanes.write_bytes < r.sizes.writes_first;
+                // A frame of tiny files grows many times over when it is taken apart, so what
+                // is waiting to be written goes first once that fills the queue.
+                let full = lanes.write_bytes >= r.sizes.receive_queue && !lanes.writes.is_empty();
                 let frame = |lanes: &mut Lanes| lanes.frames.pop_front().map(Job::Data);
-                let job = if dirs_first {
+                let job = if full {
+                    take_writes(&mut lanes.writes).map(Job::Writes)
+                } else if dirs_first {
                     lanes
                         .dirs
                         .pop_back()
@@ -684,6 +679,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     let data_in =
         if features & (feature::DATA_STREAMS | feature::DIRECT_TCP | feature::DIRECT_RELAY) != 0 { data_in } else { Vec::new() };
     crate::sparse::set_enabled(opts.sparse);
+    let sizes = Sizes::of(opts.memory);
     let mut output = FrameOut::new(output, None, control.clone());
     output.route_diagnostics();
     output.route_records(opts);
@@ -779,7 +775,8 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         partial_failure: AtomicBool::new(false),
         skipped: Mutex::new(Vec::new()),
         lanes: Mutex::new(Lanes::default()),
-        data_budgets: (0..=data_in.len()).map(|_| Arc::default()).collect(),
+        data_budgets: (0..=data_in.len()).map(|_| ReceiveBudget::new(sizes.receive_queue)).collect(),
+        sizes,
         work: Condvar::new(),
         settled: Condvar::new(),
         settle_waiters: AtomicUsize::new(0),
@@ -931,7 +928,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
                     // Every listing counted can be compared without reading on: a DIR never
                     // comes before its parent's, and a worker's NEED never waits to be sent.
                     // `held` only rises in a worker's job, which notifies `settled` after.
-                    r.wait_lanes(|lanes| lanes.listed <= LISTED_MAX || r.held.load(Ordering::Relaxed) > 0);
+                    r.wait_lanes(|lanes| lanes.listed <= r.sizes.listed || r.held.load(Ordering::Relaxed) > 0);
                     Ok(())
                 })
             }

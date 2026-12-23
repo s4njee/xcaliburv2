@@ -110,6 +110,7 @@ pub(super) fn stopped_writer(error: &io::Error) -> bool {
 /// Frames the writer has taken count until they are written: when they stopped counting as
 /// soon as they were taken, twice this could be held, and reading large files faster than
 /// the link took a csearchv3 sender from about 110 MiB to 265.
+/// A sender takes `Sizes::outbox` instead.
 pub(super) const MAX_QUEUED: usize = 48 << 20;
 /// The writer hands room back to waiting senders after this much is written, not per frame. It
 /// wakes one of them: all would race for the lock that the writer itself needs next. On machines

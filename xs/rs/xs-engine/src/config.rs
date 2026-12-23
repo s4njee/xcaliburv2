@@ -105,10 +105,11 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
     }
     if features & feature::EXTENDED != 0 {
         let frame = config_frame(reader, false)?;
-        let Ok(Config::Extended(word)) = Config::decode(frame.kind, &frame.payload, features) else {
+        let Ok(Config::Extended { word, memory }) = Config::decode(frame.kind, &frame.payload, features) else {
             return Err((2, "protocol error: expected extended features".into()));
         };
         options.extended = word & crate::EXTENDED_SUPPORTED;
+        options.memory = memory.unwrap_or(0);
     }
     if features & feature::IO_CONTROL != 0 {
         let frame = config_frame(reader, false)?;

@@ -37,6 +37,7 @@ mod idmap;
 mod journal;
 mod listing;
 mod logfile;
+mod memory;
 mod output;
 mod parallel;
 mod perms;
@@ -237,7 +238,7 @@ const VERSION: u64 = 4;
 const MAGIC: &[u8; 6] = b"XSYNC\x01";
 /// The `extended` feature bits this build has (`feature::EXTENDED`).
 pub(crate) const EXTENDED_SUPPORTED: u64 =
-    extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW;
+    extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY;
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
@@ -256,6 +257,9 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     }
     if push && cli.options.direct_new {
         wanted |= extended::DIRECT_NEW;
+    }
+    if cli.options.memory != 0 {
+        wanted |= extended::MEMORY;
     }
     wanted
 }
@@ -1940,6 +1944,9 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         peer.stop();
         return Ok(Err(4));
     }
+    if cli.options.memory != 0 && peer.extended & extended::MEMORY == 0 && cli.verbose >= 0 {
+        progress::eprint("xs: warning: the other end does not know --memory; it applies to this end only");
+    }
     let local = peer.local;
     let Peer { child, control, input, output, features, extended: server_extended, .. } = peer;
     let features = *features;
@@ -1956,7 +1963,10 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         cli.options.extended = wanted & *server_extended;
         // From here on, what this peer agreed to.
         *server_extended = cli.options.extended;
-        let config = Config::Extended(wanted).encode();
+        // An older peer would not expect the value that follows this bit.
+        let wanted = if *server_extended & extended::MEMORY != 0 { wanted } else { wanted & !extended::MEMORY };
+        let memory = (wanted & extended::MEMORY != 0).then_some(cli.options.memory);
+        let config = Config::Extended { word: wanted, memory }.encode();
         xs_wire::write_frame(output, config.kind, &config.payload)?;
         output.flush()?;
         control.note_write(true);
@@ -2809,6 +2819,8 @@ usage: xs [options] SRC... DEST
       --inplace             update existing regular files in place, preserving hardlinks
       --no-clone            write a local copy's bytes anew, instead of sharing large
                             files' storage where the filesystem can clone them
+      --memory=SIZE         keep each end's buffers within SIZE, at least 32M
+                            (default: up to 128M, less when memory is short)
       --no-atomic           write a large new file under its own name, not under a
                             temporary one until it is whole
       --append[-verify]     send only what a shorter destination file lacks (and check
@@ -2889,6 +2901,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(None, "safe-links", "skip symlinks whose targets leave the transfer root"),
     x_docs::Opt::flag(None, "inplace", "update existing regular files in place, preserving hardlinks"),
     x_docs::Opt::flag(None, "no-clone", "write a local copy's bytes anew, instead of sharing large files' storage where the filesystem can clone them"),
+    x_docs::Opt::value(None, "memory", "SIZE", "keep each end's buffers within SIZE, at least 32M (default: up to 128M, less when memory is short)"),
     x_docs::Opt::flag(None, "no-atomic", "write a large new file under its own name, not under a temporary one until it is whole"),
     x_docs::Opt::value(Some('j'), "jobs", "N", "worker threads or connections per download (default 4)"),
     x_docs::Opt::flag(Some('z'), "compress", "zstd frames"),
