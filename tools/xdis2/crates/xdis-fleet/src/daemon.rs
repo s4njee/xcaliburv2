@@ -32,6 +32,7 @@ use crate::{
     transfer::{self, Completion, PullFile, PullRequest, Remote, StageFile, StageRequest},
 };
 
+pub mod backup;
 mod collect;
 mod controls;
 mod indexes;
@@ -145,12 +146,26 @@ struct Coordinator {
     piece_retry: HashMap<usize, Instant>,
     /// Why hosts that accept work have free slots, by name.
     idle: BTreeMap<String, String>,
+    daily: backup::Daily,
+}
+
+/// Whether it is time to do again what was done `every` so often.
+fn on_tick(next: &mut Option<Instant>, every: Duration) -> bool {
+    let due = next.is_none_or(|next| Instant::now() >= next);
+    if due {
+        *next = Some(Instant::now() + every);
+    }
+    due
 }
 
 pub fn run(options: Options) -> Result<()> {
     let listener = Listener::bind(&options.socket)?;
     let _ledger_lock = crate::socket::lock_ledger(&options.database)?;
-    let mut store = Store::open(&options.database)?;
+    let config = Config::load(&options.config)?;
+    let mut store = Store::open_with(
+        backup::backups(&config, &options.database),
+        &options.database,
+    )?;
     let layout = Layout::new(&options.scratch);
     let state_dir = options
         .socket
@@ -179,7 +194,6 @@ pub fn run(options: Options) -> Result<()> {
     let (client_tx, clients) = mpsc::sync_channel(256);
     let (agent_tx, agents) = mpsc::sync_channel(512);
     let (transfer, transfers) = mpsc::sync_channel(128);
-    let config = Config::load(&options.config)?;
     let default_mux = if let Some(host) = &config.fleet.mux_host {
         targets
             .iter()
@@ -234,6 +248,7 @@ pub fn run(options: Options) -> Result<()> {
         pieces: BTreeMap::new(),
         piece_retry: HashMap::new(),
         idle: BTreeMap::new(),
+        daily: backup::Daily::default(),
     };
     coordinator.note_file_settings()?;
     coordinator.recover_returned()?;
@@ -296,6 +311,7 @@ pub fn run(options: Options) -> Result<()> {
                 coordinator.tick_hosts(&agent_tx)?;
                 coordinator.tick_controls()?;
                 coordinator.tick_machines()?;
+                coordinator.tick_backup()?;
                 for snapshot in queues.try_iter().take(4) {
                     coordinator.update_queues(snapshot)?;
                 }

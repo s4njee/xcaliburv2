@@ -184,6 +184,13 @@ def ffmpeg(args):
     if value(args, "-c:v") == "libsvtav1" and value(args, "-f") == "null":
         print("Svt[info]: SVT [version]:\tSVT-AV1 Encoder Lib v9.9-fake", file=sys.stderr)
         return
+    if value(args, "-f") == "null":
+        # xdis2 verify --decode, from a file or from standard input.
+        path = "/dev/stdin" if inputs[0] == "pipe:0" else inputs[0]
+        video = load(path)["streams"][0]
+        log("decode")
+        print(f"frame={video['packets'] - video.get('test_lost', 0)}\nprogress=end")
+        return
     if value(args, "-f") == "lavfi":
         save(out, {"streams": [{
             "codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p",

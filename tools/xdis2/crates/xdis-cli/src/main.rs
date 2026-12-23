@@ -7,6 +7,7 @@ mod cli;
 mod doctor;
 mod events;
 mod fleet;
+mod ledger;
 mod legacy;
 mod machines;
 mod migrate;
@@ -18,6 +19,7 @@ mod runtime;
 mod service;
 mod show;
 mod title;
+mod verify;
 
 fn main() {
     // An installed agent can also serve an xs-engine transfer under the same SSH account.

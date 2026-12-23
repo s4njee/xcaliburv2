@@ -150,7 +150,7 @@ impl Coordinator {
         })
     }
 
-    fn say(&mut self, host: Option<&str>, message: &str) -> Result<()> {
+    pub(super) fn say(&mut self, host: Option<&str>, message: &str) -> Result<()> {
         eprintln!("xdis2: {message}");
         self.store
             .event("log", None, &json!({"host": host, "message": message}))?;

@@ -55,6 +55,11 @@ enum Command {
     Fleet(crate::fleet::FleetArgs),
     /// Check hosts, transfers and a two-second test encode.
     Doctor(crate::doctor::Args),
+    /// Check that published files are still there and unchanged.
+    Verify(crate::verify::Args),
+    /// Copies of the ledger, which knows every job and published file.
+    #[command(subcommand)]
+    Ledger(crate::ledger::LedgerCommand),
     /// Install systemd user units for socket activation.
     #[command(subcommand)]
     Service(crate::service::ServiceCommand),
@@ -217,7 +222,8 @@ impl Env {
 
     pub fn store(&self) -> Result<Store> {
         let path = self.database()?;
-        Store::open(&path).with_context(|| format!("open {}", path.display()))
+        let backups = xdis_fleet::daemon::backup::backups(&self.config, &path);
+        Store::open_with(backups, &path).with_context(|| format!("open {}", path.display()))
     }
 
     pub fn cache(&self) -> Option<PathBuf> {
@@ -307,6 +313,8 @@ pub fn main() -> Result<i32> {
         }
         Command::Daemon(args) => crate::fleet::daemon(&env, args),
         Command::Fleet(args) => crate::fleet::fleet(&env, args),
+        Command::Verify(args) => crate::verify::run(&env, &args),
+        Command::Ledger(command) => crate::ledger::run(&env, command),
         Command::Doctor(args) => crate::doctor::run(&env, args),
         Command::Service(crate::service::ServiceCommand::Install) => crate::service::install(&env),
         Command::Agent(args) => crate::agent::serve(&env, args),

@@ -88,6 +88,8 @@ pub struct Fleet {
     pub coordinator_scratch: Option<PathBuf>,
     /// Name of an xdis host that collects encode artifacts and runs the mux.
     pub mux_host: Option<String>,
+    /// The folder for copies of the ledger, such as one on another disk.
+    pub backup: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default)]

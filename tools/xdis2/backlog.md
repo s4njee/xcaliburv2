@@ -538,9 +538,12 @@ would do before.
 
 **P2 · M.**
 
-**G22.1 Check finished files later.** P1 · S
+**G22.1 Check finished files later.** P1 · S · **done 2026-12-23**
 - AC: `xdis2 verify` compares published files with the size and hash in the ledger, and lists the changed and missing
   ones. `--decode` also plays them through, on the whole fleet.
+- Done. With `--decode` a file is sent to a worker's FFmpeg as it is read, so nothing is stored there, and the number
+  of frames must be the job's. A machine that goes away hands its file to the others. Test:
+  `verify_finds_changed_missing_and_damaged_files`. Not tried with real video or on real machines.
 
 **G22.2 Encode again with better settings.** P1 · M
 *As the owner, I want season 1 again at another quality, without moving files by hand.*
@@ -562,10 +565,14 @@ would do before.
 
 **P1 · M.**
 
-**G23.1 Back up the ledger.** P1 · S
+**G23.1 Back up the ledger.** P1 · S · **done 2026-12-23**
 - AC: a copy once a day and before every migration, taken while it runs. Seven are kept, on another disk if you
   name one.
 - AC: `xdis2 ledger restore` brings one back, and finds files that were published after the copy by their receipt.
+- Done: `[fleet] backup = "DIR"` names another disk. If it is not mounted the copy goes beside the ledger, and you are
+  told. Receipts are lines in `receipts.jsonl` beside the copies. A restored ledger keeps the one it replaces, and
+  numbers new jobs far after the old ones, so that they never find another job's scratch files. Tests: `backup.rs` in
+  xdis-store, `a_restored_ledger_finds_files_published_after_the_copy`.
 
 **G23.2 Move the coordinator.** P2 · M
 - AC: `xdis2 coordinator move workstation1` hands the ledger and the queue to a machine that can read the library.
@@ -773,7 +780,7 @@ How it went:
 **G27** (pieces, not sources) can go next to these: it touches the agent, the transfers and the scheduler, and
 not the controls of part 1. G27.1 comes first and decides the rest: if the check fails on real sources, stop.
 
-From part 2, **G23.1** and **G22.1** are small and protect finished work, so they can go first. **G19.1** and
+From part 2, ~~**G23.1** and **G22.1**~~ (done 2026-12-23) protect finished work. **G19.1** and
 **G20.1** replace things that are done by hand now. **G18** comes before anyone else is invited.
 
 ## Not planned

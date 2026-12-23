@@ -86,7 +86,7 @@ impl Machine {
         })
     }
 
-    fn ssh(&self) -> &Ssh {
+    pub(crate) fn ssh(&self) -> &Ssh {
         self.remote.ssh().expect("made with SSH")
     }
 
@@ -263,12 +263,17 @@ mv -f -- "$to.swap" "$to.previous"
         })
     }
 
-    /// The fingerprint of the runtime that [`runtime`] installed there.
-    pub fn runtime(&self) -> Result<Option<String>> {
-        let to = self.runtime.as_deref().map_or_else(
+    /// Where the runtime is there, quoted for its shell.
+    pub(crate) fn runtime_path(&self) -> String {
+        self.runtime.as_deref().map_or_else(
             || r#""${XDG_DATA_HOME:-$HOME/.local/share}/xdis-runtime""#.to_owned(),
             shell_program,
-        );
+        )
+    }
+
+    /// The fingerprint of the runtime that [`runtime`] installed there.
+    pub fn runtime(&self) -> Result<Option<String>> {
+        let to = self.runtime_path();
         let out = run(self.ssh(), &format!("readlink -- {to} || true"))?;
         let link = Path::new(out.trim_end_matches('\n'));
         let managed = link

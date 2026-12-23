@@ -183,6 +183,7 @@ Create `~/.config/xcalibur/xdis2.toml`:
 ```toml
 [fleet]
 coordinator_scratch = "/fast-disk/xdis2"   # working space on the coordinator
+# backup = "/other-disk/xdis2"             # daily copies of the ledger, instead of beside it
 
 [queue.tv]
 open = 3            # episodes in progress: one being joined, one encoding, one filling free slots

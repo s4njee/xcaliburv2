@@ -13,11 +13,13 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use xdis_core::{FailureClass, JobState, QueuePolicy, Spec, TaskKind, TaskState};
 
+mod backup;
 mod departures;
 mod fleet;
 mod notifications;
 mod queues;
 mod schema;
+pub use backup::{Backups, Copy, Receipt, age, when};
 pub use departures::Departure;
 pub use fleet::{
     CapabilityFailures, ForgottenHost, HostEdit, HostRow, HostSetting, PieceRow, SourceRow,
@@ -142,6 +144,7 @@ impl Added {
 
 pub struct Store {
     conn: Connection,
+    backups: Option<Backups>,
 }
 
 const JOB_COLUMNS: &str =
@@ -279,18 +282,33 @@ fn finish_task(raw: RawTask) -> Result<TaskRow> {
 }
 
 impl Store {
-    /// Opens (creating and migrating) the ledger at `path`.
+    /// Opens (creating and migrating) the ledger at `path`, with its copies beside it.
     pub fn open(path: &Path) -> Result<Store> {
+        Self::open_with(Backups::new(path, None), path)
+    }
+
+    /// Like [`Store::open`], with the copies where `backups` says.
+    pub fn open_with(backups: Backups, path: &Path) -> Result<Store> {
+        backups.before_migration()?;
         Ok(Store {
             conn: xdis_ledger::open_database(path, schema::MIGRATIONS)?,
+            backups: Some(backups),
         })
+    }
+
+    /// Where the copies go from now on.
+    pub fn set_backups(&mut self, backups: Backups) {
+        self.backups = Some(backups);
     }
 
     /// The ledger of a running coordinator, for a reader that must not create or migrate it.
     pub fn open_read_only(path: &Path) -> Result<Store> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(std::time::Duration::from_secs(1))?;
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            backups: None,
+        })
     }
 
     /// `~/.local/state/xcalibur/xdis2/fleet.db`, or `$XCAL_XDIS2_DB`.
@@ -400,8 +418,10 @@ impl Store {
         Self::reserve_output(tx, &spec.output)?;
         let json = serde_json::to_string(spec).map_err(|e| Error::Corrupt(e.to_string()))?;
         tx.execute(
-            "INSERT INTO jobs (title, identity, video_key, spec, source, output, state, added_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'added', ?7)",
+            "INSERT INTO jobs (id, title, identity, video_key, spec, source, output, state, added_ms)
+             VALUES (MAX(COALESCE((SELECT MAX(id) FROM jobs), 0),
+                         COALESCE((SELECT last FROM job_numbers), 0)) + 1,
+                     ?1, ?2, ?3, ?4, ?5, ?6, 'added', ?7)",
             params![
                 title,
                 identity,
@@ -827,6 +847,7 @@ impl Store {
 
     /// The last step: the job is published with this receipt, and its intent is closed.
     pub fn finish_publish(&mut self, job: i64) -> Result<()> {
+        let backups = self.backups.clone();
         let tx = self.write()?;
         let (target, size, xxh3): (Vec<u8>, i64, String) = tx
             .query_row(
@@ -860,6 +881,13 @@ impl Store {
             "state": "published", "path": xdis_core::path_serde::PathBytes(&path(target)),
         });
         Self::write_events(&tx, at_ms, [("job", Some(job), &body)])?;
+        let receipt = Self::receipt_of(&tx, job, size as u64, &xxh3, at_ms)?;
+        if let Some(backups) = &backups
+            && let Err(error) = backups.record(&receipt)
+        {
+            // The file is published all the same.
+            eprintln!("xdis2: job {job}: its receipt was not written: {error}");
+        }
         tx.commit()?;
         Ok(())
     }

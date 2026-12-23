@@ -168,6 +168,8 @@ xdis2 monitor
 | Encode fewer or more pieces at once | `xdis2 fleet slots workstation1=2` |
 | Send a machine whole sources, not pieces | `xdis2 fleet set workstation1 staging=whole` |
 | Go back to the settings in `hosts.toml` | `xdis2 fleet reset workstation1` |
+| Check that finished files are unchanged | `xdis2 verify` (`--decode` also plays them) |
+| Copy the ledger, or go back to a copy | `xdis2 ledger backup`, `xdis2 ledger restore` |
 | Copy a new build of xdis2 to every worker | `xdis2 fleet upgrade` (`--rollback` goes back) |
 | Take a machine out of the fleet and delete what xdis2 made there | `xdis2 fleet remove workstation1` |
 | Pause a queue and continue it | `xdis2 queue pause tv`, `xdis2 queue resume tv` |

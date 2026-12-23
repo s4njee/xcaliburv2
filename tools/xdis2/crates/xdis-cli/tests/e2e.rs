@@ -3181,6 +3181,120 @@ fn a_host_that_is_away_is_cleaned_when_it_returns() {
     assert!(log.contains("deleted: 5.0 MiB freed"), "{log}");
 }
 
+/// G22.1: a file that changed or went away is found, and `--decode` finds one that does not play,
+/// also when a worker is away.
+#[test]
+fn verify_finds_changed_missing_and_damaged_files() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    assert_eq!(f.fixture.job_run(&[]).status.code(), Some(0));
+    let output = f.fixture.output();
+    let down = root.join("down");
+    std::fs::create_dir(&down).unwrap();
+    std::fs::write(down.join("south"), "").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(root.join("tools"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let verify = |args: &[&str]| {
+        let out = f
+            .command(&[&["verify"], args].concat())
+            .env("XDIS2_FAKE_DOWN", &down)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let (code, text, _) = verify(&[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("1 of 1 files are as they were"), "{text}");
+    let (code, text, errors) = verify(&["1", "--decode", "--json"]);
+    assert_eq!(code, Some(0), "{text}{errors}");
+    assert!(errors.contains("south takes no part"), "{errors}");
+    assert!(text.contains("played on"), "{text}");
+    assert!(f.fixture.log().iter().any(|line| line.ends_with("decode")));
+    assert_ne!(verify(&["no such title"]).0, Some(0));
+
+    // The same bytes as were published, of which the last frames do not play.
+    let whole = std::fs::read_to_string(&output).unwrap();
+    let mut media: Value = serde_json::from_str(&whole).unwrap();
+    media["streams"][0]["test_lost"] = json!(2);
+    std::fs::write(&output, media.to_string()).unwrap();
+    let (code, text, _) = verify(&[]);
+    assert!(code != Some(0) && text.contains("changed: "), "{text}");
+    let (size, hash) = xdis_pipeline::files::hash_file(&output).unwrap();
+    xdis_store::Store::open(&root.join("fleet.db"))
+        .unwrap()
+        .conn()
+        .execute(
+            "UPDATE jobs SET published_size = ?1, published_xxh3 = ?2",
+            (size as i64, hash),
+        )
+        .unwrap();
+    assert_eq!(verify(&[]).0, Some(0));
+    let (code, text, _) = verify(&["--decode"]);
+    assert!(code != Some(0) && text.contains("frames play"), "{text}");
+
+    std::fs::remove_file(&output).unwrap();
+    let (code, text, _) = verify(&[]);
+    assert!(code != Some(0) && text.contains("missing: "), "{text}");
+}
+
+/// G23.1: the coordinator copies the ledger, and a restored copy learns of what was published
+/// after it was made.
+#[test]
+fn a_restored_ledger_finds_files_published_after_the_copy() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let backups = root.join("backups");
+    let copies = || {
+        std::fs::read_dir(&backups)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "db"))
+            .count()
+    };
+    let mut coordinator = f.daemon();
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || copies() == 1,
+        || f.diagnostics(),
+    );
+    let out = f.command(&["ledger", "restore"]).output().unwrap();
+    assert!(
+        !out.status.success()
+            && String::from_utf8_lossy(&out.stderr).contains("stop the coordinator first")
+    );
+    coordinator.crash();
+    assert_eq!(f.fixture.job_run(&[]).status.code(), Some(0));
+
+    let out = f.command(&["ledger", "restore"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("job 1 is published"), "{text}");
+    assert_eq!(f.fixture.show()["state"], "published");
+    let out = f.command(&["verify"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+
+    // A file that is not the published one is not taken over.
+    std::fs::write(f.fixture.output(), "something else").unwrap();
+    let out = f.command(&["ledger", "restore"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("not the file that was published"), "{text}");
+    assert_eq!(f.fixture.show()["state"], "added");
+}
+
 /// G13.3: a machine goes from "ssh works" to its place in the fleet with one command, and
 /// hosts.toml changes only when every check has passed.
 #[test]
