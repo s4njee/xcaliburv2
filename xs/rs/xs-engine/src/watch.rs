@@ -212,15 +212,14 @@ pub(crate) struct Runner<'a> {
 
 impl<'a> Runner<'a> {
     pub(crate) fn new(filter_stdin: Option<&'a [u8]>) -> Self {
-        let mut args = std::env::args_os();
-        let arg0 = args.next().unwrap_or_else(|| OsString::from("xs"));
+        let arg0 = std::env::args_os().next().unwrap_or_else(|| OsString::from("xs"));
         // The running program, even if a newer one has been installed over it since.
         let program = if cfg!(target_os = "linux") {
             PathBuf::from("/proc/self/exe")
         } else {
             std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&arg0))
         };
-        Runner { program, arg0, args: args.collect(), filter_stdin, batches: 0 }
+        Runner { program, arg0, args: crate::defaults::args(), filter_stdin, batches: 0 }
     }
 
     /// Runs of this program with only the arguments each is started with.

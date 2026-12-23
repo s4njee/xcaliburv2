@@ -195,7 +195,7 @@ pub fn capture(args: &[OsString]) -> Result<(i32, String), Failure> {
 
 /// How to reach the destination, as the copy does.
 fn connection(cli: &Cli) -> Vec<OsString> {
-    let mut args = vec!["--no-fallback".into()];
+    let mut args = vec![crate::defaults::OFF.into(), "--no-fallback".into()];
     for (option, value) in [("--rsh=", &cli.rsh), ("--rsync-path=", &cli.rsync_path)] {
         if let Some(value) = value {
             let mut arg = OsString::from(option);
@@ -251,7 +251,7 @@ fn look(cli: &Cli, names: &[Vec<u8>], lone: bool) -> Result<BTreeSet<String>, Fa
 
 /// Work out what `args` would do now.
 fn work_out(args: &[OsString], cli: &Cli) -> Result<Outcome, Failure> {
-    let more = ["--dry-run", "--no-fallback", "--no-progress", FORMAT].map(OsString::from);
+    let more = [crate::defaults::OFF, "--dry-run", "--no-fallback", "--no-progress", FORMAT].map(OsString::from);
     let (code, text) = capture(&command(args, cli, &more))?;
     if !matches!(code, 0 | 24) {
         return Err((code, "the dry run did not finish, so there is no plan".into()));
@@ -428,7 +428,7 @@ fn apply(file: &Path) -> Result<i32, Failure> {
         return Err((CHANGED, "something changed since the plan was made, so nothing was done. Make a new plan".into()));
     }
     // A last guard, for what changes between that look and the copy.
-    let mut more = vec![OsString::from("--no-fallback")];
+    let mut more = vec![OsString::from(crate::defaults::OFF), "--no-fallback".into()];
     if cli.options.del && cli.options.max_delete < 0 {
         more.push(format!("--max-delete={}", now.changes.iter().filter(|change| deletes(change)).count()).into());
     }

@@ -309,7 +309,7 @@ fn make(args: &[OsString]) -> Result<i32, Failure> {
     let name = if dry_run { names[0].as_bytes().to_vec() } else { answer(&answers, "name").to_vec() };
     let bases: Vec<&[u8]> = answers.iter().filter(|(word, _)| word == "base").map(|(_, base)| &base[..]).collect();
 
-    let mut run: Vec<OsString> = PRESET.iter().map(OsString::from).collect();
+    let mut run: Vec<OsString> = [crate::defaults::OFF].iter().chain(&PRESET).map(OsString::from).collect();
     run.extend(bases.iter().map(|base| join(&[b"--link-dest=", base])));
     if !spec.remote && !remote_source {
         run.extend(leave_out(&cli, sources, Path::new(OsStr::from_bytes(root)))?);
@@ -419,7 +419,7 @@ fn restore(args: &[OsString]) -> Result<i32, Failure> {
         return Err(usage(format!("{} is there already, and restore replaces nothing; choose another --to", taken.display())));
     }
     let spec = cli::parse_remote(dest);
-    let mut run: Vec<OsString> = PRESET.iter().map(OsString::from).collect();
+    let mut run: Vec<OsString> = [crate::defaults::OFF].iter().chain(&PRESET).map(OsString::from).collect();
     run.extend(options(&args, &cli));
     run.push("--ignore-existing".into());
     run.push("--".into());

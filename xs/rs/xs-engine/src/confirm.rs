@@ -37,7 +37,7 @@ fn ask(args: &[OsString]) -> Result<bool, Failure> {
     let _ = writeln!(terminal, "xs: working out what this would do …");
     drop(terminal);
     crate::signals::reconnecting();
-    let more = ["--dry-run", "--no-fallback", "--no-progress"].map(OsString::from);
+    let more = [crate::defaults::OFF, "--dry-run", "--no-fallback", "--no-progress"].map(OsString::from);
     let (code, text) = plan::capture(&plan::command(args, &cli, &more))?;
     if !matches!(code, 0 | 24) {
         return Err((code, "the dry run did not finish, so nothing was copied".into()));

@@ -50,6 +50,7 @@ const XS_ONLY: &[&str] = &[
     "lanes",
     "atomic",
     "clone",
+    "defaults",
     "fallback",
     "auto-compress",
     "local-peer",
@@ -161,7 +162,7 @@ pub fn run_rsync(cli: &Cli, reason: &str, strict_code: i32, stdin: Option<&[u8]>
         eprintln!("xs: {reason}");
         return strict_code;
     }
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let args = crate::defaults::args();
     if args.iter().any(|arg| arg == "--progress=json") {
         eprintln!("xs: {reason}; JSON progress needs a native transfer");
         return strict_code;

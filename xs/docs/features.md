@@ -230,7 +230,7 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 | Feature | Use | Status | Notes |
 |---|---|---|---|
 | Environment for the remote side | `$XSYNC_RSH`, `$XSYNC_REMOTE_PATH`, `$XSYNC_FALLBACK` | Available | |
-| Personal defaults | `~/.config/xsync/config`, `$XSYNC_CONFIG`, `$XSYNC_OPTS` | Planned (P1-15) | Flags, then environment, then the file |
+| Personal defaults | `~/.config/xsync/config`, `$XSYNC_CONFIG`, `$XSYNC_OPTS`, `--no-defaults` | Available | One option to a line, quoted as in a shell, `#` for comments. Flags win over the environment, and that over the file; filters add up, and `--filter='!'` drops the earlier ones. For copies and `xs mirror`, not `xs backup`, downloads or a program named `rsync` |
 | Named jobs | `xs-rs run NAME` from `jobs.toml` | Planned (F17) | |
 
 ## 12. Platforms and packaging

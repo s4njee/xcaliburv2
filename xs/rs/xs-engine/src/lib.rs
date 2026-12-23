@@ -42,6 +42,7 @@ mod memory;
 mod output;
 mod parallel;
 mod confirm;
+mod defaults;
 mod plan;
 mod perms;
 mod progress;
@@ -2644,7 +2645,10 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
 /// `xs`: the whole program, as the `xs` binary and the `xcalibur` multicall binary run it.
 pub fn main() {
     buffers::limit_arenas();
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let args = defaults::expand(std::env::args_os().skip(1).collect()).unwrap_or_else(|text| {
+        eprintln!("xs: {text}");
+        std::process::exit(1)
+    });
     // A browse session (xxplorer's remote view) has its own protocol and nothing else to parse.
     if args.len() == 1 && args[0] == xs_browse::OPTION {
         std::process::exit(xs_browse::server::serve_stdio());
@@ -2680,7 +2684,10 @@ pub fn main() {
     let confirmed = if server_mode { None } else { confirm::run(&args) };
     let args = match confirmed {
         None => args.clone(),
-        Some(Ok(rest)) => rest,
+        Some(Ok(rest)) => {
+            defaults::set(&rest);
+            rest
+        }
         Some(Err(code)) => std::process::exit(code),
     };
     let parsed = cli::parse(args.clone());
@@ -2868,6 +2875,8 @@ usage: xs [options] SRC... DEST
                             files' storage where the filesystem can clone them
       --plan=FILE           save what the copy would do in FILE, and change nothing else
       --apply=FILE          do what the plan in FILE says, unless either side changed since
+      --no-defaults         ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options
+                            go before the command line's
       --confirm             say how much would be copied and how much room there is, and
                             ask before starting
       --reconnect[=N]       when the connection of a remote copy is lost, connect again and
@@ -2959,6 +2968,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(None, "no-clone", "write a local copy's bytes anew, instead of sharing large files' storage where the filesystem can clone them"),
     x_docs::Opt::value(None, "plan", "FILE", "save what the copy would do in FILE, and change nothing else"),
     x_docs::Opt::value(None, "apply", "FILE", "do what the plan in FILE says, unless either side changed since"),
+    x_docs::Opt::flag(None, "no-defaults", "ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options go before the command line's"),
     x_docs::Opt::flag(None, "confirm", "say how much would be copied and how much room there is, and ask before starting"),
     x_docs::Opt {
         short: None,

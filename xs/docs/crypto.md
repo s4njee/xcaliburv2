@@ -78,7 +78,7 @@ Rust applications can use `Transfer::run_with_connection` to receive a typed `Tr
 
 Use `--require-pq` or `XSYNC_REQUIRE_PQ=1` to enforce the exchange. `--no-require-pq` overrides the environment default. On SSH, xs-rs selects the available hybrid exchanges from `ssh -Q kex` and disables ControlMaster reuse with `-S none`. Transfers and the SSH commands used by `--install` therefore perform a fresh exchange. On iroh, xs-rs checks that the local helper supports strict mode before connecting, then requires the `X25519MLKEM768` TLS group. S3 transfers reject this option.
 
-For personal defaults, put these settings in `~/.config/xsync/config`. `$XDG_CONFIG_HOME/xsync/config` takes precedence over that path. `$XSYNC_CONFIG` can select another file, and an empty value disables the file.
+For personal defaults, put these settings in `~/.config/xsync/config`. `$XDG_CONFIG_HOME/xsync/config` takes precedence over that path. `$XSYNC_CONFIG` can select another file, and an empty value disables the file. The same file holds [defaults for other options](features.md).
 
 ```text
 --require-pq-for neo.local orion.local

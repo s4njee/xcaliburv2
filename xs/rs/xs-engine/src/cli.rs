@@ -984,6 +984,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 cli.reconnect = None;
                 continue;
             }
+            // `defaults::expand` puts it before what it has added.
+            if name == "no-defaults" {
+                continue;
+            }
             if name == "reconnect-child" {
                 cli.reconnect_child = true;
                 continue;
