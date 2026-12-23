@@ -1010,6 +1010,7 @@ pub(super) fn write_whole(
 
 /// A just-created file `written` in `dir`: its contents, then owner, mode, times (last, so a
 /// file cut short never carries the source's), xattrs and ACLs. Closes it.
+#[allow(clippy::too_many_arguments)]
 fn fill(dir: &DestDir, written: &[u8], final_path: &Path, file: File, created: u32, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
     write_contents(&file, bytes, opts)?;
     let uid = (opts.owner && ffi::is_root() && attrs.uid != ffi::effective_uid()).then_some(attrs.uid);

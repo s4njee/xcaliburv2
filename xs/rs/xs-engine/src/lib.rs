@@ -2721,8 +2721,13 @@ pub fn main() {
         std::process::exit(code);
     }
     let command = args.first().and_then(|arg| arg.to_str()).filter(|_| !cli::as_rsync());
-    let commands: [(&str, fn(&[OsString]) -> i32); 3] = [("mv", mv::run), ("trash", trash::run), ("undo", trash::undo)];
-    if let Some((_, run)) = commands.iter().find(|(name, _)| command == Some(*name)) {
+    let run: Option<fn(&[OsString]) -> i32> = match command {
+        Some("mv") => Some(mv::run),
+        Some("trash") => Some(trash::run),
+        Some("undo") => Some(trash::undo),
+        _ => None,
+    };
+    if let Some(run) = run {
         let code = run(&args[1..]);
         transport::finish();
         std::process::exit(code);
