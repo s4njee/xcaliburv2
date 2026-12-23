@@ -525,6 +525,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn thumbnails_are_a_view_property(cx: &mut TestAppContext) {
+        let (dir, shell, cx) = open(cx);
+        let toggle = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+            shell.update_in(cx, |s, window, cx| {
+                s.run_menu_item("view:thumbnails", window, cx);
+                s.shows_thumbnails()
+            })
+        };
+        assert!(!toggle(&shell, cx));
+        let kept = |path: &Path, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.global::<crate::Views>().0.get(path).thumbnails)
+        };
+        assert!(!kept(dir.path(), cx));
+        assert!(kept(&dir.path().join("a"), cx), "only this folder's");
+        // Gallery view has nothing else to show.
+        shell.update(cx, |s, cx| s.set_view_mode(ViewMode::Gallery, cx));
+        assert!(toggle(&shell, cx));
+        shell.update(cx, |s, cx| s.set_view_mode(ViewMode::Icons, cx));
+        assert!(!shell.read_with(cx, |s, _| s.shows_thumbnails()));
+        assert!(toggle(&shell, cx));
+        assert!(kept(dir.path(), cx));
+    }
+
+    #[gpui::test]
     fn only_the_list_of_a_real_folder_has_arrows(cx: &mut TestAppContext) {
         let (dir, shell, cx) = open(cx);
         let a = dir.path().join("a");

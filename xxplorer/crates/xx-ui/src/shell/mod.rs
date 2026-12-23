@@ -2794,6 +2794,9 @@ impl Shell {
             MenuItem::new("view:gallery", "Gallery")
                 .shortcut(pick("Ctrl+4", ""))
                 .checked(m == ViewMode::Gallery),
+            MenuItem::new("view:thumbnails", "Thumbnails")
+                .checked(self.shows_thumbnails())
+                .disabled(m == ViewMode::Gallery),
             MenuItem::new("zoom-in", "Zoom in").shortcut(pick("Ctrl+=", "")),
             MenuItem::new("zoom-out", "Zoom out").shortcut(pick("Ctrl+−", "")),
             MenuItem::new("zoom-reset", "Reset zoom").shortcut(pick("Ctrl+0", "")),
@@ -3572,6 +3575,7 @@ impl Shell {
             sorted_by: sort_id(sort.key),
             grouped_by: self.settings.group,
             can_group: matches!(self.settings.mode, ViewMode::List | ViewMode::Icons),
+            thumbnails: self.shows_thumbnails(),
             descending: sort.descending,
             folders_first: (sort.key.allows_folders_first()).then_some(sort.folders_first),
             hidden: self.show_hidden,
@@ -3989,6 +3993,14 @@ impl Shell {
             "view:icons" => self.set_view_mode(ViewMode::Icons, cx),
             "view:columns" => self.set_view_mode(ViewMode::Columns, cx),
             "view:gallery" => self.set_view_mode(ViewMode::Gallery, cx),
+            "view:thumbnails" if self.settings.mode != ViewMode::Gallery => {
+                self.settings.thumbnails ^= true;
+                if !self.settings.thumbnails {
+                    // Those not made yet aren't needed.
+                    crate::thumbnails::forget_pending(cx);
+                }
+                self.save_settings(cx);
+            }
             "view:global" => {
                 if cx.has_global::<Views>() {
                     let current = self.settings.clone();

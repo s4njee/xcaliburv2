@@ -1393,6 +1393,7 @@ struct PreviewControls {
     folders: Entity<Switch>,
     local_limit: Entity<Select>,
     remote: Entity<Switch>,
+    kind_badge: Entity<Switch>,
     remote_limit: Entity<Select>,
     kinds: Vec<(PreviewType, Entity<mkit::checkbox::Checkbox>)>,
 }
@@ -1431,6 +1432,7 @@ impl PreviewControls {
             folders: cx.new(|_| Switch::controlled("Folder previews", prefs.folders)),
             local_limit: limit("Largest file", prefs.local_limit_mb, cx),
             remote: cx.new(|_| Switch::controlled("Thumbnails on shares", prefs.remote)),
+            kind_badge: cx.new(|_| Switch::controlled("Kind on thumbnails", prefs.kind_badge)),
             remote_limit: limit("Largest file on a share", prefs.remote_limit_mb, cx),
             kinds: PreviewType::ALL
                 .iter()
@@ -1475,6 +1477,7 @@ impl PreviewControls {
             switch(&self.enabled, cx, |p, on| p.enabled = on),
             switch(&self.folders, cx, |p, on| p.folders = on),
             switch(&self.remote, cx, |p, on| p.remote = on),
+            switch(&self.kind_badge, cx, |p, on| p.kind_badge = on),
             limit(&self.local_limit, cx, |p, mb| p.local_limit_mb = mb),
             limit(&self.remote_limit, cx, |p, mb| p.remote_limit_mb = mb),
         ];
@@ -1498,6 +1501,7 @@ impl PreviewControls {
             (&self.enabled, prefs.enabled),
             (&self.folders, prefs.folders),
             (&self.remote, prefs.remote),
+            (&self.kind_badge, prefs.kind_badge),
         ] {
             switch.update(cx, |switch, cx| {
                 if switch.is_checked() != on {
@@ -3963,6 +3967,10 @@ impl SettingsPane {
                     .child(row(
                         "settings-previews-folders",
                         c.folders.clone().into_any_element(),
+                    ))
+                    .child(row(
+                        "settings-previews-kind-badge",
+                        c.kind_badge.clone().into_any_element(),
                     )),
             ))
             .when(cfg!(target_os = "macos"), |form| {

@@ -757,8 +757,14 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Whether files show what is in them here (S28). Gallery view is about nothing else.
+    pub(super) fn shows_thumbnails(&self) -> bool {
+        self.settings.thumbnails || self.settings.mode == ViewMode::Gallery
+    }
+
     pub(super) fn small_icon(&self, e: &Entry, size: f32, p: Palette, cx: &App) -> AnyElement {
         let thumbnail = (crate::thumbnails::shows_contents(e)
+            && self.shows_thumbnails()
             && (size >= ROW_THUMBNAIL || image_entry(e)))
         .then(|| crate::thumbnails::get(e, size, cx))
         .flatten();
@@ -801,17 +807,40 @@ impl Shell {
             GlyphSize::Tile(a) => (a, a),
             GlyphSize::Preview => (PREVIEW_THUMB.0, PREVIEW_THUMB.1),
         };
+        // The preview pane shows one item, which was asked for.
+        let thumbnails = matches!(at, GlyphSize::Preview) || self.shows_thumbnails();
         // Folders keep their glyph; their preview goes inside it (below).
-        if crate::thumbnails::shows_contents(e)
+        if thumbnails
+            && crate::thumbnails::shows_contents(e)
             && let Some(path) = crate::thumbnails::get(e, thumb_w.max(thumb_h), cx)
         {
-            return img(path)
+            let picture = img(path)
                 .w(px(thumb_w))
                 .h(px(thumb_h))
                 // As in `small_icon`: a tall picture would cover the name below it.
                 .aspect_ratio(thumb_w / thumb_h)
-                .flex_none()
-                .into_any_element();
+                .flex_none();
+            // S28: what kind of file it is. The bottom corners have the emblems and the top left
+            // one the selection's toggle.
+            if matches!(at, GlyphSize::Tile(a) if a >= 48.)
+                && crate::settings::previews(cx).kind_badge
+            {
+                let size = (area * 0.3).clamp(16., 40.);
+                let badge = match self.styled_icon(e, size, cx) {
+                    Some(src) => img(src).size(px(size)).into_any_element(),
+                    None => {
+                        let (name, color) = kind_icon(e.kind, p);
+                        icon(name, size, color).into_any_element()
+                    }
+                };
+                return div()
+                    .relative()
+                    .flex_none()
+                    .child(picture)
+                    .child(div().absolute().top_0().right_0().child(badge))
+                    .into_any_element();
+            }
+            return picture.into_any_element();
         }
         if let Some(src) = self.styled_icon(e, area, cx) {
             let icon = img(src).size(px(area)).flex_none();
@@ -820,6 +849,7 @@ impl Shell {
             // 35–88 % down; the preview sits inside it, over the emblem.
             if e.is_dir
                 && area >= 48.
+                && thumbnails
                 && let Some(inner) = crate::thumbnails::get(e, area, cx)
             {
                 return div()
@@ -848,7 +878,9 @@ impl Shell {
             };
             // A folder preview (2×2 of the images inside) sits in the folder's body: on the
             // 24-unit glyph, x 3.5–20.5 and y 8–18.5.
-            let inner = crate::thumbnails::get(e, s, cx);
+            let inner = thumbnails
+                .then(|| crate::thumbnails::get(e, s, cx))
+                .flatten();
             let unit = s / 24.;
             return div()
                 .relative()

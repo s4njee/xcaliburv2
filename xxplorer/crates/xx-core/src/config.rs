@@ -619,6 +619,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("previews", "enabled"),
             ("previews", "folders"),
+            ("previews", "kind_badge"),
             ("previews", "local_limit_mb"),
             ("previews", "remote"),
             ("previews", "remote_limit_mb"),
@@ -1680,6 +1681,8 @@ pub struct PreviewPrefs {
     pub remote_limit_mb: u32,
     /// The 2×2 previews of a folder's images.
     pub folders: bool,
+    /// The icon of its kind in the corner of a thumbnail, as Explorer has it (S28).
+    pub kind_badge: bool,
     /// Kinds turned off, one bit per [`PreviewType`] in `ALL` order.
     off: u16,
 }
@@ -1692,6 +1695,7 @@ impl Default for PreviewPrefs {
             remote: false,
             remote_limit_mb: 10,
             folders: true,
+            kind_badge: false,
             off: 0,
         }
     }
@@ -2230,6 +2234,7 @@ impl Config {
             ("enabled", old.enabled, new.enabled),
             ("remote", old.remote, new.remote),
             ("folders", old.folders, new.folders),
+            ("kind_badge", old.kind_badge, new.kind_badge),
         ] {
             if before != after {
                 save_value(file, "previews", key, after.into())?;
@@ -3028,6 +3033,7 @@ fn parse_previews(doc: &DocumentMut, prefs: &mut PreviewPrefs) -> Option<Problem
         ("enabled", &mut prefs.enabled),
         ("remote", &mut prefs.remote),
         ("folders", &mut prefs.folders),
+        ("kind_badge", &mut prefs.kind_badge),
     ] {
         if let Some(value) = get(key) {
             match value.as_bool() {
@@ -4241,12 +4247,12 @@ mod tests {
     #[test]
     fn previews_parse_save_and_decide() {
         let (config, problem) = Config::parse(
-            "[previews]\nlocal_limit_mb = 20\nremote = true\nfolders = false\n\
+            "[previews]\nlocal_limit_mb = 20\nremote = true\nfolders = false\nkind_badge = true\n\
              types = { video = false, office = false }\n",
         );
         assert!(problem.is_none(), "{problem:?}");
         let p = config.previews;
-        assert!(p.enabled && p.remote && !p.folders);
+        assert!(p.enabled && p.remote && !p.folders && p.kind_badge);
         assert!(!p.shows(PreviewType::Video) && !p.shows(PreviewType::Office));
         assert!(p.allows("image/png", 20_000_000, false));
         assert!(
