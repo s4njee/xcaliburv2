@@ -274,9 +274,9 @@ Aim: the common jobs are short to type, hard to get wrong, and explain themselve
 | UX-U38 | Select files by age. | `--newer-than 7d`, `--older-than 1y`. | — | S | done 2026-12-23, for ages and dates. As with `--max-size`, `--delete` leaves the files not chosen | [usability U38](../docs/legacy/xs/backlog-usability.md#u38-only-recent-files) |
 | UX-U39 | Run a command on the receiver after a copy. | `--then CMD`, and `--then-if-changed`. | — | S | done 2026-12-23 (`after.rs`): on the receiving computer, over ssh or here; with `--watch`, after each copy | [usability U39](../docs/legacy/xs/backlog-usability.md#u39-deploy-a-folder-and-run-something-after) |
 | UX-U40 | Keep a remote copy of a project in step. | `xs -a --gitignore --watch ./ devbox:src/`. | — | S | done 2026-12-23 with UX-U35 | [usability U40](../docs/legacy/xs/backlog-usability.md#u40-keep-a-remote-copy-of-a-project-in-step) |
-| UX-U41 | Pull the same path from many hosts. | `xs get 'web{1..4}:/var/log/app/*.log' ./logs/{host}/`, in parallel. | — | M | open | [usability U41](../docs/legacy/xs/backlog-usability.md#u41-pull-logs-from-many-hosts) |
+| UX-U41 | Pull the same path from many hosts. | `xs get 'web{1..4}:/var/log/app/*.log' ./logs/{host}/`, in parallel. | — | M | done: `xs get`, 8 computers at a time (`--hosts=N`), each line with its computer's name | [usability U41](../docs/legacy/xs/backlog-usability.md#u41-pull-logs-from-many-hosts) |
 | UX-U42 | Put examples in the help. | `xs help examples` and `xs help FLAG`. | — | S | done 2026-12-23 (`help.rs`) | [usability U42](../docs/legacy/xs/backlog-usability.md#u42-examples-in-the-help) |
-| UX-U43 | Explain a command in words before running it. | `xs --explain-cmd …`. | — | S | open | [usability U43](../docs/legacy/xs/backlog-usability.md#u43-explain-a-command-before-running-it) |
+| UX-U43 | Explain a command in words before running it. | `xs --explain-cmd …`. | — | S | done: `--explain-cmd`; nothing is looked at or changed | [usability U43](../docs/legacy/xs/backlog-usability.md#u43-explain-a-command-before-running-it) |
 | FEAT-F20 | Show a full-screen dashboard with live controls. | Per-worker activity; rate, workers and pause change live; a metrics endpoint. | — | M | open | [features F20](../docs/legacy/xs/backlog-features.md#f20-a-live-dashboard-and-runtime-controls) |
 
 ### Repeated runs, backup and history

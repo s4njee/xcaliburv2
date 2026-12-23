@@ -1253,7 +1253,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 continue;
             }
             // `plan::run` and `confirm::run` take these from a command line before it is parsed.
-            if matches!(name, "plan" | "apply" | "confirm" | "explain") {
+            if matches!(name, "plan" | "apply" | "confirm" | "explain" | "explain-cmd") {
                 return Err(format!("--{name} works only on a command line of its own"));
             }
             if name == "max-delete" || name == "modify-window" {

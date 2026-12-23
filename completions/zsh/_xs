@@ -73,6 +73,7 @@ _xs() {
 '--safe-links[skip symlinks whose targets leave the transfer root]' \
 '--inplace[update existing regular files in place, preserving hardlinks]' \
 '--no-clone[write a local copy'\''s bytes anew, instead of sharing large files'\'' storage where the filesystem can clone them]' \
+'--explain-cmd[say in words what the command would do, and do nothing]' \
 '--no-mkpath[stop if the destination'\''s parent folder is missing, rather than create it and say so]' \
 '--gitignore[leave out what the source'\''s .gitignore files name, in each folder as git does]' \
 '--no-git-dir[leave out .git too]' \

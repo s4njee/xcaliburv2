@@ -115,7 +115,7 @@ fn options_at(args: &[OsString]) -> usize {
     match first {
         "backup" if ["list", "versions", "restore", "prune"].contains(&second) => 2,
         "trash" => 2.min(args.len()),
-        "backup" | "mv" | "undo" | "diff" | "mirror" => 1,
+        "backup" | "mv" | "undo" | "diff" | "get" | "mirror" => 1,
         _ => 0,
     }
 }

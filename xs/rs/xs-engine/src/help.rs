@@ -17,6 +17,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     (
         "Another computer, over ssh",
         &[
+            ("xs get 'web{1..4}:/var/log/app' logs/{host}/", "fetch the same folder from several at once"),
             ("xs -a photos nas:/tank/", "send a folder"),
             ("xs -a nas:/tank/photos .", "fetch it"),
             ("xs -a --reconnect photos nas:/tank/", "go on by itself after a lost connection"),
@@ -64,6 +65,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
 
 /// rsync's options that people use most, which `--help` leaves to the man page.
 const RSYNC: &[(&str, &str)] = &[
+    ("-a, --archive", "copy folders with what is in them, and keep links, permissions, times, groups, owners and devices"),
     ("-v, --verbose", "name each file as it is copied; -vv says more"),
     ("-q, --quiet", "print nothing but errors"),
     ("-r, --recursive", "copy folders with what is in them; -a includes it"),
@@ -200,6 +202,15 @@ fn option(word: &str) -> Option<String> {
     Some(text.join("\n"))
 }
 
+/// What an option does, in one line, for `--explain-cmd`.
+pub(crate) fn what(option: &str) -> Option<String> {
+    let entries = entries();
+    // rsync's own come last, and say more of what a command does.
+    let entry = entries.iter().rev().find(|entry| names(entry).iter().any(|name| name == option))?;
+    let text = entry.trim_start().strip_prefix(named(entry.lines().next()?)).unwrap_or(entry);
+    Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 /// `xs help …`. The exit code.
 pub fn run(args: &[OsString]) -> i32 {
     let word = args.first().map(|arg| arg.to_string_lossy().into_owned());
@@ -259,7 +270,7 @@ mod tests {
     fn the_examples_are_commands_that_parse() {
         for (command, _) in EXAMPLES.iter().flat_map(|(_, commands)| commands.iter()) {
             let mut args: Vec<OsString> = command.split(' ').skip(1).map(|word| word.replace('\'', "").into()).collect();
-            args.retain(|arg| arg != "mv" && arg != "diff" && arg != "place" && arg != "--confirm" && !arg.to_string_lossy().starts_with("--explain"));
+            args.retain(|arg| arg != "mv" && arg != "diff" && arg != "place" && arg != "get" && arg != "--confirm" && !arg.to_string_lossy().starts_with("--explain"));
             assert!(crate::cli::parse(args).is_ok(), "{command}");
         }
     }

@@ -44,11 +44,13 @@ mod journal;
 mod listing;
 mod logfile;
 mod memory;
+mod many;
 mod mv;
 mod output;
 mod parallel;
 mod confirm;
 mod defaults;
+mod describe;
 mod diff;
 mod eject;
 mod explain;
@@ -2794,6 +2796,7 @@ pub fn main() {
         Some("undo") => Some(trash::undo),
         Some("help") => Some(help::run),
         Some("diff") => Some(diff::run),
+        Some("get") => Some(many::run),
         Some("place") => Some(places::run),
         _ => None,
     };
@@ -2803,7 +2806,7 @@ pub fn main() {
         std::process::exit(code);
     }
     if !server_mode {
-        if let Some(code) = explain::run(&args).or_else(|| plan::run(&args)) {
+        if let Some(code) = describe::run(&args).or_else(|| explain::run(&args)).or_else(|| plan::run(&args)) {
             transport::finish();
             std::process::exit(code);
         }
@@ -3018,6 +3021,7 @@ usage: xs [options] SRC... DEST
        xs trash list|restore|empty DST (xs trash --help)
        xs undo DST (xs undo --help)
        xs diff [options] A B (xs diff --help)
+       xs get [options] HOST:PATH... FOLDER (xs get --help)
        xs place add NAME PLACE | list | remove NAME
        xs help examples | xs help OPTION
        xs [download options] HTTP_URL... [DEST]
@@ -3037,6 +3041,7 @@ usage: xs [options] SRC... DEST
       --apply=FILE          do what the plan in FILE says, unless either side changed since
       --explain=PATH        say whether the copy would send this file, and why, and change
                             nothing
+      --explain-cmd         say in words what the command would do, and do nothing
       --no-mkpath           stop if the destination's parent folder is missing, rather
                             than create it and say so
       --gitignore           leave out what the source's .gitignore files name, in each
@@ -3165,6 +3170,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::value(None, "plan", "FILE", "save what the copy would do in FILE, and change nothing else"),
     x_docs::Opt::value(None, "apply", "FILE", "do what the plan in FILE says, unless either side changed since"),
     x_docs::Opt::value(None, "explain", "PATH", "say whether the copy would send this file, and why, and change nothing"),
+    x_docs::Opt::flag(None, "explain-cmd", "say in words what the command would do, and do nothing"),
     x_docs::Opt::flag(None, "no-mkpath", "stop if the destination's parent folder is missing, rather than create it and say so"),
     x_docs::Opt::flag(None, "gitignore", "leave out what the source's .gitignore files name, in each folder as git does"),
     x_docs::Opt::flag(None, "no-git-dir", "leave out .git too"),
@@ -3290,7 +3296,7 @@ mod docs_tests {
         let cmd = x_docs::command(
             "xs",
             "copy files like rsync, faster, over ssh",
-            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs place add|list|remove\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
+            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs get [options] HOST:PATH... FOLDER\n       xs place add|list|remove\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
             &all,
             Some("SRC... DEST"),
         );
