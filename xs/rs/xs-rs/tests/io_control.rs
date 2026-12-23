@@ -184,7 +184,10 @@ fn the_rust_server_refuses_invalid_and_unnegotiated_keepalives() {
         let mut server = open_server(feature::CORE | feature::IO_CONTROL, &root);
         assert_eq!(next(&mut server).kind, frame_type::HELLO);
         send_io(&mut server);
-        write_frame(&mut server.input, frame_type::KEEPALIVE, b"bad").unwrap();
+        // In one write: the server refuses it for its length, and may end before a second.
+        let mut bad = Vec::new();
+        write_frame(&mut bad, frame_type::KEEPALIVE, b"bad").unwrap();
+        std::io::Write::write_all(&mut server.input, &bad).unwrap();
         let mut fatal = None;
         for _ in 0..2 {
             let frame = next(&mut server);
