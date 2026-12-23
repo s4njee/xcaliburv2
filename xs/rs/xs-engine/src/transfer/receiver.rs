@@ -759,7 +759,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         table: Mutex::new(DirTable::default()),
         directory_budget: Arc::default(),
         finals: Arc::default(),
-        hardlinks: Mutex::new(HardLinks::new(opts.hard_links && features & feature::HLINK != 0)),
+        hardlinks: Mutex::new(HardLinks::new(opts.hard_links && features & feature::HLINK != 0, &dest_path)),
         created_files: AtomicU64::new(0),
         created_dirs: AtomicU64::new(0),
         held: AtomicUsize::new(0),
