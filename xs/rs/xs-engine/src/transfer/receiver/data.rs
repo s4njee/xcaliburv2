@@ -26,7 +26,7 @@ use crate::xattr;
 use crate::parallel::{WriteDone, WritePool};
 
 use crate::transfer::file::{
-    add_range, contiguous, covered_from, create_direct, create_temp, direct_create, file_mode, is_device, finish_infile, partial_path, reserve_chunk, write_error, write_whole, DestDir, InFile,
+    add_range, adopt_partial, covered_from, create_direct, create_temp, direct_create, drop_partial, file_mode, is_device, finish_infile, partial_path, reserve_chunk, write_error, write_whole, DestDir, InFile,
     Stat, TempGuard,
 };
 use crate::transfer::hardlink::HardLinks;
@@ -155,14 +155,27 @@ pub(super) fn open_infile(
     attempt: u32,
     opts: &Options,
 ) -> io::Result<InFile> {
-    let partial = opts.partial;
+    // By default, not a file whose older version is here: its next copy sends only what differs.
+    let keeps = opts.keeps(total) && !(delta && opts.keeps_large());
     let name = dir.rename_to.clone().unwrap_or_else(|| entry.name.clone());
     let final_path = dir.dest.join(OsStr::from_bytes(&name));
     let device = opts.write_devices && is_device(&final_path);
     let existing = before.as_ref().filter(|before| opts.inplace && before.is_file());
     let inplace = !device && existing.is_some();
     let mut direct = false;
-    let (temp, file) = if device {
+    // --partial-dir: what an earlier run kept there is the prefix NEED offered.
+    let kept_at = partial_path(opts, &final_path).filter(|_| opts.keeps(total));
+    let earlier = kept_at.as_deref().filter(|path| !inplace && !device && path.is_file());
+    if opts.keeps_large() && prefix.is_empty() && earlier.is_some() {
+        // It starts none of what is sent now, and may be large.
+        drop_partial(opts, &final_path);
+    }
+    let temp_dir = opts.temp_dir.as_deref().unwrap_or(&dir.dest);
+    let adopted = earlier.filter(|_| !prefix.is_empty()).and_then(|earlier| adopt_partial(earlier, temp_dir, &name, opts));
+    let in_place = adopted.is_some();
+    let (temp, file) = if let Some(adopted) = adopted {
+        adopted
+    } else if device {
         (final_path.clone(), crate::disk_image::open_sync_device(&final_path, total.max(0) as u64)?)
     } else if let Some(before) = existing {
         let fallback;
@@ -176,26 +189,30 @@ pub(super) fn open_infile(
         (final_path.clone(), out.open_inplace(&name, &final_path, before, delta)?)
     } else {
         // --no-atomic, where an interrupted file is sent again by its time (`direct_create`).
-        let new = opts.direct_new && before.is_none() && attempt == 0 && opts.temp_dir.is_none() && !partial && direct_create(opts);
+        let new = opts.direct_new && before.is_none() && attempt == 0 && opts.temp_dir.is_none() && !keeps && direct_create(opts);
         let made = new.then(|| create_direct(&final_path)).transpose()?.flatten();
         direct = made.is_some();
         match made {
             Some(file) => (final_path.clone(), file),
-            None => create_temp(opts.temp_dir.as_deref().unwrap_or(&dir.dest), &name)?,
+            None => create_temp(temp_dir, &name)?,
         }
     };
-    // --partial-dir: what an earlier run kept there is the prefix NEED offered.
-    let kept_at = partial_path(opts, &final_path);
-    let basis = kept_at.as_deref().filter(|path| !prefix.is_empty() && !inplace && path.is_file()).unwrap_or(&final_path);
+    let basis = if in_place { &temp } else { earlier.unwrap_or(&final_path) };
     let prefix_ok = prefix.is_empty()
-        || (!device && resume::restore_prefix(&file, basis, &prefix, resume_digest, inplace).is_ok());
+        || (!device && resume::restore_prefix(&file, basis, &prefix, resume_digest, inplace || in_place).is_ok());
     if opts.preallocate && !device && prefix_ok {
         crate::sparse::preallocate(&file, u64::try_from(total).unwrap_or(0));
     }
     let temporary = !device && !inplace;
-    let kept = (partial && prefix_ok && temporary).then(|| Arc::new(AtomicI64::new(prefix.size.max(0))));
+    let kept = (keeps && prefix_ok && temporary).then(|| Arc::new(AtomicI64::new(prefix.size.max(0))));
     let note = kept.is_some().then(|| note_path(&dir.dest, &temp));
-    let notes = note.clone().map_or_else(Notes::off, |note| Notes::new(note, prefix.size));
+    let mut notes = note.clone().map_or_else(Notes::off, |note| Notes::new(note, prefix.size));
+    if in_place && prefix_ok {
+        notes.adopted(prefix.size, &temp, &file, &final_path);
+    }
+    if prefix_ok && !prefix.is_empty() {
+        opts.resumed(&scan::join_rel(&dir.rel, &entry.name), prefix.size);
+    }
     let guard = temporary.then(|| TempGuard::kept(&temp, kept_at.as_deref().unwrap_or(&final_path), kept.clone(), note));
     Ok(InFile {
         temp,
@@ -204,6 +221,7 @@ pub(super) fn open_infile(
         inplace,
         direct,
         kept,
+        least_kept: opts.least_kept(),
         notes,
         file,
         final_path,
@@ -294,7 +312,7 @@ pub(super) fn process_data(
 ) -> io::Result<u64> {
     let mut added_bytes = 0u64;
     let raw = &records[base..];
-    let resume_enabled = (opts.partial || opts.append != 0) && features & feature::RESUME != 0;
+    let resume_enabled = opts.resumes() && features & feature::RESUME != 0;
     let resume_digest = ChecksumSuite::from_features(features).resume_prefix;
     let mut d = Decoder::new(raw);
     while !d.is_empty() {
@@ -625,18 +643,18 @@ pub(super) fn settle(infiles: &mut HashMap<(u32, u32, u32), InFile>, pool: &Writ
 }
 
 /// The C++ cleanup path: with --partial, keep the contiguous prefix and rename
-/// it over the destination; otherwise remove the temporary file.
-pub(super) fn cleanup_partial(infiles: &mut HashMap<(u32, u32, u32), InFile>, opts: &Options) {
+/// it over the destination; otherwise remove the temporary file. `failure` is the code the
+/// transfer failed with: after a failed write (11), as on a full disk, nothing is kept that
+/// was not asked for.
+pub(super) fn cleanup_partial(infiles: &mut HashMap<(u32, u32, u32), InFile>, opts: &Options, failure: Option<i32>) {
+    let keeping = !(opts.keeps_large() && failure == Some(11));
     for (_, mut infile) in infiles.drain() {
         if infile.finished {
             continue;
         }
-        if opts.partial && infile.prefix_ok && infile.status != Some(1) && infile.is_temporary() {
-            let total = infile.total.unwrap_or(0);
-            let keep = contiguous(&infile.ranges, total);
-            if infile.keep(keep, opts) {
-                continue;
-            }
+        let keep = infile.worth_keeping(opts).filter(|_| keeping && infile.status != Some(1));
+        if keep.is_some_and(|length| infile.keep(length, opts)) {
+            continue;
         }
         infile.discard();
     }
@@ -702,10 +720,8 @@ pub(super) fn finish_ready(
     if !prefix_ok || status != 0 || !ok || !verified {
         let mut infile = infiles.remove(&key).unwrap();
         r.partial_failure.store(true, Ordering::Relaxed);
-        let kept = opts.partial && prefix_ok && status == 2 && infile.is_temporary() && {
-            let keep = contiguous(&infile.ranges, total);
-            infile.keep(keep, opts)
-        };
+        let keep = infile.worth_keeping(opts).filter(|_| status == 2);
+        let kept = keep.is_some_and(|length| infile.keep(length, opts));
         if !kept {
             infile.discard();
         }

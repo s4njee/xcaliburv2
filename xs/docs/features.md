@@ -153,6 +153,7 @@ the wire-protocol reference and interop peer; its own features are in [reference
 | Feature | Use | Status | Notes |
 |---|---|---|---|
 | Resumable transfers | `--partial`, `-P` | Available | Verified-prefix resume: both sides hash the kept prefix with XXH3-128 and only the rest is sent. After a crash or a kill, the next run goes on with a large file too |
+| Large files resume by default | `--no-partial` turns it off | Available | A file of 64 MiB or more whose copy stops leaves its verified start (8 MiB or more) in a hidden `.xs-partial` folder beside it. The next run says `resuming NAME`, sends the rest and removes the folder. Not when run as `rsync`, with an xs without this on the other end, over an older version of the file (delta sends only what differs), or after a full disk |
 | Delta transfer | default above 1 MiB | Available | The receiver sends block signatures; the sender sends what doesn't match |
 | Write in place | `--inplace` | Planned (P1-11) | Refused today |
 | Append | `--append`, `--append-verify` | Planned (P1-11) | |

@@ -833,7 +833,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         let mut data = r.data.lock().unwrap();
         let data = &mut *data;
         settle(&mut data.infiles, &data.pool);
-        cleanup_partial(&mut data.infiles, opts);
+        cleanup_partial(&mut data.infiles, opts, r.failure());
         super::file::discard_delayed();
     }
     match received {
@@ -885,7 +885,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
         let mut data = r.data.lock().unwrap();
         let data = &mut *data;
         settle(&mut data.infiles, &data.pool);
-        cleanup_partial(&mut data.infiles, opts);
+        cleanup_partial(&mut data.infiles, opts, r.failure());
     };
     let mut sender_code: Option<i32> = None;
     let mut ended = false;
@@ -1055,7 +1055,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
     let DataState { infiles, pool } = &mut *data;
     if !r.streams.lock().unwrap().drained() {
         let _ = send_fatal(output, &said_here(opts, 2, "protocol error: unreferenced xattr value stream".into()));
-        cleanup_partial(infiles, opts);
+        cleanup_partial(infiles, opts, r.failure());
         return Ok((2, true));
     }
     let mut table = r.table.lock().unwrap();
@@ -1078,10 +1078,10 @@ fn receive<R: Read, W: Write + Send + 'static>(
     let missing = !table.waiting.is_empty() || table.dirs.iter().flatten().any(|dir| !dir.need.is_empty());
     if !infiles.is_empty() || missing {
         let _ = send_fatal(output, &said_here(opts, 2, "protocol error: incomplete file data".into()));
-        cleanup_partial(infiles, opts);
+        cleanup_partial(infiles, opts, r.failure());
         return Ok((2, true));
     }
-    cleanup_partial(infiles, opts);
+    cleanup_partial(infiles, opts, r.failure());
     // --delay-updates: every finished file goes in place now, before hard links are made
     // from them and directories get their times.
     let mut renamed_all = true;

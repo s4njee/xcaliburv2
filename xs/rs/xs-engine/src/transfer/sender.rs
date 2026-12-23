@@ -951,6 +951,9 @@ fn send_large(
     } else {
         ResumePrefix::default()
     };
+    if !prefix.is_empty() {
+        opts.resumed(rel, prefix.size);
+    }
     // OPT-B1: a local copy's receiver takes the file from where it is. It is opened here first,
     // so that one that cannot be read is reported as any other.
     if s.opts.extended & xs_wire::consts::extended::LOCAL_COPY != 0 && prefix.is_empty() {
@@ -1533,7 +1536,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         compress: opts.compress || (opts.auto_compress && features & feature::ZSTD != 0),
         link: &link,
         suffixes: crate::compression::suffixes(&opts.skip_compress),
-        resume: (opts.partial || opts.append != 0) && features & feature::RESUME != 0,
+        resume: opts.resumes() && features & feature::RESUME != 0,
         delta: features & feature::DELTA != 0,
         streams: SharedStreams(Mutex::new(xattr::Streams::new())),
         dirs: Mutex::new(Vec::new()),

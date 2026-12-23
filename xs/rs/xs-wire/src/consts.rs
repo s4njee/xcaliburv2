@@ -265,6 +265,9 @@ pub mod extended {
     /// `--memory`: the client's word is followed by the bytes the far end may use, a var
     /// (HW-H9.1).
     pub const MEMORY: u64 = 1 << 4;
+    /// The receiver keeps the start of a large file whose copy stops, without being asked
+    /// (UX-U30), so NEED offers resume prefixes as with `--partial`.
+    pub const KEEP_LARGE: u64 = 1 << 5;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

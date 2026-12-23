@@ -162,7 +162,7 @@ xs -azP --timeout=60 src/ host:dst/
   machine cannot compress fast enough. Do not fix the level on a slow sender: a Raspberry Pi
   sending text at a fixed level 3 took 5.7 times as long as with the adaptive level.
 - **`-P`** (`--partial --progress`): a file cut off by a dropped link is kept, and the next run
-  checks what arrived and sends only the rest.
+  checks what arrived and sends only the rest. Without it that holds for files of 64 MiB or more.
 - **`--timeout=60`**: without it a link that dies silently leaves xs waiting.
 - **Keep delta on** (no `-W`): a changed large file costs only its changed blocks.
 - **`--bwlimit=RATE`** (KiB/s, or `2m`, `500k`) leaves room for everything else on the network.
