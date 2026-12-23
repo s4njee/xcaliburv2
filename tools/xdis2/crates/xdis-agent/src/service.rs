@@ -10,10 +10,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use nix::sched::{CpuSet, sched_setaffinity};
 use nix::sys::signal::Signal as UnixSignal;
 use nix::sys::statvfs::statvfs;
-use nix::unistd::{Pid, setsid};
+use nix::unistd::setsid;
 use x_hosts::{cpus, telemetry::HostSampler};
 use xdis_core::FailureClass;
 use xdis_pipeline::{files, probe};
@@ -226,9 +225,11 @@ pub fn serve(
         if last_stats.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(1)) {
             let stats = AgentStats {
                 mem_available_mib: mem_available_mib(),
-                scratch_free_bytes: statvfs(agent.layout.root.as_path())
-                    .ok()
-                    .map(|stat| stat.blocks_available().saturating_mul(stat.fragment_size())),
+                scratch_free_bytes: statvfs(agent.layout.root.as_path()).ok().map(|stat| {
+                    // Smaller than u64 on some systems.
+                    #[allow(clippy::useless_conversion)]
+                    u64::from(stat.blocks_available()).saturating_mul(stat.fragment_size())
+                }),
                 host: sampler.sample().map(Box::new),
                 gpus: sampler.gpus(),
                 sensors: sensors.sample(),
@@ -712,23 +713,11 @@ fn apply_limits(registry: &Registry, mut limits: Limits) -> io::Result<Option<Ve
                 .map_err(io::Error::other)?,
         );
     }
-    cpu_set(&limits)?;
-    registry.set_limits(&limits)?;
-    Ok(limits.cpus)
-}
-
-fn cpu_set(limits: &Limits) -> io::Result<Option<CpuSet>> {
-    let Some(cpus) = &limits.cpus else {
-        return Ok(None);
-    };
-    if cpus.is_empty() {
+    if limits.cpus.as_ref().is_some_and(Vec::is_empty) {
         return Err(io::Error::other("CPU list must not be empty"));
     }
-    let mut set = CpuSet::new();
-    for cpu in cpus {
-        set.set(usize::from(*cpu))?;
-    }
-    Ok(Some(set))
+    registry.set_limits(&limits)?;
+    Ok(limits.cpus)
 }
 
 /// Runs in a child with no stdio connection to the fleet. The registry lock ensures the lease
@@ -760,11 +749,12 @@ pub fn worker(agent: &Agent, lease: Lease) -> io::Result<()> {
             read_json(&folder.join("assignment.json")).map_err(crate::process::io_failed)?;
         validate_assignment(&agent.layout, lease, &assignment)?;
         let limits = registry.limits().map_err(crate::process::io_failed)?;
-        if let Some(set) = cpu_set(&limits).map_err(crate::process::io_failed)? {
-            sched_setaffinity(Pid::from_raw(0), &set).map_err(|error| {
+        if let Some(chosen) = &limits.cpus {
+            let chosen: Vec<_> = chosen.iter().map(|&cpu| usize::from(cpu)).collect();
+            cpus::pin_tree(&chosen).map_err(|error| {
                 crate::failed(
                     FailureClass::Capability,
-                    format!("set CPU affinity: {error}"),
+                    format!("set CPU affinity: {error:#}"),
                 )
             })?;
         }

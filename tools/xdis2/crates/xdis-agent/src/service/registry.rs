@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,29 +14,12 @@ use xdis_core::FailureClass;
 use xdis_pipeline::{Layout, files};
 use xdis_wire::{Lease, LeaseState, Limits};
 
+use crate::system;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Process {
     pub pid: i32,
     started: u64,
-}
-
-fn start_ticks(pid: i32) -> io::Result<u64> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
-    let fields = stat
-        .rsplit_once(')')
-        .ok_or_else(|| io::Error::other("bad process stat"))?
-        .1;
-    let mut fields = fields.split_whitespace();
-    if matches!(fields.next(), None | Some("Z" | "X")) {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "process has exited",
-        ));
-    }
-    fields
-        .nth(18)
-        .and_then(|ticks| ticks.parse().ok())
-        .ok_or_else(|| io::Error::other("bad process start time"))
 }
 
 impl Process {
@@ -49,7 +32,7 @@ impl Process {
         }
         Ok(Self {
             pid,
-            started: start_ticks(pid)?,
+            started: system::started(pid)?,
         })
     }
 
@@ -77,13 +60,13 @@ pub(super) struct HostInstance {
 
 impl HostInstance {
     fn current() -> io::Result<Self> {
-        let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+        let (boot_id, pid_namespace) = system::boot()?;
         Ok(Self {
-            boot_id: boot_id.trim().to_owned(),
-            pid_namespace: fs::metadata("/proc/self/ns/pid")?.ino(),
+            boot_id,
+            pid_namespace,
             // A WSL distro can restart while other distros keep the kernel up. PID 1's
             // start time distinguishes successive instances even if namespace IDs are reused.
-            init_started: start_ticks(1).ok(),
+            init_started: system::started(1).ok(),
         })
     }
 
@@ -219,7 +202,7 @@ impl Registry {
     /// Old registries have only a PID and its start ticks. Require the original worker
     /// invocation before carrying a running lease forward into this boot and namespace.
     fn owns_legacy_worker(&self, record: &Record) -> bool {
-        let Ok(args) = fs::read(format!("/proc/{}/cmdline", record.process.pid)) else {
+        let Some(args) = system::arguments(record.process.pid) else {
             return false;
         };
         let args: Vec<_> = args

@@ -6,6 +6,7 @@
 
 pub mod process;
 pub mod service;
+mod system;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use xdis_pipeline::commands::{self, Ctx};
 use xdis_pipeline::{Layout, ResolvedTools, check, files, probe};
 
 pub use process::CancelToken;
+pub use system::{host_name, mem_available_mib};
 pub use xdis_wire::{Manifest, Progress, Task};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -90,13 +92,6 @@ impl ProgressReader {
         }
         false
     }
-}
-
-/// Free memory as the kernel counts it (`MemAvailable`), in MiB.
-pub fn mem_available_mib() -> Option<u64> {
-    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
-    Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024)
 }
 
 /// The tools and scratch of this host.

@@ -411,6 +411,7 @@ fn exercise(seed: u64) {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs pidfd and /proc")]
 fn a_busy_fleet_recovers_from_shuffled_process_crashes() {
     exercise(0x58ef_211e_211b_4c37);
     exercise(0xf143_9871_71db_c445);

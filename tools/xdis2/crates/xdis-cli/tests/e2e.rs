@@ -755,6 +755,7 @@ impl Drop for AgentSession {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs CPU affinity")]
 fn agent_rejoins_a_detached_encode_and_reports_a_verified_manifest() {
     use xdis_wire::{
         AgentReply as Reply, AgentRequest as Request, Assignment, Lease, LeaseState, Limits,
@@ -1534,6 +1535,7 @@ receipt.write_text(json.dumps([recipe_id, out.stat().st_size]))
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs an xq daemon on Linux")]
 fn xq_orders_lookahead_moves_and_withdraws_jobs() {
     use std::os::unix::ffi::OsStrExt;
     use xq::ledger::{NewJob, State};
@@ -2636,6 +2638,8 @@ fn a_recipe_named_without_its_folder_still_publishes_beside_itself() {
         String::from_utf8_lossy(&add.stderr)
     );
     let output = PathBuf::from(f.show()["spec"]["output"].as_str().unwrap());
+    // The command sees its own folder without symlinks (macOS's temporary folder is one).
+    let here = here.canonicalize().unwrap();
     assert_eq!(output.parent().unwrap(), here.join("published"));
     // The job runs from another folder, as the coordinator does.
     assert!(f.job_run(&[]).status.success());
@@ -2754,6 +2758,7 @@ fn two_sources_share_a_checked_staging_transfer() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs systemd")]
 fn coordinator_accepts_an_inherited_socket_and_guards_the_ledger() {
     let f = Fixture::new();
     let root = f.root();
@@ -2824,6 +2829,7 @@ os.execv(sys.argv[2], sys.argv[2:])
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs GNU mv on the worker")]
 fn runtime_push_verifies_the_bundle_before_switching_the_host() {
     let f = FleetFixture::new();
     let root = f.fixture.root();

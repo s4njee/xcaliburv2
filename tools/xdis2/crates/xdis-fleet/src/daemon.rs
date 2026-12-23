@@ -252,7 +252,10 @@ pub fn run(options: Options) -> Result<()> {
                         break;
                     };
                     id += 1;
-                    client::attach(id, connection, client_tx.clone())?;
+                    // Only this client is lost, for example one that has hung up already.
+                    if let Err(error) = client::attach(id, connection, client_tx.clone()) {
+                        eprintln!("xdis2: a client could not connect: {error}");
+                    }
                 }
             }
             for message in clients.try_iter().take(64) {
