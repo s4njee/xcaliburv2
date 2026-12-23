@@ -75,9 +75,56 @@ fn statfs(path: &Path) -> Option<libc::statfs> {
     }
 }
 
+/// A filesystem that keeps names, contents and times only: no owners or permissions, nor on
+/// Linux links or special files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plain {
+    /// Times are even seconds, and a file is smaller than 4 GiB.
+    Fat,
+    ExFat,
+}
+
+impl Plain {
+    /// The one `path` is or would be created on, if it is one.
+    pub fn of(path: &Path) -> Option<Plain> {
+        let info = statfs(path)?;
+        #[cfg(target_os = "macos")]
+        {
+            let named = |name: &[u8]| info.f_fstypename.iter().zip(name).all(|(&have, &want)| have as u8 == want);
+            if named(b"msdos\0") { Some(Plain::Fat) } else { named(b"exfat\0").then_some(Plain::ExFat) }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            #[allow(clippy::unnecessary_cast)] // f_type is narrower on some systems
+            match info.f_type as u32 {
+                0x4d44 => Some(Plain::Fat),
+                0x2011_bab0 => Some(Plain::ExFat),
+                _ => None,
+            }
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Plain::Fat => "FAT",
+            Plain::ExFat => "exFAT",
+        }
+    }
+
+    /// Why a file of this name and size cannot be kept there.
+    pub fn refuses(self, name: &[u8], size: u64) -> Option<String> {
+        // macOS stores such a name under others and shows it as it was.
+        let banned = |byte: &&u8| **byte < 0x20 || b"\"*:<>?\\|".contains(byte);
+        if let Some(byte) = name.iter().find(banned).filter(|_| !cfg!(target_os = "macos")) {
+            return Some(format!("{} keeps no name with '{}'", self.name(), char::from(*byte).escape_default()));
+        }
+        (self == Plain::Fat && size > u64::from(u32::MAX)).then(|| "FAT keeps no file of 4 GiB or more; exFAT does".into())
+    }
+}
+
 /// Whether `path` (or where it would be created) is on a removable or USB disk, or an SD
-/// card or eMMC, from sysfs. Linux only; false elsewhere and for anything not on a block
-/// device (ZFS, tmpfs, NFS).
+/// card or eMMC, from sysfs, or on macOS on what it calls removable media. False for anything
+/// not on a block device (ZFS, tmpfs, NFS).
 pub fn is_removable(path: &Path) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -89,7 +136,12 @@ pub fn is_removable(path: &Path) -> bool {
         let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
         block_is_removable(Path::new(&format!("/sys/dev/block/{major}:{minor}")))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        const MNT_REMOVABLE: u32 = 0x200;
+        statfs(path).is_some_and(|info| info.f_flags & MNT_REMOVABLE != 0)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = path;
         false
@@ -112,11 +164,12 @@ fn block_is_removable(node: &Path) -> bool {
 
 /// A handle on the destination's filesystem, opened before anything is written, so that
 /// `check` sees every write error since.
-pub struct Filesystem(File);
+pub struct Filesystem(File, PathBuf);
 
 impl Filesystem {
     pub fn open(path: &Path) -> Option<Filesystem> {
-        File::open(existing(path)?).ok().map(Filesystem)
+        let path = existing(path)?;
+        Some(Filesystem(File::open(&path).ok()?, path))
     }
 
     /// Write out everything still in the page cache for this filesystem and report any
@@ -133,7 +186,20 @@ impl Filesystem {
                 return Err(io::Error::last_os_error());
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            extern "C" {
+                fn sync_volume_np(path: *const std::os::raw::c_char, flags: std::os::raw::c_int) -> std::os::raw::c_int;
+            }
+            const FULLSYNC_AND_WAIT: std::os::raw::c_int = 1 | 2;
+            let path = std::ffi::CString::new(self.1.as_os_str().as_bytes())?;
+            // SAFETY: the path is a C string.
+            if unsafe { sync_volume_np(path.as_ptr(), FULLSYNC_AND_WAIT) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         self.0.sync_all()?;
         Ok(())
     }
@@ -160,5 +226,26 @@ mod tests {
     fn the_filesystem_check_succeeds_on_a_healthy_disk() {
         let fs = Filesystem::open(&std::env::temp_dir()).unwrap();
         fs.check().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod plain_tests {
+    use super::Plain;
+
+    #[test]
+    fn fat_keeps_no_file_of_four_gibibytes() {
+        assert_eq!(Plain::Fat.refuses(b"film", u64::from(u32::MAX)), None);
+        assert!(Plain::Fat.refuses(b"film", 1 << 32).is_some());
+        assert_eq!(Plain::ExFat.refuses(b"film", 1 << 32), None);
+    }
+
+    #[test]
+    fn neither_keeps_some_characters_in_a_name() {
+        let refused = !cfg!(target_os = "macos");
+        for name in [&b"what?"[..], b"a:b", b"tab\there", b"back\\slash"] {
+            assert_eq!(Plain::ExFat.refuses(name, 0).is_some(), refused);
+        }
+        assert_eq!(Plain::ExFat.refuses("caf\u{e9} (1).txt".as_bytes(), 0), None);
     }
 }

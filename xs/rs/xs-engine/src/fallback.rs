@@ -51,6 +51,7 @@ const XS_ONLY: &[&str] = &[
     "atomic",
     "clone",
     "defaults",
+    "eject",
     "fallback",
     "auto-compress",
     "local-peer",

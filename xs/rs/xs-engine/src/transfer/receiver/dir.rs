@@ -532,7 +532,7 @@ pub(crate) fn unsafe_link(target: &[u8], parent: &[u8]) -> bool {
     false
 }
 
-fn same_secs(opts: &Options, a: i64, b: i64) -> bool {
+pub(crate) fn same_secs(opts: &Options, a: i64, b: i64) -> bool {
     if opts.modify_window == 0 {
         a == b
     } else {
@@ -631,10 +631,10 @@ fn skip_listing(
 /// A directory's metadata only needs writing back when one of the attributes
 /// the transfer preserves differs. An unchanged directory costs no syscalls.
 fn dir_attrs_differ(opts: &Options, before: &Stat, attrs: &Attrs) -> bool {
-    (opts.preserve_mtime(T_DIR) && before.mtime() != attrs.mtime)
+    (opts.preserve_mtime(T_DIR) && !same_secs(opts, before.mtime(), attrs.mtime))
         || (opts.perms && before.mode() & 0o7777 != attrs.mode & 0o7777)
-        || (opts.owner && before.uid() != attrs.uid)
-        || (opts.group && before.gid() != attrs.gid)
+        || (opts.sets_owner() && before.uid() != attrs.uid)
+        || (opts.sets_group() && before.gid() != attrs.gid)
 }
 
 /// Change ownership only when a target id differs from what the entry already
@@ -643,7 +643,7 @@ fn dir_attrs_differ(opts: &Options, before: &Stat, attrs: &Attrs) -> bool {
 fn chown_changed(path: &Path, opts: &Options, attrs: &Attrs, nofollow: bool, before: Option<&Stat>) -> Option<bool> {
     let id_differs = match before {
         Some(metadata) => {
-            (opts.owner && metadata.uid() != attrs.uid) || (opts.group && metadata.gid() != attrs.gid)
+            (opts.sets_owner() && metadata.uid() != attrs.uid) || (opts.sets_group() && metadata.gid() != attrs.gid)
         }
         None => true,
     };
@@ -1345,6 +1345,13 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             existing_entries.push(before);
             continue;
         }
+        let refused_name = opts.plain_disk.and_then(|plain| plain.refuses(&name, if entry.kind == T_REG { entry.size.max(0) as u64 } else { 0 }));
+        if let Some(why) = refused_name {
+            r.file_failed(&target, None, &format!("cannot copy to \"{}\": {why}", target.display()));
+            skipped[index] = true;
+            existing_entries.push(before);
+            continue;
+        }
         match entry.kind {
             T_DIR => {
                 let keep = existing.map(|m| m.is_dir()).unwrap_or(false);
@@ -1548,7 +1555,11 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                             if !refused(&error) {
                                 return Err(write_error(&target, error));
                             }
-                            r.write_refused(&target, error);
+                            if opts.plain_disk.is_some() {
+                                r.unkept.fetch_add(1, Ordering::Relaxed);
+                            } else {
+                                r.write_refused(&target, error);
+                            }
                             existing_entries.push(before);
                             continue;
                         }
@@ -1571,7 +1582,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 }
                 if opts.preserve_mtime(T_LNK) {
                     let need = match (same, existing) {
-                        (true, Some(metadata)) => metadata.mtime() != entry.attrs.mtime,
+                        (true, Some(metadata)) => !same_secs(opts, metadata.mtime(), entry.attrs.mtime),
                         _ => true,
                     };
                     if need {
@@ -1612,6 +1623,11 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                         };
                         // As rsync: this name fails (a device needs real root), the rest go on.
                         if let Err(error) = made {
+                            if opts.plain_disk.is_some() && refused(&error) {
+                                r.unkept.fetch_add(1, Ordering::Relaxed);
+                                existing_entries.push(before);
+                                continue;
+                            }
                             r.file_failed(&target, Some(&error), &format!("mknod \"{}\" failed: {}", target.display(), crate::errors::describe(&error)));
                             existing_entries.push(before);
                             continue;

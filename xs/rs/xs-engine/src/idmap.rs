@@ -99,8 +99,8 @@ impl Receiver {
 
 /// The ids this process can actually set, as fs.cpp decides them.
 pub fn targets(opts: &Options, attrs: &Attrs) -> (Option<u32>, Option<u32>) {
-    let uid = if opts.owner && ffi::is_root() { Some(attrs.uid) } else { None };
-    let gid = if opts.group && ffi::can_set_gid(attrs.gid) { Some(attrs.gid) } else { None };
+    let uid = if opts.sets_owner() && ffi::is_root() { Some(attrs.uid) } else { None };
+    let gid = if opts.sets_group() && ffi::can_set_gid(attrs.gid) { Some(attrs.gid) } else { None };
     (uid, gid)
 }
 

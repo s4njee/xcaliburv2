@@ -271,6 +271,12 @@ struct Receiving<'a> {
     room: Option<Room>,
     /// Names of types this receiver's options leave out (rsync's "skipping non-regular
     /// file"), reported in order once the listing is done.
+    /// Links and special files a plain disk (`Options::plain_disk`) would not have.
+    unkept: AtomicU64,
+    /// Whether owners or permissions were asked for, which such a disk has neither of.
+    modes_asked: bool,
+    /// Say when a removable disk has everything.
+    says_synced: bool,
     skipped: Mutex<Vec<(Vec<u8>, DirectoryCharge)>>,
     lanes: Mutex<Lanes>,
     data_budgets: Vec<Arc<ReceiveBudget>>,
@@ -748,6 +754,17 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     // A destination that is one file: its directory's.
     let one_file = dest_path.symlink_metadata().is_ok_and(|m| !m.is_dir());
     let base = if one_file { dest_path.parent().unwrap_or(Path::new(".")) } else { dest_path.as_path() };
+    let fitted;
+    let fits = if opts.am_server { opts.extended & xs_wire::consts::extended::FIT_DISK != 0 } else { opts.fit_disk };
+    let given = opts;
+    let opts = match crate::device::Plain::of(&dest_path).filter(|_| fits && !opts.list_only) {
+        Some(plain) => {
+            let window = if plain == crate::device::Plain::Fat { opts.modify_window.max(2) } else { opts.modify_window };
+            fitted = Options { perms: false, modify_window: window, plain_disk: Some(plain), ..opts.clone() };
+            &fitted
+        }
+        None => opts,
+    };
     let resolved;
     let opts = if opts.temp_dir.is_some() || !opts.alt_dirs.is_empty() || opts.backup_dir.is_some() {
         let mut changed = opts.clone();
@@ -805,7 +822,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     // returned (a stick that resets) fails the transfer instead of passing silently.
     let removable = !opts.fsync && !opts.dry_run && crate::device::is_removable(&dest_path);
     let filesystem = if removable { crate::device::Filesystem::open(&dest_path) } else { None };
-    crate::errors::receiving(&dest_path);
+    crate::errors::receiving(&dest_path, opts.plain_disk.is_some());
     let r = Receiving {
         opts,
         features,
@@ -834,6 +851,9 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         source_has_files: AtomicBool::new(false),
         partial_failure: AtomicBool::new(false),
         room: Room::new(opts, &dest_path),
+        unkept: AtomicU64::new(0),
+        modes_asked: given.perms || given.owner || given.group,
+        says_synced: fits,
         skipped: Mutex::new(Vec::new()),
         lanes: Mutex::new(Lanes::default()),
         data_budgets: (0..=data_in.len()).map(|_| ReceiveBudget::new(sizes.receive_queue)).collect(),
@@ -1145,6 +1165,20 @@ fn receive<R: Read, W: Write + Send + 'static>(
     for (name, _charge) in skipped {
         r.notice(format!("skipping non-regular file \"{}\"", String::from_utf8_lossy(&crate::output::escape_name(&name, opts.raw_names))));
     }
+    if let Some(plain) = opts.plain_disk {
+        let mut lost = Vec::new();
+        if r.modes_asked {
+            lost.push("owners and permissions".to_string());
+        }
+        match r.unkept.load(Ordering::Relaxed) {
+            0 => {}
+            1 => lost.push("1 link or special file".into()),
+            count => lost.push(format!("{} links and special files", crate::output::fmt_num(count))),
+        }
+        if !lost.is_empty() {
+            r.notice(format!("left out {}, which {} cannot keep", lost.join(" and "), plain.name()));
+        }
+    }
     let mut created_files = r.created_files.load(Ordering::Relaxed);
     let mut hardlinks = r.hardlinks.lock().unwrap();
     if hardlinks.enabled {
@@ -1211,6 +1245,15 @@ fn receive<R: Read, W: Write + Send + 'static>(
     } else {
         0
     };
+    if code == 0 && r.filesystem.is_some() && r.says_synced {
+        // The client says it, after everything else.
+        if opts.am_server {
+            let message = xs_wire::Message { kind: protocol::msg_kind::SYNCED, code: 0, text: String::new() };
+            output.send(frame_type::MSG, &message.encode())?;
+        } else {
+            crate::context::with(|context| context.synced.store(true, Ordering::Relaxed));
+        }
+    }
     // Last of all, once everything this run changes is in place: only a clean run's
     // destination matches the snapshot its sender took.
     if let Some(mark) = r.journal.lock().unwrap().take().filter(|_| code == 0) {

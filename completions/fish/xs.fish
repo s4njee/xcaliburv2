@@ -31,6 +31,7 @@ complete -c xs -l safe-links -d 'skip symlinks whose targets leave the transfer 
 complete -c xs -l inplace -d 'update existing regular files in place, preserving hardlinks'
 complete -c xs -l no-clone -d 'write a local copy\'s bytes anew, instead of sharing large files\' storage where the filesystem can clone them'
 complete -c xs -l no-mkpath -d 'stop if the destination\'s parent folder is missing, rather than create it and say so'
+complete -c xs -l eject -d 'unmount the destination\'s removable disk after a copy without errors'
 complete -c xs -l no-defaults -d 'ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options go before the command line\'s'
 complete -c xs -l confirm -d 'say how much would be copied and how much room there is, and ask before starting'
 complete -c xs -l no-atomic -d 'write a large new file under its own name, not under a temporary one until it is whole'

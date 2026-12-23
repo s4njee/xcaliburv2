@@ -12,6 +12,7 @@ use crate::protocol::{self, feature, frame_type, Attrs, EntryMeta, Options, T_BL
 
 use super::file;
 use super::outbox::FrameOut;
+use super::receiver::dir::same_secs;
 
 pub(super) fn report_event<W: Write + Send + 'static>(
     output: &mut FrameOut<W>,
@@ -128,7 +129,7 @@ pub(super) fn directory_event(
     if created {
         code = *b"cd+++++++++";
     } else if let Some(before) = before {
-        if opts.preserve_mtime(T_DIR) && before.mtime() != attrs.mtime {
+        if opts.preserve_mtime(T_DIR) && !same_secs(opts, before.mtime(), attrs.mtime) {
             code[4] = b't';
             changed = true;
         }
@@ -136,11 +137,11 @@ pub(super) fn directory_event(
             code[5] = b'p';
             changed = true;
         }
-        if opts.owner && before.uid() != attrs.uid {
+        if opts.sets_owner() && before.uid() != attrs.uid {
             code[6] = b'o';
             changed = true;
         }
-        if opts.group && before.gid() != attrs.gid {
+        if opts.sets_group() && before.gid() != attrs.gid {
             code[7] = b'g';
             changed = true;
         }
@@ -172,7 +173,7 @@ pub(super) fn transferred_code(opts: &Options, before: Option<&file::Stat>, entr
         }
         if !opts.times {
             code[4] = b'T';
-        } else if before.mtime() != entry.attrs.mtime {
+        } else if !same_secs(opts, before.mtime(), entry.attrs.mtime) {
             code[4] = b't';
         }
         // A rewritten file reports its mode as `p` whatever its ACL does (only a metadata
@@ -181,10 +182,10 @@ pub(super) fn transferred_code(opts: &Options, before: Option<&file::Stat>, entr
             code[5] = b'p';
         }
         // As rsync: only root can give a file its owner, so only root reports `o`.
-        if opts.owner && crate::ffi::is_root() && before.uid() != entry.attrs.uid {
+        if opts.sets_owner() && crate::ffi::is_root() && before.uid() != entry.attrs.uid {
             code[6] = b'o';
         }
-        if opts.group && before.gid() != entry.attrs.gid {
+        if opts.sets_group() && before.gid() != entry.attrs.gid {
             code[7] = b'g';
         }
         if atime_differs(opts, T_REG, before, &entry.attrs) {
@@ -204,10 +205,10 @@ pub(super) fn link_code(opts: &Options, before: Option<&file::Stat>, entry: &Ent
     let mut code = *b"cLc........";
     if !opts.preserve_mtime(T_LNK) {
         code[4] = b'T';
-    } else if before.mtime() != entry.attrs.mtime {
+    } else if !same_secs(opts, before.mtime(), entry.attrs.mtime) {
         code[4] = b't';
     }
-    if opts.group && before.gid() != entry.attrs.gid {
+    if opts.sets_group() && before.gid() != entry.attrs.gid {
         code[7] = b'g';
     }
     if before.differs().xattr {
@@ -227,7 +228,7 @@ pub(super) fn metadata_code(opts: &Options, kind: u8, before: &file::Stat, entry
     let mut code = *b".f.........";
     code[1] = letter;
     let mut changed = false;
-    if opts.preserve_mtime(kind) && before.mtime() != entry.attrs.mtime {
+    if opts.preserve_mtime(kind) && !same_secs(opts, before.mtime(), entry.attrs.mtime) {
         code[4] = b't';
         changed = true;
     }
@@ -235,11 +236,11 @@ pub(super) fn metadata_code(opts: &Options, kind: u8, before: &file::Stat, entry
         code[5] = b'p';
         changed = true;
     }
-    if opts.owner && crate::ffi::is_root() && before.uid() != entry.attrs.uid {
+    if opts.sets_owner() && crate::ffi::is_root() && before.uid() != entry.attrs.uid {
         code[6] = b'o';
         changed = true;
     }
-    if opts.group && before.gid() != entry.attrs.gid {
+    if opts.sets_group() && before.gid() != entry.attrs.gid {
         code[7] = b'g';
         changed = true;
     }

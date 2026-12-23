@@ -43,6 +43,7 @@ mod output;
 mod parallel;
 mod confirm;
 mod defaults;
+mod eject;
 mod hints;
 mod plan;
 mod perms;
@@ -245,7 +246,7 @@ const MAGIC: &[u8; 6] = b"XSYNC\x01";
 /// The `extended` feature bits this build has (`feature::EXTENDED`).
 pub(crate) const EXTENDED_SUPPORTED: u64 =
     extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY | extended::KEEP_LARGE
-        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS;
+        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS | extended::FIT_DISK;
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
@@ -280,6 +281,9 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     }
     if push && cli.options.make_parents {
         wanted |= extended::MAKE_PARENTS;
+    }
+    if push && cli.options.fit_disk {
+        wanted |= extended::FIT_DISK;
     }
     // A copy that shares the source's blocks takes no room to speak of.
     let shares = || {
@@ -2648,6 +2652,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         progress::ui_write(false, text.as_bytes());
         logfile::totals(&progress::summary(cli.stats, cli.verbose_given, cli.options.dry_run, cli.human > 0));
     }
+    if matches!(result, Ok(0)) && !progress::json() && context::with(|context| context.synced.load(std::sync::atomic::Ordering::Relaxed)) {
+        output::info("Synced. Safe to unplug.");
+    }
     result
 }
 
@@ -2746,6 +2753,10 @@ pub fn main() {
             });
         std::process::exit(code);
     }
+    if let Err(text) = eject::usage(&cli) {
+        eprintln!("xs: {text}");
+        std::process::exit(1);
+    }
     if !cli.server {
         if let Some(code) = disk_image::run(&cli) {
             std::process::exit(code);
@@ -2777,8 +2788,11 @@ pub fn main() {
     if let Err(error) = &result {
         eprintln!("xs: {error}");
     }
-    let code = exit_code(&result);
+    let mut code = exit_code(&result);
     if !cli.server {
+        if code == 0 {
+            code = eject::run(&cli);
+        }
         progress::complete(code);
         hints::say(&cli);
     }
@@ -2887,6 +2901,8 @@ usage: xs [options] SRC... DEST
       --apply=FILE          do what the plan in FILE says, unless either side changed since
       --no-mkpath           stop if the destination's parent folder is missing, rather
                             than create it and say so
+      --eject               unmount the destination's removable disk after a copy
+                            without errors
       --no-defaults         ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options
                             go before the command line's
       --confirm             say how much would be copied and how much room there is, and
@@ -2981,6 +2997,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::value(None, "plan", "FILE", "save what the copy would do in FILE, and change nothing else"),
     x_docs::Opt::value(None, "apply", "FILE", "do what the plan in FILE says, unless either side changed since"),
     x_docs::Opt::flag(None, "no-mkpath", "stop if the destination's parent folder is missing, rather than create it and say so"),
+    x_docs::Opt::flag(None, "eject", "unmount the destination's removable disk after a copy without errors"),
     x_docs::Opt::flag(None, "no-defaults", "ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options go before the command line's"),
     x_docs::Opt::flag(None, "confirm", "say how much would be copied and how much room there is, and ask before starting"),
     x_docs::Opt {

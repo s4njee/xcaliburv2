@@ -99,6 +99,8 @@ pub struct Cli {
     pub watch_child: bool,
     /// `--mkpath` or `--no-mkpath`: not left to the default (`Options::make_parents`).
     pub mkpath_given: bool,
+    /// `--eject` (`eject`).
+    pub eject: bool,
     pub watch_batch: Option<OsString>,
 }
 
@@ -990,6 +992,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 continue;
             }
             // `defaults::expand` puts it before what it has added.
+            if name == "eject" {
+                cli.eject = true;
+                continue;
+            }
             if name == "no-defaults" {
                 continue;
             }
@@ -1437,6 +1443,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
         || as_rsync());
     cli.options.device_numbers = cli.options.devices;
     // `xs mirror` stops at a wrong path rather than make it.
+    cli.options.fit_disk = !as_rsync();
     cli.options.make_parents = !(cli.mkpath_given || cli.mirror || as_rsync());
     // How much a sparse file takes is not known, nor what a device holds.
     cli.options.free_space =

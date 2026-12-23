@@ -156,7 +156,9 @@ pub(crate) fn attribute_failed(path: &Path, error: &io::Error, message: &str) {
 
 /// The mode of `path` was set, or not: then said, as rsync says it.
 pub(crate) fn perms_set(path: &Path, result: io::Result<()>) {
-    set(path, "permissions", result);
+    if !crate::context::with(|context| context.modes_unkept.load(Ordering::Relaxed)) {
+        set(path, "permissions", result);
+    }
 }
 
 /// The times of `path` were set, or not.
@@ -171,8 +173,9 @@ fn set(path: &Path, what: &str, result: io::Result<()>) {
 }
 
 /// The receiver starts on `dest`, which [`attribute_failed`] names files under.
-pub(crate) fn receiving(dest: &Path) {
+pub(crate) fn receiving(dest: &Path, modes_unkept: bool) {
     crate::context::with(|context| {
+        context.modes_unkept.store(modes_unkept, Ordering::Relaxed);
         *context.destination.lock().unwrap() = dest.to_path_buf();
         context.attributes_failed.store(false, Ordering::Relaxed);
     });

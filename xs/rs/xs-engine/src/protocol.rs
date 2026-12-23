@@ -691,6 +691,10 @@ pub struct Options {
     pub device_numbers: bool,
     /// The client wants the destination's missing parents made, and to be told (UX-U3).
     pub make_parents: bool,
+    /// The client wants a copy to fit the destination's disk (`extended::FIT_DISK`).
+    pub fit_disk: bool,
+    /// The receiver's: the destination is on such a disk.
+    pub plain_disk: Option<crate::device::Plain>,
     /// The client says when a copy will not fit (UX-U23).
     pub free_space: bool,
     /// Say which files go on from where an earlier run stopped.
@@ -826,6 +830,8 @@ impl Default for Options {
             keep_large: false,
             device_numbers: false,
             make_parents: false,
+            fit_disk: false,
+            plain_disk: None,
             free_space: false,
             announce_resumed: false,
             memory: 0,
@@ -848,6 +854,15 @@ const KEEP_LARGE_START: i64 = 8 << 20;
 pub(crate) const KEEP_LARGE_DIR: &[u8] = b".xs-partial";
 
 impl Options {
+    /// Whether the destination gets owners: `-o` alone says only that they are sent.
+    pub fn sets_owner(&self) -> bool {
+        self.owner && self.plain_disk.is_none()
+    }
+
+    pub fn sets_group(&self) -> bool {
+        self.group && self.plain_disk.is_none()
+    }
+
     /// Large files are kept because both ends do so by default, not by an option.
     pub(crate) fn keeps_large(&self) -> bool {
         self.extended & xs_wire::consts::extended::KEEP_LARGE != 0

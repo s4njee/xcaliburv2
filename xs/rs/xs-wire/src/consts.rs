@@ -130,6 +130,8 @@ pub mod msg_kind {
     /// xs only, with `extended::FREE_SPACE`: the code is the bytes free where the receiver
     /// writes, the text, in decimal, how many more than now the copy so far would take.
     pub const SPACE: u8 = 4;
+    /// xs only, with `extended::FIT_DISK`: the receiver's removable disk has everything.
+    pub const SYNCED: u8 = 5;
 }
 
 /// Feature bits (`PF_*`). The negotiated set is what both sides advertise.
@@ -279,6 +281,9 @@ pub mod extended {
     pub const FREE_SPACE: u64 = 1 << 7;
     /// The receiver makes the destination's missing parents, and says which (UX-U3).
     pub const MAKE_PARENTS: u64 = 1 << 8;
+    /// The receiver leaves out what a FAT or exFAT disk cannot keep, and says when a
+    /// removable disk has everything (UX-U14, UX-U15).
+    pub const FIT_DISK: u64 = 1 << 9;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.
