@@ -539,7 +539,7 @@ pub fn plocate_patterns(query: &Query) -> Vec<OsString> {
     let mut out: Vec<String> = Vec::new();
     for term in query.terms.iter().filter(|term| !term.negated) {
         match &term.test {
-            Test::Name(text) | Test::Path(text) => out.push(text.clone()),
+            Test::Name(text) | Test::Path(text) | Test::InNamed(text) => out.push(text.clone()),
             Test::Glob(glob) => out.extend(literal_runs(glob.glob().glob())),
             Test::Ext(list) if list.len() == 1 => out.push(format!(".{}", list[0])),
             _ => {}
@@ -704,7 +704,7 @@ pub fn spotlight_query(query: &Query) -> Option<String> {
                     parts.push(any.join(" || "));
                 }
             }
-            Test::Path(_) | Test::Hidden(_) => {}
+            Test::Path(_) | Test::InNamed(_) | Test::Below(_) | Test::Hidden(_) => {}
         }
     }
     (!parts.is_empty()).then(|| {

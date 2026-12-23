@@ -278,6 +278,7 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("ConfirmLocation", None),
     ("CancelLocation", None),
     ("CompleteLocation", None),
+    ("CompleteSearch", None),
     ("FocusNext", None),
     ("FocusPrevious", None),
     ("TabLeft", None),

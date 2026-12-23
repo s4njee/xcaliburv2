@@ -84,6 +84,7 @@ pub(crate) fn watch_wakes(cx: &mut App) {
 }
 mod sidebar;
 mod tags_ui;
+mod terms;
 mod tree_rows;
 mod views;
 #[cfg(target_os = "linux")]
@@ -178,6 +179,7 @@ actions!(
         ConfirmLocation,
         CancelLocation,
         CompleteLocation,
+        CompleteSearch,
         OpenTerminalHere,
         CopyPath,
         CopyFiles,
@@ -306,6 +308,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // Enter with a query searches below the folder (M7); with an empty field it goes to the
         // list, as Down does.
         KeyBinding::new("enter", SubmitSearch, search),
+        KeyBinding::new("tab", CompleteSearch, search),
         KeyBinding::new("enter", ConfirmLocation, loc),
         KeyBinding::new("escape", CancelLocation, loc),
         KeyBinding::new("tab", CompleteLocation, loc),
@@ -1084,6 +1087,8 @@ impl Shell {
                 if ev.query.is_empty() {
                     this.end_search(cx);
                 }
+                // The chips follow what is typed.
+                cx.notify();
                 return;
             }
             this.listing.set_filter(&ev.query);
@@ -4374,7 +4379,7 @@ impl Shell {
                         .into_any_element(),
                 ),
                 Tool::Search => Some(
-                    self.render_search(fit.search == header_fit::Search::Full, p, cx)
+                    self.render_search(fit.search == header_fit::Search::Full, focused, p, cx)
                         .w(px(fit.search.width(fit.icon_button_width)))
                         .into_any_element(),
                 ),
@@ -4540,7 +4545,7 @@ impl Shell {
                     .flex()
                     // The rest of the slot stays free for dragging the window.
                     .child(
-                        self.render_search(true, p, cx)
+                        self.render_search(true, focused, p, cx)
                             .flex_1()
                             // The search button isn't drawn meanwhile; its slot goes to the field.
                             .max_w(px(fit.breadcrumb
@@ -5107,12 +5112,30 @@ impl Shell {
 
     /// The search field with its trailing key hint (`SEARCH_HINT_INSET` keeps text clear of it).
     /// `hint`: room for the "Ctrl+F" hint beside the placeholder (the narrow field has none).
-    fn render_search(&self, hint: bool, p: Palette, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_search(
+        &self,
+        hint: bool,
+        focused: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let completions = focused.then(|| self.render_completions(p, cx)).flatten();
+        let field = self.render_search_field(hint, p, cx);
+        div()
+            .min_w_0()
+            .relative()
+            .child(field)
+            // Outside the field, whose round ends would cut it off.
+            .children(completions)
+    }
+
+    fn render_search_field(&self, hint: bool, p: Palette, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .min_w_0()
             // macOS: Finder's round-ended field.
             .when(p.mac, |d| d.rounded(p.corner(17.)).overflow_hidden())
             .on_mouse_down(MouseButton::Left, stop)
+            .on_action(cx.listener(Self::complete_search))
             .on_action(cx.listener(|this, _: &SubmitSearch, window, cx| {
                 let text = this.search.read(cx).query().to_owned();
                 if text.trim().is_empty() {
@@ -5301,7 +5324,9 @@ impl Shell {
         #[cfg(target_os = "macos")]
         let trash_bar = trash_bar.or_else(|| self.render_search_bar(p, cx));
         let trash_bar = self.render_draft_bar(p, cx).or(trash_bar);
-        let body = if old_trash.is_some() || trash_bar.is_some() {
+        // V12: the terms of what is typed or searched for.
+        let terms = self.render_terms(p, cx);
+        let body = if old_trash.is_some() || trash_bar.is_some() || terms.is_some() {
             div()
                 .flex()
                 .flex_col()
@@ -5309,6 +5334,7 @@ impl Shell {
                 .min_h_0()
                 .children(old_trash)
                 .children(trash_bar)
+                .children(terms)
                 .child(div().flex().flex_col().flex_1().min_h_0().child(body))
                 .into_any_element()
         } else {

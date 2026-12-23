@@ -144,6 +144,13 @@ impl Shell {
 
     /// The folder a search is saved with: `/` for This Mac.
     pub(super) fn saved_search_folder(&self, cx: &gpui::App) -> std::path::PathBuf {
+        // V12: where `in:` looks, or the saved search would look somewhere else.
+        if let Some(folder) = (self.searching.as_ref())
+            .and_then(|run| xx_search::Query::parse(&run.text, &xx_search::now()).ok())
+            .and_then(|query| query.below().map(std::path::Path::to_path_buf))
+        {
+            return folder;
+        }
         match self.scope(cx) {
             SearchScope::Folder => self.location.clone(),
             SearchScope::Mac if crate::words::MAC => std::path::PathBuf::from("/"),
@@ -319,7 +326,10 @@ impl Shell {
         } else if wide {
             xx_desktop::xdg::home()
         } else {
-            self.location.clone()
+            // `in:` with a path looks there, wherever this folder is.
+            query
+                .below()
+                .map_or_else(|| self.location.clone(), std::path::Path::to_path_buf)
         };
         self.run_search(
             text,

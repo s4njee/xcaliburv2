@@ -3,6 +3,7 @@
 pub mod engine;
 pub mod index;
 pub mod query;
+pub mod terms;
 
 pub use engine::{FileProbe, Hit, Options, Stats, search};
 pub use query::{Query, now};
