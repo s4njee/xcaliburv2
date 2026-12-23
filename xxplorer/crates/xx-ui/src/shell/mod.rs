@@ -41,6 +41,7 @@ pub(crate) use list_view::DraggedColumn;
 mod mutations;
 pub(crate) mod network;
 mod pairs;
+mod parent_row;
 mod paste_from;
 pub(crate) mod photo_import;
 mod preview;
@@ -487,6 +488,8 @@ pub struct Shell {
     view_fades: u64,
     /// B26: a zoom easing from the sizes it started at.
     zoom_motion: Option<ZoomMotion>,
+    /// The ".." row was clicked or reached with the arrows; see [`Shell::on_parent_row`].
+    parent_row: bool,
     /// Where the drag that sprang folders open started (and the history depth then).
     spring_origin: Option<(PathBuf, usize)>,
     /// Whether the search field has been in a rendered frame. mkit's `SearchField` panics if
@@ -662,6 +665,7 @@ impl Shell {
             slow_load: false,
             view_fades: 0,
             zoom_motion: None,
+            parent_row: false,
             spring_origin: None,
             search_mounted: std::cell::Cell::new(false),
             header_press: None,
@@ -1154,6 +1158,7 @@ impl Shell {
     fn load(&mut self, location: PathBuf, select: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.cancel.store(true, Ordering::Relaxed);
         self.scrollbar.cancel();
+        self.parent_row = false;
         // Going anywhere (or back to `~` itself) leaves My Computer.
         self.computer = None;
         self.gallery = None;
@@ -2215,6 +2220,10 @@ impl Shell {
     }
 
     fn open_selected(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_parent_row() {
+            self.go_up_selecting(cx);
+            return;
+        }
         let selected = self.listing.selected_entries();
         let mut folders = selected
             .iter()
@@ -2403,6 +2412,7 @@ impl Shell {
     }
 
     fn after_selection(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        self.parent_row = false;
         self.sync_groups(cx);
         if let Some(ix) = ix {
             self.scroll
@@ -2530,15 +2540,18 @@ impl Shell {
 
     fn move_cursor(&mut self, m: Move, extend: bool, cx: &mut Context<Self>) {
         let n = self.listing.len();
-        if n == 0 {
-            return;
-        }
         let mode = self.settings.mode;
         let cols = if mode == ViewMode::Icons {
             self.grid().cols.max(1) as isize
         } else {
             1
         };
+        if !extend && self.move_over_parent_row(m, cols as usize, cx) {
+            return;
+        }
+        if n == 0 {
+            return;
+        }
         let page = self.page_rows() as isize * cols;
         if let Some(lines) = self.lines() {
             let rows = match m {
@@ -4911,11 +4924,15 @@ impl Shell {
             // The bar above says why; nothing to list.
             div().flex_1().into_any_element()
         } else if self.listing.is_empty() && self.settings.mode != ViewMode::Columns {
-            self.render_empty(p, cx)
+            let empty = self.render_empty(p, cx);
+            self.below_parent_row(empty, p, cx)
         } else {
             match self.settings.mode {
                 ViewMode::List => self.render_list_view(p, window, cx),
-                ViewMode::Icons => self.render_icon_view(p, window, cx),
+                ViewMode::Icons => {
+                    let icons = self.render_icon_view(p, window, cx);
+                    self.below_parent_row(icons, p, cx)
+                }
                 ViewMode::Columns => self.render_column_view(p, cx),
                 ViewMode::Gallery => self.render_gallery_view(p, cx),
             }

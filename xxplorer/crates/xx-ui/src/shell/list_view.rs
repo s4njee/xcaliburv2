@@ -447,6 +447,7 @@ impl Shell {
             .flex()
             .flex_col()
             .child(header)
+            .children(self.render_parent_row(true, p, cx))
             .child(
                 div()
                     .id("list-area")
