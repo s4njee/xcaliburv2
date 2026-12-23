@@ -944,7 +944,7 @@ fn limit_self(limits: &Limits) -> Result<(), TaskError> {
 
 /// Runs in a child with no stdio connection to the fleet. The registry lock ensures the lease
 /// was committed before any tool starts. A new session can adopt it by its recorded identity.
-pub fn worker(agent: &Agent, lease: Lease) -> io::Result<()> {
+pub fn worker(mut agent: Agent, lease: Lease) -> io::Result<()> {
     let cancel = CancelToken::new();
     cancel.register_signals()?;
     setsid()?;
@@ -962,7 +962,9 @@ pub fn worker(agent: &Agent, lease: Lease) -> io::Result<()> {
         }
         cancel.set_paused(record.paused);
         record.ready = true;
-        Ok(limit_self(&registry.limits()?))
+        let limits = registry.limits()?;
+        agent.lp = limits.lp;
+        Ok(limit_self(&limits))
     })?;
     let folder = registry.task_folder(lease);
     let result = (|| {

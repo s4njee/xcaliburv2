@@ -22,6 +22,8 @@ pub struct Ctx<'a> {
     pub job: i64,
     /// BestSource's index of `source`, when it is not the shared source's: a piece's (G27).
     pub index: Option<&'a Path>,
+    /// This machine's `lp`, instead of the job's.
+    pub lp: Option<u8>,
 }
 
 impl Ctx<'_> {
@@ -252,11 +254,12 @@ pub fn encode(ctx: &Ctx, chunk: &Chunk, part: &Path) -> (Command, Command) {
         "-preset",
         &v.preset.to_string(),
     ]);
+    let lp = ctx.lp.unwrap_or(v.lp);
     ff.args([
         "-svtav1-params",
         &match &v.svt_av1_params {
-            Some(more) => format!("lp={}:{more}", v.lp),
-            None => format!("lp={}", v.lp),
+            Some(more) => format!("lp={lp}:{more}"),
+            None => format!("lp={lp}"),
         },
     ]);
     ff.args(["-pix_fmt", &d.pix_fmt]);
@@ -846,6 +849,7 @@ mod tests {
             layout: &layout,
             job: 7,
             index: None,
+            lp: None,
         };
         let chunk = &spec.decision.chunks[1];
         let (src, ff) = encode(
@@ -926,6 +930,7 @@ mod tests {
             layout: &layout,
             job: 7,
             index: None,
+            lp: None,
         };
         let (src, ff) = encode(&ctx, &spec.decision.chunks[0], Path::new("/p.mkv"));
         let src = argv(&src).join(" ");
@@ -996,6 +1001,7 @@ mod tests {
             layout: &layout,
             job: 7,
             index: None,
+            lp: None,
         };
         let (_, ff) = encode(&ctx, &spec.decision.chunks[0], Path::new("/p.mkv"));
         assert_eq!(
@@ -1051,6 +1057,7 @@ mod tests {
             layout: &layout,
             job: 7,
             index: None,
+            lp: None,
         };
         let a = argv(&audio(&ctx, Path::new("/a.mka"))).join(" ");
         assert!(a.contains("-map 0:a:0 -c:a:0 libopus -b:a:0 512k -vbr:a:0 on -compression_level:a:0 10 -mapping_family:a:0 1 -filter:a:0 aresample=out_chlayout=5.1"), "{a}");
@@ -1098,6 +1105,7 @@ mod tests {
             layout: &layout,
             job: 7,
             index: None,
+            lp: None,
         };
         assert!(!has_audio_task(&spec));
         let subs = BTreeMap::from([(0u32, Path::new("/0.srt")), (1, Path::new("/1.ass"))]);

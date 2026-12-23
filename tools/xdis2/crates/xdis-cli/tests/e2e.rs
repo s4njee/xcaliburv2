@@ -3993,6 +3993,33 @@ fn a_picture_is_scaled_and_denoised() {
     assert_eq!(made["streams"][0]["height"], 720);
 }
 
+/// G15.5: a machine has its own number of encoder threads.
+#[test]
+fn a_machine_has_its_own_encoder_threads() {
+    let f = FleetFixture::new();
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    // The first is `north`.
+    std::fs::write(
+        &f.hosts,
+        hosts.replacen("slots = 1\n", "slots = 1\nlp = 6\n", 1),
+    )
+    .unwrap();
+    let _daemon = f.daemon();
+    let ran = f.command(&["job", "run", "1"]).output().unwrap();
+    let told = || format!("{}{}", err(&ran), f.diagnostics());
+    assert_eq!(ran.status.code(), Some(0), "{}", told());
+    let log = f.fixture.log();
+    let encodes = || log.iter().filter(|line| line.contains(": encode"));
+    assert!(encodes().any(|line| line.starts_with("north")), "{log:?}");
+    for line in encodes() {
+        assert_eq!(
+            line.ends_with(" lp=6"),
+            line.starts_with("north"),
+            "{log:?}"
+        );
+    }
+}
+
 /// G21.5: a profile's own script filters the encoder's frames, and one that changes their number is
 /// refused before the start.
 #[test]

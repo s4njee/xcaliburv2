@@ -100,6 +100,8 @@ pub struct Agent {
     pub host: String,
     pub tools: ResolvedTools,
     pub layout: Layout,
+    /// The encoder's `lp` here, instead of the job's.
+    pub lp: Option<u8>,
 }
 
 impl Agent {
@@ -109,6 +111,7 @@ impl Agent {
             host: host.to_string(),
             tools,
             layout,
+            lp: None,
         })
     }
 
@@ -120,6 +123,7 @@ impl Agent {
             layout: &self.layout,
             job,
             index: None,
+            lp: self.lp,
         }
     }
 

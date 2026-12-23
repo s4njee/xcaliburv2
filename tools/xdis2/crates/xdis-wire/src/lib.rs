@@ -141,6 +141,9 @@ pub struct Limits {
     /// The most that all tasks together may use of the processor, in percent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu: Option<u8>,
+    /// The encoder's `lp` for tasks that start from now on, instead of the job's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lp: Option<u8>,
     /// Report the load of other programs ([`Others`]), and which of these run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub others: Option<Vec<String>>,

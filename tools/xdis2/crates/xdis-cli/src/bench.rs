@@ -321,6 +321,7 @@ impl<'a> Bench<'a> {
             layout: &layout,
             job: 0,
             index: None,
+            lp: None,
         };
         std::fs::create_dir_all(layout.source_dir(&plan.spec.source_key()))?;
         self.run(&mut commands::index(&ctx), |_| {})

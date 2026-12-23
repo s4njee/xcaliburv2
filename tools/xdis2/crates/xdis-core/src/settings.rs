@@ -155,6 +155,9 @@ impl Default for Video {
 }
 
 /// SVT-AV1 settings that have a field of their own here.
+/// SVT-AV1's levels of parallelism. They change the speed and the memory, not the made file
+/// (backlog.md G15.5).
+pub const LP: std::ops::RangeInclusive<u8> = 1..=6;
 const OWN_SVT_PARAMS: &[&str] = &["lp", "crf", "preset"];
 
 fn check_svt_params(params: &str) -> Result<(), String> {
@@ -190,7 +193,7 @@ impl Video {
         if !(0..=12).contains(&self.preset) {
             return Err(format!("video.preset must be 0–12, not {}", self.preset));
         }
-        if !(1..=6).contains(&self.lp) {
+        if !LP.contains(&self.lp) {
             return Err(format!("video.lp must be 1–6, not {}", self.lp));
         }
         if !(5..=600).contains(&self.chunk_seconds) {

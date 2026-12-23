@@ -384,6 +384,11 @@ xdis2 gives the machine less of its processor while it is over, and more again s
 `max_watts = 900` under `[fleet]` in `xdis2.toml`: the power goes where it makes the most frames. `xdis2 fleet` says
 when a machine has no sensor for a limit. This works best with the control group that `cpu=50%` uses (see below).
 
+## More or fewer encoder threads on a machine
+
+`lp = 5` in a machine's `[host.xdis]` entry replaces the profile's `video.lp` there, from 1 to 6, for chunks that start
+from then on. The made file is the same with every number. `xdis2 fleet tune` can tell what it did for the speed.
+
 ## Queue new files by themselves
 
 Name the folder in `xdis2.toml`, and where its files go:

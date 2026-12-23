@@ -87,7 +87,8 @@ impl Spec {
             self.source_id,
             v.crf,
             v.preset,
-            v.lp,
+            // The place of `lp`, which does not change the video: chunks with the usual 3 stay valid.
+            3,
             d.qtgmc,
             d.video_index,
             d.rate,

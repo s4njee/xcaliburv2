@@ -344,6 +344,7 @@ min_free_mib = 4500
                             # "fast" or "slow"; or set cpus to logical CPU IDs
 # bandwidth = "50M"          # the most that copies to it take a second, and those from it
 # cpu = "50%"               # the most that all tasks together use of the processor (G15.4)
+# lp = 5                    # the encoder's threads here, 1 to 6, instead of video.lp (G15.5)
 # max_temp = 85             # °C; the share of the processor goes down where it gets hotter (G17.3)
 # max_watts = 300           # the same for what it draws
 # yield = true              # tasks run at the lowest priority, so other programs go first

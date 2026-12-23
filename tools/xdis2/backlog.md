@@ -334,12 +334,17 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 - Tested with stand-ins for systemd (`a_machine_is_held_to_a_share_of_its_processor`). To do on a real machine: that
   the user's systemd passes the limit on, and that the average is within 5 points.
 
-**G15.5 Threads per encode.** P3 · S
+**G15.5 Threads per encode.** P3 · S · **done 2026-12-23**
 - `lp` (how many threads one encoder may use) is part of an episode's settings and of every chunk's key, so it is
   not a live control. A machine with many cores would like more, a small one fewer.
 - AC: first, measure whether the same chunk with `lp` 2, 3 and 4 gives identical files.
 - AC: only if it does, take `lp` out of the key and let each machine have its own. If not, write that down here and
   close the story.
+- Measured 2026-12-23 with SVT-AV1 4.2.0 on a Mac (arm64), on 240 made frames of 1280x720 with noise (72 for preset
+  2): `lp` 1, 2, 3, 4 and 6 give the same packets, byte for byte, at presets 2, 4 and 6, with film grain, and with
+  `tune=0` and variance boost. Not measured: x86-64, 4K, and real film.
+- Done: `lp` is out of the key, in a way that keeps the chunks of jobs with the usual 3. `lp = 5` in a machine's
+  hosts.toml entry replaces `video.lp` there. Test: `a_machine_has_its_own_encoder_threads`.
 
 ---
 

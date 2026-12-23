@@ -16,6 +16,8 @@ use x_time::jiff::{Zoned, tz::TimeZone};
 use xdis_store::HostRow;
 use xdis_wire::{AgentFacts, AgentReply, AgentRequest, AgentStats, Limits, VERSION};
 
+use xdis_core::settings::LP;
+
 use crate::{
     busy, deploy, heat,
     schedule::{self, Levels, Window},
@@ -46,6 +48,8 @@ pub(crate) struct Options {
     cores: Option<Cores>,
     #[serde(rename = "yield")]
     yields: bool,
+    /// The encoder's `lp` on this machine, instead of the profile's (G15.5).
+    lp: Option<u8>,
     /// The most that tasks may use of the processor, such as `50` or `"50%"`.
     cpu: Option<Percent>,
     /// In °C and watts: the share of the processor goes down where there is more (G17.3).
@@ -115,6 +119,7 @@ pub(crate) struct Target {
     pub cores: Option<Choice>,
     /// Tasks run at the lowest priority, so that other programs go first.
     pub yields: bool,
+    pub lp: Option<u8>,
     /// In percent of the processor, or no limit.
     pub cpu: Option<u8>,
     pub scratch_floor: u64,
@@ -238,6 +243,7 @@ impl Target {
         if live {
             limits.yields = row.yields.unwrap_or(self.yields);
             limits.cpu = self.cpu(row);
+            limits.lp = self.lp;
             limits.others = self.busy.as_ref().map(|rule| rule.programs.clone());
             limits.choice = self.cores.map(|choice| choice.to_string());
             if let Some(cores) = &row.cores {
@@ -516,6 +522,11 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
         "{}: max_temp is 30 to 120 °C, and max_watts more than 0",
         host.name
     );
+    ensure!(
+        options.lp.is_none_or(|lp| LP.contains(&lp)),
+        "{}: xdis lp is 1 to 6",
+        host.name
+    );
     let cpu = options
         .cpu
         .map(Percent::number)
@@ -552,6 +563,7 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
         rules: Default::default(),
         busy,
         others: Default::default(),
+        lp: options.lp,
         most: heat::Limits {
             max_temp: options.max_temp.map(f64::from),
             max_watts: options.max_watts.map(f64::from),

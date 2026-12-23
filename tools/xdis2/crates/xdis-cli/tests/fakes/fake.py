@@ -267,7 +267,8 @@ def ffmpeg(args):
 def encode(args, out):
     stream = y4m(sys.stdin.buffer.read())
     part = Path(out)
-    log(f"encode {part.name} job={part.parent.parent.name}")
+    threads = value(args, "-svtav1-params").split(":")[0]
+    log(f"encode {part.name} job={part.parent.parent.name}" + ("" if threads == "lp=3" else f" {threads}"))
     fail = os.environ.get("XDIS2_FAKE_FAIL")
     if fail and fail in out:
         die("[libsvtav1] broken frame")

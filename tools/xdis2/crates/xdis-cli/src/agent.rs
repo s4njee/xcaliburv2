@@ -140,7 +140,7 @@ pub(crate) fn worker(env: &Env, args: WorkerArgs) -> Result<i32> {
     let tools = ResolvedTools::with_runtime(&env.config.tools, args.runtime_dir);
     let agent = Agent::new(&args.host, tools, Layout::new(&args.scratch))?;
     service::worker(
-        &agent,
+        agent,
         Lease {
             job: args.job,
             task: args.task,
