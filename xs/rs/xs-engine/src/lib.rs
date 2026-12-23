@@ -2297,10 +2297,11 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         // rsync cannot say which build it is.
         cli.fallback = Some(false);
     }
-    if cli.watch_child || cli.mirror || cli.options.trash_request.is_some() {
+    if cli.watch_child || cli.mirror || cli.chosen || cli.options.trash_request.is_some() {
         // rsync knows neither --watch nor a run of only some directories: a watch's run
         // fails instead, and its first run says how to install xs on the peer. Nor does
-        // it have xs mirror's guards or a trash folder.
+        // it have xs mirror's guards or a trash folder. And without --only, --gitignore and
+        // the like it would copy, and delete, more than was asked for.
         cli.fallback = Some(false);
     }
     let list_only = cli.options.list_only;
