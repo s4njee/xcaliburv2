@@ -749,14 +749,7 @@ impl Coordinator {
         let surplus = chunks.len().checked_sub(usize::from(row.slots))?;
         let mut left: Vec<f64> = chunks
             .iter()
-            .filter_map(|task| {
-                if task.state == TaskState::Returned {
-                    return Some(0.0);
-                }
-                let progress = self.progress.get(&lease_of(task))?;
-                let frames = task.frames?.saturating_sub(progress.frames);
-                (progress.fps > 0.0).then(|| frames as f64 / progress.fps)
-            })
+            .filter_map(|task| self.seconds_left(task))
             .collect();
         left.sort_by(f64::total_cmp);
         let last = left.get(surplus.checked_sub(1)?)?;

@@ -845,6 +845,41 @@ fn a_report_has_what_was_added_up_and_what_failed() {
 }
 
 #[test]
+fn speeds_come_from_like_chunks_and_enough_copies() {
+    let (_dir, mut s) = store();
+    let t = s.add_title("T", "q", None).unwrap();
+    let first = s.add_job(t, &spec("/o/1.mkv"), "1", "v").unwrap().id();
+    let second = s.add_job(t, &spec("/o/2.mkv"), "2", "v").unwrap().id();
+    let mut small = spec("/o/3.mkv");
+    small.decision.height += 100;
+    let third = s.add_job(t, &small, "3", "v").unwrap().id();
+    s.ensure_tasks(first, &[encode(0)]).unwrap();
+    let task = s.tasks(first).unwrap()[0].id;
+    let epoch = s.lease(task, "north").unwrap();
+    s.started(task, epoch).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    s.returned(task, epoch, None).unwrap();
+    s.verified(task, epoch).unwrap();
+    let speed = s.chunk_speed("north", first).unwrap().unwrap();
+    assert!(speed > 0.0 && speed <= 2500.0, "{speed}");
+    assert_eq!(s.chunk_speed("north", second).unwrap(), Some(speed));
+    assert_eq!(s.chunk_speed("north", third).unwrap(), None);
+    assert_eq!(s.chunk_speed("south", first).unwrap(), None);
+
+    let copied = |job, ms, amount| Usage {
+        job,
+        host: "north".into(),
+        what: Used::In,
+        ms,
+        amount,
+    };
+    s.add_usage(&[copied(first, 1, 1000)]).unwrap();
+    assert_eq!(s.copy_rate("north").unwrap(), None);
+    s.add_usage(&[copied(second, 2000, 100 << 20)]).unwrap();
+    assert_eq!(s.copy_rate("north").unwrap(), Some((50 << 20) as f64));
+}
+
+#[test]
 fn an_episode_much_larger_than_the_others_is_found() {
     let (_dir, mut s) = store();
     let t = s.add_title("T", "q", None).unwrap();

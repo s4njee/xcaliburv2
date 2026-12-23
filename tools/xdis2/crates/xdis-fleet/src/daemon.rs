@@ -46,6 +46,7 @@ mod notifications;
 mod peers;
 mod pieces;
 mod publishing;
+mod speeds;
 mod usage;
 
 pub(crate) use indexes::install as install_index;
@@ -151,6 +152,7 @@ struct Coordinator {
     /// Pieces of sources for hosts that take them (G27), by encode task.
     pieces: BTreeMap<i64, pieces::Piece>,
     piece_retry: HashMap<usize, Instant>,
+    speeds: speeds::Speeds,
     /// Why hosts that accept work have free slots, by name.
     idle: BTreeMap<String, String>,
     daily: backup::Daily,
@@ -266,6 +268,7 @@ pub fn run(options: Options) -> Result<()> {
         transfer,
         pieces: BTreeMap::new(),
         piece_retry: HashMap::new(),
+        speeds: speeds::Speeds::default(),
         idle: BTreeMap::new(),
         daily: backup::Daily::default(),
         concerns: concerns::Concerns::default(),
@@ -1997,12 +2000,12 @@ impl Coordinator {
             {
                 data.insert(String::new(), SourceState::Staging);
             }
-            let busy = self
+            let running: Vec<_> = self
                 .store
                 .active_on(name)?
-                .iter()
-                .filter(|t| t.kind == TaskKind::Encode)
-                .count();
+                .into_iter()
+                .filter(|task| task.kind == TaskKind::Encode)
+                .collect();
             let mut tools = BTreeSet::new();
             if let Some(facts) = &host.facts {
                 tools.extend(facts.tools.iter().cloned());
@@ -2024,7 +2027,12 @@ impl Coordinator {
                     && !host.paused
                     && self.compatible(index).is_none(),
                 slots: settings.slots,
-                running_slots: u16::try_from(busy).unwrap_or(u16::MAX),
+                running_slots: u16::try_from(running.len()).unwrap_or(u16::MAX),
+                busy: running
+                    .iter()
+                    .filter_map(|task| self.seconds_left(task))
+                    .collect(),
+                copy_rate: self.speeds.copies(index),
                 memory: sched::Memory {
                     free_mib: host.stats.mem_available_mib,
                     floor_mib: settings.min_free_mib,
@@ -2096,6 +2104,7 @@ impl Coordinator {
                         && retry_at.is_none_or(|at| at <= now_ms()),
                     cost,
                     memory_mib: memory,
+                    frames: row.frames.unwrap_or_default(),
                     estimate_ms: 5_000,
                     tools: std::iter::once(version)
                         .chain(additional_tools.iter().map(|s| (*s).to_owned()))
@@ -2154,6 +2163,8 @@ impl Coordinator {
                 pieces: job.spec.settings.video.schedule == Schedule::Chunks
                     && xdis_core::piece::refused(&job.spec.decision).is_none()
                     && !whole_only.contains_key(&job.id),
+                source_bytes: job.spec.source_id.size,
+                fps: self.speeds.chunks(job.id),
                 tasks,
             });
         }
@@ -2215,6 +2226,7 @@ impl Coordinator {
         let mut sources = self.store.sources()?;
         self.evict_sources(&mut sources)?;
         let capability_failures = self.store.capability_failures()?;
+        self.measure_speeds(&jobs)?;
         let mut snapshot = self.scheduler(&jobs, &sources, &capability_failures)?;
         self.fail_unrunnable_jobs(&mut snapshot, &sources, &capability_failures)?;
         self.idle = snapshot

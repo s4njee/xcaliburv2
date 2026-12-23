@@ -211,6 +211,48 @@ impl Store {
             .collect()
     }
 
+    /// Frames a second of one slot of `host` with its last chunks of `job`, or else of jobs with
+    /// the same picture size and encoder settings. The middle of up to eight.
+    pub fn chunk_speed(&self, host: &str, job: i64) -> Result<Option<f64>> {
+        let speeds = |others: bool| -> Result<Vec<f64>> {
+            let like = if others {
+                "k.job IN (SELECT a.id FROM jobs a JOIN jobs b ON b.id = ?2
+                    WHERE a.spec ->> '$.decision.height' = b.spec ->> '$.decision.height'
+                        AND a.spec -> '$.settings.video' = b.spec -> '$.settings.video')"
+            } else {
+                "k.job = ?2"
+            };
+            let mut query = self.conn.prepare_cached(&format!(
+                "SELECT k.frames * 1000.0 / (k.ended_ms - k.started_ms) FROM tasks k
+                 WHERE k.host = ?1 AND {like} AND k.kind = 'encode' AND k.state = 'verified'
+                    AND k.ended_ms > k.started_ms AND k.frames > 0
+                 ORDER BY k.ended_ms DESC LIMIT 8"
+            ))?;
+            let rows = query.query_map(params![host, job], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
+        let mut found = speeds(false)?;
+        if found.is_empty() {
+            found = speeds(true)?;
+        }
+        found.sort_by(f64::total_cmp);
+        Ok(found.get(found.len() / 2).copied())
+    }
+
+    /// Bytes a second of the last copies to `host`, from the last jobs that had enough of them to
+    /// say something.
+    pub fn copy_rate(&self, host: &str) -> Result<Option<f64>> {
+        let (ms, bytes): (i64, i64) = self.conn.query_row(
+            "SELECT COALESCE(SUM(ms), 0), COALESCE(SUM(amount), 0) FROM (
+                SELECT ms, amount FROM usage
+                WHERE host = ?1 AND what = 'in' AND ms > 0 AND amount >= 64 << 20
+                ORDER BY job DESC LIMIT 8)",
+            [host],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((ms > 0).then(|| bytes as f64 * 1000.0 / ms as f64))
+    }
+
     /// The chunks that were encoded since `since_ms`, the oldest first.
     pub fn encoded_since(&self, since_ms: i64) -> Result<Vec<Encoded>> {
         let mut query = self.conn.prepare(

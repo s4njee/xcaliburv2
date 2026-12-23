@@ -214,7 +214,7 @@ xdis2 fleet add workstation3 --slots 4
   `a_removed_host_finishes_its_chunk_and_is_cleaned`, `a_host_removed_now_gives_its_chunk_back_at_once`,
   `a_host_that_is_away_is_cleaned_when_it_returns`, `cleaning_removes_only_what_xdis2_made`.
 
-**G13.5 Machines that come and go.** P2 · S · **first AC done 2026-12-23**, the second waits for G25.1
+**G13.5 Machines that come and go.** P2 · S · **done 2026-12-23**
 *As the owner of a gaming PC or a laptop, I want it to help when it is on, and not to hear about it when it is off.*
 - AC: `optional = true`: no notification when it goes offline, and a quiet line in the monitor.
 - AC: sources are copied to it only when the work left is worth the copy (G25.1).
@@ -652,12 +652,17 @@ would do before.
 
 **P2 · M.** Measure first: G24.1 shows where the time goes. Close a story here if it would win less than 3%.
 
-**G25.1 Copy only what is worth it.** P2 · M
+**G25.1 Copy only what is worth it.** P2 · M · **built** 2026-12-23, not measured
 - AC: a slow or distant machine gets a source only if it will finish chunks of it before the others are done.
+- Built: it goes by the speeds of the machine's last chunks and copies, and by what the others still have to do before.
+  A machine that has not encoded or copied anything yet gets the source. Test: `a_source_goes_only_where_it_helps`,
+  in the scheduler. What it wins on a real fleet is not known.
 
-**G25.2 The last chunks of a queue.** P2 · S
+**G25.2 The last chunks of a queue.** P2 · S · **built** 2026-12-23, not measured
 - AC: at the very end, a chunk does not go to a slow machine if a fast one would finish it sooner after its current
   one. While other episodes are open this changes nothing.
+- Built: a machine leaves the chunks alone when the others are done with all that is left before it would finish one,
+  by a tenth and half a minute at least. `xdis2 fleet` then says why it is idle. Test: `the_last_chunks_do_not_go_to_a_slow_host`.
 
 **G25.3 Copy from worker to worker.** P3 · M
 - AC: the second worker can take a source from the first, so that the coordinator's link is not used twice. Checked
