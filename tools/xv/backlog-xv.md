@@ -357,6 +357,10 @@ As a viewer, one shortcut opens a small menu: mode, display, scaling, audio devi
 only, send file, disconnect.
 - **Done when:** every item has a keyboard shortcut and a `config.toml` key. The menu adds no
   setting that has neither.
+- **Status (2026-12-23) · Built, except "send file"; not seen in a live session.** The menu also shows
+  the connection, types the clipboard and saves a replay. Sending a file waits for BL-209. Switching
+  displays (plan.md XV-803) starts the stream again on the same connection. Tests cover the choice
+  of display, the scaling and the menu, but not a switch on a server with several monitors.
 
 **C5.4 · A tray item on the server.**
 As a server owner, a tray or menu-bar item shows sharing state, who is connected and in which

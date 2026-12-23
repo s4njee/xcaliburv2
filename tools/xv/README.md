@@ -297,6 +297,7 @@ xv HOST                   view and control HOST: an address, host:port, saved na
   --resize-remote         request a virtual display sized to the viewer
   --view-only             send no keyboard or mouse input
   --fullscreen            start fullscreen
+  --scaling fit|fill|actual   how the picture fits the window
   --display N|all         which of the server's displays to show
   --displays match        recreate the viewer's monitors on a KDE server
   --no-audio              do not request audio
@@ -558,6 +559,9 @@ remote desktop's own shortcuts:
 | Ctrl+Alt+Shift+F | Toggle fullscreen |
 | Ctrl+Alt+Shift+V | Toggle view only |
 | Ctrl+Alt+Shift+M | Mute |
+| Ctrl+Alt+Shift+1 to 9, 0 | Show that display of the server, or all of them |
+| Ctrl+Alt+Shift+Z | Fit the picture to the window, fill the window with it, or show it pixel for pixel |
+| Ctrl+Alt+Shift+U | Play sound on the next output device |
 | Ctrl+Alt+Shift+S | Show the connection's numbers and a graph of the last 5 seconds of frames |
 | Ctrl+Alt+Shift+I | Save the last 30 seconds, with `--instant-replay` |
 | Ctrl+Alt+Shift+T | Type the clipboard's text on the server, for prompts that take no paste |
@@ -585,8 +589,14 @@ the viewer `control` and `gamepad` with `xv server allow DEVICE control gamepad`
 
 In the window or on the KMS console, hold Guide, press Start, and keep both
 buttons down for half a second to open the session menu. Use the D-pad to
-highlight Resume or Disconnect, A to select, and B to resume. The window also
-accepts the arrow keys, Enter, and Escape while the menu is open.
+move, A to select, and B to resume. The window also
+accepts the arrow keys, Enter, and Escape while the menu is open. In the window the
+menu holds the actions above with their shortcuts. On the KMS console it has Resume
+and Disconnect.
+
+These keys set how a session starts, under `[viewer]` or a host: `mode`, `display`,
+`scaling` ("fit", "fill" or "actual"), `audio_device`, `audio`, `view_only`,
+`fullscreen` and `instant_replay`.
 
 Set the shortcut in `config.toml`. The first button is reserved for the menu.
 You can set these keys in `[viewer]`, the launch mode, or a host profile.

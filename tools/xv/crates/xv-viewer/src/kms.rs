@@ -137,13 +137,14 @@ impl Viewer {
                         redraw = true;
                     }
                     Change::Redraw => redraw = true,
-                    Change::None => {}
+                    // Not offered here.
+                    Change::Do(_) | Change::None => {}
                 }
             }
             if redraw {
                 if menu.open {
                     self.display
-                        .show_menu(&menu::image(menu.quit_selected, menu.rate_prompt))?;
+                        .show_menu(&menu::image(menu.selected == 1, menu.rate_prompt))?;
                 } else {
                     self.display.hide_menu()?;
                 }

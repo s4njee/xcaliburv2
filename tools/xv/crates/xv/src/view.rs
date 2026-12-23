@@ -37,6 +37,7 @@ pub struct Options {
     pub clipboard_background: bool,
     pub hooks: Option<crate::hooks::Hooks>,
     pub other_presentation: Option<xv_viewer::PresentationProfile>,
+    pub scaling: xv_viewer::render::Scaling,
     pub vsync: Option<xv_viewer::render::Vsync>,
     pub display: Option<String>,
     pub match_displays: bool,
@@ -109,6 +110,7 @@ impl Options {
         Self {
             mode: profile.mode,
             vsync: flags.vsync,
+            scaling: flags.scaling.or(defaults.scaling).unwrap_or_default(),
             immediate: defaults.immediate.unwrap_or(false),
             gamepads: defaults.gamepads.unwrap_or(false),
             menu_buttons: defaults.menu_buttons,
@@ -1378,6 +1380,7 @@ fn window_options(
             .map_err(|e| fail(Code::Usage, e.to_string()))?,
         other_presentation: opts.other_presentation,
         vsync: opts.vsync,
+        scaling: opts.scaling,
         tone_map: opts.tone_map,
         fit_to_stream: opts.resize_remote,
         frames: opts.frames,
@@ -1422,7 +1425,7 @@ fn supervised<S: MediaSink, T>(
         request,
         profile,
         display,
-        plan,
+        mut plan,
         mut connection,
     } = session;
     let info = client
@@ -1467,13 +1470,14 @@ fn supervised<S: MediaSink, T>(
     }
     let link = Link::new(client, info, true);
     link.set_path(connection.path.clone());
+    link.set_display(opts.display.clone().unwrap_or_else(|| "main".into()));
     link.set_play(opts.mode == crate::config::Mode::Play);
     link.set_frame_rate_prompt_available(!opts.headless);
     let done = Arc::new(AtomicBool::new(false));
     let supervisor = {
         let (link, done) = (link.clone(), done.clone());
         std::thread::spawn(move || {
-            reconnect::supervise(&link, &plan, &make_sink, &mut connection, &done);
+            reconnect::supervise(&link, &mut plan, &make_sink, &mut connection, &done);
             connection
         })
     };

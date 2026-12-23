@@ -115,7 +115,7 @@ pub struct Config {
     pub modes: ModeProfiles,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     #[default]
@@ -192,6 +192,8 @@ impl KeyMap {
 #[derive(Debug, Default, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ViewerDefaults {
+    /// The profile to start with. Not for [modes.work] or [modes.play].
+    pub mode: Option<Mode>,
     /// App to start when selecting the host itself in the launcher.
     pub launch_app: Option<String>,
     /// A display number, or "all".
@@ -206,6 +208,8 @@ pub struct ViewerDefaults {
     /// Part of an output device's name; `--audio-device list` shows them.
     pub audio_device: Option<String>,
     pub fullscreen: Option<bool>,
+    /// How the picture fits the window.
+    pub scaling: Option<xv_viewer::render::Scaling>,
     /// Prefer immediate presentation when supported by the GPU and display.
     pub immediate: Option<bool>,
     /// Minimum adaptive audio buffer, in milliseconds.
@@ -264,26 +268,32 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(text)
+        let config: Self = toml::from_str(text)?;
+        if config.modes.work.mode.is_some() || config.modes.play.mode.is_some() {
+            return Err(serde::de::Error::custom(
+                "mode goes in [viewer] or [hosts.NAME], not in [modes]",
+            ));
+        }
+        Ok(config)
     }
 
     /// A host can override its chosen mode, which in turn overrides general viewer settings.
     pub fn viewer_profile(&self, host: &str, mode: Option<Mode>) -> ViewerProfile {
-        let mut sources = BTreeMap::from([(
-            "mode",
-            if mode.is_some() {
-                "command line".into()
-            } else {
-                "built-in default".into()
-            },
-        )]);
-        let mode = mode.unwrap_or_default();
+        let host_section = format!("[hosts.{host}]");
+        let (mode, source) = [
+            (mode, "command line"),
+            (self.hosts.get(host).and_then(|h| h.mode), &host_section),
+            (self.viewer.mode, "[viewer]"),
+        ]
+        .into_iter()
+        .find_map(|(mode, source)| Some((mode?, source)))
+        .unwrap_or((Mode::default(), "built-in default"));
+        let mut sources = BTreeMap::from([("mode", source.to_string())]);
         let play = mode == Mode::Play;
         let named = match mode {
             Mode::Work => &self.modes.work,
             Mode::Play => &self.modes.play,
         };
-        let host_section = format!("[hosts.{host}]");
         let mode_section = format!("[modes.{}]", mode.name());
         let fallback = format!("built-in {} profile", mode.name());
         let layers = [
@@ -306,7 +316,9 @@ impl Config {
             }};
         }
         let settings = ViewerDefaults {
+            mode: Some(mode),
             launch_app: resolve!(launch_app, None),
+            scaling: resolve!(scaling, None),
             display: resolve!(display, None),
             codec: resolve!(codec, Some("auto".into())),
             bit_depth: resolve!(bit_depth, Some(8)),
@@ -340,6 +352,27 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_can_start_in_play_mode() {
+        let config = Config::parse(
+            "[viewer]\nscaling = \"fill\"\n[hosts.tower]\nmode = \"play\"\nscaling = \"actual\"",
+        )
+        .unwrap();
+        let tower = config.viewer_profile("tower", None);
+        assert_eq!(tower.mode, Mode::Play);
+        assert_eq!(tower.sources["mode"], "[hosts.tower]");
+        assert_eq!(
+            tower.settings.scaling,
+            Some(xv_viewer::render::Scaling::Actual)
+        );
+        assert_eq!(
+            config.viewer_profile("tower", Some(Mode::Work)).mode,
+            Mode::Work
+        );
+        assert_eq!(config.viewer_profile("desk", None).mode, Mode::Work);
+        assert!(Config::parse("[modes.play]\nmode = \"work\"").is_err());
+    }
 
     #[test]
     fn missing_file_is_empty_config() {

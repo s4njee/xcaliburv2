@@ -192,6 +192,8 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
     crop: Option<[f32; 4]>,
+    scaling: Scaling,
+    luminance: HdrLuminance,
     planes: Option<Planes>,
     menu: Option<Planes>,
     menu_visible: bool,
@@ -298,6 +300,48 @@ fn open_gpu(window: Arc<Window>, hdr: bool) -> Result<(wgpu::Surface<'static>, w
     }))
     .context("no GPU adapter can draw this window")?;
     Ok((surface, adapter))
+}
+
+/// How the picture fits a window of another size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scaling {
+    /// All of it, with bars where the shapes differ.
+    #[default]
+    Fit,
+    /// No bars: the edges that do not fit are cut off.
+    Fill,
+    /// One pixel for each pixel, centred.
+    Actual,
+}
+
+impl Scaling {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fit => "fit",
+            Self::Fill => "fill",
+            Self::Actual => "actual",
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Fit => Self::Fill,
+            Self::Fill => Self::Actual,
+            Self::Actual => Self::Fit,
+        }
+    }
+}
+
+impl FromStr for Scaling {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        [Self::Fit, Self::Fill, Self::Actual]
+            .into_iter()
+            .find(|scaling| scaling.name() == value)
+            .ok_or("expected fit, fill or actual")
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -726,6 +770,8 @@ impl Renderer {
             sampler,
             params,
             crop: None,
+            scaling: Scaling::default(),
+            luminance: HdrLuminance::default(),
             planes: None,
             menu: None,
             menu_visible: false,
@@ -754,32 +800,55 @@ impl Renderer {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
+        self.write_params();
     }
 
     /// The rectangle the picture fills, in window pixels: `(x, y, w, h)`.
     pub fn video_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        Some(self.placement()?.0)
+    }
+
+    /// [`Self::video_rect`], and the part of the picture in it: `[x, y, w, h]` from 0 to 1. On a
+    /// tile of several monitors that is the whole tile.
+    pub(crate) fn placement(&self) -> Option<Placement> {
         let planes = self.planes.as_ref()?;
+        let window = (self.config.width, self.config.height);
         if self.crop.is_some() {
-            Some((
-                0.0,
-                0.0,
-                self.config.width as f32,
-                self.config.height as f32,
-            ))
-        } else {
-            Some(fit(planes.size, (self.config.width, self.config.height)))
+            let rect = (0.0, 0.0, window.0 as f32, window.1 as f32);
+            return Some((rect, WHOLE));
         }
+        Some(place(planes.size, window, self.scaling))
+    }
+
+    pub(crate) fn set_scaling(&mut self, scaling: Scaling) {
+        self.scaling = scaling;
+        self.write_params();
+    }
+
+    fn write_params(&self) {
+        let Some((planes, (_, visible))) = self.planes.as_ref().zip(self.placement()) else {
+            return;
+        };
+        set_params(
+            &self.queue,
+            &self.params,
+            planes.layout,
+            self.config.format,
+            self.crop.unwrap_or(visible),
+            self.output,
+            self.luminance,
+        );
     }
 
     pub(crate) fn set_crop(&mut self, crop: [f32; 4]) {
         self.crop = Some(crop);
     }
 
-    pub(crate) fn set_menu(&mut self, image: Option<&[u8]>) {
+    pub(crate) fn set_menu(&mut self, image: Option<((u32, u32), &[u8])>) {
         self.menu_visible = image.is_some();
-        let Some(image) = image else { return };
-        if self.menu.is_none() {
-            self.menu = Some(self.drawn_planes(2, crate::menu::SIZE));
+        let Some((size, image)) = image else { return };
+        if self.menu.as_ref().is_none_or(|p| p.size != size) {
+            self.menu = Some(self.drawn_planes(2, size));
         }
         write_plane(&self.queue, &self.menu.as_ref().unwrap().textures[0], image);
     }
@@ -860,15 +929,8 @@ impl Renderer {
         }
         let planes = self.planes.as_ref().unwrap();
         upload_planes(&self.queue, planes, picture);
-        set_params(
-            &self.queue,
-            &self.params,
-            picture.layout,
-            self.config.format,
-            self.crop.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-            self.output,
-            picture.hdr_luminance,
-        );
+        self.luminance = picture.hdr_luminance;
+        self.write_params();
     }
 
     /// Draws the current picture (or black). False when the surface needs another try.
@@ -939,6 +1001,33 @@ impl Renderer {
     }
 }
 
+const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+type Placement = ((f32, f32, f32, f32), [f32; 4]);
+
+/// Where `video` goes in `window`, and which part of it shows.
+fn place(video: (u32, u32), window: (u32, u32), scaling: Scaling) -> Placement {
+    let ratio = |video: u32, window: u32| window.max(1) as f32 / video.max(1) as f32;
+    let scale = match scaling {
+        Scaling::Fit => return (fit(video, window), WHOLE),
+        Scaling::Fill => ratio(video.0, window.0).max(ratio(video.1, window.1)),
+        Scaling::Actual => 1.0,
+    };
+    // One axis: start and length in the window, then in the picture.
+    let axis = |video: u32, window: u32| {
+        let (size, window) = ((video.max(1) as f32 * scale).round(), window.max(1) as f32);
+        if size <= window {
+            (((window - size) / 2.0).floor(), size, 0.0, 1.0)
+        } else {
+            // Whole pixels, so that actual size stays sharp.
+            let cut = ((size - window) / 2.0).floor();
+            (0.0, window, cut / size, window / size)
+        }
+    };
+    let (x, w, left, across) = axis(video.0, window.0);
+    let (y, h, top, down) = axis(video.1, window.1);
+    ((x, y, w, h), [left, top, across, down])
+}
+
 /// `video` fitted inside `window`, centred: `(x, y, w, h)`.
 pub fn fit(video: (u32, u32), window: (u32, u32)) -> (f32, f32, f32, f32) {
     let (vw, vh) = (video.0.max(1) as f32, video.1.max(1) as f32);
@@ -950,7 +1039,22 @@ pub fn fit(video: (u32, u32), window: (u32, u32)) -> (f32, f32, f32, f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Vsync, fit, select_present_mode};
+    use super::{Scaling, Vsync, WHOLE, fit, place, select_present_mode};
+
+    #[test]
+    fn filling_and_actual_size_cut_the_edges_evenly() {
+        assert_eq!(
+            place((1920, 1080), (1000, 1000), Scaling::Fit),
+            ((0.0, 218.0, 1000.0, 563.0), WHOLE)
+        );
+        let (rect, [x, y, w, h]) = place((2000, 1000), (1000, 1000), Scaling::Fill);
+        assert_eq!(rect, (0.0, 0.0, 1000.0, 1000.0));
+        assert_eq!([x, y, w, h], [0.25, 0.0, 0.5, 1.0]);
+        // Smaller than the window one way, larger the other.
+        let (rect, part) = place((800, 2000), (1000, 1000), Scaling::Actual);
+        assert_eq!(rect, (100.0, 0.0, 800.0, 1000.0));
+        assert_eq!(part, [0.0, 0.25, 1.0, 0.5]);
+    }
 
     #[test]
     fn explicit_sync_overrides_the_profile_and_respects_surface_support() {

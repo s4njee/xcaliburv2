@@ -83,6 +83,7 @@ pub struct Options {
     pub menu_shortcut: MenuShortcut,
     pub other_presentation: Option<PresentationProfile>,
     pub vsync: Option<render::Vsync>,
+    pub scaling: render::Scaling,
     pub tone_map: bool,
     pub fit_to_stream: bool,
     /// Close after presenting this many frames (tests and soak runs).
@@ -128,6 +129,23 @@ pub struct Link {
     session: Mutex<session::Session>,
     /// The route in words, for the overlay (BL-210).
     path: Mutex<String>,
+    display: Mutex<DisplaySwitch>,
+    notice: Mutex<Option<String>>,
+}
+
+/// Another display to show, for the supervisor to switch to (plan.md XV-803).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayChoice {
+    Next,
+    /// As `--display` numbers them, from 1.
+    Number(usize),
+    All,
+}
+
+#[derive(Default)]
+struct DisplaySwitch {
+    wanted: Option<DisplayChoice>,
+    showing: String,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -160,10 +178,32 @@ impl Link {
             bandwidth_choice: Mutex::default(),
             session: Mutex::default(),
             path: Mutex::default(),
+            display: Mutex::default(),
+            notice: Mutex::default(),
         })
     }
     pub fn set_path(&self, path: String) {
         *self.path.lock().unwrap() = path;
+    }
+    pub(crate) fn choose_display(&self, choice: DisplayChoice) {
+        self.display.lock().unwrap().wanted = Some(choice);
+    }
+    pub fn take_display_choice(&self) -> Option<DisplayChoice> {
+        self.display.lock().unwrap().wanted.take()
+    }
+    /// The display being shown, in words, for the menu.
+    pub fn set_display(&self, name: String) {
+        self.display.lock().unwrap().showing = name;
+    }
+    pub(crate) fn display(&self) -> String {
+        self.display.lock().unwrap().showing.clone()
+    }
+    /// Something the window should tell the person.
+    pub fn notify(&self, text: String) {
+        *self.notice.lock().unwrap() = Some(text);
+    }
+    pub(crate) fn take_notice(&self) -> Option<String> {
+        self.notice.lock().unwrap().take()
     }
     pub(crate) fn path(&self) -> String {
         self.path.lock().unwrap().clone()
@@ -271,7 +311,7 @@ pub struct SinkMaker {
     mailbox: Arc<Mailbox>,
     reports: mpsc::Sender<Report>,
     want_audio: bool,
-    audio_device: Option<String>,
+    audio_device: Arc<Mutex<Option<String>>>,
     audio_buffer_ms: Arc<AtomicU16>,
     muted: Arc<AtomicBool>,
     tape: Option<Arc<capture::Tape>>,
@@ -347,6 +387,7 @@ pub struct Viewer {
     reports: (mpsc::Sender<Report>, mpsc::Receiver<Report>),
     muted: Arc<AtomicBool>,
     audio_buffer_ms: Arc<AtomicU16>,
+    audio_device: Arc<Mutex<Option<String>>>,
     opts: Options,
     tape: Option<Arc<capture::Tape>>,
     monitors: Vec<displays::MonitorTile>,
@@ -374,6 +415,7 @@ impl Viewer {
             reports: mpsc::channel(),
             muted: Arc::new(AtomicBool::new(false)),
             audio_buffer_ms: Arc::new(AtomicU16::new(opts.presentation.audio_buffer_ms)),
+            audio_device: Arc::new(Mutex::new(opts.audio_device.clone())),
             tape: opts.replay_folder.is_some().then(Arc::default),
             opts,
             monitors: Vec::new(),
@@ -445,7 +487,7 @@ impl Viewer {
             mailbox: self.mailbox.clone(),
             reports: self.reports.0.clone(),
             want_audio: self.opts.audio,
-            audio_device: self.opts.audio_device.clone(),
+            audio_device: self.audio_device.clone(),
             audio_buffer_ms: self.audio_buffer_ms.clone(),
             muted: self.muted.clone(),
             tape: self.tape.clone(),
@@ -469,7 +511,9 @@ impl Viewer {
             stop,
         );
         app.monitors = self.monitors;
-        app.replay = self.tape.zip(Some(self.reports.0));
+        app.replay = self.tape;
+        app.later = Some(self.reports.0);
+        app.audio_device = self.audio_device;
         self.event_loop
             .run_app_on_demand(&mut app)
             .context("window event loop")?;
@@ -487,7 +531,7 @@ pub struct Sink {
     reports: mpsc::Sender<Report>,
     audio: Option<AudioOut>,
     want_audio: bool,
-    audio_device: Option<String>,
+    audio_device: Arc<Mutex<Option<String>>>,
     audio_buffer_ms: Arc<AtomicU16>,
     muted: Arc<AtomicBool>,
     keyframes: KeyframeRequester,
@@ -514,7 +558,7 @@ impl MediaSink for Sink {
         if self.want_audio && info.audio_channels > 0 {
             match AudioOut::new(
                 self.muted.clone(),
-                self.audio_device.clone(),
+                self.audio_device.lock().unwrap().clone(),
                 self.audio_buffer_ms.load(Ordering::Relaxed),
                 info.audio_channels,
             ) {
@@ -574,6 +618,7 @@ impl MediaSink for Sink {
             tape.audio(packet);
         }
         if let Some(a) = self.audio.as_mut() {
+            a.set_device(self.audio_device.lock().unwrap().clone());
             a.set_minimum(self.audio_buffer_ms.load(Ordering::Relaxed));
             a.push(packet);
             if self.last_audio_report.elapsed() >= Duration::from_secs(1) {

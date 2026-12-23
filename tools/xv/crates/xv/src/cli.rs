@@ -74,6 +74,9 @@ pub struct ViewArgs {
     /// Override presentation sync for this session.
     #[arg(long, value_name = "on|off|vrr")]
     pub vsync: Option<xv_viewer::render::Vsync>,
+    /// How the picture fits the window: fit, fill (cuts the edges) or actual (pixel for pixel).
+    #[arg(long, value_name = "fit|fill|actual")]
+    pub scaling: Option<xv_viewer::render::Scaling>,
     /// Request a fixed stream frame rate.
     #[arg(long, value_name = "FPS", value_parser = clap::value_parser!(u32).range(1..=240))]
     pub fps: Option<u32>,

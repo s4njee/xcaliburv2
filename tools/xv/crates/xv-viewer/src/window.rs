@@ -2,7 +2,8 @@
 //!
 //! Shortcuts use Ctrl+Alt+Shift so they never collide with the remote desktop: Q quits,
 //! F toggles fullscreen, V toggles view-only, S shows the connection, M mutes, P changes mode,
-//! T types the clipboard, I saves the last 30 seconds, G toggles keyboard capture or releases either grab, and R toggles pointer capture.
+//! T types the clipboard, I saves the last 30 seconds, Z changes the scaling,
+//! U the sound output, 1 to 9 and 0 (all) the display, G toggles keyboard capture or releases either grab, and R toggles pointer capture.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -20,14 +21,16 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+use crate::DisplayChoice;
 use crate::displays::{MonitorTile, TileGeometry};
 use crate::gamepads::Gamepads;
 use crate::grab::{Grab, Status as GrabStatus};
 use crate::keyboard::HeldKeys;
-use crate::menu::{self, Change, SessionMenu};
+use crate::menu::{self, Action, Change, SessionMenu};
 use crate::overlay::{self, Overlay};
 use crate::pointer::Pointer;
 use crate::render::Renderer;
+use crate::render::Scaling;
 use crate::timing::{FrameTimes, Timing};
 use crate::typing::{Offer, Typing};
 use crate::{Ended, Link, LinkState, Mailbox, Options, Report, Wake};
@@ -46,7 +49,11 @@ pub(crate) struct App<'a> {
     muted: Arc<AtomicBool>,
     audio_buffer_ms: Arc<AtomicU16>,
     stop: &'a dyn Fn() -> bool,
-    pub(crate) replay: Option<(Arc<crate::capture::Tape>, mpsc::Sender<Report>)>,
+    pub(crate) replay: Option<Arc<crate::capture::Tape>>,
+    /// For threads that report back when they are done.
+    pub(crate) later: Option<mpsc::Sender<Report>>,
+    pub(crate) audio_device: Arc<std::sync::Mutex<Option<String>>>,
+    scaling: Scaling,
     pub(crate) monitors: Vec<MonitorTile>,
     windows: Vec<Surface>,
     error: Option<anyhow::Error>,
@@ -95,11 +102,12 @@ impl Surface {
 
     /// Window pixel to a position on the whole remote capture.
     fn to_stream(&self, x: f64, y: f64) -> Option<(u16, u16)> {
-        let (rx, ry, rw, rh) = self.renderer.video_rect()?;
+        let ((rx, ry, rw, rh), [left, top, across, down]) = self.renderer.placement()?;
         let (u, v) = ((x as f32 - rx) / rw, (y as f32 - ry) / rh);
         if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
             return None;
         }
+        let (u, v) = (left + u * across, top + v * down);
         Some(self.tile.map_or_else(
             || ((u * 65535.0).round() as u16, (v * 65535.0).round() as u16),
             |tile| tile.pointer(u, v),
@@ -132,6 +140,7 @@ impl<'a> App<'a> {
             view_only: opts.view_only,
             holding: false,
             audio_delay_ms: None,
+            scaling: opts.scaling,
             opts,
             mailbox,
             reports,
@@ -145,6 +154,8 @@ impl<'a> App<'a> {
             focused: None,
             clipboard,
             replay: None,
+            later: None,
+            audio_device: Arc::default(),
             overlay: Overlay::default(),
             decoder: String::new(),
             typing: Typing::default(),
@@ -276,13 +287,152 @@ impl<'a> App<'a> {
         if !(m.control_key() && m.alt_key() && m.shift_key()) {
             return false;
         }
-        match key {
-            KeyCode::KeyQ => self.end(event_loop, Ended::Closed),
+        use DisplayChoice::{All, Number};
+        let action = match key {
+            KeyCode::KeyQ => Action::Quit,
             KeyCode::KeyO => {
                 self.menu.toggle();
                 self.show_menu();
+                return true;
             }
-            KeyCode::KeyF => {
+            KeyCode::KeyF => Action::Fullscreen,
+            KeyCode::KeyV => Action::ViewOnly,
+            KeyCode::KeyS => Action::Connection,
+            KeyCode::KeyT => Action::TypeClipboard,
+            KeyCode::KeyI => Action::SaveReplay,
+            KeyCode::KeyP => Action::Mode,
+            KeyCode::KeyM => Action::Mute,
+            KeyCode::KeyZ => Action::Scaling,
+            KeyCode::KeyU => Action::AudioDevice,
+            KeyCode::KeyG => {
+                self.toggle_grabs(event_loop);
+                return true;
+            }
+            KeyCode::KeyR => {
+                self.pointer.wanted = !self.pointer.wanted;
+                self.sync_pointer();
+                return true;
+            }
+            digit => {
+                let choice = match digit {
+                    KeyCode::Digit1 => Number(1),
+                    KeyCode::Digit2 => Number(2),
+                    KeyCode::Digit3 => Number(3),
+                    KeyCode::Digit4 => Number(4),
+                    KeyCode::Digit5 => Number(5),
+                    KeyCode::Digit6 => Number(6),
+                    KeyCode::Digit7 => Number(7),
+                    KeyCode::Digit8 => Number(8),
+                    KeyCode::Digit9 => Number(9),
+                    KeyCode::Digit0 => All,
+                    _ => return false,
+                };
+                self.choose_display(choice);
+                return true;
+            }
+        };
+        self.act(event_loop, action);
+        true
+    }
+
+    fn choose_display(&mut self, choice: DisplayChoice) {
+        if self.can_switch_display() {
+            self.release_all();
+            self.link.choose_display(choice);
+        } else {
+            self.overlay
+                .say("this session cannot switch to another display");
+        }
+    }
+
+    fn can_switch_display(&self) -> bool {
+        self.monitors.is_empty() && self.client.supports_displays()
+    }
+
+    /// What the menu offers now, with the current settings.
+    fn menu_rows(&self) -> Vec<(Action, String)> {
+        let on = |on| if on { "on" } else { "off" };
+        let single = self.monitors.is_empty();
+        let mut rows = vec![(Action::Resume, "Resume".to_string())];
+        let mut row = |shown, action, text: String| {
+            if shown {
+                rows.push((action, text));
+            }
+        };
+        row(
+            self.opts.other_presentation.is_some(),
+            Action::Mode,
+            format!("Mode: {}", self.opts.presentation.name),
+        );
+        row(
+            self.can_switch_display(),
+            Action::Display,
+            format!("Display: {}", self.link.display()),
+        );
+        row(
+            single,
+            Action::Scaling,
+            format!("Scaling: {}", self.scaling.name()),
+        );
+        row(
+            self.opts.audio,
+            Action::AudioDevice,
+            format!(
+                "Output: {}",
+                self.audio_device
+                    .lock()
+                    .unwrap()
+                    .as_deref()
+                    .unwrap_or("default")
+            ),
+        );
+        row(
+            self.opts.audio,
+            Action::Mute,
+            format!("Sound: {}", on(!self.muted.load(Ordering::Relaxed))),
+        );
+        row(
+            true,
+            Action::ViewOnly,
+            format!("View only: {}", on(self.view_only)),
+        );
+        row(single, Action::Fullscreen, "Fullscreen".into());
+        row(true, Action::Connection, "Connection".into());
+        row(
+            !self.view_only,
+            Action::TypeClipboard,
+            "Type the clipboard".into(),
+        );
+        row(
+            self.replay.is_some(),
+            Action::SaveReplay,
+            "Save the last 30 seconds".into(),
+        );
+        row(true, Action::Quit, "Disconnect".into());
+        rows
+    }
+
+    /// Does what a shortcut or a line of the menu asks.
+    fn act(&mut self, event_loop: &ActiveEventLoop, action: Action) {
+        match action {
+            Action::Resume => {}
+            Action::Quit => self.end(event_loop, Ended::Closed),
+            Action::Connection => self.overlay.toggle(),
+            Action::TypeClipboard => self.type_clipboard(),
+            Action::SaveReplay => self.save_replay(),
+            Action::Mode => self.switch_mode(),
+            Action::Display => self.choose_display(DisplayChoice::Next),
+            Action::AudioDevice => self.next_audio_device(),
+            Action::Scaling => {
+                self.scaling = self.scaling.next();
+                for surface in &mut self.windows {
+                    surface.renderer.set_scaling(self.scaling);
+                    surface.window.request_redraw();
+                }
+                self.overlay
+                    .say(&format!("scaling: {}", self.scaling.name()));
+            }
+            Action::Fullscreen => {
                 if self.monitors.is_empty()
                     && let Some(w) = self.focused_window()
                 {
@@ -294,7 +444,7 @@ impl<'a> App<'a> {
                     w.set_fullscreen(next);
                 }
             }
-            KeyCode::KeyV => {
+            Action::ViewOnly => {
                 self.release_all();
                 self.view_only = !self.view_only;
                 self.say(if self.view_only {
@@ -304,28 +454,34 @@ impl<'a> App<'a> {
                 });
                 self.update_title();
             }
-            KeyCode::KeyS => self.overlay.toggle(),
-            KeyCode::KeyT => self.type_clipboard(),
-            KeyCode::KeyI => self.save_replay(),
-            KeyCode::KeyP => self.switch_mode(),
-            KeyCode::KeyG => {
-                self.toggle_grabs(event_loop);
-            }
-            KeyCode::KeyR => {
-                self.pointer.wanted = !self.pointer.wanted;
-                self.sync_pointer();
-            }
-            KeyCode::KeyM => {
+            Action::Mute => {
                 let muted = !self.muted.fetch_xor(true, Ordering::Relaxed);
                 self.say(if muted { "muted" } else { "unmuted" });
             }
-            _ => return false,
         }
-        true
+    }
+
+    /// Finding the devices can take a moment, so another thread does it.
+    fn next_audio_device(&mut self) {
+        let (Some(reports), true) = (self.later.clone(), self.opts.audio) else {
+            return self.overlay.say("this session has no sound");
+        };
+        let device = self.audio_device.clone();
+        std::thread::spawn(move || {
+            let devices = crate::audio::output_devices();
+            let mut device = device.lock().unwrap();
+            *device = crate::audio::next_output(device.as_deref(), &devices);
+            let name = device.as_deref().or(devices.first().map(String::as_str));
+            let text = format!("sound on {}", name.unwrap_or("no device"));
+            drop(device);
+            let _ = reports.send(Report::Say(text));
+        });
     }
 
     fn save_replay(&mut self) {
-        let (Some((tape, reports)), Some(folder)) = (&self.replay, &self.opts.replay_folder) else {
+        let (Some(tape), Some(reports), Some(folder)) =
+            (&self.replay, &self.later, &self.opts.replay_folder)
+        else {
             return self
                 .overlay
                 .say("instant replay is off; start with --instant-replay");
@@ -599,12 +755,20 @@ impl<'a> App<'a> {
             self.release_all();
         }
         self.sync_pointer();
-        let image = self
-            .menu
-            .open
-            .then(|| menu::image(self.menu.quit_selected, self.menu.rate_prompt));
+        let rows = self.menu_rows();
+        self.menu
+            .offer(rows.iter().map(|(action, _)| *action).collect());
+        let image = self.menu.open.then(|| {
+            if self.menu.rate_prompt {
+                (menu::SIZE, menu::image(self.menu.selected == 1, true))
+            } else {
+                menu::panel(&rows, self.menu.selected)
+            }
+        });
         for surface in &mut self.windows {
-            surface.renderer.set_menu(image.as_deref());
+            surface
+                .renderer
+                .set_menu(image.as_ref().map(|(size, image)| (*size, &image[..])));
             surface.window.request_redraw();
         }
     }
@@ -613,6 +777,14 @@ impl<'a> App<'a> {
         match change {
             Change::Quit => self.end(event_loop, Ended::Closed),
             Change::Redraw => self.show_menu(),
+            Change::Do(action) => {
+                // Closed first, so that an action finds the session as it is without the menu.
+                self.show_menu();
+                self.act(event_loop, action);
+                if self.menu.open {
+                    self.show_menu();
+                }
+            }
             Change::AnswerRate(accept) => {
                 self.link.answer_lower_frame_rate(accept);
                 self.show_menu();
@@ -778,7 +950,19 @@ impl<'a> App<'a> {
         }
     }
 
+    /// Says something that happened in the background, and brings the menu up to date with it.
+    fn tell(&mut self, text: &str) {
+        self.say(text);
+        self.overlay.say(text);
+        if self.menu.open {
+            self.show_menu();
+        }
+    }
+
     fn drain_reports(&mut self) {
+        if let Some(text) = self.link.take_notice() {
+            self.tell(&text);
+        }
         while let Ok(report) = self.reports.try_recv() {
             match report {
                 Report::Decoder(d) => {
@@ -787,10 +971,7 @@ impl<'a> App<'a> {
                     }
                     self.decoder = d;
                 }
-                Report::Say(text) => {
-                    self.say(&text);
-                    self.overlay.say(&text);
-                }
+                Report::Say(text) => self.tell(&text),
                 Report::Decoded(us) => self.client.report_decode(us),
                 Report::DecodeError(e) => {
                     self.decode_errors += 1;
@@ -842,6 +1023,7 @@ impl<'a> App<'a> {
         )
         .map_err(|e| e.context("cannot draw video"))?;
         let tile = tile.map(|tile| tile.geometry);
+        renderer.set_scaling(self.scaling);
         if let Some(tile) = tile {
             renderer.set_crop(tile.uv());
         }

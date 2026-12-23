@@ -79,21 +79,92 @@ pub(crate) enum Change {
     Redraw,
     Quit,
     AnswerRate(bool),
+    /// Do this. The menu stays open unless the action needs the picture.
+    Do(Action),
 }
 
-#[derive(Default)]
+/// What a line of the menu does. Each has a shortcut of its own as well (C5.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    Resume,
+    Mode,
+    Display,
+    Scaling,
+    AudioDevice,
+    Mute,
+    ViewOnly,
+    Fullscreen,
+    Connection,
+    TypeClipboard,
+    SaveReplay,
+    Quit,
+}
+
+impl Action {
+    /// Whether the menu can show what it did.
+    fn stays(self) -> bool {
+        use Action::*;
+        matches!(
+            self,
+            Mode | Display | Scaling | AudioDevice | Mute | ViewOnly
+        )
+    }
+
+    /// The key to press with Ctrl, Alt and Shift.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Resume => "ESC",
+            Self::Mode => "P",
+            Self::Display => "1-9",
+            Self::Scaling => "Z",
+            Self::AudioDevice => "U",
+            Self::Mute => "M",
+            Self::ViewOnly => "V",
+            Self::Fullscreen => "F",
+            Self::Connection => "S",
+            Self::TypeClipboard => "T",
+            Self::SaveReplay => "I",
+            Self::Quit => "Q",
+        }
+    }
+}
+
 pub(crate) struct SessionMenu {
     pads: [Pad; SLOTS],
     pub open: bool,
-    pub quit_selected: bool,
+    pub selected: usize,
     pub rate_prompt: bool,
+    actions: Vec<Action>,
+}
+
+impl Default for SessionMenu {
+    fn default() -> Self {
+        Self {
+            pads: Default::default(),
+            open: false,
+            selected: 0,
+            rate_prompt: false,
+            actions: vec![Action::Resume, Action::Quit],
+        }
+    }
 }
 
 impl SessionMenu {
+    /// Offers these actions, keeping the selected one selected.
+    pub fn offer(&mut self, actions: Vec<Action>) {
+        if !self.rate_prompt {
+            let selected = self.actions.get(self.selected);
+            self.selected = selected
+                .and_then(|selected| actions.iter().position(|action| action == selected))
+                .unwrap_or(0);
+        }
+        self.actions = actions;
+    }
+
     pub fn toggle(&mut self) {
         self.open = !self.open;
         self.rate_prompt = false;
-        self.quit_selected = false;
+        self.selected = 0;
         for pad in &mut self.pads {
             if let Some(state) = pad.state {
                 pad.blocked |= state.buttons;
@@ -113,14 +184,29 @@ impl SessionMenu {
 
     pub fn press(&mut self, press: MenuPress) -> Change {
         if self.rate_prompt && matches!(press, MenuPress::Accept | MenuPress::Back) {
-            let allow = matches!(press, MenuPress::Accept) && self.quit_selected;
+            let allow = matches!(press, MenuPress::Accept) && self.selected == 1;
             self.toggle();
             return Change::AnswerRate(allow);
         }
+        let count = if self.rate_prompt {
+            2
+        } else {
+            self.actions.len()
+        };
         match press {
-            MenuPress::Accept if self.quit_selected => return Change::Quit,
-            MenuPress::Accept | MenuPress::Back => self.toggle(),
-            MenuPress::Up | MenuPress::Down => self.quit_selected = !self.quit_selected,
+            MenuPress::Accept => match self.actions[self.selected] {
+                Action::Resume => self.toggle(),
+                Action::Quit => return Change::Quit,
+                action => {
+                    if !action.stays() {
+                        self.toggle();
+                    }
+                    return Change::Do(action);
+                }
+            },
+            MenuPress::Back => self.toggle(),
+            MenuPress::Up => self.selected = (self.selected + count - 1) % count,
+            MenuPress::Down => self.selected = (self.selected + 1) % count,
         }
         Change::Redraw
     }
@@ -235,28 +321,72 @@ pub(crate) fn image(quit_selected: bool, rate_prompt: bool) -> Vec<u8> {
     canvas
 }
 
-fn fill(canvas: &mut [u8], (x, y, w, h): (usize, usize, usize, usize), shade: u8) {
-    for row in canvas
-        .as_chunks_mut::<{ SIZE.0 as usize }>()
-        .0
-        .iter_mut()
-        .skip(y)
-        .take(h)
-    {
+const PANEL: (u32, u32) = (480, 360);
+
+/// The window's menu: a line for each action, with its shortcut on the right.
+pub(crate) fn panel(rows: &[(Action, String)], selected: usize) -> ((u32, u32), Vec<u8>) {
+    let width = PANEL.0 as usize;
+    let mut canvas = vec![16; width * PANEL.1 as usize];
+    let mut fill = |at, shade| fill_in(&mut canvas, width, at, shade);
+    fill((10, 6, 460, 348), 28);
+    for index in 0..rows.len() {
+        let shade = if index == selected { 230 } else { 47 };
+        fill((20, 36 + index * 24, 440, 22), shade);
+    }
+    let mut write = |x, y, scale, shade, text: &str| {
+        label_in(&mut canvas, width, (x, y), scale, shade, text);
+    };
+    write(26, 14, 2, 245, "SESSION MENU");
+    write(306, 18, 1, 190, "KEYS: CTRL ALT SHIFT +");
+    for (index, (action, text)) in rows.iter().enumerate() {
+        let (y, shade) = (40 + index * 24, if index == selected { 20 } else { 238 });
+        let text: String = text.chars().take(31).collect();
+        write(26, y, 2, shade, &text);
+        let key = action.key();
+        write(454 - key.len() * 12, y, 2, shade, key);
+    }
+    write(
+        26,
+        340,
+        1,
+        190,
+        "UP DOWN MOVE  ENTER OR A SELECT  ESC OR B BACK",
+    );
+    (PANEL, canvas)
+}
+
+fn fill(canvas: &mut [u8], at: (usize, usize, usize, usize), shade: u8) {
+    fill_in(canvas, SIZE.0 as usize, at, shade);
+}
+
+fn fill_in(canvas: &mut [u8], width: usize, (x, y, w, h): (usize, usize, usize, usize), shade: u8) {
+    for row in canvas.chunks_exact_mut(width).skip(y).take(h) {
         row[x..x + w].fill(shade);
     }
 }
 
 fn label(canvas: &mut [u8], x: usize, y: usize, scale: usize, shade: u8, text: &str) {
-    for (i, byte) in text.bytes().enumerate() {
-        let Some(glyph) = glyph(byte) else {
+    label_in(canvas, SIZE.0 as usize, (x, y), scale, shade, text);
+}
+
+fn label_in(
+    canvas: &mut [u8],
+    width: usize,
+    (x, y): (usize, usize),
+    scale: usize,
+    shade: u8,
+    text: &str,
+) {
+    for (i, c) in text.chars().enumerate() {
+        let Some(glyph) = u8::try_from(c).ok().and_then(glyph) else {
             continue;
         };
         for (row, &bits) in glyph.iter().enumerate() {
             for column in 0..5 {
                 if bits & (0b10000 >> column) != 0 {
-                    fill(
+                    fill_in(
                         canvas,
+                        width,
                         (x + (i * 6 + column) * scale, y + row * scale, scale, scale),
                         shade,
                     );
@@ -383,7 +513,7 @@ mod tests {
             menu.update(state(chord | button::DOWN), ready, shortcut),
             Change::Redraw
         );
-        assert!(menu.quit_selected);
+        assert_eq!(menu.selected, 1);
         assert!(menu.forward(true, shortcut).next().is_none());
         assert_eq!(
             menu.update(state(chord | button::B), ready, shortcut),
@@ -436,6 +566,63 @@ mod tests {
         assert_eq!(disconnect.len(), resume.len());
         assert_ne!(resume, disconnect);
         assert_ne!(resume, image(false, true));
+    }
+
+    #[test]
+    fn settings_keep_the_menu_open_and_one_time_actions_close_it() {
+        let mut menu = SessionMenu::default();
+        menu.offer(vec![
+            Action::Resume,
+            Action::Mute,
+            Action::Connection,
+            Action::Quit,
+        ]);
+        menu.toggle();
+        menu.press(MenuPress::Down);
+        assert_eq!(menu.press(MenuPress::Accept), Change::Do(Action::Mute));
+        assert!(menu.open);
+        // Another line above it does not move the selection to another action.
+        menu.offer(vec![
+            Action::Resume,
+            Action::Display,
+            Action::Mute,
+            Action::Connection,
+            Action::Quit,
+        ]);
+        assert_eq!(menu.press(MenuPress::Accept), Change::Do(Action::Mute));
+        menu.press(MenuPress::Down);
+        assert_eq!(
+            menu.press(MenuPress::Accept),
+            Change::Do(Action::Connection)
+        );
+        assert!(!menu.open);
+        menu.toggle();
+        menu.press(MenuPress::Up);
+        assert_eq!(menu.press(MenuPress::Accept), Change::Quit);
+    }
+
+    #[test]
+    fn every_action_fits_on_the_panel() {
+        use Action::*;
+        let rows: Vec<_> = [
+            Resume,
+            Mode,
+            Display,
+            Scaling,
+            AudioDevice,
+            Mute,
+            ViewOnly,
+            Fullscreen,
+            Connection,
+            TypeClipboard,
+            SaveReplay,
+            Quit,
+        ]
+        .map(|action| (action, "a very long name with an é in it, too long".into()))
+        .into();
+        let ((width, height), image) = panel(&rows, 11);
+        assert_eq!(image.len(), (width * height) as usize);
+        assert_ne!(image, panel(&rows, 0).1);
     }
 
     #[test]

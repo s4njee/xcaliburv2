@@ -14,11 +14,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
+use streetlight_proto::control::DisplayList;
 use xv_viewer::core::{
-    Client, ClientCaps, ConnectOptions, DisplayTarget, KeyframeRequester, MediaSink, StreamRequest,
-    VideoProfile,
+    Client, ClientCaps, ConnectOptions, DisplayTarget, KeyframeRequester, MediaSink, StreamInfo,
+    StreamRequest, VideoProfile,
 };
-use xv_viewer::{Link, LinkState};
+use xv_viewer::{DisplayChoice, Link, LinkState};
 
 use crate::route;
 
@@ -83,7 +84,7 @@ impl Connection {
 /// Watches `link` until `done` is set, reconnecting it when it dies. `address` is the one in use.
 pub(crate) fn supervise<S: MediaSink>(
     link: &Link,
-    plan: &Plan,
+    plan: &mut Plan,
     make_sink: &dyn Fn(KeyframeRequester) -> S,
     current: &mut Connection,
     done: &AtomicBool,
@@ -119,6 +120,21 @@ pub(crate) fn supervise<S: MediaSink>(
             None
         };
         let Some(why) = why else {
+            if let Some(choice) = link.take_display_choice() {
+                link.notify(
+                    match switch_display(plan, current, &client, link, make_sink, choice) {
+                        Ok(name) => format!("showing display {name}"),
+                        Err(error) => format!("could not switch displays: {error:#}"),
+                    },
+                );
+                bandwidth = crate::bandwidth::Monitor::new(
+                    plan.request.bitrate_kbps,
+                    link.info().fps,
+                    off_lan,
+                    can_resize,
+                );
+                continue;
+            }
             if let Some(action) = bandwidth.poll(&client, link, off_lan, |text| plan.say(text)) {
                 let changed = resize_stream(
                     plan,
@@ -241,23 +257,15 @@ fn resize_stream<S: MediaSink>(
     link.set_state(LinkState::Reconnecting(
         "adjusting the stream resolution".into(),
     ));
-    let start = |(width, height)| -> Result<_> {
-        let mut request = plan.request.clone();
-        request.display.width = width;
-        request.display.height = height;
-        request.display.fps = previous.fps;
-        request.bitrate_kbps = kbps;
-        let (mut request, profile) =
-            crate::view::negotiate_request(client, request, &plan.caps, &plan.decoder_profiles)?;
-        connection.prepare_video(client, &mut request);
-        let info = client.start_session(
-            request.clone(),
+    let start = |size| {
+        restart(
+            plan,
+            connection,
+            client,
+            make_sink,
             plan.display.clone(),
-            plan.curtain,
-            make_sink(client.keyframe_requester()),
-        )?;
-        crate::view::confirm_stream(&request, profile, &info)?;
-        Ok(info)
+            (size, previous.fps, kbps),
+        )
     };
     let (info, changed) = match start(size) {
         Ok(info) => {
@@ -284,6 +292,121 @@ fn resize_stream<S: MediaSink>(
     }
     link.replace(client.clone(), info);
     changed
+}
+
+/// Starts the stream again on the same connection.
+fn restart<S: MediaSink>(
+    plan: &Plan,
+    connection: &Connection,
+    client: &Client,
+    make_sink: &dyn Fn(KeyframeRequester) -> S,
+    display: Option<DisplayTarget>,
+    ((width, height), fps, kbps): ((u32, u32), u32, u32),
+) -> Result<StreamInfo> {
+    let mut request = plan.request.clone();
+    request.display.width = width;
+    request.display.height = height;
+    request.display.fps = fps;
+    request.bitrate_kbps = kbps;
+    let (mut request, profile) =
+        crate::view::negotiate_request(client, request, &plan.caps, &plan.decoder_profiles)?;
+    connection.prepare_video(client, &mut request);
+    let info = client.start_session(
+        request.clone(),
+        display,
+        plan.curtain,
+        make_sink(client.keyframe_requester()),
+    )?;
+    crate::view::confirm_stream(&request, profile, &info)?;
+    Ok(info)
+}
+
+/// Shows another display, or the same one again if that fails. Returns its name.
+fn switch_display<S: MediaSink>(
+    plan: &mut Plan,
+    connection: &Connection,
+    client: &Arc<Client>,
+    link: &Link,
+    make_sink: &dyn Fn(KeyframeRequester) -> S,
+    choice: DisplayChoice,
+) -> Result<String> {
+    anyhow::ensure!(
+        plan.curtain.is_none() && !matches!(plan.display, Some(DisplayTarget::Match(_))),
+        "this session made its own displays"
+    );
+    let list = client.displays()?;
+    let (target, name) = choose_display(&list, plan.display.as_ref(), choice)?;
+    if list.selection(plan.display.as_ref()) == list.selection(Some(&target)) {
+        return Ok(name);
+    }
+    link.restarting();
+    link.set_state(LinkState::Reconnecting("switching displays".into()));
+    let size = (plan.request.display.width, plan.request.display.height);
+    let stream = (size, plan.request.display.fps, plan.request.bitrate_kbps);
+    let start = |display| restart(plan, connection, client, make_sink, display, stream);
+    match start(Some(target.clone())) {
+        Ok(info) => {
+            plan.display = Some(target);
+            link.set_display(name.clone());
+            link.replace(client.clone(), info);
+            Ok(name)
+        }
+        Err(error) => {
+            match start(plan.display.clone()) {
+                Ok(info) => {
+                    link.replace(client.clone(), info);
+                }
+                // The supervisor notices, and connects again.
+                Err(_) => client.disconnect(),
+            }
+            Err(error)
+        }
+    }
+}
+
+/// The display to show for `choice`, and its name with its number.
+fn choose_display(
+    list: &DisplayList,
+    current: Option<&DisplayTarget>,
+    choice: DisplayChoice,
+) -> Result<(DisplayTarget, String)> {
+    let count = list.displays.len();
+    let index = match choice {
+        DisplayChoice::All => count,
+        DisplayChoice::Number(number) => {
+            anyhow::ensure!(
+                (1..=count).contains(&number),
+                "the server has {count} display{}",
+                if count == 1 { "" } else { "s" }
+            );
+            number - 1
+        }
+        DisplayChoice::Next => {
+            let shown = match current {
+                Some(DisplayTarget::All) => None,
+                current => list
+                    .selection(current)
+                    .and_then(|shown| shown.first().copied()),
+            };
+            let next = shown
+                .and_then(|shown| list.displays.iter().position(|d| d.id == shown.id))
+                .map_or(0, |at| at + 1);
+            // After the last one come all of them together, where the server can do that.
+            if next == count && !(list.all && count > 1) {
+                0
+            } else {
+                next
+            }
+        }
+    };
+    match list.displays.get(index) {
+        Some(display) => Ok((
+            DisplayTarget::Display(display.id.clone()),
+            format!("{} {}", index + 1, display.name),
+        )),
+        None if list.all && count > 0 => Ok((DisplayTarget::All, "all".into())),
+        None => anyhow::bail!("the server cannot show all displays at once"),
+    }
 }
 
 /// How the supervisor tells a dead connection from a quiet one.
@@ -474,5 +597,55 @@ fn attempt<S: MediaSink>(
                 Err(Attempt::Retry(text))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use streetlight_proto::control::DisplayInfo;
+
+    #[test]
+    fn displays_are_chosen_by_number_or_in_turn() {
+        let display = |id: &str| DisplayInfo {
+            id: id.into(),
+            name: format!("{id} name"),
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            pixel_width: 1920,
+            pixel_height: 1080,
+            rotation: 0,
+        };
+        let mut list = DisplayList {
+            displays: vec![display("a"), display("b")],
+            default_id: Some("b".into()),
+            all: true,
+            max_width: 8192,
+            max_height: 8192,
+        };
+        let on = |id: &str| Some(DisplayTarget::Display(id.into()));
+        let name = |list: &DisplayList, current: Option<DisplayTarget>, choice| {
+            choose_display(list, current.as_ref(), choice)
+                .map(|(_, name)| name)
+                .map_err(|error| error.to_string())
+        };
+        use DisplayChoice::*;
+        assert_eq!(name(&list, on("a"), Next).unwrap(), "2 b name");
+        // Without a choice the server shows its default one, here the last.
+        assert_eq!(name(&list, None, Next).unwrap(), "all");
+        assert_eq!(
+            name(&list, Some(DisplayTarget::All), Next).unwrap(),
+            "1 a name"
+        );
+        assert_eq!(name(&list, None, Number(1)).unwrap(), "1 a name");
+        assert_eq!(
+            name(&list, None, Number(3)).unwrap_err(),
+            "the server has 2 displays"
+        );
+        list.all = false;
+        assert_eq!(name(&list, on("b"), Next).unwrap(), "1 a name");
+        assert!(name(&list, None, All).is_err());
     }
 }
