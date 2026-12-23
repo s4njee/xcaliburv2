@@ -142,6 +142,9 @@ the wire-protocol reference and interop peer; its own features are in [reference
 | Interrupt cleanup | Ctrl-C, SIGTERM, SIGHUP | Available | Exit 20; temporary files are removed |
 | Choosing files | `--gitignore`, `--no-git-dir`, `--skip`, `--only`, `--newer-than`, `--older-than` | Available | `.gitignore` files as git reads them, folder by folder; named sets of clutter, caches and build output (`--skip=list`); some paths of a source in their places; files by age or date. `--delete` leaves what they leave out (UX-U35 to UX-U38). `--gitignore` and, when sending, the age options need this version at the other end |
 | Sticks and cards | `--eject` | Available | FAT and exFAT get names, contents and times, with one note on what they cannot keep, and a second copy sends nothing. A copy to a removable disk ends with `Synced. Safe to unplug.` once the disk has everything (UX-U14, UX-U15). Recognised on Linux and macOS |
+| After a copy | `--then`, `--then-if-changed`, `--notify` | Available | The command runs on the computer that received the copy. `--notify` uses the desktop's notifications, or a command of yours |
+| Staying awake | `--allow-sleep` | Available | From a minute into a copy this computer does not sleep while idle. Uses `caffeinate` or `systemd-inhibit` |
+| Far end as root | `--remote-sudo` | Available | Where sudo runs xs without a password; otherwise xs says the sudoers line |
 | Errors that name what to do | | Available | A file, folder or link the destination refuses is named and left out, and the rest arrives (exit 23). After the common errors one line starting `xs: hint:` says what may help (UX-U32) |
 | rsync's exit codes | | Partial | 23 for partial transfers, 24 for vanished files, 20 for signals; some argument errors still differ (P1-7) |
 | Unreadable and vanished sources reported | | Available | Exit 23 or 24, never a silent 0 |

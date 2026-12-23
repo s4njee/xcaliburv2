@@ -29,6 +29,8 @@ mod direct;
 mod direct_secret;
 mod errors;
 mod fake_super;
+mod after;
+mod awake;
 mod fallback;
 mod ffi;
 mod filter;
@@ -1619,11 +1621,14 @@ fn spawn_peer(cli: &cli::Cli, host: &[u8], selected: PeerTransport) -> io::Resul
         transport::require_pq_of_helper(&mut command)?;
     }
     match &cli.rsync_path {
+        Some(program) if cli.remote_sudo => {
+            command.arg(OsString::from_vec(remote::sudo_command(program)));
+        }
         Some(program) => {
             command.arg(program);
         }
         None => {
-            let lookup = remote::lookup_command(std::env::var_os("XSYNC_REMOTE_PATH").as_deref());
+            let lookup = remote::lookup_command(std::env::var_os("XSYNC_REMOTE_PATH").as_deref(), cli.remote_sudo);
             command.arg(OsString::from_vec(lookup));
         }
     }
@@ -2281,7 +2286,7 @@ fn host_direct(host: &x_hosts::Host) -> io::Result<bool> {
 fn host_transport(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], remote: &[usize]) -> io::Result<HostTransport> {
     // A specified shell or remote program keeps its existing behavior. An SSH user,
     // IP literal with colons, or rsync daemon address is not an xsh peer alias.
-    if cli.rsh.is_some() || cli.rsync_path.is_some() || cli.ssh_port.is_some() || cli.ip_version != 0
+    if cli.remote_sudo || cli.rsh.is_some() || cli.rsync_path.is_some() || cli.ssh_port.is_some() || cli.ip_version != 0
         || std::env::var_os("XSYNC_RSH").is_some() || std::env::var_os("RSYNC_RSH").is_some()
     {
         return Ok(HostTransport::Ssh);
@@ -2326,7 +2331,7 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         // rsync cannot say which build it is.
         cli.fallback = Some(false);
     }
-    if cli.watch_child || cli.mirror || cli.options.trash_request.is_some() {
+    if cli.watch_child || cli.mirror || after::asked(cli) || cli.options.trash_request.is_some() {
         // rsync knows neither --watch nor a run of only some directories: a watch's run
         // fails instead, and its first run says how to install xs on the peer. Nor does
         // it have xs mirror's guards or a trash folder.
@@ -2859,6 +2864,13 @@ pub fn main() {
             std::process::exit(code);
         }
     }
+    if let Err(text) = after::usage(&cli) {
+        eprintln!("xs: {text}");
+        std::process::exit(1);
+    }
+    if !cli.server {
+        awake::keep(&cli);
+    }
     let result = if cli.server {
         let setup = if cli.receiver_sandbox.is_some() {
             receiver_sandbox::close_inherited()
@@ -2888,10 +2900,14 @@ pub fn main() {
     let mut code = exit_code(&result);
     if !cli.server {
         if code == 0 {
+            code = after::then(&cli);
+        }
+        if code == 0 {
             code = eject::run(&cli);
         }
         progress::complete(code);
         hints::say(&cli);
+        after::notify(&cli, code);
     }
     std::process::exit(code);
 }
@@ -3019,6 +3035,16 @@ usage: xs [options] SRC... DEST
       --older-than=WHEN     copy only files last changed before WHEN
       --eject               unmount the destination's removable disk after a copy
                             without errors
+      --then=COMMAND        after a copy without errors, run COMMAND on the computer that
+                            received it; --then-if-changed only if the copy changed files
+      --notify[=COMMAND]    say on the desktop when the run has ended, or run COMMAND with
+                            $XS_EXIT, $XS_SUMMARY and $XS_DEST
+      --allow-sleep         let this computer sleep during a long copy
+      --remote-sudo         run the other end as root, where sudo needs no password for it
+      --usermap=FROM:TO,... give files of some owners to others; --groupmap for groups
+      --fake-super          keep owners, set-id bits and devices in an attribute of each
+                            file, for a destination without root; -M--fake-super does so at
+                            the other end
       --no-defaults         ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options
                             go before the command line's
       --confirm             say how much would be copied and how much room there is, and
@@ -3128,6 +3154,15 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::value(None, "contimeout", "SECONDS", "give up connecting over ssh after this long"),
     x_docs::Opt::value(None, "newer-than", "WHEN", "copy only files changed since WHEN: an age such as 7d, or a date"),
     x_docs::Opt::value(None, "older-than", "WHEN", "copy only files last changed before WHEN"),
+    x_docs::Opt::value(None, "then", "COMMAND", "after a copy without errors, run COMMAND on the computer that received it"),
+    x_docs::Opt::value(None, "then-if-changed", "COMMAND", "as --then, if the copy changed files"),
+    x_docs::Opt::flag(None, "notify", "say on the desktop when the run has ended, or run COMMAND"),
+    x_docs::Opt::flag(None, "allow-sleep", "let this computer sleep during a long copy"),
+    x_docs::Opt::flag(None, "remote-sudo", "run the other end as root, where sudo needs no password for it"),
+    x_docs::Opt::value(None, "usermap", "FROM:TO,...", "give files of some owners to others"),
+    x_docs::Opt::value(None, "groupmap", "FROM:TO,...", "give files of some groups to others"),
+    x_docs::Opt::flag(None, "fake-super", "keep owners, set-id bits and devices in an attribute of each file"),
+    x_docs::Opt::value(Some('M'), "remote-option", "OPTION", "give --fake-super or --super to the other end only"),
     x_docs::Opt::flag(None, "eject", "unmount the destination's removable disk after a copy without errors"),
     x_docs::Opt::flag(None, "no-defaults", "ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options go before the command line's"),
     x_docs::Opt::flag(None, "confirm", "say how much would be copied and how much room there is, and ask before starting"),

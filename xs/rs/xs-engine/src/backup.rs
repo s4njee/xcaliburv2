@@ -146,7 +146,7 @@ impl Keeper {
             let mut command = remote::shell_command(cli, &spec.host).map_err(|error| usage(error.to_string()))?;
             let mut line = match &cli.rsync_path {
                 Some(program) => program.as_bytes().to_vec(),
-                None => remote::lookup_command(std::env::var_os("XSYNC_REMOTE_PATH").as_deref()),
+                None => remote::lookup_command(std::env::var_os("XSYNC_REMOTE_PATH").as_deref(), false),
             };
             for word in &words {
                 line.push(b' ');
@@ -247,6 +247,7 @@ fn refuse(cli: &Cli) -> Result<(), Failure> {
     let refused = [
         (cli.server || cli.install.is_some() || cli.upgrade || options.list_only || cli.version, "makes a copy: xs backup [options] SRC... DST"),
         (cli.watch, "does not work with --watch; xt can run it on a schedule"),
+        (crate::after::asked(cli), "does not work with --then, --notify or --remote-sudo"),
         (options.alt_dest != 0, "chooses what to link to by itself, without --link-dest, --compare-dest or --copy-dest"),
         (options.inplace || options.append != 0 || options.write_devices, "does not work with --inplace, --append or --write-devices"),
         (options.del, "needs no --delete: each backup is a new folder"),

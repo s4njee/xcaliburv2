@@ -115,6 +115,14 @@ pub struct Cli {
     pub mkpath_given: bool,
     /// `--eject` (`eject`).
     pub eject: bool,
+    /// `--then` and `--then-if-changed`: a command for the receiving computer after a copy
+    /// without errors, and whether it needs the copy to have changed something.
+    pub then: Option<(OsString, bool)>,
+    /// `--notify[=CMD]`: say that the run has ended; empty for the desktop's own notification.
+    pub notify: Option<OsString>,
+    pub allow_sleep: bool,
+    /// `--remote-sudo`: the other end runs as root.
+    pub remote_sudo: bool,
     /// `-M--fake-super`.
     pub remote_fake_super: bool,
     /// `-4` or `-6`, as that digit; 0 for either. With `--port` and `--contimeout`, for ssh.
@@ -470,7 +478,7 @@ fn remote_option(cli: &mut Cli, option: &str) -> Result<(), String> {
         "--no-fake-super" => cli.remote_fake_super = false,
         "--super" => cli.options.super_user = Some(true),
         "--no-super" => cli.options.super_user = Some(false),
-        _ => return Err(format!("-M{option} is not supported by xs, which sends --fake-super and --super only")),
+        _ => return Err(format!("-M{option}: xs sends only --fake-super and --super to the other end by themselves")),
     }
     Ok(())
 }
@@ -770,6 +778,25 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             // For an rsync daemon, which xs leaves to rsync with the arguments as given. Over
             // a remote shell rsync ignores them, and so does xs.
+            if !as_rsync() && inline.is_none() && matches!(name, "allow-sleep" | "remote-sudo") {
+                *(if name == "allow-sleep" { &mut cli.allow_sleep } else { &mut cli.remote_sudo }) = true;
+                continue;
+            }
+            if !as_rsync() && name == "notify" {
+                cli.notify = Some(inline.unwrap_or_default());
+                continue;
+            }
+            if !as_rsync() && matches!(name, "then" | "then-if-changed") {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a command"))?,
+                };
+                if value.is_empty() || cli.then.is_some() {
+                    return Err(format!("--{name} needs one command, and is given once"));
+                }
+                cli.then = Some((value, name == "then-if-changed"));
+                continue;
+            }
             if inline.is_none() && matches!(name, "fake-super" | "no-fake-super") {
                 cli.options.fake_super = name == "fake-super";
                 continue;

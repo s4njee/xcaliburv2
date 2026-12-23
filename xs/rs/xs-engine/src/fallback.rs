@@ -20,6 +20,8 @@ const LONG_WITH_VALUE: &[&str] = &[
     "rsync-path",
     "chown",
     "usermap",
+    "then",
+    "then-if-changed",
     "remote-option",
     "groupmap",
     "port",
@@ -54,6 +56,11 @@ const LONG_WITH_VALUE: &[&str] = &[
 
 /// Long options rsync does not have: dropped, with their value.
 const XS_ONLY: &[&str] = &[
+    "allow-sleep",
+    "notify",
+    "remote-sudo",
+    "then",
+    "then-if-changed",
     "jobs",
     "lanes",
     "atomic",
