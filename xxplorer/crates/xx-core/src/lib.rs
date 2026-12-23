@@ -9,6 +9,7 @@ pub mod dates;
 pub mod destinations;
 pub mod draft;
 pub mod entry;
+pub mod facet;
 pub mod folder_size;
 pub mod folder_tree;
 pub mod frecency;

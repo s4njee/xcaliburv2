@@ -518,6 +518,7 @@ impl Shell {
         self.listing.clear();
         self.forget_cloud();
         self.listing.set_filter("");
+        self.listing.clear_facets();
         self.pending_updates.clear();
         self.pending_select.clear();
         self.listing.loading = true;

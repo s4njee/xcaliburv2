@@ -1230,6 +1230,7 @@ impl Shell {
                 self.settings = self.typed(settings, &v.0);
             }
             self.listing.set_filter("");
+            self.listing.clear_facets();
         }
         // A new folder gets a new field (its placeholder names the folder). After a search in
         // the same folder the field stays, so it keeps the keyboard.
@@ -2664,9 +2665,10 @@ impl Shell {
 
     /// Esc: the selection goes first, then the filter, as in Dolphin (B21).
     fn clear_selection_or_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.listing.selection_len() > 0 || self.listing.filter().is_empty() {
+        if self.listing.selection_len() > 0 || !self.listing.is_filtered() {
             self.listing.clear_selection();
         } else {
+            self.listing.clear_facets();
             self.listing.set_filter("");
             self.search.update(cx, |s, cx| s.set_query("", cx));
         }
@@ -3539,6 +3541,14 @@ impl Shell {
             if let Some(item) = self.menu.as_ref().and_then(|m| m.sidebar.clone()) {
                 self.run_sidebar_item(id, item, window, cx);
             }
+            return;
+        }
+        if let Some(pick) = id.strip_prefix("facet:") {
+            self.pick_facet(pick, cx);
+            return;
+        }
+        if id == "facets-clear" {
+            self.clear_facets(cx);
             return;
         }
         #[cfg(target_os = "macos")]
@@ -5215,7 +5225,7 @@ impl Shell {
         let sel = self.listing.selected_entries();
         // UI-5: with everything selected, say so once instead of repeating the count.
         let all = sel.len() > 1 && sel.len() == n && !self.listing.loading;
-        let mut s = match (all, self.listing.filter().is_empty()) {
+        let mut s = match (all, !self.listing.is_filtered()) {
             (true, true) => format!("All {} items selected", count(n)),
             (true, false) => format!("{} of {} items, all selected", count(n), count(total)),
             (false, true) => format!("{} item{}", count(n), if n == 1 { "" } else { "s" }),
@@ -5516,6 +5526,30 @@ impl Shell {
                             .or_else(|| self.computer_status(cx))
                             .unwrap_or_else(|| self.status_text()),
                     )
+                    // V11: what the column headers filter by; a click stops it.
+                    .when_some(self.facets_text(), |d, text| {
+                        d.child("·").child(
+                            div()
+                                .id("facets")
+                                .debug_selector(|| "facets".into())
+                                .role(Role::Button)
+                                .aria_label(format!("Clear column filters: {text}"))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .max_w(px(280.))
+                                .text_color(p.link)
+                                .cursor_pointer()
+                                .child(div().min_w_0().truncate().child(text))
+                                .child(crate::widgets::icon("close", 12., p.link))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.clear_facets(cx)
+                                    }),
+                                ),
+                        )
+                    })
                     // UI-32: take back what the notice reports, as Ctrl+Z would.
                     .when(self.notice.is_some() && self.notice_undo.is_some(), |d| {
                         d.child("·").child(
@@ -7014,6 +7048,42 @@ mod tests {
         assert_eq!(shown(cx), Some(inner.display().to_string()));
         set(false, cx);
         assert_eq!(shown(cx), None);
+    }
+
+    /// V11: a header's values filter the folder, survive a refresh and end with the folder.
+    #[gpui::test]
+    fn a_header_filters_the_folder_until_it_is_left(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(Views(xx_core::ViewStore::default()));
+        });
+        let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(path.clone(), cx));
+        visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let files = ["a.txt", "b.txt", "c.pdf"]
+                    .map(|name| Entry::new(path.join(name), false, 5, None));
+                shell.listing.clear();
+                shell.listing.add_batch(files.to_vec());
+                shell.open_facet_menu(Column::Extension, gpui::point(px(9.), px(9.)), window, cx);
+                assert!(shell.menu.is_some());
+                let txt = format!("facet:{}:txt", Column::Extension.token());
+                shell.activate_menu_item(&txt, window, cx);
+                assert_eq!(shell.listing.len(), 2);
+                assert!(shell.status_text().starts_with("2 of 3 items"));
+                assert_eq!(shell.facets_text().unwrap(), "Extension: txt");
+                // Refresh, then a folder of its own.
+                shell.navigate(path.clone(), cx);
+                assert_eq!(shell.listing.facets().len(), 1);
+                shell.navigate(path.parent().unwrap().to_path_buf(), cx);
+                assert!(shell.listing.facets().is_empty());
+            });
+        });
     }
 
     #[gpui::test]

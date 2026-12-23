@@ -145,13 +145,7 @@ impl Grouping {
                 .iter()
                 .position(|(from, _)| e.size >= *from)
                 .unwrap_or(0),
-            GroupBy::Modified => {
-                // A moment before 1970 is as old as they come.
-                let when = e
-                    .modified
-                    .unwrap_or(SystemTime::UNIX_EPOCH - Duration::from_secs(1));
-                self.periods.partition_point(|(start, _)| *start > when)
-            }
+            GroupBy::Modified => self.period(e.modified),
             GroupBy::Tags => match e.tags.first() {
                 Some(tag) => {
                     (self.tags.iter().position(|name| tag.is(name))).unwrap_or(self.tags.len())
@@ -159,6 +153,13 @@ impl Grouping {
                 None => self.tags.len() + 1,
             },
         }
+    }
+
+    /// Which of the periods `when` is in, for a grouping by date.
+    pub fn period(&self, when: Option<SystemTime>) -> usize {
+        // A moment before 1970 is as old as they come.
+        let when = when.unwrap_or(SystemTime::UNIX_EPOCH - Duration::from_secs(1));
+        self.periods.partition_point(|(start, _)| *start > when)
     }
 
     pub fn label(&self, group: usize) -> &str {

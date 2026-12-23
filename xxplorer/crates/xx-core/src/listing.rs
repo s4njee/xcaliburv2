@@ -9,10 +9,11 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::entry::Entry;
+use crate::facet::{FacetValue, Facets};
 use crate::fs::merge_sorted_by;
 use crate::group::{GroupBy, Grouping, Section};
 use crate::names;
-use crate::view::SortSpec;
+use crate::view::{Column, SortSpec};
 
 #[derive(Debug, Default)]
 pub struct Listing {
@@ -20,6 +21,8 @@ pub struct Listing {
     filtered_out: Vec<Entry>,
     /// Lower-cased filter text; empty = no filter.
     filter: String,
+    /// What the column headers filter by (V11), while they do.
+    facets: Option<Facets>,
     sort: SortSpec,
     /// Hidden items after the others (settings backlog S1).
     hidden_last: bool,
@@ -142,6 +145,10 @@ impl Listing {
     }
 
     fn passes(&self, e: &Entry) -> bool {
+        self.facets.as_ref().is_none_or(|facets| facets.passes(e)) && self.passes_typed(e)
+    }
+
+    fn passes_typed(&self, e: &Entry) -> bool {
         self.filter.is_empty()
             || names::matching(&e.display_name).contains(&self.filter)
             // A folder shown in the user's language is also found by its real name.
@@ -157,6 +164,64 @@ impl Listing {
             return;
         }
         self.filter = text;
+        self.refilter();
+    }
+
+    /// The values picked in the column headers (V11).
+    pub fn facets(&self) -> &[(Column, Vec<String>)] {
+        self.facets.as_ref().map_or(&[], |facets| facets.picked())
+    }
+
+    /// Whether anything is filtered out, by name or from the headers.
+    pub fn is_filtered(&self) -> bool {
+        !self.filter.is_empty() || self.facets.is_some()
+    }
+
+    /// What `column` can be filtered by here, with how many items have each.
+    pub fn facet_values(&self, column: Column, now: &crate::dates::Zoned) -> Vec<FacetValue> {
+        let none;
+        let facets = match &self.facets {
+            Some(facets) => facets,
+            None => {
+                none = Facets::new(now);
+                &none
+            }
+        };
+        let all = self.entries.iter().chain(&self.filtered_out);
+        facets.values(column, all.filter(|e| self.passes_typed(e)))
+    }
+
+    /// Pick a value of [`facet_values`](Self::facet_values), or no longer.
+    pub fn toggle_facet(&mut self, column: Column, label: &str, now: &crate::dates::Zoned) {
+        let mut facets = self.facets.take().unwrap_or_else(|| Facets::new(now));
+        facets.toggle(column, label);
+        self.facets = Some(facets).filter(|facets| !facets.picked().is_empty());
+        self.refilter();
+    }
+
+    pub fn clear_facets(&mut self) {
+        if self.facets.take().is_some() {
+            self.refilter();
+        }
+    }
+
+    /// Follow the date: what "Today" picks changes at midnight. Returns whether it did.
+    pub fn renew_facets(&mut self, now: &crate::dates::Zoned) -> bool {
+        let Some(old) = self.facets.as_ref().filter(|facets| !facets.is_of(now)) else {
+            return false;
+        };
+        let mut new = Facets::new(now);
+        for (column, labels) in old.picked() {
+            for label in labels {
+                new.toggle(*column, label);
+            }
+        }
+        self.facets = Some(new);
+        self.refilter();
+        true
+    }
+
+    fn refilter(&mut self) {
         let mut all = std::mem::take(&mut self.entries);
         all.append(&mut self.filtered_out);
         let (shown, hidden): (Vec<Entry>, Vec<Entry>) =
@@ -256,7 +321,9 @@ impl Listing {
         for e in self.entries.iter_mut().chain(self.filtered_out.iter_mut()) {
             changed |= f(e);
         }
-        if changed {
+        if changed && self.facets.is_some() {
+            self.refilter();
+        } else if changed {
             self.resort();
         }
     }

@@ -300,6 +300,9 @@ impl Shell {
 
     /// Keep the listing's groups as the view asks for them; a new day moves "Yesterday" on.
     pub(super) fn sync_groups(&mut self, cx: &gpui::App) {
+        if !self.listing.facets().is_empty() {
+            self.listing.renew_facets(&xx_core::dates::now());
+        }
         let by = (self.settings.group)
             .filter(|_| matches!(self.settings.mode, ViewMode::List | ViewMode::Icons));
         if by.is_some() || self.grouped {
