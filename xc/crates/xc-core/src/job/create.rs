@@ -191,6 +191,7 @@ impl CreateMapped {
             destination,
             |path| approval.check(path),
             None,
+            None,
             |output| {
                 request.format.encode_with(
                     &mut progress.writer(output),

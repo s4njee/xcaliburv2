@@ -14,10 +14,11 @@ These change what existing commands do.
 - **Exit status.** Every command uses the statuses `xc verify` had: 2 usage, 3 not found,
   4 unsupported, 5 damaged, 6 conflict or refused, 7 stopped by `--strict`. Most failures used to
   exit 1. See [docs/errors.md](docs/errors.md#exit-status).
-
 - **Weak passwords.** A new password for a ZIP, an age-encrypted archive or a protected key is
   refused when it is easy to guess (under about 80 bits). `--weak-ok` accepts it. Scripts that
   create archives with a short password need the option.
+- **Downloaded files.** On macOS, files from a downloaded archive keep the mark that makes the
+  system check them before they open.
 - **`xc key` without `--sign`** now means an encryption key; it used to be an error. `xc key list`
   shows every kind of key, and `--sign` only signing keys, as before.
 - A terminal now asks for a new ZIP password twice.

@@ -64,6 +64,7 @@ use crate::capabilities::{self, Support};
 use crate::codec::Filter;
 use crate::diagnostics;
 use crate::diagnostics::Warning;
+use crate::downloaded::Mark;
 use crate::entry::{self, Destination, EntryContent, Extractor, Kind, Restore};
 use crate::error::Context;
 use crate::progress::{self, Phase, Progress};
@@ -721,7 +722,10 @@ fn restore_selection(
         progress,
         asker,
         frontend,
-        archive_size(&request.archive, None),
+        (
+            archive_size(&request.archive, None),
+            Mark::read(&request.archive, None)?,
+        ),
         ledger,
         |visit| {
             selected.read(
@@ -762,6 +766,7 @@ pub fn extract_raw_frontend(
     let mut stage = tempfile::tempfile().context("staging a compressed file for extraction")?;
     // EXT-4: the decoded size is known only once it is staged, so cap the staging itself.
     let compressed = file.metadata().ok().map(|m| m.len());
+    let mark = Mark::read(&request.archive, Some(&file))?;
     let allowance = limits::Budget::stream_allowance(request.limits, compressed);
     let decode = Decompress {
         input: request.archive.clone(),
@@ -816,7 +821,7 @@ pub fn extract_raw_frontend(
         progress,
         None,
         Some(options),
-        compressed,
+        (compressed, mark),
         &mut ledger,
         |visit| {
             let mut reader: &mut dyn Read = &mut stage;
@@ -1411,13 +1416,14 @@ fn extract_into(
         .as_ref()
         .is_some_and(|options| options.verify_manifest);
     let archive_bytes = archive_size(archive, opened.as_ref()).or(size_hint);
+    let mark = Mark::read(archive, opened.as_ref())?;
     restore_entries(
         destination,
         selection,
         progress,
         asker,
         frontend,
-        archive_bytes,
+        (archive_bytes, mark),
         ledger,
         |visit| {
             if verify_manifest {
@@ -1469,7 +1475,7 @@ fn restore_entries(
     progress: &Progress,
     asker: Option<&Asker>,
     frontend: Option<ExtractOptions<'_>>,
-    archive_bytes: Option<u64>,
+    (archive_bytes, mark): (Option<u64>, Option<Mark>),
     ledger: &mut Ledger,
     read: impl FnOnce(&mut RestoreVisitor<'_>) -> Result<()>,
 ) -> Result<u64> {
@@ -1489,6 +1495,7 @@ fn restore_entries(
     if selection.conflicts == OnConflict::Backup {
         extractor.keep_backups();
     }
+    extractor.mark_downloaded(mark);
     let compare = frontend
         .as_ref()
         .is_some_and(|options| options.skip_identical);
@@ -2061,6 +2068,7 @@ fn decompress_stream(
         None => None,
     };
     let metadata = metadata.filter(fs::Metadata::is_file);
+    let mark = Mark::read(&request.input, file.as_ref())?;
     let total = metadata.as_ref().map(fs::Metadata::len);
     progress.begin(total, Phase::Decompressing);
     progress.file(
@@ -2085,10 +2093,11 @@ fn decompress_stream(
         ));
     }
     let mut reader = filter.reader(reader)?;
-    crate::write_output(
+    crate::write_output_checked(
         sink(stdout, &request.output)?,
-        request.overwrite,
+        |_| Ok(request.overwrite),
         metadata.as_ref(),
+        mark.as_ref(),
         |writer| {
             let mut writer = limits::Capped::new(progress.writer(writer), allowance, ask);
             crate::copy(&mut reader, &mut writer)?;

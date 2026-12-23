@@ -53,6 +53,7 @@ use crate::Error;
 use crate::archive::Format;
 use crate::cancel::{self, CancelToken};
 use crate::codec::Filter;
+use crate::downloaded::Mark;
 use crate::error::{Context, Result};
 use crate::job::Engine;
 use crate::progress::{self, Phase, Progress};
@@ -1191,6 +1192,9 @@ impl ArchiveIndex {
                 .mode(0o600)
                 .open(&path)
                 .with_context(|| format!("creating {}", path.display()))?;
+            if let Some(mark) = Mark::read(&self.path, None)? {
+                mark.put(&file)?;
+            }
             let mut out = nested::Counted::new(&file, budget);
             let size = crate::copy(&mut reader, &mut out).map_err(|error| {
                 Error::from(error)

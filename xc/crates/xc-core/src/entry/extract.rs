@@ -6,6 +6,7 @@ use super::transaction::Transaction;
 use super::{Entry, EntryContent, Kind, backup, stripped};
 use crate::Error;
 use crate::ErrorKind;
+use crate::downloaded::Mark;
 use crate::error::{Context, Result, fail, require};
 use crate::manifest::{ExtractionDigest, VerifiedContent};
 use crate::times::set_file_handle_times;
@@ -65,6 +66,7 @@ pub struct Extractor {
     links: Vec<DeferredLink>,
     checked_links: Vec<CheckedLink>,
     transaction: Option<Transaction>,
+    mark: Option<Mark>,
 }
 
 struct DeferredLink {
@@ -561,6 +563,11 @@ impl Extractor {
         (&self.root, self.policy.strip)
     }
 
+    /// Give every extracted file the mark of the downloaded archive it came from.
+    pub(crate) fn mark_downloaded(&mut self, mark: Option<Mark>) {
+        self.mark = mark;
+    }
+
     pub(crate) fn keep_backups(&mut self) {
         self.policy.backup = Some(backup::Policy::keep_previous());
     }
@@ -657,6 +664,7 @@ impl Extractor {
             links: Vec::new(),
             checked_links: Vec::new(),
             transaction: None,
+            mark: None,
         })
     }
 
@@ -1409,6 +1417,12 @@ impl Extractor {
         if let Some(metadata) = restore.macos_metadata {
             crate::macos_metadata::unpack(&metadata, &file)
                 .context("restoring AppleDouble metadata")?;
+        }
+        // Before the permissions, which can take away the right to do it.
+        if let Some(mark) = &self.mark
+            && matches!(entry.kind, Kind::File)
+        {
+            mark.put(&file)?;
         }
         if let Some((uid, gid)) = restore.owner {
             let current = file.metadata()?;
