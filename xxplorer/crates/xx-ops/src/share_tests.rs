@@ -657,3 +657,98 @@ fn undo_leaves_a_changed_copy_of_a_read_only_folder_as_it_is() {
     assert_eq!(mode(&f.copy()), 0o550);
     assert_eq!(fs::read(f.copy().join("inner/file")).unwrap(), b"edited");
 }
+
+fn move_job(f: &Fixture, sources: &[PathBuf]) -> Job {
+    Job::create(&f.jobs, sources, &f.dst, Transfer::Move, quiet).unwrap()
+}
+
+/// XXPLORER-N2: a move died between claiming the name and the rename.
+#[test]
+fn a_crash_after_a_move_claimed_a_name_resumes_over_the_claim() {
+    const FAT: u32 = NO_REPLACE_INVAL | NO_HARDLINK;
+    for name in ["data", "tree"] {
+        let f = Fixture::new();
+        f.sources();
+        let mut job = move_job(&f, &[f.src.join(name)]);
+        with(FAT | CRASH_AFTER_CLAIM, || interrupted(job.run(quiet)));
+        assert!(f.src.join(name).exists(), "it hasn't moved yet");
+        assert_eq!(f.names(), [name], "the claim");
+        let journal = job.path().to_owned();
+        drop(job);
+        with(FAT, || {
+            clean(&Job::open(&journal).unwrap().run(quiet).unwrap());
+        });
+        assert_eq!(f.names(), [name]);
+        assert!(!f.src.join(name).exists());
+        let (file, text) = match name {
+            "data" => ("data", "incoming"),
+            _ => ("tree/inner.txt", "inner"),
+        };
+        assert_eq!(fs::read_to_string(f.dst.join(file)).unwrap(), text);
+    }
+}
+
+#[test]
+fn giving_up_an_interrupted_move_removes_its_claim() {
+    const FAT: u32 = NO_REPLACE_INVAL | NO_HARDLINK;
+    for discard in [false, true] {
+        let f = Fixture::new();
+        let sources = f.sources();
+        let mut job = move_job(&f, &sources[..1]);
+        with(FAT | CRASH_AFTER_CLAIM, || interrupted(job.run(quiet)));
+        if discard {
+            job.discard().unwrap();
+        } else {
+            job.skip(0).unwrap();
+        }
+        assert!(f.names().is_empty(), "{:?}", f.names());
+        assert_eq!(fs::read(f.src.join("data")).unwrap(), b"incoming");
+    }
+}
+
+#[test]
+fn a_moves_claim_someone_wrote_to_is_a_conflict() {
+    const FAT: u32 = NO_REPLACE_INVAL | NO_HARDLINK;
+    let f = Fixture::new();
+    let sources = f.sources();
+    let mut job = move_job(&f, &sources[..1]);
+    with(FAT | CRASH_AFTER_CLAIM, || interrupted(job.run(quiet)));
+    fs::write(f.dst.join("data"), b"theirs").unwrap();
+    let outcome = with(FAT, || job.run(quiet).unwrap());
+    assert!(outcome.errors[0].conflict, "{:?}", outcome.errors);
+    assert_eq!(fs::read(f.dst.join("data")).unwrap(), b"theirs");
+    assert_eq!(fs::read(f.src.join("data")).unwrap(), b"incoming");
+}
+
+/// A move that copies sets its source aside before removing it, which claims a name too.
+#[test]
+fn a_crash_while_setting_a_moved_source_aside_resumes() {
+    const FAT: u32 = NO_REPLACE_INVAL | NO_HARDLINK;
+    let f = Fixture::new();
+    fs::write(f.src.join("data"), b"incoming").unwrap();
+    fs::write(f.dst.join("data"), b"existing").unwrap();
+    let mut job = move_job(&f, &[f.src.join("data")]);
+    let first = job.run(quiet).unwrap();
+    // Replacing makes a move copy, as another disk does.
+    let permit = first.errors[0].conflict_details.unwrap().overwrite;
+    job.overwrite(permit.unwrap()).unwrap();
+    let mut published = false;
+    with(FAT, || {
+        interrupted(job.run(|progress| {
+            if !published && matches!(progress, JobProgress::Published { .. }) {
+                published = true;
+                quirks::set(FAT | CRASH_AFTER_CLAIM);
+            }
+            Ok(())
+        }));
+    });
+    assert_eq!(fs::read(f.src.join("data")).unwrap(), b"incoming");
+    let journal = job.path().to_owned();
+    drop(job);
+    with(FAT, || {
+        clean(&Job::open(&journal).unwrap().run(quiet).unwrap());
+    });
+    assert_eq!(fs::read(f.dst.join("data")).unwrap(), b"incoming");
+    assert_eq!(f.names(), ["data"]);
+    assert_eq!(fs::read_dir(&f.src).unwrap().count(), 0);
+}

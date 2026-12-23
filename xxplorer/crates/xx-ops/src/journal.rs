@@ -1477,7 +1477,7 @@ impl Job {
                 })?;
                 self.current_source(index, source, name)?;
                 self.lift_source(index, source, name)?;
-                source.rename(name, target, to)?;
+                self.publish_new(index, source, name, target, to)?;
                 if !target
                     .stamp(to)?
                     .is_some_and(|stamp| item.original.matches_after_rename(stamp))
@@ -1702,7 +1702,7 @@ impl Job {
             )?;
             self.publish_over(index, expected, stage, target, to)?;
         } else {
-            self.publish_new(index, stage, target, to)?;
+            self.publish_new(index, stage, OsStr::new(ITEM), target, to)?;
         }
         if ready.is_read_only_folder() && crate::quirks::take(crate::quirks::CRASH_BEFORE_TIGHTEN) {
             return Err(crate::quirks::crashed().into());
@@ -1717,26 +1717,26 @@ impl Job {
         Ok(())
     }
 
-    /// Move the staged item to `to` without replacing anything. Where the filesystem refuses
+    /// Move `from` (a staged item, or the source of a move) to `to` without replacing anything. Where the filesystem refuses
     /// `RENAME_NOREPLACE` the name is claimed first; the claim is journaled so a resumed job
     /// renames over its own claim instead of reporting a conflict with it.
     fn publish_new(
         &mut self,
         index: usize,
-        stage: &Dir,
+        parent: &Dir,
+        from: &OsStr,
         target: &Dir,
         to: &OsStr,
     ) -> anyhow::Result<()> {
-        let temp = OsStr::new(ITEM);
         if let Some((name, claim)) = self.states[index].claim.clone()
             && name.0.as_os_str() == to
             && target.is_claim(to, claim)?
         {
-            stage.replace_claim(temp, target, to, claim)?;
+            parent.replace_claim(from, target, to, claim)?;
             return Ok(());
         }
         let name = Bytes(to.into());
-        stage.rename_claiming(temp, target, to, &mut |stamp| {
+        parent.rename_claiming(from, target, to, &mut |stamp| {
             self.record(Record::Claim {
                 index,
                 name: name.clone(),
@@ -1779,7 +1779,7 @@ impl Job {
             {
                 target.unlink(to)?;
             }
-            return self.publish_new(index, stage, target, to);
+            return self.publish_new(index, stage, OsStr::new(ITEM), target, to);
         }
         let unlock = self.states[index].unlock_target;
         let Some(present) = target.stamp(to)?.filter(|now| {
@@ -1837,7 +1837,7 @@ impl Job {
         if crate::quirks::take(crate::quirks::CRASH_AFTER_DISPLACE) {
             return Err(crate::quirks::crashed().into());
         }
-        if let Err(err) = self.publish_new(index, stage, target, to) {
+        if let Err(err) = self.publish_new(index, stage, OsStr::new(ITEM), target, to) {
             let interrupted = err
                 .chain()
                 .find_map(|cause| cause.downcast_ref::<io::Error>())
@@ -1941,6 +1941,14 @@ impl Job {
             stage
         } else {
             let stage = self.open_stage(index, source, true)?;
+            // A claim a crash left here needs no note, as nothing else writes to this folder.
+            // It is empty, and the source still has its name.
+            if let Some(claim) = stage.stamp(held)?
+                && !item.original.matches_after_rename(claim)
+                && self.current_source(index, source, name).is_ok()
+            {
+                stage.release_claim(held, claim);
+            }
             if stage.stamp(held)?.is_none() {
                 self.current_source(index, source, name)?;
                 tree::verify(source, name, target, to, &mut check)
