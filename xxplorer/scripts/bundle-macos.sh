@@ -35,6 +35,9 @@ app="$destination/XXplorer.app"
 
 # libarchive 3.8 is built into the app (MAC-Z1): macOS's 3.7.4 can't read RAR5.
 "$root/xxplorer/scripts/fetch-libarchive.sh"
+# Rust's own default for Intel is 10.12, where the app would look for Swift's libraries inside
+# itself instead of in macOS, and not start.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
 build() {
     XX_BUNDLED_LIBARCHIVE=1 cargo build --locked -p xxplorer -p xx-convert --bins \
         --target-dir "$target" ${cargo_args[@]+"${cargo_args[@]}"} "$@"
