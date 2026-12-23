@@ -267,6 +267,21 @@ fn cut(bytes: &[u8], at: u64, index: &[Entry]) -> Vec<Record> {
 
 /// The kept parts, oldest first: their bytes, and where their indexes are.
 fn parts(path: &Path) -> io::Result<Vec<(Vec<u8>, PathBuf)>> {
+    let mut out = past_parts(path)?;
+    out.extend(part(path, index(path))?);
+    Ok(out)
+}
+
+fn part(log: &Path, idx: PathBuf) -> io::Result<Option<(Vec<u8>, PathBuf)>> {
+    match fs::read(log) {
+        Ok(bytes) => Ok(Some((bytes, idx))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Those before the current one.
+fn past_parts(path: &Path) -> io::Result<Vec<(Vec<u8>, PathBuf)>> {
     let mut out = Vec::new();
     let mut packed_parts: Vec<u32> = (2..).take_while(|n| packed(path, *n).0.exists()).collect();
     packed_parts.reverse();
@@ -274,16 +289,7 @@ fn parts(path: &Path) -> io::Result<Vec<(Vec<u8>, PathBuf)>> {
         let (log, idx) = packed(path, n);
         out.push((zstd::stream::decode_all(File::open(log)?)?, idx));
     }
-    for (log, idx) in [
-        (older(path), older_index(path)),
-        (path.to_path_buf(), index(path)),
-    ] {
-        match fs::read(log) {
-            Ok(bytes) => out.push((bytes, idx)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-    }
+    out.extend(part(&older(path), older_index(path))?);
     Ok(out)
 }
 
@@ -307,6 +313,39 @@ pub fn records(path: &Path) -> io::Result<Vec<Record>> {
         out.extend(cut(&bytes, 0, &index));
     }
     Ok(out)
+}
+
+/// What is kept, as [`records`] gives it, and what is written from there on.
+pub fn records_and_follow(path: &Path) -> io::Result<(Vec<Record>, Follow)> {
+    let mut tries = 0;
+    loop {
+        let mut follow = Follow::new(path);
+        let past = past_parts(path);
+        tries += 1;
+        // Rotated in between: a part before may be the one that is open here, or one was packed
+        // while it was read.
+        if tries < 100 && (follow.rotated() || past.is_err()) {
+            continue;
+        }
+        let mut out = Vec::new();
+        for (bytes, idx) in past? {
+            let index = entries(&fs::read(idx).unwrap_or_default());
+            out.extend(cut(&bytes, 0, &index));
+        }
+        out.extend(follow.records()?);
+        return Ok((out, follow));
+    }
+}
+
+/// What is kept, as [`read`] gives it, and what is written from there on.
+pub fn read_and_follow(path: &Path) -> io::Result<(Vec<u8>, Follow)> {
+    let (records, follow) = records_and_follow(path)?;
+    let mut out = Vec::new();
+    if dropped(path).exists() {
+        out.extend_from_slice(b"[xq: earlier output was not kept]\n");
+    }
+    out.extend(records.into_iter().flat_map(|r| r.bytes));
+    Ok((out, follow))
 }
 
 /// Puts records together into lines, each with the time and stream of its first byte. A line that
@@ -389,8 +428,8 @@ pub struct Follow {
 }
 
 impl Follow {
-    /// Starts at the current end of the log.
-    pub fn from_end(path: &Path) -> Follow {
+    /// Starts at the beginning of the log's current part.
+    fn new(path: &Path) -> Follow {
         let mut follow = Follow {
             path: path.to_path_buf(),
             file: None,
@@ -399,10 +438,14 @@ impl Follow {
             at: 0,
         };
         follow.reopen();
-        if let Some(file) = &follow.file {
-            follow.at = file.metadata().map(|m| m.len()).unwrap_or(0);
-        }
         follow
+    }
+
+    /// Whether the log has begun another part since the last look.
+    fn rotated(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let now = fs::metadata(&self.path).map(|m| m.ino()).unwrap_or(0);
+        now != self.ino && now != 0
     }
 
     fn reopen(&mut self) {
@@ -425,11 +468,9 @@ impl Follow {
 
     /// The same, with times and streams.
     pub fn records(&mut self) -> io::Result<Vec<Record>> {
-        use std::os::unix::fs::MetadataExt;
         let mut out = self.rest()?;
         // Rotated: the rest of the old file was read above, through its open handle.
-        let now = fs::metadata(&self.path).map(|m| m.ino()).unwrap_or(0);
-        if now != self.ino && now != 0 {
+        if self.rotated() {
             // It may have grown between the two.
             out.extend(self.rest()?);
             self.reopen();
@@ -578,11 +619,42 @@ mod tests {
         let path = dir.path().join("1.log");
         let mut log = LogWriter::open(&path, &rules(20)).unwrap();
         log.write(b"before\n").unwrap();
-        let mut follow = Follow::from_end(&path);
+        let (kept, mut follow) = read_and_follow(&path).unwrap();
+        assert_eq!(kept, b"before\n");
         log.write(b"one\n").unwrap();
         assert_eq!(follow.more().unwrap(), b"one\n");
         log.write(b"two and more\n").unwrap();
         assert_eq!(follow.more().unwrap(), b"two and more\n");
         assert!(follow.more().unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_is_written_while_following_starts_comes_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1.log");
+        let writer = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                // Rotates once, so that all of it is kept.
+                let mut log = LogWriter::open(&path, &rules(120_000)).unwrap();
+                for n in 0..20_000 {
+                    log.write(format!("{n}\n").as_bytes()).unwrap();
+                }
+            })
+        };
+        while !writer.is_finished() {
+            let (mut text, mut follow) = read_and_follow(&path).unwrap();
+            text.extend(follow.more().unwrap());
+            let text = String::from_utf8(text).unwrap();
+            // Whole lines only: the first and the last may be cut.
+            let lines: Vec<&str> = text.split('\n').collect();
+            let numbers: Vec<u32> = lines[..lines.len() - 1]
+                .iter()
+                .skip(2)
+                .map(|line| line.parse().unwrap())
+                .collect();
+            assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1), "{numbers:?}");
+        }
+        writer.join().unwrap();
     }
 }

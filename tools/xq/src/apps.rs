@@ -558,8 +558,13 @@ fn print_lines(
     };
     let mut kept: Vec<(usize, Record)> = Vec::new();
     for (n, source) in sources.iter_mut().enumerate() {
-        source.follow = follow.then(|| logs::Follow::from_end(&source.path));
-        let records = logs::records(&source.path).map_err(io)?;
+        let records = if follow {
+            let (records, follow) = logs::records_and_follow(&source.path).map_err(io)?;
+            source.follow = Some(follow);
+            records
+        } else {
+            logs::records(&source.path).map_err(io)?
+        };
         let mut lines = source.lines.add(records);
         lines.extend(source.lines.rest());
         lines.retain(wanted);
