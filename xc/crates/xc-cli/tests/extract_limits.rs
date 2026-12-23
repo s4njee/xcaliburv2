@@ -452,8 +452,16 @@ fn an_overlapping_zip_writes_its_shared_data_no_more_than_once() {
     // multiply it; were they read, the declared sizes would pass the ratio first.
     let output = xc(root, &["extract", "overlap.zip", "-C", "out"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let written = disk_bytes(&root.join("out"));
-    assert!(written <= 32 << 20, "{written} bytes written: {stderr}");
+    // Sizes, not blocks: APFS sometimes gives a file a few more blocks than it fills.
+    let written: Vec<_> = fs::read_dir(root.join("out"))
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().metadata().unwrap().len())
+        .collect();
+    assert!(
+        written.is_empty() || written == [32 << 20],
+        "{written:?} bytes written: {stderr}"
+    );
     let listed = ok(root, &["list", "overlap.zip"]).stdout;
     assert_eq!(String::from_utf8_lossy(&listed).lines().count(), 1);
 }
