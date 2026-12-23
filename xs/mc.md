@@ -293,6 +293,9 @@ Measured on the Galaxy Tab A11+ against freya, like the spike, at a strong link
   server was stopped is found when it starts. "Rewalk" is said when the record is new, or when the
   names of what changed would take over 1 MiB. Changes in the 30 seconds before a stop may be told twice.
 - **A key in serve.toml that it does not know is refused.**
+- **Paired devices go into `paired.toml`** beside serve.toml, which its owner writes and the server
+  does not. The code reaches the running server through a private file. A device that is not known can
+  connect only while a code waits, and then only to use it.
 
 Not measured yet: the targets of section 4, which need the tablet and freya.
 
@@ -337,7 +340,7 @@ checkboxes. S ≤ 1 day, M ≤ 3 days, L ≤ 1 week.
 - [ ] A file added, renamed or removed on freya reaches a watching phone within 2 s; a stale cursor gets "rewalk".
 
 **MC7 — Pairing and discovery (M).**
-- [ ] `xs-rs serve pair` shows a QR code; `PAIR` adds the client with chosen roots; a used or expired code is refused.
+- [x] `xs-helper pair` shows a QR code; `PAIR` adds the client with chosen roots; a used or expired code is refused.
 - [ ] `_xs._udp` advertised with the endpoint ID; a phone lists it within 1 s on the LAN.
 
 **MC8 — Away from home (S).**
