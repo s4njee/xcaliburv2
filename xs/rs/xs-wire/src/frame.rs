@@ -89,9 +89,19 @@ pub fn read_frame_with_kind_limit(
     input: &mut impl Read,
     max_payload: impl FnOnce(u8) -> u32,
 ) -> Result<Option<Frame>, FrameError> {
-    Ok(read_frame_with_payload(input, max_payload, |_, len| allocate_payload(len))?
-        .map(|(kind, payload)| Frame::new(kind, payload)))
+    let Some((kind, len)) = read_header(input, max_payload)? else { return Ok(None) };
+    // The length is the peer's word. Memory follows the bytes that arrive, so that a header
+    // alone cannot make this end allocate and clear a gibibyte.
+    let mut payload = Vec::new();
+    payload.try_reserve_exact(len.min(UNSEEN_MAX)).map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))?;
+    if input.take(len as u64).read_to_end(&mut payload)? < len {
+        return Err(FrameError::Truncated);
+    }
+    Ok(Some(Frame::new(kind, payload)))
 }
+
+/// The most `read_frame` reserves for a payload before any of it has arrived.
+const UNSEEN_MAX: usize = 4 << 20;
 
 pub fn allocate_payload(len: usize) -> io::Result<Vec<u8>> {
     let mut payload = Vec::new();
@@ -106,6 +116,22 @@ pub fn read_frame_with_payload<P: AsMut<[u8]>>(
     max_payload: impl FnOnce(u8) -> u32,
     allocate: impl FnOnce(u8, usize) -> io::Result<P>,
 ) -> Result<Option<(u8, P)>, FrameError> {
+    let Some((kind, len)) = read_header(input, max_payload)? else { return Ok(None) };
+    let mut payload = allocate(kind, len)?;
+    let body = payload.as_mut();
+    if body.len() != len {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "frame allocation has the wrong length").into());
+    }
+    input.read_exact(body).map_err(|error| match error.kind() {
+        io::ErrorKind::UnexpectedEof => FrameError::Truncated,
+        _ => FrameError::Io(error),
+    })?;
+    Ok(Some((kind, payload)))
+}
+
+/// A frame's type and payload length, refused when over the limit for its type; `None` when the
+/// stream ends before it.
+fn read_header(input: &mut impl Read, max_payload: impl FnOnce(u8) -> u32) -> Result<Option<(u8, usize)>, FrameError> {
     let mut header = [0u8; HEADER_LEN];
     let mut filled = 0;
     while filled < HEADER_LEN {
@@ -122,16 +148,7 @@ pub fn read_frame_with_payload<P: AsMut<[u8]>>(
     if len > max_payload(kind).min(MAX_PAYLOAD) {
         return Err(FrameError::Oversized(len));
     }
-    let mut payload = allocate(kind, len as usize)?;
-    let body = payload.as_mut();
-    if body.len() != len as usize {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "frame allocation has the wrong length").into());
-    }
-    input.read_exact(body).map_err(|error| match error.kind() {
-        io::ErrorKind::UnexpectedEof => FrameError::Truncated,
-        _ => FrameError::Io(error),
-    })?;
-    Ok(Some((kind, payload)))
+    Ok(Some((kind, len as usize)))
 }
 
 #[cfg(test)]
@@ -165,6 +182,31 @@ mod tests {
         let oversized = ((1u32 << 30) + 1).to_le_bytes();
         let header = [oversized[0], oversized[1], oversized[2], oversized[3], 4];
         assert!(matches!(read_frame(&mut header.as_slice()), Err(FrameError::Oversized(_))));
+    }
+
+    #[test]
+    fn a_header_alone_does_not_get_its_payload_allocated() {
+        /// Counts the room offered to it: `read_to_end` grows only as bytes arrive.
+        struct Peer<'a>(&'a [u8], usize);
+        impl Read for Peer<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                self.1 = self.1.max(buffer.len());
+                self.0.read(buffer)
+            }
+        }
+        let mut header = MAX_PAYLOAD.to_le_bytes().to_vec();
+        header.extend([4, b'a', b'b']);
+        let mut peer = Peer(&header, 0);
+        assert!(matches!(read_frame(&mut peer), Err(FrameError::Truncated)));
+        assert!(peer.1 <= UNSEEN_MAX, "{} bytes offered", peer.1);
+
+        // A long payload that does arrive is read whole, and the next frame is found after it.
+        let long = vec![7; 3 * UNSEEN_MAX + 5];
+        let mut stream = Frame::new(4, long.clone()).to_bytes();
+        stream.extend(Frame::new(5, b"next".to_vec()).to_bytes());
+        let mut input = stream.as_slice();
+        assert!(read_frame(&mut input).unwrap().unwrap().payload == long);
+        assert_eq!(read_frame(&mut input).unwrap().unwrap().payload, b"next");
     }
 
     #[test]

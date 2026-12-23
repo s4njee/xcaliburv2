@@ -1704,11 +1704,26 @@ fn strip_count(arg: &OsStr) -> Result<usize> {
     ))
 }
 
-fn process_umask() -> Option<u32> {
-    fs::read_to_string("/proc/self/status")
-        .ok()?
-        .lines()
-        .find_map(|line| u32::from_str_radix(line.strip_prefix("Umask:")?.trim(), 8).ok())
+fn process_umask() -> u32 {
+    let reported = fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status
+                .lines()
+                .find_map(|line| u32::from_str_radix(line.strip_prefix("Umask:")?.trim(), 8).ok())
+        });
+    reported.unwrap_or_else(|| {
+        // Only Linux reports it. Elsewhere it can be read only by setting it, so use the
+        // strictest one meanwhile, in case another thread creates a file.
+        // SAFETY: umask has no preconditions and can't fail.
+        let mask = unsafe {
+            let mask = libc::umask(0o777);
+            libc::umask(mask);
+            mask
+        };
+        #[allow(clippy::useless_conversion)] // It is a u16 on macOS and a u32 on Linux.
+        u32::from(mask)
+    })
 }
 
 /// Print the engine's warnings the way GNU tar words them.
@@ -1822,7 +1837,7 @@ fn run_with(args: Vec<OsString>) -> Result<i32> {
         options.metadata.pax.start_time = now;
     }
     if action == Action::Extract {
-        options.umask = process_umask();
+        options.umask = Some(process_umask());
     }
     if let (Some(incremental::Mode::Listed(_)), Some(newer)) = (&options.incremental, options.newer)
     {
@@ -1937,7 +1952,7 @@ fn run_with(args: Vec<OsString>) -> Result<i32> {
             .as_mut()
             .filter(|mode| mode.needs_umask())
         {
-            mode.set_umask(process_umask().context("reading process umask for --mode")?);
+            mode.set_umask(process_umask());
         }
         if (options.metadata.sparse.enabled || options.incremental.is_some())
             && !options.style.has_gnu_extensions()

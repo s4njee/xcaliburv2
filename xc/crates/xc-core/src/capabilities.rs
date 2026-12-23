@@ -448,8 +448,13 @@ impl Format {
                 Unsupported,
                 Availability::not_implemented("FMT-1"),
             ),
-            Self::Zip | Self::SevenZip | Self::Rar => (
-                Availability::not_implemented("ENC-1"),
+            Self::Zip | Self::SevenZip => (
+                read.clone(),
+                Availability::not_implemented("ENC-2"),
+                Availability::not_implemented("FMT-1"),
+            ),
+            Self::Rar => (
+                Unsupported,
                 Availability::not_implemented("ENC-2"),
                 Availability::not_implemented("FMT-1"),
             ),

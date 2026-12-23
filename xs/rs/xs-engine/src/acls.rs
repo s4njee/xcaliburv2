@@ -12,9 +12,9 @@ use xs_wire::{Decoder, Encoder};
 
 use crate::xattr::{lgetxattr, lremovexattr, lsetxattr};
 use crate::ffi;
-use crate::protocol::{self, feature, Options, T_BLK, T_DIR, T_LNK, T_REG};
+use crate::protocol::{self, Options, T_BLK, T_DIR, T_LNK, T_REG};
 
-pub const NATIVE_ACL: u64 = feature::ACL_POSIX;
+pub use xs_wire::config::NATIVE_ACL;
 pub const MAX_RECORDS: usize = 8191;
 pub const MAX_BYTES: usize = 65536;
 pub const UNDEFINED: u32 = u32::MAX;

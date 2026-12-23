@@ -1086,6 +1086,14 @@ def check_audit(fixture):
     wait_for(lambda: len(copies("failed")) + len(copies("lost")) == failed + lost + 1, "a killed copy was not recorded", 40)
     assert len(copies("end")) == ended + 12
     assert not (fixture.server / "audited-killed").exists()
+    # A command whose client is gone has its end when it ends, not when its result is given up.
+    with subprocess.Popen([fixture.xsh, "apollo", "echo on; exec sleep 1"], env=fixture.env(),
+                          stdout=subprocess.PIPE) as client:
+        assert client.stdout.readline() == b"on\n"
+        client.kill()
+    orphans = lambda: [r for r in fixture.records("end") if r.get("argv") == ["echo on; exec sleep 1"]]
+    wait_for(orphans, "a command whose client was killed has no end", 20)
+    assert [record["exit"] for record in orphans()] == [{"code": 0}], orphans()
     ends = {record["id"]: record for record in fixture.records("end") if "id" in record}
     starts = fixture.records("start")
     unended = [record for record in starts if record["id"] not in {*ends, *fixture.killed}]

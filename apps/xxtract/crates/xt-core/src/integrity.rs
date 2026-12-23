@@ -91,6 +91,15 @@ impl TestReport {
     ) -> Self {
         let mut details = Vec::new();
         for failure in &result.failed {
+            // The error that ended the test names its member too, and is added below.
+            if result
+                .error
+                .as_ref()
+                .is_some_and(|error| error.member.as_ref() == Some(&failure.path))
+                && result.status != Status::Cancelled
+            {
+                continue;
+            }
             details.push((failure.reason.clone(), Some(failure.path.clone())));
         }
         if let Some(error) = &result.error

@@ -961,6 +961,24 @@ fn send_large(
     } else {
         ResumePrefix::default()
     };
+    // OPT-B1: a local copy's receiver takes the file from where it is. It is opened here first,
+    // so that one that cannot be read is reported as any other.
+    if s.opts.extended & xs_wire::consts::extended::LOCAL_COPY != 0 && prefix.is_empty() {
+        let path = std::path::absolute(&entry.path)?;
+        if let Err(error) = crate::scan::open_source(&entry.path) {
+            crate::errors::open_failed(&entry.path, Some(rel), &error);
+            record(fail_record(id, idx), block);
+            return flush_data(s, block, compress);
+        }
+        encode_into(block, |e| {
+            e.var(id as u64).var(idx as u64).byte(rec::LOCAL);
+            e.var(planned).str(path.as_os_str().as_bytes());
+            put_record_attrs(s, e, &entry.meta.attrs)
+        })?;
+        crate::progress::sent(planned);
+        // At once: the receiver can start on it while the next file is looked at.
+        return flush_data(s, block, compress);
+    }
     if s.delta && eligible && prefix.is_empty() && planned > DELTA_THRESHOLD as u64 {
         flush_data(s, block, compress)?;
         if let Some(signature) = request_signature(s, id, idx)? {

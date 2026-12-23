@@ -28,7 +28,11 @@ pub(super) fn show_field_ranges(out: &mut dyn Write) -> io::Result<()> {
         ("nfs", 0, i128::from(MAX_NETWORK_FLAG)),
         ("timestamp_sec", i128::from(i64::MIN), i128::from(i64::MAX)),
         ("timestamp_nsec", 0, i128::from(MAX_NANOSECOND)),
-        ("dev", 0, i128::from(u64::MAX)),
+        (
+            "dev",
+            i128::from(libc::dev_t::MIN),
+            i128::from(libc::dev_t::MAX),
+        ),
         ("ino", 0, i128::from(u64::MAX)),
     ];
     writeln!(out, "This tar's snapshot file field ranges are")?;

@@ -54,6 +54,22 @@ dies does not leave work running. A malformed message before `start` is
 {"type":"result","result":{"status":"succeeded",…}}
 ```
 
+## Password answers
+
+A client that supports password questions includes an ephemeral X25519
+`password_public_key` in its `hello` message. The worker replies with its
+own ephemeral public key. Public keys are arrays of 32 bytes. Both sides
+derive a 32-byte session key with HKDF-SHA-256 using
+`xc worker password protocol 1` as the salt and the only info field.
+
+Submit a password with a `password_answer` message. Its `question` holds
+the question ID and its `sealed` object holds the 12-byte `nonce` array
+and the `ciphertext` array, including the 16-byte ChaCha20-Poly1305 tag.
+Use the question ID as eight little-endian bytes of associated data and
+a fresh random nonce for each answer. The regular `answer` message still
+carries a password question’s `skip` answer. The worker offers password
+questions only after key agreement.
+
 ## Failures the client reports
 
 | What happened | Status and error kind |

@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 1 ]; then
-    printf 'Usage: %s archive.tar.gz\n' "$0" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$2" != --runtime-only ]; }; then
+    printf 'Usage: %s archive.tar.gz [--runtime-only]\n' "$0" >&2
     exit 2
 fi
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
@@ -25,7 +25,7 @@ mkdir -- "$prefix"
 cp -R -- "$bundle/bin" "$bundle/share" "$prefix/"
 version=${bundle#xc-}
 version=${version%-x86_64-unknown-linux-gnu}
-export LC_ALL=C.UTF-8
+export LC_ALL=C
 unset TAR_OPTIONS TAPE
 
 xc() {
@@ -45,15 +45,21 @@ grep -q -- '--absolute-names' xct-help.txt
 grep -q -- '--selinux' xct-help.txt
 xct --show-snapshot-field-ranges > snapshot-ranges.txt
 grep -q 'timestamp_nsec' snapshot-ranges.txt
-for binary in xc xct; do
-    groff -man -ww -Tutf8 "$prefix/share/man/man1/$binary.1" > "$binary.txt" 2> groff.err
-    if [ -s groff.err ]; then
-        cat groff.err >&2
-        exit 1
-    fi
-    test -s "$binary.txt"
-done
+if [ "$#" -eq 1 ]; then
+    for binary in xc xct; do
+        groff -man -ww -Tutf8 "$prefix/share/man/man1/$binary.1" > "$binary.txt" 2> groff.err
+        if [ -s groff.err ]; then
+            cat groff.err >&2
+            exit 1
+        fi
+        test -s "$binary.txt"
+    done
+fi
 test -s "$prefix/share/doc/xc/BUILD-INFO"
+test -s "$prefix/share/doc/xc/static-sources.tsv"
+for library in libarchive zlib bzip2 xz zstd lz4 expat openssl sevenz-rust2; do
+    test -s "$prefix/share/doc/xc/licenses/$library"
+done
 test -s "$prefix/share/doc/xc/docs/archive-engine.md"
 test -s "$prefix/share/doc/xc/docs/atime-preserve.md"
 test -s "$prefix/share/doc/xc/docs/formats.md"
@@ -73,6 +79,10 @@ test -s "$prefix/share/doc/xc/bench/streaming.py"
 test -s "$prefix/share/doc/xc/tests/fixtures/README.md"
 
 printf 'package smoke payload\n' > 'payload.txt'
+printf 'UTF-8 archive name\n' > 'café.txt'
+xc --progress=never create unicode.zip 'café.txt'
+xc extract unicode.zip -C out-unicode
+cmp 'café.txt' 'out-unicode/café.txt'
 printf 'payload.txt\n' > expected-members
 for suffix in tar tar.gz tar.bz2 tar.xz tar.zst zip 7z; do
     xc --progress=never create "xc.$suffix" payload.txt
