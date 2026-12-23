@@ -16,6 +16,7 @@ use crate::output::Output;
 use crate::protocol::{self, feature, EntryMeta, HardlinkKey, Options, T_BLK, T_CHR, T_LNK, T_REG};
 
 use super::event::report_event;
+use super::file::{refused, write_error};
 use super::outbox::FrameOut;
 
 /// A bound on what a peer can make this end hold, and far above what a real tree needs: a name
@@ -153,6 +154,21 @@ mod limit_tests {
     use super::*;
 
     #[test]
+    fn a_link_takes_a_new_name_and_replaces_an_old_one() {
+        let root = tempfile::tempdir().unwrap();
+        let [source, new, old] = ["source", "new", "old"].map(|name| root.path().join(name));
+        fs::write(&source, "data").unwrap();
+        fs::write(&old, "other").unwrap();
+        for target in [&new, &old, &old] {
+            publish_hardlink(&source, target, &Options::default()).unwrap();
+            assert!(same_inode(&source, target), "{}", target.display());
+        }
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3, "no temporary name is left");
+        assert!(publish_hardlink(&root.path().join("missing"), &new, &Options::default()).is_err());
+        assert_eq!(fs::read(&new).unwrap(), b"data");
+    }
+
+    #[test]
     fn a_full_table_rejects_new_members_without_changing_state() {
         let mut links = HardLinks::new(true, Path::new("dest"));
         links.bytes = MAX_HARDLINK_BYTES;
@@ -274,7 +290,17 @@ pub(super) fn same_inode(left: &Path, right: &Path) -> bool {
     }
 }
 
-pub(super) fn publish_hardlink(source: &Path, target: &Path) -> io::Result<()> {
+/// Make `target` a link to `source`, replacing what is there. A new name is linked directly,
+/// which leaves nothing half made and takes half as long as a temporary name and a rename.
+/// With `--trash` what it replaces is kept.
+pub(super) fn publish_hardlink(source: &Path, target: &Path, opts: &Options) -> io::Result<()> {
+    if opts.trash.is_some() && fs::symlink_metadata(target).is_err() {
+        super::file::note_added(opts, target, false)?;
+    }
+    match fs::hard_link(source, target) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        result => return result,
+    }
     if same_inode(source, target) {
         return Ok(());
     }
@@ -284,7 +310,7 @@ pub(super) fn publish_hardlink(source: &Path, target: &Path) -> io::Result<()> {
         let temp = parent.join(format!(".xsync-hardlink-{}-{}", std::process::id(), ATTEMPT.fetch_add(1, Ordering::Relaxed)));
         match fs::hard_link(source, &temp) {
             Ok(()) => {
-                let result = fs::rename(&temp, target);
+                let result = super::file::keep_replaced(opts, target).and_then(|()| fs::rename(&temp, target));
                 if result.is_err() {
                     let _ = fs::remove_file(&temp);
                 }
@@ -305,7 +331,16 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
     opts: &Options,
     created_files: &mut u64,
     mut local_output: Option<&mut Output>,
+    say_refused: &dyn Fn(&Path, io::Error),
 ) -> io::Result<()> {
+    // Whether `target` is linked now. One name refused leaves the others.
+    let link = |source: &Path, target: &Path| match publish_hardlink(source, target, opts) {
+        Err(error) if refused(&error) => {
+            say_refused(target, error);
+            Ok(false)
+        }
+        linked => linked.map(|()| true).map_err(|error| write_error(target, error)),
+    };
     let groups = std::mem::take(&mut hardlinks.groups);
     hardlinks.bytes = 0;
     let dest = std::mem::take(&mut hardlinks.dest);
@@ -336,6 +371,7 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
         // counts nothing, since the generator already counted every transfer.
         let would_exist =
             |group: &HLinkGroup, index: usize| opts.dry_run || fs::symlink_metadata(group.members[index].path(&dest)).is_ok();
+        let mut failed = None;
         if !would_exist(&group, anchor_index) {
             // The name reported as transferred may be an alias. Link the name
             // that holds the data into it first, as hardlink_finalize does.
@@ -355,14 +391,17 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
             if holder_index != anchor_index {
                 let holder_path = group.members[holder_index].path(&dest);
                 let holder_event = group.members[holder_index].event();
-                publish_hardlink(&holder_path, &group.members[anchor_index].path(&dest))?;
-                if !group.members[anchor_index].existed {
-                    *created_files += 1;
-                }
-                if let Some(mut event) = holder_event {
-                    event.path = group.members[anchor_index].rel.clone();
-                    event.source = group.members[anchor_index].source.clone();
-                    group.members[anchor_index].event = Some(Box::new(event));
+                if link(&holder_path, &group.members[anchor_index].path(&dest))? {
+                    if !group.members[anchor_index].existed {
+                        *created_files += 1;
+                    }
+                    if let Some(mut event) = holder_event {
+                        event.path = group.members[anchor_index].rel.clone();
+                        event.source = group.members[anchor_index].source.clone();
+                        group.members[anchor_index].event = Some(Box::new(event));
+                    }
+                } else {
+                    failed = Some(std::mem::replace(&mut anchor_index, holder_index));
                 }
             }
         }
@@ -372,7 +411,7 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
             report_event(output, local_output.as_deref_mut(), features, opts, event)?;
         }
         for (index, member) in group.members.iter().enumerate() {
-            if index == anchor_index {
+            if index == anchor_index || Some(index) == failed {
                 continue;
             }
             // A dry run writes no anchor, so an original alias counts as already linked
@@ -384,7 +423,9 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
                 same_inode(&anchor_path, &member.path(&dest))
             };
             if !already && !opts.dry_run {
-                publish_hardlink(&anchor_path, &member.path(&dest))?;
+                if !link(&anchor_path, &member.path(&dest))? {
+                    continue;
+                }
                 if !member.existed {
                     *created_files += 1;
                 }

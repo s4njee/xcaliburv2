@@ -24,6 +24,13 @@ pub(crate) type ConnectionSink = Arc<dyn Fn(&crate::TransportInfo) + Send + Sync
 pub(crate) struct Context {
     /// The worst per-file error code so far (`errors`).
     pub code: AtomicI32,
+    /// The receiver's destination, and whether an attribute could not be set in it (`errors`).
+    pub destination: Mutex<std::path::PathBuf>,
+    pub attributes_failed: AtomicBool,
+    /// The destination's removable disk has everything this run wrote.
+    pub synced: AtomicBool,
+    /// The destination's disk keeps no modes, so none that fails is an error.
+    pub modes_unkept: AtomicBool,
     /// `-h` level and `-q` (`output`).
     pub human: AtomicU8,
     pub quiet: AtomicBool,
@@ -64,6 +71,10 @@ impl Context {
     pub(crate) fn new(sink: Option<Sink>, library: bool) -> Context {
         Context {
             code: AtomicI32::new(0),
+            destination: Mutex::default(),
+            attributes_failed: AtomicBool::new(false),
+            synced: AtomicBool::new(false),
+            modes_unkept: AtomicBool::new(false),
             human: AtomicU8::new(0),
             quiet: AtomicBool::new(false),
             log: Mutex::new(None),

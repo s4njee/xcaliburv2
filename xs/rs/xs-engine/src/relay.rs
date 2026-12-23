@@ -122,6 +122,11 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
         eprintln!("xs: --files-from=HOST:PATH needs a local source or destination");
         return Ok(1);
     }
+    cli.options.free_space = false;
+    // Both ends or neither: NEED and DIR go from the one to the other.
+    let both = receiver.extended & sender.extended;
+    cli.options.keep_large &= both & xs_wire::consts::extended::KEEP_LARGE != 0;
+    cli.options.device_numbers &= both & xs_wire::consts::extended::DEVICE_NUMBERS != 0;
     let configured = match crate::configure_peer(&mut receiver, cli, b'R', files_content)? {
         Ok(()) => crate::configure_peer(&mut sender, cli, b'S', files_content)?,
         refused => refused,

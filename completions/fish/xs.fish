@@ -1,3 +1,11 @@
+complete -c xs -l plan -d 'save what the copy would do in FILE, and change nothing else' -r
+complete -c xs -l apply -d 'do what the plan in FILE says, unless either side changed since' -r
+complete -c xs -l skip -d 'leave out a named set: junk, caches, build or your own; `list` shows them' -r
+complete -c xs -l only -d 'copy only these paths inside the source, in their places' -r
+complete -c xs -l newer-than -d 'copy only files changed since WHEN: an age such as 7d, or a date' -r
+complete -c xs -l older-than -d 'copy only files last changed before WHEN' -r
+complete -c xs -l reconnect -d 'when the connection of a remote copy is lost, connect again and go on, giving up after N failures in a row (default 12)' -r
+complete -c xs -l memory -d 'keep each end\'s buffers within SIZE, at least 32M (default: up to 128M, less when memory is short)' -r
 complete -c xs -s j -l jobs -d 'worker threads or connections per download (default 4)' -r
 complete -c xs -s e -l rsh -d 'remote shell (or $XSYNC_RSH, $RSYNC_RSH)' -r
 complete -c xs -l rsync-path -d 'remote program (default: xs-rs, then $XSYNC_REMOTE_PATH, then xs, each on the PATH or in ~/.local/bin)' -r
@@ -26,7 +34,14 @@ complete -c xs -s n -l dry-run -d 'show what would change and write nothing'
 complete -c xs -l safe-links -d 'skip symlinks whose targets leave the transfer root'
 complete -c xs -l inplace -d 'update existing regular files in place, preserving hardlinks'
 complete -c xs -l no-clone -d 'write a local copy\'s bytes anew, instead of sharing large files\' storage where the filesystem can clone them'
+complete -c xs -l no-mkpath -d 'stop if the destination\'s parent folder is missing, rather than create it and say so'
+complete -c xs -l gitignore -d 'leave out what the source\'s .gitignore files name, in each folder as git does'
+complete -c xs -l no-git-dir -d 'leave out .git too'
+complete -c xs -l eject -d 'unmount the destination\'s removable disk after a copy without errors'
+complete -c xs -l no-defaults -d 'ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options go before the command line\'s'
+complete -c xs -l confirm -d 'say how much would be copied and how much room there is, and ask before starting'
 complete -c xs -l no-atomic -d 'write a large new file under its own name, not under a temporary one until it is whole'
+complete -c xs -l trash -d 'move files that are replaced or deleted into DST/.xs-trash, from where xs undo or xs trash puts them back'
 complete -c xs -s z -l compress -d 'zstd frames'
 complete -c xs -l no-auto-compress -d 'pushing without -z, never compress (by default a pushing client compresses while the link is slower than compression)'
 complete -c xs -l direct -d 'over ssh, send file data on sealed TCP connections of its own; hosts.toml can ask for it (direct = true under [host.xs]), and --no-direct turns it off'

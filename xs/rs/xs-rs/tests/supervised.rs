@@ -60,8 +60,13 @@ fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
             let path = entry.path();
             if entry.file_type().unwrap().is_dir() {
                 stack.push(path);
-            } else {
-                out.push((path.strip_prefix(dir).unwrap().to_path_buf(), fs::read(&path).unwrap()));
+                continue;
+            }
+            match fs::read(&path) {
+                Ok(bytes) => out.push((path.strip_prefix(dir).unwrap().to_path_buf(), bytes)),
+                // A temporary file that a copy still running has just renamed.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("{}: {error}", path.display()),
             }
         }
     }

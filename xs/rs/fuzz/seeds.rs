@@ -60,7 +60,9 @@ fn main() {
 
     let configs = [
         Config::DeltaSeed(std::num::NonZeroU64::new(7).unwrap()),
-        Config::Extended(3),
+        Config::Extended { word: 3, memory: None, age: None, run: None },
+        Config::Extended { word: 16 | 1 << 11, memory: Some(64 << 20), age: Some((-5, 7)), run: None },
+        Config::Extended { word: 1 << 16, memory: None, age: None, run: Some(b"1766500000 1f-2e copy".to_vec()) },
         Config::Io { bwlimit: 1 << 20, timeout: 60 },
         Config::Compress { explicit_level: true, skip_compress: b"gz/zip/mp[34]".to_vec() },
         Config::Xattr(2),

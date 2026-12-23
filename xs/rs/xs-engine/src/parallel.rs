@@ -273,7 +273,9 @@ impl WritePool {
                         }
                     };
                     let bytes = &job.records[job.bytes.clone()];
+                    let writing = crate::transfer::Writing::start();
                     let result = job.layout.write(job.fd, bytes, job.offset as u64, |run, at| write_all_at(job.fd, run, at as i64));
+                    drop(writing);
                     let done = WriteDone { key: job.key, start: job.offset, end: job.end, result };
                     if !sync || done.result.is_err() {
                         let _ = done_tx.send(done);

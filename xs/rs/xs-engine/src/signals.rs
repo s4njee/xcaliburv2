@@ -46,6 +46,8 @@ pub fn cooperative_io() {
 /// `--watch`: stopping between runs is how a watch ends, and is no error.
 static WATCHING: AtomicBool = AtomicBool::new(false);
 static WATCH_QUIET: AtomicBool = AtomicBool::new(false);
+/// `--reconnect`: stopped between runs, the copy is not finished.
+static RECONNECTING: AtomicBool = AtomicBool::new(false);
 /// The run a watch has going, if any (its pid), to stop with it.
 static WATCH_CHILD: AtomicI32 = AtomicI32::new(0);
 
@@ -54,6 +56,19 @@ static WATCH_CHILD: AtomicI32 = AtomicI32::new(0);
 pub fn watching(quiet: bool) {
     WATCH_QUIET.store(quiet, Ordering::Relaxed);
     WATCHING.store(true, Ordering::Relaxed);
+}
+
+/// This process runs a copy until it is through (reconnect.rs): a signal stops the run it has
+/// going, then it exits as an interrupted copy does.
+pub fn reconnecting() {
+    RECONNECTING.store(true, Ordering::Relaxed);
+    watching(true);
+}
+
+/// This process's own copy comes next, after the runs it started ([`reconnecting`]).
+pub fn copying() {
+    RECONNECTING.store(false, Ordering::Relaxed);
+    WATCHING.store(false, Ordering::Relaxed);
 }
 
 /// The run a watch started (`Some(pid)`), or none now.
@@ -137,5 +152,5 @@ fn stop_watching() -> ! {
         let _ = stderr.flush();
     }
     // SAFETY: as in `install`.
-    unsafe { _exit(if pid > 0 { EXIT_SIGNAL } else { 0 }) }
+    unsafe { _exit(if pid > 0 || RECONNECTING.load(Ordering::Relaxed) { EXIT_SIGNAL } else { 0 }) }
 }

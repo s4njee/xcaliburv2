@@ -162,7 +162,7 @@ xs -azP --timeout=60 src/ host:dst/
   machine cannot compress fast enough. Do not fix the level on a slow sender: a Raspberry Pi
   sending text at a fixed level 3 took 5.7 times as long as with the adaptive level.
 - **`-P`** (`--partial --progress`): a file cut off by a dropped link is kept, and the next run
-  checks what arrived and sends only the rest.
+  checks what arrived and sends only the rest. Without it that holds for files of 64 MiB or more.
 - **`--timeout=60`**: without it a link that dies silently leaves xs waiting.
 - **Keep delta on** (no `-W`): a changed large file costs only its changed blocks.
 - **`--bwlimit=RATE`** (KiB/s, or `2m`, `500k`) leaves room for everything else on the network.
@@ -193,7 +193,7 @@ cut that:
 |---|---|---|
 | `--dest-index` | Remembers what the destination held after the last clean run; a directory whose identity has not changed is not read again | Nothing else writing into the destination |
 | `--journal` | Asks the filesystem what changed since the last run | A source on ZFS |
-| `--watch` | Stays running and copies each change as it happens | Linux for inotify; elsewhere it polls |
+| `--watch` | Stays running and copies each change as it happens | Linux (inotify) and macOS (FSEvents); elsewhere, and on a network drive on macOS, it checks everything every 60 s |
 
 Things that make every run slower and are worth leaving out unless you need them: `-c` (both ends
 read every file), `-H`, `-A` and `-X` on trees that have none of them, and `--fsync`.
@@ -228,7 +228,7 @@ All of this is in the [backlog](../backlog.md) under "Settings from the hardware
 - **A send queue sized by the link.** It is a fixed 48 MiB, about 12 s of data on a 4 MB/s link,
   which delays progress and cancellation on slow Wi-Fi.
 - **Personal defaults** in `~/.config/xsync/config`, so a host or path can carry its settings
-  (P1-15; today only the `--require-pq` lines of that file are read).
+  (P1-15). The file's options apply to every copy today; settings for one host or path are left.
 
 ## Where the numbers come from
 
