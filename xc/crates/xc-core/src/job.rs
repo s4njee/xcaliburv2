@@ -139,6 +139,40 @@ pub struct ExtractSummary {
     pub unchanged: usize,
     pub renamed: usize,
     pub backed_up: usize,
+    pub left_out: LeftOut,
+}
+
+/// Extracted entries that had metadata which was not restored.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    pub owner: u64,
+    pub special_permissions: u64,
+    pub attributes: u64,
+}
+
+impl LeftOut {
+    fn add(&mut self, entry: &entry::Entry, extras: entry::Extras) {
+        let user = rustix::process::geteuid().as_raw();
+        self.owner += u64::from(extras.uid.is_some_and(|uid| uid != u64::from(user)));
+        self.attributes += u64::from(extras.attributes);
+        // The mode of a link says nothing: a hard link has that of its file.
+        self.special_permissions += u64::from(
+            matches!(entry.kind, Kind::File | Kind::Directory) && entry.mode & 0o7000 != 0,
+        );
+    }
+
+    fn limitations(self) -> Vec<Limitation> {
+        [
+            (Attribute::Owner, self.owner),
+            (Attribute::SpecialPermissions, self.special_permissions),
+            (Attribute::ExtendedAttributes, self.attributes),
+        ]
+        .into_iter()
+        .filter(|&(_, entries)| entries > 0)
+        .map(|(attribute, entries)| Limitation::NotRestored { attribute, entries })
+        .collect()
+    }
 }
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -944,6 +978,7 @@ struct Ledger {
     renamed: usize,
     backed_up: usize,
     restored_bytes: u64,
+    left_out: LeftOut,
 }
 
 impl Ledger {
@@ -955,6 +990,7 @@ impl Ledger {
             unchanged: self.unchanged,
             renamed: self.renamed,
             backed_up: self.backed_up,
+            left_out: self.left_out,
         }
     }
 
@@ -1663,6 +1699,7 @@ fn restore_entries(
                 }
             },
         };
+        let extras = data.extras();
         match extractor.restore_entry(entry, &mut data, Restore::default()) {
             Ok(outcome) => {
                 if let Some(resolver) = &mut resolver
@@ -1674,6 +1711,7 @@ fn restore_entries(
                     extractor.commit_member()?;
                 }
                 entries += 1;
+                ledger.left_out.add(entry, extras);
                 if matches!(entry.kind, Kind::File) {
                     ledger.restored_bytes = ledger.restored_bytes.saturating_add(entry.size);
                 }
@@ -1702,6 +1740,7 @@ fn restore_entries(
             Ok(false) => error,
             Ok(true) => {
                 ledger.restored_bytes = 0;
+                ledger.left_out = LeftOut::default();
                 if let Some(undone) = &undone {
                     undone.store(true, Ordering::Relaxed);
                 }
@@ -1716,6 +1755,7 @@ fn restore_entries(
     {
         extractor.rollback()?;
         ledger.restored_bytes = 0;
+        ledger.left_out = LeftOut::default();
         return Ok(0);
     }
     if extractor.has_deferred_work() {
@@ -2578,6 +2618,14 @@ pub enum Limitation {
         /// The format that cannot keep it.
         format: Format,
     },
+    /// The archive holds this kind of metadata and the extraction left it out, for safety. An
+    /// owner is counted when it is not the user who extracts.
+    NotRestored {
+        /// The metadata left out.
+        attribute: Attribute,
+        /// How many extracted entries had it.
+        entries: u64,
+    },
 }
 
 /// Everything a job did, for a summary, a history list, "show in folder" or
@@ -2687,6 +2735,7 @@ impl JobResult {
                 })
                 .collect()
             }
+            (Some(Outcome::Extracted { .. }), _) => ledger.left_out.limitations(),
             _ => Vec::new(),
         };
         Self {

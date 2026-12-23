@@ -228,6 +228,10 @@ impl Read for VerifiedContent<'_> {
 }
 
 impl EntryContent for VerifiedContent<'_> {
+    fn extras(&self) -> crate::entry::Extras {
+        self.input.extras()
+    }
+
     fn write_file_within(&mut self, file: &mut File, size: u64) -> io::Result<u64> {
         let mut hashers = self.digest.hashers();
         let bytes =

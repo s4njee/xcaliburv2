@@ -394,6 +394,46 @@ struct Row {
     entry: Entry,
     contents: Option<EntryId>,
     sparse: bool,
+    extras: entry::Extras,
+}
+
+/// Content with what the index knows of its member.
+struct Indexed<'a> {
+    input: &'a mut dyn entry::EntryContent,
+    extras: entry::Extras,
+}
+
+impl Read for Indexed<'_> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        self.input.read(output)
+    }
+}
+
+impl entry::EntryContent for Indexed<'_> {
+    fn write_file(&mut self, file: &mut File) -> io::Result<u64> {
+        self.input.write_file(file)
+    }
+
+    fn write_file_within(&mut self, file: &mut File, size: u64) -> io::Result<u64> {
+        self.input.write_file_within(file, size)
+    }
+
+    fn write_to(&mut self, output: &mut entry::FileOutput<'_>) -> io::Result<u64> {
+        self.input.write_to(output)
+    }
+
+    fn extras(&self) -> entry::Extras {
+        self.extras
+    }
+
+    fn extraction_digest(&self) -> Option<&crate::manifest::ExtractionDigest> {
+        self.input.extraction_digest()
+    }
+
+    #[cfg(all(target_os = "macos", feature = "libarchive"))]
+    fn take_macos_metadata(&mut self) -> Option<Vec<u8>> {
+        self.input.take_macos_metadata()
+    }
 }
 
 pub(super) struct BoundedContent<'a> {
@@ -408,6 +448,10 @@ impl Read for BoundedContent<'_> {
 }
 
 impl entry::EntryContent for BoundedContent<'_> {
+    fn extras(&self) -> entry::Extras {
+        self.input.extras()
+    }
+
     fn write_file(&mut self, file: &mut File) -> io::Result<u64> {
         self.input
             .write_to(&mut entry::FileOutput::bounded(file, self.size))
@@ -528,6 +572,7 @@ impl Selected {
                         },
                         contents: matches!(member.kind, Kind::File).then_some(info.id),
                         sparse: info.sparse,
+                        extras: index.extras(&info),
                     });
                 } else if let Some(omitted) = omitted.as_deref_mut() {
                     omitted.stripped(&member);
@@ -798,7 +843,9 @@ impl Selected {
         } else {
             None
         };
-        let mut restore = |data: &mut dyn entry::EntryContent| {
+        let mut restore = |input: &mut dyn entry::EntryContent| {
+            let extras = row.extras;
+            let data = &mut Indexed { input, extras };
             if let Some(digest) = &digest {
                 visit(&row.entry, &mut VerifiedContent::new(data, digest))
             } else {

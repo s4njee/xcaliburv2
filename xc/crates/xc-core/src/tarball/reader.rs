@@ -1,6 +1,6 @@
 //! Streaming tar reader. PAX record lengths, not newlines, delimit metadata.
 use super::{PaxOptions, ReadOptions, Style, input::Input, volume, wire};
-use crate::entry::{Entry, EntryContent, Kind};
+use crate::entry::{Entry, EntryContent, Extras, Kind};
 use crate::error::{Context, Result, bail, ensure, require};
 use crate::{Error, ErrorKind};
 use filetime::FileTime;
@@ -856,6 +856,7 @@ fn walk<T: Read>(
                         extent: 0,
                         header_block: 0,
                         legacy_blocks: 0,
+                        extras: Extras::default(),
                     };
                     let label_fields;
                     let fields = if !streaming {
@@ -1101,6 +1102,10 @@ fn walk<T: Read>(
                 extent: 0,
                 header_block,
                 legacy_blocks: std::mem::take(&mut legacy_blocks),
+                extras: Extras {
+                    uid: effective.uid().ok(),
+                    attributes: has_attributes(&pax),
+                },
             };
             visitor(
                 &entry,
@@ -1145,6 +1150,18 @@ fn walk<T: Read>(
         }
     }
     Ok(())
+}
+
+/// Whether the PAX records hold an extended attribute, an ACL or a security label.
+pub(crate) fn has_attributes(pax: &Pax) -> bool {
+    let prefixes = [
+        &b"SCHILY.xattr."[..],
+        b"SCHILY.acl.",
+        b"LIBARCHIVE.xattr.",
+        b"RHT.security.",
+    ];
+    pax.records()
+        .any(|(key, _)| prefixes.iter().any(|prefix| key.starts_with(prefix)))
 }
 
 fn known_keyword(key: &[u8]) -> bool {
@@ -1399,6 +1416,7 @@ pub struct Payload<'a> {
     extent: usize,
     header_block: u64,
     legacy_blocks: u64,
+    extras: Extras,
 }
 
 pub struct SparseOutput<'a> {
@@ -1464,6 +1482,10 @@ impl Read for Payload<'_> {
 }
 
 impl EntryContent for Payload<'_> {
+    fn extras(&self) -> Extras {
+        self.extras
+    }
+
     fn write_to(&mut self, file: &mut crate::entry::FileOutput<'_>) -> io::Result<u64> {
         let Some(layout) = &self.sparse else {
             return crate::copy(&mut self.raw, file);
@@ -1505,6 +1527,7 @@ mod tests {
             extent: 0,
             header_block: 0,
             legacy_blocks: 0,
+            extras: Extras::default(),
         };
         let mut bytes = [1; 64];
         payload.read_exact(&mut bytes).unwrap();

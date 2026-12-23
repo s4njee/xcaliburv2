@@ -792,6 +792,14 @@ impl ArchiveIndex {
         Some(self.entry_info(id, record))
     }
 
+    /// What `info` stores that its extraction entry has no field for.
+    pub(crate) fn extras(&self, info: &EntryInfo) -> crate::entry::Extras {
+        crate::entry::Extras {
+            uid: info.uid.map(u64::from),
+            attributes: self.store.records[info.id.0 as usize].has(store::flag::ATTRIBUTES),
+        }
+    }
+
     pub(crate) fn extraction_entry(&self, info: &EntryInfo) -> crate::entry::Entry {
         use crate::job::selection::{indexed_entry, raw_path};
         let record = &self.store.records[info.id.0 as usize];

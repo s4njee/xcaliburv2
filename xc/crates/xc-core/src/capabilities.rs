@@ -160,6 +160,10 @@ pub enum Attribute {
     Symlinks,
     /// Hard links, as links rather than copies.
     Hardlinks,
+    /// The setuid, setgid and sticky bits.
+    SpecialPermissions,
+    /// Extended attributes, access control lists and security labels.
+    ExtendedAttributes,
 }
 
 /// An external program a format needs.
@@ -669,6 +673,8 @@ impl Attribute {
             Self::Owner => "owner",
             Self::Symlinks => "symlinks",
             Self::Hardlinks => "hardlinks",
+            Self::SpecialPermissions => "special permissions",
+            Self::ExtendedAttributes => "extended attributes",
         }
     }
 }

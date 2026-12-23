@@ -33,6 +33,8 @@ pub(crate) mod flag {
     #[cfg(feature = "libarchive")]
     pub const PROTECTED_7Z: u32 = 1 << 12;
     pub const WEAK_ZIP_CRYPTO: u32 = 1 << 13;
+    /// It has extended attributes, ACLs or a security label.
+    pub const ATTRIBUTES: u32 = 1 << 14;
     /// Bits 16..20: which of `seconds` hold a time.
     pub const TIME: u32 = 1 << 16;
 }

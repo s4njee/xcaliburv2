@@ -34,7 +34,7 @@ globset.workspace = true
 libc.workspace = true
 rayon.workspace = true
 ring.workspace = true
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 tar = { workspace = true, features = ["default"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

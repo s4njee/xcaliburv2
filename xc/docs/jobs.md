@@ -305,7 +305,7 @@ list, "show in folder" or "retry failed":
 | `skipped` | Entries left out by choice, with the reason. |
 | `failed` | Entries that failed while the job went on, each with an `ErrorReport`. |
 | `warnings` | Every warning the job reported. |
-| `limitations` | Metadata the output format could not keep, such as `{"limitation": "not_stored", "attribute": "owner", "format": "zip"}`. |
+| `limitations` | Metadata the output format could not keep, such as `{"limitation": "not_stored", "attribute": "owner", "format": "zip"}`, or that an extraction left out for safety, such as `{"limitation": "not_restored", "attribute": "special_permissions", "entries": 2}`. An owner counts when it is not you; attributes are only seen in tar archives. |
 
 A partial result cannot pass for success: its status is `partial`,
 `succeeded()` is false, and `into_outcome()` is an error of the first failed

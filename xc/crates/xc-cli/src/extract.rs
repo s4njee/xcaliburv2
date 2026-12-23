@@ -476,6 +476,20 @@ fn details(summary: &ExtractSummary) -> Vec<String> {
     if summary.backed_up > 0 {
         details.push(format!("backed up {}", summary.backed_up));
     }
+    // Not the owner: most archives come from someone else.
+    let left_out = &summary.left_out;
+    if left_out.special_permissions > 0 {
+        details.push(format!(
+            "left out the setuid, setgid or sticky bits of {}",
+            left_out.special_permissions
+        ));
+    }
+    if left_out.attributes > 0 {
+        details.push(format!(
+            "left out the extended attributes or ACLs of {}",
+            left_out.attributes
+        ));
+    }
     details
 }
 

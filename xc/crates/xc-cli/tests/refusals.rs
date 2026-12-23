@@ -193,3 +193,47 @@ fn an_entry_cannot_replace_the_archive_it_comes_from() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(fs::read(&path).unwrap(), before);
 }
+
+#[test]
+fn what_is_left_out_is_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("work")).unwrap();
+    let path = root.join("work/a.tar");
+    let mut archive = tar::Builder::new(fs::File::create(path).unwrap());
+    for (name, mode) in [("plain", 0o644), ("one", 0o4755), ("two", 0o2755)] {
+        if name == "plain" {
+            let note = ("SCHILY.xattr.user.note", &b"value"[..]);
+            archive.append_pax_extensions([note]).unwrap();
+        }
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(mode);
+        header.set_size(0);
+        archive
+            .append_data(&mut header, name, std::io::empty())
+            .unwrap();
+    }
+    archive.finish().unwrap();
+    drop(archive);
+    for (args, bits, attributes) in [
+        (&["extract", "a.tar", "-C", "all"][..], Some(2), Some(1)),
+        (&["extract", "a.tar", "-C", "some", "one"], Some(1), None),
+        (&["extract", "a.tar", "-C", "plain", "plain"], None, Some(1)),
+    ] {
+        let output = xc(root, &[args, &["--progress=always"]].concat());
+        assert!(output.status.success(), "{output:?}");
+        let said = String::from_utf8(output.stderr).unwrap();
+        for (what, count) in [
+            ("setuid, setgid or sticky bits", bits),
+            ("extended attributes or ACLs", attributes),
+        ] {
+            match count {
+                Some(count) => {
+                    let expected = format!("left out the {what} of {count}");
+                    assert!(said.contains(&expected), "{args:?}: {said}");
+                }
+                None => assert!(!said.contains(what), "{args:?}: {said}"),
+            }
+        }
+    }
+}

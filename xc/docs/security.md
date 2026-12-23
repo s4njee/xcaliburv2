@@ -48,6 +48,8 @@ Device nodes, sockets and named pipes are not extracted. xc stops there with sta
   folders. `--max-ratio`, `--max-entries`, `--max-depth` and `--max-size` change the limits.
 - **Privileges are left out.** Extracted files belong to you. Set-uid, set-gid and sticky bits,
   extended attributes, ACLs and SELinux labels are not restored, and your umask applies.
+  The closing summary, which a terminal or `--progress=always` shows, says how many entries lost
+  special bits, attributes or ACLs. Devices and pipes are refused.
 - **Downloads stay marked.** On macOS, files from a downloaded archive get its quarantine mark, so
   Gatekeeper checks them too.
 - **The readers are fuzzed** on every change and every night, with the targets in `xc/fuzz`.

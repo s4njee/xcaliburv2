@@ -67,6 +67,9 @@ New elsewhere:
 
 - **`xc extract` is all or nothing.** After an error, Ctrl-C or a crash, the destination goes back to
   what it was, replaced files included. Use `--keep-partial` in scripts that count on partial results.
+- The summary of `xc extract` says how many entries lost setuid, setgid or sticky bits, extended
+  attributes or ACLs, which it does not restore by default. Engine jobs list them, and foreign
+  owners, in `limitations`.
   Engine `Extract` jobs do the same unless they keep going.
 - `xc extract` names every unsafe entry of an archive and why it is refused, not just the first.
   [Extracting safely](docs/security.md) tells what xc protects you from.
