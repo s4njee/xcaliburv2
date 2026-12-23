@@ -218,7 +218,7 @@ fn named_raw_streams_unpack_beside_the_input_or_in_the_requested_directory() {
     }
     fs::write(root.join("streams/gzip.log"), b"existing").unwrap();
     let conflicts = run(root, &["extract", "streams/gzip.log.GZ"]);
-    assert_eq!(conflicts.status.code(), Some(1));
+    assert_eq!(conflicts.status.code(), Some(6));
     ok(run(
         root,
         &["extract", "streams/gzip.log.GZ", "--skip-existing"],

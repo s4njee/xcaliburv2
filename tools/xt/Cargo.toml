@@ -11,6 +11,7 @@ publish = false
 anyhow.workspace = true
 clap = { workspace = true, features = ["derive"] }
 crossterm = { workspace = true, features = ["events"] }
+getrandom.workspace = true
 ignore.workspace = true
 libc.workspace = true
 serde = { workspace = true, features = ["derive"] }

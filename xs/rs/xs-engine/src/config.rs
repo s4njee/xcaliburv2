@@ -366,7 +366,7 @@ fn feed_names(chunk: &[u8], from0: bool, names: &mut Vec<Vec<u8>>, record: &mut 
     }
 }
 
-fn receive_files<R: Read>(reader: &mut R, from0: bool, names: bool) -> ConfigResult<Vec<Vec<u8>>> {
+pub(crate) fn receive_files<R: Read>(reader: &mut R, from0: bool, names: bool) -> ConfigResult<Vec<Vec<u8>>> {
     let mut out = Vec::new();
     let mut record = Vec::new();
     let mut bytes = 0u64;

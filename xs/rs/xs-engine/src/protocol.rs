@@ -673,6 +673,10 @@ pub struct Options {
     /// `xs mirror`: refuse, before writing anything, a non-empty destination whose top level
     /// shares no name with the source's (a wrong path or direction; UX-U5).
     pub refuse_unrelated: bool,
+    /// `--no-clone`: a local copy always writes its files' bytes anew.
+    pub no_clone: bool,
+    /// `--no-atomic`: the receiver writes a new file under its own name, not a temporary one.
+    pub direct_new: bool,
     /// The `extended` feature bits both ends have (`feature::EXTENDED`).
     pub extended: u64,
     /// `--ignore-errors`: delete even after the sender reported an I/O error.
@@ -797,6 +801,8 @@ impl Default for Options {
             max_delete: -1,
             max_delete_share: None,
             refuse_unrelated: false,
+            no_clone: false,
+            direct_new: false,
             extended: 0,
             ignore_errors: false,
             journal: false,

@@ -81,6 +81,34 @@ fn test_reports_a_damaged_archive_without_extracting_it() {
 }
 
 #[test]
+fn test_accepts_member_paths_and_globs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("data")).unwrap();
+    fs::write(root.join("data/first.txt"), b"first").unwrap();
+    fs::write(root.join("data/second.txt"), b"second").unwrap();
+    ok(root, &["create", "a.tar.gz", "data"]);
+    fs::remove_dir_all(root.join("data")).unwrap();
+
+    let result = ok(
+        root,
+        &[
+            "test",
+            "a.tar.gz",
+            "data/first.txt",
+            "--glob",
+            "**/first.txt",
+            "--progress",
+            "plain",
+        ],
+    );
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Tested a.tar.gz (1 entry)"));
+    assert!(!root.join("data").exists());
+    assert!(!run(root, &["test", "a.tar.gz", "missing"]).status.success());
+}
+
+#[test]
 fn tar_bundles_suggest_both_xc_and_xct() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

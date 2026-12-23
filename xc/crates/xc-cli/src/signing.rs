@@ -622,11 +622,11 @@ pub(crate) fn stage_signatures(
             .expect("new signature has an issuer")
             .keys,
     )?;
-    let parent = xc_core::parent_of(archive);
-    let mut hybrid = NamedTempFile::new_in(parent)?;
+    let paths = Sidecars::new(&crate::backup::manifest_path(archive));
+    let mut hybrid = xc_core::stage_output(&paths.hybrid, None)?;
     signatures.write(&mut hybrid)?;
     hybrid.as_file().sync_all()?;
-    let mut minisign = NamedTempFile::new_in(parent)?;
+    let mut minisign = xc_core::stage_output(&paths.minisign, None)?;
     minisign.write_all(signatures.minisign)?;
     minisign.as_file().sync_all()?;
     Ok((hybrid, minisign))

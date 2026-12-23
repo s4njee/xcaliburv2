@@ -319,6 +319,28 @@ fn mirror_copies_deletes_and_refuses_an_unrelated_destination() {
     }
 }
 
+/// A pull that its own end stops says why itself, once: what the server prints on its stderr can
+/// be cut off when the connection ends.
+#[test]
+fn a_pull_says_why_it_stopped_without_the_servers_stderr() {
+    let root = temp_root("said_here");
+    let (src, other, server) = (root.join("src"), root.join("other"), root.join("server"));
+    write(&src.join("a.txt"), "a", T);
+    write(&other.join("unrelated.txt"), "keep me", T);
+    for discard in ["2>/dev/null", ""] {
+        fs::write(&server, format!("#!/bin/sh\nexec \"{}\" \"$@\" {discard}\n", xs_rs().display())).unwrap();
+        fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let output = transfer(&xs_rs(), &server, Way::Pull, &["mirror"], &src, &other);
+        assert_eq!(output.status.code(), Some(25), "{discard}: {}", stderr(&output));
+        assert_eq!(stderr(&output).matches("refusing to mirror into ").count(), 1, "{discard}: {}", stderr(&output));
+
+        let output = transfer(&xs_rs(), &server, Way::Pull, &["-a", "--temp-dir=missing"], &src, &other);
+        assert_eq!(output.status.code(), Some(1), "{discard}: {}", stderr(&output));
+        assert_eq!(stderr(&output).matches("The temp-dir does not exist").count(), 1, "{discard}: {}", stderr(&output));
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_source_read_error_skips_deletion_unless_ignore_errors() {
     if unsafe { libc_geteuid() } == 0 {

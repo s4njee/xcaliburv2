@@ -203,7 +203,7 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
                     .cloned()
                     .collect();
                 if matching.is_empty() {
-                    return Err(Error::invalid_request(format!(
+                    return Err(Error::no_such_member(format!(
                         "no archive members matched {selector}"
                     ))
                     .into());
@@ -231,7 +231,7 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
                 })
                 .collect();
             if roots.is_empty() {
-                return Err(Error::invalid_request(format!(
+                return Err(Error::no_such_member(format!(
                     "no archive members matched {selector}"
                 ))
                 .into());
@@ -313,6 +313,7 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
     let header = targets.existing_manifest_header()?.or(embedded);
     let stage = rewrite::StagedRewrite::build(
         &dest,
+        &before,
         target,
         None,
         header
