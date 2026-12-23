@@ -35,5 +35,7 @@ history or on paths outside the repo. The only external references are the mkit 
 - End-to-end checks: `scripts/e2e/*.sh` on a private bus (`dbus-run-session --config-file=scripts/e2e/session.conf -- …`,
   output redirected to a file). They read state through the D-Bus `Locations` call. Never claim
   `org.freedesktop.FileManager1` or change `mimeapps.list` on the owner's real session.
+- On a Mac: `scripts/mac/e2e.py`, `shots.py` and `budgets.py` (docs/port-macos.md). They don't
+  touch the owner's files, settings or clipboard, or take the keyboard.
 - Real-input GUI checks (KWin Wayland): `spikes/dnd/drive.py` (uinput pointer/keys, KWin window
   placement) + `spectacle -b -n -a -o FILE`. It moves the owner's real pointer; keep runs short.

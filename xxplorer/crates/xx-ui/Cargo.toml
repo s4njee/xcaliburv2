@@ -6,6 +6,11 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
+[features]
+# See src/test_socket.rs. Never in a build people get.
+test-socket = ["xx-sys/test-socket"]
+test-shots = ["test-socket", "gpui/test-support"]
+
 [dependencies]
 blackbird.workspace = true
 jiff.workspace = true

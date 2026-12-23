@@ -6,6 +6,10 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
+[features]
+# Keys and a clipboard for the Mac's end-to-end checks (MAC-T3). Never in a build people get.
+test-socket = []
+
 [dependencies]
 xx-core.workspace = true
 jiff.workspace = true
