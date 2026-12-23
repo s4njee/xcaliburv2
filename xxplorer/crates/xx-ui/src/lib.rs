@@ -3,6 +3,7 @@
 mod about;
 pub mod assets;
 mod convert;
+pub use about::{COMMIT, VERSION};
 pub use blackbird::csd;
 #[cfg(target_os = "macos")]
 mod cli_tools;
@@ -45,6 +46,8 @@ pub mod shell;
 pub mod sidebar_mode;
 mod spring;
 pub mod tags;
+#[cfg(all(target_os = "macos", feature = "test-socket"))]
+pub mod test_socket;
 pub mod text_keys;
 pub mod theme;
 pub mod thumbnails;
@@ -385,6 +388,7 @@ pub fn handle_request(req: Request, cx: &mut App) {
     let properties = matches!(req, Request::Properties { .. });
     let (mut paths, select, target) = match req {
         Request::Connect { address, .. } => return connect_request(address, cx),
+        Request::Download { links, folder, .. } => return download_request(links, folder, cx),
         Request::Open {
             paths,
             select,
@@ -504,14 +508,35 @@ pub fn handle_request(req: Request, cx: &mut App) {
 
 /// An `smb://` or `nfs://` link from another app, or `xxplorer smb://…` (share backlog N10):
 /// Connect to Server with that address in the most recent window, or a new one at Home.
+/// The front window, or a new one at home.
+fn some_workspace(cx: &mut App) -> Option<WindowHandle<Workspace>> {
+    frontmost_workspace(cx).or_else(|| {
+        open_window(xx_desktop::xdg::home(), cx)
+            .inspect_err(|e| tracing::warn!("opening a window: {e}"))
+            .ok()
+    })
+}
+
+/// Whether `text` is one link that can be downloaded.
+pub fn is_download_link(text: &str) -> bool {
+    downloads::only_links(text).is_some_and(|links| links == [text])
+}
+
+/// `xxplorer --download` (DL-04.3): the links join the list, in the front window's panel.
+fn download_request(links: Vec<String>, folder: Option<PathBuf>, cx: &mut App) {
+    let folder = folder.unwrap_or_else(|| downloads::downloads_folder(&settings::downloads(cx)));
+    let Some(window) = some_workspace(cx) else {
+        return;
+    };
+    let _ = window.update(cx, |workspace, window, cx| {
+        window.activate_window();
+        workspace.download_links(links, folder, window, cx);
+    });
+}
+
 fn connect_request(address: String, cx: &mut App) {
-    let existing = frontmost_workspace(cx);
-    let window = match existing {
-        Some(window) => window,
-        None => match open_window(xx_desktop::xdg::home(), cx) {
-            Ok(window) => window,
-            Err(e) => return tracing::warn!("opening a window: {e}"),
-        },
+    let Some(window) = some_workspace(cx) else {
+        return;
     };
     let _ = window.update(cx, |workspace, window, cx| {
         window.activate_window();
@@ -579,9 +604,51 @@ pub(crate) fn open_workspace(
     select: Vec<PathBuf>,
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Workspace>> {
+    let (geometry, native) = (state.geometry, state.native.clone());
+    open_window_with(geometry, native, cx, move |window, cx| {
+        Workspace::new(state, select, window, cx)
+    })
+}
+
+/// How many file windows are open.
+pub(crate) fn workspace_windows(cx: &App) -> usize {
+    (cx.windows().into_iter())
+        .filter(|window| window.downcast::<Workspace>().is_some())
+        .count()
+}
+
+/// The size of the window used last, for the next new one (S13).
+pub(crate) struct LastWindowSize(pub gpui::Size<gpui::Pixels>);
+impl Global for LastWindowSize {}
+
+/// The bounds for a new window: the last one's size if Settings says so, on the screen.
+fn new_window_bounds(cx: &App) -> Option<WindowBounds> {
+    use xx_core::config::NewWindowSize;
+    let last = cx.try_global::<LastWindowSize>()?.0;
+    if crate::settings::general(cx).new_window_size != NewWindowSize::Last {
+        return None;
+    }
+    let bounds = Bounds::centered(None, last, cx);
+    Some(WindowBounds::Windowed(match cx.primary_display() {
+        Some(display) => fit(bounds, display.visible_bounds()),
+        None => bounds,
+    }))
+}
+
+/// A window at `geometry` with the workspace `build` makes.
+pub(crate) fn open_window_with(
+    geometry: Option<xx_core::session::Geometry>,
+    mut native: Option<Vec<u8>>,
+    cx: &mut App,
+    build: impl FnOnce(&mut gpui::Window, &mut gpui::Context<Workspace>) -> Workspace + 'static,
+) -> anyhow::Result<WindowHandle<Workspace>> {
     let mut options = window_options(cx);
-    let mut native = state.native.clone();
-    if let Some(g) = state.geometry {
+    if geometry.is_none()
+        && let Some(bounds) = new_window_bounds(cx)
+    {
+        options.window_bounds = Some(bounds);
+    }
+    if let Some(g) = geometry {
         let bounds = Bounds::new(
             // The saved geometry is the compositor's logical pixels, not design units.
             point(gpui::px(g.x as f32), gpui::px(g.y as f32)),
@@ -617,7 +684,7 @@ pub(crate) fn open_workspace(
         if let Some(native) = native {
             window.restore_native_window_state(&native);
         }
-        cx.new(|cx| Workspace::new(state, select, window, cx))
+        cx.new(|cx| build(window, cx))
     })?;
     remember_window(*handle, cx);
     Ok(handle)

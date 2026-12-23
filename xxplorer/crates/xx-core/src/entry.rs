@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::config::PermissionStyle;
+
 /// Coarse kind used to pick an icon in the design's style (plan §3.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum EntryKind {
     Folder,
     Code,
@@ -15,6 +17,7 @@ pub enum EntryKind {
     Video,
     Audio,
     Archive,
+    #[default]
     Other,
 }
 
@@ -79,7 +82,7 @@ impl EntryKind {
 
 /// One listed item. Names are bytes on Linux; `display_name` is the lossy UTF-8 form,
 /// or the name in the user's language for some folders on a Mac ([`crate::localized`]).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Entry {
     pub path: PathBuf,
     pub name: OsString,
@@ -270,7 +273,7 @@ impl Entry {
 
     /// `ls -l`-style permissions, e.g. `drwxr-xr-x` (design preview pane).
     pub fn permissions(&self) -> String {
-        format_permissions(self.mode)
+        permissions_as(self.mode, permission_style())
     }
 
     /// The icon view's meta line: "14 items" (or, measured, the size of what is inside) for
@@ -299,6 +302,29 @@ pub const S_IFIFO: u32 = 0o010000;
 pub const S_IFSOCK: u32 = 0o140000;
 pub const S_IFCHR: u32 = 0o020000;
 pub const S_IFBLK: u32 = 0o060000;
+
+static PERMISSION_STYLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// How [`Entry::permissions`] reads from now on (`[files] permissions`, S7).
+pub fn set_permission_style(style: PermissionStyle) {
+    PERMISSION_STYLE.store(style as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn permission_style() -> PermissionStyle {
+    let now = PERMISSION_STYLE.load(std::sync::atomic::Ordering::Relaxed);
+    (PermissionStyle::ALL.iter().copied())
+        .find(|style| *style as u8 == now)
+        .unwrap_or(PermissionStyle::Symbolic)
+}
+
+fn permissions_as(mode: u32, style: PermissionStyle) -> String {
+    let numeric = || format!("{:03o}", mode & 0o7777);
+    match style {
+        PermissionStyle::Symbolic => format_permissions(mode),
+        PermissionStyle::Numeric => numeric(),
+        PermissionStyle::Combined => format!("{} {}", format_permissions(mode), numeric()),
+    }
+}
 
 pub fn format_permissions(mode: u32) -> String {
     let t = match mode & S_IFMT {
@@ -626,6 +652,11 @@ mod tests {
         assert_eq!(format_permissions(S_IFREG | 0o4755), "-rwsr-xr-x");
         assert_eq!(format_permissions(S_IFDIR | 0o1777), "drwxrwxrwt");
         assert_eq!(format_permissions(S_IFREG | 0o2644), "-rw-r-Sr--");
+        let read = |mode, style| permissions_as(S_IFREG | mode, style);
+        assert_eq!(read(0o644, PermissionStyle::Symbolic), "-rw-r--r--");
+        assert_eq!(read(0o644, PermissionStyle::Numeric), "644");
+        assert_eq!(read(0o4755, PermissionStyle::Numeric), "4755");
+        assert_eq!(read(0o40, PermissionStyle::Combined), "----r----- 040");
     }
 
     #[test]

@@ -813,9 +813,17 @@ mod mount {
     pub struct Mount {
         directory: Option<tempfile::TempDir>,
         runtime: Option<tokio::runtime::Runtime>,
+        /// Kept as long as the mount: dropped after it is gone.
+        _held: Option<Box<dyn std::any::Any + Send>>,
     }
 
     impl Mount {
+        /// Keeps `value` until the mount goes.
+        pub(crate) fn hold(mut self, value: Box<dyn std::any::Any + Send>) -> Self {
+            self._held = Some(value);
+            self
+        }
+
         pub fn path(&self) -> &Path {
             self.directory
                 .as_ref()
@@ -947,9 +955,10 @@ mod mount {
                 tracing::warn!("the loopback NFS server stopped: {error}");
             }
         });
+        // xs copies files there behind this mount's back: a name it lacked may exist now.
         let mut options = format!(
             "vers=3,tcp,port={port},mountport={port},nolocks,locallocks,nobrowse,nodev,nosuid,\
-             soft,intr,timeo=10,retrans=3"
+             soft,intr,timeo=10,retrans=3,nonegnamecache"
         );
         if read_only {
             options.push_str(",rdonly");
@@ -974,6 +983,7 @@ mod mount {
         Ok(Mount {
             directory: Some(directory),
             runtime: Some(runtime),
+            _held: None,
         })
     }
 

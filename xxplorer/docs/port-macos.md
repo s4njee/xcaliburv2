@@ -39,11 +39,36 @@ The bundle’s helper search path includes the Apple silicon and Intel Homebrew 
 
 Settings, job journals, and session state default to `~/Library/Application Support/xxplorer`.
 Caches are under `~/Library/Caches`. xxplorer honors the existing XDG environment overrides for
-isolated runs and tests. Bundles are ad-hoc signed. Public distribution still needs Developer ID
-signing and notarization.
+isolated runs and tests. Public distribution still needs Developer ID signing and notarization.
+
+Bundles are signed with the first "Apple Development" identity in the keychain, so macOS keeps
+the permissions you gave xxplorer when you rebuild it. Changing from an ad hoc build asks for them
+once more. Without an identity the bundle is signed ad hoc, and each build asks again; signing in
+to Xcode with an Apple ID (Settings ▸ Accounts ▸ Manage Certificates) makes one. The certificate's
+name, with your email address, can be read in the app: before you give a build to anyone, set
+`XX_SIGN_IDENTITY=-` for an ad hoc signature, or name another identity.
 
 Open an application bundle or document package to launch it through macOS. To browse inside a
 package, select it and choose **Show Package Contents** from its context menu.
+
+## Checks that run the app
+
+Each of these is one command. They run a build with a test socket
+(`crates/xx-ui/src/test_socket.rs`, a feature no released build has), on a disk image with a home,
+settings, Trash and clipboard of its own. The window stays behind your others and never takes the
+keyboard, and no Accessibility or Screen Recording permission is needed.
+
+- `scripts/mac/e2e.py`: open, navigate, create, copy, paste, trash, undo, tag and relaunch, each
+  checked on the disk as well as in the window (MAC-T3). `--keep DIR` saves logs, and a
+  screenshot of a check that fails.
+- `scripts/mac/shots.py OUT_DIR`: every view in dark and light, beside the design boards in
+  `OUT_DIR/index.html` (MAC-T4). Finder's sidebar and tags, the computer's name and recent files
+  are your own, so look before you share the pictures.
+- `scripts/mac/budgets.py`: the speed budgets of plan §8.1 (MAC-T5). Run it when the Mac is doing
+  nothing else.
+
+Keys go to the window as AppKit events, so the way from AppKit on is tested, but not the
+system's own handling of the keyboard, VoiceOver, or anything only the active app does.
 
 ## Verification and remaining work
 

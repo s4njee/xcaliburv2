@@ -3,6 +3,7 @@ pub mod daemon;
 pub mod deploy;
 pub mod doctor;
 mod host;
+pub mod hosts_file;
 pub mod publish;
 pub mod queue;
 pub mod socket;

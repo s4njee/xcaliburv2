@@ -127,8 +127,8 @@ the wire-protocol reference and interop peer; its own features are in [reference
 | Preallocation | `--preallocate` | Available | xs-rs-only on the wire; a C++ receiver refuses it |
 | Flush each file | `--fsync` | Available | xs-rs-only on the wire |
 | Omit directory or link times | `-O`, `-J` | Planned (P1-10) | |
-| User and group maps | `--usermap`, `--groupmap` | Planned (P2-1) | |
-| Super and fake-super | `--super`, `--fake-super` | Planned (P2-1) | |
+| User and group maps | `--usermap`, `--groupmap` | Yes | |
+| Super and fake-super | `--super`, `--fake-super` | Yes | rsync's own attribute, so either can restore the other's copy. Not with `-A` |
 | Creation times | `-N` | Planned (P2-6) | macOS |
 | macOS file flags | `--fileflags` | Planned (P2-6) | |
 
@@ -140,6 +140,18 @@ the wire-protocol reference and interop peer; its own features are in [reference
 | Safe publication | default | Available | Replaced and large files are written under a temporary name and renamed into place. A small file the destination lacks is created under its own name; an interrupted run leaves it without its times, so the next run resends it |
 | Checked blocks | default | Available | Every DATA block carries an XXH3-64 the receiver verifies |
 | Interrupt cleanup | Ctrl-C, SIGTERM, SIGHUP | Available | Exit 20; temporary files are removed |
+| Choosing files | `--gitignore`, `--no-git-dir`, `--skip`, `--only`, `--newer-than`, `--older-than` | Available | `.gitignore` files as git reads them, folder by folder; named sets of clutter, caches and build output (`--skip=list`); some paths of a source in their places; files by age or date. `--delete` leaves what they leave out (UX-U35 to UX-U38). `--gitignore` and, when sending, the age options need this version at the other end |
+| Sticks and cards | `--eject` | Available | FAT and exFAT get names, contents and times, with one note on what they cannot keep, and a second copy sends nothing. A copy to a removable disk ends with `Synced. Safe to unplug.` once the disk has everything (UX-U14, UX-U15). Recognised on Linux and macOS |
+| Help by example | `xs help examples`, `xs help OPTION` | Available | Everyday commands, and what one option does, rsync's common ones too |
+| Comparing | `xs diff A B` | Available | Only in A, only in B, content, time and metadata, in words or with `--json`. Exits with 1 when they differ |
+| Why a file is sent | `--explain=PATH` | Available | Size, time, contents or missing, and why another is left alone. Changes nothing |
+| Short names | `xs place add NAME PLACE` | Available | `photos:` then works wherever xs takes a path, with the place's own options |
+| Moved files | `--detect-renames` | Available | A file over 1 MiB that was only moved in the source is made at the destination from the copy there. Contents are compared, never assumed. Smaller files are sent again |
+| A snapshot after a copy | `--snapshot-dest` | Available for ZFS, tested with a stand-in for `zfs` only | Taken on the computer that received the copy, and never removed by xs. Datasets below the destination's are not in it |
+| After a copy | `--then`, `--then-if-changed`, `--notify` | Available | The command runs on the computer that received the copy. `--notify` uses the desktop's notifications, or a command of yours |
+| Staying awake | `--allow-sleep` | Available | From a minute into a copy this computer does not sleep while idle. Uses `caffeinate` or `systemd-inhibit` |
+| Far end as root | `--remote-sudo` | Available | Where sudo runs xs without a password; otherwise xs says the sudoers line |
+| Errors that name what to do | | Available | A file, folder or link the destination refuses is named and left out, and the rest arrives (exit 23). After the common errors one line starting `xs: hint:` says what may help (UX-U32) |
 | rsync's exit codes | | Partial | 23 for partial transfers, 24 for vanished files, 20 for signals; some argument errors still differ (P1-7) |
 | Unreadable and vanished sources reported | | Available | Exit 23 or 24, never a silent 0 |
 | Overlapping sources | | Available | |
@@ -152,14 +164,15 @@ the wire-protocol reference and interop peer; its own features are in [reference
 
 | Feature | Use | Status | Notes |
 |---|---|---|---|
-| Resumable transfers | `--partial`, `-P` | Available | Verified-prefix resume: both sides hash the kept prefix with XXH3-128 and only the rest is sent |
+| Resumable transfers | `--partial`, `-P` | Available | Verified-prefix resume: both sides hash the kept prefix with XXH3-128 and only the rest is sent. After a crash or a kill, the next run goes on with a large file too |
+| Large files resume by default | `--no-partial` turns it off | Available | A file of 64 MiB or more whose copy stops leaves its verified start (8 MiB or more) in a hidden `.xs-partial` folder beside it. The next run says `resuming NAME`, sends the rest and removes the folder. Not when run as `rsync`, with an xs without this on the other end, over an older version of the file (delta sends only what differs), or after a full disk |
 | Delta transfer | default above 1 MiB | Available | The receiver sends block signatures; the sender sends what doesn't match |
 | Write in place | `--inplace` | Planned (P1-11) | Refused today |
 | Append | `--append`, `--append-verify` | Planned (P1-11) | |
-| Partial directory, temp directory | `--partial-dir`, `-T` | Planned (P1-11) | |
+| Partial directory, temp directory | `--partial-dir`, `-T` | Available | |
 | Delayed updates | `--delay-updates` | Planned (P1-11) | |
-| Delta tuning | `-B`, `--checksum-choice` | Planned (P2-7) | |
-| Fuzzy basis | `-y` | Planned (P2-10) | |
+| Delta tuning | `-B`, `--checksum-choice` | Yes | Blocks of 1K to 256K; `xxh128` and `xxh3` only |
+| Fuzzy basis | `-y` | Yes | Same size and time, else the most alike name in the folder |
 | Delta chosen per file by cost | | Planned (W4) | Weighs link time saved against the receiver's basis read |
 | Pause and restart after a crash | | Planned (F19) | Skips finished directories after a restart |
 
@@ -199,7 +212,8 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 | Works with the C++ `xs` | | Available | Either can be client or server; feature bits decide what is used |
 | Server mode | `--server` | Available | Started by the client through ssh |
 | Idle timeout | `--timeout=SECONDS` | Available | |
-| ssh options | `-4`, `-6`, `--port`, `--contimeout`, `-M` | Planned (P2-8) | |
+| ssh options | `-4`, `-6`, `--port`, `--contimeout` | Yes | Given to ssh |
+| Options for the other end | `-M` | Yes | `--fake-super` and `--super` only |
 | Filename conversion | `--iconv` | Planned (P2-9) | |
 | Serve a tree to many small requests | `xs-rs --serve-fs` | Branch (`mount/serve-fs`) | The request/response mode behind the mount (section 15) |
 | iroh/QUIC transport | `iroh:KEY` | Planned (F8) | Dial by key, through NAT; designed in `mc.md` on `iroh` |
@@ -229,7 +243,7 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 | Feature | Use | Status | Notes |
 |---|---|---|---|
 | Environment for the remote side | `$XSYNC_RSH`, `$XSYNC_REMOTE_PATH`, `$XSYNC_FALLBACK` | Available | |
-| Personal defaults | `~/.config/xsync/config`, `$XSYNC_CONFIG`, `$XSYNC_OPTS` | Planned (P1-15) | Flags, then environment, then the file |
+| Personal defaults | `~/.config/xsync/config`, `$XSYNC_CONFIG`, `$XSYNC_OPTS`, `--no-defaults` | Available | One option to a line, quoted as in a shell, `#` for comments. Flags win over the environment, and that over the file; filters add up, and `--filter='!'` drops the earlier ones. For copies and `xs mirror`, not `xs backup`, downloads or a program named `rsync` |
 | Named jobs | `xs-rs run NAME` from `jobs.toml` | Planned (F17) | |
 
 ## 12. Platforms and packaging
@@ -252,14 +266,20 @@ stats the destination in full.
 |---|---|---|---|
 | Change journals as the source of the walk | | Planned (F1) | |
 | A persistent index of the destination | | Planned (F2) | |
-| Watch mode: continuous one-way sync | `--watch` | Planned (F3) | |
+| Watch mode: continuous one-way sync | `--watch` | Partial (F3) | Linux (inotify) and macOS (FSEvents); elsewhere a full run every 60 s. Each run connects anew |
 
 ## 14. Backup, history and verification
 
 | Feature | Use | Status | Notes |
 |---|---|---|---|
-| Hard-link snapshots | `--link-dest`, `--compare-dest`, `--copy-dest` | Planned (P1-13) | Refused today |
-| Backups of replaced files | `-b`, `--backup-dir`, `--suffix` | Planned (P1-13) | |
+| Dated backups | `xs backup SRC... DST` | Available | `DST/2026-12-22T19-05-33/` holds everything; unchanged files are hard links to the backup before. A dated folder appears only once the copy is complete and on disk (UX-U10) |
+| Remove old backups | `xs backup prune --keep=daily=7,weekly=4 [--yes] DST` | Available | Shows what would go; deletes with `--yes` (UX-U11) |
+| Find and restore a version | `xs backup list`, `versions`, `restore` | Available | `restore` copies into a folder and replaces nothing (UX-U12) |
+| Hard-link snapshots | `--link-dest`, `--compare-dest`, `--copy-dest` | Available | What `xs backup` is made of |
+| Keep what a copy replaces or deletes | `--trash`, `xs trash list`, `restore`, `empty` | Available | In `DST/.xs-trash/DATE/`; an older xs or rsync with `--delete` at the other end would delete that folder (UX-U7) |
+| Undo the last copy | `xs undo DST` | Available | After a copy with `--trash`; leaves files that changed since, unless `--force` (UX-U17) |
+| Move with a check | `xs mv SRC... DST` | Available | Renames on one disk. Otherwise compares by content and writes to disk before the source goes (UX-U8) |
+| Backups of replaced files | `-b`, `--backup-dir`, `--suffix` | Available | |
 | Filesystem snapshots before or after a run | `--snapshot-source`, `--snapshot-dest` | Planned (F4) | ZFS and btrfs |
 | Verify and scrub | `xs-rs verify` | Planned (F5) | |
 | A deduplicating backup store | `xs-rs backup`, `xs-rs restore` | Planned (F6) | |
@@ -281,7 +301,9 @@ stats the destination in full.
 |---|---|---|---|
 | Named jobs, schedules, history | `xs-rs run`, `xs-rs schedule`, `xs-rs history` | Planned (F17) | Writes systemd timers or launchd plists |
 | Plan, review, apply | `--plan FILE`, `--apply FILE` | Planned (F18) | |
-| Pause, resume, restart after a crash | | Planned (F19) | |
+| Know whether a copy fits | default, `--confirm` | Available | Warns as soon as the files to copy need more room than the destination has, and `-n` prints both figures. `--confirm` works them out first and asks; what does not fit is not started. Not with `-S`, or for a local copy that can share the source's blocks |
+| Look at a copy before it is made | `--plan=FILE`, `--apply=FILE` | Available | Saves what would change; applying does nothing if either side changed since |
+| Go on after a lost connection | `--reconnect[=N]` | Available | Connects again and resumes the cut off file, also when the receiving machine crashed; pausing a run is still planned (F19) |
 | Live dashboard and runtime controls | | Planned (F20) | |
 | Background mode | low CPU and IO priority | Planned (D2) | |
 

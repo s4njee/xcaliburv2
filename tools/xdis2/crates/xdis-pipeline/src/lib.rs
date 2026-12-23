@@ -10,6 +10,7 @@ pub mod check;
 pub mod commands;
 pub mod files;
 pub mod layout;
+pub mod piece;
 pub mod plan;
 pub mod probe;
 pub mod sources;

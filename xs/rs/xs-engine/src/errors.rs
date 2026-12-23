@@ -143,6 +143,49 @@ pub(crate) fn receiver_failed(message: &str, detail: &Detail) {
     say(PARTIAL, message, detail);
 }
 
+/// An owner or group the receiver could not set on `path`, which is in place all the same:
+/// said, and kept for the end of the transfer ([`attributes_failed`]).
+pub(crate) fn attribute_failed(path: &Path, error: &io::Error, message: &str) {
+    let detail = crate::context::with(|context| {
+        context.attributes_failed.store(true, Ordering::Relaxed);
+        let dest = context.destination.lock().unwrap();
+        Detail::new(Side::Receiver, Some(path_bytes(path.strip_prefix(&*dest).unwrap_or(path))), Some(error))
+    });
+    receiver_failed(message, &detail);
+}
+
+/// The mode of `path` was set, or not: then said, as rsync says it.
+pub(crate) fn perms_set(path: &Path, result: io::Result<()>) {
+    if !crate::context::with(|context| context.modes_unkept.load(Ordering::Relaxed)) {
+        set(path, "permissions", result);
+    }
+}
+
+/// The times of `path` were set, or not.
+pub(crate) fn times_set(path: &Path, result: io::Result<()>) {
+    set(path, "times", result);
+}
+
+fn set(path: &Path, what: &str, result: io::Result<()>) {
+    if let Err(error) = result {
+        attribute_failed(path, &error, &format!("failed to set {what} on \"{}\": {}", path.display(), describe(&error)));
+    }
+}
+
+/// The receiver starts on `dest`, which [`attribute_failed`] names files under.
+pub(crate) fn receiving(dest: &Path, modes_unkept: bool) {
+    crate::context::with(|context| {
+        context.modes_unkept.store(modes_unkept, Ordering::Relaxed);
+        *context.destination.lock().unwrap() = dest.to_path_buf();
+        context.attributes_failed.store(false, Ordering::Relaxed);
+    });
+}
+
+/// Whether any [`attribute_failed`] since [`receiving`].
+pub(crate) fn attributes_failed() -> bool {
+    crate::context::with(|context| context.attributes_failed.load(Ordering::Relaxed))
+}
+
 /// The bytes of a path, for a record about it.
 pub fn path_bytes(path: &Path) -> &[u8] {
     path.as_os_str().as_bytes()

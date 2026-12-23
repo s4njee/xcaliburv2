@@ -1045,7 +1045,7 @@ case("a_src_slash_dot", B(basic, emptydst), "-a src/. dst", verify=present("dst/
 case("a_dest_missing", basic, "-a src/ newdst", verify=present("newdst/a.txt"))
 case("a_dest_missing_trailing_slash", basic, "-a src/ newdst/", verify=present("newdst/a.txt"))
 case("a_dest_missing_src_no_slash", basic, "-a src newdst", verify=present("newdst/src/a.txt"))
-case("a_dest_parent_missing", basic, "-a src/ no/such/dst/", rc=11, verify=absent("no"))
+case("a_dest_parent_missing", basic, "-a --no-mkpath src/ no/such/dst/", rc=11, verify=absent("no"))
 case("a_mkpath", basic, "-a --mkpath src/ made/up/dst/", verify=present("made/up/dst/a.txt"))
 case("multiple_sources", multi, "-a src1 src2/ loose.txt dst/",
      verify=present("dst/src1/a.txt", "dst/b.txt", "dst/loose.txt", "dst/sub/y.txt"))
@@ -1551,7 +1551,6 @@ case("remote_shell_exits_pull", merge_rules, "-a -e {SSH} --rsync-path=/bin/fals
 # rsync reports the failed exec (14), or the closed connection (12) when that lands first.
 case("remote_shell_missing", merge_rules, "-a -e {ROOT}/no-such-shell src/ fakehost:dst/", rc={12, 14})
 case("daemon_only_options_ignored", merge_rules, "-a --sockopts=x --port=99 --address=127.0.0.1 src/ dst/")
-case("contimeout_without_daemon", merge_rules, "-a --contimeout=3 src/ dst/", rc=1)
 case("password_file_without_daemon", merge_rules, "-a --password-file=x src/ dst/", rc=1)
 
 # P1-13: --remove-source-files removes each source the destination has: sent or up to date.

@@ -4,7 +4,7 @@ use crate::help::suffix_label;
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
-use xc_core::archive::{Format, NonTarStream};
+use xc_core::archive::{EmptyInput, Format, NonTarStream};
 use xc_core::browse::{self, ProbeKind};
 use xc_core::capabilities::{self, Build, LevelUnit, Levels};
 use xc_core::codec::Filter;
@@ -260,6 +260,49 @@ pub fn job_error(request: &Request, error: Error) -> Diagnostic {
     }
 }
 
+/// The error of a failed test, after a line for each damaged member when there are several.
+pub fn test_error(
+    request: &Request,
+    archive: &Path,
+    error: Error,
+    damage: &xc_core::job::Damage,
+) -> Diagnostic {
+    let damaged = damage
+        .members
+        .iter()
+        .filter(|member| {
+            matches!(
+                member.reason.kind,
+                ErrorKind::Corrupt { .. } | ErrorKind::Truncated
+            )
+        })
+        .collect::<Vec<_>>();
+    if damaged.len() < 2 || error.is_cancelled() {
+        let mut diagnostic = job_error(request, error);
+        if damaged.len() == 1 && damage.incomplete {
+            diagnostic.hint = Some(
+                "The archive is damaged, and the members after this one could not be checked. Get a fresh copy, or extract what can be read."
+                    .to_owned(),
+            );
+        }
+        return diagnostic;
+    }
+    let mut stderr = io::stderr().lock();
+    for member in &damaged {
+        let _ = writeln!(stderr, "xc: {}", single_line(&member.reason.message));
+    }
+    if error.kind() != &damaged[0].reason.kind {
+        return job_error(request, error);
+    }
+    let rest = if damage.incomplete {
+        "; the archive could not be read to its end, so there may be more"
+    } else {
+        ""
+    };
+    let message = format!("{} members are damaged{rest}", damaged.len());
+    archive_error(archive, Error::new(error.kind().clone(), message))
+}
+
 pub fn archive_error(path: &Path, error: Error) -> Diagnostic {
     read_error(path, error, false)
 }
@@ -311,6 +354,12 @@ fn read_error(path: &Path, error: Error, raw: bool) -> Diagnostic {
         return diagnose(
             format!("{name} is {stream}"),
             "Use xc decompress INPUT to unpack the stream.",
+        );
+    }
+    if path == Path::new("-") && error.downcast_ref::<EmptyInput>().is_some() {
+        return diagnose(
+            EmptyInput.to_string(),
+            "Check the command before the pipe: it wrote nothing.",
         );
     }
     // Don't reopen stdin, a FIFO, or other special file to improve an error.

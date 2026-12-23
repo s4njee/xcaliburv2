@@ -10,6 +10,7 @@ on:
       - 'completions/**'
       - 'Cargo.*'
       - 'rust-toolchain.toml'
+      - 'scripts/fetch.sh'
       - '.github/workflows/xc-static-linux.yml'
   pull_request:
     paths:
@@ -19,6 +20,7 @@ on:
       - 'completions/**'
       - 'Cargo.*'
       - 'rust-toolchain.toml'
+      - 'scripts/fetch.sh'
       - '.github/workflows/xc-static-linux.yml'
   workflow_dispatch:
 

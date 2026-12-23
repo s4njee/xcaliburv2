@@ -10,6 +10,14 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 use crate::protocol::Options;
+use crate::trash::run::{Kind, Request};
+
+/// The two passes of `xs mv` that are runs of xs (mv.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moving {
+    Copy,
+    Check,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Cli {
@@ -24,6 +32,10 @@ pub struct Cli {
     /// `xs mirror SRC/ DST/` (UX-U5): `-aHAX --delete --max-delete=50%`, refusing a
     /// destination unrelated to the source, and never handed to rsync.
     pub mirror: bool,
+    /// Where `paths` were among the arguments, and the `--` before the last ones, if any:
+    /// `xs backup` gives a run the same options with other paths.
+    pub path_at: Vec<usize>,
+    pub rest_at: Option<usize>,
     /// `--require-same-version` or `--require-version=COMMIT`: refuse a remote of another
     /// build (XDO-05.3).
     pub require_version: Option<RequiredVersion>,
@@ -66,6 +78,8 @@ pub struct Cli {
     recursive_setting: i8,
     relative_explicit: bool,
     dirs_explicit: bool,
+    /// `--partial` or `--no-partial`: not left to the default (`Options::keep_large`).
+    partial_given: bool,
     /// Which `--delete-WHEN` options were given: rsync allows one.
     delete_modes: u8,
     /// `--progress`, `-P`, `--info=progress2` or their negations; unset is on for a terminal.
@@ -79,13 +93,54 @@ pub struct Cli {
     /// `--log-file` and `--log-file-format`, on the client only.
     pub log_file: Option<OsString>,
     pub log_file_format: Option<Vec<u8>>,
+    /// `--trash` (UX-U7): what is replaced or deleted goes to the destination's trash folder.
+    pub trash: bool,
+    /// `--trash-run=RUN`, internal: the run that this one goes on with, from `--reconnect`.
+    trash_run: Option<Request>,
+    /// `--moving=copy` or `--moving=check`, internal: a pass of `xs mv`.
+    pub moving: Option<Moving>,
     /// `--watch`: after the first run, keep running as the source changes (watch.rs).
     pub watch: bool,
     /// `--watch-delay=SECONDS`: how long the source must be quiet before a run; unset is 1.
     pub watch_delay: Option<std::time::Duration>,
+    /// `--reconnect[=N]`: run a remote copy again when its connection is lost, up to N times in
+    /// a row (reconnect.rs).
+    pub reconnect: Option<u32>,
+    /// `--reconnect-child`, internal: one run started by `--reconnect`.
+    pub reconnect_child: bool,
     /// `--watch-child[=FILE]`, internal: one run started by `--watch`, which does not watch.
     /// FILE names the directories to list (`watch::Batch`); without it the run is full.
     pub watch_child: bool,
+    /// `--mkpath` or `--no-mkpath`: not left to the default (`Options::make_parents`).
+    pub mkpath_given: bool,
+    /// `--eject` (`eject`).
+    pub eject: bool,
+    /// An option chose files in a way that rsync does not know.
+    pub chosen: bool,
+    /// `--then` and `--then-if-changed`: a command for the receiving computer after a copy
+    /// without errors, and whether it needs the copy to have changed something.
+    pub then: Option<(OsString, bool)>,
+    /// `--snapshot-dest`: what a snapshot of the destination's ZFS dataset is called, before
+    /// its time (FEAT-F4).
+    pub snapshot_dest: Option<OsString>,
+    /// `--notify[=CMD]`: say that the run has ended; empty for the desktop's own notification.
+    pub notify: Option<OsString>,
+    pub allow_sleep: bool,
+    /// `--remote-sudo`: the other end runs as root.
+    pub remote_sudo: bool,
+    /// `-M--fake-super`.
+    pub remote_fake_super: bool,
+    /// `-4` or `-6`, as that digit; 0 for either. With `--port` and `--contimeout`, for ssh.
+    pub ip_version: u8,
+    pub ssh_port: Option<u32>,
+    pub ssh_wait: Option<u32>,
+    /// `--gitignore` and `--no-git-dir`.
+    pub gitignore: bool,
+    pub no_git_dir: bool,
+    /// `--only` (`select`).
+    pub only: Vec<String>,
+    /// `--skip=list`.
+    pub skip_list: bool,
     pub watch_batch: Option<OsString>,
 }
 
@@ -170,13 +225,19 @@ impl Cli {
             "list-only" => self.options.list_only = on,
             "dry-run" => self.options.dry_run = on,
             "inplace" => self.options.inplace = on,
-            "partial" => self.options.partial = on,
+            "partial" => {
+                self.options.partial = on;
+                self.partial_given = true;
+            }
             "delay-updates" => self.options.delay_updates = on,
             "backup" => self.options.backup = on,
             "remove-source-files" => self.options.remove_source = on,
             "append" => self.options.append = u8::from(on),
             "append-verify" => self.options.append = if on { 2 } else { 0 },
-            "mkpath" => self.options.mkpath = on,
+            "mkpath" => {
+                self.options.mkpath = on;
+                self.mkpath_given = true;
+            }
             "prune-empty-dirs" => self.options.prune_empty = on,
             "whole-file" | "W" => self.options.whole_file = on,
             "ignore-times" => self.options.ignore_times = on,
@@ -256,15 +317,10 @@ pub const OPEN_FAILED: &str = "failed to open ";
 /// Options `main.cpp` names explicitly as unsupported. They are refused rather
 /// than ignored, before a destination is touched.
 const UNSUPPORTED: &[&str] = &[
-    "usermap",
-    "groupmap",
-    "fuzzy",
     "daemon",
     "write-batch",
     "read-batch",
     "only-write-batch",
-    "super",
-    "fake-super",
     "iconv",
     "checksum-seed",
     "stop-after",
@@ -275,23 +331,60 @@ const UNSUPPORTED: &[&str] = &[
     "trust-sender",
     "copy-as",
     "early-input",
-    "remote-option",
-    "block-size",
-    "checksum-choice",
-    "cc",
     "debug",
     "outbuf",
     "inc-recursive",
     "i-r",
     "no-protect-args",
-    "ipv4",
-    "ipv6",
     "msgs2stderr",
     "new-compress",
     "old-compress",
     "implied-dirs",
     "old-args",
 ];
+
+/// `--trash`'s rules, and what the passes of `xs mv` do.
+fn trash_options(cli: &mut Cli) -> Result<(), String> {
+    let options = &mut cli.options;
+    if cli.moving == Some(Moving::Check) {
+        options.verify = Some(Request::new(Kind::Move));
+        options.dry_run = true;
+        options.checksum = true;
+        options.remove_source = true;
+        // What the copy left alone for being there, or newer, may still be the same.
+        options.update = false;
+        options.existing = false;
+        options.ignore_existing = false;
+        options.trash_request = None;
+        // The copy has said what there is to say; this only tells what went wrong.
+        options.itemize_level = 0;
+        options.out_format.clear();
+        cli.quiet = true;
+        cli.progress = Some(false);
+        cli.progress_mode = Default::default();
+        cli.stats = false;
+        cli.log_file = None;
+        return Ok(());
+    }
+    if !cli.trash || cli.server {
+        return Ok(());
+    }
+    let refused = [
+        (options.backup || options.backup_dir.is_some(), "-b or --backup-dir: each keeps the older files in its own way"),
+        (options.inplace || options.append != 0, "--inplace or --append, which write into the file it would keep"),
+        (options.write_devices, "--write-devices: a device's contents do not go to a trash folder"),
+    ];
+    if let Some((_, what)) = refused.iter().find(|(refused, _)| *refused) {
+        return Err(format!("--trash does not work with {what}"));
+    }
+    if options.partial && options.partial_dir.is_none() {
+        // Beside the file, not in its place, which would lose what is there.
+        options.partial_dir = Some(crate::protocol::KEEP_LARGE_DIR.to_vec());
+    }
+    let kind = if cli.moving == Some(Moving::Copy) { Kind::Move } else { Kind::Copy };
+    options.trash_request = Some(cli.trash_run.take().unwrap_or_else(|| Request::new(kind)));
+    Ok(())
+}
 
 /// rsync's rules for `-b`: `--backup-dir` implies it and makes the suffix empty unless one
 /// is given; without a directory the suffix may be neither empty nor hold a slash, directory
@@ -373,11 +466,41 @@ fn layout_options(options: &mut Options) -> Result<(), String> {
     Ok(())
 }
 
+/// `-B`: what delta blocks can be. rsync's own sizes start lower.
+fn block_size(value: &str) -> Result<u32, String> {
+    let size = xs_wire::io_control::parse_size(value, "block-size")?;
+    match u32::try_from(size) {
+        Ok(0) => Ok(0),
+        Ok(size) if size <= crate::delta::DELTA_MAX_BLOCK => Ok(size.max(1024)),
+        _ => Err(format!("--block-size must be at most 256K: {value}")),
+    }
+}
+
+/// `-M`: an option for the other end only, of the few that differ from one end to the other.
+fn remote_option(cli: &mut Cli, option: &str) -> Result<(), String> {
+    match option {
+        "--fake-super" => cli.remote_fake_super = true,
+        "--no-fake-super" => cli.remote_fake_super = false,
+        "--super" => cli.options.super_user = Some(true),
+        "--no-super" => cli.options.super_user = Some(false),
+        _ => return Err(format!("-M{option}: xs sends only --fake-super and --super to the other end by themselves")),
+    }
+    Ok(())
+}
+
+/// `--checksum-choice`: rsync's names for the only checksums xs has.
+fn checksum_choice(value: &str) -> Result<(), String> {
+    let known = |name: &str| ["auto", "xxh128", "xxh3"].iter().any(|known| name.eq_ignore_ascii_case(known));
+    if value.split(',').count() <= 2 && value.split(',').all(known) {
+        return Ok(());
+    }
+    Err(format!("--checksum-choice={value}: xs has xxh128 for whole files and xxh3 for blocks, and no other"))
+}
+
 /// What the backlog plans for an option xs refuses, for its error message (UX-U44).
 fn planned(name: &str) -> Option<&'static str> {
     Some(match name {
-        "usermap" | "groupmap" | "super" | "fake-super" | "checksum-choice" | "block-size" | "ipv4" | "ipv6"
-        | "remote-option" | "iconv" | "fuzzy" => "planned",
+        "fake-super" | "iconv" => "planned",
         _ => return None,
     })
 }
@@ -598,10 +721,10 @@ fn mirror_paths(cli: &Cli) -> Result<(), String> {
 /// What `xs mirror` puts before the user's own options, which may override them.
 pub const MIRROR_PRESET: [&str; 6] = ["-a", "-H", "-A", "-X", "--delete", "--max-delete=50%"];
 
-/// `mirror` as the first argument (after `--watch-child`, which a watch puts first) is the
+/// `mirror` as the first argument (after `--watch-child` or `--reconnect-child`, which come first) is the
 /// command: its preset takes its place.
 fn expand_mirror(mut args: Vec<OsString>) -> (Vec<OsString>, bool) {
-    let at = args.iter().position(|arg| !arg.as_bytes().starts_with(b"--watch-child")).unwrap_or(args.len());
+    let at = args.iter().position(|arg| !arg.as_bytes().starts_with(b"--watch-child") && arg != "--reconnect-child").unwrap_or(args.len());
     if args.get(at).is_none_or(|arg| arg != "mirror") {
         return (args, false);
     }
@@ -614,16 +737,20 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     let (args, mirror) = expand_mirror(args);
     cli.mirror = mirror;
     cli.options.refuse_unrelated = mirror;
+    let count = args.len();
     let mut iter = args.into_iter().peekable();
     let mut rest = false;
     let mut compression_none = false;
     while let Some(arg) = iter.next() {
         let s = text(&arg);
+        let at = count - iter.len() - 1;
         if rest {
+            cli.path_at.push(at);
             cli.paths.push(arg);
             continue;
         }
         if s == "--" {
+            cli.rest_at = Some(at);
             rest = true;
             continue;
         }
@@ -656,9 +783,104 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             // For an rsync daemon, which xs leaves to rsync with the arguments as given. Over
             // a remote shell rsync ignores them, and so does xs.
+            if !as_rsync() && inline.is_none() && matches!(name, "allow-sleep" | "remote-sudo") {
+                *(if name == "allow-sleep" { &mut cli.allow_sleep } else { &mut cli.remote_sudo }) = true;
+                continue;
+            }
+            if !as_rsync() && name == "snapshot-dest" {
+                let name = inline.unwrap_or_else(|| "copy".into());
+                let plain = |byte: &u8| byte.is_ascii_alphanumeric() || b"_.:-".contains(byte);
+                // `xs-` is what --journal calls its own, which it also removes.
+                if name.is_empty() || !name.as_bytes().iter().all(plain) || name.as_bytes().starts_with(b"-") || name.as_bytes().starts_with(b"xs-") {
+                    return Err("--snapshot-dest=NAME needs a name of letters, digits and _.:- that does not start with - or xs-".into());
+                }
+                cli.snapshot_dest = Some(name);
+                continue;
+            }
+            if !as_rsync() && name == "notify" {
+                cli.notify = Some(inline.unwrap_or_default());
+                continue;
+            }
+            if !as_rsync() && matches!(name, "then" | "then-if-changed") {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a command"))?,
+                };
+                if value.is_empty() || cli.then.is_some() {
+                    return Err(format!("--{name} needs one command, and is given once"));
+                }
+                cli.then = Some((value, name == "then-if-changed"));
+                continue;
+            }
+            if inline.is_none() && matches!(name, "fake-super" | "no-fake-super") {
+                cli.options.fake_super = name == "fake-super";
+                continue;
+            }
+            if name == "remote-option" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                remote_option(&mut cli, &text(&value))?;
+                continue;
+            }
+            if inline.is_none() && matches!(name, "super" | "no-super") {
+                cli.options.super_user = Some(name == "super");
+                continue;
+            }
+            if matches!(name, "usermap" | "groupmap") {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                let user = name == "usermap";
+                let ownership = &mut cli.options.ownership;
+                let (map, set) = if user { (&mut ownership.user_map, ownership.user_set) } else { (&mut ownership.group_map, ownership.group_set) };
+                if set || !map.is_empty() || value.is_empty() || value.as_bytes().contains(&0) {
+                    return Err(format!("Invalid or repeated --{name} ({})", text(&value)));
+                }
+                crate::idmap::rules(value.as_bytes(), name, |_| Some(0))?;
+                *map = value.into_vec();
+                *(if user { &mut cli.options.owner } else { &mut cli.options.group }) = true;
+                continue;
+            }
+            if !as_rsync() && inline.is_none() && matches!(name, "detect-renames" | "no-detect-renames") {
+                cli.options.detect_renames = name == "detect-renames";
+                continue;
+            }
+            if inline.is_none() && matches!(name, "fuzzy" | "no-fuzzy") {
+                cli.options.fuzzy = name == "fuzzy";
+                continue;
+            }
+            if inline.is_none() && matches!(name, "ipv4" | "ipv6") {
+                cli.ip_version = name.as_bytes()[3];
+                continue;
+            }
+            if matches!(name, "block-size" | "checksum-choice" | "cc") {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                if name == "block-size" {
+                    cli.options.block_size = block_size(&text(&value))?;
+                } else {
+                    checksum_choice(&text(&value))?;
+                }
+                continue;
+            }
             if matches!(name, "port" | "address" | "sockopts" | "contimeout" | "password-file") {
-                if inline.is_none() {
-                    iter.next().ok_or_else(|| format!("--{name} needs a value"))?;
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                // ssh has these two as well.
+                if matches!(name, "port" | "contimeout") && !as_rsync() {
+                    let number = value.to_str().and_then(|value| value.parse::<u32>().ok());
+                    let most = if name == "port" { 65535 } else { i32::MAX as u32 };
+                    let number = number.filter(|&number| number > 0 && number <= most);
+                    let number = number.ok_or_else(|| format!("--{name} needs a number from 1 to {most}: {}", value.to_string_lossy()))?;
+                    *(if name == "port" { &mut cli.ssh_port } else { &mut cli.ssh_wait }) = Some(number);
+                    continue;
                 }
                 if matches!(name, "contimeout" | "password-file") {
                     cli.daemon_only = Some(name.to_string());
@@ -707,8 +929,8 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     let ownership = &mut cli.options.ownership;
                     if text.contains(&b',')
                         || text.contains(&0)
-                        || (!user.is_empty() && ownership.user_set)
-                        || (!group.is_empty() && ownership.group_set)
+                        || (!user.is_empty() && (ownership.user_set || !ownership.user_map.is_empty()))
+                        || (!group.is_empty() && (ownership.group_set || !ownership.group_map.is_empty()))
                     {
                         false
                     } else {
@@ -754,7 +976,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 }
                 continue;
             }
-            if matches!(name, "bwlimit" | "timeout" | "max-size" | "min-size") {
+            if matches!(name, "bwlimit" | "timeout" | "max-size" | "min-size" | "memory") {
                 let value = match inline {
                     Some(value) => value,
                     None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
@@ -763,6 +985,13 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 match name {
                     "bwlimit" => cli.options.bwlimit = xs_wire::io_control::parse_rate(&value)?,
                     "timeout" => cli.options.timeout = xs_wire::io_control::parse_timeout(&value)?,
+                    "memory" => {
+                        let bytes = xs_wire::io_control::parse_size(&value, name)?;
+                        cli.options.memory = u64::try_from(bytes)
+                            .ok()
+                            .filter(|&bytes| bytes >= crate::memory::MIN)
+                            .ok_or_else(|| format!("--memory must be at least 32M: {value}"))?;
+                    }
                     "max-size" => cli.options.max_size = xs_wire::io_control::parse_size(&value, name)?,
                     _ => cli.options.min_size = xs_wire::io_control::parse_size(&value, name)?,
                 }
@@ -946,6 +1175,78 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 cli.xsh_lanes = Some(count);
                 continue;
             }
+            if name == "reconnect" {
+                let attempts = match inline {
+                    Some(value) => text(&value).parse().ok().filter(|count| (1..=1000).contains(count))
+                        .ok_or_else(|| "--reconnect needs a number from 1 to 1000".to_string())?,
+                    None => crate::reconnect::ATTEMPTS,
+                };
+                cli.reconnect = Some(attempts);
+                continue;
+            }
+            if name == "no-reconnect" {
+                cli.reconnect = None;
+                continue;
+            }
+            // `defaults::expand` puts it before what it has added.
+            if name == "eject" {
+                cli.eject = true;
+                continue;
+            }
+            if name == "gitignore" || name == "no-gitignore" {
+                cli.gitignore = name == "gitignore";
+                cli.chosen |= cli.gitignore;
+                continue;
+            }
+            if name == "no-git-dir" || name == "git-dir" {
+                cli.no_git_dir = name == "no-git-dir";
+                cli.chosen |= cli.no_git_dir;
+                continue;
+            }
+            if matches!(name, "skip" | "only" | "newer-than" | "older-than") {
+                cli.chosen = true;
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                let value = value.to_str().ok_or_else(|| format!("--{name}: {} is not UTF-8", value.to_string_lossy()))?;
+                match name {
+                    "skip" if value == "list" => cli.skip_list = true,
+                    "skip" => crate::select::skip(&mut cli.options.filters, value)?,
+                    "only" => cli.only.extend(crate::select::only(value)?),
+                    _ => {
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_secs() as i64);
+                        let moment = crate::select::moment(name, value, now)?;
+                        let (from, before) = cli.options.age.get_or_insert((i64::MIN, i64::MAX));
+                        *(if name == "newer-than" { from } else { before }) = moment;
+                    }
+                }
+                continue;
+            }
+            if name == "no-defaults" {
+                continue;
+            }
+            if name == "reconnect-child" {
+                cli.reconnect_child = true;
+                continue;
+            }
+            if matches!(name, "trash" | "no-trash") && inline.is_none() {
+                cli.trash = name == "trash";
+                continue;
+            }
+            if name == "trash-run" {
+                let run = inline.as_deref().and_then(OsStr::to_str).and_then(Request::parse);
+                cli.trash_run = Some(run.ok_or("--trash-run is written by --reconnect itself")?);
+                continue;
+            }
+            if name == "moving" {
+                cli.moving = Some(match inline.as_deref().and_then(OsStr::to_str) {
+                    Some("copy") => Moving::Copy,
+                    Some("check") => Moving::Check,
+                    _ => return Err("--moving is written by xs mv itself".into()),
+                });
+                continue;
+            }
             if name == "watch-child" {
                 // Only ever written by `--watch` itself, as `--watch-child` or `--watch-child=FILE`.
                 cli.watch_child = true;
@@ -963,6 +1264,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 };
                 cli.require_version = Some(RequiredVersion::commit(&text(&value))?);
                 continue;
+            }
+            // `plan::run` and `confirm::run` take these from a command line before it is parsed.
+            if matches!(name, "plan" | "apply" | "confirm" | "explain" | "explain-cmd") {
+                return Err(format!("--{name} works only on a command line of its own"));
             }
             if name == "max-delete" || name == "modify-window" {
                 let value = match inline {
@@ -1254,9 +1559,17 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         };
                         cli.options.filters.add_filter(value.as_bytes())?;
                     }
-                    '4' => return Err(refused("ipv4", "xs")),
-                    '6' => return Err(refused("ipv6", "xs")),
-                    'B' => return Err(refused("block-size", "xs")),
+                    '4' | '6' => cli.ip_version = bytes[index - 1],
+                    'B' => {
+                        let value = if index < bytes.len() {
+                            let value = OsString::from_vec(bytes[index..].to_vec());
+                            index = bytes.len();
+                            value
+                        } else {
+                            iter.next().ok_or_else(|| "-B needs a size".to_string())?
+                        };
+                        cli.options.block_size = block_size(&text(&value))?;
+                    }
                     'T' => {
                         let value = if index < bytes.len() {
                             let value = OsString::from_vec(bytes[index..].to_vec());
@@ -1267,14 +1580,24 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         };
                         cli.options.temp_dir = Some(std::path::PathBuf::from(value));
                     }
-                    'M' => return Err(refused("remote-option", "xs")),
+                    'M' => {
+                        let value = if index < bytes.len() {
+                            let value = OsString::from_vec(bytes[index..].to_vec());
+                            index = bytes.len();
+                            value
+                        } else {
+                            iter.next().ok_or_else(|| "-M needs an option".to_string())?
+                        };
+                        remote_option(&mut cli, &text(&value))?;
+                    }
                     'b' => cli.options.backup = true,
-                    'y' => return Err(refused("fuzzy", "xs")),
+                    'y' => cli.options.fuzzy = true,
                     _ => return Err(format!("-{ch}: unknown option")),
                 }
             }
             continue;
         }
+        cli.path_at.push(at);
         cli.paths.push(arg);
     }
     if compression_none {
@@ -1285,11 +1608,31 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     if cli.options.acls {
         cli.options.perms = true;
     }
+    if cli.options.acls && (cli.options.fake_super || cli.remote_fake_super) {
+        return Err("--fake-super does not keep ACLs, so it cannot be used with -A".into());
+    }
     // -C: rsync's CVS list and each directory's .cvsignore, after every other rule
     // (`add_cvs_option`), so an include given anywhere can keep a name.
     if cli.options.cvs_exclude {
         let _ = cli.options.filters.add_filter(b":C");
         let _ = cli.options.filters.add_filter(b"-C");
+    }
+    // After the rules given, which can keep what these leave out.
+    if cli.no_git_dir {
+        let _ = cli.options.filters.add_old_style(b".git", false);
+    }
+    if cli.gitignore {
+        cli.options.filters.add_gitignore();
+    }
+    if !cli.only.is_empty() {
+        if cli.options.relative || cli.files_from.is_some() || cli.options.delete_excluded {
+            return Err("--only cannot be combined with --relative, --files-from or --delete-excluded".into());
+        }
+        let sources = if cli.paths.len() > 1 { &cli.paths[..cli.paths.len() - 1] } else { &cli.paths[..] };
+        crate::select::only_rules(&mut cli.options.filters, &cli.only, sources)?;
+    }
+    if cli.options.age.is_some_and(|(from, before)| from >= before) {
+        return Err("no file is both newer than --newer-than and older than --older-than".into());
     }
     if cli.options.files_from_set {
         cli.options.recursive = cli.recursive_setting == 1;
@@ -1300,6 +1643,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             cli.options.dir_requested = true;
         }
     }
+    trash_options(&mut cli)?;
     backup_options(&mut cli.options, cli.backup_suffix.take())?;
     layout_options(&mut cli.options)?;
     if cli.delete_modes & cli.delete_modes.wrapping_sub(1) != 0 {
@@ -1364,6 +1708,29 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     let itemized = cli.options.itemize_level > 0 || has_escape(&cli.options.out_format, b'i');
     cli.options.announce_created = cli.verbose_given > 0 || itemized;
     cli.options.configure_output();
+    // UX-U30, where no option says what becomes of a file whose copy stops, or how it is
+    // written. rsync keeps nothing it was not asked to.
+    let options = &cli.options;
+    cli.options.keep_large = !(cli.partial_given
+        || options.partial
+        || options.partial_dir.is_some()
+        || options.inplace
+        || options.append != 0
+        || options.delay_updates
+        || options.direct_new
+        || options.whole_file
+        || options.write_devices
+        || options.dry_run
+        || options.list_only
+        || as_rsync());
+    cli.options.device_numbers = cli.options.devices;
+    // `xs mirror` stops at a wrong path rather than make it.
+    cli.options.fit_disk = !as_rsync();
+    cli.options.make_parents = !(cli.mkpath_given || cli.mirror || as_rsync());
+    // How much a sparse file takes is not known, nor what a device holds.
+    cli.options.free_space =
+        !(cli.verbose < 0 || cli.options.sparse || cli.options.write_devices || cli.options.list_only || as_rsync());
+    cli.options.announce_resumed = cli.options.keep_large && cli.verbose >= 0;
     Ok(cli)
 }
 
@@ -1691,7 +2058,7 @@ mod tests {
         for option in ["--bogus", "--bogus=1", "-Z"] {
             assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
         }
-        for option in ["--fuzzy", "--block-size=4096", "--old-args", "--no-protect-args", "-B4096", "-y", "-4"] {
+        for option in ["--block-size=1M", "--old-args", "--no-protect-args", "-B1x", "--cc=md5", "--port=0", "--contimeout=x"] {
             assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
         }
         assert!(parse(args(&["--jobs", "src", "dst"])).is_err());
@@ -1699,10 +2066,8 @@ mod tests {
 
     #[test]
     fn a_refused_option_says_whether_it_is_planned() {
-        let error = parse(args(&["--fuzzy", "src", "dst"])).unwrap_err();
-        assert_eq!(error, "--fuzzy is not supported by xs yet (planned)");
-        let error = parse(args(&["-y", "src", "dst"])).unwrap_err();
-        assert!(error.ends_with("(planned)"), "{error}");
+        let error = parse(args(&["--iconv=utf8", "src", "dst"])).unwrap_err();
+        assert_eq!(error, "--iconv is not supported by xs yet (planned)");
         assert_eq!(parse(args(&["--daemon", "src", "dst"])).unwrap_err(), "--daemon is not supported by xs");
     }
 
@@ -1798,6 +2163,19 @@ mod tests {
         assert_eq!(parse(args(&["-axx", "src", "dst"])).unwrap().options.one_fs, 2);
         let error = parse(args(&["--delete-before", "--delete-after", "src", "dst"])).unwrap_err();
         assert!(error.contains("You may not combine multiple --delete-WHEN options."), "{error}");
+    }
+
+    #[test]
+    fn large_files_are_kept_unless_an_option_says_what_becomes_of_them() {
+        let keeps = |option: &str| parse(args(&["-a", option, "src", "dst"])).unwrap().options.keep_large;
+        for option in ["-v", "-q", "--delete", "--backup", "-Tscratch", "-z", "--no-clone"] {
+            assert!(keeps(option), "{option}");
+        }
+        for option in
+            ["--partial", "--no-partial", "-P", "--partial-dir=.p", "--inplace", "--append", "--delay-updates", "--no-atomic", "-W", "-n"]
+        {
+            assert!(!keeps(option), "{option}");
+        }
     }
 
     #[test]

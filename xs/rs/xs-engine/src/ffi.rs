@@ -196,6 +196,39 @@ struct Tm {
     tm_zone: *const c_char,
 }
 
+/// Hand everything written to the filesystem of `path` to its disk. Off Linux the kernel
+/// only starts on it: a file that must be there is flushed by itself too.
+pub fn sync_filesystem(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let root = std::fs::File::open(path)?;
+        // SAFETY: a system call on a descriptor that is open for its length.
+        if unsafe { libc::syncfs(root.as_raw_fd()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        // SAFETY: a system call without arguments.
+        unsafe { libc::sync() };
+    }
+    Ok(())
+}
+
+/// The time that `[year, month, day, hour, minute, second]` is here, if there is such a one.
+pub fn from_local([year, month, day, hour, minute, second]: [i32; 6]) -> Option<i64> {
+    // SAFETY: zeroed is a valid tm, and mktime changes only it.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    (tm.tm_year, tm.tm_mon, tm.tm_mday) = (year.checked_sub(1900)?, month - 1, day);
+    (tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_isdst) = (hour, minute, second, -1);
+    let time = unsafe { libc::mktime(&mut tm) };
+    // It makes 2 March of 30 February.
+    let same = (tm.tm_mon, tm.tm_mday) == (month - 1, day) && hour < 24 && minute < 60 && second < 60;
+    (same && time != -1).then_some(time)
+}
+
 /// `render`'s `%t`: local time as `%Y/%m/%d %H:%M:%S`, or `?` when it is not representable.
 pub fn local_time(seconds: i64) -> String {
     let mut tm = Tm {
@@ -535,9 +568,22 @@ type DevT = u64;
 #[cfg(not(target_os = "linux"))]
 type DevT = i32;
 
+/// A device's number the same on every system, its major times 2^32 plus its minor: a `dev_t`
+/// (`raw`) lays the two out differently on Linux and macOS.
+#[allow(clippy::unnecessary_cast)] // major and minor are signed on macOS
+pub fn device_number(raw: u64) -> u64 {
+    let raw = raw as libc::dev_t;
+    u64::from(libc::major(raw) as u32) << 32 | u64::from(libc::minor(raw) as u32)
+}
+
+/// This system's `dev_t` for a [`device_number`], with the bits it has no room for lost.
+pub fn raw_device(number: u64) -> libc::dev_t {
+    libc::makedev((number >> 32) as _, number as u32 as _)
+}
+
 /// A device node (`kind` is `T_CHR` or `T_BLK`) or socket at `path`, as rsync's
 /// `do_mknod`. A socket is bound where mknod cannot make one (macOS); a device needs root.
-pub fn make_node(path: &Path, kind: u8, mode: u32, rdev: u32) -> io::Result<()> {
+pub fn make_node(path: &Path, kind: u8, mode: u32, rdev: u64) -> io::Result<()> {
     use crate::protocol::{T_BLK, T_CHR, T_SOCK};
     let format = match kind {
         T_CHR => 0o020000,
@@ -549,9 +595,13 @@ pub fn make_node(path: &Path, kind: u8, mode: u32, rdev: u32) -> io::Result<()> 
         drop(std::os::unix::net::UnixListener::bind(path)?);
         return std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode & 0o7777));
     }
+    let raw = raw_device(rdev);
+    if kind != T_SOCK && device_number(raw as u64) != rdev {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
     let c = c_path(path)?;
     // SAFETY: the C string is NUL terminated and lives through the call.
-    let rc = unsafe { mknod(c.as_ptr(), (format | (mode & 0o7777)) as ModeT, rdev as DevT) };
+    let rc = unsafe { mknod(c.as_ptr(), (format | (mode & 0o7777)) as ModeT, raw as DevT) };
     if rc == 0 {
         Ok(())
     } else {
@@ -745,8 +795,12 @@ pub fn effective_gid() -> u32 {
 
 /// Whether this process may switch a file to `gid`, as `can_set_gid` in fs.cpp.
 pub fn can_set_gid(gid: u32) -> bool {
+    is_root() || in_group(gid)
+}
+
+pub fn in_group(gid: u32) -> bool {
     let ids = ids();
-    ids.uid == 0 || gid == ids.gid || ids.groups.contains(&gid)
+    gid == ids.gid || ids.groups.contains(&gid)
 }
 
 /// The process umask, read once. Reading it means setting it, so `main` calls this before
@@ -839,6 +893,37 @@ pub fn rename_at(dir: &std::fs::File, from: &[u8], to: &[u8]) -> io::Result<()> 
     }
 }
 
+/// Rename `from` to `to`, which must not exist.
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let (old, new) = (c_path(from)?, c_path(to)?);
+    // SAFETY: both paths are NUL terminated and live through the call.
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, old.as_ptr(), libc::AT_FDCWD, new.as_ptr(), libc::RENAME_NOREPLACE)
+    };
+    // SAFETY: as above.
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(old.as_ptr(), new.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if !matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL | libc::ENOTSUP)) {
+        return Err(error);
+    }
+    // A filesystem without that call.
+    let meta = std::fs::symlink_metadata(from)?;
+    if to.symlink_metadata().is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    if meta.is_dir() {
+        // Made meanwhile, only an empty folder would be replaced.
+        return std::fs::rename(from, to);
+    }
+    std::fs::hard_link(from, to)?;
+    std::fs::remove_file(from)
+}
+
 pub fn unlink_at(dir: &std::fs::File, name: &[u8]) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
     let name = c_name(name)?;
@@ -896,6 +981,20 @@ pub fn chown_path(path: &Path, uid: Option<u32>, gid: Option<u32>, nofollow: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_number_is_the_same_on_every_system() {
+        // Major 8, minor 17, as Linux and macOS each write it.
+        let raw = if cfg!(target_os = "linux") { 0x811 } else { 0x0800_0011 };
+        assert_eq!(device_number(raw), 8 << 32 | 17);
+        assert_eq!(raw_device(8 << 32 | 17) as u64, raw);
+        // One this system has no number for is refused, not made as another device.
+        let too_large = u64::from(u32::MAX) << 32 | 1;
+        if device_number(raw_device(too_large) as u64) != too_large {
+            let error = make_node(Path::new("/nonexistent/node"), crate::protocol::T_CHR, 0o600, too_large).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
+        }
+    }
 
     #[test]
     fn the_zstd_frame_is_the_one_the_cpp_reference_writes() {

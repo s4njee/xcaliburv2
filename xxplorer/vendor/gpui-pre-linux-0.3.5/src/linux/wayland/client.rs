@@ -2728,18 +2728,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                         state.common.background_executor.spawn(async {
                             let buffer = read_fd_with_timeout(fd, PIPE_READ_TIMEOUT)?;
                             let text = String::from_utf8(buffer)?;
-                            let paths: SmallVec<[PathBuf; 2]> = text
-                                .lines()
-                                .filter_map(|path| Url::parse(path).log_err())
-                                .filter_map(|url| match url.to_file_path() {
-                                    Ok(url) => Some(url),
-                                    Err(()) => {
-                                        log::error!("Failed turn {url:?} into a file path");
-                                        None
-                                    }
-                                })
-                                .collect();
-                            anyhow::Ok(paths)
+                            anyhow::Ok(crate::linux::dropped_paths(&text))
                         })
                     };
 

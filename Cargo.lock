@@ -14661,6 +14661,7 @@ name = "xdis-agent"
 version = "0.1.0"
 dependencies = [
  "nix 0.32.0",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "signal-hook 0.4.6",
@@ -14689,10 +14690,12 @@ dependencies = [
  "sha2 0.10.9",
  "signal-hook 0.4.6",
  "tempfile",
+ "toml_edit 0.25.21+spec-1.1.0",
  "x-config",
  "x-docs",
  "x-hosts",
  "x-term",
+ "x-time",
  "xdis-agent",
  "xdis-core",
  "xdis-fleet",
@@ -14727,9 +14730,11 @@ dependencies = [
  "serde_json",
  "signal-hook 0.4.6",
  "tempfile",
+ "toml_edit 0.25.21+spec-1.1.0",
  "x-hosts",
  "x-term",
  "x-time",
+ "xdis-agent",
  "xdis-core",
  "xdis-pipeline",
  "xdis-sched",
@@ -15802,6 +15807,7 @@ dependencies = [
  "image",
  "jiff 0.2.46",
  "mkit",
+ "percent-encoding",
  "pulldown-cmark",
  "rustix 1.1.6",
  "serde_json",
@@ -15832,6 +15838,7 @@ dependencies = [
  "notify",
  "tempfile",
  "tracing",
+ "xx-core",
 ]
 
 [[package]]

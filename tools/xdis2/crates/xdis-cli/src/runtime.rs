@@ -16,6 +16,19 @@ pub(crate) fn push(
     from: Option<PathBuf>,
     to: Option<&str>,
 ) -> Result<i32> {
+    let machine = xdis_fleet::deploy::Machine::find(host)?;
+    let (fingerprint, installed) = push_to(tools, &machine, from, to)?;
+    println!("{fingerprint}  {host}:{installed}");
+    Ok(exit::OK)
+}
+
+/// Sends the checked bundle, and returns its fingerprint and where it is there.
+pub(crate) fn push_to(
+    tools: &xdis_core::Tools,
+    machine: &xdis_fleet::deploy::Machine,
+    from: Option<PathBuf>,
+    to: Option<&str>,
+) -> Result<(String, String)> {
     let from = from
         .map(bundle::expand_path)
         .unwrap_or_else(|| bundle::default_path(tools))
@@ -23,9 +36,8 @@ pub(crate) fn push(
         .context("open the local runtime; run xdis2 runtime build first")?;
     bundle::verify(&from)?;
     let fingerprint = fingerprint(&from)?;
-    let installed = xdis_fleet::deploy::runtime(host, &from, to, &fingerprint)?;
-    println!("{fingerprint}  {host}:{installed}");
-    Ok(exit::OK)
+    let installed = xdis_fleet::deploy::runtime(machine, &from, to, &fingerprint)?;
+    Ok((fingerprint, installed))
 }
 
 #[derive(serde::Serialize)]

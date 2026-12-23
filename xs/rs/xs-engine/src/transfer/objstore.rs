@@ -1048,7 +1048,7 @@ impl UpReader<'_, '_> {
                     }
                 }
                 T_REG => {
-                    if opts.skips_file_size(entry.size)
+                    if opts.skips_file(entry.size, entry.attrs.mtime)
                         || (existing.is_some() && opts.ignore_existing) || (existing.is_none() && opts.existing) {
                         continue;
                     }

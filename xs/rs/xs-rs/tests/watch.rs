@@ -19,6 +19,15 @@ fn fakessh() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fakessh.sh")
 }
 
+/// Whether process `pid` has a child now.
+fn has_children(pid: u32) -> bool {
+    if cfg!(target_os = "linux") {
+        !fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default().is_empty()
+    } else {
+        Command::new("pgrep").args(["-P", &pid.to_string()]).output().unwrap().status.success()
+    }
+}
+
 struct Lab {
     root: PathBuf,
     src: PathBuf,
@@ -46,10 +55,9 @@ impl Watch {
     /// that a run for the last changes has begun.
     fn wait_for_rest(&self) {
         let pid = self.child.id();
-        let children = format!("/proc/{pid}/task/{pid}/children");
         let mut busy = Instant::now();
         let rested = wait_until(|| {
-            if !fs::read_to_string(&children).unwrap_or_default().is_empty() {
+            if has_children(pid) {
                 busy = Instant::now();
             }
             busy.elapsed() >= Duration::from_millis(500)
@@ -128,6 +136,10 @@ impl Lab {
 
     /// `xs ARGS --watch --watch-delay=0.2 SRC/ DST/`, or to `fake:DST/` through `rsh`.
     fn watch(&self, args: &[&str], rsh: Option<&Path>) -> Watch {
+        // macOS may still report what was made just before the watch.
+        if cfg!(target_os = "macos") {
+            std::thread::sleep(Duration::from_secs(1));
+        }
         let log = self.root.join(format!("log-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         let file = fs::File::create(&log).unwrap();
         let mut command = self.command(args);
@@ -175,7 +187,7 @@ impl Drop for Lab {
 }
 
 #[test]
-#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), ignore = "needs changes reported by the system")]
 fn a_watch_copies_what_changes() {
     for push in [false, true] {
         let lab = Lab::new("changes");
@@ -207,7 +219,7 @@ fn a_watch_copies_what_changes() {
 }
 
 #[test]
-#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), ignore = "needs changes reported by the system")]
 fn a_run_lists_only_the_directories_that_changed() {
     let lab = Lab::new("only");
     let watch = lab.watch(&["-av"], None);
@@ -221,7 +233,7 @@ fn a_run_lists_only_the_directories_that_changed() {
 }
 
 #[test]
-#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), ignore = "needs changes reported by the system")]
 fn a_file_with_other_hard_links_sets_off_a_full_run() {
     let lab = Lab::new("links");
     fs::hard_link(lab.src.join("a/one"), lab.src.join("b/one")).unwrap();
@@ -233,7 +245,7 @@ fn a_file_with_other_hard_links_sets_off_a_full_run() {
 }
 
 #[test]
-#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), ignore = "needs changes reported by the system")]
 fn excluded_directories_set_off_nothing() {
     let lab = Lab::new("excluded");
     lab.write("skip/x", "x");
@@ -248,7 +260,7 @@ fn excluded_directories_set_off_nothing() {
 }
 
 #[test]
-#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), ignore = "needs changes reported by the system")]
 fn a_failed_run_is_followed_by_a_full_one() {
     let lab = Lab::new("retry");
     // A remote shell that fails while `down` exists: a dropped connection.
@@ -273,7 +285,7 @@ fn a_failed_run_is_followed_by_a_full_one() {
 }
 
 #[test]
-#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), ignore = "needs changes reported by the system")]
 fn the_source_going_away_ends_the_watch() {
     let lab = Lab::new("gone");
     let watch = lab.watch(&["-a"], None);
@@ -281,6 +293,28 @@ fn the_source_going_away_ends_the_watch() {
     let (code, log) = watch.exit();
     assert_eq!(code, Some(23), "{log}");
     assert!(log.contains("was removed, moved or unmounted"), "{log}");
+}
+
+/// Names as they are on disk, whatever a program called them, and accents as they are.
+#[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "macOS takes names in any case")]
+fn a_folder_opened_by_another_spelling_keeps_its_name() {
+    let lab = Lab::new("spelling");
+    lab.write("Caf\u{e9}/x", "x");
+    if !lab.src.join("cAFE\u{301}").exists() {
+        return;
+    }
+    let watch = lab.watch(&["-av", "--delete"], None);
+    fs::write(lab.src.join("cAFE\u{301}/y"), "y").unwrap();
+    fs::write(lab.src.join("A/two"), "two").unwrap();
+    assert!(wait_until(|| lab.same("Caf\u{e9}/y") && lab.same("a/two")), "{}", watch.log());
+    let names = |dir: &Path| {
+        let mut names: Vec<_> = fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&lab.dst), names(&lab.src));
+    watch.stop();
 }
 
 #[test]

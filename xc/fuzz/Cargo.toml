@@ -7,6 +7,10 @@ edition = "2024"
 [package.metadata]
 cargo-fuzz = true
 
+[features]
+default = ["libarchive"]
+libarchive = ["xc-core/libarchive"]
+
 [dependencies]
 libfuzzer-sys = "0.4"
 xc-core = { path = "../crates/xc-core", default-features = false }
@@ -17,5 +21,61 @@ path = "fuzz_targets/manifest.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "codec"
+path = "fuzz_targets/codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "index"
+path = "fuzz_targets/index.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cache"
+path = "fuzz_targets/cache.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream"
+path = "fuzz_targets/stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "extract"
+path = "fuzz_targets/extract.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "age"
+path = "fuzz_targets/age.rs"
+test = false
+doc = false
+bench = false
+
+# Writes the starting inputs.
+[[bin]]
+name = "seeds"
+path = "seeds.rs"
+test = false
+doc = false
+bench = false
+
+# Fuzzing is only useful with the checks on, and only fast enough optimized.
+[profile.release]
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true
 
 [workspace]

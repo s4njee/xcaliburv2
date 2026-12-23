@@ -2,26 +2,33 @@
 //!
 //! ```text
 //! xxplorer [--select] [--new-tab|--new-window] [--claim-file-manager1] [--service] [PATH|file:// URI|smb://…|nfs://…]...
+//! xxplorer --download URL... [--to DIR]
 //! ```
 //! - folders open; files (or anything with `--select`) open their parent with the item selected
 //! - `smb://`, `cifs://`, `nfs://`, `sftp://` and (on Linux) `xs://` addresses run Connect to
 //!   Server (share backlog N10; the `.desktop` file is the handler for all but `xs://`)
 //! - a second launch forwards to the running instance over D-Bus and exits
+//! - `--download` adds web links to the download list (DL-04.3), into `--to` or the usual folder
 //! - `--claim-file-manager1` (or `XXPLORER_FILEMANAGER1=1`) takes `org.freedesktop.FileManager1`
 //! - `--service` starts without a window (D-Bus activation)
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gpui::App;
 use xx_sys::dbus::{self, OpenTarget, Request};
 use xx_ui::assets::Assets;
 
+/// The links of `--download`, and its `--to`.
+type DownloadArgs = (Vec<String>, Option<PathBuf>);
+
 struct Args {
     paths: Vec<PathBuf>,
     servers: Vec<String>,
     select: bool,
     target: OpenTarget,
+    download: Option<DownloadArgs>,
     #[cfg(target_os = "linux")]
     claim_fm1: bool,
     service: bool,
@@ -32,21 +39,69 @@ struct Args {
 #[used]
 static COPIED_MARKER: &[u8] = xx_core::copied::MARKER.as_bytes();
 
+/// The links and folder of `--download URL... [--to DIR]` (DL-04.3), or `None` without it.
+fn download_args(given: &[OsString], cwd: &Path) -> Result<Option<DownloadArgs>, String> {
+    if !given.iter().any(|arg| arg == "--download") {
+        return Ok(None);
+    }
+    let (mut links, mut folder) = (Vec::new(), None);
+    let mut rest = given.iter();
+    while let Some(arg) = rest.next() {
+        match arg.to_str() {
+            Some("--download") => {}
+            Some("--to") => {
+                let to = cwd.join(rest.next().ok_or("--to needs a folder")?);
+                let to = std::fs::canonicalize(&to)
+                    .ok()
+                    .filter(|to| to.is_dir())
+                    .ok_or_else(|| format!("{} is not a folder", to.display()))?;
+                folder = Some(to);
+            }
+            Some(link) if xx_ui::is_download_link(link) => links.push(link.to_owned()),
+            // Not repeated: a link that is refused can hold a password.
+            Some(link) if link.contains("://") => {
+                return Err(
+                    "--download takes http and https links, with no user name or password in them"
+                        .into(),
+                );
+            }
+            _ => return Err(format!("{} is not a web link", arg.to_string_lossy())),
+        }
+    }
+    if links.is_empty() {
+        return Err("--download needs at least one link".into());
+    }
+    Ok(Some((links, folder)))
+}
+
 fn parse_args() -> Args {
     let mut a = Args {
         paths: Vec::new(),
         servers: Vec::new(),
         select: false,
         target: OpenTarget::Current,
+        download: None,
         #[cfg(target_os = "linux")]
         claim_fm1: std::env::var_os("XXPLORER_FILEMANAGER1").is_some_and(|v| v == "1"),
         service: false,
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
-    for arg in std::env::args_os().skip(1) {
+    let given: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match download_args(&given, &cwd) {
+        Ok(download) => a.download = download,
+        Err(why) => {
+            eprintln!("xxplorer: {why}");
+            std::process::exit(2);
+        }
+    }
+    if a.download.is_some() {
+        return a;
+    }
+    for arg in given {
         match arg.to_str() {
             Some("-h" | "--help") => {
                 println!("Usage: xxplorer [--select] [--new-tab|--new-window] [PATH|URL]...");
+                println!("       xxplorer --download URL... [--to DIR]");
                 std::process::exit(0);
             }
             Some("-V" | "--version") => {
@@ -81,13 +136,32 @@ fn parse_args() -> Args {
     a
 }
 
-fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("XXPLORER_LOG")
-                .unwrap_or_else(|_| "warn".into()),
-        )
+/// Warnings (or what `XXPLORER_LOG` asks for) go to stderr and the log file, and a panic leaves a
+/// crash report beside it.
+fn start_logging() {
+    use tracing_subscriber::Layer;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let folder = xx_core::logs::folder();
+    let file = xx_core::logs::LogFile::new(folder.clone());
+    let level = tracing_subscriber::EnvFilter::try_from_env("XXPLORER_LOG")
+        .unwrap_or_else(|_| "warn".into());
+    let stderr = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+    let file = tracing_subscriber::fmt::layer()
+        .with_ansi(false)
+        .with_writer(move || file.clone());
+    tracing_subscriber::registry()
+        .with(stderr.and_then(file).with_filter(level))
         .init();
+    xx_core::logs::report_panics(
+        folder,
+        format!("xxplorer {} ({})", xx_ui::VERSION, xx_ui::COMMIT),
+    );
+}
+
+fn main() {
+    start_logging();
     // Another computer asking, over ssh, what is copied here (LAB-12): say it and end.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--copied")) {
         match xx_sys::copied::here() {
@@ -112,11 +186,18 @@ fn main() {
     xx_core::cloud::pretend_from_env();
     let args = parse_args();
     let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
-    let request = Request::Open {
-        paths: args.paths.clone(),
-        select: args.select,
-        target: args.target,
-        activation_token: token.clone(),
+    let request = match args.download.clone() {
+        Some((links, folder)) => Request::Download {
+            links,
+            folder,
+            activation_token: token.clone(),
+        },
+        None => Request::Open {
+            paths: args.paths.clone(),
+            select: args.select,
+            target: args.target,
+            activation_token: token.clone(),
+        },
     };
     // Addresses alone open nothing else: the connection opens the share.
     let open_paths = !args.paths.is_empty() || args.servers.is_empty();
@@ -167,9 +248,22 @@ fn main() {
         }
     };
 
+    // The Mac's end-to-end checks (MAC-T3).
+    #[cfg(all(target_os = "macos", feature = "test-socket"))]
+    let test_socket = xx_ui::test_socket::wanted();
+    #[cfg(not(all(target_os = "macos", feature = "test-socket")))]
+    let test_socket: Option<PathBuf> = None;
+    #[cfg(all(target_os = "macos", feature = "test-socket"))]
+    if test_socket.is_some() {
+        xx_sys::test_input::private_clipboard();
+    }
+
     let app = gpui_platform::application().with_assets(Assets);
     #[cfg(target_os = "macos")]
     {
+        if !xx_sys::link_dnd::install() {
+            tracing::warn!("links can't be dropped: GPUI's window classes are not as expected");
+        }
         app.on_open_urls(move |urls| {
             let mut paths = Vec::new();
             for url in urls {
@@ -210,7 +304,10 @@ fn main() {
     }
 
     // The first-run card (UI-40) greets a plain launch: nothing named to open.
-    let plain = args.paths.is_empty() && args.servers.is_empty() && !args.service;
+    let plain = args.paths.is_empty()
+        && args.servers.is_empty()
+        && args.download.is_none()
+        && !args.service;
     app.run(move |cx: &mut App| {
         // Before `init`: the conversion queue opens the session database from there.
         xx_ui::welcome::check(plain, cx);
@@ -218,6 +315,12 @@ fn main() {
         xx_ui::init_session(cx);
         #[cfg(target_os = "macos")]
         xx_ui::menubar::init(cx);
+        // A check runs behind whatever the person at this computer is doing.
+        let behind = test_socket.is_some();
+        #[cfg(all(target_os = "macos", feature = "test-socket"))]
+        if let Some(path) = test_socket {
+            xx_ui::test_socket::serve(path, snapshot.clone(), cx);
+        }
         xx_ui::serve_requests(rx, snapshot, cx);
         if !args.service {
             if open_paths {
@@ -239,6 +342,105 @@ fn main() {
             }
         })
         .detach();
-        cx.activate(true);
+        if !behind {
+            cx.activate(true);
+        }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Output};
+
+    #[test]
+    fn download_arguments_name_links_and_a_folder() {
+        let dir = std::env::temp_dir();
+        let read = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(Into::into).collect();
+            super::download_args(&args, &dir)
+        };
+        let folder = dir.canonicalize().unwrap();
+        let link = "https://example.org/a.iso";
+        assert_eq!(read(&["--select", "x"]), Ok(None));
+        assert_eq!(
+            read(&["--download", link, "--to", "."]),
+            Ok(Some((vec![link.into()], Some(folder))))
+        );
+        assert_eq!(
+            read(&["--download", link]),
+            Ok(Some((vec![link.into()], None)))
+        );
+        for bad in [
+            &["--download"][..],
+            &["--download", "a.iso"],
+            &["--download", link, "--to"],
+            &["--download", link, "--to", "xxplorer-no-such-folder"],
+        ] {
+            assert!(read(bad).is_err(), "{bad:?}");
+        }
+        let refused = read(&["--download", "https://me:secret@example.org/a"]).unwrap_err();
+        assert!(!refused.contains("secret"));
+    }
+
+    fn alone(state: &std::path::Path, level: Option<&str>) -> Output {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "tests::logs_and_panics", "--ignored"])
+            .arg("--nocapture")
+            .env("XDG_STATE_HOME", state)
+            .env_remove("XXPLORER_LOG");
+        if let Some(level) = level {
+            command.env("XXPLORER_LOG", level);
+        }
+        command.output().unwrap()
+    }
+
+    /// Run by the test below in a process of its own: logging is set up once for all threads.
+    #[test]
+    #[ignore = "run by warnings_and_panics_are_kept"]
+    fn logs_and_panics() {
+        super::start_logging();
+        tracing::warn!("a warning");
+        tracing::info!("a remark");
+        panic!("a fault");
+    }
+
+    /// GPUI's window classes are private, so a GPUI update could rename them.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn links_can_be_dropped_on_gpuis_windows() {
+        // Named, so that they are linked in.
+        std::hint::black_box(gpui_platform::headless as fn() -> gpui::Application);
+        assert!(xx_sys::link_dnd::install());
+    }
+
+    #[test]
+    fn warnings_and_panics_are_kept() {
+        for level in [None, Some("info")] {
+            let state = std::env::temp_dir().join(format!(
+                "xxplorer-logs-{}-{}",
+                std::process::id(),
+                level.unwrap_or("default")
+            ));
+            let output = alone(&state, level);
+            assert!(!output.status.success());
+            let folder = state.join("xxplorer/logs");
+            let log = std::fs::read_to_string(folder.join("xxplorer.log")).unwrap();
+            assert!(log.contains("WARN") && log.contains("a warning"), "{log}");
+            assert_eq!(log.contains("a remark"), level.is_some(), "{log}");
+            assert!(!log.contains('\u{1b}'), "no colours in the file: {log}");
+            let shown = String::from_utf8_lossy(&output.stderr);
+            assert!(shown.contains("a warning"), "{shown}");
+            let report = std::fs::read_dir(&folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.extension().is_some_and(|kind| kind == "txt"))
+                .unwrap();
+            let report = std::fs::read_to_string(report).unwrap();
+            let about = format!("xxplorer {} ({})", xx_ui::VERSION, xx_ui::COMMIT);
+            assert!(report.starts_with(&about), "{report}");
+            assert!(report.contains("a fault"), "{report}");
+            std::fs::remove_dir_all(&state).unwrap();
+        }
+    }
 }

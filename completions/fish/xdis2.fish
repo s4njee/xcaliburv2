@@ -140,22 +140,23 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand monitor" -l db -d 'The fleet
 complete -c xdis2 -n "__fish_xdis2_using_subcommand monitor" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand monitor" -l kiosk -d 'Hide the control bar and keep the display up during reconnects'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand monitor" -s h -l help -d 'Print help'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -s h -l help -d 'Print help'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -f -a "add" -d 'Add a title\'s files as jobs, in order. Files already added are found, not added again'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -f -a "list" -d 'List jobs'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -f -a "show" -d 'Everything about one job: its spec, its tasks and where its output goes'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -f -a "run" -d 'Attach to an encode on the fleet, starting the coordinator if needed'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -f -a "stop" -d 'Stop an encode on the fleet and keep its checked chunks'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -f -a "rename" -d 'Change an unpublished job\'s output filename and keep its checked chunks'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -f -a "pause" -d 'Pause an active job through xq'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -f -a "resume" -d 'Resume a paused job through xq'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -f -a "retry" -d 'Retry a finished xq job with its checked chunks'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -f -a "move" -d 'Change a queued job\'s start order in xq'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -f -a "log" -d 'Print the saved output from this job\'s xq client'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry move log help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "add" -d 'Add a title\'s files as jobs, in order. Files already added are found, not added again'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "list" -d 'List jobs'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "show" -d 'Everything about one job: its spec, its tasks and where its output goes'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "run" -d 'Attach to an encode on the fleet, starting the coordinator if needed'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "stop" -d 'Stop an encode on the fleet and keep its checked chunks'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "rename" -d 'Change an unpublished job\'s output filename and keep its checked chunks'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "pause" -d 'Pause an active job through xq'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "resume" -d 'Resume a paused job through xq'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "retry" -d 'Retry a finished xq job with its checked chunks'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "piece"
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "move" -d 'Change a queued job\'s start order in xq'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "log" -d 'Print the saved output from this job\'s xq client'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -s o -l output -d 'The folder to publish into (with files and folders)' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -s p -l profile -d 'A profile from the settings file' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -l name -d 'The title\'s name [default: the recipe\'s, or the first input\'s name]' -r
@@ -206,6 +207,15 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcomm
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from retry" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from retry" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from retry" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from piece" -l scratch -d 'Scratch folder, where the piece and the chunk go' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from piece" -l piece -d 'Encode from this piece, found with this fingerprint (JSON), instead of cutting one' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from piece" -l fingerprint -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from piece" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from piece" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from piece" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from piece" -l cut-only -d 'Cut the piece and print its fingerprint, and encode nothing'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from piece" -l whole -d 'Encode from the whole source, as a host without pieces does'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from piece" -s h -l help -d 'Print help'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from move" -l before -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from move" -l after -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from move" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
@@ -226,6 +236,7 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcomm
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "pause" -d 'Pause an active job through xq'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "resume" -d 'Resume a paused job through xq'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "retry" -d 'Retry a finished xq job with its checked chunks'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "piece"
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "move" -d 'Change a queued job\'s start order in xq'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "log" -d 'Print the saved output from this job\'s xq client'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
@@ -253,7 +264,7 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_sub
 complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from pin" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from pin" -s h -l help -d 'Print help'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from push" -l from -d 'The installed runtime to send [default: [tools] runtime, else ~/.local/share/xdis-runtime]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from push" -l to -d 'Destination on the host [default: ~/.local/share/xdis-runtime]' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from push" -l to -d 'Destination on the host [default: its runtime in hosts.toml, else ~/.local/share/xdis-runtime]' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from push" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from push" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from push" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
@@ -283,36 +294,113 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand daemon" -l config -d 'The se
 complete -c xdis2 -n "__fish_xdis2_using_subcommand daemon" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand daemon" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand daemon" -s h -l help -d 'Print help'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -l json
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -s h -l help -d 'Print help'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -f -a "slots" -d 'Change each named host\'s chunk slot target, as HOST=N'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -f -a "drain" -d 'Stop assigning work to this host as its current tasks finish'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -f -a "resume" -d 'Let this host accept new tasks again'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -f -a "reset" -d 'Drop live changes of slots and the memory floor: the values in hosts.toml count again'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -l source -d 'Where the change comes from, for the log' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -l json -d 'Print JSON: the fleet, or the settings before and after a change'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -f -a "slots" -d 'Change each named host\'s chunk slot target, as HOST=N'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -f -a "set" -d 'Change settings of one or more hosts, or of `all`: HOST... SETTING=VALUE.... Every value is checked for every host before anything changes.'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -f -a "pause" -d 'Freeze every task on the hosts at once. They keep their memory and their place, and `resume` continues them at the same frame'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -f -a "drain" -d 'Stop assigning work to the hosts as their current tasks finish'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -f -a "resume" -d 'End a pause or drain: the hosts continue and take new tasks again'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -f -a "reload" -d 'Read hosts.toml and xdis2.toml again. The coordinator also does so by itself a moment after they change'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -f -a "add" -d 'Bring a new machine from "ssh works" to its first chunk: check it, copy the program and the runtime, encode two seconds there, and then add it to hosts.toml'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -f -a "upgrade" -d 'Copy this xdis2, and the runtime if it changed, to the machines, one after another. Chunks that run carry on under the old program'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -f -a "remove" -d 'Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and then what xdis2 made there is deleted'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -f -a "reset" -d 'Drop the live changes made with `set` and `slots`: the values in hosts.toml count again'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set pause drain resume reload add upgrade remove reset help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from slots" -l for -d 'Go back to the earlier value after this time (such as 2h)' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from slots" -l until -d 'Go back to the earlier value at this time (such as 18:00 or "tomorrow 09:00")' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from slots" -l source -d 'Where the change comes from, for the log' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from slots" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from slots" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from slots" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from slots" -l now -d 'Give back the chunks that have done the least, instead of waiting for them'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from slots" -l json -d 'Print JSON: the fleet, or the settings before and after a change'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from slots" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from set" -l for -d 'Go back to the earlier value after this time (such as 2h)' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from set" -l until -d 'Go back to the earlier value at this time (such as 18:00 or "tomorrow 09:00")' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from set" -l source -d 'Where the change comes from, for the log' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from set" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from set" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from set" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from set" -l now -d 'Give chunks back until the new slots and min-free fit, instead of waiting'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from set" -l json -d 'Print JSON: the fleet, or the settings before and after a change'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from set" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from pause" -l give-back -d 'After this time, give the paused chunks to other hosts (such as 30m)' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from pause" -l for -d 'Go back to the earlier value after this time (such as 2h)' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from pause" -l until -d 'Go back to the earlier value at this time (such as 18:00 or "tomorrow 09:00")' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from pause" -l source -d 'Where the change comes from, for the log' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from pause" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from pause" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from pause" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from pause" -l json -d 'Print JSON: the fleet, or the settings before and after a change'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from pause" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from drain" -l for -d 'Go back to the earlier value after this time (such as 2h)' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from drain" -l until -d 'Go back to the earlier value at this time (such as 18:00 or "tomorrow 09:00")' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from drain" -l source -d 'Where the change comes from, for the log' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from drain" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from drain" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from drain" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from drain" -l json -d 'Print JSON: the fleet, or the settings before and after a change'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from drain" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from resume" -l source -d 'Where the change comes from, for the log' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from resume" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from resume" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from resume" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from resume" -l json -d 'Print JSON: the fleet, or the settings before and after a change'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from resume" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from reload" -l source -d 'Where the change comes from, for the log' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from reload" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from reload" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from reload" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from reload" -l json -d 'Print JSON: the fleet, or the settings before and after a change'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from reload" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from add" -l ssh -d 'The ssh destination [default: the one in hosts.toml, else the name]' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from add" -l slots -d 'Chunks at a time [default: from its processor and memory]' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from add" -l min-free -d 'Memory to keep free, such as 6G [default: an eighth of it, 2 to 8 GiB]' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from add" -l scratch -d 'The folder for sources and chunks [default: ~/.cache, or its largest disk if that is small]' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from add" -l agent -d 'The xdis2 that is installed there, for a machine of another platform [default: this one is copied to ~/.local/bin/xdis2]' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from add" -l source -d 'Where the change comes from, for the log' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from add" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from add" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from add" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from add" -l json -d 'Print JSON: the fleet, or the settings before and after a change'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from add" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from upgrade" -l from -d 'The program to install, for machines of another platform [default: this xdis2]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from upgrade" -l source -d 'Where the change comes from, for the log' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from upgrade" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from upgrade" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from upgrade" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from upgrade" -l rollback -d 'Go back to the program of before the last upgrade'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from upgrade" -l json -d 'Print JSON: the fleet, or the settings before and after a change'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from upgrade" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from remove" -l source -d 'Where the change comes from, for the log' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from remove" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from remove" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from remove" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from remove" -l now -d 'Stop its chunks and give them to other machines, instead of waiting for them'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from remove" -l keep-files -d 'Leave sources, chunks and scripts where they are'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from remove" -l json -d 'Print JSON: the fleet, or the settings before and after a change'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from remove" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from reset" -l source -d 'Where the change comes from, for the log' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from reset" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from reset" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from reset" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from reset" -l json -d 'Print JSON: the fleet, or the settings before and after a change'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from reset" -s h -l help -d 'Print help'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "slots" -d 'Change each named host\'s chunk slot target, as HOST=N'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "drain" -d 'Stop assigning work to this host as its current tasks finish'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "resume" -d 'Let this host accept new tasks again'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "reset" -d 'Drop live changes of slots and the memory floor: the values in hosts.toml count again'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "set" -d 'Change settings of one or more hosts, or of `all`: HOST... SETTING=VALUE.... Every value is checked for every host before anything changes.'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "pause" -d 'Freeze every task on the hosts at once. They keep their memory and their place, and `resume` continues them at the same frame'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "drain" -d 'Stop assigning work to the hosts as their current tasks finish'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "resume" -d 'End a pause or drain: the hosts continue and take new tasks again'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "reload" -d 'Read hosts.toml and xdis2.toml again. The coordinator also does so by itself a moment after they change'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "add" -d 'Bring a new machine from "ssh works" to its first chunk: check it, copy the program and the runtime, encode two seconds there, and then add it to hosts.toml'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "upgrade" -d 'Copy this xdis2, and the runtime if it changed, to the machines, one after another. Chunks that run carry on under the old program'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "remove" -d 'Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and then what xdis2 made there is deleted'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "reset" -d 'Drop the live changes made with `set` and `slots`: the values in hosts.toml count again'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand doctor" -l scratch -d 'Coordinator scratch directory' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand doctor" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
@@ -369,6 +457,7 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcom
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from job" -f -a "pause" -d 'Pause an active job through xq'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from job" -f -a "resume" -d 'Resume a paused job through xq'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from job" -f -a "retry" -d 'Retry a finished xq job with its checked chunks'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from job" -f -a "piece"
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from job" -f -a "move" -d 'Change a queued job\'s start order in xq'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from job" -f -a "log" -d 'Print the saved output from this job\'s xq client'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from runtime" -f -a "build" -d 'Build and install the runtime from pinned inputs'
@@ -376,7 +465,13 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcom
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from runtime" -f -a "push" -d 'Transfer, verify and activate a built runtime on a fleet host'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from runtime" -f -a "manifest" -d 'Hash every file of the bundle: the bundle\'s fingerprint, compared across hosts'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "slots" -d 'Change each named host\'s chunk slot target, as HOST=N'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "drain" -d 'Stop assigning work to this host as its current tasks finish'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "resume" -d 'Let this host accept new tasks again'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "reset" -d 'Drop live changes of slots and the memory floor: the values in hosts.toml count again'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "set" -d 'Change settings of one or more hosts, or of `all`: HOST... SETTING=VALUE.... Every value is checked for every host before anything changes.'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "pause" -d 'Freeze every task on the hosts at once. They keep their memory and their place, and `resume` continues them at the same frame'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "drain" -d 'Stop assigning work to the hosts as their current tasks finish'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "resume" -d 'End a pause or drain: the hosts continue and take new tasks again'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "reload" -d 'Read hosts.toml and xdis2.toml again. The coordinator also does so by itself a moment after they change'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "add" -d 'Bring a new machine from "ssh works" to its first chunk: check it, copy the program and the runtime, encode two seconds there, and then add it to hosts.toml'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "upgrade" -d 'Copy this xdis2, and the runtime if it changed, to the machines, one after another. Chunks that run carry on under the old program'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "remove" -d 'Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and then what xdis2 made there is deleted'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "reset" -d 'Drop the live changes made with `set` and `slots`: the values in hosts.toml count again'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from service" -f -a "install" -d 'Install and enable socket activation for this user\'s fleet coordinator'

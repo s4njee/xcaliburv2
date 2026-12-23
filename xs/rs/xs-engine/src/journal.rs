@@ -176,7 +176,7 @@ fn fingerprint(dataset_guid: u64, subpath: &[u8], opts: &Options) -> String {
             (
                 (opts.recursive, opts.links, opts.copy_links, opts.perms, opts.times, opts.group, opts.owner),
                 (opts.devices, opts.specials, opts.copy_devices, opts.hard_links, opts.xattrs, opts.acls),
-                (&opts.chmod_rules, opts.executability, opts.numeric_ids, &opts.ownership.user, &opts.ownership.group),
+                (&opts.chmod_rules, opts.executability, opts.numeric_ids, &opts.ownership.user, &opts.ownership.group, &opts.ownership.user_map, &opts.ownership.group_map, opts.super_user, opts.fake_super),
                 (opts.filters.to_strings(), opts.cvs_exclude, opts.del, opts.delete_excluded, opts.one_fs),
                 (opts.update, opts.existing, opts.ignore_existing, opts.size_only, opts.modify_window),
             )

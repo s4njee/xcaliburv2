@@ -71,8 +71,9 @@ pub fn totals(printed: &str) {
     if !active() {
         return;
     }
-    // xs's own dry-run line is not rsync's, so it stays out of the log.
-    let lines: Vec<&str> = printed.lines().filter(|line| !line.is_empty() && !line.starts_with("would transfer ")).collect();
+    // xs's own dry-run lines are not rsync's, so they stay out of the log.
+    let own = |line: &str| line.starts_with("would transfer ") || line.starts_with(crate::progress::ROOM);
+    let lines: Vec<&str> = printed.lines().filter(|line| !line.is_empty() && !own(line)).collect();
     if lines.is_empty() {
         let (sent, received, total) = crate::progress::wire_totals();
         line(&format!("sent {sent} bytes  received {received} bytes  total size {total}"));
