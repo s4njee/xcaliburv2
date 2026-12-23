@@ -223,6 +223,11 @@ impl<'a> Runner<'a> {
         Runner { program, arg0, args: args.collect(), filter_stdin, batches: 0 }
     }
 
+    /// Runs of this program with only the arguments each is started with.
+    pub(crate) fn bare(filter_stdin: Option<&'a [u8]>) -> Self {
+        Runner { args: Vec::new(), ..Runner::new(filter_stdin) }
+    }
+
     /// One run: full without a batch. Its exit code, or 12 if it could not start or was
     /// killed.
     fn run(&mut self, batch: Option<&Batch>, first: bool, verbose: i64) -> i32 {

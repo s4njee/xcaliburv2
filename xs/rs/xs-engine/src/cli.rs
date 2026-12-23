@@ -24,6 +24,10 @@ pub struct Cli {
     /// `xs mirror SRC/ DST/` (UX-U5): `-aHAX --delete --max-delete=50%`, refusing a
     /// destination unrelated to the source, and never handed to rsync.
     pub mirror: bool,
+    /// Where `paths` were among the arguments, and the `--` before the last ones, if any:
+    /// `xs backup` gives a run the same options with other paths.
+    pub path_at: Vec<usize>,
+    pub rest_at: Option<usize>,
     /// `--require-same-version` or `--require-version=COMMIT`: refuse a remote of another
     /// build (XDO-05.3).
     pub require_version: Option<RequiredVersion>,
@@ -619,16 +623,20 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     let (args, mirror) = expand_mirror(args);
     cli.mirror = mirror;
     cli.options.refuse_unrelated = mirror;
+    let count = args.len();
     let mut iter = args.into_iter().peekable();
     let mut rest = false;
     let mut compression_none = false;
     while let Some(arg) = iter.next() {
         let s = text(&arg);
+        let at = count - iter.len() - 1;
         if rest {
+            cli.path_at.push(at);
             cli.paths.push(arg);
             continue;
         }
         if s == "--" {
+            cli.rest_at = Some(at);
             rest = true;
             continue;
         }
@@ -1304,6 +1312,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             continue;
         }
+        cli.path_at.push(at);
         cli.paths.push(arg);
     }
     if compression_none {

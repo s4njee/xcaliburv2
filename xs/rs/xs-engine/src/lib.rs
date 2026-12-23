@@ -14,6 +14,7 @@ pub mod api;
 pub mod inbox;
 mod context;
 mod acls;
+mod backup;
 mod buffers;
 mod ciphers;
 mod cli;
@@ -2628,6 +2629,10 @@ pub fn main() {
     if args.len() == 1 && args[0] == xs_browse::OPTION {
         std::process::exit(xs_browse::server::serve_stdio());
     }
+    // The far end of `xs backup`. It outlives a signal, to finish what it has begun.
+    if args.first().is_some_and(|arg| arg == backup::KEEPER) {
+        std::process::exit(backup::keeper::serve(&args[1..]));
+    }
     let flags = || args.iter().take_while(|arg| *arg != "--");
     let sandbox_requested = flags().any(|arg| {
         arg == "--receiver-sandbox" || arg.as_bytes().starts_with(b"--receiver-sandbox=")
@@ -2641,6 +2646,11 @@ pub fn main() {
     // Reading the umask sets it for a moment: done here, no other thread can create a file
     // under the wrong mask meanwhile.
     ffi::current_umask();
+    if args.first().is_some_and(|arg| arg == "backup") {
+        let code = backup::run(&args[1..]);
+        transport::finish();
+        std::process::exit(code);
+    }
     let parsed = cli::parse(args.clone());
     if sandbox_requested && parsed.as_ref().is_ok_and(|cli| cli.receiver_sandbox.is_none()) {
         signals::install(server_mode);
@@ -2810,6 +2820,7 @@ const HELP: &str = "xs: a Rust xs speaking the version 4 stream
 
 usage: xs [options] SRC... DEST
        xs mirror [options] SRC/ DST/
+       xs backup [options] SRC... DST (xs backup --help)
        xs [download options] HTTP_URL... [DEST]
        xs --download --input-file=LIST [DEST]
        xs --write-devices IMAGE /dev/DISK
@@ -3004,7 +3015,7 @@ mod docs_tests {
         let cmd = x_docs::command(
             "xs",
             "copy files like rsync, faster, over ssh",
-            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
+            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
             &all,
             Some("SRC... DEST"),
         );

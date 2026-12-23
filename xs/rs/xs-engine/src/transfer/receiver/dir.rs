@@ -1388,11 +1388,19 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     // --append leaves a destination file as long as the source, or longer, alone.
                     existing_entries.push(before);
                     continue;
-                } else if let Some(changed) = (opts.alt_dest != 0 && link_key.is_none())
+                // A hard-linked file too is linked from --link-dest: `finalize_hardlinks` then
+                // joins its names, should the alternate directory have them apart.
+                } else if let Some((changed, alt)) = (opts.alt_dest == 1 || opts.alt_dest != 0 && link_key.is_none())
                     .then(|| alt_match(opts, digest, &rel, entry, b""))
                     .flatten()
-                    .and_then(|alt| use_alt(opts, &alt, &target, existing, entry))
+                    .and_then(|alt| use_alt(opts, &alt, &target, existing, entry).map(|changed| (changed, alt)))
                 {
+                    if let Some(key) = link_key.clone() {
+                        // As one that was there: names that were linked before are not news.
+                        let before = fs::symlink_metadata(&alt).ok().map(|meta| Stat::from(&meta));
+                        let member = hardlink_member(entry, &event_path, &target, before.as_ref());
+                        r.hardlinks.lock().unwrap().register_ready(key, member)?;
+                    }
                     dir_modified |= changed;
                     existing_entries.push(if changed && opts.alt_dest == 2 { None } else { before });
                     placed.push(index as u32);

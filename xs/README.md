@@ -30,6 +30,7 @@ xs -a --progress ~/Projects/ /mnt/backup/Projects/      # local copy
 xs -az ~/Projects/ host:backup/Projects/                 # push over ssh
 xs -a --delete host:photos/ ~/photos/                    # pull, removing what the source lacks
 xs mirror ~/photos/ /mnt/backup/photos/                  # -aHAX --delete, with guards against a mass delete
+xs backup ~/photos/ /mnt/backup/photos/                  # a dated folder each time, sharing unchanged files
 xs --install host                                        # put xs on a remote host
 xs https://example.org/large.iso ~/Downloads/            # download over HTTP(S)
 ```

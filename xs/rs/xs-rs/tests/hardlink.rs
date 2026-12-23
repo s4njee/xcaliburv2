@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod support;
+
 fn xs_bin() -> Option<PathBuf> {
     std::env::var_os("XS_BIN").map(PathBuf::from)
 }
@@ -217,4 +219,38 @@ fn only_negotiated_peers_receive_hlink_fields() {
     let a = fs::metadata(dest.join("a")).unwrap();
     assert_ne!((m.dev(), m.ino()), (a.dev(), a.ino()), "unnegotiated hard links must stay separate files");
     let _ = fs::remove_dir_all(root);
+}
+
+/// `-H --link-dest`: files with several names are linked from the earlier copy too, and their
+/// names belong together even if that copy had them apart.
+#[test]
+fn hard_linked_files_are_linked_from_an_earlier_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let path = |name: &str| root.path().join(name);
+    let inode = |name: &str| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(path(name)).unwrap());
+    let copy = |args: &[&str]| {
+        let output = std::process::Command::new(support::xs_rs()).current_dir(root.path()).env("XSYNC_CONFIG", "").args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    std::fs::create_dir(path("source")).unwrap();
+    for name in ["a", "b"] {
+        std::fs::write(path("source").join(name), name).unwrap();
+        std::fs::hard_link(path("source").join(name), path("source").join(format!("{name}2"))).unwrap();
+    }
+    copy(&["-aH", "source/", "together"]);
+    copy(&["-a", "source/", "apart"]);
+    std::fs::hard_link(path("source/a"), path("source/a3")).unwrap();
+    for earlier in ["together", "apart"] {
+        let shown = copy(&["-aHi", &format!("--link-dest=../{earlier}"), "source/", &format!("next to {earlier}")]);
+        let at = |name: &str| inode(&format!("next to {earlier}/{name}"));
+        assert_eq!((at("a"), at("a")), (at("a2"), at("a3")), "{earlier}");
+        assert_eq!(at("b"), at("b2"), "{earlier}");
+        for name in ["a", "b"] {
+            let old = [inode(&format!("{earlier}/{name}")), inode(&format!("{earlier}/{name}2"))];
+            assert!(old.contains(&at(name)), "{earlier}: {name} was copied again");
+        }
+        assert!(shown.contains("a3 => a") && !shown.contains(">f"), "{shown}");
+        assert!(earlier == "apart" || !shown.contains("b2"), "{shown}");
+    }
 }
