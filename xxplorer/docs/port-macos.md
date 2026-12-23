@@ -39,8 +39,14 @@ The bundle’s helper search path includes the Apple silicon and Intel Homebrew 
 
 Settings, job journals, and session state default to `~/Library/Application Support/xxplorer`.
 Caches are under `~/Library/Caches`. xxplorer honors the existing XDG environment overrides for
-isolated runs and tests. Bundles are ad-hoc signed. Public distribution still needs Developer ID
-signing and notarization.
+isolated runs and tests. Public distribution still needs Developer ID signing and notarization.
+
+Bundles are signed with the first "Apple Development" identity in the keychain, so macOS keeps
+the permissions you gave xxplorer when you rebuild it. Changing from an ad hoc build asks for them
+once more. Without an identity the bundle is signed ad hoc, and each build asks again; signing in
+to Xcode with an Apple ID (Settings ▸ Accounts ▸ Manage Certificates) makes one. The certificate's
+name, with your email address, can be read in the app: before you give a build to anyone, set
+`XX_SIGN_IDENTITY=-` for an ad hoc signature, or name another identity.
 
 Open an application bundle or document package to launch it through macOS. To browse inside a
 package, select it and choose **Show Package Contents** from its context menu.
