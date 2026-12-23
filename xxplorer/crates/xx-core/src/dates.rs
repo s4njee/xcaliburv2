@@ -6,12 +6,14 @@
 //! object); the formatting itself is jiff's. Seconds are dropped from the time, as Dolphin's
 //! short format does. The C/POSIX locale keeps the design's "Nov 30, 2026, 17:38".
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, PoisonError, RwLock};
 use std::time::SystemTime;
 
 pub use jiff::Zoned;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
+
+use crate::config::{Clock, DatePattern};
 
 /// How a date is written: relative to today, or always in full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -26,6 +28,8 @@ pub enum DateStyle {
 pub struct DateFormat {
     pub date: String,
     pub time: String,
+    /// Between the two.
+    pub gap: &'static str,
 }
 
 impl DateFormat {
@@ -34,6 +38,7 @@ impl DateFormat {
         Self {
             date: "%b %-d, %Y".into(),
             time: "%H:%M".into(),
+            gap: ", ",
         }
     }
 
@@ -53,6 +58,7 @@ impl DateFormat {
         Self {
             date: expand(d_fmt),
             time: time.trim().to_owned(),
+            gap: ", ",
         }
     }
 
@@ -69,7 +75,7 @@ impl DateFormat {
     }
 
     /// The patterns of the session's `LC_ALL`, `LC_TIME` or `LANG`, read once.
-    pub fn system() -> &'static DateFormat {
+    fn region() -> &'static DateFormat {
         static SYSTEM: LazyLock<DateFormat> = LazyLock::new(|| {
             // An app opened from the Dock has none of those variables: macOS knows the region.
             #[cfg(target_os = "macos")]
@@ -85,6 +91,56 @@ impl DateFormat {
         });
         &SYSTEM
     }
+
+    /// The format to show dates in: the one chosen in Settings (S6), or the session's.
+    pub fn system() -> &'static DateFormat {
+        let chosen = *CHOSEN.read().unwrap_or_else(PoisonError::into_inner);
+        chosen.unwrap_or_else(Self::region)
+    }
+
+    /// Show dates as chosen from now on.
+    pub fn choose(date: &DatePattern, clock: Clock) {
+        let format = Self::region().with(date, clock);
+        let mut chosen = CHOSEN.write().unwrap_or_else(PoisonError::into_inner);
+        let now = chosen.unwrap_or_else(Self::region);
+        if format != *now {
+            // Kept for good, but only when someone changes the setting.
+            *chosen = Some(Box::leak(Box::new(format)));
+        }
+    }
+
+    fn with(&self, date: &DatePattern, clock: Clock) -> Self {
+        let mut format = self.clone();
+        match date {
+            DatePattern::Locale => {}
+            DatePattern::Iso => {
+                format.date = "%Y-%m-%d".into();
+                format.gap = " ";
+            }
+            DatePattern::Custom(pattern) => format.date.clone_from(pattern),
+        }
+        match clock {
+            Clock::Locale => {}
+            Clock::TwentyFour => format.time = "%H:%M".into(),
+            Clock::Twelve => format.time = "%-I:%M %p".into(),
+        }
+        format
+    }
+}
+
+static CHOSEN: RwLock<Option<&'static DateFormat>> = RwLock::new(None);
+
+/// Whether `pattern` is a strftime pattern that writes a date: on one line, with a day or more
+/// in it, and nothing jiff doesn't know.
+pub(crate) fn is_date_pattern(pattern: &str) -> bool {
+    let day = |iso: &str| {
+        let day: Date = iso.parse().ok()?;
+        jiff::fmt::strtime::format(pattern, day).ok()
+    };
+    !pattern.chars().any(char::is_control)
+        && day("2026-12-01")
+            .zip(day("2026-12-02"))
+            .is_some_and(|(one, other)| one != other)
 }
 
 /// What separates the decimals in this region: "." or ",".
@@ -178,6 +234,7 @@ mod region {
             Some(DateFormat {
                 date: pattern(Style::MediumStyle, Style::NoStyle)?,
                 time: pattern(Style::NoStyle, Style::ShortStyle)?,
+                gap: ", ",
             })
         })
     }
@@ -231,7 +288,7 @@ pub fn format_date(t: SystemTime, now: &Zoned, format: &DateFormat, style: DateS
             return format!("Yesterday, {time}");
         }
     }
-    format!("{}, {time}", when.strftime(&format.date))
+    format!("{}{}{time}", when.strftime(&format.date), format.gap)
 }
 
 /// `t` in full, in the session's locale and time zone; "—" when unknown.
@@ -413,6 +470,34 @@ mod tests {
             std::time::Duration::from_secs(25 * 3600)
         );
         assert_eq!(start.time_zone(), &tz);
+    }
+
+    #[test]
+    fn a_chosen_format_is_for_full_dates_and_the_clock_for_all() {
+        let now = "2026-12-01T18:00:00[Europe/Berlin]"
+            .parse::<Zoned>()
+            .unwrap();
+        let at = |s: &str| s.parse::<Zoned>().unwrap().timestamp().into();
+        let old = at("2026-11-05T14:02:00[Europe/Berlin]");
+        let today = at("2026-12-01T14:02:00[Europe/Berlin]");
+        let de = DateFormat::from_langinfo("%d.%m.%Y", "%T");
+        let show = |t, date: &DatePattern, clock| {
+            format_date(t, &now, &de.with(date, clock), DateStyle::Relative)
+        };
+        let custom = DatePattern::Custom("%-d %b %Y".into());
+        assert_eq!(
+            show(old, &DatePattern::Iso, Clock::Locale),
+            "2026-11-05 14:02"
+        );
+        assert_eq!(show(old, &custom, Clock::Twelve), "5 Nov 2026, 2:02 PM");
+        assert_eq!(
+            show(old, &DatePattern::Locale, Clock::TwentyFour),
+            "05.11.2026, 14:02"
+        );
+        assert_eq!(
+            show(today, &DatePattern::Iso, Clock::Twelve),
+            "Today, 2:02 PM"
+        );
     }
 
     #[test]

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use xx_sys::network::xs::{self, copy};
 use xx_sys::network::{Server, sftp};
 
 const KILLED: &str = "XXPLORER_TEST_SFTP_KILLED";
@@ -94,6 +95,10 @@ fn wait(condition: impl Fn() -> bool) {
 
 /// Connect to the test's `sshd`, whose files are in `root`.
 fn connect(root: &Path, port: u16) -> sftp::Mount {
+    connect_with_probe(root, port).0
+}
+
+fn connect_with_probe(root: &Path, port: u16) -> (sftp::Mount, xs::Probe) {
     let user = account();
     let address = format!(
         "sftp://{user}@127.0.0.1:{port}{}",
@@ -108,7 +113,7 @@ fn connect(root: &Path, port: u16) -> sftp::Mount {
             runtime: root.join("mounts"),
         };
         match sftp::connect(&server, directories, None, accepted.take()).unwrap() {
-            sftp::Outcome::Mounted(mount) => return mount,
+            sftp::Outcome::Mounted(mount, probe) => return (mount, probe),
             sftp::Outcome::ReviewHost(key) => accepted = Some(key),
             sftp::Outcome::Authentication(_) => panic!("the test's key was refused"),
         }
@@ -203,6 +208,97 @@ fn only_a_killed_xxplorers_mount_is_cleaned_up() {
     assert!(!mounted(&path));
     assert!(!path.exists());
     assert!(mounted(mine.path()), "this one's own mount stays");
+}
+
+/// Copies onto and off an SFTP folder run through xs where both sides have it. Runs itself with
+/// an `ssh` that has the test's key: the system's looks in the account's real home folder.
+#[test]
+fn copies_run_through_xs_when_the_server_has_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const CHILD: &str = "XXPLORER_TEST_SFTP_XS";
+    let Some(program) = copy::program() else {
+        println!("skipped: no xs here (set XXPLORER_XS_RS)");
+        return;
+    };
+    if let Some(root) = std::env::var_os(CHILD) {
+        let port = std::env::var("PORT").unwrap().parse().unwrap();
+        return copy_through_xs(&PathBuf::from(root), port, &program);
+    }
+    let sshd = Sshd::start();
+    let ssh = sshd.root.path().join("ssh");
+    let key = sshd.root.path().join("home/.ssh/id_ed25519");
+    let script = format!(
+        "#!/bin/sh\nexec /usr/bin/ssh -i '{}' -o IdentitiesOnly=yes -o ControlPath=none \"$@\"\n",
+        key.display()
+    );
+    fs::write(&ssh, script).unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    let run = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "copies_run_through_xs_when_the_server_has_it"])
+        .arg("--nocapture")
+        .env(CHILD, sshd.root.path())
+        .env("PORT", sshd.port.to_string())
+        .env("XCAL_SSH", &ssh)
+        .env("XSYNC_REMOTE_PATH", &program)
+        .status()
+        .unwrap();
+    assert!(run.success());
+}
+
+fn copy_through_xs(root: &Path, port: u16, program: &Path) {
+    let files = root.join("files");
+    fs::create_dir(files.join("album")).unwrap();
+    fs::write(files.join("album/a b.txt"), "pulled").unwrap();
+    let here = root.join("here");
+    fs::create_dir(&here).unwrap();
+    fs::write(here.join("new.txt"), "pushed").unwrap();
+
+    let (mount, probe) = connect_with_probe(root, port);
+    let at = mount.path().to_owned();
+    assert!(
+        copy::plan(&[at.join("album")], &here).is_none(),
+        "SFTP until xs has answered"
+    );
+    assert!(
+        probe.run(),
+        "xs signs in with the key and the accepted host key"
+    );
+    let remote = xs::remote_of(&at).unwrap();
+    assert!(!remote.browses);
+    let run = |plan: &copy::Plan| copy::run(plan, program, &|| false, &mut |_| {});
+
+    let pull = copy::plan(&[at.join("album")], &here).unwrap().unwrap();
+    run(&pull).unwrap().unwrap();
+    assert_eq!(fs::read(here.join("album/a b.txt")).unwrap(), b"pulled");
+    // SFTP asks about a name that is taken, and copies within the server.
+    if readable(&at) {
+        assert!(copy::plan(&[at.join("album")], &here).is_none());
+        // The mount has looked for the name, and still sees it arrive.
+        assert!(!at.join("new.txt").exists());
+    }
+    assert!(copy::plan(&[at.join("album")], &at.join("elsewhere")).is_none());
+
+    let push = copy::plan(&[here.join("new.txt")], &at).unwrap().unwrap();
+    run(&push).unwrap().unwrap();
+    assert_eq!(fs::read(files.join("new.txt")).unwrap(), b"pushed");
+    if readable(&at) {
+        assert_eq!(fs::read(at.join("new.txt")).unwrap(), b"pushed");
+    }
+
+    // xs fails before anything arrives: SFTP can take over, and does from then on.
+    fs::write(here.join("later.txt"), "x").unwrap();
+    let push = copy::plan(&[here.join("later.txt")], &at).unwrap().unwrap();
+    assert!(copy::run(&push, Path::new("/usr/bin/false"), &|| false, &mut |_| {}).is_err());
+    assert!(push.leave_to_sftp());
+    assert!(copy::plan(&[here.join("later.txt")], &at).is_none());
+    mount.disconnect().unwrap();
+
+    let (mount, probe) = connect_with_probe(root, port);
+    let at = mount.path().to_owned();
+    assert!(probe.run());
+    mount.disconnect().unwrap();
+    assert!(xs::remote_of(&at).is_none(), "a gone mount is forgotten");
 }
 
 #[test]

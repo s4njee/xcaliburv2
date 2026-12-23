@@ -346,3 +346,51 @@ fn smart_folder_queries_find_what_mdfind_finds() {
         started.elapsed()
     );
 }
+
+/// S35: words typed alone also look inside files, and names to pass over take their contents
+/// with them.
+#[test]
+fn search_defaults_look_inside_files_and_pass_over_names() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("invoice.txt", "nothing"),
+        ("notes.txt", "the Invoice is late"),
+        ("other.txt", "nothing"),
+        ("invoice.o", "binary"),
+        ("node_modules/invoice.js", "invoice"),
+        ("src/a.txt", "invoice"),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let globs = ["node_modules", "*.o", "["].map(String::from);
+    let options = Options {
+        exclude: xx_core::hidden::NameGlobs::new(&globs),
+        ..Options::default()
+    };
+    let found = |text: &str, contents: bool| {
+        let query = Query::parse_with(text, &xx_search::now(), contents).unwrap();
+        let hits = std::sync::Mutex::new(Vec::new());
+        let sink = |batch: Vec<xx_search::Hit>| hits.lock().unwrap().extend(batch);
+        search(dir.path(), &query, &options, &Default::default(), &sink).unwrap();
+        let mut names: Vec<String> = (hits.into_inner().unwrap().iter())
+            .map(|hit| {
+                hit.path
+                    .strip_prefix(dir.path())
+                    .unwrap()
+                    .display()
+                    .to_string()
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(found("invoice", false), ["invoice.txt"]);
+    assert_eq!(
+        found("invoice", true),
+        ["invoice.txt", "notes.txt", "src/a.txt"]
+    );
+    assert_eq!(found("name:invoice", true), ["invoice.txt"]);
+    assert_eq!(found("ext:txt -invoice", true), ["other.txt"]);
+}

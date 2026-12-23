@@ -18,7 +18,7 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use ureq::http::{HeaderMap, HeaderName, HeaderValue};
 use ureq::Body;
@@ -102,8 +102,10 @@ pub enum Error {
     Status(u16),
     /// The server's HTTPS certificate is not one to trust.
     Certificate,
-    /// The server's answer can't be used, or the file failed its checksum.
+    /// The server's answer can't be used.
     Invalid(String),
+    /// The file isn't the one its checksum is of. Nothing of it was kept.
+    Mismatch(String),
     /// [`Control::cancel`] ended it. What was received stays staged for the next run.
     Cancelled,
 }
@@ -112,7 +114,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Local(e) => e.fmt(f),
-            Self::Network(message) | Self::Invalid(message) => f.write_str(message),
+            Self::Network(message) | Self::Invalid(message) | Self::Mismatch(message) => f.write_str(message),
             Self::Status(status) => write!(f, "HTTP {status}"),
             Self::Certificate => f.write_str("the server's HTTPS certificate is not trusted"),
             Self::Cancelled => f.write_str("download interrupted"),
@@ -140,6 +142,7 @@ pub(crate) enum Failure {
     Local(io::Error),
     Retry(Cause, Option<Duration>),
     Invalid(String),
+    Mismatch(String),
     /// What the caller's [`Place`] said, or a refusal that another attempt won't change.
     Final(Error),
     SingleStream,
@@ -162,6 +165,7 @@ impl From<Failure> for Error {
             Failure::Retry(Cause::Connection(message), _) => Self::Network(message),
             Failure::Final(error) => error,
             Failure::Invalid(message) => Self::Invalid(message),
+            Failure::Mismatch(message) => Self::Mismatch(message),
             Failure::SingleStream => Self::Invalid("server did not honor the byte range".into()),
             // A pause is waited out wherever it is raised; this is only a fallback.
             Failure::Paused | Failure::Interrupted => Self::Cancelled,
@@ -172,6 +176,7 @@ impl From<Failure> for Error {
 type Result<T> = std::result::Result<T, Failure>;
 type Response = ureq::http::Response<Body>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Algorithm {
     Sha256,
     Sha512,
@@ -179,9 +184,22 @@ enum Algorithm {
 }
 
 /// A digest the finished file must match before it gets its name.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Checksum {
     algorithm: Algorithm,
     hex: String,
+}
+
+impl std::fmt::Display for Checksum {
+    /// As [`Checksum::parse`] reads it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let algorithm = match self.algorithm {
+            Algorithm::Sha256 => "sha256",
+            Algorithm::Sha512 => "sha512",
+            Algorithm::Blake3 => "blake3",
+        };
+        write!(f, "{algorithm}:{}", self.hex)
+    }
 }
 
 impl Checksum {
@@ -232,7 +250,7 @@ impl Checksum {
             }
         };
         if actual != self.hex {
-            return Err(Failure::Invalid(format!("checksum mismatch (expected {}, got {actual})", self.hex)));
+            return Err(Failure::Mismatch(format!("checksum mismatch (expected {}, got {actual})", self.hex)));
         }
         Ok(())
     }
@@ -297,6 +315,24 @@ impl Client {
         }
         claims.insert(path.into(), url.clone());
         Ok(())
+    }
+
+    /// Reads a small file into memory: at most `limit` bytes of it.
+    pub fn read(&self, url: &Url, limit: usize, control: &Control) -> std::result::Result<Vec<u8>, Error> {
+        let read = self.retry(control, None, || {
+            let (_, _permit, response) = self.get(control, url, None, None)?;
+            let mut body = response.into_body().into_reader();
+            let (mut bytes, mut buf) = (Vec::new(), [0; 4096]);
+            while bytes.len() < limit {
+                let want = buf.len().min(limit - bytes.len());
+                match network_read(control, &mut body, &mut buf[..want])? {
+                    0 => break,
+                    n => bytes.extend_from_slice(&buf[..n]),
+                }
+            }
+            Ok(bytes)
+        });
+        read.map_err(Error::from)
     }
 
     fn release(&self, path: &Path) {
@@ -545,12 +581,20 @@ pub struct Download {
     control: Control,
     progress: Progress,
     connections: Option<usize>,
+    checksum: OnceLock<Checksum>,
 }
 
 impl Download {
     pub fn new(request: Request) -> Self {
         let path = Mutex::new(request.path.clone());
-        Self { request, path, control: Control::new(), progress: Progress::default(), connections: None }
+        Self {
+            request,
+            path,
+            control: Control::new(),
+            progress: Progress::default(),
+            connections: None,
+            checksum: OnceLock::new(),
+        }
     }
 
     /// Opens this many streams instead of [`Settings::connections`]. A partial file resumes only
@@ -558,6 +602,12 @@ impl Download {
     pub fn with_connections(mut self, connections: usize) -> Self {
         self.connections = Some(connections.max(1));
         self
+    }
+
+    /// The digest this file must have, instead of [`Settings::checksum`]. Said before the run,
+    /// once.
+    pub fn expect(&self, checksum: Checksum) {
+        let _ = self.checksum.set(checksum);
     }
 
     pub fn request(&self) -> &Request {
@@ -600,6 +650,7 @@ impl Download {
             progress: &self.progress,
             place,
             connections: self.connections.unwrap_or(client.settings.connections),
+            checksum: self.checksum.get().or(client.settings.checksum.as_ref()),
         };
         let result = job.fetch();
         if result.is_err() {
@@ -618,6 +669,7 @@ struct Job<'a> {
     progress: &'a Progress,
     place: Option<&'a dyn Place>,
     connections: usize,
+    checksum: Option<&'a Checksum>,
 }
 
 impl Job<'_> {
@@ -817,7 +869,7 @@ impl Job<'_> {
         // The same key as xs-rs used, so its staged files resume.
         key.update(format!(
             "xs-range-v1\n{url}\n{effective_url}\n{total}\n{validator:?}\n{count}\n{:?}\n{}\n",
-            opts.checksum.as_ref().map(|s| &s.hex),
+            self.checksum.map(|s| &s.hex),
             opts.user_agent
         ));
         for (name, value) in &opts.headers {
@@ -827,7 +879,7 @@ impl Job<'_> {
             key.update(b"\n");
         }
         let key = format!("{:x}", key.finalize());
-        let verifiable = matches!(&validator, Some(Validator::Etag(_))) || opts.checksum.is_some();
+        let verifiable = matches!(&validator, Some(Validator::Etag(_))) || self.checksum.is_some();
         stage.prepare(&key, total, opts.resume && verifiable)?;
         progress.set_total(Some(total));
         let layout = stage.layout(total).unwrap_or_else(|| even(total, count));
@@ -922,10 +974,10 @@ impl Job<'_> {
         let stage = Stage::open(path)?;
         let result = (|| {
             let size = self.transfer(&stage, probe)?;
-            if let Some(checksum) = &opts.checksum {
+            if let Some(checksum) = self.checksum {
                 self.progress.verifying();
                 if let Err(e) = checksum.verify(&stage.payload, control) {
-                    if matches!(e, Failure::Invalid(_)) {
+                    if matches!(e, Failure::Mismatch(_)) {
                         stage.reset()?;
                     }
                     return Err(e);

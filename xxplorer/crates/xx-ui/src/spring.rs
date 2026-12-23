@@ -1,5 +1,5 @@
 //! Spring-loaded targets while dragging files (polish backlog B9), as in Dolphin: hold a drag
-//! over a folder, a Places entry or a tab for [`DELAY`] and it opens, so files can be dropped
+//! over a folder, a Places entry or a tab for [`delay`] and it opens, so files can be dropped
 //! deep inside without letting go. If the drag then ends without a drop (Escape, or released
 //! where nothing accepts it), whatever sprang open goes back to where it was.
 //!
@@ -10,7 +10,10 @@ use std::time::Duration;
 
 use gpui::{App, AsyncApp, Bounds, Global, Pixels, Point};
 
-pub const DELAY: Duration = Duration::from_millis(700);
+/// How long to hold; `None` when it is turned off (S22).
+pub fn delay(cx: &App) -> Option<Duration> {
+    crate::settings::general(cx).spring_loading.delay()
+}
 /// How often to look whether the drag that sprang something has ended.
 const WATCH: Duration = Duration::from_millis(100);
 

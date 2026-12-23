@@ -34,11 +34,11 @@ fn sftp_mounts_through_the_loopback_bridge() {
     let started = std::time::Instant::now();
     let key = match sftp::connect(&server, directories(), None, None).unwrap() {
         sftp::Outcome::ReviewHost(key) => key,
-        sftp::Outcome::Mounted(_) => panic!("the test's known_hosts starts empty"),
+        sftp::Outcome::Mounted(..) => panic!("the test's known_hosts starts empty"),
         sftp::Outcome::Authentication(_) => panic!("the server refused this account's key"),
     };
     assert_eq!(key.fingerprint(), fingerprint, "not the expected server");
-    let sftp::Outcome::Mounted(mount) =
+    let sftp::Outcome::Mounted(mount, _) =
         sftp::connect(&server, directories(), None, Some(key)).unwrap()
     else {
         panic!("expected a mount");

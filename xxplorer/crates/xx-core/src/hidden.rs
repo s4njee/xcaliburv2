@@ -202,6 +202,28 @@ pub fn share_placeholder(name: &str) -> bool {
         || name.strip_prefix(".nfs").is_some_and(hex_tail)
 }
 
+/// Names matched by any of some globs. Ones that aren't valid globs are skipped.
+#[derive(Clone, Debug, Default)]
+pub struct NameGlobs(Vec<glob::Pattern>);
+
+impl NameGlobs {
+    pub fn new(patterns: &[String]) -> Self {
+        let patterns = patterns.iter();
+        Self(
+            patterns
+                .filter_map(|p| glob::Pattern::new(p).ok())
+                .collect(),
+        )
+    }
+
+    pub fn matches(&self, name: &OsStr) -> bool {
+        !self.0.is_empty() && {
+            let name = name.to_string_lossy();
+            self.0.iter().any(|pattern| pattern.matches(&name))
+        }
+    }
+}
+
 /// The first of `patterns` that isn't a valid glob (listings skip it).
 pub fn first_invalid(patterns: &[String]) -> Option<&str> {
     patterns

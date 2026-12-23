@@ -51,7 +51,7 @@ pub fn estimate_image_bytes(
     Some(scaled.max(1).min(u128::from(u64::MAX)) as u64)
 }
 
-fn run_step(
+pub(crate) fn run_step(
     command: &mut Command,
     control: &JobControl,
     deadline: Deadline,
@@ -132,6 +132,84 @@ fn display_png(command: &mut Command, input: &str, output: &str, fit: bool) {
     }
 }
 
+/// Draw `before.png` and `after.png` in `stage`, small enough for the screen.
+fn display_images(
+    tools: &Tools,
+    job: &ImageJob,
+    stage: &Path,
+    encoded: &str,
+    pixels: Option<&crate::image_geometry::PreparedPixels>,
+    fit: bool,
+    control: &JobControl,
+) -> Result<()> {
+    let display_deadline = Deadline::Wall(Duration::from_secs(15));
+    let mut original = if let Some(pixels) = pixels {
+        let mut original = generated_vips_command(tools, stage)?;
+        display_png(&mut original, &pixels.alias, "./before.png[keep=icc]", fit);
+        original
+    } else {
+        // Legacy presets use the thumbnail writer directly. Make the matching
+        // before view with the same path, without a full native intermediate.
+        let mut png = crate::image_format::stage_png(job);
+        png.keep_metadata = false;
+        png.metadata = None;
+        png.colour = None;
+        png.longest_edge = Some(job.longest_edge.unwrap_or(DISPLAY_EDGE).min(DISPLAY_EDGE));
+        let mut original = vips_command(tools, stage)?;
+        original.args(command::vips(&png, "before.png")?);
+        original
+    };
+    run_step(
+        &mut original,
+        control,
+        display_deadline,
+        "Original preview failed",
+    )?;
+    let (original_alias, native) =
+        pixels.map_or(("./input", false), |pixels| (pixels.alias.as_str(), true));
+    crate::image_colour::display_proxy(
+        tools,
+        stage,
+        (original_alias, native, "./before.png"),
+        control,
+    )?;
+
+    let after_pixels = if job.format == Format::Jxl {
+        let djxl = tools
+            .djxl
+            .as_ref()
+            .context("Install djxl to preview JPEG XL")?;
+        run_step(
+            Command::new(djxl)
+                .current_dir(stage)
+                .args([encoded, "rendered.png"]),
+            control,
+            display_deadline,
+            "JPEG XL preview failed",
+        )?;
+        "./rendered.png"
+    } else {
+        encoded
+    };
+    let mut converted = vips_command(tools, stage)?;
+    display_png(&mut converted, after_pixels, "./after.png[keep=icc]", fit);
+    run_step(
+        &mut converted,
+        control,
+        display_deadline,
+        "Converted preview failed",
+    )?;
+    if job.colour().profile != crate::ColourProfile::Srgb {
+        crate::image_colour::display_proxy(
+            tools,
+            stage,
+            (after_pixels, false, "./after.png"),
+            control,
+        )?;
+    }
+    Ok(())
+}
+
 /// The Fit view encodes the entire image with the production writer. Only the displayed
 /// copies are downsampled afterwards, so the measured bytes include kept metadata.
 pub fn preview_image(
@@ -183,6 +261,9 @@ pub fn preview_image_region(
     let (header, output, region) = match &pixels {
         Some(pixels) => (pixels.header, pixels.output, pixels.region),
         None => {
+            if tools.native_images() {
+                std::os::unix::fs::symlink(&source, stage.path().join("input"))?;
+            }
             let header = crate::image_geometry::header_in_stage(
                 tools,
                 stage.path(),
@@ -203,69 +284,16 @@ pub fn preview_image_region(
         }
     };
     let fit = viewport.is_none();
-    let display_deadline = Deadline::Wall(Duration::from_secs(15));
-    let mut original = if let Some(pixels) = pixels.as_ref() {
-        let mut original = generated_vips_command(tools, stage.path())?;
-        display_png(&mut original, &pixels.alias, "./before.png[keep=icc]", fit);
-        original
+    if tools.native_images() {
+        crate::apple::display_images(tools, stage.path(), &encoded, DISPLAY_EDGE, control)?;
     } else {
-        // Legacy presets use the thumbnail writer directly. Make the matching
-        // before view with the same path, without a full native intermediate.
-        let mut png = crate::image_format::stage_png(job);
-        png.keep_metadata = false;
-        png.metadata = None;
-        png.colour = None;
-        png.longest_edge = Some(job.longest_edge.unwrap_or(DISPLAY_EDGE).min(DISPLAY_EDGE));
-        let mut original = vips_command(tools, stage.path())?;
-        original.args(command::vips(&png, "before.png")?);
-        original
-    };
-    run_step(
-        &mut original,
-        control,
-        display_deadline,
-        "Original preview failed",
-    )?;
-    let (original_alias, native) = pixels
-        .as_ref()
-        .map_or(("./input", false), |pixels| (pixels.alias.as_str(), true));
-    crate::image_colour::display_proxy(
-        tools,
-        stage.path(),
-        (original_alias, native, "./before.png"),
-        control,
-    )?;
-
-    let after_pixels = if job.format == Format::Jxl {
-        let djxl = tools
-            .djxl
-            .as_ref()
-            .context("Install djxl to preview JPEG XL")?;
-        run_step(
-            Command::new(djxl)
-                .current_dir(stage.path())
-                .args([encoded.as_str(), "rendered.png"]),
-            control,
-            display_deadline,
-            "JPEG XL preview failed",
-        )?;
-        "./rendered.png"
-    } else {
-        &encoded
-    };
-    let mut converted = vips_command(tools, stage.path())?;
-    display_png(&mut converted, after_pixels, "./after.png[keep=icc]", fit);
-    run_step(
-        &mut converted,
-        control,
-        display_deadline,
-        "Converted preview failed",
-    )?;
-    if job.colour().profile != crate::ColourProfile::Srgb {
-        crate::image_colour::display_proxy(
+        display_images(
             tools,
+            job,
             stage.path(),
-            (after_pixels, false, "./after.png"),
+            &encoded,
+            pixels.as_ref(),
+            fit,
             control,
         )?;
     }

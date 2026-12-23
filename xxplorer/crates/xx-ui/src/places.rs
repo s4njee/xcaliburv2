@@ -18,6 +18,10 @@ pub struct SharedPlaces {
 impl Global for SharedPlaces {}
 
 pub fn init(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = xx_desktop::places::move_old_file() {
+        tracing::warn!("moving the places file into xxplorer's folder: {error}");
+    }
     cx.set_global(SharedPlaces {
         places: Arc::new(xx_desktop::places::read()),
         show_all: false,
@@ -27,6 +31,10 @@ pub fn init(cx: &mut App) {
     let Some(dir) = file.parent().map(Path::to_path_buf) else {
         return;
     };
+    // xxplorer's own folder on a Mac, which a first start has yet to make: a folder that isn't
+    // there can't be watched.
+    #[cfg(target_os = "macos")]
+    let _ = std::fs::create_dir_all(&dir);
     let (tx, rx) = async_channel::unbounded::<()>();
     let name = file.file_name().map(ToOwned::to_owned);
     // Writers (Dolphin, KDE dialogs, us) replace the file by rename: watch its folder.

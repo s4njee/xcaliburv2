@@ -88,6 +88,11 @@ impl Frecency {
         visits.into_iter().take(n).map(|v| v.path.clone()).collect()
     }
 
+    /// Forget every folder.
+    pub fn clear(&mut self) {
+        self.visits.clear();
+    }
+
     pub fn forget(&mut self, path: &Path) {
         self.visits.retain(|v| v.path != path);
     }
