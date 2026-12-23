@@ -215,6 +215,8 @@ pub struct ViewerDefaults {
     /// Minimum adaptive audio buffer, in milliseconds.
     pub audio_buffer_ms: Option<u16>,
     pub gamepads: Option<bool>,
+    /// Let the server hear this computer's microphone (BL-215).
+    pub mic: Option<bool>,
     pub menu_buttons: Option<[String; 2]>,
     pub menu_hold_ms: Option<u16>,
     pub remote: Option<crate::remote::PeerConfig>,
@@ -333,6 +335,7 @@ impl Config {
             immediate: resolve!(immediate, Some(play)),
             audio_buffer_ms: resolve!(audio_buffer_ms, Some(if play { 10 } else { 20 })),
             gamepads: resolve!(gamepads, Some(play)),
+            mic: resolve!(mic, Some(false)),
             menu_buttons: resolve!(menu_buttons, None),
             menu_hold_ms: resolve!(menu_hold_ms, None),
             remote: resolve!(remote, None),

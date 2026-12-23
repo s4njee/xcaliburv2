@@ -311,7 +311,7 @@ xv server                 share this desktop until Ctrl+C
   --name NAME  --port N  --view-only  --no-audio  --no-advertise  --once
 xv server pair 4821       approve the viewer showing 4821
 xv server devices         paired viewers and what each may do
-xv server allow|deny DEVICE view|control|gamepad|audio|clipboard|files|open|apps|wake|curtain|all
+xv server allow|deny DEVICE view|control|gamepad|audio|clipboard|files|open|apps|wake|curtain|microphone|all
 xv server invite --for 1h  a one-time PIN for a guest, who may only watch; --cancel ends it
 xv server revoke|kick|status|stop
 xv server log [DEVICE]    who connected in the last 90 days and what they did; --json
@@ -357,6 +357,13 @@ a test pattern on the server to measure, so it is not in the report; use `xv ben
 own, so close another viewer of the same server first. A recording is the stream as it arrived, not
 encoded again. If the stream changes size it goes on in a second file, and after a lost frame it
 skips to the next keyframe. A file that is there already is never replaced.
+
+`--mic`, or `mic = true` under `[viewer]` or a host, lets the server hear this computer's default
+microphone, for calls on the remote desktop. The server has to allow it by name, with
+`xv server allow DEVICE microphone`; `all` does not include it. It needs control, and goes off when
+control or the grant goes. On a Linux server it is a PipeWire source and the default input while it is
+on. Servers on macOS and Windows cannot take it yet. On a Mac, macOS asks once whether the terminal
+may use the microphone.
 
 Instant replay is off unless a session starts with `--instant-replay` or `instant_replay = true` is
 set under `[viewer]` or a host. Ctrl+Alt+Shift+I then saves the last 30 to 40 seconds as an MP4 in
@@ -581,6 +588,7 @@ remote desktop's own shortcuts:
 | Ctrl+Alt+Shift+F | Toggle fullscreen |
 | Ctrl+Alt+Shift+V | Toggle view only |
 | Ctrl+Alt+Shift+M | Mute |
+| Ctrl+Alt+Shift+K | Turn the microphone off or on, with `--mic` |
 | Ctrl+Alt+Shift+1 to 9, 0 | Show that display of the server, or all of them |
 | Ctrl+Alt+Shift+Z | Fit the picture to the window, fill the window with it, or show it pixel for pixel |
 | Ctrl+Alt+Shift+U | Play sound on the next output device |
@@ -624,7 +632,7 @@ menu holds the actions above with their shortcuts. On the KMS console it has Res
 and Disconnect.
 
 These keys set how a session starts, under `[viewer]` or a host: `mode`, `display`,
-`scaling` ("fit", "fill" or "actual"), `audio_device`, `audio`, `view_only`,
+`scaling` ("fit", "fill" or "actual"), `audio_device`, `audio`, `mic`, `view_only`,
 `fullscreen` and `instant_replay`.
 
 Set the shortcut in `config.toml`. The first button is reserved for the menu.

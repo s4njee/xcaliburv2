@@ -35,6 +35,7 @@ impl Used {
     pub const CLIPBOARD_READ: Self = Self(4);
     pub const CLIPBOARD_WRITE: Self = Self(8);
     pub const APPS: Self = Self(16);
+    pub const MICROPHONE: Self = Self(32);
 
     pub fn has(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -290,6 +291,26 @@ impl DesktopPlatform for Guard {
 
     fn supports_input_only(&self) -> bool {
         self.inner.supports_input_only()
+    }
+
+    fn supports_microphone(&self) -> bool {
+        self.inner.supports_microphone()
+    }
+
+    fn start_microphone(&self, viewer: &str) -> Result<(), String> {
+        self.inner.start_microphone(viewer)
+    }
+
+    fn microphone(&self, pcm: &[f32]) {
+        // Silence is not use: a muted microphone still sends it.
+        if pcm.iter().any(|sample| sample.abs() > 1e-3) {
+            self.note(Used::MICROPHONE);
+        }
+        self.inner.microphone(pcm);
+    }
+
+    fn stop_microphone(&self, viewer: &str) {
+        self.inner.stop_microphone(viewer);
     }
 
     fn supports_cursor_metadata(&self) -> bool {

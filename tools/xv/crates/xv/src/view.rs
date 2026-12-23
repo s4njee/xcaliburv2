@@ -57,6 +57,8 @@ pub struct Options {
     pub invited: bool,
     pub audio: bool,
     pub audio_device: Option<String>,
+    /// Sends this computer's microphone (BL-215).
+    pub mic: Option<xv_viewer::microphone::Source>,
     pub fullscreen: bool,
     /// Exit 0 after this many frames (tests).
     pub frames: Option<u64>,
@@ -160,6 +162,14 @@ impl Options {
             invited: flags.invited,
             audio: !flags.no_audio && defaults.audio.unwrap_or(true),
             audio_device: flags.audio_device.clone().or(defaults.audio_device),
+            mic: ((flags.mic || defaults.mic.unwrap_or(false))
+                && !flags.view_only
+                && !defaults.view_only.unwrap_or(false))
+            .then_some(if flags.mic_tone {
+                xv_viewer::microphone::Source::Tone
+            } else {
+                xv_viewer::microphone::Source::DefaultInput
+            }),
             fullscreen: flags.fullscreen || defaults.fullscreen.unwrap_or(false),
             frames: flags.frames,
             duration: flags.duration.map(Duration::from_secs_f64),
@@ -1506,8 +1516,24 @@ fn supervised<S: MediaSink, T>(
         let (link, done) = (link.clone(), done.clone());
         std::thread::spawn(move || record.map(|record| record.follow(&link, &done)))
     };
+    let microphone = opts.mic.map(|source| {
+        link.set_microphone(true);
+        let (link, done) = (link.clone(), done.clone());
+        let (window, quiet) = (!opts.headless && !opts.kms, opts.quiet);
+        std::thread::spawn(move || {
+            let say = |text: String| match window {
+                true => link.notify(text),
+                false if !quiet => eprintln!("{text}"),
+                false => {}
+            };
+            xv_viewer::microphone::run(&link, source, &say, &done);
+        })
+    });
     let out = run(&link);
     done.store(true, Ordering::Relaxed);
+    if let Some(microphone) = microphone {
+        let _ = microphone.join();
+    }
     let record = recorder.join();
     let _connection = supervisor.join().ok();
     if let Ok(Some(record)) = record {

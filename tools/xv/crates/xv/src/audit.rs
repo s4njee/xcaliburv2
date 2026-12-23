@@ -231,6 +231,7 @@ impl Log {
             (Used::CLIPBOARD_READ, "clipboard read"),
             (Used::CLIPBOARD_WRITE, "clipboard write"),
             (Used::APPS, "apps"),
+            (Used::MICROPHONE, "microphone"),
         ] {
             if open.used.has(flag) {
                 open.entry.used.insert(name.into());

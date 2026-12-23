@@ -17,6 +17,7 @@ mod displays;
 mod drag;
 mod drops;
 mod gamepads;
+pub mod microphone;
 pub use gamepads::{MenuController, MenuPress};
 mod menu;
 pub use menu::MenuShortcut;
@@ -134,6 +135,8 @@ pub struct Link {
     display: Mutex<DisplaySwitch>,
     /// What to say, and whether it is only progress, which stays out of the terminal.
     notice: Mutex<Option<(String, bool)>>,
+    /// Whether the server should hear this computer; `None` without `--mic` (BL-215).
+    microphone: Mutex<Option<bool>>,
 }
 
 /// Another display to show, for the supervisor to switch to (plan.md XV-803).
@@ -183,7 +186,14 @@ impl Link {
             path: Mutex::default(),
             display: Mutex::default(),
             notice: Mutex::default(),
+            microphone: Mutex::default(),
         })
+    }
+    pub fn set_microphone(&self, on: bool) {
+        *self.microphone.lock().unwrap() = Some(on);
+    }
+    pub fn microphone(&self) -> Option<bool> {
+        *self.microphone.lock().unwrap()
     }
     pub fn set_path(&self, path: String) {
         *self.path.lock().unwrap() = path;

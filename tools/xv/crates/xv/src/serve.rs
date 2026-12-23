@@ -374,7 +374,19 @@ impl Shared {
         let mut curtain = current.curtain;
         let mut asks_for_gamepad = false;
         let mut open = None;
+        let mut microphone = current.microphone;
         for name in names {
+            if ["microphone", "mic"]
+                .iter()
+                .any(|own| name.eq_ignore_ascii_case(own))
+            {
+                if allow && !self.guard.supports_microphone() {
+                    return Err("this server backend cannot take a viewer's microphone".into());
+                }
+                microphone = allow;
+                next.view |= allow;
+                continue;
+            }
             if name.eq_ignore_ascii_case("open") {
                 open = Some(allow);
                 // Links arrive over the chat, as requests for files do.
@@ -415,6 +427,8 @@ impl Shared {
             }
             if name.eq_ignore_ascii_case("all") {
                 open = Some(allow);
+                // Allowed only by name: it becomes the microphone of this computer's calls.
+                microphone &= allow;
                 apps = allow && self.guard.supports_apps();
                 wake = allow && self.guard.supports_wake_relay();
             }
@@ -435,6 +449,9 @@ impl Shared {
         }
         self.service
             .set_device_extended_grants(&d.fingerprint, next, gamepad, apps, wake, curtain)
+            .map_err(|e| format!("{e:#}"))?;
+        self.service
+            .set_device_microphone(&d.fingerprint, microphone)
             .map_err(|e| format!("{e:#}"))?;
         let now = self
             .service
@@ -459,7 +476,7 @@ impl Shared {
                 if n.eq_ignore_ascii_case("apps") {
                     return !now.apps;
                 }
-                !["gamepad", "open"]
+                !["gamepad", "open", "microphone", "mic"]
                     .iter()
                     .any(|own| n.eq_ignore_ascii_case(own))
                     && !crate::perms::apply(now.permissions, n, true)
@@ -490,6 +507,9 @@ pub(crate) fn device_permissions(client: &PairedClient) -> Vec<String> {
     }
     if client.curtain {
         permissions.push("curtain".into());
+    }
+    if client.microphone {
+        permissions.push("microphone".into());
     }
     permissions
 }
@@ -998,6 +1018,7 @@ fn service_config_advertised(args: &ServerArgs) -> bool {
 struct Watch {
     prompt: Option<PairPrompt>,
     client: Option<String>,
+    microphone: Option<String>,
     format: Option<StreamFormat>,
     devices: Option<Vec<String>>,
     /// A PIN was typed for this (fingerprint, name): it paired unless the device fails to appear.
@@ -1077,6 +1098,14 @@ impl Watch {
             }
         }
         self.devices = Some(devices);
+        if status.microphone != self.microphone {
+            match (&self.microphone, &status.microphone) {
+                (_, Some(name)) => out(format!("\"{name}\" turned its microphone on here")),
+                (Some(name), None) => out(format!("\"{name}\"'s microphone is off")),
+                _ => {}
+            }
+            self.microphone = status.microphone.clone();
+        }
         if status.client != self.client || status.format != self.format {
             match (&self.client, &status.client, &status.format) {
                 (_, Some(client), Some(f)) => out(format!(

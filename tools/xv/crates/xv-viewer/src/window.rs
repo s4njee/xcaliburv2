@@ -308,6 +308,7 @@ impl<'a> App<'a> {
             KeyCode::KeyI => Action::SaveReplay,
             KeyCode::KeyP => Action::Mode,
             KeyCode::KeyM => Action::Mute,
+            KeyCode::KeyK => Action::Microphone,
             KeyCode::KeyZ => Action::Scaling,
             KeyCode::KeyU => Action::AudioDevice,
             KeyCode::KeyG => {
@@ -397,6 +398,12 @@ impl<'a> App<'a> {
             Action::Mute,
             format!("Sound: {}", on(!self.muted.load(Ordering::Relaxed))),
         );
+        let microphone = self.link.microphone();
+        row(
+            microphone.is_some(),
+            Action::Microphone,
+            format!("Microphone: {}", on(microphone == Some(true))),
+        );
         row(
             true,
             Action::ViewOnly,
@@ -460,6 +467,12 @@ impl<'a> App<'a> {
                 });
                 self.update_title();
             }
+            Action::Microphone => match self.link.microphone() {
+                Some(on) => self.link.set_microphone(!on),
+                None => self
+                    .overlay
+                    .say("start xv with --mic to use the microphone"),
+            },
             Action::Mute => {
                 let muted = !self.muted.fetch_xor(true, Ordering::Relaxed);
                 self.say(if muted { "muted" } else { "unmuted" });

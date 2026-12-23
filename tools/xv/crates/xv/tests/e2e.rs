@@ -847,6 +847,53 @@ fn the_shared_folder_and_links_need_their_grants() {
     assert_ne!(run(&["open", &address, link]).0, 0);
 }
 
+/// `--mic` waits for its grant, reaches the server, and goes off with the grant (BL-215).
+#[test]
+fn the_microphone_needs_its_own_grant() {
+    let server_dir = tempfile::tempdir().unwrap();
+    let viewer_dir = tempfile::tempdir().unwrap();
+    let port = free_port_pair();
+    let address = format!("127.0.0.1:{port}");
+    let mut server = Server::start(server_dir.path(), port);
+    let host = |args: &[&str]| xv(server_dir.path(), args);
+    let view = viewer(viewer_dir.path(), &address);
+    server.answer(&view.pin());
+    assert_eq!(view.finish().0, 0);
+    let (_, devices, _) = host(&["server", "devices", "--json"]);
+    let device = json_field(&devices, "id").to_string();
+    let (_, said, _) = host(&["server", "allow", &device, "all"]);
+    assert!(!said.contains("microphone"), "only by name: {said}");
+
+    let mut args = vec![address.as_str(), "--headless", "--codec", "h264"];
+    args.extend(["--duration", "10", "--mic", "--mic-tone"]);
+    let talking = spawn_viewer(viewer_dir.path(), &args);
+    wait_for(&talking.err, "the refusal", |l| {
+        l.contains("xv server allow DEVICE microphone")
+    });
+    let (code, said, err) = host(&["server", "allow", &device, "microphone"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(said.contains("microphone"), "{said}");
+    wait_for(&talking.err, "the microphone", |l| {
+        l.starts_with("microphone on")
+    });
+    wait_for(&server.out, "the server's notice", |l| {
+        l.ends_with("turned its microphone on here")
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    host(&["server", "deny", &device, "microphone"]);
+    wait_for(&talking.err, "the end of it", |l| {
+        l.contains("the server turned the microphone off")
+    });
+    wait_for(&server.out, "the server's second notice", |l| {
+        l.ends_with("microphone is off")
+    });
+    let (code, text) = talking.finish();
+    assert_eq!(code, 0, "{text}");
+    let (_, log, _) = host(&["server", "log"]);
+    assert!(log.contains("microphone"), "sound arrived: {log}");
+    server.interrupt();
+}
+
 #[cfg(unix)]
 #[test]
 fn ssh_pairs_without_a_pin_and_stops_the_remote() {

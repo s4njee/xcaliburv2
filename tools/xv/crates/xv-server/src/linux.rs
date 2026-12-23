@@ -32,7 +32,7 @@ mod kde {
     use std::time::{Duration, Instant};
 
     use anyhow::{Context, Result};
-    use streetlight_host::audio::AudioCapture;
+    use streetlight_host::audio::{AudioCapture, Microphone};
     use streetlight_host::capture::gamescope;
     use streetlight_host::capture::layout::{self, AbsMap, Rect};
     use streetlight_host::capture::virtual_output::{self, CursorMode, ScreencastHandle, Source};
@@ -80,6 +80,8 @@ mod kde {
         service: OnceLock<Weak<Service>>,
         session: Mutex<Option<Session>>,
         input: Arc<Mutex<Input>>,
+        /// The viewer's microphone, as a PipeWire source (BL-215).
+        microphone: Mutex<Option<Microphone>>,
     }
 
     struct Session {
@@ -272,6 +274,7 @@ mod kde {
                 service: OnceLock::new(),
                 session: Mutex::new(None),
                 input: Arc::new(Mutex::new(Input::default())),
+                microphone: Mutex::new(None),
             })
         }
 
@@ -748,6 +751,28 @@ mod kde {
 
         fn supports_curtain(&self) -> bool {
             self.can_arrange && self.window.is_none()
+        }
+
+        fn supports_microphone(&self) -> bool {
+            true
+        }
+
+        fn start_microphone(&self, viewer: &str) -> Result<(), String> {
+            let made = Microphone::start(viewer)
+                .map_err(|e| format!("the server's microphone could not be made: {e:#}"))?;
+            *self.microphone.lock().unwrap() = Some(made);
+            Ok(())
+        }
+
+        fn microphone(&self, pcm: &[f32]) {
+            if let Some(microphone) = self.microphone.lock().unwrap().as_ref() {
+                microphone.push(pcm);
+            }
+        }
+
+        fn stop_microphone(&self, _viewer: &str) {
+            let stopped = self.microphone.lock().unwrap().take();
+            drop(stopped);
         }
 
         // One shared window has no pointer in its picture, and says nothing about it.

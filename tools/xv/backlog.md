@@ -464,6 +464,13 @@ As a user taking a call on the remote desktop, my local microphone reaches it.
   a virtual microphone (PipeWire on Linux, a virtual device on macOS later); off by default; a
   per-device grant on the server.
 
+- **Status (2026-12-23) · Implemented for Linux servers, not yet heard on one.** `--mic` or `mic` in
+  the configuration, the `microphone` grant (which `all` leaves out), Ctrl+Alt+Shift+K and a line in
+  the session menu. It comes back after a reconnect or a new grant, and the server prints and logs
+  its use. An end-to-end test sends a tone to the fake server through the real connection. Still
+  open: a real microphone and PipeWire, a virtual device on macOS and Windows, and Streetlight's rule
+  that a locked PC takes no microphone, because xv's servers do not report the lock yet.
+
 ---
 
 ## Later: power tool

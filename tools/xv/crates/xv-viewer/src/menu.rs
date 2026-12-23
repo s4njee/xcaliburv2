@@ -92,6 +92,7 @@ pub(crate) enum Action {
     Scaling,
     AudioDevice,
     Mute,
+    Microphone,
     ViewOnly,
     Fullscreen,
     Connection,
@@ -106,7 +107,7 @@ impl Action {
         use Action::*;
         matches!(
             self,
-            Mode | Display | Scaling | AudioDevice | Mute | ViewOnly
+            Mode | Display | Scaling | AudioDevice | Mute | Microphone | ViewOnly
         )
     }
 
@@ -119,6 +120,7 @@ impl Action {
             Self::Scaling => "Z",
             Self::AudioDevice => "U",
             Self::Mute => "M",
+            Self::Microphone => "K",
             Self::ViewOnly => "V",
             Self::Fullscreen => "F",
             Self::Connection => "S",

@@ -113,6 +113,12 @@ pub struct ViewArgs {
     /// Do not request audio.
     #[arg(long)]
     pub no_audio: bool,
+    /// Let the server hear this computer's default microphone, if it allows it.
+    #[arg(long, conflicts_with = "view_only")]
+    pub mic: bool,
+    /// Send a tone instead of the microphone (for tests).
+    #[arg(long, hide = true, requires = "mic")]
+    pub mic_tone: bool,
     /// Never sync the local clipboard with this host.
     #[arg(long)]
     pub no_clipboard: bool,
@@ -498,7 +504,7 @@ pub enum ServerAction {
         #[arg(long)]
         json: bool,
     },
-    /// Let a device do more: view, control, gamepad, audio, clipboard, files, open, chat, apps, wake, curtain or all.
+    /// Let a device do more: view, control, gamepad, audio, clipboard, files, open, chat, apps, wake, curtain, microphone or all.
     Allow {
         /// Device id (from `devices`), fingerprint prefix or name.
         device: String,

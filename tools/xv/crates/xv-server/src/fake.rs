@@ -65,6 +65,15 @@ impl DesktopPlatform for FakePlatform {
         true
     }
 
+    fn supports_microphone(&self) -> bool {
+        true
+    }
+
+    fn start_microphone(&self, viewer: &str) -> Result<(), String> {
+        tracing::info!(viewer, "fake microphone on");
+        Ok(())
+    }
+
     fn start_input_only(&self, epoch: u64, _fingerprint: &str) -> Result<(), String> {
         *self.input_only.lock().unwrap() = Some(epoch);
         Ok(())
