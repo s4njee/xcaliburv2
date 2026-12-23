@@ -127,6 +127,9 @@ pub mod msg_kind {
     /// xs only, with `extended::ERROR_RECORDS`: one failure, with the side, the file and
     /// its errno (`ErrorRecord`), for the client's `error` event. Not printed by the server.
     pub const RECORD: u8 = 3;
+    /// xs only, with `extended::FREE_SPACE`: the code is the bytes free where the receiver
+    /// writes, the text, in decimal, how many more than now the copy so far would take.
+    pub const SPACE: u8 = 4;
 }
 
 /// Feature bits (`PF_*`). The negotiated set is what both sides advertise.
@@ -271,6 +274,9 @@ pub mod extended {
     /// A device's number is sent as its major times 2^32 plus its minor, not as the sending
     /// system's 32-bit `dev_t` (P2-5).
     pub const DEVICE_NUMBERS: u64 = 1 << 6;
+    /// The receiver sends `msg_kind::SPACE` once it asks for more than its disk has free, and at
+    /// the end of a dry run (UX-U23).
+    pub const FREE_SPACE: u64 = 1 << 7;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

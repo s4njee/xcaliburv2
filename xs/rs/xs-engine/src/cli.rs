@@ -1006,8 +1006,8 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 cli.require_version = Some(RequiredVersion::commit(&text(&value))?);
                 continue;
             }
-            // `plan::run` takes these from a command line before it is parsed.
-            if name == "plan" || name == "apply" {
+            // `plan::run` and `confirm::run` take these from a command line before it is parsed.
+            if matches!(name, "plan" | "apply" | "confirm") {
                 return Err(format!("--{name} works only on a command line of its own"));
             }
             if name == "max-delete" || name == "modify-window" {
@@ -1427,6 +1427,9 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
         || options.list_only
         || as_rsync());
     cli.options.device_numbers = cli.options.devices;
+    // How much a sparse file takes is not known, nor what a device holds.
+    cli.options.free_space =
+        !(cli.verbose < 0 || cli.options.sparse || cli.options.write_devices || cli.options.list_only || as_rsync());
     cli.options.announce_resumed = cli.options.keep_large && cli.verbose >= 0;
     Ok(cli)
 }

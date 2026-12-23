@@ -65,6 +65,12 @@ pub fn reconnecting() {
     watching(true);
 }
 
+/// This process's own copy comes next, after the runs it started ([`reconnecting`]).
+pub fn copying() {
+    RECONNECTING.store(false, Ordering::Relaxed);
+    WATCHING.store(false, Ordering::Relaxed);
+}
+
 /// The run a watch started (`Some(pid)`), or none now.
 pub fn watch_child(pid: Option<u32>) {
     WATCH_CHILD.store(pid.map_or(0, |pid| pid as i32), Ordering::Relaxed);

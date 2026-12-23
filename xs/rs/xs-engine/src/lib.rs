@@ -41,6 +41,7 @@ mod logfile;
 mod memory;
 mod output;
 mod parallel;
+mod confirm;
 mod plan;
 mod perms;
 mod progress;
@@ -242,7 +243,7 @@ const MAGIC: &[u8; 6] = b"XSYNC\x01";
 /// The `extended` feature bits this build has (`feature::EXTENDED`).
 pub(crate) const EXTENDED_SUPPORTED: u64 =
     extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY | extended::KEEP_LARGE
-        | extended::DEVICE_NUMBERS;
+        | extended::DEVICE_NUMBERS | extended::FREE_SPACE;
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
@@ -270,6 +271,14 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     }
     if cli.options.device_numbers {
         wanted |= extended::DEVICE_NUMBERS;
+    }
+    // A copy that shares the source's blocks takes no room to speak of.
+    let shares = || {
+        let (dest, sources) = cli.paths.split_last().expect("a copy has paths");
+        !cli.options.no_clone && sources.iter().any(|source| device::shares_blocks(source.as_ref(), dest.as_ref()))
+    };
+    if push && cli.options.free_space && !(local && shares()) {
+        wanted |= extended::FREE_SPACE;
     }
     wanted
 }
@@ -2668,6 +2677,12 @@ pub fn main() {
             std::process::exit(code);
         }
     }
+    let confirmed = if server_mode { None } else { confirm::run(&args) };
+    let args = match confirmed {
+        None => args.clone(),
+        Some(Ok(rest)) => rest,
+        Some(Err(code)) => std::process::exit(code),
+    };
     let parsed = cli::parse(args.clone());
     if sandbox_requested && parsed.as_ref().is_ok_and(|cli| cli.receiver_sandbox.is_none()) {
         signals::install(server_mode);
@@ -2853,6 +2868,8 @@ usage: xs [options] SRC... DEST
                             files' storage where the filesystem can clone them
       --plan=FILE           save what the copy would do in FILE, and change nothing else
       --apply=FILE          do what the plan in FILE says, unless either side changed since
+      --confirm             say how much would be copied and how much room there is, and
+                            ask before starting
       --reconnect[=N]       when the connection of a remote copy is lost, connect again and
                             go on, giving up after N failures in a row (default 12)
       --memory=SIZE         keep each end's buffers within SIZE, at least 32M
@@ -2942,6 +2959,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(None, "no-clone", "write a local copy's bytes anew, instead of sharing large files' storage where the filesystem can clone them"),
     x_docs::Opt::value(None, "plan", "FILE", "save what the copy would do in FILE, and change nothing else"),
     x_docs::Opt::value(None, "apply", "FILE", "do what the plan in FILE says, unless either side changed since"),
+    x_docs::Opt::flag(None, "confirm", "say how much would be copied and how much room there is, and ask before starting"),
     x_docs::Opt {
         short: None,
         long: Some("reconnect"),

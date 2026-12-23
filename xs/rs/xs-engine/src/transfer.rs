@@ -57,6 +57,12 @@ fn msg_code(frame: &Frame) -> io::Result<Option<i32>> {
         }
         return Ok(Some(message.code as i32));
     }
+    if message.kind == msg_kind::SPACE {
+        if let Ok(needs) = message.text.parse() {
+            crate::progress::space(crate::progress::Space { free: message.code, needs });
+        }
+        return Ok(None);
+    }
     if message.kind == msg_kind::ERROR && !message.text.is_empty() {
         crate::progress::eprint(&format!("xs: {}", message.text));
     }

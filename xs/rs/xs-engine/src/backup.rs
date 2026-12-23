@@ -61,8 +61,8 @@ pub fn run(args: &[OsString]) -> i32 {
         Some("versions") => look("versions", &args[1..]),
         Some("restore") => restore(&args[1..]),
         Some("prune") => prune(&args[1..]),
-        _ if ["--plan", "--apply"].iter().any(|name| take(&mut args.to_vec(), name).is_ok_and(|value| value.is_some())) => {
-            Err(usage("backup does not work with --plan or --apply: -n shows what it would copy"))
+        _ if ["--plan", "--apply", "--confirm"].iter().any(|name| !matches!(take(&mut args.to_vec(), name), Ok(None))) => {
+            Err(usage("backup does not work with --plan, --apply or --confirm: -n shows what it would copy"))
         }
         _ => make(args),
     };

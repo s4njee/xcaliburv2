@@ -1713,6 +1713,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         let entry = &entries[index as usize];
         if entry.kind == T_REG {
             crate::progress::planned(u64::try_from(entry.size).unwrap_or(0));
+            r.takes_room(entry.size, existing_entries[index as usize].as_ref());
         }
     }
     if opts.dry_run {

@@ -28,7 +28,7 @@ const SHOWN: usize = 10;
 const CHANGED: i32 = 25;
 
 /// A message for the user, and the exit code.
-type Failure = (i32, String);
+pub type Failure = (i32, String);
 
 fn usage(text: impl Into<String>) -> Failure {
     (1, text.into())
@@ -164,7 +164,7 @@ fn shown(change: &str) -> String {
 }
 
 /// The options of `args`, with what is to come before the paths, and the paths.
-fn command(args: &[OsString], cli: &Cli, more: &[OsString]) -> Vec<OsString> {
+pub fn command(args: &[OsString], cli: &Cli, more: &[OsString]) -> Vec<OsString> {
     // The parser counts `mirror` as the options it stands for.
     let extra = if cli.mirror { cli::MIRROR_PRESET.len() - 1 } else { 0 };
     let end = cli.rest_at.map_or(args.len(), |at| at - extra);
@@ -177,7 +177,7 @@ fn command(args: &[OsString], cli: &Cli, more: &[OsString]) -> Vec<OsString> {
 }
 
 /// Run this program with `args` and return its exit code and what it prints.
-fn capture(args: &[OsString]) -> Result<(i32, String), Failure> {
+pub fn capture(args: &[OsString]) -> Result<(i32, String), Failure> {
     let failed = |error: std::io::Error| (12, format!("cannot start a run: {}", crate::errors::describe(&error)));
     let mut command = Command::new(std::env::current_exe().map_err(failed)?);
     if let Some(name) = std::env::args_os().next() {
@@ -263,14 +263,14 @@ fn work_out(args: &[OsString], cli: &Cli) -> Result<Outcome, Failure> {
     Ok(outcome)
 }
 
-/// Parse the planned command, and refuse what a plan cannot hold.
-fn usable(args: &[OsString]) -> Result<Cli, Failure> {
+/// Parse the planned command, and refuse what a plan cannot hold. `option` is what asks.
+pub fn usable(args: &[OsString], option: &str) -> Result<Cli, Failure> {
     let cli = cli::parse(args.to_vec()).map_err(|text| usage(crate::with_suggestion(text)))?;
     let options = &cli.options;
     let device = |path: &OsString| path.as_bytes().starts_with(b"/dev/");
     let elsewhere = |path: &OsString| cli::object_url(path) || cli::daemon_address(path);
     let refused = [
-        (cli.server || cli.install.is_some() || cli.upgrade || cli.help || cli.version || options.list_only || cli.paths.len() < 2, "needs a copy: xs --plan=FILE [options] SRC... DEST"),
+        (cli.server || cli.install.is_some() || cli.upgrade || cli.help || cli.version || options.list_only || cli.paths.len() < 2, "needs a copy: SRC... DEST"),
         (crate::download::has_url(&cli.paths) || cli.paths.iter().any(elsewhere), "works between folders here and over ssh"),
         (options.write_devices || cli.paths.iter().any(device), "does not work with devices"),
         (cli.watch, "does not work with --watch"),
@@ -279,7 +279,7 @@ fn usable(args: &[OsString]) -> Result<Cli, Failure> {
         (cli.filter_stdin.is_some() || cli.files_from.as_ref().is_some_and(|file| file == "-"), "cannot read a list from stdin again: save it in a file"),
     ];
     match refused.iter().find(|(refused, _)| *refused) {
-        Some((_, why)) => Err(usage(format!("--plan {why}"))),
+        Some((_, why)) => Err(usage(format!("{option} {why}"))),
         None => Ok(cli),
     }
 }
@@ -374,7 +374,7 @@ fn save(file: &Path, text: &str) -> Result<(), Failure> {
 }
 
 fn make(file: &Path, args: Vec<OsString>) -> Result<i32, Failure> {
-    let cli = usable(&args)?;
+    let cli = usable(&args, "--plan")?;
     // Said before the work, not after it.
     if file.is_dir() {
         return Err(usage(format!("{} is a folder; --plan needs a file", file.display())));
@@ -414,7 +414,7 @@ fn apply(file: &Path) -> Result<i32, Failure> {
     let plan = read(&text).map_err(|why| usage(format!("{}: {why}", file.display())))?;
     std::env::set_current_dir(&plan.cwd)
         .map_err(|error| (3, format!("{}: {}", plan.cwd.to_string_lossy(), crate::errors::describe(&error))))?;
-    let cli = usable(&plan.args)?;
+    let cli = usable(&plan.args, "--apply")?;
     crate::signals::reconnecting();
     let now = work_out(&plan.args, &cli)?;
     let differences = plan.outcome.differences(&now);
@@ -493,8 +493,8 @@ mod tests {
     fn the_command_keeps_its_options_and_paths() {
         let more = words(&["-n"]);
         let args = words(&["-a", "s/", "--exclude", "x", "d", "-v"]);
-        assert_eq!(command(&args, &usable(&args).unwrap(), &more), words(&["-a", "--exclude", "x", "-v", "-n", "--", "s/", "d"]));
+        assert_eq!(command(&args, &usable(&args, "--plan").unwrap(), &more), words(&["-a", "--exclude", "x", "-v", "-n", "--", "s/", "d"]));
         let args = words(&["mirror", "--max-delete=90%", "s/", "--", "d"]);
-        assert_eq!(command(&args, &usable(&args).unwrap(), &more), words(&["mirror", "--max-delete=90%", "-n", "--", "s/", "d"]));
+        assert_eq!(command(&args, &usable(&args, "--plan").unwrap(), &more), words(&["mirror", "--max-delete=90%", "-n", "--", "s/", "d"]));
     }
 }

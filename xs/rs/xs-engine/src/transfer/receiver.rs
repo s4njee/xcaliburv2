@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 use std::ops::Deref;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -267,6 +267,8 @@ struct Receiving<'a> {
     listed_entries: AtomicU64,
     source_has_files: AtomicBool,
     partial_failure: AtomicBool,
+    /// For a client that wants to know whether it all fits (UX-U23).
+    room: Option<Room>,
     /// Names of types this receiver's options leave out (rsync's "skipping non-regular
     /// file"), reported in order once the listing is done.
     skipped: Mutex<Vec<(Vec<u8>, DirectoryCharge)>>,
@@ -534,8 +536,47 @@ impl Receiving<'_> {
         }
     }
 
+    /// A file of `size` bytes is to come where `before` is now: say so once the files so far
+    /// need more than there is.
+    fn takes_room(&self, size: i64, before: Option<&super::file::Stat>) {
+        let Some(room) = &self.room else { return };
+        // -b keeps the old one.
+        let freed = before.filter(|before| before.is_file() && !self.opts.backup).map_or(0, |before| before.len() as i64);
+        let needs = room.needs.fetch_add(size - freed, Ordering::Relaxed) + size - freed;
+        if needs > 0 && needs as u64 > room.free && !room.said.swap(true, Ordering::Relaxed) {
+            self.say_room(room);
+        }
+    }
+
+    fn say_room(&self, room: &Room) {
+        let space = crate::progress::Space { free: room.free, needs: room.needs.load(Ordering::Relaxed).max(0) as u64 };
+        if self.opts.am_server {
+            let message = xs_wire::Message { kind: protocol::msg_kind::SPACE, code: space.free, text: space.needs.to_string() };
+            let _ = self.tx.send(frame_type::MSG, message.encode());
+        } else {
+            crate::progress::space(space);
+        }
+    }
+
     fn failure(&self) -> Option<i32> {
         *self.failed.lock().unwrap()
+    }
+}
+
+/// The room on the destination's disk before anything was written, and how much more than it
+/// holds now the files asked for so far will take.
+struct Room {
+    free: u64,
+    needs: AtomicI64,
+    said: AtomicBool,
+}
+
+impl Room {
+    fn new(opts: &Options, dest: &std::path::Path) -> Option<Room> {
+        let wanted =
+            if opts.am_server { opts.extended & xs_wire::consts::extended::FREE_SPACE != 0 } else { opts.free_space };
+        let free = crate::device::free_space(dest).filter(|_| wanted)?;
+        Some(Room { free, needs: AtomicI64::new(0), said: AtomicBool::new(false) })
     }
 }
 
@@ -784,6 +825,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         listed_entries: AtomicU64::new(0),
         source_has_files: AtomicBool::new(false),
         partial_failure: AtomicBool::new(false),
+        room: Room::new(opts, &dest_path),
         skipped: Mutex::new(Vec::new()),
         lanes: Mutex::new(Lanes::default()),
         data_budgets: (0..=data_in.len()).map(|_| ReceiveBudget::new(sizes.receive_queue)).collect(),
@@ -1129,6 +1171,9 @@ fn receive<R: Read, W: Write + Send + 'static>(
             ));
             write_failed = true;
         }
+    }
+    if let Some(room) = r.room.as_ref().filter(|_| opts.dry_run) {
+        r.say_room(room);
     }
     if ack_enabled {
         let bytes = r.progress_bytes.load(Ordering::Relaxed);

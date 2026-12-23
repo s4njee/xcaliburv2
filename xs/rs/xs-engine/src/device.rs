@@ -24,6 +24,57 @@ fn existing(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The bytes an ordinary user may still write where `path` is or would be created. `None` when
+/// the filesystem does not say.
+pub fn free_space(path: &Path) -> Option<u64> {
+    #[cfg(target_os = "macos")] // whose statvfs counts blocks in 32 bits
+    let (blocks, free, size) = statfs(path).map(|info| (info.f_blocks, info.f_bavail, u64::from(info.f_bsize)))?;
+    #[cfg(not(target_os = "macos"))]
+    let (blocks, free, size) = {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(existing(path)?.as_os_str().as_bytes()).ok()?;
+        // SAFETY: statvfs is plain data that the call fills when it succeeds; the path is a C string.
+        let info = unsafe {
+            let mut info: libc::statvfs = std::mem::zeroed();
+            (libc::statvfs(path.as_ptr(), &mut info) == 0).then_some(info)?
+        };
+        (info.f_blocks, info.f_bavail, info.f_frsize)
+    };
+    (blocks > 0).then(|| free.saturating_mul(size))
+}
+
+/// Whether copying `source` to `dest` is likely to share its blocks: both are on one filesystem
+/// of a kind that can.
+pub fn shares_blocks(source: &Path, dest: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let dev = |path: PathBuf| std::fs::metadata(path).ok().map(|meta| meta.dev());
+    let Some(there) = existing(dest) else { return false };
+    if dev(source.to_path_buf()).is_none_or(|source| Some(source) != dev(there)) {
+        return false;
+    }
+    let Some(info) = statfs(dest) else { return false };
+    #[cfg(target_os = "macos")]
+    {
+        info.f_fstypename.iter().zip(b"apfs\0").all(|(&have, &want)| have as u8 == want)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // btrfs, XFS, bcachefs, ZFS and overlayfs, which may be over one of them.
+        #[allow(clippy::unnecessary_cast)] // f_type is narrower on some systems
+        [0x9123_683e, 0x5846_5342, 0xca45_1a4e, 0x2fc1_2fc1, 0x794c_7630].contains(&(info.f_type as u32))
+    }
+}
+
+fn statfs(path: &Path) -> Option<libc::statfs> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(existing(path)?.as_os_str().as_bytes()).ok()?;
+    // SAFETY: statfs is plain data that the call fills when it succeeds; the path is a C string.
+    unsafe {
+        let mut info: libc::statfs = std::mem::zeroed();
+        (libc::statfs(path.as_ptr(), &mut info) == 0).then_some(info)
+    }
+}
+
 /// Whether `path` (or where it would be created) is on a removable or USB disk, or an SD
 /// card or eMMC, from sysfs. Linux only; false elsewhere and for anything not on a block
 /// device (ZFS, tmpfs, NFS).

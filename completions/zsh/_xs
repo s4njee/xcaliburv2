@@ -57,6 +57,7 @@ _xs() {
 '--safe-links[skip symlinks whose targets leave the transfer root]' \
 '--inplace[update existing regular files in place, preserving hardlinks]' \
 '--no-clone[write a local copy'\''s bytes anew, instead of sharing large files'\'' storage where the filesystem can clone them]' \
+'--confirm[say how much would be copied and how much room there is, and ask before starting]' \
 '--no-atomic[write a large new file under its own name, not under a temporary one until it is whole]' \
 '-z[zstd frames]' \
 '--compress[zstd frames]' \

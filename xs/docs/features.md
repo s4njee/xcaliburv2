@@ -285,6 +285,7 @@ stats the destination in full.
 |---|---|---|---|
 | Named jobs, schedules, history | `xs-rs run`, `xs-rs schedule`, `xs-rs history` | Planned (F17) | Writes systemd timers or launchd plists |
 | Plan, review, apply | `--plan FILE`, `--apply FILE` | Planned (F18) | |
+| Know whether a copy fits | default, `--confirm` | Available | Warns as soon as the files to copy need more room than the destination has, and `-n` prints both figures. `--confirm` works them out first and asks; what does not fit is not started. Not with `-S`, or for a local copy that can share the source's blocks |
 | Look at a copy before it is made | `--plan=FILE`, `--apply=FILE` | Available | Saves what would change; applying does nothing if either side changed since |
 | Go on after a lost connection | `--reconnect[=N]` | Available | Connects again and resumes the cut off file, also when the receiving machine crashed; pausing a run is still planned (F19) |
 | Live dashboard and runtime controls | | Planned (F20) | |
