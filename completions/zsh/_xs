@@ -15,6 +15,14 @@ _xs() {
 
     local context curcontext="$curcontext" state line
     _arguments "${_arguments_options[@]}" : \
+'*--plan=[save what the copy would do in FILE, and change nothing else]:FILE:_default' \
+'*--apply=[do what the plan in FILE says, unless either side changed since]:FILE:_default' \
+'*--skip=[leave out a named set\: junk, caches, build or your own; \`list\` shows them]:SET,...:_default' \
+'*--only=[copy only these paths inside the source, in their places]:PATH,...:_default' \
+'*--newer-than=[copy only files changed since WHEN\: an age such as 7d, or a date]:WHEN:_default' \
+'*--older-than=[copy only files last changed before WHEN]:WHEN:_default' \
+'*--reconnect=[when the connection of a remote copy is lost, connect again and go on, giving up after N failures in a row (default 12)]::N:_default' \
+'*--memory=[keep each end'\''s buffers within SIZE, at least 32M (default\: up to 128M, less when memory is short)]:SIZE:_default' \
 '*-j+[worker threads or connections per download (default 4)]:N:_default' \
 '*--jobs=[worker threads or connections per download (default 4)]:N:_default' \
 '*-e+[remote shell (or \$XSYNC_RSH, \$RSYNC_RSH)]:COMMAND:_default' \
@@ -53,7 +61,14 @@ _xs() {
 '--safe-links[skip symlinks whose targets leave the transfer root]' \
 '--inplace[update existing regular files in place, preserving hardlinks]' \
 '--no-clone[write a local copy'\''s bytes anew, instead of sharing large files'\'' storage where the filesystem can clone them]' \
+'--no-mkpath[stop if the destination'\''s parent folder is missing, rather than create it and say so]' \
+'--gitignore[leave out what the source'\''s .gitignore files name, in each folder as git does]' \
+'--no-git-dir[leave out .git too]' \
+'--eject[unmount the destination'\''s removable disk after a copy without errors]' \
+'--no-defaults[ignore ~/.config/xsync/config and \$XSYNC_OPTS, whose options go before the command line'\''s]' \
+'--confirm[say how much would be copied and how much room there is, and ask before starting]' \
 '--no-atomic[write a large new file under its own name, not under a temporary one until it is whole]' \
+'--trash[move files that are replaced or deleted into DST/.xs-trash, from where xs undo or xs trash puts them back]' \
 '-z[zstd frames]' \
 '--compress[zstd frames]' \
 '--no-auto-compress[pushing without -z, never compress (by default a pushing client compresses while the link is slower than compression)]' \

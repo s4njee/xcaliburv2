@@ -5,8 +5,18 @@
 //! active: that is what lets a rerun resume it. (A run whose units all settle cleanly completes,
 //! and the next invocation starts a new one.)
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
+
+/// Stands in for avifenc and avifdec, which a CI machine may not have. Without them the worker is
+/// turned away, and a run in which that comes before the archive's own failure exits 3, not 1.
+const FAKE_TOOL: &str = r#"#!/bin/sh
+case "$1" in -V|--version) echo "Version: 1.0.0"; exit 0 ;; esac
+for a; do in="$out"; out="$a"; done
+[ -f "$in" ] && cp "$in" "$out"
+printf ' * Bit Depth : 10\n * Format    : YUV444\n'
+"#;
 
 struct Env {
     dir: tempfile::TempDir,
@@ -20,10 +30,15 @@ impl Env {
         std::fs::write(env.config(), "[[worker]]\nname = \"local\"\nkind = \"local\"\n").unwrap();
         std::fs::create_dir(env.path().join("library")).unwrap();
         std::fs::write(env.path().join("library/broken.cbz"), "not a zip").unwrap();
+        std::fs::write(env.tool(), FAKE_TOOL).unwrap();
+        std::fs::set_permissions(env.tool(), std::fs::Permissions::from_mode(0o755)).unwrap();
         env
     }
     fn path(&self) -> &Path {
         self.dir.path()
+    }
+    fn tool(&self) -> std::path::PathBuf {
+        self.path().join("fake-tool")
     }
     fn config(&self) -> std::path::PathBuf {
         self.path().join("xdis.toml")
@@ -34,6 +49,8 @@ impl Env {
             .current_dir(self.path())
             .env("XDIS_CONFIG", self.config())
             .env("XDIS_DB", self.path().join("state/xdis.db"))
+            .env("XDIS_TOOL_AVIFENC", self.tool())
+            .env("XDIS_TOOL_AVIFDEC", self.tool())
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_STATE_HOME")
             .output()

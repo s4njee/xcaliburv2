@@ -117,6 +117,9 @@ pub fn walk(sources: &[OsString], opts: &Options, emit: &mut dyn FnMut(Event) ->
     while let Some(frame) = stack.last_mut() {
         if !frame.files_done {
             for entry in frame.entries.iter().filter(|entry| entry.meta.kind != T_DIR) {
+                if entry.meta.kind == T_REG && opts.skips_age(entry.meta.attrs.mtime) {
+                    continue;
+                }
                 let meta = &entry.meta;
                 let path = scan::join_rel(&frame.rel, &meta.name);
                 emit(Event::Item(item(opts, path, meta.kind, &meta.attrs, meta.size, meta.link.clone(), &entry.path)))?;

@@ -127,6 +127,11 @@ pub mod msg_kind {
     /// xs only, with `extended::ERROR_RECORDS`: one failure, with the side, the file and
     /// its errno (`ErrorRecord`), for the client's `error` event. Not printed by the server.
     pub const RECORD: u8 = 3;
+    /// xs only, with `extended::FREE_SPACE`: the code is the bytes free where the receiver
+    /// writes, the text, in decimal, how many more than now the copy so far would take.
+    pub const SPACE: u8 = 4;
+    /// xs only, with `extended::FIT_DISK`: the receiver's removable disk has everything.
+    pub const SYNCED: u8 = 5;
 }
 
 /// Feature bits (`PF_*`). The negotiated set is what both sides advertise.
@@ -262,6 +267,35 @@ pub mod extended {
     pub const LOCAL_COPY: u64 = 1 << 2;
     /// `--no-atomic`: a receiving far end writes a new file under its own name.
     pub const DIRECT_NEW: u64 = 1 << 3;
+    /// `--memory`: the client's word is followed by the bytes the far end may use, a var
+    /// (HW-H9.1).
+    pub const MEMORY: u64 = 1 << 4;
+    /// The receiver keeps the start of a large file whose copy stops, without being asked
+    /// (UX-U30), so NEED offers resume prefixes as with `--partial`.
+    pub const KEEP_LARGE: u64 = 1 << 5;
+    /// A device's number is sent as its major times 2^32 plus its minor, not as the sending
+    /// system's 32-bit `dev_t` (P2-5).
+    pub const DEVICE_NUMBERS: u64 = 1 << 6;
+    /// The receiver sends `msg_kind::SPACE` once it asks for more than its disk has free, and at
+    /// the end of a dry run (UX-U23).
+    pub const FREE_SPACE: u64 = 1 << 7;
+    /// The receiver makes the destination's missing parents, and says which (UX-U3).
+    pub const MAKE_PARENTS: u64 = 1 << 8;
+    /// The receiver leaves out what a FAT or exFAT disk cannot keep, and says when a
+    /// removable disk has everything (UX-U14, UX-U15).
+    pub const FIT_DISK: u64 = 1 << 9;
+    /// The filter rule `:g .gitignore`: each directory's file, read as git reads it (UX-U35).
+    pub const GITIGNORE: u64 = 1 << 10;
+    /// `--newer-than` and `--older-than` (UX-U38). The client's word is followed by the first
+    /// mtime the receiver takes and the first after it that it does not, two svars.
+    pub const AGE: u64 = 1 << 11;
+    /// `--trash`: the receiver moves what it replaces or deletes into the destination's trash
+    /// folder. The client's word is followed by which run this is, a str (UX-U7).
+    pub const TRASH: u64 = 1 << 16;
+    /// The second pass of `xs mv`: the receiver writes no data, but compares and syncs what it
+    /// has, and only then says which sources, folders included, may go (UX-U8). Followed by
+    /// which run this is, as TRASH is.
+    pub const VERIFY: u64 = 1 << 17;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

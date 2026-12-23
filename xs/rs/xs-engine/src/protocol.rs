@@ -263,7 +263,9 @@ pub struct EntryMeta {
     pub attrs: Attrs,
     pub size: i64,
     pub link: Vec<u8>,
-    pub rdev: u32,
+    /// A device's number ([`ffi::device_number`]); of a directory, 1 for a mount point that -x
+    /// does not descend into.
+    pub rdev: u64,
     /// The sender's source path, carried by every entry when `PF_OUTPUT` is negotiated. Only
     /// a receiver fills it (from the wire): a sender encodes `SourceEntry::path` instead, so it
     /// does not hold every path in the tree twice more.
@@ -323,7 +325,8 @@ pub fn put_entry(e: &mut Encoder, entry: &EntryMeta, source: &[u8], opts: &Optio
             e.str(&entry.link);
         }
         T_CHR | T_BLK => {
-            e.var(entry.rdev as u64);
+            let portable = opts.extended & xs_wire::consts::extended::DEVICE_NUMBERS != 0;
+            e.var(if portable { entry.rdev } else { u64::from(crate::ffi::raw_device(entry.rdev) as u32) });
         }
         _ => {}
     }
@@ -364,7 +367,7 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
     let mut attrs = Attrs { mode, uid, gid, mtime, mtime_ns, atime, size: 0, ..Attrs::default() };
     let mut size = 0i64;
     let mut link = Vec::new();
-    let mut rdev = 0u32;
+    let mut rdev = 0u64;
     let mut selected = false;
     let mut sum = [0u64; 2];
     match kind {
@@ -375,7 +378,7 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
             }
         }
         T_DIR => {
-            rdev = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("directory rdev"))?;
+            rdev = d.var().map_err(decode_err)?;
             if features & (feature::RELATIVE | feature::FILES_FROM) != 0 {
                 let flag = d.byte().map_err(decode_err)?;
                 if flag > 1 {
@@ -391,7 +394,11 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
             }
         }
         T_CHR | T_BLK => {
-            rdev = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("device rdev"))?;
+            rdev = d.var().map_err(decode_err)?;
+            if opts.extended & xs_wire::consts::extended::DEVICE_NUMBERS == 0 {
+                let raw = u32::try_from(rdev).map_err(|_| io_err("device rdev"))?;
+                rdev = crate::ffi::device_number(u64::from(raw));
+            }
         }
         _ => {}
     }
@@ -677,6 +684,34 @@ pub struct Options {
     pub no_clone: bool,
     /// `--no-atomic`: the receiver writes a new file under its own name, not a temporary one.
     pub direct_new: bool,
+    /// `--newer-than` and `--older-than`: files changed from the first moment on and before the
+    /// second.
+    pub age: Option<(i64, i64)>,
+    /// Keep the start of a large file whose copy stops (UX-U30): what a client asks for when
+    /// its options say nothing of such files. `keeps_large` is whether both ends do.
+    pub keep_large: bool,
+    /// The client wants device numbers sent as major and minor; agreed in `extended`.
+    pub device_numbers: bool,
+    /// The client wants the destination's missing parents made, and to be told (UX-U3).
+    pub make_parents: bool,
+    /// The client wants a copy to fit the destination's disk (`extended::FIT_DISK`).
+    pub fit_disk: bool,
+    /// The receiver's: the destination is on such a disk.
+    pub plain_disk: Option<crate::device::Plain>,
+    /// The client says when a copy will not fit (UX-U23).
+    pub free_space: bool,
+    /// Say which files go on from where an earlier run stopped.
+    pub announce_resumed: bool,
+    /// `--memory`: what this end's buffers may take, in bytes (`memory`). 0 is for it to choose.
+    pub memory: u64,
+    /// `--trash`: which run this is, for the receiver to name its folder by.
+    pub trash_request: Option<crate::trash::run::Request>,
+    /// Set by the receiver: where what it replaces and deletes goes, with `backup` on.
+    pub trash: Option<std::sync::Arc<crate::trash::run::Trash>>,
+    /// The second pass of `xs mv` (`extended::VERIFY`), with `dry_run`, `checksum` and
+    /// `remove_source`: the receiver writes nothing, and the sender removes what it confirms.
+    /// The run's name is also that of the file that shows both ends to be the same folder.
+    pub verify: Option<crate::trash::run::Request>,
     /// The `extended` feature bits both ends have (`feature::EXTENDED`).
     pub extended: u64,
     /// `--ignore-errors`: delete even after the sender reported an I/O error.
@@ -803,6 +838,18 @@ impl Default for Options {
             refuse_unrelated: false,
             no_clone: false,
             direct_new: false,
+            age: None,
+            keep_large: false,
+            device_numbers: false,
+            make_parents: false,
+            fit_disk: false,
+            plain_disk: None,
+            free_space: false,
+            announce_resumed: false,
+            memory: 0,
+            trash_request: None,
+            trash: None,
+            verify: None,
             extended: 0,
             ignore_errors: false,
             journal: false,
@@ -815,14 +862,68 @@ impl Default for Options {
     }
 }
 
+/// The smallest file whose start is kept without being asked for (UX-U30), the least of it worth
+/// keeping, and the directory beside the file where it waits.
+pub(crate) const KEEP_LARGE_FILE: i64 = 64 << 20;
+const KEEP_LARGE_START: i64 = 8 << 20;
+pub(crate) const KEEP_LARGE_DIR: &[u8] = b".xs-partial";
+
 impl Options {
+    /// Whether the destination gets owners: `-o` alone says only that they are sent.
+    pub fn sets_owner(&self) -> bool {
+        self.owner && self.plain_disk.is_none()
+    }
+
+    pub fn sets_group(&self) -> bool {
+        self.group && self.plain_disk.is_none()
+    }
+
+    /// Large files are kept because both ends do so by default, not by an option.
+    pub(crate) fn keeps_large(&self) -> bool {
+        self.extended & xs_wire::consts::extended::KEEP_LARGE != 0
+    }
+
+    /// Whether the start of a file of `total` bytes is kept when its copy stops.
+    pub(crate) fn keeps(&self, total: i64) -> bool {
+        self.partial || (self.keeps_large() && total >= KEEP_LARGE_FILE)
+    }
+
+    /// The least worth keeping of such a file.
+    pub(crate) fn least_kept(&self) -> i64 {
+        if self.partial { 1 } else { KEEP_LARGE_START }
+    }
+
+    /// Where interrupted files wait: `--partial-dir`, or the default's.
+    pub(crate) fn kept_in(&self) -> Option<&[u8]> {
+        self.partial_dir.as_deref().or((!self.partial && self.keeps_large()).then_some(KEEP_LARGE_DIR))
+    }
+
+    /// Whether NEED and the data records carry resume prefixes, where both ends can.
+    pub(crate) fn resumes(&self) -> bool {
+        self.partial || self.append != 0 || self.keeps_large()
+    }
+
+    /// Say that `name` goes on after its first `bytes`, on the end that has the terminal.
+    pub(crate) fn resumed(&self, name: &[u8], bytes: i64) {
+        if self.announce_resumed && !self.am_server && !crate::progress::json() {
+            let name = String::from_utf8_lossy(&crate::output::escape_name(name, self.raw_names)).into_owned();
+            let size = crate::output::fmt_size(bytes.max(0) as u64);
+            crate::progress::eprint(&format!("xs: resuming {name} ({size} already sent)"));
+        }
+    }
+
     pub(crate) fn preserve_mtime(&self, kind: u8) -> bool {
         self.times && !(kind == T_DIR && self.omit_dir_times || kind == T_LNK && self.omit_link_times)
     }
 
+    /// `--newer-than` and `--older-than`.
+    pub(crate) fn skips_age(&self, mtime: i64) -> bool {
+        self.age.is_some_and(|(from, before)| mtime < from || mtime >= before)
+    }
+
     /// Transfer rules leave the filename in the directory list, including for `--delete`.
-    pub(crate) fn skips_file_size(&self, size: i64) -> bool {
-        (self.max_size > 0 && size > self.max_size) || (self.min_size > 0 && size < self.min_size)
+    pub(crate) fn skips_file(&self, size: i64, mtime: i64) -> bool {
+        self.skips_age(mtime) || (self.max_size > 0 && size > self.max_size) || (self.min_size > 0 && size < self.min_size)
     }
 
     /// The C++ receiver maps names only for `-o`/`-g` and not `--numeric-ids`.
