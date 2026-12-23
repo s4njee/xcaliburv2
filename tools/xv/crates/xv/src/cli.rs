@@ -101,6 +101,9 @@ pub struct ViewArgs {
     /// Send no keyboard or mouse input.
     #[arg(long)]
     pub view_only: bool,
+    /// Use an invitation from `xv server invite`: asks for its PIN.
+    #[arg(long)]
+    pub invited: bool,
     /// Start fullscreen (Ctrl+Alt+Shift+F toggles).
     #[arg(long)]
     pub fullscreen: bool,
@@ -263,6 +266,41 @@ pub enum Command {
         no_audio: bool,
         #[command(flatten)]
         source: SourceArgs,
+    },
+    /// Copy files or folders into a host's shared folder, which is its Downloads unless set.
+    #[command(
+        after_help = "Examples:\n  xv cp notes.txt desk:              into the shared folder\n  xv cp notes.txt desk:old.txt       under another name\n  xv cp a.txt b.txt desk:work/       into a folder there\n\nA file that is there already is never replaced. The device needs the files\npermission: on the server, `xv server allow DEVICE files`."
+    )]
+    Cp {
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<std::ffi::OsString>,
+        /// Where to: a host, a colon and a path in its shared folder.
+        #[arg(required = true, value_name = "HOST:PATH")]
+        to: String,
+    },
+    /// List a host's shared folder.
+    #[command(after_help = "Examples:\n  xv ls desk:\n  xv ls desk:~/Downloads/work --json")]
+    Ls {
+        #[arg(value_name = "HOST:PATH")]
+        from: String,
+        /// One JSON object per entry.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Copy a file or folder from a host's shared folder to this computer.
+    #[command(after_help = "Examples:\n  xv get desk:report.pdf\n  xv get desk:work ~/Desktop")]
+    Get {
+        #[arg(value_name = "HOST:PATH")]
+        from: String,
+        /// The folder to save it in.
+        #[arg(default_value = ".")]
+        directory: PathBuf,
+    },
+    /// Open a web address in a host's browser. Needs `xv server allow DEVICE open` there.
+    Open {
+        host: String,
+        #[arg(value_name = "URL")]
+        url: String,
     },
     /// List the launchable apps announced by a server.
     Apps {
@@ -435,6 +473,21 @@ pub enum ServerAction {
     },
     /// Refuse the waiting pairing request.
     Refuse,
+    /// Make a one-time PIN that lets one guest watch for a while without pairing.
+    #[command(
+        after_help = "Examples:\n  xv server invite --for 30m\n  xv server invite --cancel\n\nThe guest runs `xv HOST --invited` and types the PIN. A guest can only watch."
+    )]
+    Invite {
+        /// How long the guest may stay, from now, for example 30m or 1h.
+        #[arg(long = "for", value_name = "TIME", value_parser = parse_duration, default_value = "1h")]
+        length: std::time::Duration,
+        /// Guests can only watch, so this is always so.
+        #[arg(long)]
+        view_only: bool,
+        /// Withdraw the invitation, and end its guest's session.
+        #[arg(long, conflicts_with_all = ["length", "view_only"])]
+        cancel: bool,
+    },
     /// The running server: ports, viewer, waiting requests.
     Status {
         #[arg(long)]
@@ -445,7 +498,7 @@ pub enum ServerAction {
         #[arg(long)]
         json: bool,
     },
-    /// Let a device do more: view, control, gamepad, audio, clipboard, files, chat, apps, wake, curtain or all.
+    /// Let a device do more: view, control, gamepad, audio, clipboard, files, open, chat, apps, wake, curtain or all.
     Allow {
         /// Device id (from `devices`), fingerprint prefix or name.
         device: String,

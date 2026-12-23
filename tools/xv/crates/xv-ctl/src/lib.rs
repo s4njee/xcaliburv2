@@ -23,6 +23,12 @@ pub enum Request {
     },
     /// Refuse the waiting pairing request.
     Refuse,
+    /// Make a PIN that lets one guest watch for this long.
+    Invite {
+        seconds: u64,
+    },
+    /// Withdraw the invitation and end its guest's session.
+    CancelInvite,
     Devices,
     /// Allow (or deny) permissions for a paired device, by id prefix or name.
     Grant {

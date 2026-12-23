@@ -300,6 +300,7 @@ xv HOST                   view and control HOST: an address, host:port, saved na
   --scaling fit|fill|actual   how the picture fits the window
   --display N|all         which of the server's displays to show
   --displays match        recreate the viewer's monitors on a KDE server
+  --invited               use an invitation from `xv server invite`; asks for its PIN
   --no-audio              do not request audio
   --via ADDR|IFACE        connect only through this address or local interface
   --audio-device NAME     play sound on this output device; `list` shows them
@@ -310,10 +311,15 @@ xv server                 share this desktop until Ctrl+C
   --name NAME  --port N  --view-only  --no-audio  --no-advertise  --once
 xv server pair 4821       approve the viewer showing 4821
 xv server devices         paired viewers and what each may do
-xv server allow|deny DEVICE view|control|gamepad|audio|clipboard|files|apps|wake|curtain|all
+xv server allow|deny DEVICE view|control|gamepad|audio|clipboard|files|open|apps|wake|curtain|all
+xv server invite --for 1h  a one-time PIN for a guest, who may only watch; --cancel ends it
 xv server revoke|kick|status|stop
 xv server log [DEVICE]    who connected in the last 90 days and what they did; --json
 
+xv cp FILE... HOST:PATH   copy into the host's shared folder (Downloads unless set)
+xv ls HOST:PATH           list it; --json
+xv get HOST:PATH [DIR]    copy from it
+xv open HOST URL          open a web address in the host's browser
 xv send HOST PATH...     offer files or folders for the host to approve
 xv recv HOST [DIR]       receive the host's offer (defaults to Downloads)
 xv server files status   show file offers and transfer IDs
@@ -417,7 +423,23 @@ disable it, set `lock_on_leave` to `true` or `false` in the host's
 macOS, the server needs Accessibility permission to send the Lock Screen
 shortcut.
 
-File commands open a new desktop session without a viewer window. Close an existing
+A device with the `files` permission shares one folder with the server: its Downloads, or
+`files_folder` in the server's `[server]` configuration. Drop files on the viewer window to
+put them there, or use `xv cp`, `xv ls` and `xv get` from a script. Nobody at the server is
+asked about each file, nothing outside the folder can be named, and nothing in it is
+replaced: `xv cp` refuses a name that is taken, and a dropped file gets a number. A device
+that had `files` before this existed needs `xv server allow DEVICE files` once more. Dropping
+files does not work in a Wayland window.
+
+`xv open HOST URL` needs its own permission, `xv server allow DEVICE open`. Only `http` and
+`https` addresses open, and the server's terminal and `xv server log` show each one.
+
+`xv server invite --for 1h` prints a PIN for someone you are helping. They run
+`xv HOST --invited` and type it. The first computer to use the PIN can watch, and come back,
+until the time is up. It is never saved as a device and cannot control anything. The PIN has
+four digits, so an invitation takes no more than three attempts.
+
+File commands and `xv open` open a new desktop session without a viewer window. Close an existing
 viewer session first to free the server. Grant a paired
 viewer access with `xv server allow DEVICE files`. For an upload, run
 `xv send HOST PATH` on the viewer, then use `xv server files status` and

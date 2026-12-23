@@ -53,6 +53,8 @@ pub struct Options {
     pub display_scale: Option<f32>,
     pub app: Option<String>,
     pub view_only: bool,
+    /// Came with an invitation, whose PIN to ask for (BL-312).
+    pub invited: bool,
     pub audio: bool,
     pub audio_device: Option<String>,
     pub fullscreen: bool,
@@ -155,6 +157,7 @@ impl Options {
             display_scale: None,
             app: None,
             view_only: flags.view_only || defaults.view_only.unwrap_or(false),
+            invited: flags.invited,
             audio: !flags.no_audio && defaults.audio.unwrap_or(true),
             audio_device: flags.audio_device.clone().or(defaults.audio_device),
             fullscreen: flags.fullscreen || defaults.fullscreen.unwrap_or(false),
@@ -929,7 +932,11 @@ fn connect_to(
 ) -> Result<(Client, Welcome, reconnect::Connection)> {
     let connect_opts = ConnectOptions {
         host: target.address.clone(),
-        client_name: crate::this_computer(),
+        client_name: if opts.invited {
+            format!("{}{}", crate::this_computer(), crate::invites::MARK)
+        } else {
+            crate::this_computer()
+        },
         data_dir: viewer_dir.to_path_buf(),
         caps: caps(opts),
     };
@@ -954,13 +961,12 @@ fn connect_to(
     .map_err(|e| connect_error(e, target, &Hosts::load(viewer_dir)))?;
     if !welcome.paired {
         // Paired, or let in as a guest: either way the session goes on over this connection.
-        pair(
-            &client,
-            &welcome,
-            ticket.map(|t| t.pin.as_str()),
-            opts.pair_timeout,
-            say,
-        )?;
+        let known = match ticket {
+            Some(ticket) => Some((ticket.pin.clone(), Known::Ssh)),
+            None if opts.invited => Some((invitation_pin()?, Known::Invitation)),
+            None => None,
+        };
+        pair(&client, &welcome, known, opts.pair_timeout, say)?;
     }
     let mut hosts = Hosts::load(viewer_dir);
     match &route {
@@ -1022,17 +1028,36 @@ pub enum FileExchange {
     Receive(PathBuf),
 }
 
-/// Open a desktop session for the transfer without a viewer window or input.
-pub fn exchange_files(
+/// Prints how a transfer is going, every tenth of the way.
+pub(crate) fn transfer_progress<'a>(say: &'a dyn Fn(String)) -> impl Fn(u8, u64, u64) -> bool + 'a {
+    let last = std::cell::Cell::new(None);
+    move |phase: u8, done: u64, total: u64| {
+        if crate::signal::stopping() {
+            return false;
+        }
+        let step = done.saturating_mul(100).checked_div(total).unwrap_or(100);
+        let previous = last.get();
+        if previous.is_none_or(|(old_phase, old_step)| {
+            old_phase != phase || step >= old_step + 10 || (step == 100 && step != old_step)
+        }) {
+            last.set(Some((phase, step)));
+            if phase == xv_viewer::core::FILE_WAITING_FOR_HOST {
+                say("Waiting for the host to approve the destination.".into());
+            } else {
+                say(format!("{done}/{total} bytes"));
+            }
+        }
+        true
+    }
+}
+
+/// Runs `body` in a desktop session of its own, without a window or input, and ends the session.
+pub(crate) fn brief_session<T>(
     paths: &Paths,
     host: &str,
     opts: &Options,
-    exchange: FileExchange,
-) -> Result<()> {
-    use std::cell::Cell;
-    use streetlight_proto::transfer::{Direction, FILE_TRANSFER};
-    use xv_viewer::core::FILE_WAITING_FOR_HOST;
-
+    body: impl FnOnce(&Client, u64, &dyn Fn(String)) -> Result<T>,
+) -> Result<T> {
     let say = |text: String| {
         if !opts.quiet {
             eprintln!("{text}");
@@ -1050,15 +1075,7 @@ pub fn exchange_files(
         ..Options::default()
     };
     crate::signal::install();
-    let (client, welcome, connection) =
-        connect_to(&target, &viewer_dir, routes, &options, None, &say)?;
-    anyhow::ensure!(
-        welcome
-            .capabilities
-            .as_ref()
-            .is_some_and(|caps| caps.extensions.contains(&FILE_TRANSFER)),
-        "host does not support file transfer"
-    );
+    let (client, _, connection) = connect_to(&target, &viewer_dir, routes, &options, None, &say)?;
     client.set_local_input_enabled(false);
     let mut request = client.compatible_request(build_request(&options)?, &caps(&options));
     if connection.tunnel.is_some() {
@@ -1068,26 +1085,30 @@ pub fn exchange_files(
         .start(request, Counter::default())
         .map_err(start_error)?;
     let epoch = u64::from_le_bytes(info.token[..8].try_into().unwrap()).max(1);
-    let last = Cell::new(None);
-    let progress = |phase: u8, done: u64, total: u64| {
-        if crate::signal::stopping() {
-            return false;
-        }
-        let step = done.saturating_mul(100).checked_div(total).unwrap_or(100);
-        let previous = last.get();
-        if previous.is_none_or(|(old_phase, old_step)| {
-            old_phase != phase || step >= old_step + 10 || (step == 100 && step != old_step)
-        }) {
-            last.set(Some((phase, step)));
-            if phase == FILE_WAITING_FOR_HOST {
-                say("Waiting for the host to approve the destination.".into());
-            } else {
-                say(format!("{done}/{total} bytes"));
-            }
-        }
-        true
-    };
-    let result = (|| {
+    let result = body(&client, epoch, &say);
+    if result.is_ok() {
+        // Time for the host to note how the transfer ended before its session does (BL-311).
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    client.stop();
+    client.disconnect();
+    result
+}
+
+/// `xv send` and `xv recv`: the person at the host approves or offers each file.
+pub fn exchange_files(
+    paths: &Paths,
+    host: &str,
+    opts: &Options,
+    exchange: FileExchange,
+) -> Result<()> {
+    use streetlight_proto::transfer::Direction;
+
+    brief_session(paths, host, opts, |client, epoch, say| {
+        anyhow::ensure!(
+            client.supports_file_transfer(),
+            "host does not support file transfer"
+        );
         let direction = match &exchange {
             FileExchange::Send(_) => Direction::ToHost,
             FileExchange::Receive(_) => Direction::ToViewer,
@@ -1101,10 +1122,9 @@ pub fn exchange_files(
         match exchange {
             FileExchange::Send(sources) => {
                 for source in sources {
-                    last.set(None);
                     let source = std::path::absolute(source)?;
                     say(format!("Offering {}", source.display()));
-                    client.send_file_at(epoch, &source, &progress)?;
+                    client.send_file_at(epoch, &source, &transfer_progress(say))?;
                     say(format!("Sent {}", source.display()));
                 }
             }
@@ -1121,7 +1141,7 @@ pub fn exchange_files(
                     std::thread::sleep(Duration::from_millis(200));
                 };
                 say(format!("Receiving {:?}", offer.manifest.name));
-                client.receive_file_at(epoch, &offer, &directory, &progress)?;
+                client.receive_file_at(epoch, &offer, &directory, &transfer_progress(say))?;
                 say(format!(
                     "Saved to {}",
                     directory.join(&offer.manifest.name).display()
@@ -1129,14 +1149,7 @@ pub fn exchange_files(
             }
         }
         Ok(())
-    })();
-    if result.is_ok() {
-        // Time for the host to note how the transfer ended before its session does (BL-311).
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    client.stop();
-    client.disconnect();
-    result
+    })
 }
 
 pub fn list_apps(paths: &Paths, host: &str, opts: &Options, json: bool) -> Result<()> {
@@ -1720,17 +1733,43 @@ fn count(session: Session, opts: &Options, say: &dyn Fn(String)) -> Result<()> {
     outcome
 }
 
+/// Where a PIN that this viewer did not make itself came from.
+enum Known {
+    Ssh,
+    Invitation,
+}
+
+/// Asked for rather than taken as an argument, which other users of this computer could see.
+fn invitation_pin() -> Result<String> {
+    eprint!("PIN from the invitation: ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let pin = line.trim();
+    if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(fail(Code::Usage, "an invitation's PIN has 4 digits"));
+    }
+    Ok(pin.into())
+}
+
 fn pair(
     client: &Client,
     welcome: &Welcome,
-    preset: Option<&str>,
+    preset: Option<(String, Known)>,
     timeout: Duration,
     say: &impl Fn(String),
 ) -> Result<()> {
+    let invited = matches!(preset, Some((_, Known::Invitation)));
     let pin = match preset {
-        Some(pin) => {
+        Some((pin, Known::Ssh)) => {
             say(format!("pairing with \"{}\" over ssh…", welcome.host_name));
-            pin.to_string()
+            pin
+        }
+        Some((pin, Known::Invitation)) => {
+            say(format!(
+                "using the invitation to \"{}\"…",
+                welcome.host_name
+            ));
+            pin
         }
         None => {
             let pin = xv_viewer::core::random_pin();
@@ -1763,10 +1802,21 @@ fn pair(
     let refused = |m: String| Err(fail(Code::PairingRefused, m));
     match outcome {
         Some(Ok(PairOutcome::Paired)) => {
-            say("paired".into());
+            say(if invited {
+                "let in as a guest"
+            } else {
+                "paired"
+            }
+            .into());
             Ok(())
         }
+        Some(Ok(PairOutcome::Refused)) if invited => {
+            refused("the invitation is not open; ask for a new one".into())
+        }
         Some(Ok(PairOutcome::Refused)) => refused("the server refused to pair".into()),
+        Some(Ok(PairOutcome::WrongPin)) if invited => {
+            refused("that is not the invitation's PIN".into())
+        }
         Some(Ok(PairOutcome::WrongPin)) => refused(format!(
             "the PIN typed on the server was not {pin}; not paired"
         )),

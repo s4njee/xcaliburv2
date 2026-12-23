@@ -528,6 +528,10 @@ As a user, `xv cp`, `xv ls HOST:~/Downloads` and `xv get HOST:PATH` work from a 
 opening a window.
 - **Done when:** they reuse the device's `files` grant. Folders use xs-rs for large trees (plan.md
   "v2 and later").
+- **Status (2026-12-23) · Built and tested on loopback, except large trees.** They reach only the
+  server's shared folder, Downloads by default, not the whole disk. A folder can hold at most 256
+  entries, Streetlight's limit; xs-rs is not used yet. Like `xv send`, they need the server to be
+  free of other viewers.
 
 **W3.3 · A shared drop folder.**
 As a user, anything I put in `~/xv/HOST/` appears in that machine's `~/xv/VIEWER/`, and the

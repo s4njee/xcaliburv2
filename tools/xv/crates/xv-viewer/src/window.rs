@@ -68,6 +68,7 @@ pub(crate) struct App<'a> {
     overlay: Overlay,
     decoder: String,
     typing: Typing,
+    drops: crate::drops::Drops,
     /// The clipboard's text on its way here, to type.
     to_type: Option<mpsc::Receiver<Option<String>>>,
     pointer: Pointer,
@@ -159,6 +160,7 @@ impl<'a> App<'a> {
             overlay: Overlay::default(),
             decoder: String::new(),
             typing: Typing::default(),
+            drops: Default::default(),
             to_type: None,
             pointer,
             keyboard_grab: None,
@@ -960,8 +962,12 @@ impl<'a> App<'a> {
     }
 
     fn drain_reports(&mut self) {
-        if let Some(text) = self.link.take_notice() {
-            self.tell(&text);
+        if let Some((text, progress)) = self.link.take_notice() {
+            if progress {
+                self.overlay.say(&text);
+            } else {
+                self.tell(&text);
+            }
         }
         while let Ok(report) = self.reports.try_recv() {
             match report {
@@ -1200,6 +1206,7 @@ impl ApplicationHandler<Wake> for App<'_> {
                 surface.window.request_redraw();
             }
             WindowEvent::RedrawRequested => self.redraw(index),
+            WindowEvent::DroppedFile(path) => self.drops.send(&self.link, path),
             WindowEvent::Focused(focused) => {
                 if focused {
                     if self.focused.is_some_and(|previous| previous != id) {

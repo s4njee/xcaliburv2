@@ -419,6 +419,9 @@ As a viewer, dragging files onto the window sends them to the remote desktop.
 - **Done when:** drag and drop onto the window uses plan.md XV-1002, lands in the remote Downloads
   folder (configurable), shows progress in the overlay, and `xv cp FILE HOST:PATH` does the same
   from a script.
+- **Status (2026-12-23) · Built, not tried with a real drop.** Tests cover `xv cp` and the
+  folder's limits, but not the window. winit reports no dropped files on Wayland, so there only
+  `xv cp` works. The folder is `files_folder` in `[server]`.
 
 ### BL-210 · A status overlay instead of the terminal
 As a viewer, I can glance at connection quality without a terminal.
@@ -507,6 +510,8 @@ As a user, `xv shot HOST out.png` and `xv record HOST --for 30s out.mp4` capture
 As a user, `xv open HOST https://…` opens a link in the remote machine's browser.
 - **Done when:** behind its own per-device grant (off by default); URLs only, then files sent with
   BL-209; the server shows what was opened.
+- **Status (2026-12-23) · URLs built; opening files is not.** The grant is `open`. Tests check the
+  grant and the addresses, but no real browser was started.
 
 ### BL-308 · Pointer and latency that feel local
 As a viewer, the pointer and typing feel like the local machine.
@@ -540,6 +545,8 @@ good.
 - **Done when:** `xv server invite --for 1h --view-only` prints a one-time PIN and expiry; the guest
   connects with it; access ends on time and the guest is not saved as a device. Extends plan.md
   XV-303.
+- **Status (2026-12-23) · Built and tested on loopback.** Guests can only watch, with or without
+  `--view-only`, because Streetlight gives a guest nothing else.
 
 ---
 

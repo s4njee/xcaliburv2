@@ -707,6 +707,146 @@ fn exchanges_selected_files_and_folders_with_host_approval() {
     assert!(server.wait_exit(Duration::from_secs(5)).success());
 }
 
+#[test]
+fn an_invited_guest_watches_until_time_runs_out() {
+    let server_dir = tempfile::tempdir().unwrap();
+    let viewer_dir = tempfile::tempdir().unwrap();
+    let port = free_port_pair();
+    let address = format!("127.0.0.1:{port}");
+    let server = Server::start(server_dir.path(), port);
+    let host = |args: &[&str]| xv(server_dir.path(), args);
+    let guest = |pin: &str| {
+        let mut child = Command::new(XV)
+            .arg("--config-dir")
+            .arg(viewer_dir.path())
+            .args([&address, "--invited", "--headless", "--codec", "h264"])
+            .env("XV_LOG", "warn")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{pin}").unwrap();
+        let err = lines(child.stderr.take().unwrap());
+        Viewer { child, err }
+    };
+
+    // Nobody was invited yet.
+    let (code, text) = guest("1234").finish();
+    assert_eq!(code, 3, "{text}");
+    assert!(text.contains("the invitation is not open"), "{text}");
+    pairing_gap();
+
+    let (code, said, err) = host(&["server", "invite", "--for", "8s", "--view-only"]);
+    assert_eq!(code, 0, "{err}");
+    let start = Instant::now();
+    let pin = said.strip_prefix("PIN ").unwrap()[..4].to_string();
+    let watching = guest(&pin);
+    let line = wait_for(&watching.err, "a stream", |l| l.contains("streaming 1920"));
+    assert!(line.contains("view only"), "{line}");
+    wait_for(&server.out, "the invitation's use", |l| {
+        l.contains("(invited)\" used the invitation")
+    });
+    let (_, devices, _) = host(&["server", "devices", "--json"]);
+    assert!(devices.is_empty(), "{devices}");
+    let (code, text) = watching.finish();
+    assert_ne!(code, 0, "{text}");
+    let took = start.elapsed().as_secs();
+    assert!((7..14).contains(&took), "left after {took} s: {text}");
+    let (_, log, _) = host(&["server", "log"]);
+    assert!(log.contains("a guest"), "{log}");
+    pairing_gap();
+    let (code, text) = guest(&pin).finish();
+    assert_eq!(code, 3, "the PIN still works: {text}");
+}
+
+#[test]
+fn the_shared_folder_and_links_need_their_grants() {
+    use std::fs;
+    let server_dir = tempfile::tempdir().unwrap();
+    let viewer_dir = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let (shared, here) = (data.path().join("shared"), data.path().join("here"));
+    fs::create_dir_all(shared.join("work")).unwrap();
+    fs::create_dir(&here).unwrap();
+    fs::write(data.path().join("secret"), "s").unwrap();
+    fs::write(here.join("notes.txt"), vec![7; 200_000]).unwrap();
+    fs::write(
+        server_dir.path().join("config.toml"),
+        format!("[server]\nfiles_folder = {:?}\n", shared.to_str().unwrap()),
+    )
+    .unwrap();
+    let port = free_port_pair();
+    let address = format!("127.0.0.1:{port}");
+    let mut server = Server::start(server_dir.path(), port);
+    let host = |args: &[&str]| xv(server_dir.path(), args);
+    let run = |args: &[&str]| xv(viewer_dir.path(), args);
+    let view = viewer(viewer_dir.path(), &address);
+    server.answer(&view.pin());
+    assert_eq!(view.finish().0, 0);
+    let (_, devices, _) = host(&["server", "devices", "--json"]);
+    let device = json_field(&devices, "id").to_string();
+    let at = |path: &str| format!("{address}:{path}");
+    let notes = here.join("notes.txt");
+    let notes = notes.to_str().unwrap();
+
+    let (code, _, err) = run(&["cp", notes, &at("")]);
+    assert_ne!(code, 0);
+    assert!(err.contains("xv server allow DEVICE files"), "{err}");
+    let (code, said, err) = host(&["server", "allow", &device, "files"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!said.contains("open"), "{said}");
+
+    let (code, _, err) = run(&["cp", notes, &at("")]);
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = run(&["cp", notes, &at("work/copy.txt")]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        fs::read(shared.join("work/copy.txt")).unwrap().len(),
+        200_000
+    );
+    let (code, _, err) = run(&["cp", notes, &at("")]);
+    assert_ne!(code, 0);
+    assert!(err.contains("is there already"), "{err}");
+
+    let (code, listed, err) = run(&["ls", &at("")]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        listed.contains("200.0 KB") && listed.contains("work/"),
+        "{listed}"
+    );
+    let into = here.join("into");
+    fs::create_dir(&into).unwrap();
+    let (code, _, err) = run(&["get", &at("work"), into.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        fs::read(into.join("work/copy.txt")).unwrap(),
+        fs::read(notes).unwrap()
+    );
+    let (code, _, err) = run(&["get", &at("../secret"), into.to_str().unwrap()]);
+    assert_ne!(code, 0);
+    assert!(err.contains("nothing by that name"), "{err}");
+    assert_eq!(fs::read_dir(&into).unwrap().count(), 1);
+
+    // Links have a grant of their own. This server only says what it would open.
+    let link = "https://example.com/a?b=c";
+    let (code, _, err) = run(&["open", &address, link]);
+    assert_ne!(code, 0);
+    assert!(err.contains("may not open links"), "{err}");
+    let (_, said, _) = host(&["server", "allow", &device, "open"]);
+    assert!(said.contains("open"), "{said}");
+    let (code, _, err) = run(&["open", &address, link]);
+    assert_eq!(code, 0, "{err}");
+    wait_for(&server.out, "the link", |l| {
+        l.ends_with(&format!("opened {link}"))
+    });
+    let (_, log, _) = host(&["server", "log"]);
+    assert!(log.contains(&format!("opened {link}")), "{log}");
+    assert_eq!(run(&["open", &address, "file:///etc/passwd"]).0, 1);
+    host(&["server", "deny", &device, "open"]);
+    assert_ne!(run(&["open", &address, link]).0, 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn ssh_pairs_without_a_pin_and_stops_the_remote() {

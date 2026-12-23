@@ -247,6 +247,8 @@ pub struct ServerDefaults {
     pub clipboard: Option<bool>,
     /// Omit to lock only after viewing from outside the host's LAN.
     pub lock_on_leave: Option<bool>,
+    /// The folder devices with the files grant can list, take from and add to: Downloads unless set.
+    pub files_folder: Option<PathBuf>,
     pub remote: Option<crate::remote::ServerConfig>,
     /// Commands to run when a viewer connects, takes control and leaves (BL-305).
     pub hooks: Option<crate::hooks::Hooks>,

@@ -15316,6 +15316,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ashpd",
+ "chrono",
  "clap",
  "clap_complete",
  "clap_mangen",

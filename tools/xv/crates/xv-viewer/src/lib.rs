@@ -15,6 +15,7 @@ pub mod decode;
 mod displays;
 #[cfg(target_os = "macos")]
 mod drag;
+mod drops;
 mod gamepads;
 pub use gamepads::{MenuController, MenuPress};
 mod menu;
@@ -27,6 +28,7 @@ pub mod kms;
 mod overlay;
 mod pointer;
 pub mod render;
+pub mod requests;
 mod session;
 mod typing;
 pub use session::{LinkUse, Percentiles, Stall, Window};
@@ -130,7 +132,8 @@ pub struct Link {
     /// The route in words, for the overlay (BL-210).
     path: Mutex<String>,
     display: Mutex<DisplaySwitch>,
-    notice: Mutex<Option<String>>,
+    /// What to say, and whether it is only progress, which stays out of the terminal.
+    notice: Mutex<Option<(String, bool)>>,
 }
 
 /// Another display to show, for the supervisor to switch to (plan.md XV-803).
@@ -200,9 +203,16 @@ impl Link {
     }
     /// Something the window should tell the person.
     pub fn notify(&self, text: String) {
-        *self.notice.lock().unwrap() = Some(text);
+        *self.notice.lock().unwrap() = Some((text, false));
     }
-    pub(crate) fn take_notice(&self) -> Option<String> {
+    /// How far something is. A notice that is still waiting comes first.
+    pub(crate) fn show_progress(&self, text: String) {
+        let mut notice = self.notice.lock().unwrap();
+        if notice.as_ref().is_none_or(|(_, progress)| *progress) {
+            *notice = Some((text, true));
+        }
+    }
+    pub(crate) fn take_notice(&self) -> Option<(String, bool)> {
         self.notice.lock().unwrap().take()
     }
     pub(crate) fn path(&self) -> String {

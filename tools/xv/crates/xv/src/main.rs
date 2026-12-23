@@ -12,7 +12,7 @@ use xv::config::{Config, Paths};
 use xv::exit::{self, Code, fail};
 use xv::hosts::{Hosts, ago, short_fingerprint};
 use xv::logging;
-use xv::{list, serve, ssh, view};
+use xv::{files, list, serve, ssh, view};
 use xv_ctl::{Reply, Request};
 
 fn main() -> ExitCode {
@@ -126,6 +126,25 @@ fn run(cli: Cli) -> Result<()> {
             },
             cli.quiet,
         ),
+        (Some(Command::Cp { files: sources, to }), _) => {
+            let (host, path) = files::remote(&to)?;
+            let opts = view::Options::new(&Default::default(), &config, host, cli.quiet);
+            files::copy(&paths, host, path, &opts, &sources)
+        }
+        (Some(Command::Ls { from, json }), _) => {
+            let (host, path) = files::remote(&from)?;
+            let opts = view::Options::new(&Default::default(), &config, host, cli.quiet);
+            files::list(&paths, host, path, &opts, json)
+        }
+        (Some(Command::Get { from, directory }), _) => {
+            let (host, path) = files::remote(&from)?;
+            let opts = view::Options::new(&Default::default(), &config, host, cli.quiet);
+            files::get(&paths, host, path, &opts, directory)
+        }
+        (Some(Command::Open { host, url }), _) => {
+            let opts = view::Options::new(&Default::default(), &config, &host, cli.quiet);
+            files::open(&paths, &host, &opts, &url)
+        }
         (Some(Command::Apps { host, json }), _) => view::list_apps(
             &paths,
             &host,
@@ -366,6 +385,13 @@ fn server_command(paths: &Paths, config: &Config, mut args: ServerArgs, quiet: b
     let (request, json) = match action {
         ServerAction::Pair { pin, guest } => (Request::Pair { pin, guest }, false),
         ServerAction::Refuse => (Request::Refuse, false),
+        ServerAction::Invite { cancel: true, .. } => (Request::CancelInvite, false),
+        ServerAction::Invite { length, .. } => (
+            Request::Invite {
+                seconds: length.as_secs(),
+            },
+            false,
+        ),
         ServerAction::Status { json } => (Request::Status, json),
         ServerAction::Devices { json } => (Request::Devices, json),
         ServerAction::Allow {

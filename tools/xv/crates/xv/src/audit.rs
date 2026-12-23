@@ -53,6 +53,9 @@ pub struct Entry {
     pub files: Vec<FileEntry>,
     /// Others who watched the same stream.
     pub watchers: BTreeSet<String>,
+    /// Web addresses it opened here (BL-307).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
 }
 
 /// What a tick found, for hooks (BL-305).
@@ -151,6 +154,7 @@ impl Log {
                         used,
                         files: Vec::new(),
                         watchers: BTreeSet::new(),
+                        links: Vec::new(),
                     };
                     self.write(&entry);
                     changes.push(Change::Connected(entry.clone()));
@@ -204,6 +208,15 @@ impl Log {
         }
         self.close(reason_text(SessionEnd::Shutdown), &mut changes);
         changes
+    }
+
+    /// The open session's viewer opened these links here.
+    pub fn opened(&mut self, links: Vec<String>) {
+        let Some(open) = &mut self.open else { return };
+        open.entry.links.extend(links);
+        open.entry.seconds = open.clock.elapsed().as_secs();
+        let entry = open.entry.clone();
+        self.write(&entry);
     }
 
     /// Adds what the open session has done, and writes it down if that is news.
@@ -425,6 +438,9 @@ fn text(e: &Entry) -> String {
     if !e.watchers.is_empty() {
         out.push_str(&format!("    watched by: {}\n", list(&e.watchers)));
     }
+    for link in &e.links {
+        out.push_str(&format!("    opened {}\n", plain(link)));
+    }
     for f in &e.files {
         out.push_str(&format!(
             "    {} \"{}\", {} bytes: {}\n",
@@ -461,6 +477,7 @@ mod tests {
                 outcome: "complete".into(),
             }],
             watchers: BTreeSet::new(),
+            links: vec!["https://example.com".into()],
         }
     }
 
@@ -493,5 +510,6 @@ mod tests {
         let shown = text(&entry("a", 1));
         assert!(!shown.contains('\u{1b}'), "{shown}");
         assert!(shown.contains("received \"ab\", 7 bytes: complete"));
+        assert!(shown.contains("opened https://example.com"));
     }
 }

@@ -48,6 +48,7 @@ if-addrs.workspace = true
 network-interface = "2.0.5"
 ffmpeg-sys-next = { workspace = true, features = ["avcodec"] }
 tempfile.workspace = true
+chrono.workspace = true
 x-term.workspace = true
 x509-parser = "0.18"
 iroh = { workspace = true, features = ["fast-apple-datapath", "tls-aws-lc-rs", "platform-verifier"] }
