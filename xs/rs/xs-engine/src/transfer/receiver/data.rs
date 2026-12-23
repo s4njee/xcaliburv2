@@ -277,6 +277,7 @@ pub(super) fn open_infile(
 }
 
 fn write_out(infile: &InFile, bytes: &[u8], offset: u64) -> io::Result<()> {
+    let _writing = crate::transfer::Writing::start();
     infile.layout().write(infile.file.as_raw_fd(), bytes, offset, |run, at| infile.file.write_all_at(run, at))
 }
 

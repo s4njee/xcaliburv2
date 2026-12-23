@@ -110,4 +110,4 @@ pub use receiver::{run_receiver, DataIn};
 pub(crate) use receiver::ReceivedData;
 pub use sender::{run_sender, DataLaneLimit, DataOut};
 pub(crate) use sender::DataOutputs;
-pub(crate) use file::abandon_temps;
+pub(crate) use file::{abandon_temps, Writing};

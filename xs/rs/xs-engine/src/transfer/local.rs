@@ -240,6 +240,7 @@ fn copy_bytes(from: &File, to: &File, total: u64, mut wrote: impl FnMut(u64, u64
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(Failed::Source(error)),
         };
+        let _writing = crate::transfer::Writing::start();
         to.write_all_at(&buffer[..read], at).map_err(Failed::Write)?;
         at += read as u64;
         if at - reported >= STEP / 8 || at == total {

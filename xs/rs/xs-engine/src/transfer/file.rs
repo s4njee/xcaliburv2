@@ -9,7 +9,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::acls;
@@ -222,6 +222,7 @@ impl InFile {
 
     /// Drop a failed attempt's temporary output.
     pub(super) fn discard(&mut self) {
+        let _alone = settling();
         // Under its final name, a later attempt's file may have taken its place.
         let ours = !self.direct
             || match (self.file.metadata(), fs::symlink_metadata(&self.temp)) {
@@ -237,6 +238,7 @@ impl InFile {
     /// Keep the first `length` bytes where the next run finds them.
     pub(super) fn keep(&mut self, length: i64, opts: &Options) -> bool {
         let keep_at = partial_path(opts, &self.final_path);
+        let _alone = settling();
         let kept = self.file.set_len(length as u64).is_ok()
             && keep_partial(&self.temp, keep_at.as_deref().unwrap_or(&self.final_path));
         self.notes.end();
@@ -365,6 +367,51 @@ impl TempGuard {
     }
 }
 
+static STOPPED: AtomicBool = AtomicBool::new(false);
+static WRITING: AtomicUsize = AtomicUsize::new(0);
+
+/// A write to a temporary file, for as long as this exists. Once the process is stopping
+/// there are none: one that came after the file was cut to its verified start would lengthen
+/// it again, with a hole in between, and the next run could not use it.
+pub(crate) struct Writing(());
+
+impl Writing {
+    pub(crate) fn start() -> Self {
+        WRITING.fetch_add(1, Ordering::SeqCst);
+        if STOPPED.load(Ordering::SeqCst) {
+            WRITING.fetch_sub(1, Ordering::SeqCst);
+            loop {
+                std::thread::park();
+            }
+        }
+        Self(())
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        WRITING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Let no write start, and wait for those that have, but not long for a disk that hangs: the
+/// next run checks what it finds.
+fn stop_writing() {
+    STOPPED.store(true, Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    while WRITING.load(Ordering::SeqCst) > 0 && started.elapsed() < std::time::Duration::from_secs(2) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Held while a temporary file of a stopped transfer is kept or removed. A stopped client can
+/// close the connection just as the same signal reaches this end: one of the two then
+/// settles the file, or each would undo what the other did. After [`abandon_temps`] this
+/// waits for the process to end.
+pub(super) fn settling() -> impl Drop {
+    OPEN_TEMPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl Drop for TempGuard {
     fn drop(&mut self) {
         let mut temps = OPEN_TEMPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -378,6 +425,7 @@ impl Drop for TempGuard {
 /// truncate it to its verified prefix and put that in place, as `cleanup_open_outputs`
 /// does. The registry stays locked, so nothing is published after this.
 pub(crate) fn abandon_temps() {
+    stop_writing();
     let temps = OPEN_TEMPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     for (_, open) in temps.iter() {
         let keep = open.keep.as_ref().map_or(0, |keep| keep.load(Ordering::Relaxed));
