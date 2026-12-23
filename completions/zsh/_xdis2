@@ -810,7 +810,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Print JSON\: the fleet, or the settings before and after a change]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':name -- Its name in the fleet, and in hosts.toml:_default' \
+'::name -- Its name in the fleet, and in hosts.toml \[default\: list the machines there that could be added\]:_default' \
 && ret=0
 ;;
 (upgrade)

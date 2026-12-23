@@ -525,7 +525,18 @@ pub(crate) fn fleet(env: &Env, args: FleetArgs) -> Result<i32> {
             json,
             ..
         } => {
-            ensure!(!json, "fleet add has no JSON output");
+            if add.is_question() {
+                let names = machines::addable()?;
+                if json {
+                    println!("{}", serde_json::json!({ "hosts": names }));
+                } else if names.is_empty() {
+                    println!("every other machine in hosts.toml encodes already");
+                } else {
+                    names.iter().for_each(|name| println!("{name}"));
+                }
+                return Ok(exit::OK);
+            }
+            ensure!(!json, "fleet add has JSON output only for the list");
             let mut messages = machines::add(env, add)?;
             match Client::connect(&env.socket()) {
                 Ok(mut client) => messages.extend(done(client.request(FleetRequest::Reload))?),

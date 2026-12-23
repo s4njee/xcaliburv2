@@ -28,8 +28,9 @@ const CHUNK_THREADS: u32 = 6;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct AddArgs {
-    /// Its name in the fleet, and in hosts.toml
-    name: String,
+    /// Its name in the fleet, and in hosts.toml [default: list the machines there that could be
+    /// added]
+    name: Option<String>,
     /// The ssh destination [default: the one in hosts.toml, else the name]
     #[arg(long, value_name = "DEST")]
     ssh: Option<String>,
@@ -49,10 +50,14 @@ pub(crate) struct AddArgs {
 }
 
 impl AddArgs {
+    pub fn is_question(&self) -> bool {
+        self.name.is_none()
+    }
+
     /// A machine as `xdis2 fleet add NAME` adds it.
     pub fn named(name: &str) -> Self {
         Self {
-            name: name.to_owned(),
+            name: Some(name.to_owned()),
             ssh: None,
             slots: None,
             min_free: None,
@@ -132,12 +137,21 @@ fn step(name: &str, detail: &str) {
     println!("  {name}: {detail}");
 }
 
+/// The machines in hosts.toml that `add` could add.
+pub(crate) fn addable() -> Result<Vec<String>> {
+    let hosts = Hosts::load()?.unwrap_or_default();
+    let can = |host: &&Host| {
+        !host.has_role("xdis") && host.ssh.is_some() && host.transport != Transport::Xsh
+    };
+    Ok(hosts.iter().filter(can).map(|h| h.name.clone()).collect())
+}
+
 /// Everything that has to work before the machine gets a chunk, one step after another. hosts.toml
 /// is written last. Copies that are there already are not made again.
 pub(crate) fn add(env: &Env, args: AddArgs) -> Result<Vec<String>> {
     let path = x_hosts::default_path().context("no home for hosts.toml")?;
     let hosts = Hosts::load()?.unwrap_or_default();
-    let name = &args.name;
+    let name = args.name.as_ref().context("name a machine")?;
     check_name(name)?;
     let mut host = match hosts.get(name) {
         Some(host) => {

@@ -2569,6 +2569,59 @@ fn fleet_host(f: &FleetFixture, name: &str) -> Value {
         .clone()
 }
 
+/// G16.3: the monitor adds and removes machines, and asks before it removes one.
+#[test]
+fn the_monitor_adds_and_removes_machines() {
+    let f = FleetFixture::empty();
+    let root = f.fixture.root();
+    let mut text = std::fs::read_to_string(&f.hosts).unwrap();
+    text.push_str("\n[[host]]\nname = \"west\"\nssh = \"west.lan\"\n");
+    std::fs::write(&f.hosts, &text).unwrap();
+    let down = root.join("down");
+    std::fs::create_dir(&down).unwrap();
+    std::fs::write(down.join("west.lan"), "").unwrap();
+    let mut daemon = f.daemon();
+    await_child(
+        daemon.0.as_mut().unwrap(),
+        || fleet_host(&f, "north")["online"] == true,
+        || f.diagnostics(),
+    );
+    let addable = fleet_json(&f, &["fleet", "add", "--json"]);
+    assert_eq!(addable, json!({"hosts": ["west"]}));
+
+    let monitor = f.command(&["monitor"]);
+    let press = |steps: &[&str]| {
+        let mut command = Command::new("python3");
+        command
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes/monitor.py"))
+            .args(steps)
+            .arg("--")
+            .arg(monitor.get_program())
+            .args(monitor.get_args())
+            .env("XDIS2_FAKE_DOWN", &down);
+        for (key, value) in monitor.get_envs() {
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            };
+        }
+        let out = command.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}\n{}", f.diagnostics());
+    };
+    // `here` is the first machine, and `north` the second.
+    press(&["=north", "a=west", "\r=ssh does not work yet"]);
+    assert_eq!(std::fs::read_to_string(&f.hosts).unwrap(), text);
+    press(&["=north", "\x1b[Cx=Remove north?"]);
+    assert_eq!(std::fs::read_to_string(&f.hosts).unwrap(), text);
+    press(&["=north", "\x1b[Cx=Remove north?", "y=Sending"]);
+    let deadline = Instant::now() + PATIENCE;
+    while fleet_json(&f, &["fleet", "add", "--json"]) != json!({"hosts": ["north", "west"]}) {
+        assert!(Instant::now() < deadline, "{}", f.diagnostics());
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
 /// G14.5: numbers of slots are measured during an encode, and nothing stays changed without --apply.
 #[test]
 fn tune_measures_slots_and_puts_them_back() {

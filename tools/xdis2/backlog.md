@@ -355,9 +355,11 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 - AC: the same in `xdis2 fleet`, with all reasons in `--json`.
 - Done, without "too hot", which comes with G17.
 
-**G16.3 Add and remove.** P2 · S
+**G16.3 Add and remove.** P2 · S · **done 2026-12-23**
 - AC: `a` adds a machine: it lists those of `hosts.toml` that do not encode yet, then shows the steps of G13.3 as they
   run. `x` removes one after a question that says what will be lost.
+- Done: `y` lets its chunks finish, `n` stops them. `xdis2 fleet add` without a name lists the machines that `a`
+  offers. Test: `the_monitor_adds_and_removes_machines`, with a real terminal window.
 
 **G16.4 From another computer.** P2 · S
 - AC: all of it works with `xdis2 monitor --on main`, also from a Mac.

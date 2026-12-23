@@ -383,7 +383,7 @@ reported once, and again when the file or the settings change. The output must b
 | Use fewer or more slots | `xdis2 fleet slots workstation1=2` |
 | Find out whether another slot helps | `xdis2 fleet tune workstation1` |
 | Go back to the slots in `hosts.toml` | `xdis2 fleet reset workstation1` |
-| Take a workstation out of the fleet for good | `xdis2 fleet remove workstation1` |
+| Take a workstation out of the fleet for good | `xdis2 fleet remove workstation1`, or `x` in the monitor |
 | Pause or continue a queue | `xdis2 queue pause tv`, `xdis2 queue resume tv` |
 | Find job numbers | `xdis2 job list` |
 | Stop one episode | `xdis2 job stop 3` |
