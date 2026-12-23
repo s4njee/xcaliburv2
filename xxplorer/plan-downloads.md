@@ -158,6 +158,7 @@ has a test (plan §6.5).
 | DL-02.5 | Write down where it came from. | The finished file carries the URL: `user.xdg.origin.url` on Linux (as browsers write it); `kMDItemWhereFroms` and `com.apple.quarantine` on the Mac, so Gatekeeper still checks a downloaded app. | P1 | S |
 | DL-02.6 | Verify when asked. | An optional checksum per download (sha256, sha512 or blake3, pasted as `ALGO:HEX` or found in a `.sha256` file beside the URL); a mismatch keeps nothing. | P2 | S |
 | DL-02.7 | Send headers per site. | An `Authorization` or other header saved per host, in the keyring rather than the config file, for sites behind a token. | P3 | M |
+| DL-02.8 | Stop at once when the server is silent. | Pause, cancel and Ctrl+C take effect within a second while a read waits. Now they wait for the read: 24.6 s in a test with a stalled server, up to the 30 s timeout. | P2 | S |
 
 **Done 2026-12-22: DL-02.1–02.5**, in `xx-ops/src/downloads/`. Tested on macOS only.
 
