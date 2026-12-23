@@ -2,8 +2,9 @@
 //! one started (to tell it from a later process with the same pid), signals to a whole group, what
 //! a job used, and an end for the jobs of a daemon that died.
 //!
-//! On Linux a job asks the kernel to be told when the daemon goes (`PR_SET_PDEATHSIG`). macOS has
-//! nothing like it, so there the daemon keeps a small [`Guard`] process.
+//! The daemon keeps a small [`Guard`] process for that. On Linux a job also asks the kernel to be
+//! told when the daemon goes (`PR_SET_PDEATHSIG`), which reaches it sooner, but does not end one
+//! that is paused or that ignores SIGTERM.
 
 use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -250,32 +251,20 @@ pub(crate) fn signal_group(pid: i32, signal: i32) {
 /// run; when the pipe closes the daemon is gone, however it went, and the guard stops what is
 /// left: SIGTERM, then SIGKILL after the grace period.
 pub(crate) struct Guard {
-    #[cfg(target_os = "macos")]
     pipe: std::sync::Mutex<std::io::PipeWriter>,
 }
 
-#[cfg(not(target_os = "macos"))]
-impl Guard {
-    pub fn new(_grace: Duration) -> std::io::Result<Guard> {
-        Ok(Guard {})
-    }
-
-    pub fn watch(&self, _pid: i32) {}
-
-    pub fn forget(&self, _pid: i32) {}
-}
-
-#[cfg(target_os = "macos")]
 impl Guard {
     /// Call it while the process still has one thread: it forks.
     pub fn new(grace: Duration) -> std::io::Result<Guard> {
         let (reader, writer) = std::io::pipe()?;
+        let daemon = std::process::id();
         // SAFETY: the caller has one thread, so the child may use the standard library.
         match unsafe { libc::fork() } {
             -1 => Err(std::io::Error::last_os_error()),
             0 => {
                 drop(writer);
-                guard(reader, grace);
+                guard(reader, grace, daemon);
                 std::process::exit(0);
             }
             _ => Ok(Guard {
@@ -303,8 +292,7 @@ impl Guard {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn guard(reader: std::io::PipeReader, grace: Duration) {
+fn guard(reader: std::io::PipeReader, grace: Duration, daemon: u32) {
     use std::io::BufRead;
     // SAFETY: plain system calls. Out of the daemon's session, so that what stops it (Ctrl-C,
     // launchd) leaves the guard to do its work; away from its output, so that nobody waits for it.
@@ -313,6 +301,14 @@ fn guard(reader: std::io::PipeReader, grace: Duration) {
         let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
         for fd in 0..3 {
             libc::dup2(null, fd);
+        }
+        // The socket systemd passed is the daemon's: a guard that holds it on would keep clients
+        // waiting on one that nobody answers.
+        let passed = std::env::var("LISTEN_PID")
+            .ok()
+            .and_then(|p| p.parse().ok());
+        if passed == Some(daemon) {
+            libc::close(3);
         }
     }
     let mut jobs = std::collections::HashMap::new();

@@ -312,7 +312,12 @@ fn groups_run_as_many_at_once_as_their_slots() {
 #[test]
 fn a_failed_dependency_blocks_its_dependents_and_after_any_runs_anyway() {
     let q = Queue::new();
-    let fails = q.add(&["--", "sh", "-c", "sleep 0.2; exit 3"]);
+    let gate = q.path("gate");
+    let wait = format!(
+        "while [ ! -e {} ]; do sleep 0.02; done; exit 3",
+        gate.display()
+    );
+    let fails = q.add(&["--", "sh", "-c", &wait]);
     let blocked = q.add(&["--after", &fails.to_string(), "--", "echo", "never"]);
     let chained = q.add(&["--after", &blocked.to_string(), "--", "echo", "never"]);
     let anyway = q.add(&[
@@ -323,6 +328,7 @@ fn a_failed_dependency_blocks_its_dependents_and_after_any_runs_anyway() {
         "echo any | tr a-z A-Z",
     ]);
     assert_eq!(q.state(blocked), "queued");
+    std::fs::write(&gate, "").unwrap();
     assert_eq!(q.run(&["wait", &fails.to_string()]).status.code(), Some(3));
     q.until_state(anyway, "succeeded");
     assert_eq!(q.state(blocked), "blocked");
