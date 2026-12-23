@@ -1370,12 +1370,15 @@ impl Job {
             ensure!(
                 !target
                     .stamp(self.target_name(index)?)?
-                    .is_some_and(|present| ready.matches_after_rename(present)),
+                    .is_some_and(|present| ready.matches_loosened(present)),
                 "Item is already published",
             );
             if let Some(stage) = self.reopen_stage(index, &target, false)? {
                 ensure!(
-                    stage.stamp(OsStr::new(ITEM))? == Some(ready),
+                    stage.stamp(OsStr::new(ITEM))?.is_some_and(|staged| {
+                        staged == ready
+                            || ready.is_read_only_folder() && ready.matches_loosened(staged)
+                    }),
                     "Files retained for recovery after an interrupted publish"
                 );
             }
@@ -1499,12 +1502,18 @@ impl Job {
             }
         } else {
             // Refuse before copying rather than leave two copies. An access rule inside a
-            // folder goes with it.
-            #[cfg(target_os = "macos")]
+            // folder goes with it. A read-only folder can't leave where it is either.
+            let stays = || -> io::Result<bool> {
+                #[cfg(target_os = "macos")]
+                if !crate::native::can_move(source, name)? {
+                    return Ok(true);
+                }
+                Ok(item.original.is_read_only_folder() && !rustix::process::geteuid().is_root())
+            };
             if self.plan.operation == Transfer::Move
                 && self.states[index].ready.is_none()
                 && self.current_source(index, source, name).is_ok()
-                && !crate::native::can_move(source, name)?
+                && stays()?
             {
                 return Err(
                     anyhow::Error::from(io::Error::from(io::ErrorKind::PermissionDenied))
@@ -1577,8 +1586,9 @@ impl Job {
         if let Some(ready) = self.states[index].ready {
             if target
                 .stamp(to)?
-                .is_some_and(|present| ready.matches_after_rename(present))
+                .is_some_and(|present| ready.matches_loosened(present))
             {
+                target.tighten(to, ready)?;
                 if let Some(stage) = self.reopen_stage(index, target, false)? {
                     self.check_replaced(index, &stage)?;
                     stage.sync()?;
@@ -1590,7 +1600,9 @@ impl Job {
                 .reopen_stage(index, target, false)?
                 .context("Copied item is missing")?;
             ensure!(
-                stage.stamp(temp_name)? == Some(ready),
+                stage.stamp(temp_name)?.is_some_and(|staged| {
+                    staged == ready || ready.is_read_only_folder() && ready.matches_loosened(staged)
+                }),
                 "Staged copy changed"
             );
             self.publish_ready(index, &stage, target, to, report)?;
@@ -1678,6 +1690,10 @@ impl Job {
         to: &OsStr,
         report: &mut impl FnMut(JobProgress) -> io::Result<()>,
     ) -> anyhow::Result<()> {
+        let ready = self.states[index]
+            .ready
+            .context("Copied item is not ready")?;
+        stage.loosen(OsStr::new(ITEM), ready)?;
         if let Some(expected) = self.states[index].overwrite {
             let _claim = coordinate::claim(
                 &self.plan.target.path.0.join(to),
@@ -1688,6 +1704,10 @@ impl Job {
         } else {
             self.publish_new(index, stage, target, to)?;
         }
+        if ready.is_read_only_folder() && crate::quirks::take(crate::quirks::CRASH_BEFORE_TIGHTEN) {
+            return Err(crate::quirks::crashed().into());
+        }
+        target.tighten(to, ready)?;
         #[cfg(target_os = "macos")]
         if self.no_companions && !crate::native::stores_attributes(target) {
             target.drop_mark(to)?;

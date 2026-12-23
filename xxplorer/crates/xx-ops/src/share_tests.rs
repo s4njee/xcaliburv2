@@ -473,3 +473,187 @@ fn nothing_is_written_to_a_gvfs_nfs_share() {
     assert_eq!(fs::read(local.join("on-share.txt")).unwrap(), b"remote");
     assert_eq!(before(), listed);
 }
+
+/// A folder its owner can't write to (XXPLORER-N1), with another inside it.
+struct ReadOnly(Fixture);
+
+impl ReadOnly {
+    fn new() -> Self {
+        let mut f = Fixture::new();
+        for path in [&mut f.src, &mut f.dst] {
+            *path = path.canonicalize().unwrap();
+        }
+        let folder = f.src.join("sealed");
+        fs::create_dir_all(folder.join("inner")).unwrap();
+        fs::write(folder.join("inner/file"), b"kept").unwrap();
+        for (path, mode) in [("inner", 0o555), ("", 0o550)] {
+            fs::set_permissions(folder.join(path), fs::Permissions::from_mode(mode)).unwrap();
+        }
+        Self(f)
+    }
+
+    fn source(&self) -> PathBuf {
+        self.0.src.join("sealed")
+    }
+
+    fn copy(&self) -> PathBuf {
+        self.0.dst.join("sealed")
+    }
+
+    fn assert_copied(&self) {
+        assert_eq!(mode(&self.copy()), 0o550);
+        assert_eq!(mode(&self.copy().join("inner")), 0o555);
+        assert_eq!(fs::read(self.copy().join("inner/file")).unwrap(), b"kept");
+        assert_eq!(self.0.names(), ["sealed"], "no stage or claim left behind");
+        assert_eq!(mode(&self.source()), 0o550, "the original is as it was");
+    }
+
+    fn resume(&self) {
+        let pending = crate::pending_jobs(&self.0.jobs);
+        assert_eq!(pending.len(), 1);
+        let mut job = Job::open(&pending[0].journal).unwrap();
+        clean(&job.run(quiet).unwrap());
+    }
+}
+
+/// The test's folder can only be removed once they are writable.
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        fn open_up(folder: &Path) {
+            let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o755));
+            for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    open_up(&entry.path());
+                }
+            }
+        }
+        open_up(self.0._root.path());
+    }
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().mode() & 0o7777
+}
+
+#[test]
+fn a_read_only_folder_is_copied_and_stays_read_only() {
+    for quirks in [0, NO_REPLACE_INVAL, NO_REPLACE_INVAL | NO_HARDLINK] {
+        let f = ReadOnly::new();
+        with(quirks, || {
+            clean(&f.0.job(&[f.source()]).run(quiet).unwrap());
+        });
+        f.assert_copied();
+    }
+}
+
+#[test]
+fn an_interrupted_copy_of_a_read_only_folder_is_made_read_only_on_resume() {
+    for crash in [
+        CRASH_BEFORE_TIGHTEN,
+        NO_REPLACE_INVAL | CRASH_AFTER_CLAIM,
+        NO_REPLACE_INVAL | CRASH_BEFORE_TIGHTEN,
+    ] {
+        let f = ReadOnly::new();
+        with(crash, || {
+            interrupted(f.0.job(&[f.source()]).run(quiet));
+            if crash & CRASH_BEFORE_TIGHTEN != 0 {
+                assert_eq!(
+                    mode(&f.copy()),
+                    0o750,
+                    "it had to be writable to get its name"
+                );
+            }
+            f.resume();
+        });
+        f.assert_copied();
+    }
+}
+
+/// Stopped at every progress report in turn, then resumed.
+#[test]
+fn a_copy_of_a_read_only_folder_resumes_from_anywhere() {
+    for stop in 0.. {
+        let f = ReadOnly::new();
+        let mut reports = 0;
+        let result = f.0.job(&[f.source()]).run(|_| {
+            reports += 1;
+            if reports > stop {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        });
+        if result.is_ok() {
+            assert!(stop > 5, "only {stop} reports");
+            f.assert_copied();
+            break;
+        }
+        f.resume();
+        f.assert_copied();
+    }
+}
+
+#[test]
+fn a_move_to_another_disk_leaves_a_read_only_folder_alone() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let mut f = ReadOnly::new();
+    #[cfg(target_os = "macos")]
+    let volume = crate::native::tests::Volume::at(f.0._root.path(), "APFS");
+    #[cfg(target_os = "macos")]
+    let other = volume.0.as_path();
+    #[cfg(target_os = "linux")]
+    let volume = tempfile::tempdir_in("/dev/shm").unwrap();
+    #[cfg(target_os = "linux")]
+    let other = volume.path();
+    f.0.dst = other.join("folder");
+    fs::create_dir(&f.0.dst).unwrap();
+    assert_ne!(
+        fs::metadata(&f.0.dst).unwrap().dev(),
+        fs::metadata(&f.0.src).unwrap().dev()
+    );
+    let sources = [f.source()];
+    let outcome = Job::create(&f.0.jobs, &sources, &f.0.dst, Transfer::Move, quiet)
+        .unwrap()
+        .run(quiet)
+        .unwrap();
+    let error = format!("{:?}", outcome.errors);
+    assert!(error.contains("Copy it instead"), "{error}");
+    assert!(f.source().join("inner/file").exists());
+    assert!(f.0.names().is_empty(), "nothing was copied");
+}
+
+#[test]
+fn undo_trashes_a_copy_of_a_read_only_folder_even_when_interrupted() {
+    for interrupted in [false, true] {
+        let f = ReadOnly::new();
+        let history = crate::UndoHistory::new(&f.0.jobs);
+        let data = f.0._root.path().canonicalize().unwrap().join("data");
+        let trash = crate::Trash::new(&data);
+        clean(&f.0.job(&[f.source()]).run(quiet).unwrap());
+        if interrupted {
+            with(CRASH_AFTER_UNSEAL, || history.undo(&trash).unwrap_err());
+        }
+        assert_eq!(history.undo(&trash).unwrap(), Some(1));
+        assert!(!f.copy().exists());
+        assert!(data.join("Trash/files/sealed/inner/file").exists());
+        assert_eq!(mode(&f.source()), 0o550);
+        if !interrupted {
+            // Redo brings back that copy, which its owner can write to now.
+            assert_eq!(history.redo(&trash).unwrap(), Some(1));
+            assert_eq!(fs::read(f.copy().join("inner/file")).unwrap(), b"kept");
+        }
+    }
+}
+
+#[test]
+fn undo_leaves_a_changed_copy_of_a_read_only_folder_as_it_is() {
+    let f = ReadOnly::new();
+    let history = crate::UndoHistory::new(&f.0.jobs);
+    let trash = crate::Trash::new(&f.0._root.path().canonicalize().unwrap().join("data"));
+    clean(&f.0.job(&[f.source()]).run(quiet).unwrap());
+    fs::write(f.copy().join("inner/file"), b"edited").unwrap();
+    history.undo(&trash).unwrap_err();
+    assert_eq!(mode(&f.copy()), 0o550);
+    assert_eq!(fs::read(f.copy().join("inner/file")).unwrap(), b"edited");
+}
