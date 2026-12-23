@@ -9,6 +9,17 @@ pub mod activation {
         None
     }
 
+    /// Forget the files this app put there, and no other app's (S36). Main thread.
+    pub fn forget_recent() {
+        use objc2_app_kit::NSDocumentController;
+        if let Some(main) = objc2::MainThreadMarker::new() {
+            // SAFETY: the sender of this action may be nil.
+            unsafe {
+                NSDocumentController::sharedDocumentController(main).clearRecentDocuments(None)
+            };
+        }
+    }
+
     /// Put an opened file among the system's recent ones (MAC-S9). Main thread.
     pub fn note_recent(file: &std::path::Path) {
         use objc2_app_kit::NSDocumentController;

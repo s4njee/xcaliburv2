@@ -5868,7 +5868,9 @@ pub(crate) fn is_package(path: &Path) -> bool {
 /// `open_with_system` runs xdg-open without one (spikes/activation/RESULTS.md).
 pub(crate) fn open_file(path: &Path, cx: &mut App) {
     #[cfg(all(target_os = "macos", not(test)))]
-    xx_sys::activation::note_recent(path);
+    if crate::settings::general(cx).record_recent {
+        xx_sys::activation::note_recent(path);
+    }
     match url::Url::from_file_path(path) {
         Ok(u) => cx.open_url(u.as_str()),
         Err(()) => cx.open_with_system(path),

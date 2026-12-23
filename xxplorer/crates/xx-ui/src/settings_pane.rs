@@ -493,6 +493,9 @@ struct GeneralControls {
     folders_first: Entity<Switch>,
     zfs_datasets: Entity<Switch>,
     usage_bars: Entity<Switch>,
+    date_format: Entity<Select>,
+    clock: Entity<Select>,
+    record_recent: Entity<Switch>,
     system_mounts: Entity<Switch>,
     empty_drives: Entity<Switch>,
     cloud_section: Entity<Switch>,
@@ -542,6 +545,16 @@ fn level_token(level: u8) -> &'static str {
     const LEVELS: [&str; 9] = ["0", "1", "2", "3", "4", "5", "6", "7", "8"];
     LEVELS[(level as usize).min(LEVELS.len() - 1)]
 }
+
+/// The date formats offered besides the region's (S6), with 1 December 2026 in each.
+const DATE_FORMATS: [(&str, &str); 6] = [
+    ("iso", "2026-12-01"),
+    ("%d/%m/%Y", "01/12/2026"),
+    ("%m/%d/%Y", "12/01/2026"),
+    ("%d.%m.%Y", "01.12.2026"),
+    ("%-d %b %Y", "1 Dec 2026"),
+    ("%a %-d %b %Y", "Tue 1 Dec 2026"),
+];
 
 impl GeneralControls {
     fn new(prefs: &GeneralPrefs, cx: &mut Context<SettingsPane>) -> Self {
@@ -771,6 +784,28 @@ impl GeneralControls {
             cloud_section: cx
                 .new(|_| Switch::controlled("Show cloud folders", prefs.cloud_section)),
             zfs_datasets: cx.new(|_| Switch::controlled("Show ZFS datasets", prefs.zfs_datasets)),
+            date_format: {
+                let mut formats = vec![("locale", "As your region writes them")];
+                formats.extend(DATE_FORMATS);
+                let own = prefs.date_format.token();
+                if !formats.iter().any(|(id, _)| *id == own) {
+                    // A pattern written in config.toml: shown as itself.
+                    formats.push((&own, &own));
+                }
+                select("Date format", &formats, &own, cx)
+            },
+            clock: select(
+                "Clock",
+                &[
+                    ("locale", "Your region\u{2019}s clock"),
+                    ("24-hour", "24-hour clock"),
+                    ("12-hour", "12-hour clock"),
+                ],
+                prefs.clock.token(),
+                cx,
+            ),
+            record_recent: cx
+                .new(|_| Switch::controlled("Remember what I open", prefs.record_recent)),
             usage_bars: cx
                 .new(|_| Switch::controlled("Show how full drives are", prefs.usage_bars)),
             system_mounts: cx
@@ -939,6 +974,16 @@ impl GeneralControls {
                 p.locations_servers = on
             }),
             switch(&self.zfs_datasets, cx, |p, on| p.zfs_datasets = on),
+            switch(&self.record_recent, cx, |p, on| p.record_recent = on),
+            select(&self.date_format, cx, |p, v| {
+                word(
+                    &mut p.date_format,
+                    xx_core::config::DatePattern::from_token(v),
+                )
+            }),
+            select(&self.clock, cx, |p, v| {
+                word(&mut p.clock, xx_core::config::Clock::from_token(v))
+            }),
             switch(&self.usage_bars, cx, |p, on| p.usage_bars = on),
             switch(&self.title_full_path, cx, |p, on| p.title_full_path = on),
             switch(&self.location_editable, cx, |p, on| {
@@ -1150,7 +1195,10 @@ impl GeneralControls {
 
     /// Show what `config.toml` says after a hand edit.
     fn show(&self, prefs: &GeneralPrefs, cx: &mut Context<SettingsPane>) {
+        let date_format = prefs.date_format.token();
         for (select, token) in [
+            (&self.date_format, date_format.as_str()),
+            (&self.clock, prefs.clock.token()),
             (&self.startup, startup_id(&prefs.startup)),
             (&self.typing, prefs.typing.token()),
             (&self.rename, prefs.rename.token()),
@@ -1196,6 +1244,7 @@ impl GeneralControls {
             (&self.locations_servers, prefs.locations_servers),
             (&self.zfs_datasets, prefs.zfs_datasets),
             (&self.usage_bars, prefs.usage_bars),
+            (&self.record_recent, prefs.record_recent),
             (&self.title_full_path, prefs.title_full_path),
             (&self.location_editable, prefs.location_editable),
             (&self.system_mounts, prefs.system_mounts),
@@ -3488,6 +3537,7 @@ impl SettingsPane {
                 )
                 .description("Windows reopened from last time keep the size they had."),
             )
+            .row(self.recent_row(cx))
             .row(Row::new(
                 "Tab bar",
                 row("settings-tab-bar", g.tab_bar.clone().into_any_element()),
@@ -3908,6 +3958,64 @@ impl SettingsPane {
         ))
     }
 
+    /// S36: whether folders and files are remembered, and forgetting those that are.
+    fn recent_row(&self, cx: &Context<Self>) -> Row {
+        let this = cx.entity().downgrade();
+        Row::new(
+            pick("Recent items", "Recent Items"),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .debug_selector(|| "settings-record-recent".into())
+                        .child(self.general.record_recent.clone()),
+                )
+                .child(
+                    div().flex().child(
+                        Button::new(pick("Forget them…", "Forget Them…"))
+                            .id(64)
+                            .variant(Variant::Outline)
+                            .on_click(move |_, window, cx| {
+                                let _ = this.update(cx, |_, cx| Self::forget_recent(window, cx));
+                            }),
+                    ),
+                ),
+        )
+        .description(pick(
+            "The folders you visit, for the command palette and Frequent folders. Recent files come from other apps, which keep their own lists.",
+            "The folders you visit, and the files you open from here, which the Mac lists as recent. Other apps keep their own lists.",
+        ))
+        .also("privacy history clear")
+    }
+
+    fn forget_recent(window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Forget the folders and files xxplorer remembers?",
+            Some(
+                "Only what xxplorer recorded. The files stay, and so do other apps\u{2019} lists.",
+            ),
+            &["Forget Them", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            cx.update(|cx| {
+                #[cfg(all(target_os = "macos", not(test)))]
+                xx_sys::activation::forget_recent();
+                if let Err(error) = crate::visits::clear(cx) {
+                    tracing::warn!("forgetting visited folders: {error}");
+                }
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+
     fn render_view(&self, cx: &Context<Self>) -> impl IntoElement {
         // An example in the session's own date format: an hour ago.
         let now = xx_core::dates::now();
@@ -3934,8 +4042,24 @@ impl SettingsPane {
                 Row::new(
                     "Dates",
                     div()
-                        .debug_selector(|| "settings-dates".into())
-                        .child(self.dates.clone()),
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-dates".into())
+                                .child(self.dates.clone()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-date-format".into())
+                                .child(self.general.date_format.clone()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-clock".into())
+                                .child(self.general.clock.clone()),
+                        ),
                 )
                 .description(description),
             )

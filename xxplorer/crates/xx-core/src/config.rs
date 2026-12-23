@@ -26,6 +26,10 @@
 //! select_toggles = "single-click" # check marks on icons: single-click (while a single click
 //!                    # opens, on the item under the pointer), always or never (S25)
 //!
+//! [privacy]
+//! record_recent = true # count the folders visited, and on a Mac tell the system which files were
+//!                    # opened here (S36)
+//!
 //! [search]
 //! index = "auto"     # auto (Spotlight or Baloo where it indexes the folder, plocate for
 //!                    # searches of home or above, else a live walk), spotlight, baloo, plocate
@@ -33,6 +37,9 @@
 //!
 //! [view]
 //! dates = "relative" # relative ("Today, 14:02") or absolute
+//! date_format = "locale" # full dates: locale, iso (2026-12-01 14:02) or a strftime pattern for
+//!                    # the date, such as "%d/%m/%Y" (S6)
+//! clock = "locale"   # locale, 24-hour or 12-hour
 //! default_mode = "last"        # what folders with no view of their own open in (S16): last
 //!                              # (the view used last), list, icons, columns or gallery
 //! default_icon_size = 64       # with a mode chosen: icon view's icons, 32 to 512 px
@@ -507,6 +514,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("general", "terminal_app"),
             ("general", "middle_click"),
             ("general", "split_close"),
+            ("privacy", "record_recent"),
             ("general", "new_window_size"),
             ("general", "title_full_path"),
             ("general", "location_editable"),
@@ -528,6 +536,8 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
         "view",
         &[
             ("view", "dates"),
+            ("view", "date_format"),
+            ("view", "clock"),
             ("view", "default_mode"),
             ("view", "default_icon_size"),
             ("view", "default_list_icon_size"),
@@ -916,6 +926,47 @@ token_enum!(
     }
 );
 token_enum!(
+    /// The clock that times are shown on (`[view] clock`, S6).
+    Clock {
+        Locale = "locale",
+        TwentyFour = "24-hour",
+        Twelve = "12-hour",
+    }
+);
+
+/// How full dates are written (`[view] date_format`, S6).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DatePattern {
+    /// As the session's region writes them.
+    #[default]
+    Locale,
+    /// `2026-12-01`
+    Iso,
+    /// A strftime pattern for the date, such as `%d/%m/%Y`.
+    Custom(String),
+}
+
+impl DatePattern {
+    pub fn token(&self) -> String {
+        match self {
+            Self::Locale => "locale".into(),
+            Self::Iso => "iso".into(),
+            Self::Custom(pattern) => pattern.clone(),
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<Self> {
+        match token {
+            "locale" => Some(Self::Locale),
+            "iso" => Some(Self::Iso),
+            pattern => {
+                crate::dates::is_date_pattern(pattern).then(|| Self::Custom(pattern.to_owned()))
+            }
+        }
+    }
+}
+
+token_enum!(
     /// How permissions read in the list, the preview pane and Properties
     /// (`[files] permissions`, S7).
     PermissionStyle {
@@ -1004,6 +1055,11 @@ pub struct GeneralPrefs {
     /// Windows and their title and location bars (S11, S13).
     pub new_window_size: NewWindowSize,
     pub title_full_path: bool,
+    /// Full dates and the clock (S6).
+    pub date_format: DatePattern,
+    pub clock: Clock,
+    /// Count the folders visited, and tell the system which files were opened (S36).
+    pub record_recent: bool,
     pub location_editable: bool,
     /// The search backend (`[search] index`).
     pub search_index: SearchIndex,
@@ -1096,6 +1152,9 @@ impl Default for GeneralPrefs {
             permissions: PermissionStyle::Symbolic,
             new_window_size: NewWindowSize::Last,
             title_full_path: false,
+            date_format: DatePattern::Locale,
+            clock: Clock::Locale,
+            record_recent: true,
             location_editable: false,
             search_index: SearchIndex::Auto,
             extensions: Extensions::Show,
@@ -1157,7 +1216,7 @@ impl GeneralPrefs {
     }
 
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 32] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 33] {
         [
             ("general", "startup_split", &mut self.startup_split),
             ("files", "natural_sort", &mut self.natural_sort),
@@ -1193,13 +1252,14 @@ impl GeneralPrefs {
             ("view", "match_contents", &mut self.match_contents),
             ("preview", "play_media", &mut self.play_media),
             ("menu", "show_delete", &mut self.show_delete),
+            ("privacy", "record_recent", &mut self.record_recent),
             ("general", "title_full_path", &mut self.title_full_path),
             ("general", "location_editable", &mut self.location_editable),
         ]
     }
 
     /// The keys with a word for a value: table, key, the value now.
-    fn words(&self) -> [(&'static str, &'static str, String); 20] {
+    fn words(&self) -> [(&'static str, &'static str, String); 22] {
         [
             ("general", "startup", self.startup.token()),
             ("behaviour", "typing", self.typing.token().into()),
@@ -1209,6 +1269,8 @@ impl GeneralPrefs {
                 "rename_select",
                 self.rename_select.token().into(),
             ),
+            ("view", "date_format", self.date_format.token()),
+            ("view", "clock", self.clock.token().into()),
             ("behaviour", "drop", self.drop.token().into()),
             (
                 "behaviour",
@@ -1262,6 +1324,8 @@ impl GeneralPrefs {
             "typing" => set(&mut self.typing, Typing::from_token(text)),
             "rename" => set(&mut self.rename, RenameStyle::from_token(text)),
             "rename_select" => set(&mut self.rename_select, RenameSelect::from_token(text)),
+            "date_format" => set(&mut self.date_format, DatePattern::from_token(text)),
+            "clock" => set(&mut self.clock, Clock::from_token(text)),
             "drop" => set(&mut self.drop, DropAction::from_token(text)),
             "spring_loading" => set(&mut self.spring_loading, SpringLoading::from_token(text)),
             "select_toggles" => set(&mut self.select_toggles, SelectToggles::from_token(text)),
@@ -2535,6 +2599,9 @@ fn parse_general(doc: &DocumentMut, prefs: &mut GeneralPrefs) -> Option<Problem>
         if !value.as_str().is_some_and(|text| prefs.set_word(key, text)) {
             let words = match key {
                 "startup" => "\"session\", \"home\" or a folder's path".to_owned(),
+                "date_format" => {
+                    "\"locale\", \"iso\" or a date pattern such as \"%d/%m/%Y\"".to_owned()
+                }
                 _ => word_list(key),
             };
             problem = Some(Problem(format!(
@@ -2678,6 +2745,7 @@ fn word_list(key: &str) -> String {
         "typing" => Typing::ALL.iter().map(|v| v.token()).collect(),
         "rename" => RenameStyle::ALL.iter().map(|v| v.token()).collect(),
         "rename_select" => RenameSelect::ALL.iter().map(|v| v.token()).collect(),
+        "clock" => Clock::ALL.iter().map(|v| v.token()).collect(),
         "drop" => DropAction::ALL.iter().map(|v| v.token()).collect(),
         "spring_loading" => SpringLoading::ALL.iter().map(|v| v.token()).collect(),
         "select_toggles" => SelectToggles::ALL.iter().map(|v| v.token()).collect(),
@@ -3844,6 +3912,30 @@ mod tests {
             "{text}"
         );
         assert_eq!(Config::parse(&text).0.general, dialog);
+    }
+
+    #[test]
+    fn date_and_privacy_settings_round_trip() {
+        let (config, problem) = Config::parse(
+            "[view]\ndate_format = \"%d/%m/%Y\"\nclock = \"12-hour\"\n\
+             [privacy]\nrecord_recent = false\n",
+        );
+        assert_eq!(problem, None);
+        let g = &config.general;
+        assert_eq!(g.date_format, DatePattern::Custom("%d/%m/%Y".into()));
+        assert_eq!(g.clock, Clock::Twelve);
+        assert!(!g.record_recent);
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        Config::save_general(&file, &GeneralPrefs::default(), g).unwrap();
+        assert_eq!(&Config::load(&file).0.general, g);
+
+        for bad in ["", "today", "%", "%d/%Q", "%s\\n"] {
+            let (config, problem) = Config::parse(&format!("[view]\ndate_format = \"{bad}\"\n"));
+            assert!(problem.unwrap().0.contains("view.date_format"), "{bad:?}");
+            assert_eq!(config.general.date_format, DatePattern::Locale);
+        }
     }
 
     #[test]
