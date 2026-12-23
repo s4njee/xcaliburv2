@@ -49,7 +49,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.matrix != '[]'
     name: ${{ matrix.project }}
-    runs-on: ubuntu-24.04
+    # Streetlight's HDR capture needs PipeWire 1.6's headers; Ubuntu 24.04 has 1.0.5.
+    runs-on: ${{ matrix.project == 'tools/xv' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
