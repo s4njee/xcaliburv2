@@ -5,9 +5,16 @@ set -euo pipefail
 target=${1:?Rust target triple required}
 output=${2:?output path required}
 output=$(cd -- "$(dirname -- "$output")" && pwd)/$(basename -- "$output")
-: "${XS_RS_RELEASE_KEY_DIR:?directory containing the two trusted release public keys required}"
-XS_RS_RELEASE_KEY_DIR=$(cd -- "$XS_RS_RELEASE_KEY_DIR" && pwd)
-export XS_RS_RELEASE_KEY_DIR
+# Without the owner's public keys (K20) the binary works, but refuses to download releases itself.
+if [[ -n "${XS_RS_RELEASE_KEY_DIR:-}" ]]; then
+  XS_RS_RELEASE_KEY_DIR=$(cd -- "$XS_RS_RELEASE_KEY_DIR" && pwd)
+  export XS_RS_RELEASE_KEY_DIR
+elif [[ "${XS_RS_ALLOW_NO_KEYS:-}" == 1 ]]; then
+  unset XS_RS_RELEASE_KEY_DIR
+else
+  echo "Set XS_RS_RELEASE_KEY_DIR to the two trusted release public keys, or XS_RS_ALLOW_NO_KEYS=1" >&2
+  exit 2
+fi
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 workspace=$(cd -- "$repo/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/xs-native.XXXXXX")

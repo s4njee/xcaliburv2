@@ -9,6 +9,9 @@
 #                                       org.freedesktop.FileManager1 activation file
 #   scripts/install-local.sh --uninstall
 #
+# In a release package (scripts/package-linux.sh) it installs the binaries in bin/ instead of
+# building them.
+#
 # Everything it changes is listed when it runs. Dolphin stays installed and can be made the
 # default again in System Settings → Default Applications → File manager.
 set -euo pipefail
@@ -41,12 +44,17 @@ if [ "${1:-}" = "--uninstall" ]; then
   exit 0
 fi
 
-(cd "$ROOT" && cargo build --release -p xxplorer)
-install -Dm755 "$cargo_target/release/xxplorer" "$BIN/xxplorer"
+if [ -x "$ROOT/bin/xxplorer" ]; then
+  built="$ROOT/bin"
+else
+  (cd "$ROOT" && cargo build --release -p xxplorer)
+  built="$cargo_target/release"
+fi
+install -Dm755 "$built/xxplorer" "$BIN/xxplorer"
 # Thumbnail helper: looked up next to the main binary.
-install -Dm755 "$cargo_target/release/xxplorer-thumbnailer" "$BIN/xxplorer-thumbnailer"
+install -Dm755 "$built/xxplorer-thumbnailer" "$BIN/xxplorer-thumbnailer"
 # Disk Usage, its own app (plan-ncdu.md §9.2).
-install -Dm755 "$cargo_target/release/xxdu" "$BIN/xxdu"
+install -Dm755 "$built/xxdu" "$BIN/xxdu"
 install -Dm644 "$ROOT/assets/$DESKTOP" "$APPS/$DESKTOP"
 sed -i "s|^Exec=xxplorer|Exec=$BIN/xxplorer|" "$APPS/$DESKTOP"
 install -Dm644 "$ROOT/assets/$DU_DESKTOP" "$APPS/$DU_DESKTOP"

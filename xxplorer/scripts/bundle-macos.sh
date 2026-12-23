@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build a locally runnable XXplorer.app. Run from any directory on a Mac. To install it into
-# ~/Applications, replacing the one there, use install-macos.sh.
+# ~/Applications, replacing the one there, use install-macos.sh. --universal makes one app for
+# Apple silicon and Intel; it needs both Rust targets (rustup target add).
 set -euo pipefail
 
 if [[ $(uname -s) != Darwin ]]; then
@@ -13,11 +14,17 @@ cd "$root"
 
 profile=release
 cargo_args=(--release)
-case "${1:-}" in
-    --debug) profile=debug; cargo_args=(); shift ;;
-esac
+universal=
+while [[ "${1:-}" == --* ]]; do
+    case "$1" in
+        --debug) profile=debug; cargo_args=() ;;
+        --universal) universal=1 ;;
+        *) echo "Unknown option: $1" >&2; exit 2 ;;
+    esac
+    shift
+done
 if (( $# > 1 )); then
-    echo "Usage: $0 [--debug] [OUTPUT_DIRECTORY]" >&2
+    echo "Usage: $0 [--debug] [--universal] [OUTPUT_DIRECTORY]" >&2
     exit 2
 fi
 target="${CARGO_TARGET_DIR:-$root/target}"
@@ -28,13 +35,27 @@ app="$destination/XXplorer.app"
 
 # libarchive 3.8 is built into the app (MAC-Z1): macOS's 3.7.4 can't read RAR5.
 "$root/xxplorer/scripts/fetch-libarchive.sh"
-XX_BUNDLED_LIBARCHIVE=1 \
-    cargo build --locked -p xxplorer -p xx-convert --bins --target-dir "$target" ${cargo_args[@]+"${cargo_args[@]}"}
+build() {
+    XX_BUNDLED_LIBARCHIVE=1 cargo build --locked -p xxplorer -p xx-convert --bins \
+        --target-dir "$target" ${cargo_args[@]+"${cargo_args[@]}"} "$@"
+}
 # xx-imageio converts images with ImageIO when libvips is missing (MAC-Z5).
 programs=(xxplorer xxdu xxplorer-thumbnailer xx-imageio)
+if [[ -n "$universal" ]]; then
+    built="$target/universal/$profile"
+    mkdir -p "$built"
+    for arch in aarch64 x86_64; do build --target "$arch-apple-darwin"; done
+    for program in "${programs[@]}"; do
+        xcrun lipo -create "$target/aarch64-apple-darwin/$profile/$program" \
+            "$target/x86_64-apple-darwin/$profile/$program" -output "$built/$program"
+    done
+else
+    built="$target/$profile"
+    build
+fi
 # The app has to run on a Mac without Homebrew: no library from it may be linked.
 for program in "${programs[@]}"; do
-    if otool -L "$target/$profile/$program" | grep -E '/(opt/homebrew|usr/local|opt/local)/'; then
+    if otool -arch all -L "$built/$program" | grep -E '/(opt/homebrew|usr/local|opt/local)/'; then
         echo "$program links a library outside macOS (above); a clean Mac won't have it." >&2
         exit 1
     fi
@@ -45,7 +66,7 @@ bundle="$staging/XXplorer.app"
 contents="$bundle/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$staging/XXplorer.iconset"
 for program in "${programs[@]}"; do
-    install -m 755 "$target/$profile/$program" "$contents/MacOS/$program"
+    install -m 755 "$built/$program" "$contents/MacOS/$program"
 done
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' xxplorer/crates/xxplorer/Cargo.toml)"
 cat > "$contents/Info.plist" <<PLIST
