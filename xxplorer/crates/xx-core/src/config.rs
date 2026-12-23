@@ -34,6 +34,11 @@
 //! index = "auto"     # auto (Spotlight or Baloo where it indexes the folder, plocate for
 //!                    # searches of home or above, else a live walk), spotlight, baloo, plocate
 //!                    # or walk (never an index)
+//! # Where a search starts from (S35); its own menu changes these for the pane.
+//! scope = "here"     # here (the folder) or everywhere (This Mac; the home folder on Linux)
+//! content = false    # look for typed words inside files too, not only in names
+//! hidden = "follow-view" # follow-view (as the folder shows them), include or exclude
+//! exclude = []       # names to pass over, with what is in such folders: ["node_modules"]
 //!
 //! [view]
 //! dates = "relative" # relative ("Today, 14:02") or absolute
@@ -584,6 +589,10 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("behaviour", "spring_loading"),
             ("behaviour", "select_toggles"),
             ("search", "index"),
+            ("search", "scope"),
+            ("search", "content"),
+            ("search", "hidden"),
+            ("search", "exclude"),
             ("confirm", "run_executables"),
         ],
     ),
@@ -926,6 +935,25 @@ token_enum!(
     }
 );
 token_enum!(
+    /// Where a search looks until told otherwise (`[search] scope`, S35).
+    SearchIn {
+        Here = "here",
+        /// The whole Mac with Spotlight; the home folder elsewhere.
+        Everywhere = "everywhere",
+    }
+);
+
+token_enum!(
+    /// Whether searches find hidden items (`[search] hidden`, S35).
+    SearchHidden {
+        /// As the folder shows them.
+        FollowView = "follow-view",
+        Include = "include",
+        Exclude = "exclude",
+    }
+);
+
+token_enum!(
     /// The clock that times are shown on (`[view] clock`, S6).
     Clock {
         Locale = "locale",
@@ -1063,6 +1091,13 @@ pub struct GeneralPrefs {
     pub location_editable: bool,
     /// The search backend (`[search] index`).
     pub search_index: SearchIndex,
+    /// Defaults for a new search (S35), which its menu changes for the pane.
+    pub search_in: SearchIn,
+    /// Words typed alone are also looked for inside files.
+    pub search_contents: bool,
+    pub search_hidden: SearchHidden,
+    /// Globs of names that searches pass over, with what is in such folders.
+    pub search_exclude: Vec<String>,
     pub extensions: Extensions,
     /// What folders show for their size (S4).
     pub folder_size: FolderSize,
@@ -1157,6 +1192,10 @@ impl Default for GeneralPrefs {
             record_recent: true,
             location_editable: false,
             search_index: SearchIndex::Auto,
+            search_in: SearchIn::Here,
+            search_contents: false,
+            search_hidden: SearchHidden::FollowView,
+            search_exclude: Vec::new(),
             extensions: Extensions::Show,
             folder_size: FolderSize::Items,
             size_units: SizeUnits::Decimal,
@@ -1216,7 +1255,7 @@ impl GeneralPrefs {
     }
 
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 33] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 34] {
         [
             ("general", "startup_split", &mut self.startup_split),
             ("files", "natural_sort", &mut self.natural_sort),
@@ -1252,6 +1291,7 @@ impl GeneralPrefs {
             ("view", "match_contents", &mut self.match_contents),
             ("preview", "play_media", &mut self.play_media),
             ("menu", "show_delete", &mut self.show_delete),
+            ("search", "content", &mut self.search_contents),
             ("privacy", "record_recent", &mut self.record_recent),
             ("general", "title_full_path", &mut self.title_full_path),
             ("general", "location_editable", &mut self.location_editable),
@@ -1259,7 +1299,7 @@ impl GeneralPrefs {
     }
 
     /// The keys with a word for a value: table, key, the value now.
-    fn words(&self) -> [(&'static str, &'static str, String); 22] {
+    fn words(&self) -> [(&'static str, &'static str, String); 24] {
         [
             ("general", "startup", self.startup.token()),
             ("behaviour", "typing", self.typing.token().into()),
@@ -1289,6 +1329,8 @@ impl GeneralPrefs {
                 self.new_window_size.token().into(),
             ),
             ("search", "index", self.search_index.token().into()),
+            ("search", "scope", self.search_in.token().into()),
+            ("search", "hidden", self.search_hidden.token().into()),
             ("files", "extensions", self.extensions.token().into()),
             ("files", "folder_size", self.folder_size.token().into()),
             ("files", "size_units", self.size_units.token().into()),
@@ -1331,6 +1373,8 @@ impl GeneralPrefs {
             "select_toggles" => set(&mut self.select_toggles, SelectToggles::from_token(text)),
             "permissions" => set(&mut self.permissions, PermissionStyle::from_token(text)),
             "new_window_size" => set(&mut self.new_window_size, NewWindowSize::from_token(text)),
+            "scope" => set(&mut self.search_in, SearchIn::from_token(text)),
+            "hidden" => set(&mut self.search_hidden, SearchHidden::from_token(text)),
             "index" => set(&mut self.search_index, SearchIndex::from_token(text)),
             "extensions" => set(&mut self.extensions, Extensions::from_token(text)),
             "folder_size" => set(&mut self.folder_size, FolderSize::from_token(text)),
@@ -2292,6 +2336,10 @@ impl Config {
             let words: toml_edit::Array = new.default_columns.iter().map(|c| c.token()).collect();
             save_value(file, "view", "default_columns", words.into())?;
         }
+        if old.search_exclude != new.search_exclude {
+            let globs: toml_edit::Array = new.search_exclude.iter().collect();
+            save_value(file, "search", "exclude", globs.into())?;
+        }
         if old.menu_hidden != new.menu_hidden {
             let words: toml_edit::Array = new.menu_hidden.iter().collect();
             save_value(file, "menu", "hide", words.into())?;
@@ -2653,12 +2701,23 @@ fn parse_general(doc: &DocumentMut, prefs: &mut GeneralPrefs) -> Option<Problem>
             }
         }
     }
-    // S34: lists of names; ids this version doesn't know are kept and do nothing.
-    for (key, slot) in [
-        ("hide", &mut prefs.menu_hidden),
-        ("servicemenus_disabled", &mut prefs.services_disabled),
+    // S34: lists of names; ids this version doesn't know are kept and do nothing. S35: globs.
+    for (table, key, slot, example) in [
+        ("menu", "hide", &mut prefs.menu_hidden, "paste-from"),
+        (
+            "menu",
+            "servicemenus_disabled",
+            &mut prefs.services_disabled,
+            "paste-from",
+        ),
+        (
+            "search",
+            "exclude",
+            &mut prefs.search_exclude,
+            "node_modules",
+        ),
     ] {
-        let Some(value) = get("menu", key) else {
+        let Some(value) = get(table, key) else {
             continue;
         };
         let words: Option<Vec<String>> = value.as_array().and_then(|array| {
@@ -2670,7 +2729,7 @@ fn parse_general(doc: &DocumentMut, prefs: &mut GeneralPrefs) -> Option<Problem>
             Some(words) => *slot = words,
             None => {
                 problem = Some(Problem(format!(
-                    "config.toml: menu.{key} must be a list of names, such as [\"paste-from\"]"
+                    "config.toml: {table}.{key} must be a list of names, such as [\"{example}\"]"
                 )))
             }
         }
@@ -2751,6 +2810,8 @@ fn word_list(key: &str) -> String {
         "select_toggles" => SelectToggles::ALL.iter().map(|v| v.token()).collect(),
         "permissions" => PermissionStyle::ALL.iter().map(|v| v.token()).collect(),
         "new_window_size" => NewWindowSize::ALL.iter().map(|v| v.token()).collect(),
+        "scope" => SearchIn::ALL.iter().map(|v| v.token()).collect(),
+        "hidden" => SearchHidden::ALL.iter().map(|v| v.token()).collect(),
         "index" => SearchIndex::ALL.iter().map(|v| v.token()).collect(),
         "extensions" => Extensions::ALL.iter().map(|v| v.token()).collect(),
         "folder_size" => FolderSize::ALL.iter().map(|v| v.token()).collect(),
@@ -3912,6 +3973,27 @@ mod tests {
             "{text}"
         );
         assert_eq!(Config::parse(&text).0.general, dialog);
+    }
+
+    #[test]
+    fn search_defaults_round_trip() {
+        let (config, problem) = Config::parse(
+            "[search]\nscope = \"everywhere\"\ncontent = true\nhidden = \"exclude\"\n\
+             exclude = [\"node_modules\", \"*.o\"]\n",
+        );
+        assert_eq!(problem, None);
+        let g = &config.general;
+        assert_eq!(
+            (g.search_in, g.search_contents, g.search_hidden),
+            (SearchIn::Everywhere, true, SearchHidden::Exclude)
+        );
+        assert_eq!(g.search_exclude, ["node_modules", "*.o"]);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        Config::save_general(&file, &GeneralPrefs::default(), g).unwrap();
+        assert_eq!(&Config::load(&file).0.general, g);
+        let (_, problem) = Config::parse("[search]\nexclude = \"node_modules\"\n");
+        assert!(problem.unwrap().0.contains("search.exclude must be a list"));
     }
 
     #[test]

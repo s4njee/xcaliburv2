@@ -22,6 +22,8 @@ pub struct Options {
     pub hidden: bool,
     /// Skip what `.gitignore` files ignore (plan §6.8: a toggle, off by default).
     pub gitignore: bool,
+    /// Items with these names are passed over, with all that is in them (S35).
+    pub exclude: xx_core::hidden::NameGlobs,
     /// Files larger than this are not read for `content:`.
     pub content_limit: u64,
     pub threads: usize,
@@ -36,6 +38,7 @@ impl Default for Options {
         Self {
             hidden: false,
             gitignore: false,
+            exclude: Default::default(),
             content_limit: 64 * 1024 * 1024,
             threads: std::thread::available_parallelism().map_or(4, |n| n.get().min(8)),
             batch: 64,
@@ -90,6 +93,7 @@ pub fn search(
     // would download is kept from them: online-only folders match by name and aren't entered.
     let set_aside = Arc::new(Mutex::new(Vec::<DirEntry>::new()));
     let later = set_aside.clone();
+    let exclude = options.exclude.clone();
     let mut walk = WalkBuilder::new(root);
     walk.hidden(!options.hidden)
         .git_ignore(gitignore)
@@ -101,6 +105,9 @@ pub fn search(
         .follow_links(false)
         .threads(options.threads.max(1))
         .filter_entry(move |entry| {
+            if entry.depth() > 0 && exclude.matches(entry.file_name()) {
+                return false;
+            }
             if !entry.file_type().is_some_and(|ty| ty.is_dir()) {
                 return true;
             }

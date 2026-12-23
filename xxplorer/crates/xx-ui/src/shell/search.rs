@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{AppContext, Context};
+use mkit::context_menu::MenuItem;
+use xx_core::config::{SearchHidden, SearchIn};
 use xx_core::{Column, Entry, ViewMode};
 use xx_search::index::{Backend, Plan};
 
@@ -46,13 +48,21 @@ pub(super) enum Source {
     },
 }
 
-/// Where a search looks (MAC-X2): below the folder, or on the whole Mac with Spotlight. The
-/// last one picked holds for the next search, as in Finder.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Where a search looks (MAC-X2): below the folder, or on the whole Mac with Spotlight, which
+/// is the home folder on Linux. The last one picked holds for the next search, as in Finder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SearchScope {
-    #[default]
     Folder,
     Mac,
+}
+
+/// What was picked for this pane's searches in their menu, over the settings (S35).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Picks {
+    contents: Option<bool>,
+    hidden: Option<SearchHidden>,
+    /// Pass over the names in Settings.
+    exclude: Option<bool>,
 }
 
 /// What a search runs.
@@ -99,6 +109,126 @@ pub(super) struct SearchRun {
     pub smart: Option<Smart>,
 }
 
+/// What a pane's searches look in and for (S35): the settings, unless their menu says otherwise.
+impl Shell {
+    fn scope(&self, cx: &gpui::App) -> SearchScope {
+        self.search_scope
+            .unwrap_or_else(|| match crate::settings::general(cx).search_in {
+                SearchIn::Here => SearchScope::Folder,
+                SearchIn::Everywhere => SearchScope::Mac,
+            })
+    }
+
+    fn searches_contents(&self, cx: &gpui::App) -> bool {
+        (self.search_picks.contents).unwrap_or(crate::settings::general(cx).search_contents)
+    }
+
+    fn hidden_choice(&self, cx: &gpui::App) -> SearchHidden {
+        (self.search_picks.hidden).unwrap_or(crate::settings::general(cx).search_hidden)
+    }
+
+    fn searches_hidden(&self, cx: &gpui::App) -> bool {
+        match self.hidden_choice(cx) {
+            SearchHidden::FollowView => self.show_hidden,
+            SearchHidden::Include => true,
+            SearchHidden::Exclude => false,
+        }
+    }
+
+    fn search_excludes(&self, cx: &gpui::App) -> Vec<String> {
+        if self.search_picks.exclude == Some(false) {
+            return Vec::new();
+        }
+        crate::settings::general(cx).search_exclude
+    }
+
+    /// The folder a search is saved with: `/` for This Mac.
+    pub(super) fn saved_search_folder(&self, cx: &gpui::App) -> std::path::PathBuf {
+        match self.scope(cx) {
+            SearchScope::Folder => self.location.clone(),
+            SearchScope::Mac if crate::words::MAC => std::path::PathBuf::from("/"),
+            SearchScope::Mac => xx_desktop::xdg::home(),
+        }
+    }
+
+    pub(super) fn search_options_menu(&self, cx: &gpui::App) -> Vec<MenuItem> {
+        let item = |id: &str, label: &str, on: bool| {
+            MenuItem::new(format!("search-option:{id}"), label.to_owned()).checked(on)
+        };
+        let mut items = Vec::new();
+        // The Mac's bar over the results has these two.
+        if !crate::words::MAC {
+            let scope = self.scope(cx);
+            items.push(item("here", "This folder", scope == SearchScope::Folder));
+            items.push(item("everywhere", "Home folder", scope == SearchScope::Mac));
+            items.push(MenuItem::separator());
+        }
+        items.push(item(
+            "contents",
+            "Look inside files too",
+            self.searches_contents(cx),
+        ));
+        items.push(MenuItem::separator());
+        let hidden = self.hidden_choice(cx);
+        for (choice, label) in [
+            (
+                SearchHidden::FollowView,
+                "Hidden items as the folder shows them",
+            ),
+            (SearchHidden::Include, "Include hidden items"),
+            (SearchHidden::Exclude, "Leave out hidden items"),
+        ] {
+            let id = format!("hidden:{}", choice.token());
+            items.push(item(&id, label, hidden == choice));
+        }
+        let names = crate::settings::general(cx).search_exclude;
+        if !names.is_empty() {
+            items.push(MenuItem::separator());
+            let shown = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            let more = if names.len() > 3 { "…" } else { "" };
+            items.push(item(
+                "exclude",
+                &format!("Pass over {shown}{more}"),
+                self.search_picks.exclude != Some(false),
+            ));
+        }
+        items
+    }
+
+    /// A pick from the options menu: it holds for this pane, and the search runs again.
+    pub(super) fn pick_search_option(&mut self, pick: &str, cx: &mut Context<Self>) {
+        let contents = !self.searches_contents(cx);
+        match pick {
+            "here" => return self.set_search_scope(SearchScope::Folder, cx),
+            "everywhere" => return self.set_search_scope(SearchScope::Mac, cx),
+            "contents" => self.search_picks.contents = Some(contents),
+            "exclude" => {
+                let on = self.search_picks.exclude != Some(false);
+                self.search_picks.exclude = Some(!on);
+            }
+            _ => {
+                let hidden = pick.strip_prefix("hidden:");
+                self.search_picks.hidden = hidden.and_then(SearchHidden::from_token);
+            }
+        }
+        self.search_again(cx);
+    }
+
+    fn set_search_scope(&mut self, scope: SearchScope, cx: &mut Context<Self>) {
+        if self.scope(cx) != scope {
+            self.search_scope = Some(scope);
+            self.search_again(cx);
+        }
+    }
+
+    fn search_again(&mut self, cx: &mut Context<Self>) {
+        let run = self.searching.as_ref().filter(|run| run.recent.is_none());
+        if let Some(text) = run.map(|run| run.text.clone()) {
+            self.start_search(&text, cx);
+        }
+    }
+}
+
 impl Shell {
     pub(super) fn is_searching(&self) -> bool {
         self.searching.is_some()
@@ -123,11 +253,11 @@ impl Shell {
     }
 
     /// Whether the shown search came from an index and can be run again live.
-    pub(super) fn search_from_index(&self) -> bool {
+    pub(super) fn search_from_index(&self, cx: &gpui::App) -> bool {
         self.searching.as_ref().is_some_and(|run| {
             matches!(run.source, Source::Index { .. })
                 && run.smart.is_none()
-                && self.search_scope == SearchScope::Folder
+                && self.scope(cx) == SearchScope::Folder
         })
     }
 
@@ -161,7 +291,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let text = text.trim();
-        let query = match xx_search::Query::parse(text, &xx_search::now()) {
+        let contents = self.searches_contents(cx);
+        let query = match xx_search::Query::parse_with(text, &xx_search::now(), contents) {
             Ok(query) if !query.is_empty() => query,
             Ok(_) => return,
             Err(error) => {
@@ -170,7 +301,8 @@ impl Shell {
             }
         };
         // This Mac (MAC-X2): Spotlight, on every volume it indexes.
-        let mac_wide = crate::words::MAC && self.search_scope == SearchScope::Mac;
+        let wide = self.scope(cx) == SearchScope::Mac;
+        let mac_wide = crate::words::MAC && wide;
         if live && mac_wide {
             self.status_notice("This Mac is searched with Spotlight".into(), cx);
             return;
@@ -184,6 +316,8 @@ impl Shell {
         };
         let root = if mac_wide {
             std::path::PathBuf::from("/")
+        } else if wide {
+            xx_desktop::xdg::home()
         } else {
             self.location.clone()
         };
@@ -223,7 +357,9 @@ impl Shell {
             run.smart = smart;
         }
         let options = xx_search::Options {
-            hidden: self.show_hidden,
+            // Spotlight doesn't know every hidden file, so This Mac is searched without them.
+            hidden: self.searches_hidden(cx) && !matches!(job, Job::Typed { mac_wide: true, .. }),
+            exclude: xx_core::hidden::NameGlobs::new(&self.search_excludes(cx)),
             ..xx_search::Options::default()
         };
         let mime = cx.try_global::<Desktop>().map(|d| d.mime.clone());
@@ -433,7 +569,7 @@ impl Shell {
                 [Scope::Home] => (home, SearchScope::Folder),
                 _ => (home, SearchScope::Mac),
             };
-            self.search_scope = scope;
+            self.search_scope = Some(scope);
             if self.location != root {
                 self.navigate(root, cx);
             }
@@ -457,11 +593,11 @@ impl Shell {
             [path] if path.as_os_str() != "/" && path.is_dir() => path.clone(),
             _ => home,
         };
-        self.search_scope = if roots.iter().any(|root| root.as_os_str() == "/") {
+        self.search_scope = Some(if roots.iter().any(|root| root.as_os_str() == "/") {
             SearchScope::Mac
         } else {
             SearchScope::Folder
-        };
+        });
         if self.location != place {
             self.navigate(place, cx);
         }
@@ -792,7 +928,7 @@ impl Shell {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "/".into());
         let scope = |id: usize, label: String, which: SearchScope| {
-            let on = self.search_scope == which;
+            let on = self.scope(cx) == which;
             Button::new(label)
                 .id(id)
                 .size(ButtonSize::Small)
@@ -845,6 +981,17 @@ impl Shell {
                 .child(menu(4, "tag"))
                 .child(menu(5, "modified"))
                 .child(
+                    Button::new("Options ▾")
+                        .id(7)
+                        .size(ButtonSize::Small)
+                        .variant(Variant::Outline)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let at = window.mouse_position();
+                            let items = this.search_options_menu(cx);
+                            this.show_menu(items, Vec::new(), at, window, cx);
+                        })),
+                )
+                .child(
                     Button::new("Save")
                         .id(6)
                         .size(ButtonSize::Small)
@@ -852,10 +999,7 @@ impl Shell {
                         .disabled(!can_save)
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(run) = &this.searching {
-                                let folder = match this.search_scope {
-                                    SearchScope::Mac => std::path::PathBuf::from("/"),
-                                    SearchScope::Folder => this.location.clone(),
-                                };
+                                let folder = this.saved_search_folder(cx);
                                 let query = run.text.clone();
                                 this.prompt_save_search(folder, query, window, cx);
                             }
@@ -863,21 +1007,6 @@ impl Shell {
                 )
                 .into_any_element(),
         )
-    }
-
-    fn set_search_scope(&mut self, scope: SearchScope, cx: &mut Context<Self>) {
-        if self.search_scope == scope {
-            return;
-        }
-        self.search_scope = scope;
-        if let Some(text) = self
-            .searching
-            .as_ref()
-            .filter(|run| run.recent.is_none())
-            .map(|run| run.text.clone())
-        {
-            self.start_search(&text, cx);
-        }
     }
 
     fn open_token_menu(
@@ -910,8 +1039,7 @@ impl Shell {
             .into_iter()
             .map(|(token, label)| {
                 let on = token.eq_ignore_ascii_case(&picked);
-                mkit::context_menu::MenuItem::new(format!("search-token:{key}:{token}"), label)
-                    .checked(on)
+                MenuItem::new(format!("search-token:{key}:{token}"), label).checked(on)
             })
             .collect();
         let at = window.mouse_position();
@@ -939,5 +1067,48 @@ impl Shell {
         } else {
             self.start_search(&text, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// S35: a pane starts from the settings, and what its menu changes holds over them.
+    #[gpui::test]
+    fn the_options_menu_changes_the_defaults_for_the_pane(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        cx.update(|cx| {
+            crate::settings::install(Default::default(), cx);
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            let mut prefs = crate::settings::general(cx);
+            prefs.search_in = SearchIn::Everywhere;
+            prefs.search_hidden = SearchHidden::Include;
+            prefs.search_exclude = vec!["node_modules".into()];
+            crate::settings::set_general(prefs, cx).detach();
+        });
+        let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(path.clone(), cx));
+        visual.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                assert_eq!(shell.scope(cx), SearchScope::Mac);
+                assert!(shell.searches_hidden(cx) && !shell.searches_contents(cx));
+                assert_eq!(shell.search_excludes(cx), ["node_modules"]);
+                for pick in ["here", "contents", "hidden:exclude", "exclude"] {
+                    shell.pick_search_option(pick, cx);
+                }
+                assert_eq!(shell.saved_search_folder(cx), path);
+                assert!(!shell.searches_hidden(cx) && shell.searches_contents(cx));
+                assert!(shell.search_excludes(cx).is_empty());
+                shell.pick_search_option("exclude", cx);
+                assert_eq!(shell.search_excludes(cx), ["node_modules"]);
+                // The settings are as they were.
+                assert!(!crate::settings::general(cx).search_contents);
+            });
+        });
     }
 }

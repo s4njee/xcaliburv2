@@ -496,6 +496,12 @@ struct GeneralControls {
     date_format: Entity<Select>,
     clock: Entity<Select>,
     record_recent: Entity<Switch>,
+    search_in: Entity<Select>,
+    search_contents: Entity<Switch>,
+    search_hidden: Entity<Select>,
+    search_exclude: Entity<mkit::text_field::TextField>,
+    /// The pending save of `search_exclude`, replaced on each keystroke.
+    search_exclude_apply: Rc<std::cell::RefCell<Option<gpui::Task<()>>>>,
     system_mounts: Entity<Switch>,
     empty_drives: Entity<Switch>,
     cloud_section: Entity<Switch>,
@@ -804,6 +810,35 @@ impl GeneralControls {
                 prefs.clock.token(),
                 cx,
             ),
+            search_in: select(
+                "Look in",
+                &[
+                    ("here", "The folder that is open"),
+                    ("everywhere", pick("The home folder", "This Mac")),
+                ],
+                prefs.search_in.token(),
+                cx,
+            ),
+            search_contents: cx
+                .new(|_| Switch::controlled("Look inside files too", prefs.search_contents)),
+            search_hidden: select(
+                "Hidden items",
+                &[
+                    ("follow-view", "Hidden items as the folder shows them"),
+                    ("include", "Include hidden items"),
+                    ("exclude", "Leave out hidden items"),
+                ],
+                prefs.search_hidden.token(),
+                cx,
+            ),
+            search_exclude: cx.new(|cx| {
+                let mut field = mkit::text_field::TextField::new(cx)
+                    .with_label("Pass over")
+                    .with_placeholder("node_modules, *.o");
+                field.set_value(prefs.search_exclude.join(", "), cx);
+                field
+            }),
+            search_exclude_apply: Rc::default(),
             record_recent: cx
                 .new(|_| Switch::controlled("Remember what I open", prefs.record_recent)),
             usage_bars: cx
@@ -975,6 +1010,34 @@ impl GeneralControls {
             }),
             switch(&self.zfs_datasets, cx, |p, on| p.zfs_datasets = on),
             switch(&self.record_recent, cx, |p, on| p.record_recent = on),
+            switch(&self.search_contents, cx, |p, on| p.search_contents = on),
+            select(&self.search_in, cx, |p, v| {
+                word(&mut p.search_in, xx_core::config::SearchIn::from_token(v))
+            }),
+            select(&self.search_hidden, cx, |p, v| {
+                word(
+                    &mut p.search_hidden,
+                    xx_core::config::SearchHidden::from_token(v),
+                )
+            }),
+            // Saved a moment after typing stops.
+            cx.subscribe(&self.search_exclude, {
+                let pending = self.search_exclude_apply.clone();
+                move |_, field, _: &mkit::text_field::InputChanged, cx| {
+                    let globs = split_patterns(field.read(cx).text());
+                    let done = pending.clone();
+                    *pending.borrow_mut() = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(600))
+                            .await;
+                        this.update(cx, |this, cx| {
+                            this.pick_general(|p| p.search_exclude = globs, cx);
+                        })
+                        .ok();
+                        done.borrow_mut().take();
+                    }));
+                }
+            }),
             select(&self.date_format, cx, |p, v| {
                 word(
                     &mut p.date_format,
@@ -1196,7 +1259,16 @@ impl GeneralControls {
     /// Show what `config.toml` says after a hand edit.
     fn show(&self, prefs: &GeneralPrefs, cx: &mut Context<SettingsPane>) {
         let date_format = prefs.date_format.token();
+        // Not while it is being typed in.
+        let typed = split_patterns(self.search_exclude.read(cx).text());
+        if typed != prefs.search_exclude && self.search_exclude_apply.borrow().is_none() {
+            let text = prefs.search_exclude.join(", ");
+            self.search_exclude
+                .update(cx, |field, cx| field.set_value(&text, cx));
+        }
         for (select, token) in [
+            (&self.search_in, prefs.search_in.token()),
+            (&self.search_hidden, prefs.search_hidden.token()),
             (&self.date_format, date_format.as_str()),
             (&self.clock, prefs.clock.token()),
             (&self.startup, startup_id(&prefs.startup)),
@@ -1245,6 +1317,7 @@ impl GeneralControls {
             (&self.zfs_datasets, prefs.zfs_datasets),
             (&self.usage_bars, prefs.usage_bars),
             (&self.record_recent, prefs.record_recent),
+            (&self.search_contents, prefs.search_contents),
             (&self.title_full_path, prefs.title_full_path),
             (&self.location_editable, prefs.location_editable),
             (&self.system_mounts, prefs.system_mounts),
@@ -3391,6 +3464,25 @@ impl SettingsPane {
                     }
                     SearchIndex::Walk => "Always looks through the folder itself.",
                 }),
+            )
+            .row(
+                Row::new(
+                    "Searches",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .debug_selector(|| "settings-search-defaults".into())
+                        .child(self.general.search_in.clone())
+                        .child(self.general.search_contents.clone())
+                        .child(self.general.search_hidden.clone())
+                        .child(self.general.search_exclude.clone()),
+                )
+                .description(
+                    "How a new search starts; its Options menu changes them for the pane. \
+                     Names to pass over are comma-separated, like node_modules or *.o.",
+                )
+                .also("search scope content hidden exclude skip ignore"),
             )
             .row(
                 Row::new(

@@ -432,7 +432,7 @@ pub fn choose(
         if options.hidden && !baloo.hidden {
             return Err("Baloo doesn't index hidden files".into());
         }
-        if query.reads_content() && !baloo.contents {
+        if query.asks_contents() && !baloo.contents {
             return Err("Baloo doesn't index file contents".into());
         }
         let words = baloo_query(query).ok_or("Baloo can't look up this query")?;
@@ -452,8 +452,8 @@ pub fn choose(
             .as_ref()
             .ok_or("plocate isn't installed, or has no database")?;
         if query.terms.iter().any(|term| {
-            matches!(term.test, Test::Tag(_) | Test::Content(_)) && !term.negated
-                || matches!(term.test, Test::Content(_))
+            matches!(term.test, Test::Content(_) | Test::Text(_))
+                || matches!(term.test, Test::Tag(_)) && !term.negated
         }) {
             return Err("plocate only knows names".into());
         }
@@ -493,7 +493,7 @@ pub fn choose(
         if query
             .terms
             .iter()
-            .any(|term| term.negated && matches!(term.test, Test::Content(_) | Test::Meta(..)))
+            .any(|term| term.negated && left_to_spotlight(&term.test))
         {
             return Err("Spotlight can't leave out contents or metadata".into());
         }
@@ -609,7 +609,9 @@ pub fn baloo_query(query: &Query) -> Option<String> {
                     parts.push(format!("tag:\"{tag}\""));
                 }
             }
-            Test::Content(text) => parts.extend(words(text).map(str::to_owned)),
+            Test::Content(text) | Test::Text(text) => {
+                parts.extend(words(text).map(str::to_owned));
+            }
             _ => {}
         }
     }
@@ -689,6 +691,10 @@ pub fn spotlight_query(query: &Query) -> Option<String> {
             Test::Content(text) => {
                 parts.extend(words(text).map(|w| word("kMDItemTextContent", w)));
             }
+            Test::Text(text) => parts.extend(words(text).map(|w| {
+                let (name, contents) = ("kMDItemFSName", "kMDItemTextContent");
+                format!("{} || {}", word(name, w), word(contents, w))
+            })),
             Test::Meta(field, text) => {
                 if !text.trim().is_empty() {
                     let value = spotlight_text(text, true);
@@ -887,6 +893,11 @@ pub fn spotlight_run(raw: &str, real_root: &Path) -> IndexRun {
     }
 }
 
+/// What only Spotlight can check: it reads PDFs and documents, and we don't.
+fn left_to_spotlight(test: &Test) -> bool {
+    matches!(test, Test::Content(_) | Test::Text(_) | Test::Meta(..))
+}
+
 /// Spotlight's answer (MAC-X1), through its API so that the first results show at once. Words
 /// of contents and metadata are left to the index, which reads PDFs and documents; every other
 /// term is checked against the file as it is now.
@@ -900,7 +911,7 @@ fn search_spotlight(
 ) -> anyhow::Result<Stats> {
     let checked = Query {
         terms: (query.terms.iter())
-            .filter(|term| term.negated || !matches!(term.test, Test::Content(_) | Test::Meta(..)))
+            .filter(|term| term.negated || !left_to_spotlight(&term.test))
             .cloned()
             .collect(),
     };
@@ -1013,6 +1024,10 @@ impl<'a> Keep<'a> {
                 .components()
                 .any(|part| part.as_os_str().as_bytes().starts_with(b"."))
         {
+            return;
+        }
+        let mut names = below.components().map(|part| part.as_os_str());
+        if names.any(|name| self.options.exclude.matches(name)) {
             return;
         }
         self.stats.visited += 1;
@@ -1199,6 +1214,38 @@ mod tests {
             Some("total due")
         );
         assert_eq!(b("size:>1GB"), None);
+    }
+
+    /// S35: a word looked for in names and contents needs an index that knows contents.
+    #[test]
+    fn words_in_contents_too_go_to_indexes_that_know_contents() {
+        let text = Query::parse_with("report", &crate::now(), true).unwrap();
+        let asked = spotlight_query(&text).unwrap();
+        assert!(asked.contains("kMDItemFSName") && asked.contains(" || kMDItemTextContent"));
+        assert_eq!(baloo_query(&text).as_deref(), Some("report"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let folder = Folder {
+            root: &home,
+            real_root: &home,
+            fstype: Some("ext4"),
+            home: &home,
+            spotlight: false,
+        };
+        let mut idx = indexes(dir.path());
+        let ask =
+            |setting, idx: &Indexes| choose(setting, &folder, &text, &Options::default(), idx);
+        assert!(matches!(ask(SearchIndex::Baloo, &idx), Plan::Index(_)));
+        assert!(matches!(
+            ask(SearchIndex::Plocate, &idx),
+            Plan::Walk { why: Some(_) }
+        ));
+        idx.baloo.as_mut().unwrap().contents = false;
+        assert!(matches!(
+            ask(SearchIndex::Baloo, &idx),
+            Plan::Walk { why: Some(_) }
+        ));
     }
 
     #[test]

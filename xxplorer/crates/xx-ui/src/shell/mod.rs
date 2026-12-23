@@ -432,7 +432,9 @@ pub struct Shell {
     /// The next search is for a tag from the sidebar, wherever its files are.
     of_tag: bool,
     /// Where searches look: the folder, or This Mac (MAC-X2).
-    search_scope: search::SearchScope,
+    /// What this pane's searches look in and for, where picked; else the settings (S35).
+    search_scope: Option<search::SearchScope>,
+    search_picks: search::Picks,
     /// Column view: select the first item once the folder entered with → has loaded.
     select_first: bool,
     /// Back/Forward, each step with the view as it was left (B19).
@@ -635,7 +637,8 @@ impl Shell {
             pending_select: Vec::new(),
             old_trash: 0,
             of_tag: false,
-            search_scope: Default::default(),
+            search_scope: None,
+            search_picks: Default::default(),
             select_first: false,
             history: History::default(),
             pending_scroll: None,
@@ -2814,6 +2817,11 @@ impl Shell {
                 0,
                 MenuItem::new("save-search", "Save search…").icon("icons/search.svg"),
             );
+            let options = self.search_options_menu(cx);
+            items.insert(
+                1,
+                MenuItem::new("search-options", "Search options").submenu(options),
+            );
         }
         if self.attached {
             let split = if self.in_split {
@@ -3543,6 +3551,10 @@ impl Shell {
             }
             return;
         }
+        if let Some(pick) = id.strip_prefix("search-option:") {
+            self.pick_search_option(pick, cx);
+            return;
+        }
         if let Some(pick) = id.strip_prefix("facet:") {
             self.pick_facet(pick, cx);
             return;
@@ -3855,7 +3867,8 @@ impl Shell {
             "save-search" => {
                 if let Some(run) = &self.searching {
                     let query = run.text.clone();
-                    self.prompt_save_search(self.location.clone(), query, window, cx);
+                    let folder = self.saved_search_folder(cx);
+                    self.prompt_save_search(folder, query, window, cx);
                 }
             }
             "select-none" => {
@@ -5583,7 +5596,7 @@ impl Shell {
                         )
                     })
                     // An index answered: one click walks the folder instead (plan §6.8).
-                    .when(self.notice.is_none() && self.search_from_index(), |d| {
+                    .when(self.notice.is_none() && self.search_from_index(cx), |d| {
                         d.child("·").child(
                             div()
                                 .id("search-live")

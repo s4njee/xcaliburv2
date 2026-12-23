@@ -1406,10 +1406,10 @@ impl Shell {
         }
         // A search of `/` on a Mac is one of This Mac (MAC-X2).
         let folder = if crate::words::MAC && search.folder == Path::new("/") {
-            self.search_scope = super::search::SearchScope::Mac;
+            self.search_scope = Some(super::search::SearchScope::Mac);
             xx_desktop::xdg::home()
         } else {
-            self.search_scope = super::search::SearchScope::Folder;
+            self.search_scope = Some(super::search::SearchScope::Folder);
             search.folder.clone()
         };
         if self.location != folder {
