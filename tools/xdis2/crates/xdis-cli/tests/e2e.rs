@@ -12,6 +12,10 @@ use serde_json::{Value, json};
 #[path = "fakes/mixed_faults.rs"]
 mod mixed_faults;
 
+/// When a test gives up on something that should come within seconds. Agents sync their state to
+/// disk, which a busy CI machine can make very slow, so this bounds a hang and measures nothing.
+const PATIENCE: Duration = Duration::from_secs(120);
+
 const EPISODE: &str = "The.Test.Show.S01E02.Pilot.1080i.BluRay.mkv";
 
 struct Fixture {
@@ -669,7 +673,8 @@ impl AgentSession {
         let mut child = f
             .command(&["agent", "--stdio", "--host", "worker", "--scratch"])
             .arg(f.root().join("remote"))
-            .env("XDIS2_FAKE_DELAY", "1.2")
+            // An encode must not end before the test has seen it run, however slow the disk is.
+            .env("XDIS2_FAKE_HOLD", f.root().join("finish"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -696,12 +701,15 @@ impl AgentSession {
     }
 
     fn receive(&self, condition: impl Fn(&xdis_wire::AgentReply) -> bool) -> xdis_wire::AgentReply {
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + PATIENCE;
+        let mut seen = Vec::new();
         loop {
             let reply = self
                 .replies
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("agent did not reply");
+                .unwrap_or_else(|error| {
+                    panic!("the awaited reply did not come ({error}); others: {seen:?}")
+                });
             assert!(
                 !matches!(reply, xdis_wire::AgentReply::Error { .. }),
                 "{reply:?}"
@@ -709,12 +717,25 @@ impl AgentSession {
             if condition(&reply) {
                 return reply;
             }
+            // A lease that has ended says nothing more.
+            assert!(
+                !matches!(
+                    reply,
+                    xdis_wire::AgentReply::Done { .. }
+                        | xdis_wire::AgentReply::Failed { .. }
+                        | xdis_wire::AgentReply::Cancelled { .. }
+                ),
+                "the lease ended before the awaited reply: {reply:?}; others: {seen:?}"
+            );
+            if !matches!(reply, xdis_wire::AgentReply::Stats { .. }) {
+                seen.push(reply);
+            }
         }
     }
 
     fn close(mut self) {
         drop(self.input.take());
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 assert!(status.success(), "agent exited with {status}");
@@ -846,6 +867,7 @@ fn agent_rejoins_a_detached_encode_and_reports_a_verified_manifest() {
         lease: encode,
         signal: Signal::Resume,
     });
+    std::fs::write(f.root().join("finish"), "").unwrap();
     let finished = second.receive(|r| matches!(r, Reply::Done { lease, .. } if *lease == encode));
     let Reply::Done {
         manifest: Some(manifest),
@@ -1003,7 +1025,7 @@ impl FleetFixture {
             .spawn()
             .unwrap();
         let mut process = DaemonProcess(Some(child));
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             if std::os::unix::net::UnixStream::connect(root.join("sock/xdis2.sock")).is_ok() {
                 break;
@@ -1044,7 +1066,7 @@ fn await_child(
     condition: impl Fn() -> bool,
     log: impl Fn() -> String,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + PATIENCE;
     loop {
         if condition() {
             return;
@@ -1166,9 +1188,7 @@ esac
     });
 
     let mut writer = UnixStream::connect(root.join("sock/xdis2.sock")).unwrap();
-    writer
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+    writer.set_read_timeout(Some(PATIENCE)).unwrap();
     let mut reader = BufReader::new(writer.try_clone().unwrap());
     xdis_wire::write(
         &mut writer,
@@ -1189,7 +1209,7 @@ esac
     assert!(snapshot.state.hosts.values().all(|host| host.xsh.is_none()));
     let mut north = snapshot.state.hosts["north"].clone();
     let mut find_update = |condition: fn(&HostView) -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             assert!(Instant::now() < deadline, "missing xsh host update");
             let Some(FleetReply::StreamUpdates { updates }) = xdis_wire::read(&mut reader).unwrap()
@@ -1278,9 +1298,7 @@ command = ["/usr/bin/printf", "%s", '{"label":"Wall power","value":54.5,"unit":"
     );
     let connect = |since| {
         let mut writer = UnixStream::connect(&socket).unwrap();
-        writer
-            .set_read_timeout(Some(Duration::from_secs(8)))
-            .unwrap();
+        writer.set_read_timeout(Some(PATIENCE)).unwrap();
         let mut reader = BufReader::new(writer.try_clone().unwrap());
         xdis_wire::write(
             &mut writer,
@@ -1305,7 +1323,7 @@ command = ["/usr/bin/printf", "%s", '{"label":"Wall power","value":54.5,"unit":"
     assert_eq!(initial.state.hosts["local"].min_free_mib, 4096);
     assert!(f.run(&["fleet", "slots", "local=3"], &[]).status.success());
     let (mut saw_sensor, mut saw_slots, mut last) = (false, false, initial.seq);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     while !saw_sensor || !saw_slots {
         assert!(
             Instant::now() < deadline,
@@ -1538,9 +1556,7 @@ fn xq_orders_lookahead_moves_and_withdraws_jobs() {
     );
     let request = |request: Request| -> Response {
         let mut stream = std::os::unix::net::UnixStream::connect(&xq_socket).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        stream.set_read_timeout(Some(PATIENCE)).unwrap();
         xq::proto::send(&mut stream, &request).unwrap();
         xq::proto::receive(&mut stream).unwrap()
     };
