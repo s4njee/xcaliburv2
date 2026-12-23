@@ -673,7 +673,8 @@ impl AgentSession {
         let mut child = f
             .command(&["agent", "--stdio", "--host", "worker", "--scratch"])
             .arg(f.root().join("remote"))
-            .env("XDIS2_FAKE_DELAY", "1.2")
+            // An encode must not end before the test has seen it run, however slow the disk is.
+            .env("XDIS2_FAKE_HOLD", f.root().join("finish"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -701,13 +702,13 @@ impl AgentSession {
 
     fn receive(&self, condition: impl Fn(&xdis_wire::AgentReply) -> bool) -> xdis_wire::AgentReply {
         let deadline = Instant::now() + PATIENCE;
-        let mut last = None;
+        let mut seen = Vec::new();
         loop {
             let reply = self
                 .replies
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .unwrap_or_else(|error| {
-                    panic!("the awaited reply did not come ({error}); the last one was {last:?}")
+                    panic!("the awaited reply did not come ({error}); others: {seen:?}")
                 });
             assert!(
                 !matches!(reply, xdis_wire::AgentReply::Error { .. }),
@@ -716,7 +717,19 @@ impl AgentSession {
             if condition(&reply) {
                 return reply;
             }
-            last = Some(reply);
+            // A lease that has ended says nothing more.
+            assert!(
+                !matches!(
+                    reply,
+                    xdis_wire::AgentReply::Done { .. }
+                        | xdis_wire::AgentReply::Failed { .. }
+                        | xdis_wire::AgentReply::Cancelled { .. }
+                ),
+                "the lease ended before the awaited reply: {reply:?}; others: {seen:?}"
+            );
+            if !matches!(reply, xdis_wire::AgentReply::Stats { .. }) {
+                seen.push(reply);
+            }
         }
     }
 
@@ -854,6 +867,7 @@ fn agent_rejoins_a_detached_encode_and_reports_a_verified_manifest() {
         lease: encode,
         signal: Signal::Resume,
     });
+    std::fs::write(f.root().join("finish"), "").unwrap();
     let finished = second.receive(|r| matches!(r, Reply::Done { lease, .. } if *lease == encode));
     let Reply::Done {
         manifest: Some(manifest),
