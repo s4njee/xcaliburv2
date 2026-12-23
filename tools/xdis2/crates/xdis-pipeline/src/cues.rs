@@ -1,5 +1,7 @@
 //! The times of SubRip text, to see that a new reading of a track misses nothing (G20.2).
 
+use xdis_core::Correction;
+
 /// The tolerance between two readings of one line: their files round times differently.
 const NEAR_MS: i64 = 60;
 
@@ -43,6 +45,44 @@ pub fn complete(old: &str, new: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `ocr.py`'s text with the user's corrections in it.
+pub fn correct(srt: &str, corrections: &[Correction]) -> String {
+    let mut lines: Vec<(i64, i64, String)> = srt
+        .split("\n\n")
+        .filter_map(|block| {
+            let (_, block) = block.trim_start().split_once('\n')?;
+            let (times, text) = block.split_once('\n').unwrap_or((block, ""));
+            let (start, end) = times.split_once(" --> ")?;
+            let text = text.trim_end().to_owned();
+            Some((milliseconds(start)?, milliseconds(end)?, text))
+        })
+        .collect();
+    for right in corrections {
+        lines.retain(|(start, ..)| (start - right.start_ms).abs() > NEAR_MS);
+        lines.push((right.start_ms, right.end_ms, right.text.clone()));
+    }
+    lines.retain(|(.., text)| !text.trim().is_empty());
+    lines.sort_by_key(|(start, ..)| *start);
+    let mut out = String::new();
+    for (n, (start, end, text)) in lines.iter().enumerate() {
+        let (start, end) = (stamp(*start, ','), stamp(*end, ','));
+        out.push_str(&format!("{}\n{start} --> {end}\n{text}\n\n", n + 1));
+    }
+    out
+}
+
+/// A time as SubRip has it, or with a dot, as people type it.
+pub fn stamp(ms: i64, point: char) -> String {
+    let s = ms / 1000;
+    format!(
+        "{:02}:{:02}:{:02}{point}{:03}",
+        s / 3600,
+        s / 60 % 60,
+        s % 60,
+        ms % 1000
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,6 +99,28 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn corrections_replace_add_and_remove_lines() {
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nHeIlo\nyou\n\n2\n00:00:03,000 --> 00:00:04,000\nnoise\n\n";
+        let right = |start_ms, text: &str| Correction {
+            start_ms,
+            end_ms: start_ms + 500,
+            text: text.into(),
+        };
+        assert_eq!(correct(srt, &[]), srt);
+        assert_eq!(
+            correct(
+                srt,
+                &[
+                    right(1000, "Hello\nyou"),
+                    right(3000, ""),
+                    right(2500, "New")
+                ]
+            ),
+            "1\n00:00:01,000 --> 00:00:01,500\nHello\nyou\n\n2\n00:00:02,500 --> 00:00:03,000\nNew\n\n"
+        );
     }
 
     #[test]

@@ -15,6 +15,7 @@ pub mod layout;
 pub mod piece;
 pub mod plan;
 pub mod probe;
+pub mod readings;
 pub mod sources;
 pub mod tools;
 

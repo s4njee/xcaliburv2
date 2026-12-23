@@ -116,6 +116,13 @@ impl Spec {
         crate::hash_hex(parts.to_string().as_bytes())
     }
 
+    /// The key of what the user and the readers said about the source's subtitles. It stays the
+    /// same when the source moves or its disk is mounted again.
+    pub fn reading_key(&self) -> String {
+        let parts = serde_json::json!(["reading/1", self.source_id.size, self.source_id.mtime_ns]);
+        crate::hash_hex(parts.to_string().as_bytes())
+    }
+
     /// The source's key for host caches: the same file staged once for every job that uses it.
     pub fn source_key(&self) -> String {
         let parts = match &self.source_sample {

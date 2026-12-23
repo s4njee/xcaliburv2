@@ -30,7 +30,7 @@ use crate::{
     host::{self, LEASE_GRACE, Session},
     publish, queue,
     socket::Listener,
-    tasks::{task_for, task_list},
+    tasks::{keep_reading, task_for, task_list, with_corrections},
     transfer::{self, Completion, PullFile, PullRequest, Remote, StageFile, StageRequest},
 };
 
@@ -1066,6 +1066,10 @@ impl Coordinator {
                 .return_verified(task.id, task.epoch, artifact.as_ref())?;
         }
         self.progress.remove(&lease_of(&task));
+        if task.kind == TaskKind::Subs {
+            let spec = self.store.job(task.job)?.spec;
+            keep_reading(&self.store, &self.layout, task.job, &spec, task.ordinal);
+        }
         self.store.event(
             "task",
             Some(task.job),
@@ -2499,6 +2503,11 @@ impl Coordinator {
         source: PathBuf,
         piece: Option<xdis_wire::Task>,
     ) -> Result<()> {
+        let spec = if row.kind == TaskKind::Subs {
+            with_corrections(&self.store, &job.spec)?
+        } else {
+            job.spec.clone()
+        };
         let task = if let Some(piece) = piece {
             piece
         } else if row.kind == TaskKind::Mux && index != self.here {
@@ -2514,7 +2523,7 @@ impl Coordinator {
                 }
             }
         } else {
-            task_for(&job.spec, row).context("task no longer matches its frozen spec")?
+            task_for(&spec, row).context("task no longer matches its frozen spec")?
         };
         let epoch = self
             .store
@@ -2528,7 +2537,7 @@ impl Coordinator {
             assignment: Box::new(xdis_wire::Assignment {
                 lease,
                 task,
-                spec: job.spec.clone(),
+                spec,
                 source,
             }),
         };

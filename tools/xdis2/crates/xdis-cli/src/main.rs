@@ -5,6 +5,7 @@
 mod agent;
 mod cli;
 mod doctor;
+mod doubts;
 mod events;
 mod fleet;
 mod ledger;

@@ -75,8 +75,21 @@ pub struct SubTrack {
     /// It is made into ASS with a look of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<SubLook>,
+    /// Lines that the user has put right. They are added when the track is about to be read, and
+    /// are never part of a job.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corrections: Vec<Correction>,
     #[serde(flatten)]
     pub action: SubAction,
+}
+
+/// The right text of one subtitle, by its time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Correction {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    /// Nothing: there is no such line.
+    pub text: String,
 }
 
 /// What the new track keeps of the one that it is made from, which FFmpeg would lose.
@@ -552,6 +565,7 @@ pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decisi
                         dispositions,
                         label,
                         look,
+                        corrections: Vec::new(),
                         action,
                     })
                 })

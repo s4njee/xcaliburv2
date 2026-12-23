@@ -146,23 +146,25 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand monitor" -l db -d 'The fleet
 complete -c xdis2 -n "__fish_xdis2_using_subcommand monitor" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand monitor" -l kiosk -d 'Hide the control bar and keep the display up during reconnects'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand monitor" -s h -l help -d 'Print help'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -s h -l help -d 'Print help'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "add" -d 'Add a title\'s files as jobs, in order. Files already added are found, not added again'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "list" -d 'List jobs'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "show" -d 'Everything about one job: its spec, its tasks and where its output goes'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "run" -d 'Attach to an encode on the fleet, starting the coordinator if needed'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "stop" -d 'Stop an encode on the fleet and keep its checked chunks'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "rename" -d 'Change an unpublished job\'s output filename and keep its checked chunks'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "pause" -d 'Pause an active job through xq'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "resume" -d 'Resume a paused job through xq'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "retry" -d 'Retry a finished xq job with its checked chunks'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "piece"
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "move" -d 'Change a queued job\'s start order in xq'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "log" -d 'Print the saved output from this job\'s xq client'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show run stop rename pause resume retry piece move log help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "add" -d 'Add a title\'s files as jobs, in order. Files already added are found, not added again'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "list" -d 'List jobs'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "show" -d 'Everything about one job: its spec, its tasks and where its output goes'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "doubts" -d 'Subtitle lines that the readers are not sure of'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "correct" -d 'Put a subtitle line right. It is used whenever the file\'s subtitles are read again'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "run" -d 'Attach to an encode on the fleet, starting the coordinator if needed'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "stop" -d 'Stop an encode on the fleet and keep its checked chunks'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "rename" -d 'Change an unpublished job\'s output filename and keep its checked chunks'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "pause" -d 'Pause an active job through xq'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "resume" -d 'Resume a paused job through xq'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "retry" -d 'Retry a finished xq job with its checked chunks'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "piece"
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "move" -d 'Change a queued job\'s start order in xq'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "log" -d 'Print the saved output from this job\'s xq client'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and not __fish_seen_subcommand_from add list show doubts correct run stop rename pause resume retry piece move log help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -s o -l output -d 'The folder to publish into (with files and folders)' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -s p -l profile -d 'A profile from the settings file' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -l name -d 'The title\'s name [default: the recipe\'s, or the first input\'s name]' -r
@@ -184,6 +186,17 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcomm
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from show" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from show" -l json
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from show" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from doubts" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from doubts" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from doubts" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from doubts" -l html -d 'A web page with the picture of each line, on standard output'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from doubts" -l json -d 'One JSON object per line, with its picture'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from doubts" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from correct" -l track -d 'The subtitle track, when more than one was read' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from correct" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from correct" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from correct" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from correct" -s h -l help -d 'Print help'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from run" -l slots -d 'Chunks encoded at once here' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from run" -l min-free-mib -d 'Start no chunk while free memory would fall below this' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from run" -l scratch -d 'Scratch folder [default: [fleet] coordinator_scratch, else ~/.cache/xcalibur/xdis2]' -r -F
@@ -238,6 +251,8 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcomm
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "add" -d 'Add a title\'s files as jobs, in order. Files already added are found, not added again'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "list" -d 'List jobs'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "show" -d 'Everything about one job: its spec, its tasks and where its output goes'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "doubts" -d 'Subtitle lines that the readers are not sure of'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "correct" -d 'Put a subtitle line right. It is used whenever the file\'s subtitles are read again'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "run" -d 'Attach to an encode on the fleet, starting the coordinator if needed'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "stop" -d 'Stop an encode on the fleet and keep its checked chunks'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from help" -f -a "rename" -d 'Change an unpublished job\'s output filename and keep its checked chunks'
@@ -517,6 +532,8 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcom
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from job" -f -a "add" -d 'Add a title\'s files as jobs, in order. Files already added are found, not added again'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from job" -f -a "list" -d 'List jobs'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from job" -f -a "show" -d 'Everything about one job: its spec, its tasks and where its output goes'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from job" -f -a "doubts" -d 'Subtitle lines that the readers are not sure of'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from job" -f -a "correct" -d 'Put a subtitle line right. It is used whenever the file\'s subtitles are read again'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from job" -f -a "run" -d 'Attach to an encode on the fleet, starting the coordinator if needed'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from job" -f -a "stop" -d 'Stop an encode on the fleet and keep its checked chunks'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from job" -f -a "rename" -d 'Change an unpublished job\'s output filename and keep its checked chunks'

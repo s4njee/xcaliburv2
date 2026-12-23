@@ -472,10 +472,13 @@ would do before.
   twice in a hundred, is refused.
 - Not tried with the real reader.
 
-**G20.3 Say which lines are doubtful.** P2 · S
+**G20.3 Say which lines are doubtful.** P2 · S · **built** 2026-12-23
 - AC: lines on which the two readers disagree, and words in no dictionary, are in a report per episode with the
-  time and the picture. `xdis2 job show` gives their number.
-- AC: a correction that you make is kept, and used again if the episode is joined again.
+  time and the picture. `xdis2 job show` gives their number. *Built:* `xdis2 job doubts JOB`, with the pictures in
+  `--html`. Words are looked up with Hunspell or Aspell when one is there with the language; the report says when
+  none was. A word that comes three times counts as a name. Not tried with the real reader.
+- AC: a correction that you make is kept, and used again if the episode is joined again. *Built:* `xdis2 job
+  correct`. The ledger keeps it by the source, so every later reading uses it.
 
 **G20.4 Every language of the disc.** P3 · S
 - AC: `plan` says before the start which tracks have no reader model, and the command that gets it.

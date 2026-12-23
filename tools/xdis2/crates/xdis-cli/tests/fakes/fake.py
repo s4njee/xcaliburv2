@@ -353,7 +353,7 @@ def mux(args, inputs, out):
             streams.append({"codec_type": "subtitle", "codec_name": "ass"})
             continue
         if path.endswith(".srt"):
-            streams.append({"codec_type": "subtitle", "codec_name": "subrip"})
+            streams.append({"codec_type": "subtitle", "codec_name": "subrip", "test_text": Path(path).read_text()})
             continue
         media = loaded.setdefault(path, load(path))
         of = [s for s in media["streams"] if s["codec_type"] == {"a": "audio", "s": "subtitle"}[kind]]
@@ -385,7 +385,11 @@ def ocr(args):
     sup = Path(args[2])
     load(sup)
     log(f"ocr {sup.name}")
-    sup.with_suffix(".srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nhello\n")
+    sup.with_suffix(".srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nhello\n\n")
+    sup.with_suffix(".json").write_text(json.dumps({
+        "language": args[1], "readers": 2, "dictionary": None, "cues": [
+            {"start": 1000, "end": 2000, "text": "hello", "other": "he11o", "picture": "UE5H"},
+            {"start": 3000, "end": 4000, "text": "", "picture": "UE5H"}]}))
 
 
 TOOLS = {"ffmpeg": ffmpeg, "ffprobe": ffprobe, "vspipe": vspipe, "ocr-python": ocr}

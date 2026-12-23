@@ -305,6 +305,31 @@ _arguments "${_arguments_options[@]}" : \
 ':job:_default' \
 && ret=0
 ;;
+(doubts)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'(--json)--html[A web page with the picture of each line, on standard output]' \
+'--json[One JSON object per line, with its picture]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+&& ret=0
+;;
+(correct)
+_arguments "${_arguments_options[@]}" : \
+'--track=[The subtitle track, when more than one was read]:N:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+':time -- When the subtitle starts, as `job doubts` says it, such as 0\:12\:03.5:_default' \
+'*::rows -- Its text, one argument for each row. An empty one removes the subtitle:_default' \
+&& ret=0
+;;
 (run)
 _arguments "${_arguments_options[@]}" : \
 '--slots=[Chunks encoded at once here]:SLOTS:_default' \
@@ -433,6 +458,14 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (show)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(doubts)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(correct)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -1178,6 +1211,14 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(doubts)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(correct)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (run)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1737,6 +1778,8 @@ _xdis2__subcmd__help__subcmd__job_commands() {
 'add:Add a title'\''s files as jobs, in order. Files already added are found, not added again' \
 'list:List jobs' \
 'show:Everything about one job\: its spec, its tasks and where its output goes' \
+'doubts:Subtitle lines that the readers are not sure of' \
+'correct:Put a subtitle line right. It is used whenever the file'\''s subtitles are read again' \
 'run:Attach to an encode on the fleet, starting the coordinator if needed' \
 'stop:Stop an encode on the fleet and keep its checked chunks' \
 'rename:Change an unpublished job'\''s output filename and keep its checked chunks' \
@@ -1753,6 +1796,16 @@ _xdis2__subcmd__help__subcmd__job_commands() {
 _xdis2__subcmd__help__subcmd__job__subcmd__add_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 help job add commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__job__subcmd__correct_commands] )) ||
+_xdis2__subcmd__help__subcmd__job__subcmd__correct_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help job correct commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__job__subcmd__doubts_commands] )) ||
+_xdis2__subcmd__help__subcmd__job__subcmd__doubts_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help job doubts commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__help__subcmd__job__subcmd__list_commands] )) ||
 _xdis2__subcmd__help__subcmd__job__subcmd__list_commands() {
@@ -1960,6 +2013,8 @@ _xdis2__subcmd__job_commands() {
 'add:Add a title'\''s files as jobs, in order. Files already added are found, not added again' \
 'list:List jobs' \
 'show:Everything about one job\: its spec, its tasks and where its output goes' \
+'doubts:Subtitle lines that the readers are not sure of' \
+'correct:Put a subtitle line right. It is used whenever the file'\''s subtitles are read again' \
 'run:Attach to an encode on the fleet, starting the coordinator if needed' \
 'stop:Stop an encode on the fleet and keep its checked chunks' \
 'rename:Change an unpublished job'\''s output filename and keep its checked chunks' \
@@ -1978,12 +2033,24 @@ _xdis2__subcmd__job__subcmd__add_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 job add commands' commands "$@"
 }
+(( $+functions[_xdis2__subcmd__job__subcmd__correct_commands] )) ||
+_xdis2__subcmd__job__subcmd__correct_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job correct commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__doubts_commands] )) ||
+_xdis2__subcmd__job__subcmd__doubts_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job doubts commands' commands "$@"
+}
 (( $+functions[_xdis2__subcmd__job__subcmd__help_commands] )) ||
 _xdis2__subcmd__job__subcmd__help_commands() {
     local commands; commands=(
 'add:Add a title'\''s files as jobs, in order. Files already added are found, not added again' \
 'list:List jobs' \
 'show:Everything about one job\: its spec, its tasks and where its output goes' \
+'doubts:Subtitle lines that the readers are not sure of' \
+'correct:Put a subtitle line right. It is used whenever the file'\''s subtitles are read again' \
 'run:Attach to an encode on the fleet, starting the coordinator if needed' \
 'stop:Stop an encode on the fleet and keep its checked chunks' \
 'rename:Change an unpublished job'\''s output filename and keep its checked chunks' \
@@ -2001,6 +2068,16 @@ _xdis2__subcmd__job__subcmd__help_commands() {
 _xdis2__subcmd__job__subcmd__help__subcmd__add_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 job help add commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__correct_commands] )) ||
+_xdis2__subcmd__job__subcmd__help__subcmd__correct_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job help correct commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__doubts_commands] )) ||
+_xdis2__subcmd__job__subcmd__help__subcmd__doubts_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job help doubts commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__help_commands] )) ||
 _xdis2__subcmd__job__subcmd__help__subcmd__help_commands() {

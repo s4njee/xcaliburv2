@@ -91,6 +91,10 @@ impl Backups {
         }
     }
 
+    pub(crate) fn ledger(&self) -> &Path {
+        &self.ledger
+    }
+
     fn beside(&self) -> PathBuf {
         self.ledger
             .parent()

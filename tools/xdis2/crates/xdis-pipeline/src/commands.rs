@@ -732,6 +732,7 @@ mod tests {
                         dispositions: "hearing_impaired".into(),
                         label: None,
                         look: None,
+                        corrections: Vec::new(),
                         action: SubAction::Ocr {
                             language: "eng".into(),
                         },
@@ -743,6 +744,7 @@ mod tests {
                         dispositions: String::new(),
                         label: None,
                         look: None,
+                        corrections: Vec::new(),
                         action: SubAction::Copy,
                     },
                 ],

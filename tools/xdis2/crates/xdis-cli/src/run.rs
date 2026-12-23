@@ -23,7 +23,7 @@ use xdis_store::{Artifact, JobRow, Store, TaskRow};
 use crate::cli::{Env, RunArgs};
 use xdis_fleet::{
     publish,
-    tasks::{task_for, task_list},
+    tasks::{keep_reading, task_for, task_list, with_corrections},
 };
 
 /// `S01E05`, or the output's name.
@@ -217,6 +217,9 @@ pub(crate) fn run(env: &Env, args: &RunArgs) -> Result<i32> {
                     });
                     store.returned(id, epoch, artifact.as_ref())?;
                     store.verified(id, epoch)?;
+                    if row.kind == TaskKind::Subs {
+                        keep_reading(&store, &agent.layout, job.id, &spec, row.ordinal);
+                    }
                     if row.kind == TaskKind::Encode {
                         eprintln!("[{}] {name}: chunk {} verified", now(), row.ordinal);
                     } else {
@@ -350,7 +353,12 @@ pub(crate) fn run(env: &Env, args: &RunArgs) -> Result<i32> {
             if !start {
                 continue;
             }
-            let Some(task) = task_for(&spec, row) else {
+            let given = if row.kind == TaskKind::Subs {
+                Arc::new(with_corrections(&store, &spec)?)
+            } else {
+                spec.clone()
+            };
+            let Some(task) = task_for(&given, row) else {
                 fatal = Some(format!("task {} does not match the job's spec", row.id));
                 break;
             };
@@ -376,7 +384,7 @@ pub(crate) fn run(env: &Env, args: &RunArgs) -> Result<i32> {
             );
             let (agent, spec, tx, progress, id, job_id) = (
                 agent.clone(),
-                spec.clone(),
+                given,
                 tx.clone(),
                 progress.clone(),
                 row.id,

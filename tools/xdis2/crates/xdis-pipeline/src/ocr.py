@@ -1,14 +1,16 @@
 """Reads a PGS subtitle track into SubRip text, beside it.
 
     ocr.py --language LANG     the code the track will be read as
-    ocr.py LANG TRACK.sup      writes TRACK.srt
+    ocr.py LANG TRACK.sup      writes TRACK.srt, and TRACK.json with the lines that are doubtful
 
 Each subtitle is drawn on its own and split into lines. A neural recogniser (PP-OCR) reads the
 lines and Tesseract reads the same picture; where they differ, `settle` picks. Without the
 recogniser or a model for the script, Tesseract's reading stands alone, with the same corrections.
 """
+import base64
 import difflib
 import io
+import json
 import os
 import re
 import struct
@@ -368,28 +370,95 @@ def settle_arabic(neural, other):
 
 
 def read_arabic(strips, neural):
-    made = []
+    """The text, and Tesseract's."""
+    made, seen = [], []
     for strip in strips:
         tries = (' '.join(tesseract(strip, 'ara', '7', scale)) for scale in (0.5, 1))
-        made.append(settle_arabic(forward(neural.line(strip)), next((t for t in tries if t), '')))
-    return '\n'.join(line for line in made if line)
+        seen.append(next((t for t in tries if t), ''))
+        made.append(settle_arabic(forward(neural.line(strip)), seen[-1]))
+    return tuple('\n'.join(line for line in lines if line) for lines in (made, seen))
 
 
 def read(page, neural, language):
+    """The text, and what Tesseract alone saw; nothing when it is the only reader."""
     strips = lines(page)
     if not strips:
-        return ''
+        return '', ''
     if language == 'ara' and neural:
         return read_arabic(strips, neural)
     clean = lambda text: letters_i(straight(text), language)
     other = [clean(line) for line in tesseract(page, language)]
     if neural is None:
-        return '\n'.join(other)
+        return '\n'.join(other), ''
     ours = [clean(neural.line(strip)) for strip in strips]
     if len(ours) == len(other):
         ours = [letters_i(settle(a, b, language), language) if a else b for a, b in zip(ours, other)]
     ours = [line for line in ours if line]
-    return '\n'.join(re.sub(r'(?<!\.)\.\.$', '...', line) for line in ours) or '\n'.join(other)
+    text = '\n'.join(re.sub(r'(?<!\.)\.\.$', '...', line) for line in ours)
+    return text or '\n'.join(other), '\n'.join(other)
+
+
+# --- The doubtful lines -------------------------------------------------------------------------
+
+# The dictionaries that Hunspell has for the languages of discs. Aspell takes the first two letters.
+DICTIONARIES = dict(eng='en_US', fra='fr_FR', deu='de_DE', spa='es_ES', ita='it_IT', por='pt_PT',
+                    nld='nl_NL', swe='sv_SE', dan='da_DK', nor='nb_NO', fin='fi_FI', pol='pl_PL',
+                    ces='cs_CZ', slk='sk_SK', hun='hu_HU', ron='ro_RO', tur='tr_TR', rus='ru_RU',
+                    ukr='uk_UA', ell='el_GR', hrv='hr_HR', slv='sl_SI', est='et_EE', lav='lv_LV',
+                    lit='lt_LT', cat='ca_ES', isl='is_IS', ara='ar')
+
+
+def differ(text, other):
+    """Whether two readings are of other letters. Marks and capitals are often settled well."""
+    a, b = (re.sub(r'[\W_]', '', t).casefold() for t in (text, other))
+    if re.search('[\u0600-\u06ff]', a):  # Tesseract leaves out much Arabic
+        return bool(b) and difflib.SequenceMatcher(None, a, b, False).ratio() < 0.75
+    return a != b
+
+
+def unknown_words(texts, language):
+    """The words that no dictionary has, and the dictionary's name. A word that comes three times is
+    a name or a word of the story."""
+    seen = {}
+    for text in texts:
+        for word in re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", text):
+            seen[word] = seen.get(word, 0) + 1
+    name = DICTIONARIES.get(language)
+    for command in (['hunspell', '-i', 'utf-8', '-d', name, '-l'],
+                    ['aspell', 'list', '--encoding=utf-8', f'--lang={(name or "")[:2]}']):
+        if not name or not seen:
+            break
+        try:
+            done = subprocess.run(command, input='\n'.join(seen), capture_output=True, encoding='utf-8')
+        except OSError:
+            continue
+        if done.returncode == 0:
+            return {w for w in done.stdout.split() if seen.get(w, 0) < 3}, f'{command[0]} {name}'
+    return set(), None
+
+
+def picture(page):
+    from PIL import Image
+    png = io.BytesIO()
+    Image.fromarray(page).save(png, 'PNG', optimize=True)
+    return base64.b64encode(png.getvalue()).decode()
+
+
+def doubts(cues, texts, language, readers):
+    """Every line, with what makes it doubtful, for `xdis2 job doubts`."""
+    unknown, dictionary = unknown_words([text for text, _ in texts], language)
+    found = []
+    for (start, end, page), (text, other) in zip(cues, texts):
+        cue = dict(start=round(start), end=round(end), text=text)
+        if readers > 1 and differ(text, other):
+            cue['other'] = other
+        words = [w for w in re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", text) if w in unknown]
+        if words:
+            cue['words'] = list(dict.fromkeys(words))
+        if len(cue) > 3 or not text:
+            cue['picture'] = picture(page)
+        found.append(cue)
+    return dict(language=language, readers=readers, dictionary=dictionary, cues=found)
 
 
 def stamp(milliseconds):
@@ -411,10 +480,15 @@ def main(arguments):
     cues = pictures(sup)
     with ThreadPoolExecutor(3) as pool:
         texts = list(pool.map(lambda cue: read(cue[2], neural, language), cues))
-    made = [(start, end, text) for (start, end, _), text in zip(cues, texts) if text]
+    made = [(start, end, text[0]) for (start, end, _), text in zip(cues, texts) if text[0]]
     out = sup.with_suffix('.srt')
     out.write_text(''.join(f'{n}\n{stamp(start)} --> {stamp(end)}\n{text}\n\n'
                            for n, (start, end, text) in enumerate(made, 1)), encoding='utf-8')
+    try:
+        report = doubts(cues, texts, language, 2 if neural else 1)
+        sup.with_suffix('.json').write_text(json.dumps(report, ensure_ascii=False), encoding='utf-8')
+    except Exception as error:  # the text is good without it
+        print(f'ocr: no list of doubtful lines: {error}', file=sys.stderr)
     print(f'ocr: {len(made)} subtitles of {len(cues)} pictures', file=sys.stderr)
 
 

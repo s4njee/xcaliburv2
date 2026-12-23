@@ -1,7 +1,7 @@
 //! `fleet.db`'s migrations. Append; never edit a released one.
 
 pub(crate) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18,
 ];
 
 /// Version 1: every table of plan.md §4.3. Hosts and staged sources are used from phase 2.
@@ -306,4 +306,16 @@ CREATE UNIQUE INDEX jobs_live_output ON jobs (output)
     WHERE state != 'withdrawn' AND replaces IS NULL;
 CREATE UNIQUE INDEX jobs_replaces ON jobs (replaces)
     WHERE state != 'withdrawn' AND replaces IS NOT NULL;
+"#;
+
+/// Subtitle lines that the user has put right, by the source and not by the job (G20.3).
+const V18: &str = r#"
+CREATE TABLE corrections (
+    source TEXT NOT NULL,
+    track INTEGER NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (source, track, start_ms)
+) STRICT;
 "#;

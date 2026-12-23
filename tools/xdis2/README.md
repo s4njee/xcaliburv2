@@ -169,6 +169,8 @@ xdis2 monitor
 | Encode fewer or more pieces at once | `xdis2 fleet slots workstation1=2` |
 | Send a machine whole sources, not pieces | `xdis2 fleet set workstation1 staging=whole` |
 | Go back to the settings in `hosts.toml` | `xdis2 fleet reset workstation1` |
+| See subtitle lines that may be read wrongly, with their pictures | `xdis2 job doubts JOB --html > doubts.html` |
+| Put a subtitle line right | `xdis2 job correct JOB 0:12:03.5 "First row" "Second row"`, then `xdis2 redo subtitles JOB` |
 | Read picture subtitles of finished files again | `xdis2 redo subtitles TITLE` (nothing is encoded) |
 | Check that finished files are unchanged | `xdis2 verify` (`--decode` also plays them) |
 | Encode a finished season again with other settings | `xdis2 add … --replace` (`--keep-old DIR` instead of the trash) |

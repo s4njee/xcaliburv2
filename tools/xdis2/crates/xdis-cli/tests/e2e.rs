@@ -3569,6 +3569,20 @@ fn subtitles_are_read_again_without_an_encode() {
     };
     let store = || xdis_store::Store::open(&root.join("fleet.db")).unwrap();
     let before = store().job(1).unwrap();
+    let ask = |args: &[&str]| {
+        let told = f.fixture.run(&[&["job"], args].concat(), &[]);
+        assert_eq!(told.status.code(), Some(0), "{}", err(&told));
+        String::from_utf8(told.stdout).unwrap()
+    };
+    // G20.3: a line that is put right is used by the next reading.
+    let doubts = ask(&["doubts", "1"]);
+    assert!(doubts.contains("00:00:01.000  hello") && doubts.contains("other reader: he11o"));
+    assert!(ask(&["doubts", "1", "--html"]).contains("data:image/png;base64,UE5H"));
+    assert!(ask(&["show", "1"]).contains("doubtful    2 of 2"));
+    let far = f.fixture.run(&["job", "correct", "1", "0:09", "x"], &[]);
+    assert_ne!(far.status.code(), Some(0));
+    ask(&["correct", "1", "0:01", "Hello,", "you"]);
+    assert!(ask(&["show", "1"]).contains("doubtful    1 of 2"));
     let asked = redo(&[]);
     assert_eq!(asked.status.code(), Some(0), "{}", err(&asked));
     assert_ne!(redo(&[]).status.code(), Some(0), "it is on its way already");
@@ -3602,6 +3616,11 @@ fn subtitles_are_read_again_without_an_encode() {
     assert_eq!(ran.status.code(), Some(0), "{}", err(&ran));
     assert_eq!((count("encode"), count("audio")), (encodes, sounds));
     assert!(count("ocr") > readings);
+    assert!(
+        std::fs::read_to_string(&output)
+            .unwrap()
+            .contains(r"Hello,\nyou\n")
+    );
     let kept = keep.join(output.file_name().unwrap());
     assert_eq!(std::fs::read_to_string(kept).unwrap(), old);
     let job = store().job(2).unwrap();

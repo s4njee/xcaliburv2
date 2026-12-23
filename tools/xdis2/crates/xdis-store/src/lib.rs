@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use xdis_core::{FailureClass, JobState, QueuePolicy, Spec, TaskKind, TaskState};
+use xdis_core::{Correction, FailureClass, JobState, QueuePolicy, Spec, TaskKind, TaskState};
 
 mod backup;
 mod departures;
@@ -322,6 +322,42 @@ impl Store {
             conn: xdis_ledger::open_database(path, schema::MIGRATIONS)?,
             backups: Some(backups),
         })
+    }
+
+    /// Keeps the right text of a line of the source's track, in place of an earlier one.
+    pub fn correct(&mut self, spec: &Spec, track: u32, right: &Correction) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO corrections (source, track, start_ms, end_ms, text)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                spec.reading_key(),
+                track,
+                right.start_ms,
+                right.end_ms,
+                right.text
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn corrections(&self, spec: &Spec, track: u32) -> Result<Vec<Correction>> {
+        let mut statement = self.conn.prepare(
+            "SELECT start_ms, end_ms, text FROM corrections
+             WHERE source = ?1 AND track = ?2 ORDER BY start_ms",
+        )?;
+        let rows = statement.query_map(params![spec.reading_key(), track], |r| {
+            Ok(Correction {
+                start_ms: r.get(0)?,
+                end_ms: r.get(1)?,
+                text: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Where the ledger is, unless it was opened only to read.
+    pub fn place(&self) -> Option<&Path> {
+        self.backups.as_ref().map(Backups::ledger)
     }
 
     /// Where the copies go from now on.

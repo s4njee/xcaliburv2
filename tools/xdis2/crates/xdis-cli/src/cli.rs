@@ -129,6 +129,10 @@ enum JobCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Subtitle lines that the readers are not sure of.
+    Doubts(crate::doubts::Args),
+    /// Put a subtitle line right. It is used whenever the file's subtitles are read again.
+    Correct(crate::doubts::CorrectArgs),
     /// Attach to an encode on the fleet, starting the coordinator if needed.
     Run(RunArgs),
     /// Stop an encode on the fleet and keep its checked chunks.
@@ -313,6 +317,8 @@ pub fn main() -> Result<i32> {
         }
         Command::Job(JobCommand::List { json }) => crate::show::list(&env, json),
         Command::Job(JobCommand::Show { job, json }) => crate::show::show(&env, job, json),
+        Command::Job(JobCommand::Doubts(args)) => crate::doubts::run(&env, &args),
+        Command::Job(JobCommand::Correct(args)) => crate::doubts::correct(&env, &args),
         Command::Job(JobCommand::Run(args)) if args.local => crate::run::run(&env, &args),
         Command::Job(JobCommand::Run(args)) => crate::fleet::run_job(&env, args),
         Command::Job(JobCommand::Stop { job }) => crate::fleet::stop(&env, job),

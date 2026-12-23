@@ -588,6 +588,20 @@ impl Agent {
                 track.ordinal
             )));
         }
+        let read = sup.with_extension("json");
+        if read.is_file() {
+            std::fs::rename(&read, self.layout.reading(ctx.job, track.ordinal))
+                .map_err(process::io_failed)?;
+        }
+        if !track.corrections.is_empty() {
+            let text = std::fs::read_to_string(&srt).map_err(process::io_failed)?;
+            let text = xdis_pipeline::cues::correct(&text, &track.corrections);
+            std::fs::write(&srt, text).map_err(process::io_failed)?;
+            note(
+                log,
+                &format!("{} lines as you corrected them", track.corrections.len()),
+            );
+        }
         std::fs::rename(&srt, &dest).map_err(process::io_failed)?;
         let _ = std::fs::remove_file(&sup);
         manifest(&dest)

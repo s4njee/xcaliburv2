@@ -122,6 +122,11 @@ impl Layout {
         self.subs_dir(job).join(format!("{track}.srt"))
     }
 
+    /// What the readers said about each line of the track.
+    pub fn reading(&self, job: i64, track: u32) -> PathBuf {
+        self.subs_dir(job).join(format!("{track}.json"))
+    }
+
     /// The track as the joined file gets it, when it has a look of its own.
     pub fn styled(&self, job: i64, track: u32) -> PathBuf {
         self.subs_dir(job).join(format!("{track}.ass"))
