@@ -414,6 +414,7 @@ mod tests {
             granted: None,
             usage: None,
             reason: None,
+            progress: None,
         }
     }
 

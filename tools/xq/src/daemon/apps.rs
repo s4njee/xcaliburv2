@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use super::*;
-use crate::proto::ServiceView;
+use crate::proto::{Sample, ServiceView};
 use crate::services::{self, Next};
 use crate::spec::Watch;
 
@@ -647,13 +647,6 @@ pub(super) fn reload(shared: &Arc<Shared>, refs: &[String]) -> Result<Vec<String
 
 // ------------------------------------------------------------------------------------------- what runs
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Sample {
-    ms: i64,
-    cpu_ms: u64,
-    mem: u64,
-}
-
 /// The last minutes of each running job (QD-11).
 pub(super) type Samples = Mutex<HashMap<i64, VecDeque<Sample>>>;
 
@@ -716,6 +709,14 @@ fn latest(shared: &Shared, id: i64) -> (Option<f64>, Option<u64>) {
     (cpu, last.map(|s| s.mem))
 }
 
+/// The samples of every job there are some of.
+pub(super) fn samples(shared: &Shared) -> Vec<(i64, Vec<Sample>)> {
+    let samples = shared.samples.lock().unwrap_or_else(|p| p.into_inner());
+    let kept = samples.iter();
+    kept.map(|(id, kept)| (*id, kept.iter().copied().collect()))
+        .collect()
+}
+
 fn status(inner: &Inner, job: &Job) -> &'static str {
     match job.state {
         State::Running if inner.running.get(&job.id).is_some_and(|r| r.ready) => "online",
@@ -751,7 +752,7 @@ pub(super) fn list(shared: &Shared, inner: &mut Inner) -> Handled {
                 cpu,
                 mem,
                 log: shared.paths.log(job.id),
-                job: view(job, &whys),
+                job: view(inner, job, &whys),
             }
         })
         .collect();

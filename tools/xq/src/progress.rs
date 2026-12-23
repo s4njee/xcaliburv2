@@ -22,10 +22,14 @@ const LINE_MOST: usize = 64 << 10;
 
 enum Source {
     /// docs/events.md, on stderr. `ours`: xq asked for them, so the log gets words instead.
-    Events { ours: bool },
+    Events {
+        ours: bool,
+    },
     Pattern(Regex),
     /// `Duration:` once, then `time=` or `-progress`'s `out_time_us=`.
-    Ffmpeg { total_ms: Option<f64> },
+    Ffmpeg {
+        total_ms: Option<f64>,
+    },
 }
 
 /// Reads a job's output as it passes by.
@@ -79,7 +83,9 @@ impl Plan {
         }
         // The user's own choice stays, in the log too.
         let chosen = words.iter().enumerate().find_map(|(i, w)| {
-            let rest = w.strip_prefix("--progress").or(w.strip_prefix("--xd-progress"))?;
+            let rest = w
+                .strip_prefix("--progress")
+                .or(w.strip_prefix("--xd-progress"))?;
             Some(match rest.strip_prefix('=') {
                 Some(how) => how == "json",
                 None => rest.is_empty() && words.get(i + 1).is_some_and(|how| how == "json"),
@@ -152,7 +158,10 @@ impl Watch {
         partial.extend_from_slice(bytes);
         let mut log = Vec::new();
         let mut from = 0;
-        while let Some(at) = partial[from..].iter().position(|b| matches!(b, b'\n' | b'\r')) {
+        while let Some(at) = partial[from..]
+            .iter()
+            .position(|b| matches!(b, b'\n' | b'\r'))
+        {
             let line = &partial[from..from + at];
             let event = self.line(line, now);
             if ours {
@@ -279,13 +288,21 @@ fn words(kind: &str, tool: &str, event: &Value) -> String {
             }
             let size = |name: &str| event[name].as_u64().map(x_term::fmt::size);
             parts.extend(size("bytes").or_else(|| {
-                Some(format!("{} to {}", size("input_bytes")?, size("output_bytes")?))
+                Some(format!(
+                    "{} to {}",
+                    size("input_bytes")?,
+                    size("output_bytes")?
+                ))
             }));
             if let Some(ms) = event["elapsed_ms"].as_u64() {
                 let time = std::time::Duration::from_millis(ms);
                 parts.push(format!("in {}", x_term::fmt::elapsed(time)));
             }
-            let how = if event["success"] == true { "done" } else { "ended" };
+            let how = if event["success"] == true {
+                "done"
+            } else {
+                "ended"
+            };
             format!("{tool}: {how}: {}\n", parts.join(", "))
         }
         _ => String::new(),
@@ -327,11 +344,20 @@ mod tests {
         let same = |words: &[&str]| assert_eq!(argv(words), None, "{words:?}");
         let with = |words: &[&str], now: &str| assert_eq!(argv(words).as_deref(), Some(now));
         with(&["xs", "-a", "src/", "b:"], "xs --progress=json -a src/ b:");
-        with(&["/usr/bin/xct", "-cf", "a.tar"], "/usr/bin/xct --progress=json -cf a.tar");
-        with(&["xdis2", "job", "run", "3"], "xdis2 job run --progress=json 3");
+        with(
+            &["/usr/bin/xct", "-cf", "a.tar"],
+            "/usr/bin/xct --progress=json -cf a.tar",
+        );
+        with(
+            &["xdis2", "job", "run", "3"],
+            "xdis2 job run --progress=json 3",
+        );
         with(&["xc", "create", "a.zip", "b"], "xc create a.zip b");
         // Already chosen, one way or the other; or not known to take it.
-        with(&["xs", "--progress=json", "a/", "b/"], "xs --progress=json a/ b/");
+        with(
+            &["xs", "--progress=json", "a/", "b/"],
+            "xs --progress=json a/ b/",
+        );
         same(&["xs", "--progress", "a/", "b/"]);
         same(&["xs", "trash"]);
         same(&["xct", "cf", "a.tar", "b"]);
@@ -343,9 +369,14 @@ mod tests {
     fn events_give_progress_and_the_log_gets_words() {
         let mut watch = Plan::of(&job(&["xs", "a/", "b/"]), true).unwrap().watch(0);
         assert_eq!(&*watch.feed(Stream::Out, b"data", 0), b"data");
-        let line = br#"{"type":"progress","tool":"xs","bytes":25,"bytes_total":100,"scanning":false}"#;
+        let line =
+            br#"{"type":"progress","tool":"xs","bytes":25,"bytes_total":100,"scanning":false}"#;
         assert!(watch.feed(Stream::Err, &line[..30], 1000).is_empty());
-        assert!(watch.feed(Stream::Err, &[&line[30..], b"\n"].concat(), 1000).is_empty());
+        assert!(
+            watch
+                .feed(Stream::Err, &[&line[30..], b"\n"].concat(), 1000)
+                .is_empty()
+        );
         let progress = watch.latest.clone().unwrap();
         assert_eq!((progress.percent, progress.eta_ms), (25.0, Some(3000)));
         let text = b"ssh: hello\n{\"type\":\"error\",\"tool\":\"xs\",\"message\":\"no\"}\nlast";
@@ -364,7 +395,9 @@ mod tests {
         assert_eq!(watch.latest.clone().unwrap().percent, 50.0);
         assert!(pattern("%").is_err() && pattern("(").is_err());
 
-        let mut watch = Plan::of(&job(&["ffmpeg", "-i", "a"]), false).unwrap().watch(0);
+        let mut watch = Plan::of(&job(&["ffmpeg", "-i", "a"]), false)
+            .unwrap()
+            .watch(0);
         watch.feed(Stream::Err, b"  Duration: 00:01:40.00, start: 0\n", 0);
         assert_eq!(watch.latest, None);
         watch.feed(Stream::Err, b"frame= 1 time=00:00:10.00 bitrate=1\r", 1000);

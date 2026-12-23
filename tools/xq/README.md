@@ -94,6 +94,32 @@ xq --json                      # for scripts
 
 `-v` also shows how busy each host is.
 
+`xq top` is the same as one live screen, with the services, CPU and memory, the machines and the
+selected job's output. Its keys pause (`p`), kill (`K`, asks first), restart (`r`), change the
+priority (`+`, `-`) and open the log (`l`); `?` lists them.
+
+For a prompt, tmux or waybar:
+
+```sh
+xq status --short    # 2▶ 5… 1✗ (failed: in the last day), and nothing when there is nothing to say
+xq status --waybar   # {"text": …, "tooltip": …, "class": "running"}, for "return-type": "json"
+```
+
+It asks a running daemon and never starts one.
+
+### See how far a job is
+
+The state column shows percent and the time left (`running 40%, 2:10 left`) for the suite's own
+tools (xs, xc, xct, xd, xdis, xdis2), which xq asks for their progress events unless you gave
+`--progress` yourself, and for ffmpeg. Their warnings and errors go to the log as text. For any
+other program, say where its output has the number:
+
+```sh
+xq --progress-regex '(\d+)%' ./render.sh
+```
+
+`xq --json` and `xq events --json` have it as `progress`.
+
 ### Everything about one job
 
 ```
@@ -132,6 +158,22 @@ stdout and stderr go into one log, in the order they were written. Each job keep
 log starts with `[xq: earlier output was not kept]`. Lines xq adds (`[xq: …]`) mark where each
 attempt starts, retries, timeouts and hooks.
 
+```sh
+xq grep 'error|warn'       # which jobs said it: JOB:LINE: TEXT, the history's tails too
+xq grep -i oom 12 @encode  # only these jobs
+```
+
+### Give it input
+
+```sh
+cat list.txt | xq ./process         # saved with the job, and given to it when it starts
+xq --stdin list.txt ./process       # the file is read when the job starts
+```
+
+Only input that is this command's own is saved: in `while read f; do xq gzip "$f"; done < list`
+the list stays the loop's. `--stdin -` saves stdin in any case. Input reaches jobs here and over
+ssh, not on xsh hosts.
+
 ### Control jobs
 
 | Command | What it does |
@@ -148,6 +190,23 @@ attempt starts, retries, timeouts and hooks.
 | `xq wait [JOBS]` | Block until those jobs (default: all queued and running ones) end |
 
 `xq wait 4` exits with job 4's own exit code, so `xq wait 4 && notify-send done` works.
+
+```sh
+xq edit 12   # its command, folder, group, label and priority in $EDITOR, before it starts
+```
+
+### Look back
+
+`xq clean`, and `[history] keep = "30d"` in xq.toml, move finished jobs out of the queue. Their
+summary (without variables) and the last 16 KiB of their output stay in the history;
+`xq remove` keeps nothing.
+
+```sh
+xq history                         # the last 50
+xq history ffmpeg --state failed   # by command or name
+xq history --folder . --since 7d
+xq history --log 12                # the end of its output
+```
 
 ### Run several at once
 
@@ -660,7 +719,7 @@ again.
 
 | | |
 |---|---|
-| `~/.config/xcalibur/xq.toml` | hooks, notifications, `[env] exclude` (`XCAL_XQ_CONFIG` for another file) |
+| `~/.config/xcalibur/xq.toml` | hooks, notifications, `[history] keep`, `[env] exclude` (`XCAL_XQ_CONFIG` for another file) |
 | `~/.local/state/xcalibur/xq/xq.db` | the queue (SQLite, WAL; 0600) |
 | `~/.local/state/xcalibur/xq/logs/<id>.log` | each job's output (0600, in a 0700 folder) |
 | `~/.local/state/xcalibur/xq/daemon.log` | the daemon's own messages, when a client started it |
@@ -694,7 +753,8 @@ variables, `-w`, `-f` and `--now`, priorities and moves, timeouts, retries and t
 `events` and `--progress=json`, hooks and notifications (through a `command:` target), file
 modes, and a ledger of 100,000 jobs. `tests/services.rs` does the same for services: restarts, crash
 loops, instances and rolling reloads, health, watched files, environment files, signals, merged logs,
-project files and metrics. The man pages and completions are checked against the
+project files and metrics; `tests/time.rs` for timers, windows and batches, and `tests/views.rs`
+for progress, input, edits and the history. The man pages and completions are checked against the
 command line (`scripts/gen-docs.sh`).
 
 ## Not done yet

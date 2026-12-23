@@ -55,6 +55,11 @@ start at boot and `--journal` have not been tried on a real Linux session.
 to xdis yet (QB-9's last point, with QH-4): `--each` takes 10,000 items at most. The conditions
 `idle` and `cool` on Linux are tested with made-up readings only.
 
+**Done** (phase 5, 2026-12-23): QA-6 to QA-8, QE-2, QE-5, QF-1, QF-2. Decided: xq saves stdin
+only when it is not shared with the shell that started it, because a `while read` loop or a script
+on a pipe would lose its own input otherwise. xq adds `--progress=json` for jobs on this machine
+only: another may have an older tool. Progress lives in the daemon's memory, not the ledger.
+
 **Left from phase 1:** completions of job names (QA-2).
 
 Decided for services: a service is a job row for each instance, not a second kind of thing, so that
@@ -139,17 +144,18 @@ is running.*
 - AC: `--format id,state,cmd` picks the columns.
 - AC: `xq -W` refreshes the table in place, like `watch`.
 
-**QA-6: Edit what has not started.** S.
+**QA-6: Edit what has not started.** S. Done (phase 5).
 *As a user, I want to fix a typo in a queued command instead of removing and re-adding it.*
 - AC: `xq edit ID` opens the command, folder, label, group and priority in `$EDITOR`.
 - AC: `xq env ID NAME=VALUE` changes one saved variable.
 
-**QA-7: Input.** S.
+**QA-7: Input.** S. Done (phase 5).
 *As a user, I want `cat list.txt | xq ./process` to give the job that input.*
-- AC: stdin that is not a terminal is saved with the job and given to it when it starts.
+- AC: stdin that is a pipe or file of its own (not one it shares with the shell around it) is
+  saved with the job and given to it when it starts.
 - AC: `--stdin FILE` names a file instead.
 
-**QA-8: History.** S.
+**QA-8: History.** S. Done (phase 5).
 *As a user, I want old jobs cleaned up without losing their record.*
 - AC: finished jobs are removed after a retention period (`[history] keep = "30d"`). Their
   summary row and the tail of their log stay in the ledger's history table.
@@ -383,7 +389,7 @@ logs`.*
 - AC: `xq log -f` and `xq wait` take `--progress=json` with the suite's event schema
   (docs/events.md).
 
-**QE-2: Progress from jobs.** M.
+**QE-2: Progress from jobs.** M. Done (phase 5).
 *As a user, I want to see how far along a job is, not only that it runs.*
 - AC: a job that is an xcalibur tool (xs-rs, xc, xdis, xd) is started with `--progress=json`
   when the user did not choose, and xq reads its events from a separate pipe. The queue shows
@@ -403,12 +409,12 @@ logs`.*
 - AC: rules decide what notifies: failed jobs in a group, any job longer than 10 minutes, a
   service in a crash loop. `xq --notify CMD` asks for one job.
 
-**QE-5: Search output.** S.
+**QE-5: Search output.** S. Done (phase 5).
 - AC: `xq grep PATTERN [IDS]` searches kept logs, and history's tails.
 
 ### 4.6 QF: views
 
-**QF-1: `xq top`.** M.
+**QF-1: `xq top`.** M. Done (phase 5).
 *As a user, I want one live screen for the queue, the services and the machines, like `pm2 monit`.*
 - AC: a ratatui view in the suite's look (x-term themes, as xtop):
   - the queue in start order;
@@ -418,7 +424,7 @@ logs`.*
 - AC: keys pause, resume, kill, restart, raise priority, and open the log.
 - AC: it reads the daemon's event stream (QE-1), never polls the ledger.
 
-**QF-2: Status line.** S.
+**QF-2: Status line.** S. Done (phase 5).
 *As a user, I want the queue's state in my prompt, tmux or waybar.*
 - AC: `xq status --short` prints counts such as `2▶ 5… 1✗`. `--waybar` prints waybar's JSON.
 
@@ -589,7 +595,7 @@ xq jobs and xdis workers on apollo use the same cores, and neither knows about t
 | 2. The machine's resources (done) | QH-6, QC-1, QC-2, QC-3, QC-5, QB-11 | Affinity, limits and requests: jobs that share a machine politely |
 | 3. Services (done) | QD-1, QD-2, QD-5, QD-8, QD-10, QD-9, QD-3, QD-4, QD-7, QD-6, QD-11 | pm2's ground, on the same daemon |
 | 4. Time (done) | QB-4, QB-5, QB-6, QB-7, QB-8, QB-9 | Recurring, windows, conditions, workflows, batches |
-| 5. Views | QF-1, QF-2, QE-2, QA-6..9 | `xq top`, status lines, progress |
+| 5. Views (done) | QF-1, QF-2, QE-2, QA-6..9 | `xq top`, status lines, progress |
 | 6. Machines and xdis | QH-1, QH-4, QH-3, QG-1..4, QH-5, QH-2, QG-5 | X3's second machine, done properly; xdis and xq sharing hosts |
 | 7. Reach | QI-1 (alongside every phase), QI-4, QI-5, QC-4, QC-6, QF-3 | macOS, GPUs, pressure, a desktop panel |
 

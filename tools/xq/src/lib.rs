@@ -11,20 +11,24 @@ mod cgroup;
 pub mod config;
 pub mod daemon;
 mod delegation;
+mod input;
 pub mod ledger;
 pub mod logs;
 mod machine;
 pub mod notify;
 pub mod paths;
 mod process;
+pub mod progress;
 mod project;
 pub mod proto;
 mod queue;
 pub mod remote;
+mod search;
 mod service;
 mod services;
 pub mod spec;
 pub mod timers;
+mod top;
 mod when;
 
 use std::collections::BTreeMap;
@@ -138,6 +142,29 @@ enum Cmd {
     },
     /// Queue the jobs that a workflow file declares, as one batch
     Run(batches::FlowArgs),
+    /// One live screen: the queue, the services, the machines, and the selected job's output
+    Top,
+    /// Say in a line how the queue is, for a prompt or a status bar
+    Status {
+        /// As short as it gets (2▶ 5… 1✗), and nothing when there is nothing to say
+        #[arg(long)]
+        short: bool,
+        /// JSON for waybar's custom module ("return-type": "json")
+        #[arg(long, conflicts_with = "short")]
+        waybar: bool,
+    },
+    /// Change a job that has not started, in $EDITOR
+    Edit { job: String },
+    /// Search the jobs that left the queue (xq clean, or [history] keep in xq.toml)
+    History(search::HistoryArgs),
+    /// Search the output of jobs; without JOBS all that is kept
+    Grep {
+        /// A regular expression
+        pattern: String,
+        jobs: Vec<String>,
+        #[arg(short, long)]
+        ignore_case: bool,
+    },
     /// Draw what waits for what
     Graph {
         /// Only the jobs joined to these
@@ -520,6 +547,12 @@ struct AddArgs {
     /// A job for each line of stdin
     #[arg(long)]
     each_line: bool,
+    /// Its input: a file, or - to save what comes on stdin (a pipe of its own is saved anyway)
+    #[arg(long, value_name = "FILE")]
+    stdin: Option<String>,
+    /// Read how far it is from its output: the number in brackets, as '(\d+)%'
+    #[arg(long, value_name = "REGEX")]
+    progress_regex: Option<String>,
     /// Start at once, past its group's slots and pause
     #[arg(long, conflicts_with = "at")]
     now: bool,
@@ -746,6 +779,18 @@ fn run(mut cli: Cli) -> i32 {
             list(&paths, &out, &view, &group, &jobs)
         }
         (Some(Cmd::Run(args)), None) => batches::run(&paths, &out, args),
+        (Some(Cmd::Top), None) => top::run(&paths, &out),
+        (Some(Cmd::Status { short, waybar }), None) => search::status(&paths, &out, short, waybar),
+        (Some(Cmd::Edit { job }), None) => search::edit(&paths, &out, &job),
+        (Some(Cmd::History(args)), None) => search::history(&paths, &out, args),
+        (
+            Some(Cmd::Grep {
+                pattern,
+                jobs,
+                ignore_case,
+            }),
+            None,
+        ) => search::grep(&paths, &out, pattern, jobs, ignore_case),
         (Some(Cmd::Graph { jobs }), None) => batches::graph(&paths, &out, &jobs),
         (Some(Cmd::Timers { json, action }), None) => {
             use proto::TimerAction as Do;
@@ -1171,7 +1216,39 @@ fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
         spec.when
             .extend(conditions.map_err(|e| (format!("--{e}"), exit::USAGE))?);
     }
+    spec.progress_regex = args.progress_regex;
+    if let Some(file) = args.stdin.as_ref().filter(|f| *f != "-") {
+        let file = folder.join(file);
+        if paths.local()
+            && let Err(e) = std::fs::File::open(&file)
+        {
+            return Err((format!("--stdin {}: {e}", file.display()), exit::NO_INPUT));
+        }
+        let text = file.to_str().ok_or_else(|| {
+            let text = "--stdin: the file's path is not UTF-8";
+            (text.to_string(), exit::USAGE)
+        })?;
+        spec.stdin = Some(text.into());
+    }
     spec.check().map_err(|e| (format!("--{e}"), exit::USAGE))?;
+    let once = rule.is_none() && !each && !watched;
+    let asked = args.stdin.as_deref() == Some("-");
+    if asked && !once {
+        let text =
+            "--stdin - gives one job its input; --every, --cron, --each and --watch take a file";
+        return Err((text.into(), exit::USAGE));
+    }
+    let saved = match paths {
+        Queue::Local(paths) if asked || (args.stdin.is_none() && once && input::given()) => {
+            spec.input = Some(input::save(paths)?);
+            Some((paths, spec.input.clone().unwrap_or_default()))
+        }
+        _ if asked => {
+            let text = "--stdin -: save the input in a file there, and give its path";
+            return Err((text.into(), exit::USAGE));
+        }
+        _ => None,
+    };
     let job = NewJob {
         group: args.group,
         name: args.name,
@@ -1213,7 +1290,11 @@ fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
     } else {
         Request::AddRemote { job }
     };
-    let Response::Added { id } = ask(paths, &request)? else {
+    let answer = ask(paths, &request);
+    if let (Err(_), Some((paths, name))) = (&answer, &saved) {
+        input::discard(paths, name);
+    }
+    let Response::Added { id } = answer? else {
         return Err(("the daemon did not say the job's id".into(), exit::PROTOCOL));
     };
     if args.wait || args.follow {
@@ -1437,6 +1518,12 @@ fn state_text(job: &Job) -> String {
             _ => "failed".into(),
         },
         State::TimedOut => "timed out".into(),
+        State::Running if job.progress.is_some() => {
+            let progress = job.progress.clone().unwrap_or_default();
+            let left = progress.eta_ms.filter(|ms| *ms > 0);
+            let left = left.map_or_else(String::new, |ms| format!(", {} left", elapsed(ms)));
+            format!("running {:.0}%{left}", progress.percent.floor())
+        }
         state => state.name().into(),
     }
 }
@@ -1861,6 +1948,8 @@ fn job_json(job: &Job) -> serde_json::Value {
         "env_files": job.spec.env_files,
         "env_pass": job.spec.env_pass,
         "why": job.why,
+        "progress": job.progress,
+        "stdin": job.spec.stdin,
     })
 }
 
@@ -1992,6 +2081,10 @@ fn show(
     lines.push(format!("{}{place}", key("group")));
     if let Some(on) = job.host.as_ref().or(job.on.as_ref()) {
         lines.push(format!("{}{on}", key("host")));
+    }
+    let input = job.spec.input.as_ref().map(|_| "saved with the job");
+    if let Some(input) = input.or(job.spec.stdin.as_deref()) {
+        lines.push(format!("{}{input}", key("input")));
     }
     if let Some(why) = &job.why {
         lines.push(format!("{}{}", key("waiting"), why_text(why)));
@@ -2458,6 +2551,26 @@ fn wait(paths: &Queue, out: &Out, refs: &[String], json: bool) -> Outcome {
 }
 
 /// `xq events`: a line per change until interrupted.
+/// The last lines of a job's output on another machine.
+fn remote_tail(paths: &Queue, id: i64, lines: usize) -> Option<Vec<u8>> {
+    let mut stream = paths.connect().ok()?;
+    let request = Request::Log {
+        reference: id.to_string(),
+        follow: false,
+        lines: Some(lines),
+    };
+    proto::send(&mut stream, &request).ok()?;
+    let mut reader = std::io::BufReader::new(stream);
+    let mut out = Vec::new();
+    loop {
+        match proto::receive_line::<Response>(&mut reader).ok()? {
+            Response::LogData { bytes } => out.extend(bytes),
+            Response::LogStart { .. } => {}
+            _ => return Some(out),
+        }
+    }
+}
+
 fn events(paths: &Queue, out: &Out, json: bool) -> Outcome {
     use std::io::BufRead;
     let mut stream = paths.connect()?;
@@ -2480,6 +2593,10 @@ fn events(paths: &Queue, out: &Out, json: bool) -> Outcome {
             let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
                 continue;
             };
+            // Many a second: for programs only.
+            if v["event"] == "progress" {
+                continue;
+            }
             let id = match v["name"].as_str() {
                 Some(name) => format!("{} ({name})", v["id"]),
                 None => v["id"].to_string(),

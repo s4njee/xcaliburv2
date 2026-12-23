@@ -44,6 +44,20 @@ pub struct Config {
     pub machine: MachineConfig,
     pub log: LogConfig,
     pub queue: QueueConfig,
+    pub history: HistoryConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HistoryConfig {
+    /// Finished jobs leave the queue for the history after this long: `30d`. Never, unless given.
+    pub keep: Option<String>,
+}
+
+impl HistoryConfig {
+    pub fn keep_ms(&self) -> Option<i64> {
+        duration_ms(self.keep.as_deref()?)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -133,6 +147,11 @@ impl Config {
 
     /// What a value says that its type allows but xq does not.
     pub fn check(&self) -> Result<(), String> {
+        if let Some(text) = &self.history.keep
+            && self.history.keep_ms().is_none_or(|ms| ms <= 0)
+        {
+            return Err(format!("[history] keep {text}: give a duration, as 30d"));
+        }
         for (name, group) in &self.groups {
             let at = |e: String| format!("[groups.{name}] {e}");
             if name.is_empty() || name.contains(char::is_whitespace) {

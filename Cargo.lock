@@ -14992,14 +14992,18 @@ name = "xq"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "crossterm",
  "getrandom 0.3.4",
  "globset",
  "ignore",
  "libc",
  "notify",
+ "ratatui",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
+ "signal-hook 0.4.6",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "x-config",

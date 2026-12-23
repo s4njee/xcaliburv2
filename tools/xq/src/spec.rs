@@ -51,6 +51,15 @@ pub struct Spec {
     pub batch: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// The file it reads as its stdin (QA-7).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stdin: Option<String>,
+    /// Its input was saved with it. When it is added, the name the client saved it under.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    /// Where its output says how far it is, in percent (QE-2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_regex: Option<String>,
 }
 
 impl Spec {
@@ -78,6 +87,9 @@ impl Spec {
         }
         if let Some(window) = &self.window {
             Window::parse(window)?;
+        }
+        if let Some(pattern) = &self.progress_regex {
+            crate::progress::pattern(pattern)?;
         }
         match &self.service {
             Some(service) => service.check(),

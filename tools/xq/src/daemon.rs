@@ -29,7 +29,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cgroup;
 use crate::config::{self, Config};
@@ -41,12 +41,14 @@ use crate::machine::{self, Machine};
 use crate::notify;
 use crate::paths::Paths;
 use crate::process::{self, Guard, signal_group};
+use crate::progress::{self, Progress};
 use crate::proto::{self, DelegationAction, HostLoad, Request, Response, TimerAction};
 use crate::remote;
 use crate::spec::{self, Grant, Limits, Needs, Usage};
 use crate::when;
 
 mod apps;
+mod past;
 mod time;
 
 /// How long a job has to stop after SIGTERM (`xq kill`, a timeout) before it gets SIGKILL.
@@ -102,6 +104,7 @@ struct Running {
     /// Whether it does its work: a service with health checks, once one passed.
     ready: bool,
     window: WindowState,
+    progress: Option<Progress>,
 }
 
 /// Where a running job is with its time window.
@@ -128,6 +131,8 @@ struct Inner {
     /// When services were last started by hand: crashes before that do not count.
     fresh: HashMap<i64, i64>,
     conditions: time::Conditions,
+    /// When old jobs were last moved to the history.
+    retired_ms: i64,
     /// Jobs at once in all groups together; 0 for no limit.
     max_total: u32,
     shutdown: bool,
@@ -214,6 +219,7 @@ pub fn run(paths: Paths) -> Result<(), String> {
             watchers: HashMap::new(),
             fresh: HashMap::new(),
             conditions: Default::default(),
+            retired_ms: 0,
             max_total: 0,
             shutdown: false,
         }),
@@ -801,6 +807,7 @@ fn schedule(shared: &Arc<Shared>, inner: &mut Inner) -> Result<Option<i64>, Stri
         );
         stop_job(shared, inner, id, Ending::Timeout);
     }
+    past::retire_old(shared, inner, now);
     // Blocking may block others in turn: repeat until nothing changes.
     let (live, states) = loop {
         let live = inner.ledger.live()?;
@@ -874,8 +881,24 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
         inner.ledger.set_granted(id, &grant)?;
         return start_delegated(shared, inner, job, host.name.clone(), now, timeout);
     }
-    // A service's stdout and stderr are kept apart; a job's go through one pipe, in order.
-    let apart = job.spec.service.is_some();
+    let here = host.as_ref().is_none_or(|h| h.is_local());
+    let progress = Some(&job)
+        .filter(|job| job.spec.service.is_none())
+        .and_then(|job| progress::Plan::of(job, here));
+    let input = match input_of(shared, &job) {
+        Ok(input) => input,
+        Err(e) => {
+            note(shared, id, &format!("[xq: its input: {e}]\n"));
+            let end = End {
+                reason: Some("its input".into()),
+                ..End::new(State::Failed)
+            };
+            return finish(shared, inner, id, &end);
+        }
+    };
+    // A service's stdout and stderr are kept apart; a job's go through one pipe, in order, unless
+    // its stderr has the events of its progress.
+    let apart = job.spec.service.is_some() || progress.as_ref().is_some_and(|p| p.apart());
     let pipes = io::pipe().and_then(|out| Ok((out, apart.then(io::pipe).transpose()?)));
     let ((reader, writer), errors) = match pipes {
         Ok(pipes) => pipes,
@@ -903,7 +926,18 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
                 return finish(shared, inner, id, &end);
             }
             Ok(env) => {
-                let mut command = local_command(&job, env);
+                let mut command = match &progress {
+                    Some(plan) => {
+                        let mut asked = job.clone();
+                        plan.arguments(&mut asked.argv);
+                        let mut command = local_command(&asked, env);
+                        if let Some((name, value)) = plan.variable {
+                            command.env(name, value);
+                        }
+                        command
+                    }
+                    None => local_command(&job, env),
+                };
                 if !grant.gpus.is_empty() {
                     let list: Vec<String> = grant.gpus.iter().map(u32::to_string).collect();
                     for name in ["CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"] {
@@ -958,7 +992,7 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
             Some((reader, writer)) => (Some(reader), writer),
             None => (None, writer.try_clone().map_err(|e| e.to_string())?),
         };
-        command.stdin(Stdio::null()).stdout(writer).stderr(err);
+        command.stdin(input).stdout(writer).stderr(err);
         if remote_host.is_some() {
             process::prepare(&mut command, &Limits::default(), &[], None);
         }
@@ -1009,6 +1043,7 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
             stop: stop_rule(&job),
             ready: !apps::checked(&job),
             window: WindowState::In,
+            progress: None,
         },
     );
     apps::started(shared, inner, &job, pid);
@@ -1019,13 +1054,14 @@ fn start(shared: &Arc<Shared>, inner: &mut Inner, ready: Start) -> Result<(), St
     let (copied, all_copied) = mpsc::channel();
     {
         let shared = shared.clone();
+        let watch = progress.map(|plan| plan.watch(now));
         let _ = std::thread::Builder::new()
             .name(format!("log-{id}"))
             .spawn(move || {
                 let readers = std::iter::once((Stream::Out, reader))
                     .chain(errors.map(|errors| (Stream::Err, errors)))
                     .collect();
-                copy_output(&shared, &job, readers, is_remote, over, &copied);
+                copy_output(&shared, &job, readers, is_remote, watch, over, &copied);
             });
     }
     {
@@ -1086,6 +1122,7 @@ fn track_delegation(
             stop: (libc::SIGTERM, KILL_GRACE),
             ready: true,
             window: WindowState::In,
+            progress: None,
         },
     );
     (control, events)
@@ -1300,6 +1337,7 @@ fn copy_output(
     job: &Job,
     mut readers: Vec<(Stream, io::PipeReader)>,
     remote: bool,
+    mut watch: Option<progress::Watch>,
     mut over: Option<io::PipeReader>,
     copied: &mpsc::Sender<()>,
 ) {
@@ -1329,10 +1367,14 @@ fn copy_output(
     let mut head: Option<Vec<u8>> = remote.then(Vec::new);
     // Bytes read since the process ended.
     let mut late = 0usize;
+    let mut told: Option<(Instant, Progress)> = None;
     while !readers.is_empty() {
         let (at, ended) = readable(&readers, over.as_ref());
         // Looked at together: what an ended process wrote is in its pipes by then.
         if ended && (at.is_none() || late >= PIPES_MOST) {
+            if let Some(watch) = &mut watch {
+                let _ = log.write_from(Stream::Err, &watch.rest());
+            }
             over = None;
             let _ = copied.send(());
         }
@@ -1385,13 +1427,57 @@ fn copy_output(
                 }
             }
         }
-        if let Err(e) = log.write_from(stream, chunk) {
+        let watched = watch.as_mut().map(|w| w.feed(stream, chunk, now_ms()));
+        if let Err(e) = log.write_from(stream, watched.as_deref().unwrap_or(chunk)) {
             eprintln!("xq: job {id}'s log: {e}");
         }
+        if let Some(latest) = watch.as_ref().and_then(|w| w.latest.as_ref())
+            && told
+                .as_ref()
+                .is_none_or(|(at, before)| at.elapsed() >= TELL && before != latest)
+        {
+            told = Some((Instant::now(), latest.clone()));
+            tell_progress(shared, id, latest);
+        }
+    }
+    if let Some(watch) = &mut watch {
+        let _ = log.write_from(Stream::Err, &watch.rest());
     }
     if let Some(pending) = head.filter(|p| !p.is_empty()) {
         let _ = log.write(&pending);
     }
+}
+
+/// The least time between two events about a job's progress.
+const TELL: Duration = Duration::from_millis(500);
+
+fn tell_progress(shared: &Shared, id: i64, latest: &Progress) {
+    let mut inner = shared.lock();
+    let Some(running) = inner.running.get_mut(&id) else {
+        return;
+    };
+    running.progress = Some(latest.clone());
+    let listeners = shared.subscribers.lock().unwrap_or_else(|p| p.into_inner());
+    if listeners.is_empty() {
+        return;
+    }
+    drop(listeners);
+    if let Ok(Some(mut job)) = inner.ledger.job(id) {
+        job.progress = Some(latest.clone());
+        emit(shared, &job, "progress");
+    }
+}
+
+/// What a job reads: a file it was given, input saved with it, or nothing.
+fn input_of(shared: &Shared, job: &Job) -> Result<Stdio, String> {
+    let path = match (&job.spec.input, &job.spec.stdin) {
+        (Some(_), _) => crate::input::of(&shared.paths.log(job.id)),
+        (None, Some(path)) => PathBuf::from(path),
+        (None, None) => return Ok(Stdio::null()),
+    };
+    std::fs::File::open(&path)
+        .map(Stdio::from)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The first of `readers` with something to read (or at its end), and whether `over` is at its end.
@@ -1790,9 +1876,10 @@ fn must_be_queued(job: &Job) -> Result<(), (String, i32)> {
 }
 
 /// The view of a job a client gets: no environment, and why it waits.
-fn view(mut job: Job, whys: &HashMap<i64, Why>) -> Job {
+fn view(inner: &Inner, mut job: Job, whys: &HashMap<i64, Why>) -> Job {
     job.env.clear();
     job.why = whys.get(&job.id).cloned();
+    job.progress = inner.running.get(&job.id).and_then(|r| r.progress.clone());
     job
 }
 
@@ -1850,7 +1937,7 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
                 .collect();
             let whys = whys(inner, &live)?;
             Ok(Response::Queue {
-                jobs: jobs.into_iter().map(|j| view(j, &whys)).collect(),
+                jobs: jobs.into_iter().map(|j| view(inner, j, &whys)).collect(),
                 groups,
                 live_groups: Some(live_groups),
                 hosts,
@@ -1877,7 +1964,8 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
             }
             let saved = env.then(|| job.env.clone());
             let live = inner.ledger.live().map_err(failed)?;
-            let mut job = view(job, &whys(inner, &live)?);
+            let whys = whys(inner, &live)?;
+            let mut job = view(inner, job, &whys);
             if let Some(saved) = saved {
                 job.env = saved;
             }
@@ -1896,7 +1984,7 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
             let jobs = inner.ledger.jobs_by_ids(&ids).map_err(failed)?;
             let whys = HashMap::new();
             Ok(Response::Jobs {
-                jobs: jobs.into_iter().map(|j| view(j, &whys)).collect(),
+                jobs: jobs.into_iter().map(|j| view(inner, j, &whys)).collect(),
             })
         }
         Request::Resolve { refs, unfinished } => {
@@ -1917,6 +2005,30 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
             }
             Ok(Response::Ids { ids })
         }
+        Request::Edit { id, edited } => past::edit(shared, inner, id, &edited),
+        Request::History {
+            id,
+            pattern,
+            folder,
+            states,
+            since_ms,
+            limit,
+        } => {
+            let query = ledger::PastQuery {
+                id,
+                pattern,
+                folder,
+                states,
+                since_ms,
+                limit,
+            };
+            let entries = inner.ledger.history(&query).map_err(failed)?;
+            Ok(Response::History { entries })
+        }
+        Request::Grep { .. } => Err(usage("grep: a connection of its own")),
+        Request::Samples => Ok(Response::Samples {
+            samples: apps::samples(shared),
+        }),
         Request::AddBatch { name, env, jobs } => add_batch(shared, inner, &name, &env, jobs),
         Request::AddTimer { timer } => time::add_timer(shared, inner, *timer),
         Request::Timers => Ok(Response::Timers {
@@ -2075,11 +2187,7 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
         }),
         Request::Clean { all } => {
             let ids = inner.ledger.ended_ids(all).map_err(failed)?;
-            for id in &ids {
-                inner.ledger.remove(*id).map_err(failed)?;
-                logs::remove(&shared.paths.log(*id));
-            }
-            inner.ledger.sweep_batches().map_err(failed)?;
+            past::retire(shared, inner, &ids).map_err(failed)?;
             done(vec![match ids.len() {
                 0 => "nothing to remove".into(),
                 1..=20 => format!(
@@ -2399,6 +2507,15 @@ fn validate_with(
         }
         Some(on) => {
             let hosts = remote::candidates(&inner.hosts, on).map_err(usage)?;
+            let xsh = |h: &&x_hosts::Host| h.transport == x_hosts::Transport::Xsh;
+            if (job.spec.stdin.is_some() || job.spec.input.is_some())
+                && let Some(host) = hosts.iter().find(|h| xsh(&&***h))
+            {
+                return Err(usage(format!(
+                    "--stdin does not reach {} (xsh); it goes to hosts over ssh",
+                    host.name
+                )));
+            }
             let fits = hosts.iter().any(|host| {
                 let room = if host.is_local() {
                     *here
@@ -2443,6 +2560,19 @@ fn add_failure(e: String) -> (String, i32) {
 fn add(shared: &Shared, inner: &mut Inner, mut job: NewJob) -> Handled {
     validate_job(inner, &mut job)?;
     let id = inner.ledger.add(&job, now_ms()).map_err(add_failure)?;
+    if let Some(saved) = &job.spec.input {
+        let taken = crate::input::valid(saved)
+            .then(|| logs::private_dir(&shared.paths.logs()).ok())
+            .flatten()
+            .map(|()| {
+                let to = crate::input::of(&shared.paths.log(id));
+                std::fs::rename(shared.paths.inputs().join(saved), to)
+            });
+        if !matches!(taken, Some(Ok(()))) {
+            inner.ledger.remove(id).map_err(failed)?;
+            return Err(failed("the job's saved input is not there"));
+        }
+    }
     emit_id(shared, inner, id, "added");
     Ok(Response::Added { id })
 }
@@ -2702,6 +2832,17 @@ fn serve(shared: &Arc<Shared>, mut stream: UnixStream) {
         Request::ReloadServices { refs } => {
             let response = match apps::reload(shared, &refs) {
                 Ok(lines) => Response::Done { lines },
+                Err((message, code)) => Response::Error { message, code },
+            };
+            let _ = proto::send(&mut stream, &response);
+        }
+        Request::Grep {
+            pattern,
+            refs,
+            ignore_case,
+        } => {
+            let response = match past::grep(shared, &pattern, &refs, ignore_case) {
+                Ok(response) => response,
                 Err((message, code)) => Response::Error { message, code },
             };
             let _ = proto::send(&mut stream, &response);

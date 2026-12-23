@@ -8,11 +8,13 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use crate::progress::Progress;
+use crate::proto::Edited;
 use crate::spec::{Grant, Spec, Usage};
 use crate::timers::Timer;
 
 /// Never edit a released migration: append one.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
 
 const V1: &str = r#"
 CREATE TABLE groups (
@@ -136,6 +138,21 @@ CREATE TABLE settings (
 ) STRICT;
 ALTER TABLE jobs ADD COLUMN batch INTEGER;
 CREATE INDEX jobs_batch ON jobs (batch) WHERE batch IS NOT NULL;
+"#;
+
+/// Phase 5: what is kept of jobs that left the queue. `job` has no environment.
+const V8: &str = r#"
+CREATE TABLE history (
+    id       INTEGER PRIMARY KEY,
+    command  TEXT NOT NULL,
+    name     TEXT NOT NULL,
+    cwd      TEXT NOT NULL,
+    state    TEXT NOT NULL,
+    ended_ms INTEGER NOT NULL,
+    job      TEXT NOT NULL,
+    tail     BLOB NOT NULL
+) STRICT;
+CREATE INDEX history_ended ON history (ended_ms);
 "#;
 
 /// The attempts kept for a service, which may restart for years.
@@ -413,6 +430,27 @@ pub struct Job {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<Why>,
+    /// While it runs, if it can be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Progress>,
+}
+
+/// A job that left the queue, and the end of its output.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Past {
+    pub job: Job,
+    pub tail: Vec<u8>,
+}
+
+/// Which jobs of the history to look for.
+#[derive(Debug, Clone, Default)]
+pub struct PastQuery {
+    pub id: Option<i64>,
+    pub pattern: Option<String>,
+    pub folder: Option<String>,
+    pub states: Vec<String>,
+    pub since_ms: Option<i64>,
+    pub limit: usize,
 }
 
 impl Job {
@@ -632,6 +670,7 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
         usage: from_json(row.get(36)?),
         reason: row.get(37)?,
         why: None,
+        progress: None,
     })
 }
 
@@ -1048,6 +1087,112 @@ impl Ledger {
             )
             .map(drop)
             .map_err(sql)
+    }
+
+    /// Every job and service there is.
+    pub fn job_ids(&self) -> Result<Vec<i64>> {
+        self.ids("SELECT id FROM jobs ORDER BY id", [])
+    }
+
+    /// Jobs that ended before `ms` and that nothing in the queue still names.
+    pub fn retired(&self, ms: i64) -> Result<Vec<i64>> {
+        let named: std::collections::HashSet<i64> =
+            self.live()?.into_iter().flat_map(|j| j.after).collect();
+        let ids = self.ids(
+            &format!(
+                "SELECT id FROM jobs WHERE NOT ({LIVE}) AND service IS NULL AND finished_ms < ?1 \
+                 ORDER BY id"
+            ),
+            [ms],
+        )?;
+        Ok(ids.into_iter().filter(|id| !named.contains(id)).collect())
+    }
+
+    /// Moves a finished job from the queue to the history.
+    pub fn retire(&mut self, job: &Job, tail: &[u8]) -> Result<()> {
+        let kept = Job {
+            env: Vec::new(),
+            ..job.clone()
+        };
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO history (id, command, name, cwd, state, ended_ms, job, tail) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                job.id,
+                job.command_line(),
+                job.name.as_ref().or(job.label.as_ref()).map_or("", |n| n),
+                String::from_utf8_lossy(&job.cwd),
+                job.state.name(),
+                job.finished_ms.unwrap_or(job.added_ms),
+                to_json(Some(&kept)),
+                tail,
+            ],
+        )
+        .map_err(sql)?;
+        tx.execute("DELETE FROM jobs WHERE id = ?1", [job.id])
+            .map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    /// The history, the last to end first.
+    pub fn history(&self, query: &PastQuery) -> Result<Vec<Past>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT state, job, tail FROM history WHERE (?1 IS NULL OR id = ?1) \
+                 AND (?2 IS NULL OR instr(lower(command), lower(?2)) > 0 \
+                      OR instr(lower(name), lower(?2)) > 0) \
+                 AND (?3 IS NULL OR cwd = ?3 OR substr(cwd, 1, length(?3) + 1) = ?3 || '/') \
+                 AND ended_ms >= coalesce(?4, 0) ORDER BY ended_ms DESC, id DESC",
+            )
+            .map_err(sql)?;
+        let folder = query.folder.as_ref().map(|f| f.trim_end_matches('/'));
+        let mut rows = stmt
+            .query(params![query.id, query.pattern, folder, query.since_ms])
+            .map_err(sql)?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(sql)? {
+            if out.len() >= query.limit {
+                break;
+            }
+            let state: String = row.get(0).map_err(sql)?;
+            if !query.states.is_empty() && !query.states.contains(&state) {
+                continue;
+            }
+            out.push(Past {
+                job: from_json(row.get(1).map_err(sql)?).unwrap_or_default(),
+                tail: row.get(2).map_err(sql)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Changes a job that has not started (`xq edit`).
+    pub fn edit(&mut self, id: i64, to: &Edited) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        Self::ensure_group(&tx, &to.group, 1)?;
+        tx.execute(
+            "UPDATE jobs SET shell = ?2, argv = ?3, cwd = ?4, grp = ?5, label = ?6, priority = ?7 \
+             WHERE id = ?1",
+            params![
+                id,
+                to.shell,
+                join(&to.command),
+                to.folder,
+                to.group,
+                to.label,
+                to.priority
+            ],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
     }
 
     pub fn set_env(&mut self, id: i64, env: &[(Vec<u8>, Vec<u8>)]) -> Result<()> {

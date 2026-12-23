@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::AsFd;
 use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 use std::sync::mpsc;
@@ -15,14 +15,10 @@ use crate::paths::Paths;
 /// Whether stdin was given to this command alone: a pipe or a file that the shell around it does
 /// not read too. In `while read f; do xq gzip "$f"; done < list`, stdin is the loop's.
 pub(crate) fn given() -> bool {
-    let stdin = std::io::stdin();
-    let Ok(meta) = std::fs::metadata("/dev/fd/0").or_else(|_| {
-        // SAFETY: the descriptor stays open; the File must not close it.
-        let file = std::mem::ManuallyDrop::new(unsafe {
-            <File as std::os::fd::FromRawFd>::from_raw_fd(stdin.as_raw_fd())
-        });
-        file.metadata()
-    }) else {
+    let Ok(stdin) = std::io::stdin().as_fd().try_clone_to_owned() else {
+        return false;
+    };
+    let Ok(meta) = File::from(stdin).metadata() else {
         return false;
     };
     let kind = meta.file_type();
@@ -60,9 +56,8 @@ fn identity(pid: i32) -> Option<Vec<u8>> {
     for ((what, size), identity) in [(PIPE, 160..176), (VNODE, 24..40)] {
         let mut answer = [0u8; 256];
         // SAFETY: the kernel writes at most `size` bytes into a buffer larger than that.
-        let n = unsafe {
-            libc::proc_pidfdinfo(pid, 0, what, answer.as_mut_ptr().cast(), size as i32)
-        };
+        let n =
+            unsafe { libc::proc_pidfdinfo(pid, 0, what, answer.as_mut_ptr().cast(), size as i32) };
         if n == size as i32 {
             return Some([&[what as u8], &answer[identity]].concat());
         }
@@ -81,7 +76,7 @@ pub(crate) fn save(paths: &Paths) -> Result<String, (String, i32)> {
     crate::logs::private_dir(&paths.state).map_err(failed)?;
     crate::logs::private_dir(&paths.inputs()).map_err(failed)?;
     let mut random = [0u8; 8];
-    getrandom::fill(&mut random).map_err(|e| failed(std::io::Error::other(e)))?;
+    getrandom::fill(&mut random).map_err(|e| failed(std::io::Error::other(e.to_string())))?;
     let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
     let path = paths.inputs().join(&name);
     let mut file = crate::logs::private_append(&path).map_err(failed)?;

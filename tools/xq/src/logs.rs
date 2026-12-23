@@ -365,6 +365,7 @@ pub fn remove(path: &Path) {
         dropped(path),
         index(path),
         older_index(path),
+        crate::input::of(path),
     ] {
         let _ = fs::remove_file(p);
     }

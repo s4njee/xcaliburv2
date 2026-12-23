@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ledger::{Attempt, Batch, Cost, Group, Job, NewJob, State, Variables};
+use crate::ledger::{Attempt, Batch, Cost, Group, Job, NewJob, Past, State, Variables};
 use crate::timers::Timer;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,6 +84,28 @@ pub enum Request {
         names: Vec<String>,
         action: TimerAction,
     },
+    /// Changes a job that has not started.
+    Edit {
+        id: i64,
+        edited: Box<Edited>,
+    },
+    /// Jobs that left the queue.
+    History {
+        id: Option<i64>,
+        pattern: Option<String>,
+        folder: Option<String>,
+        states: Vec<String>,
+        since_ms: Option<i64>,
+        limit: usize,
+    },
+    /// Looks through kept output; without `refs` all of it, and the history's.
+    Grep {
+        pattern: String,
+        refs: Vec<String>,
+        ignore_case: bool,
+    },
+    /// CPU and memory of what runs here, over the last minutes.
+    Samples,
     /// Jobs at once in all groups together; 0 for no limit.
     MaxTotal {
         max: u32,
@@ -255,6 +277,17 @@ pub enum Response {
     Timers {
         timers: Vec<Timer>,
     },
+    History {
+        entries: Vec<Past>,
+    },
+    Found {
+        found: Vec<Found>,
+        /// There are more than these.
+        more: bool,
+    },
+    Samples {
+        samples: Vec<(i64, Vec<Sample>)>,
+    },
     Services {
         services: Vec<ServiceView>,
     },
@@ -316,6 +349,34 @@ pub struct ServiceView {
     pub log: PathBuf,
 }
 
+/// What `xq edit` can change.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Edited {
+    pub shell: bool,
+    pub command: Vec<Vec<u8>>,
+    pub folder: Vec<u8>,
+    pub group: String,
+    pub label: Option<String>,
+    pub priority: i64,
+}
+
+/// A line of a job's output that matched.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Found {
+    pub job: i64,
+    /// Counted from the start of what is kept.
+    pub line: u64,
+    pub text: String,
+}
+
+/// What a job had used by a time.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct Sample {
+    pub ms: i64,
+    pub cpu_ms: u64,
+    pub mem: u64,
+}
+
 /// A host from hosts.toml that xq may use, and how busy xq keeps it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostLoad {
@@ -345,6 +406,8 @@ pub fn job_event(job: &Job, event: &str) -> serde_json::Value {
         "started_ms": job.started_ms,
         "finished_ms": job.finished_ms,
         "host": job.host,
+        "percent": job.progress.as_ref().map(|p| p.percent),
+        "eta_ms": job.progress.as_ref().and_then(|p| p.eta_ms),
     })
 }
 
