@@ -59,6 +59,7 @@ mod linux {
 
     use super::*;
 
+    #[allow(clippy::large_enum_variant)] // One lives at a time.
     pub(crate) enum Grab {
         Wayland(WaylandGrab),
         X11 { _capture: Box<X11Grab> },
