@@ -183,12 +183,20 @@ impl Tuner<'_> {
         Ok(())
     }
 
-    /// Lets the coordinator go back to the number before the first change.
+    /// Lets the coordinator go back to the number before the first change, and waits for it.
     fn restore(&mut self) -> Result<()> {
         if let Some(slots) = self.set {
             self.change(slots, Some(now_ms() + 1000))
                 .context("the earlier number of slots returns by itself, but later")?;
             self.set = None;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let waits = |state: &MonitorState| {
+                let host = state.hosts.get(&self.args.host);
+                host.is_some_and(|host| host.timers.contains_key("slots"))
+            };
+            while Instant::now() < deadline && waits(&self.state()?) {
+                std::thread::sleep(Duration::from_millis(200));
+            }
         }
         Ok(())
     }
