@@ -281,7 +281,7 @@ stats the destination in full.
 |---|---|---|---|
 | Named jobs, schedules, history | `xs-rs run`, `xs-rs schedule`, `xs-rs history` | Planned (F17) | Writes systemd timers or launchd plists |
 | Plan, review, apply | `--plan FILE`, `--apply FILE` | Planned (F18) | |
-| Pause, resume, restart after a crash | | Planned (F19) | |
+| Go on after a lost connection | `--reconnect[=N]` | Available | Connects again and resumes the cut off file; pausing a run is still planned (F19) |
 | Live dashboard and runtime controls | | Planned (F20) | |
 | Background mode | low CPU and IO priority | Planned (D2) | |
 

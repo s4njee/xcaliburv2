@@ -56,6 +56,8 @@ const XS_ONLY: &[&str] = &[
     "object-store",
     "direct",
     "direct-port",
+    "reconnect",
+    "reconnect-child",
     "require-pq",
 ];
 

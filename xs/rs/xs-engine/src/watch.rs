@@ -201,8 +201,8 @@ fn warn(verbose: i64, text: &str) {
     }
 }
 
-/// Starts each run: this program again, with the user's arguments.
-struct Runner<'a> {
+/// Starts each run of `--watch` or `--reconnect`: this program again, with the user's arguments.
+pub(crate) struct Runner<'a> {
     program: PathBuf,
     arg0: OsString,
     args: Vec<OsString>,
@@ -211,7 +211,7 @@ struct Runner<'a> {
 }
 
 impl<'a> Runner<'a> {
-    fn new(filter_stdin: Option<&'a [u8]>) -> Self {
+    pub(crate) fn new(filter_stdin: Option<&'a [u8]>) -> Self {
         let mut args = std::env::args_os();
         let arg0 = args.next().unwrap_or_else(|| OsString::from("xs"));
         // The running program, even if a newer one has been installed over it since.
@@ -226,9 +226,37 @@ impl<'a> Runner<'a> {
     /// One run: full without a batch. Its exit code, or 12 if it could not start or was
     /// killed.
     fn run(&mut self, batch: Option<&Batch>, first: bool, verbose: i64) -> i32 {
+        let mut child = OsString::from("--watch-child");
+        let file = match batch {
+            Some(batch) => match self.write_batch(batch) {
+                Ok(file) => {
+                    child.push("=");
+                    child.push(&file);
+                    Some(file)
+                }
+                Err(error) => {
+                    warn(verbose, &format!("cannot write the list of changes: {}", crate::errors::describe(&error)));
+                    None
+                }
+            },
+            None => None,
+        };
+        // Progress bars for the first run as asked; later runs only with --progress given
+        // (it comes after this, and wins).
+        let defaults: &[OsString] = if first { &[] } else { &["--no-progress".into()] };
+        let code = self.start(child, defaults, verbose);
+        if let Some(file) = file {
+            let _ = std::fs::remove_file(file);
+        }
+        code
+    }
+
+    /// Run this program with `child`, which marks it as a run of this one, then `defaults`,
+    /// then the user's arguments. Its exit code, or 12 if it could not start or was killed.
+    pub(crate) fn start(&self, child: OsString, defaults: &[OsString], verbose: i64) -> i32 {
         use std::os::unix::process::CommandExt;
         let mut command = Command::new(&self.program);
-        command.arg0(&self.arg0);
+        command.arg0(&self.arg0).arg(child);
         if let Some(content) = self.filter_stdin {
             match crate::fallback::replay(content) {
                 Ok(input) => { command.stdin(input); }
@@ -238,32 +266,10 @@ impl<'a> Runner<'a> {
                 }
             }
         }
-        let file = match batch {
-            Some(batch) => match self.write_batch(batch) {
-                Ok(file) => {
-                    let mut arg = OsString::from("--watch-child=");
-                    arg.push(&file);
-                    command.arg(arg);
-                    Some(file)
-                }
-                Err(error) => {
-                    warn(verbose, &format!("cannot write the list of changes: {}", crate::errors::describe(&error)));
-                    command.arg("--watch-child");
-                    None
-                }
-            },
-            None => {
-                command.arg("--watch-child");
-                None
-            }
-        };
-        // Progress bars for the first run as asked; later runs only with --progress given
-        // (it comes after this, and wins).
-        if !first {
-            command.arg("--no-progress");
-        }
-        command.args(&self.args);
-        let code = match command.spawn() {
+        // `mirror` is a command only as the first argument.
+        let command_word = usize::from(self.args.first().is_some_and(|arg| arg == "mirror"));
+        command.args(&self.args[..command_word]).args(defaults).args(&self.args[command_word..]);
+        match command.spawn() {
             Ok(mut child) => {
                 crate::signals::watch_child(Some(child.id()));
                 let status = child.wait();
@@ -274,11 +280,7 @@ impl<'a> Runner<'a> {
                 warn(verbose, &format!("cannot start a run: {}", crate::errors::describe(&error)));
                 12
             }
-        };
-        if let Some(file) = file {
-            let _ = std::fs::remove_file(file);
         }
-        code
     }
 
     fn write_batch(&mut self, batch: &Batch) -> io::Result<PathBuf> {

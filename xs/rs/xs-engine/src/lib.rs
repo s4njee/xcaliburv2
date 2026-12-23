@@ -43,6 +43,7 @@ mod parallel;
 mod perms;
 mod progress;
 mod protocol;
+mod reconnect;
 mod registry;
 mod relay;
 mod release;
@@ -2213,6 +2214,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     if cli.watch && !cli.watch_child {
         return watch::run(cli);
     }
+    if let Some(attempts) = cli.reconnect.filter(|_| !cli.reconnect_child) {
+        return reconnect::run(cli, attempts);
+    }
     if cli.require_version.is_some() {
         // rsync cannot say which build it is.
         cli.fallback = Some(false);
@@ -2819,6 +2823,8 @@ usage: xs [options] SRC... DEST
       --inplace             update existing regular files in place, preserving hardlinks
       --no-clone            write a local copy's bytes anew, instead of sharing large
                             files' storage where the filesystem can clone them
+      --reconnect[=N]       when the connection of a remote copy is lost, connect again and
+                            go on, giving up after N failures in a row (default 12)
       --memory=SIZE         keep each end's buffers within SIZE, at least 32M
                             (default: up to 128M, less when memory is short)
       --no-atomic           write a large new file under its own name, not under a
@@ -2901,6 +2907,14 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(None, "safe-links", "skip symlinks whose targets leave the transfer root"),
     x_docs::Opt::flag(None, "inplace", "update existing regular files in place, preserving hardlinks"),
     x_docs::Opt::flag(None, "no-clone", "write a local copy's bytes anew, instead of sharing large files' storage where the filesystem can clone them"),
+    x_docs::Opt {
+        short: None,
+        long: Some("reconnect"),
+        value: Some("N"),
+        optional: true,
+        help: "when the connection of a remote copy is lost, connect again and go on, giving up after N failures in a row (default 12)",
+        aliases: &[],
+    },
     x_docs::Opt::value(None, "memory", "SIZE", "keep each end's buffers within SIZE, at least 32M (default: up to 128M, less when memory is short)"),
     x_docs::Opt::flag(None, "no-atomic", "write a large new file under its own name, not under a temporary one until it is whole"),
     x_docs::Opt::value(Some('j'), "jobs", "N", "worker threads or connections per download (default 4)"),

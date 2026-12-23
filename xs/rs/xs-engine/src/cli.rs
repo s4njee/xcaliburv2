@@ -83,6 +83,11 @@ pub struct Cli {
     pub watch: bool,
     /// `--watch-delay=SECONDS`: how long the source must be quiet before a run; unset is 1.
     pub watch_delay: Option<std::time::Duration>,
+    /// `--reconnect[=N]`: run a remote copy again when its connection is lost, up to N times in
+    /// a row (reconnect.rs).
+    pub reconnect: Option<u32>,
+    /// `--reconnect-child`, internal: one run started by `--reconnect`.
+    pub reconnect_child: bool,
     /// `--watch-child[=FILE]`, internal: one run started by `--watch`, which does not watch.
     /// FILE names the directories to list (`watch::Batch`); without it the run is full.
     pub watch_child: bool,
@@ -598,10 +603,10 @@ fn mirror_paths(cli: &Cli) -> Result<(), String> {
 /// What `xs mirror` puts before the user's own options, which may override them.
 pub const MIRROR_PRESET: [&str; 6] = ["-a", "-H", "-A", "-X", "--delete", "--max-delete=50%"];
 
-/// `mirror` as the first argument (after `--watch-child`, which a watch puts first) is the
+/// `mirror` as the first argument (after `--watch-child` or `--reconnect-child`, which come first) is the
 /// command: its preset takes its place.
 fn expand_mirror(mut args: Vec<OsString>) -> (Vec<OsString>, bool) {
-    let at = args.iter().position(|arg| !arg.as_bytes().starts_with(b"--watch-child")).unwrap_or(args.len());
+    let at = args.iter().position(|arg| !arg.as_bytes().starts_with(b"--watch-child") && arg != "--reconnect-child").unwrap_or(args.len());
     if args.get(at).is_none_or(|arg| arg != "mirror") {
         return (args, false);
     }
@@ -951,6 +956,23 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 let count = text(&value).parse::<usize>().ok().filter(|&count| count <= 16)
                     .ok_or_else(|| "--lanes needs a number from 0 to 16".to_string())?;
                 cli.xsh_lanes = Some(count);
+                continue;
+            }
+            if name == "reconnect" {
+                let attempts = match inline {
+                    Some(value) => text(&value).parse().ok().filter(|count| (1..=1000).contains(count))
+                        .ok_or_else(|| "--reconnect needs a number from 1 to 1000".to_string())?,
+                    None => crate::reconnect::ATTEMPTS,
+                };
+                cli.reconnect = Some(attempts);
+                continue;
+            }
+            if name == "no-reconnect" {
+                cli.reconnect = None;
+                continue;
+            }
+            if name == "reconnect-child" {
+                cli.reconnect_child = true;
                 continue;
             }
             if name == "watch-child" {
