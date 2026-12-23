@@ -96,6 +96,23 @@ impl Tools {
         }
     }
 
+    /// Writes a script that stands in for a tool. `cp` writes the file that runs: a file this
+    /// process had open could still be open in a program another test starts just then, and Linux
+    /// refuses to run a file that is open for writing.
+    #[cfg(test)]
+    pub(crate) fn test_program(path: &Path, script: &str) {
+        let text = path.with_extension("text");
+        fs::write(&text, script).unwrap();
+        fs::set_permissions(&text, fs::Permissions::from_mode(0o755)).unwrap();
+        let copied = std::process::Command::new("cp")
+            .arg("-p")
+            .args([&text, path])
+            .status()
+            .unwrap();
+        assert!(copied.success());
+        fs::remove_file(text).unwrap();
+    }
+
     #[cfg(test)]
     pub(crate) fn test_vips(vips: PathBuf) -> Self {
         Self {

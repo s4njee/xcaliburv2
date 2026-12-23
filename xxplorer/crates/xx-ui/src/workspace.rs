@@ -29,6 +29,7 @@ actions!(
         NewWindow,
         Quit,
         ToggleSplit,
+        ShowDownloads,
         FocusOtherPane,
         CopyToOtherPane,
         MoveToOtherPane,
@@ -72,6 +73,8 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-n", NewWindow, w),
         KeyBinding::new("ctrl-q", Quit, w),
         KeyBinding::new("f3", ToggleSplit, w),
+        // Firefox's on Linux; its list of downloads, as this is.
+        KeyBinding::new("ctrl-shift-y", ShowDownloads, w),
         KeyBinding::new("ctrl-f3", FocusOtherPane, w),
         KeyBinding::new("f5", CopyToOtherPane, Some("SplitPaneFiles")),
         KeyBinding::new("f6", MoveToOtherPane, Some("SplitPaneFiles")),
@@ -232,6 +235,8 @@ pub struct Workspace {
     closed_tabs: Vec<(usize, TabState)>,
     /// A tab's menu while open (UI-14): the menu, the tab it is for, and its subscriptions.
     tab_menu: Option<(Entity<ContextMenu>, EntityId, [Subscription; 2])>,
+    /// The Downloads panel while open (DL-03.2).
+    downloads: Option<(Entity<crate::downloads::DownloadPanel>, Subscription)>,
     /// The first-run card (UI-40), in the first window of a first run until closed.
     welcome: Option<(Entity<crate::welcome::Welcome>, Subscription)>,
     /// The tab panel's bounds in the last frame, to tell which pane a dropped tab is over.
@@ -634,6 +639,7 @@ impl Workspace {
             tab_origin: None,
             closed_tabs: Vec::new(),
             tab_menu: None,
+            downloads: None,
             welcome: None,
             panel_bounds: Default::default(),
             settings: None,
@@ -668,6 +674,18 @@ impl Workspace {
                     }
                 },
             )
+            .detach();
+        }
+        if let Some(downloads) = crate::downloads::view(cx) {
+            // The toolbar's button. Drawing the window for every byte would be a waste.
+            let mut shown = downloads.read(cx).badge();
+            cx.observe(&downloads, move |_, downloads, cx| {
+                let badge = downloads.read(cx).badge();
+                if badge != shown {
+                    shown = badge;
+                    cx.notify();
+                }
+            })
             .detach();
         }
         if let Some(card) = crate::welcome::take(cx) {
@@ -1107,6 +1125,44 @@ impl Workspace {
         (others, right)
     }
 
+    /// Opens the Downloads panel, or closes it.
+    fn show_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_downloads(window, cx) {
+            return;
+        }
+        let Some(downloads) = crate::downloads::view(cx) else {
+            return;
+        };
+        let folder = self.active().path(cx);
+        let panel =
+            cx.new(|cx| crate::downloads::DownloadPanel::new(downloads, folder, window, cx));
+        let events = cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, event: &crate::downloads::PanelEvent, window, cx| match event {
+                crate::downloads::PanelEvent::Close => {
+                    this.close_downloads(window, cx);
+                }
+                crate::downloads::PanelEvent::Show(file) => {
+                    if let Some(folder) = file.parent() {
+                        this.reveal(folder.to_path_buf(), vec![file.clone()], window, cx);
+                    }
+                }
+            },
+        );
+        self.downloads = Some((panel, events));
+        cx.notify();
+    }
+
+    fn close_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.downloads.take().is_some();
+        if open {
+            self.focus_pane(window, cx);
+            cx.notify();
+        }
+        open
+    }
+
     /// Right-click on a tab (UI-14).
     fn open_tab_menu(
         &mut self,
@@ -1529,6 +1585,10 @@ impl Workspace {
                     );
                 });
             }
+        }
+        if let Some((panel, _)) = &self.downloads {
+            let folder = self.active().path(cx);
+            panel.update(cx, |panel, cx| panel.follow(folder, cx));
         }
         self.publish(window, cx);
         cx.notify();
@@ -1971,6 +2031,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ToggleSplit, window, cx| this.toggle_split(window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &ShowDownloads, window, cx| this.show_downloads(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &CopyToOtherPane, window, cx| {
                 this.transfer(Transfer::Copy, window, cx)
             }))
@@ -2123,6 +2186,26 @@ impl Render for Workspace {
                         .with_priority(mkit::core::overlay::layer::POPOVER - 1),
                     )
                     .child(menu.clone())
+                })
+                // The Downloads panel, under its button and under dialogs and menus.
+                .when_some(self.downloads.as_ref(), |root, (panel, _)| {
+                    let viewport = window.viewport_size();
+                    let button = crate::downloads::view(cx)
+                        .and_then(|view| view.read(cx).anchor(window.window_handle().window_id()));
+                    // Its right edge under the button's, or in the corner while there is none.
+                    let right = button.map_or(viewport.width - px(8.), |b| b.right());
+                    let top = button.map_or(px(48.), |b| b.bottom());
+                    root.child(
+                        gpui::deferred(
+                            gpui::anchored()
+                                .position_mode(gpui::AnchoredPositionMode::Window)
+                                .anchor(gpui::Anchor::TopRight)
+                                .position(gpui::point(right, top + px(8.)))
+                                .snap_to_window_with_margin(px(8.))
+                                .child(panel.clone()),
+                        )
+                        .with_priority(2),
+                    )
                 })
                 // The first-run card (UI-40), in the corner above the status bar, under
                 // dialogs and menus.

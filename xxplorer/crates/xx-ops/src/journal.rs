@@ -2225,7 +2225,7 @@ fn apply(
 
 /// "a.tar.gz" → ("a", "tar.gz"): known double extensions stay together, so a kept copy is
 /// "a (2).tar.gz" rather than "a.tar (2).gz". Dotfiles keep their name as the stem.
-fn split_extension(name: &OsStr) -> (&OsStr, Option<&OsStr>) {
+pub(crate) fn split_extension(name: &OsStr) -> (&OsStr, Option<&OsStr>) {
     let bytes = name.as_bytes();
     let lower = bytes.to_ascii_lowercase();
     for compound in [
