@@ -13,7 +13,8 @@ use tokio::sync::Semaphore;
 use xs_wire::Encoder;
 
 use crate::list::Part;
-use crate::{beneath, list, read_frame, Code, Error, Request, Result, CHUNK, DATA, END, ENTRIES, ERROR, MAX_READ, MAX_REQUEST, NOT_ALLOWED, OPENED, ROOT, UNREADABLE};
+use crate::watch::Watched;
+use crate::{beneath, list, read_frame, Code, CHANGES, Error, Request, Result, CHUNK, DATA, END, ENTRIES, ERROR, MAX_READ, MAX_REQUEST, NOT_ALLOWED, OPENED, ROOT, UNREADABLE};
 
 /// Requests that one connection may have at work. More wait their turn.
 const AT_ONCE: usize = 64;
@@ -28,6 +29,9 @@ struct Shared {
     path: PathBuf,
     #[serde(default)]
     kind: String,
+    /// Tell clients what changes in it.
+    #[serde(default)]
+    watch: bool,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -43,6 +47,8 @@ struct Known {
 #[serde(deny_unknown_fields)]
 struct Written {
     #[serde(default)]
+    state: Option<PathBuf>,
+    #[serde(default)]
     roots: BTreeMap<String, Shared>,
     #[serde(default)]
     clients: BTreeMap<String, Known>,
@@ -52,13 +58,17 @@ struct Written {
 ///
 /// ```toml
 /// [roots]
-/// movies = { path = "/mnt/raid6/movies", kind = "movies" }
+/// movies = { path = "/mnt/raid6/movies", kind = "movies", watch = true }
 ///
 /// [clients]
 /// "THE DEVICE'S ID" = { name = "tablet", roots = ["movies"] }
 /// ```
+///
+/// `state = "/a/folder"` above them says where to keep the records of watched folders, instead of
+/// `~/.local/state/xs/serve`.
 #[derive(Debug)]
 pub struct Config {
+    state: Option<PathBuf>,
     roots: BTreeMap<String, Shared>,
     clients: HashMap<EndpointId, Known>,
 }
@@ -81,7 +91,7 @@ impl Config {
             }
             clients.insert(id.parse().map_err(|_| format!("clients: {id:?} is not a device's ID"))?, client);
         }
-        Ok(Config { roots: written.roots, clients })
+        Ok(Config { state: written.state, roots: written.roots, clients })
     }
 
     pub fn read(path: &Path) -> std::result::Result<Config, String> {
@@ -95,10 +105,34 @@ impl Config {
     }
 }
 
+fn state_folder() -> Option<PathBuf> {
+    let set = |name| std::env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());
+    Some(set("XDG_STATE_HOME").or_else(|| Some(set("HOME")?.join(".local/state")))?.join("xs/serve"))
+}
+
+/// Start watching the roots that ask for it. One that cannot be watched is offered all the same.
+fn watch_roots(config: &Config, say: &(impl Fn(String) + Clone + Send + 'static)) -> HashMap<String, Watched> {
+    let state = config.state.clone().or_else(state_folder);
+    let start = |(name, root): (&String, &Shared)| {
+        let saved = state.as_ref().ok_or("HOME is not set")?.join(format!("{name}.watch"));
+        Watched::start(&root.path, saved, say.clone())
+    };
+    let mut watched = HashMap::new();
+    for root in config.roots.iter().filter(|(_, root)| root.watch) {
+        match start(root) {
+            Ok(started) => drop(watched.insert(root.0.clone(), started)),
+            Err(why) => say(format!("cannot watch {}: {why}", root.0)),
+        }
+    }
+    watched
+}
+
 /// Answer the clients that dial `endpoint` with [`crate::ALPN`], until it is closed.
 pub async fn serve(endpoint: &Endpoint, config: Arc<Config>, say: impl Fn(String) + Clone + Send + 'static) {
+    let (for_watch, say_too) = (config.clone(), say.clone());
+    let watched = Arc::new(blocking(move || watch_roots(&for_watch, &say_too)).await.unwrap_or_default());
     while let Some(incoming) = endpoint.accept().await {
-        let (config, say) = (config.clone(), say.clone());
+        let (config, watched, say) = (config.clone(), watched.clone(), say.clone());
         tokio::spawn(async move {
             // One that does not finish its handshake is nobody yet.
             let Ok(connection) = incoming.await else { return };
@@ -108,7 +142,7 @@ pub async fn serve(endpoint: &Endpoint, config: Arc<Config>, say: impl Fn(String
                 return connection.close(NOT_ALLOWED.into(), b"this device is not on the server's list");
             };
             say(format!("{} connected ({})", client.name, id.fmt_short()));
-            let session = Arc::new(Session { config: config.clone(), id, open: Mutex::default() });
+            let session = Arc::new(Session { config: config.clone(), watched, id, open: Mutex::default() });
             session.run(&connection).await;
             say(format!("{} is gone ({})", client.name, id.fmt_short()));
         });
@@ -149,6 +183,7 @@ impl Handles {
 
 struct Session {
     config: Arc<Config>,
+    watched: Arc<HashMap<String, Watched>>,
     id: EndpointId,
     open: Mutex<Handles>,
 }
@@ -214,7 +249,7 @@ impl Session {
             Request::Roots => {
                 for name in self.config.clients.get(&self.id).into_iter().flat_map(|client| &client.roots) {
                     let mut e = Encoder::new();
-                    e.str(name).str(&self.config.roots[name].kind);
+                    e.str(name).str(&self.config.roots[name].kind).byte(self.watched.contains_key(name).into());
                     send(to, ROOT, &e.into_bytes()).await?;
                 }
             }
@@ -274,6 +309,20 @@ impl Session {
             }
             Request::Close { handle } => {
                 self.open.lock().unwrap().open.remove(&handle);
+            }
+            Request::Watch { root, mut cursor } => {
+                self.root(&root)?;
+                let watched = self.watched.get(&root).ok_or_else(|| Error::new(Code::NotWatched, format!("the server does not watch {root}")))?;
+                loop {
+                    let changes = tokio::select! {
+                        changes = watched.next(cursor) => changes,
+                        // The client stopped listening, or is gone.
+                        _ = to.stopped() => return Err(Ended::Gone),
+                    };
+                    let Some(changes) = changes else { break };
+                    cursor = Some(changes.cursor);
+                    send(to, CHANGES, &changes.put()).await?;
+                }
             }
         }
         Ok(())

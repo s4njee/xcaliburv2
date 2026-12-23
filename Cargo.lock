@@ -15024,6 +15024,7 @@ version = "0.1.0"
 dependencies = [
  "iroh",
  "libc",
+ "notify",
  "serde",
  "tempfile",
  "tokio",

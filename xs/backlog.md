@@ -339,7 +339,7 @@ Aim: `xs-rs serve` lists, probes and streams a library over iroh. This is FEAT-F
 | MC3 | Stream a library listing. | freya's tv (11,496 files) reaches the tablet in 1 s or less. | — | M | partial: listings work, several folders at a time. The time on the tablet is not measured | [mc MC3](mc.md#5-stories) |
 | MC4 | Play through `xs://` in the player. | The existing test matrix passes; open, seek, throughput and Wi-Fi-drop targets are measured beside NFS and SMB. | — | M | open | [mc MC4](mc.md#5-stories) |
 | MC5 | Probe media on the server. | Equal to ffprobe on all of freya's films; 1,015 films in 60 s or less. | — | M | open | [mc MC5](mc.md#5-stories) |
-| MC6 | Tell clients what changed. | A change reaches a watching phone within 2 s; a stale cursor says "rewalk". | — | M | open | [mc MC6](mc.md#5-stories) |
+| MC6 | Tell clients what changed. | A change reaches a watching phone within 2 s; a stale cursor says "rewalk". | — | M | done 2026-12-23: `watch = true` in serve.toml, tested on loopback on a Mac. inotify on Linux compiles and is not tested | [mc MC6](mc.md#5-stories) |
 | MC7 | Pair by QR code and find servers on the LAN. | A used or expired code is refused; a phone lists the server within 1 s. | — | M | open | [mc MC7](mc.md#5-stories) |
 | MC8 | Prove it away from home. | A 1080p film plays from another network, and a move from Wi-Fi to a hotspot does not stop it. | — | S | open | [mc MC8](mc.md#5-stories) |
 

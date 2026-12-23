@@ -287,7 +287,12 @@ Measured on the Galaxy Tab A11+ against freya, like the spike, at a strong link
 - **Links are resolved by xs itself**, name by name from the root's descriptor and without following
   any, on Linux and macOS alike, in place of `openat2`. A link that stays in its root works.
 - **`LIST` names a linked folder and does not go into it**, so a link to a folder above is no loop.
-- **`watch` in serve.toml is refused** until MC6 is there, and so is any other key it does not know.
+- **`WATCH` names folders to list again**, not files that were added or renamed. Systems merge, repeat
+  and lose events, and a folder's listing settles all of that. The server keeps a fingerprint of every
+  folder in place of a journal of events, so a cursor never gets too old, and what changed while the
+  server was stopped is found when it starts. "Rewalk" is said when the record is new, or when the
+  names of what changed would take over 1 MiB. Changes in the 30 seconds before a stop may be told twice.
+- **A key in serve.toml that it does not know is refused.**
 
 Not measured yet: the targets of section 4, which need the tablet and freya.
 
@@ -328,7 +333,7 @@ checkboxes. S ≤ 1 day, M ≤ 3 days, L ≤ 1 week.
 - [ ] 1,015 films probed from the tablet in ≤ 60 s; bounded parallelism; cached by file identity.
 
 **MC6 — Change notification (M).**
-- [ ] `WATCH` with a cursor; inotify on Linux, FSEvents on macOS; journal persisted.
+- [x] `WATCH` with a cursor; inotify on Linux, FSEvents on macOS; the record of folders persisted.
 - [ ] A file added, renamed or removed on freya reaches a watching phone within 2 s; a stale cursor gets "rewalk".
 
 **MC7 — Pairing and discovery (M).**

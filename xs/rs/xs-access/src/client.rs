@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 use xs_wire::Decoder;
 
-use crate::{read_frame, Code, Entry, Error, Request, Result, Root, ALPN, DATA, END, ENTRIES, ERROR, MAX_ANSWER, MAX_READ, NOT_ALLOWED, OPENED, ROOT, UNREADABLE};
+use crate::{ALPN, CHANGES, Changes, Code, Cursor, DATA, END, ENTRIES, ERROR, Entry, Error, MAX_ANSWER, MAX_READ, NOT_ALLOWED, OPENED, ROOT, Request, Result, Root, UNREADABLE, read_frame};
 
 /// What `xs-helper listen` answers to. Offered last, only to tell such a server from none at all:
 /// one that knows none of a client's protocols refuses the handshake, and that does not always
@@ -49,6 +49,7 @@ fn unexpected(kind: u8) -> Error {
 }
 
 /// The answer to one request, as it arrives.
+#[derive(Debug)]
 struct Answer {
     from: RecvStream,
     connection: Connection,
@@ -141,6 +142,8 @@ struct Tries {
     end: Instant,
     wait: Duration,
     last: Error,
+    /// When a watch last lost its answer.
+    last_loss: Option<Instant>,
 }
 
 impl Tries {
@@ -175,7 +178,7 @@ impl Client {
 
     fn tries(&self) -> Tries {
         let last = Error::new(Code::Lost, "the server does not answer");
-        Tries { end: Instant::now() + self.patience, wait: WAITS.0, last }
+        Tries { end: Instant::now() + self.patience, wait: WAITS.0, last, last_loss: None }
     }
 
     /// What the server offers this device.
@@ -190,7 +193,7 @@ impl Client {
                     // A kind of frame that a later server adds is passed over.
                     if kind == ROOT {
                         let mut d = Decoder::new(&payload);
-                        roots.push(Root { name: d.text()?, kind: d.text()? });
+                        roots.push(Root { name: d.text()?, kind: d.text()?, watched: d.byte()? != 0 });
                     }
                 }
                 Ok(roots)
@@ -229,6 +232,12 @@ impl Client {
         }
     }
 
+    /// Follow what changes in a root, from `cursor`, or from now on. With no cursor, or one that
+    /// the server cannot go on from, the first answer is to list everything.
+    pub fn watch(&self, root: &str, cursor: Option<Cursor>) -> Watch {
+        Watch { client: self.clone(), root: root.into(), cursor, answer: None }
+    }
+
     pub async fn open(&self, root: &str, path: impl AsRef<[u8]>) -> Result<File> {
         let request = Request::Open { root: root.into(), path: path.as_ref().into() };
         let mut tries = self.tries();
@@ -237,6 +246,62 @@ impl Client {
             if let Some(done) = tries.result(once).await {
                 let (open, entry) = done?;
                 return Ok(File { client: self.clone(), request, entry, open: Mutex::new(open) });
+            }
+        }
+    }
+}
+
+/// Changes in a root, as they happen.
+#[derive(Debug)]
+pub struct Watch {
+    client: Client,
+    root: String,
+    cursor: Option<Cursor>,
+    answer: Option<Answer>,
+}
+
+impl Watch {
+    /// The next changes, however long that takes. After a lost connection it goes on where it was.
+    /// Dropping the future loses nothing.
+    pub async fn next(&mut self) -> Result<Changes> {
+        let mut tries = self.client.tries();
+        loop {
+            // Taken while it is waited for: half a frame may have been read when this is dropped.
+            let once = match self.answer.take() {
+                Some(answer) => Ok(answer),
+                None => {
+                    let request = Request::Watch { root: self.root.clone(), cursor: self.cursor };
+                    let once = async { ask(&self.client.link.connection().await?, request).await };
+                    match tries.result(once).await {
+                        Some(done) => done,
+                        None => continue,
+                    }
+                }
+            };
+            let mut answer = once?;
+            let error = match answer.next().await {
+                Ok(Some((CHANGES, payload))) => {
+                    let changes = Changes::get(&payload)?;
+                    self.cursor = Some(changes.cursor);
+                    self.answer = Some(answer);
+                    return Ok(changes);
+                }
+                // A kind of frame that a later server adds is passed over.
+                Ok(Some(_)) => {
+                    self.answer = Some(answer);
+                    continue;
+                }
+                Ok(None) => Error::new(Code::Lost, "the server stopped watching"),
+                Err(error) if error.is_refusal() => return Err(error),
+                Err(error) => error,
+            };
+            // It may have waited for hours: patience starts with the loss.
+            if !matches!(tries.last_loss, Some(at) if at.elapsed() < self.client.patience) {
+                tries = self.client.tries();
+            }
+            tries.last_loss = Some(Instant::now());
+            if let Some(gave_up) = tries.result(async { Err::<(), _>(error) }).await {
+                gave_up?;
             }
         }
     }

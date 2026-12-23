@@ -1,6 +1,6 @@
 //! A server and its clients on loopback.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::{symlink, FileExt, PermissionsExt};
 use std::path::PathBuf;
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use xs_access::server::{serve, Config};
-use xs_access::{Client, Code, Kind, ALPN};
+use xs_access::{Client, Code, Kind, Watch, ALPN};
 
 struct Lab {
     dir: tempfile::TempDir,
@@ -42,11 +42,31 @@ impl Lab {
 
     fn serve(&self, server: &Endpoint) {
         let config = format!(
-            "[roots]\ntv = {{ path = \"{0}/tv\", kind = \"shows\" }}\nsecret = {{ path = \"{0}/secret\" }}\n[clients]\n{1} = {{ name = \"tablet\", roots = [\"tv\"] }}\n",
+            "state = \"{0}/state\"\n[roots]\ntv = {{ path = \"{0}/tv\", kind = \"shows\", watch = true }}\nsecret = {{ path = \"{0}/secret\" }}\n[clients]\n{1} = {{ name = \"tablet\", roots = [\"tv\"] }}\n",
             self.dir.path().display(), self.client.id()
         );
         let (serving, config, say) = (server.clone(), Arc::new(Config::parse(&config).unwrap()), self.said.clone());
         tokio::spawn(async move { serve(&serving, config, move |text| say.lock().unwrap().push(text)).await });
+    }
+
+    async fn stop(&mut self) {
+        let old = std::mem::replace(&mut self.server, endpoint(b"none").await);
+        old.close().await;
+    }
+
+    /// A server with the same key at the same address.
+    async fn come_back(&mut self, key: SecretKey, address: std::net::SocketAddr) {
+        // The old one's socket may take a moment to go.
+        for _ in 0..50 {
+            let builder = xs_helper::endpoint_builder(key.clone(), vec![ALPN.to_vec()], true);
+            if let Ok(again) = builder.bind_addr(address).unwrap().bind().await {
+                self.serve(&again);
+                self.server = again;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the address is still taken");
     }
 
     fn tv(&self, path: &str) -> PathBuf {
@@ -219,9 +239,7 @@ async fn a_player_rides_out_a_server_that_restarts() {
     let client = lab.connect().await;
     let (same, other) = (client.open("tv", "show/season 1/e1.mkv").await.unwrap(), client.open("tv", "note").await.unwrap());
     let (key, port) = (lab.server.secret_key().clone(), lab.server.bound_sockets()[0]);
-    let old = std::mem::replace(&mut lab.server, endpoint(b"none").await);
-    old.close().await;
-    drop(old);
+    lab.stop().await;
     fs::write(lab.tv("note"), "other").unwrap();
     let reading = tokio::spawn(async move {
         // Several at once, which open it only once.
@@ -229,19 +247,7 @@ async fn a_player_rides_out_a_server_that_restarts() {
         (a.unwrap(), b.unwrap())
     });
     tokio::time::sleep(Duration::from_millis(500)).await;
-    // The old one's socket may take a moment to go.
-    let mut again = None;
-    for _ in 0..50 {
-        let builder = xs_helper::endpoint_builder(key.clone(), vec![ALPN.to_vec()], true);
-        again = builder.bind_addr(port).unwrap().bind().await.ok();
-        if again.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let again = again.expect("the address is free again");
-    lab.serve(&again);
-    lab.server = again;
+    lab.come_back(key, port).await;
     let whole = content(3_000_000);
     let (a, b) = tokio::time::timeout(Duration::from_secs(20), reading).await.expect("it did not come back").unwrap();
     assert!(a == whole[5..15] && b == whole[1_000_000..1_000_010]);
@@ -264,4 +270,66 @@ async fn a_file_the_server_closed_is_opened_again() {
         more.push(client.open("tv", "note").await.unwrap());
     }
     assert_eq!(first.read_at(0, 5).await.unwrap(), b"hello");
+}
+
+/// Wait for `folder` among the changes, and list which folders came until then.
+async fn until(watch: &mut Watch, folder: &str) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    while !seen.contains(folder) {
+        let changes = tokio::time::timeout(Duration::from_secs(10), watch.next()).await.expect("no change came").unwrap();
+        assert!(!changes.everything);
+        seen.extend(changes.folders.into_iter().map(|folder| String::from_utf8(folder).unwrap()));
+    }
+    seen
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_player_is_told_what_changed() {
+    let mut lab = Lab::new().await;
+    let client = lab.connect().await;
+    assert!(client.roots().await.unwrap()[0].watched);
+    assert_eq!(client.watch("secret", None).next().await.unwrap_err().code, Code::NoRoot);
+    let mut watch = client.watch("tv", None);
+    let start = watch.next().await.unwrap();
+    assert!(start.everything);
+
+    // A file written in place, and the promise of two seconds.
+    let since = Instant::now();
+    fs::write(lab.tv("show/season 1/e1.mkv"), "shorter").unwrap();
+    assert_eq!(until(&mut watch, "show/season 1").await, ["show/season 1".to_string()].into());
+    assert!(since.elapsed() < Duration::from_secs(2), "{:?}", since.elapsed());
+    // Reading is no change, by a client or anyone.
+    assert_eq!(client.open("tv", "note").await.unwrap().read_at(0, 9).await.unwrap(), b"hello");
+    client.list("tv", "", true).await.unwrap().all().await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_millis(1500), watch.next()).await.is_err());
+
+    // A whole new tree, all of whose folders are named.
+    fs::create_dir_all(lab.tv("new/a/b")).unwrap();
+    fs::write(lab.tv("new/a/b/film"), "x").unwrap();
+    let mut seen = until(&mut watch, "").await;
+    if !seen.contains("new/a/b") {
+        seen.extend(until(&mut watch, "new/a/b").await);
+    }
+    assert!(["", "new", "new/a", "new/a/b"].iter().all(|folder| seen.contains(*folder)), "{seen:?}");
+    // Renamed: a new tree under the new name, and changes in it are seen.
+    fs::rename(lab.tv("new"), lab.tv("old")).unwrap();
+    let mut seen = until(&mut watch, "").await;
+    if !seen.contains("old/a/b") {
+        seen.extend(until(&mut watch, "old/a/b").await);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    fs::write(lab.tv("old/a/b/film"), "longer").unwrap();
+    until(&mut watch, "old/a/b").await;
+
+    // From an earlier cursor, all of it at once, and nothing about the name that is gone.
+    let again = client.watch("tv", Some(start.cursor.to_string().parse().unwrap())).next().await.unwrap();
+    let folders: Vec<_> = again.folders.iter().map(|folder| std::str::from_utf8(folder).unwrap()).collect();
+    assert_eq!(folders, ["", "old", "old/a", "old/a/b", "show/season 1"]);
+
+    // The server stops, a folder that did not change before does, and it comes back. The watch goes on from where it was.
+    let (key, port) = (lab.server.secret_key().clone(), lab.server.bound_sockets()[0]);
+    lab.stop().await;
+    fs::write(lab.tv("show/poster"), "x").unwrap();
+    lab.come_back(key, port).await;
+    until(&mut watch, "show").await;
 }

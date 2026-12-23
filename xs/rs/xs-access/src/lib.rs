@@ -21,6 +21,7 @@
 //! | OPEN root path | OPENED: a handle and the file's entry |
 //! | READ handle offset length | DATA…; shorter than asked for only at the file's end |
 //! | CLOSE handle | nothing |
+//! | WATCH root cursor | CHANGES…, one each time something changed, until the client stops it |
 //!
 //! Paths are bytes, relative to their root, with `/` between names. The empty path is the root.
 
@@ -36,8 +37,10 @@ mod beneath;
 mod list;
 #[cfg(feature = "server")]
 pub mod server;
+#[cfg(feature = "server")]
+mod watch;
 
-pub use client::{Client, File, Listing};
+pub use client::{Client, File, Listing, Watch};
 
 pub const ALPN: &[u8] = b"xs-access/1";
 
@@ -46,6 +49,7 @@ pub(crate) const ROOT: u8 = 0x21;
 pub(crate) const UNREADABLE: u8 = 0x22;
 pub(crate) const OPENED: u8 = 0x23;
 pub(crate) const DATA: u8 = 0x24;
+pub(crate) const CHANGES: u8 = 0x25;
 pub(crate) const END: u8 = 0x2e;
 pub(crate) const ERROR: u8 = 0x2f;
 
@@ -81,6 +85,8 @@ pub enum Code {
     /// After a lost connection the path is another file, or has other content. A client says so,
     /// never a server.
     Changed = 8,
+    /// The server does not watch the root: list it again to see what changed.
+    NotWatched = 9,
     /// The file or folder could not be read.
     Failed = 64,
     /// The connection is gone, or was never made.
@@ -91,7 +97,7 @@ impl Code {
     fn from_byte(byte: u8) -> Code {
         use Code::*;
         // A code from a newer server keeps its class.
-        let known = [NotFound, Denied, Outside, NoRoot, NoHandle, WrongKind, BadRequest, Changed, Failed, Lost];
+        let known = [NotFound, Denied, Outside, NoRoot, NoHandle, WrongKind, BadRequest, Changed, NotWatched, Failed, Lost];
         known.into_iter().find(|code| *code as u8 == byte).unwrap_or(if byte < 64 { BadRequest } else { Failed })
     }
 }
@@ -146,6 +152,65 @@ pub struct Root {
     pub name: String,
     /// What it holds, in the owner's words: `movies`, `shows`.
     pub kind: String,
+    /// Whether [`Client::watch`] can tell what changes in it.
+    pub watched: bool,
+}
+
+/// Up to where a client knows a root's changes. Kept as text, it is good after a restart of either end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    journal: u64,
+    count: u64,
+}
+
+impl std::fmt::Display for Cursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:016x}-{}", self.journal, self.count)
+    }
+}
+
+impl std::str::FromStr for Cursor {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Cursor> {
+        let read = text.split_once('-').and_then(|(journal, count)| Some((u64::from_str_radix(journal, 16).ok()?, count.parse().ok()?)));
+        read.map(|(journal, count)| Cursor { journal, count }).ok_or_else(|| Error::new(Code::BadRequest, format!("{text:?} is not a cursor")))
+    }
+}
+
+/// What changed in a root since a cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changes {
+    /// The server cannot tell, or too much changed: list the whole root again.
+    pub everything: bool,
+    /// Folders in which something was added, removed, renamed or written. Each is to be listed
+    /// again by itself: a folder in it that changed or is new has a line of its own. A folder that
+    /// is gone has none, and is missing in the one it was in.
+    pub folders: Vec<Vec<u8>>,
+    /// Where these changes end. Ask from here next.
+    pub cursor: Cursor,
+}
+
+impl Changes {
+    fn put(&self) -> Vec<u8> {
+        let mut e = Encoder::new();
+        e.var(self.cursor.journal).var(self.cursor.count).byte(self.everything.into());
+        for folder in &self.folders {
+            e.str(folder);
+        }
+        e.into_bytes()
+    }
+
+    fn get(payload: &[u8]) -> std::result::Result<Changes, DecodeError> {
+        let mut d = Decoder::new(payload);
+        let cursor = Cursor { journal: d.var()?, count: d.var()? };
+        let everything = d.byte()? != 0;
+        let mut folders = Vec::new();
+        while !d.is_empty() {
+            folders.push(d.str()?.to_vec());
+        }
+        Ok(Changes { everything, folders, cursor })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,6 +276,7 @@ pub(crate) enum Request {
     Open { root: String, path: Vec<u8> },
     Read { handle: u64, offset: u64, length: u64 },
     Close { handle: u64 },
+    Watch { root: String, cursor: Option<Cursor> },
 }
 
 impl Request {
@@ -238,6 +304,13 @@ impl Request {
                 e.var(*handle);
                 6
             }
+            Request::Watch { root, cursor } => {
+                e.str(root).byte(cursor.is_some().into());
+                if let Some(cursor) = cursor {
+                    e.var(cursor.journal).var(cursor.count);
+                }
+                7
+            }
         };
         xs_wire::Frame::new(kind, e.into_bytes())
     }
@@ -252,6 +325,10 @@ impl Request {
             4 => Request::Open { root: d.text()?, path: d.str()?.to_vec() },
             5 => Request::Read { handle: d.var()?, offset: d.var()?, length: d.var()? },
             6 => Request::Close { handle: d.var()? },
+            7 => Request::Watch {
+                root: d.text()?,
+                cursor: if d.byte()? != 0 { Some(Cursor { journal: d.var()?, count: d.var()? }) } else { None },
+            },
             _ => return Err(Error::new(Code::BadRequest, format!("unknown request {kind}"))),
         };
         if !d.is_empty() {
@@ -289,7 +366,9 @@ mod tests {
             Request::Roots,
             Request::Stat { root: root.clone(), path: path.clone() },
             Request::List { root: root.clone(), path: path.clone(), recursive: true },
-            Request::Open { root, path: path.clone() },
+            Request::Open { root: root.clone(), path: path.clone() },
+            Request::Watch { root: root.clone(), cursor: None },
+            Request::Watch { root, cursor: Some(Cursor { journal: u64::MAX, count: 300 }) },
             Request::Read { handle: 3, offset: u64::MAX, length: 9 },
             Request::Close { handle: 300 },
         ] {
@@ -309,6 +388,10 @@ mod tests {
             entry.put(&mut e);
             assert_eq!(Entry::get(&mut Decoder::new(&e.into_bytes())).unwrap(), entry);
         }
+        let changes = Changes { everything: true, folders: vec![vec![], path], cursor: Cursor { journal: u64::MAX, count: 7 } };
+        assert_eq!(Changes::get(&changes.put()).unwrap(), changes);
+        assert_eq!(changes.cursor.to_string().parse::<Cursor>().unwrap(), changes.cursor);
+        assert!(["", "7", "x-1", "1-", "1-x"].iter().all(|text| text.parse::<Cursor>().is_err()));
         for code in [Code::Outside, Code::Lost] {
             let error = Error::new(code, "why");
             assert_eq!(Error::get(&error.put()).unwrap(), error);

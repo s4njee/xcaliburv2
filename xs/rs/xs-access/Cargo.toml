@@ -10,7 +10,7 @@ description = "Reads a library on another computer over iroh: named read-only fo
 [features]
 default = ["server"]
 # What the computer with the library needs. A phone's build leaves it out.
-server = ["dep:libc", "dep:serde", "dep:toml"]
+server = ["dep:libc", "dep:notify", "dep:serde", "dep:toml"]
 
 [dependencies]
 xs-wire = { path = "../xs-wire" }
@@ -18,6 +18,7 @@ xs-wire = { path = "../xs-wire" }
 iroh = { workspace = true, features = ["tls-aws-lc-rs", "metrics", "portmapper", "fast-apple-datapath"] }
 tokio = { workspace = true, features = ["rt", "sync", "time", "io-util"] }
 libc = { workspace = true, optional = true }
+notify = { workspace = true, features = ["macos_fsevent"], optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 toml = { workspace = true, features = ["parse", "serde"], optional = true }
 
