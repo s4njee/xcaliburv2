@@ -852,6 +852,13 @@ shows it again.
   - Desktop apps that hide the cursor while typing do not trigger it: only full-screen or
     play-mode sessions do.
 
+- **Status (2026-12-23) · Implemented, not yet tried with a game.** KWin's cursor metadata goes to
+  the viewer, which draws the pointer and locks its own once the app has hidden it for 100 ms (the
+  delay is Streetlight's). It unlocks on the next pass, at most 8 ms after the news arrives. The
+  shortcut and the held Escape win until the game's next change. A test on Metal checks how the
+  pointer blends. Gamescope and servers on macOS or Windows report no visibility, so play mode
+  locks from the start there. Still open: a real game on KDE, and native Wayland.
+
 **P2.3 · Every count arrives.**
 As a player with a 1000 Hz, high-DPI mouse, no motion is lost, and none is added.
 - **Done when:**

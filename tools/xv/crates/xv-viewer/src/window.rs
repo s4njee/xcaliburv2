@@ -40,6 +40,8 @@ pub(crate) struct App<'a> {
     /// The link's client and stream as of `generation`.
     client: Arc<Client>,
     info: StreamInfo,
+    /// The host's pointer as last drawn: epoch, serial and shape.
+    cursor_seen: Option<(u64, u32, Option<u32>)>,
     generation: u64,
     /// Set while the link is reconnecting: why it was lost.
     reconnecting: Option<String>,
@@ -127,7 +129,8 @@ impl<'a> App<'a> {
         stop: &'a dyn Fn() -> bool,
     ) -> Self {
         let mut pointer = Pointer::default();
-        pointer.wanted = opts.presentation.relative_pointer;
+        // A stream that tells where the pointer is also tells when a game takes it (P2.2).
+        pointer.wanted = opts.presentation.relative_pointer && !link.info().cursor_metadata;
         let clipboard = opts
             .clipboard
             .then(crate::clipboard::Clipboard::start)
@@ -135,6 +138,7 @@ impl<'a> App<'a> {
         Self {
             client: link.client(),
             info: link.info(),
+            cursor_seen: None,
             generation: link.generation(),
             reconnecting: None,
             link,
@@ -587,7 +591,7 @@ impl<'a> App<'a> {
         self.link.set_play(next.name == "play");
         self.audio_buffer_ms
             .store(next.audio_buffer_ms, Ordering::Relaxed);
-        self.pointer.wanted = next.relative_pointer;
+        self.pointer.wanted = self.locks_pointer();
         self.sync_pointer();
         for surface in &mut self.windows {
             surface.renderer.set_immediate(next.immediate);
@@ -607,6 +611,42 @@ impl<'a> App<'a> {
             .iter()
             .find(|surface| surface.window.id() == id)
             .map(|surface| surface.window.clone())
+    }
+
+    /// Whether the pointer starts out locked in this mode.
+    fn locks_pointer(&self) -> bool {
+        if self.info.cursor_metadata {
+            self.pointer.hidden
+        } else {
+            self.opts.presentation.relative_pointer
+        }
+    }
+
+    /// Draws the host's pointer and follows a game that takes it (P2.2). Desktop apps hide the
+    /// pointer while someone types, so a plain window does not follow it.
+    fn follow_pointer(&mut self) {
+        if !self.info.cursor_metadata {
+            return;
+        }
+        let cursor = self.client.cursor();
+        let seen = (
+            cursor.position.epoch,
+            cursor.position.serial,
+            cursor.bitmap.as_ref().map(|bitmap| bitmap.id),
+        );
+        if self.cursor_seen != Some(seen) {
+            self.cursor_seen = Some(seen);
+            for surface in &mut self.windows {
+                surface.renderer.set_cursor(&cursor);
+                surface.window.request_redraw();
+            }
+        }
+        let playing = self.opts.presentation.name == "play"
+            || self
+                .focused_window()
+                .is_some_and(|window| window.fullscreen().is_some());
+        self.pointer
+            .follow(playing && self.client.pointer_captured());
     }
 
     fn sync_pointer(&mut self) {
@@ -641,7 +681,7 @@ impl<'a> App<'a> {
                 }
                 Err(error) => self.say(&format!("could not capture keyboard shortcuts: {error:#}")),
             }
-            self.pointer.wanted = self.opts.presentation.relative_pointer;
+            self.pointer.wanted = self.locks_pointer();
         }
         self.sync_pointer();
     }
@@ -1333,6 +1373,7 @@ impl ApplicationHandler<Wake> for App<'_> {
         {
             self.pointer.wanted = false;
         }
+        self.follow_pointer();
         self.sync_pointer();
         self.poll_keyboard_grab(event_loop);
         #[cfg(target_os = "macos")]
@@ -1387,7 +1428,8 @@ impl ApplicationHandler<Wake> for App<'_> {
         }
         self.poll_typing(now);
         self.update_overlay(now);
-        let next = now + Duration::from_millis(50);
+        // A pointer that moves over a still picture brings no frame with it.
+        let next = now + Duration::from_millis(if self.info.cursor_metadata { 8 } else { 50 });
         let next = self
             .poll_gamepads(event_loop, now)
             .map_or(next, |deadline| next.min(deadline));

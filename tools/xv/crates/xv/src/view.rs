@@ -279,9 +279,17 @@ fn caps(opts: &Options) -> ClientCaps {
         max_width,
         max_height,
         max_fps: opts.fps.unwrap_or(120).max(120),
-        cursor_metadata: false,
+        cursor_metadata: draws_pointer(opts),
         audio_channels: if opts.audio { 8 } else { 0 },
     }
+}
+
+/// Whether the viewer draws the host's pointer itself, which tells it when a game takes the mouse
+/// (P2.2). A replay then lacks the pointer, so an ordinary desktop window leaves it in the
+/// picture. Someone who watches says yes, or could not join a player's stream.
+fn draws_pointer(opts: &Options) -> bool {
+    let window = !opts.headless && !opts.kms && !opts.match_displays && opts.capture.is_none();
+    window && (opts.mode == crate::config::Mode::Play || opts.fullscreen || opts.view_only)
 }
 
 pub fn parse_codec(text: &str) -> Result<Codec> {

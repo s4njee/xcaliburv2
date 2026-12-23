@@ -591,6 +591,13 @@ remote desktop's own shortcuts:
 | Ctrl+Alt+Shift+G | Grab keyboard shortcuts or release the active grabs |
 | Ctrl+Alt+Shift+R | Toggle pointer capture independently |
 
+In play mode and in fullscreen, the pointer locks when a game hides its cursor and is free again when
+a menu shows it. Ctrl+Alt+Shift+R or a held Escape still decides until the game's next change. The
+server must be Linux with KDE Plasma. With any other server, and for games in gamescope, play mode
+locks the pointer from the start. In these sessions the viewer draws the server's pointer itself, so
+instant replays do not show it, and `xv shot`, `xv record` and `--kms` cannot join a session that is
+already played this way.
+
 A red square in the corner means that frames stalled or were lost in the last 3 seconds. In the graph,
 each green bar is one frame and its height is how long the frame took. A full-height bar is a stall:
 red for packets lost on the network, yellow for waiting for a keyframe, orange for decoding and purple

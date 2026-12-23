@@ -292,6 +292,10 @@ impl DesktopPlatform for Guard {
         self.inner.supports_input_only()
     }
 
+    fn supports_cursor_metadata(&self) -> bool {
+        self.inner.supports_cursor_metadata()
+    }
+
     fn start_input_only(&self, epoch: u64, fingerprint: &str) -> Result<(), String> {
         if let Some(matches) = &self.own_viewer {
             if matches(fingerprint) {

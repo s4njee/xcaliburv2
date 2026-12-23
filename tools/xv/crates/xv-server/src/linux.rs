@@ -381,7 +381,9 @@ mod kde {
             };
             let cfg = VideoConfig {
                 source,
-                cursor: if game.is_some() || self.window.is_some() {
+                cursor: if format.cursor_metadata {
+                    CursorMode::Metadata
+                } else if game.is_some() || self.window.is_some() {
                     CursorMode::Hidden
                 } else {
                     CursorMode::Embedded
@@ -448,11 +450,13 @@ mod kde {
                 let curtain = curtain.clone();
                 let (running, video, service) =
                     (running.clone(), video.clone(), Arc::downgrade(&service));
+                let cursor_metadata = format.cursor_metadata;
                 std::thread::Builder::new()
                     .name("xv-controls".into())
                     .spawn(move || {
                         let mut last_curtain_check = Instant::now();
                         let mut last_window_check = Instant::now();
+                        let mut cursor_sent = None;
                         while running.load(Ordering::Relaxed) {
                             let Some(service) = service.upgrade() else {
                                 break;
@@ -492,6 +496,15 @@ mod kde {
                                     {
                                         break;
                                     }
+                                }
+                            }
+                            if cursor_metadata {
+                                let cursor = video.cursor.lock().unwrap().clone();
+                                let shape = cursor.bitmap.as_ref().map(|bitmap| bitmap.id);
+                                let sent = Some((cursor.position.serial, shape));
+                                if cursor_sent != sent {
+                                    cursor_sent = sent;
+                                    service.cursor(epoch, cursor);
                                 }
                             }
                             video.set_bitrate(c.bitrate_kbps);
@@ -735,6 +748,11 @@ mod kde {
 
         fn supports_curtain(&self) -> bool {
             self.can_arrange && self.window.is_none()
+        }
+
+        // One shared window has no pointer in its picture, and says nothing about it.
+        fn supports_cursor_metadata(&self) -> bool {
+            self.window.is_none()
         }
 
         fn supports_apps(&self) -> bool {
