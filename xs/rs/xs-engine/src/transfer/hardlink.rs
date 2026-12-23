@@ -2,8 +2,10 @@
 //! data, publish aliases as links, and itemize them as `src/hardlink.cpp` does.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,21 +18,50 @@ use crate::protocol::{self, feature, EntryMeta, HardlinkKey, Options, T_BLK, T_C
 use super::event::report_event;
 use super::outbox::FrameOut;
 
-const MAX_HARDLINK_BYTES: usize = 128 << 20;
+/// A bound on what a peer can make this end hold, and far above what a real tree needs: a name
+/// takes about 200 bytes. At 128 MiB, with 600 a name, snapshots of 1,000 files failed at 260.
+const MAX_HARDLINK_BYTES: usize = 1 << 30;
 
 #[derive(Clone, Debug)]
 pub(super) struct HLinkMember {
     rel: Vec<u8>,
-    path: PathBuf,
+    /// Where it goes, if that is not `rel` under the destination.
+    elsewhere: Option<Box<PathBuf>>,
     source: Vec<u8>,
     kind: u8,
     size: i64,
     existed: bool,
     before_inode: Option<(u64, u64)>,
     follower: bool,
-    event: Option<OutputEvent>,
+    /// Its path and source are left empty when they are `rel` and `source`.
+    event: Option<Box<OutputEvent>>,
     /// `--remove-source-files`: its listing id and index, confirmed once it is linked.
     pub(super) removal: Option<(u32, u32)>,
+}
+
+impl HLinkMember {
+    fn path(&self, dest: &Path) -> PathBuf {
+        match &self.elsewhere {
+            Some(path) => path.as_path().to_path_buf(),
+            None => under(dest, &self.rel),
+        }
+    }
+
+    /// Its own event, whole.
+    fn event(&self) -> Option<OutputEvent> {
+        let mut event = self.event.as_deref()?.clone();
+        if event.path.is_empty() {
+            event.path = self.rel.clone();
+        }
+        if event.source.is_empty() {
+            event.source = self.source.clone();
+        }
+        Some(event)
+    }
+}
+
+fn under(dest: &Path, rel: &[u8]) -> PathBuf {
+    dest.join(OsStr::from_bytes(rel))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -45,6 +76,7 @@ pub(super) struct HLinkGroup {
 #[derive(Clone, Debug)]
 pub(super) struct HardLinks {
     pub(super) enabled: bool,
+    dest: PathBuf,
     groups: BTreeMap<HardlinkKey, HLinkGroup>,
     bytes: usize,
     /// Followers linked by `finalize_hardlinks`, for `--remove-source-files`.
@@ -52,11 +84,11 @@ pub(super) struct HardLinks {
 }
 
 impl HardLinks {
-    pub(super)     fn new(enabled: bool) -> Self {
-        Self { enabled, groups: BTreeMap::new(), bytes: 0, linked: Vec::new() }
+    pub(super) fn new(enabled: bool, dest: &Path) -> Self {
+        Self { enabled, dest: dest.to_path_buf(), groups: BTreeMap::new(), bytes: 0, linked: Vec::new() }
     }
 
-    pub(super)     fn key(entry: &EntryMeta, features: u64) -> Option<HardlinkKey> {
+    pub(super) fn key(entry: &EntryMeta, features: u64) -> Option<HardlinkKey> {
         if features & feature::HLINK == 0 {
             return None;
         }
@@ -69,12 +101,19 @@ impl HardLinks {
 
     /// Returns true when this new name may reuse an inode another name holds.
     pub(super) fn register_transfer(&mut self, key: HardlinkKey, mut member: HLinkMember, may_follow: bool) -> io::Result<bool> {
-        // Charge every member for a potential group as well as its retained paths.
-        let bytes = std::mem::size_of::<(HLinkMember, HLinkGroup, HardlinkKey)>()
+        if member.elsewhere.as_ref().is_some_and(|path| **path == under(&self.dest, &member.rel)) {
+            member.elsewhere = None;
+        }
+        let group = if self.groups.contains_key(&key) {
+            0
+        } else {
+            std::mem::size_of::<(HLinkGroup, HardlinkKey)>() + key.target.capacity()
+        };
+        let bytes = std::mem::size_of::<HLinkMember>()
             + member.rel.capacity()
-            + member.path.capacity()
             + member.source.capacity()
-            + key.target.capacity();
+            + member.elsewhere.as_ref().map_or(0, |path| std::mem::size_of::<PathBuf>() + path.capacity())
+            + group;
         if self.bytes + bytes > MAX_HARDLINK_BYTES {
             return protocol::bad("protocol error: hard-link table exceeds its memory limit");
         }
@@ -87,17 +126,23 @@ impl HardLinks {
         Ok(follows)
     }
 
-    pub(super) fn defer_event(&mut self, key: &HardlinkKey, rel: &[u8], event: OutputEvent) -> io::Result<()> {
+    pub(super) fn defer_event(&mut self, key: &HardlinkKey, rel: &[u8], mut event: OutputEvent) -> io::Result<()> {
         fn event_bytes(event: &OutputEvent) -> usize {
-            event.code.capacity() + event.path.capacity() + event.source.capacity() + event.target.capacity()
+            std::mem::size_of::<OutputEvent>() + event.code.capacity() + event.path.capacity() + event.source.capacity() + event.target.capacity()
         }
-        if let Some(member) = self.groups.get_mut(key).and_then(|group| group.members.iter_mut().find(|m| m.rel == rel)) {
-            let bytes = self.bytes - member.event.as_ref().map_or(0, event_bytes) + event_bytes(&event);
+        if let Some(member) = self.groups.get_mut(key).and_then(|group| group.members.iter_mut().rev().find(|m| m.rel == rel)) {
+            if event.path == member.rel {
+                event.path = Vec::new();
+            }
+            if event.source == member.source {
+                event.source = Vec::new();
+            }
+            let bytes = self.bytes - member.event.as_deref().map_or(0, event_bytes) + event_bytes(&event);
             if bytes > MAX_HARDLINK_BYTES {
                 return protocol::bad("protocol error: hard-link table exceeds its memory limit");
             }
             self.bytes = bytes;
-            member.event = Some(event);
+            member.event = Some(Box::new(event));
         }
         Ok(())
     }
@@ -109,11 +154,11 @@ mod limit_tests {
 
     #[test]
     fn a_full_table_rejects_new_members_without_changing_state() {
-        let mut links = HardLinks::new(true);
+        let mut links = HardLinks::new(true, Path::new("dest"));
         links.bytes = MAX_HARDLINK_BYTES;
         let key = HardlinkKey { dev: 1, ino: 2, kind: T_REG, target: Vec::new() };
         let member = HLinkMember {
-            rel: b"name".to_vec(), path: PathBuf::from("name"), source: Vec::new(), kind: T_REG,
+            rel: b"name".to_vec(), elsewhere: None, source: Vec::new(), kind: T_REG,
             size: 0, existed: false, before_inode: None, follower: false, event: None, removal: None,
         };
         let error = links.register_ready(key, member).unwrap_err();
@@ -121,13 +166,37 @@ mod limit_tests {
         assert_eq!(links.bytes, MAX_HARDLINK_BYTES);
         assert!(links.groups.is_empty());
     }
+
+    #[test]
+    fn a_name_is_stored_once_and_its_path_and_event_come_back_whole() {
+        let mut links = HardLinks::new(true, Path::new("dest"));
+        let key = HardlinkKey { dev: 1, ino: 2, kind: T_REG, target: Vec::new() };
+        let member = |rel: &str, path: &str| HLinkMember {
+            rel: rel.into(), elsewhere: Some(Box::new(path.into())), source: b"from".to_vec(), kind: T_REG,
+            size: 0, existed: false, before_inode: None, follower: false, event: None, removal: None,
+        };
+        links.register_ready(key.clone(), member("sub/a", "dest/sub/a")).unwrap();
+        links.register_ready(key.clone(), member("b", "other/c")).unwrap();
+        for (path, source) in [("sub/a", "from"), ("b", "elsewhere")] {
+            let event = OutputEvent { code: b">f".to_vec(), path: path.into(), source: source.into(), ..Default::default() };
+            links.defer_event(&key, path.as_bytes(), event.clone()).unwrap();
+            let held = links.groups[&key].members.iter().find(|member| member.rel == path.as_bytes()).unwrap();
+            assert_eq!(held.event(), Some(event));
+            assert!(held.event.as_ref().unwrap().path.is_empty());
+        }
+        let members = &links.groups[&key].members;
+        assert!(members[0].elsewhere.is_none());
+        assert_eq!(members[0].path(&links.dest), Path::new("dest/sub/a"));
+        assert_eq!(members[1].path(&links.dest), Path::new("other/c"));
+        assert!(std::mem::size_of::<HLinkMember>() <= 128);
+    }
 }
 
 pub(super) fn hardlink_member(entry: &EntryMeta, rel: &[u8], path: &Path, before: Option<&super::file::Stat>) -> HLinkMember {
     let existed = before.map(|m| m.kind() == entry.kind).unwrap_or(false);
     HLinkMember {
         rel: rel.to_vec(),
-        path: path.to_path_buf(),
+        elsewhere: Some(Box::new(path.to_path_buf())),
         source: entry.output_source.clone(),
         kind: entry.kind,
         size: entry.attrs.size,
@@ -156,7 +225,7 @@ pub(super) fn kind_letter(kind: u8) -> u8 {
 }
 
 fn linked_event(member: &HLinkMember, anchor: &HLinkMember, already: bool, symlink_target: &[u8]) -> OutputEvent {
-    let mut event = member.event.clone().unwrap_or_default();
+    let mut event = member.event.as_deref().cloned().unwrap_or_default();
     event.path = member.rel.clone();
     event.source = member.source.clone();
     event.kind = member.kind;
@@ -184,7 +253,7 @@ fn linked_event(member: &HLinkMember, anchor: &HLinkMember, already: bool, symli
 /// A dry run's already linked alias, with its own planned changes (`linked_event`'s
 /// `already && dry_run` case).
 fn preview_event(member: &HLinkMember, symlink_target: &[u8]) -> OutputEvent {
-    let mut event = member.event.clone().unwrap_or_default();
+    let mut event = member.event.as_deref().cloned().unwrap_or_default();
     event.path = member.rel.clone();
     event.source = member.source.clone();
     event.kind = member.kind;
@@ -239,6 +308,7 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
 ) -> io::Result<()> {
     let groups = std::mem::take(&mut hardlinks.groups);
     hardlinks.bytes = 0;
+    let dest = std::mem::take(&mut hardlinks.dest);
     for (key, mut group) in groups {
         if group.members.is_empty() {
             continue;
@@ -265,7 +335,7 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
         // existed or was counted as transferred. Only the reporting below remains, and it
         // counts nothing, since the generator already counted every transfer.
         let would_exist =
-            |group: &HLinkGroup, index: usize| opts.dry_run || fs::symlink_metadata(&group.members[index].path).is_ok();
+            |group: &HLinkGroup, index: usize| opts.dry_run || fs::symlink_metadata(group.members[index].path(&dest)).is_ok();
         if !would_exist(&group, anchor_index) {
             // The name reported as transferred may be an alias. Link the name
             // that holds the data into it first, as hardlink_finalize does.
@@ -283,21 +353,22 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
                 continue;
             };
             if holder_index != anchor_index {
-                let holder_path = group.members[holder_index].path.clone();
-                let holder_event = group.members[holder_index].event.clone();
-                publish_hardlink(&holder_path, &group.members[anchor_index].path)?;
+                let holder_path = group.members[holder_index].path(&dest);
+                let holder_event = group.members[holder_index].event();
+                publish_hardlink(&holder_path, &group.members[anchor_index].path(&dest))?;
                 if !group.members[anchor_index].existed {
                     *created_files += 1;
                 }
                 if let Some(mut event) = holder_event {
                     event.path = group.members[anchor_index].rel.clone();
                     event.source = group.members[anchor_index].source.clone();
-                    group.members[anchor_index].event = Some(event);
+                    group.members[anchor_index].event = Some(Box::new(event));
                 }
             }
         }
         let anchor = group.members[anchor_index].clone();
-        if let Some(event) = anchor.event.clone() {
+        let anchor_path = anchor.path(&dest);
+        if let Some(event) = anchor.event() {
             report_event(output, local_output.as_deref_mut(), features, opts, event)?;
         }
         for (index, member) in group.members.iter().enumerate() {
@@ -310,10 +381,10 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
             let already = if opts.dry_run {
                 member.existed && anchor.existed && member.before_inode == anchor.before_inode && !transferred
             } else {
-                same_inode(&anchor.path, &member.path)
+                same_inode(&anchor_path, &member.path(&dest))
             };
             if !already && !opts.dry_run {
-                publish_hardlink(&anchor.path, &member.path)?;
+                publish_hardlink(&anchor_path, &member.path(&dest))?;
                 if !member.existed {
                     *created_files += 1;
                 }
@@ -339,7 +410,7 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
         if !opts.dry_run {
             for member in &group.members {
                 if let (true, Some(removal)) = (member.follower, member.removal) {
-                    if same_inode(&anchor.path, &member.path) {
+                    if same_inode(&anchor_path, &member.path(&dest)) {
                         hardlinks.linked.push(removal);
                     }
                 }

@@ -39,7 +39,7 @@ mod gallery_view;
 mod list_view;
 pub(crate) use list_view::DraggedColumn;
 mod mutations;
-mod network;
+pub(crate) mod network;
 mod pairs;
 mod paste_from;
 pub(crate) mod photo_import;

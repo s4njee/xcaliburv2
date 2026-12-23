@@ -215,7 +215,7 @@ pinned Streetlight commit itself.
 ```bash
 # Arch
 sudo pacman -S --needed rust clang pkgconf ffmpeg pipewire libva opus alsa-lib
-# Debian / Ubuntu
+# Debian / Ubuntu (PipeWire 1.6 or newer: Ubuntu 26.04)
 sudo apt install clang pkg-config libavcodec-dev libavformat-dev libavutil-dev libva-dev libpipewire-0.3-dev \
   libspa-0.2-dev libopus-dev libasound2-dev
 ```
