@@ -113,9 +113,14 @@ fn look(env: &Env, watch: &Watch, settle: Duration) -> Result<()> {
         );
     }
     let settings = xdis_core::hash_hex(
-        json!([title.settings, title.output, title.output_names])
-            .to_string()
-            .as_bytes(),
+        json!([
+            title.settings,
+            title.output,
+            title.output_names,
+            title.names
+        ])
+        .to_string()
+        .as_bytes(),
     );
     for source in &title.sources {
         // A file that is gone again, or that cannot be read yet, is not worth a word.

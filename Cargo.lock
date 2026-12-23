@@ -14707,6 +14707,7 @@ dependencies = [
  "xdis-store",
  "xdis-wire",
  "xq",
+ "xs-download",
  "xxhash-rust",
 ]
 

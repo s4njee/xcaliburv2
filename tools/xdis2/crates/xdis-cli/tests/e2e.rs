@@ -6305,3 +6305,88 @@ fn a_worker_copies_the_source_from_another_worker() {
         }
     }
 }
+
+/// G22.4: two discs' `title_tNN.mkv` files get their episodes from the database's list.
+#[test]
+fn files_of_a_disc_are_named_from_a_list_of_episodes() {
+    use std::io::{BufRead, Write};
+
+    let f = Fixture::new();
+    let root = f.root();
+    let media: Value =
+        serde_json::from_slice(&std::fs::read(root.join("library").join(EPISODE)).unwrap())
+            .unwrap();
+    for (disc, file, minutes) in [
+        ("d1", "title_t00.mkv", 95.5),
+        ("d1", "title_t01.mkv", 47.0),
+        ("d1", "title_t02.mkv", 48.5),
+        ("d2", "title_t00.mkv", 6.0),
+        ("d2", "title_t01.mkv", 47.5),
+    ] {
+        let mut media = media.clone();
+        media["duration"] = json!(minutes * 60.0);
+        std::fs::create_dir_all(root.join(disc)).unwrap();
+        std::fs::write(root.join(disc).join(file), media.to_string()).unwrap();
+    }
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", server.local_addr().unwrap());
+    let asked = std::thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        let mut lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+        let request = lines.next().unwrap().unwrap();
+        while !lines.next().unwrap().unwrap().is_empty() {}
+        let episode = |season: u32, number: Value, name: &str| json!({"season": season, "number": number, "name": name, "runtime": 60});
+        let body =
+            json!({"name": "The Other Show", "premiered": "2008-01-20", "_embedded": {"episodes": [
+                episode(1, json!(1), "Not This One"), episode(2, json!(4), "Down"),
+                episode(2, json!(5), "What's Next?"), episode(2, Value::Null, "A Special"),
+                episode(2, json!(6), "Peekaboo"), episode(2, json!(7), "Later"),
+            ]}})
+            .to_string();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        request
+    });
+    let recipe = root.join("other.toml");
+    let names = |extra: &[&str]| {
+        let mut command = f.command(&["names", "--show", "the other show", "--season", "2"]);
+        command.args(["--from", "4", "-p", "test", "--database", &address, "-o"]);
+        command.arg(root.join("out")).arg("--recipe").arg(&recipe);
+        command.arg(root.join("d1")).arg(root.join("d2"));
+        command.args(extra).stdin(Stdio::null()).output().unwrap()
+    };
+    let out = names(&["--yes"]);
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = asked.join().unwrap();
+    assert!(
+        request.starts_with("GET /singlesearch/shows?q=the+other+show&embed=episodes "),
+        "{request}"
+    );
+    for line in [
+        "d1/title_t01.mkv  0:47  S02E04 Down",
+        "title_t02.mkv  0:49  S02E05 What's Next?",
+        "d2/title_t01.mkv  0:48  S02E06 Peekaboo",
+        "d2/title_t00.mkv  0:06  left out",
+    ] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+
+    let text = std::fs::read_to_string(&recipe).unwrap();
+    let template = "output_name = \"{title}.S{season:02}E{episode:02}.{episode_name}.mkv\"\n";
+    std::fs::write(&recipe, format!("{template}{text}")).unwrap();
+    let plan = f.run(&["plan", "--json", recipe.to_str().unwrap()], &[]);
+    let plan = String::from_utf8_lossy(&plan.stdout).into_owned();
+    for name in ["E04.Down", "E05.Whats.Next", "E06.Peekaboo"] {
+        let name = format!("The.Other.Show.S02{name}.mkv");
+        assert!(plan.contains(&name), "{name}\n{plan}");
+    }
+}

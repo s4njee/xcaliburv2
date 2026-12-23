@@ -629,9 +629,13 @@ would do before.
   remembers the files. The report goes to its output and the event log. Test: `a_watched_folder_queues_its_new_files`.
   The systemd unit was not tried.
 
-**G22.4 Names from a title database.** P3 · M
+**G22.4 Names from a title database.** P3 · M · **done 2026-12-23**
 - AC: a source named `title_t03.mkv` gets its season, episode and title from its length and the disc's order, as a
   proposal that you confirm.
+- Done as `xdis2 names`, which asks TVmaze for the season (no account needed; it gets the show's name) and writes a
+  recipe after a yes. The new `[names]` of a recipe gives files a name in the place of their own, so `output_name`
+  works with them. The lengths can only show extras, double episodes and a wrong start: episodes of one length are told
+  apart by their order alone. Not tried with a real disc. Test: `files_of_a_disc_are_named_from_a_list_of_episodes`.
 
 ---
 

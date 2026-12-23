@@ -328,6 +328,18 @@ output_name = "{title}.S{season:02}E{episode:02}.{height}p.AV1.mkv"
 
 This works when the source names contain the season and episode, such as `My.Show.S01E01.mkv`.
 
+Files of a disc often have names such as `title_t03.mkv`. `names` proposes an episode for each one, from the season's
+list on [TVmaze](https://www.tvmaze.com), the order of the files and their lengths. It sends TVmaze the name of the show
+and nothing else:
+
+```bash
+xdis2 names --show "My Show" --season 2 -p tv -o /media/encodes/tv /media/rips/disc1 /media/rips/disc2
+```
+
+Check the list, because episodes of the same length can only be told apart by their order. After your `y` it writes a
+recipe with the names, which you can correct before you add it. When the discs start later in the season, say so with
+`--from 5`.
+
 ## Settings by the clock
 
 A machine can have other settings at some hours. Put this under its `[host.xdis]` table in `hosts.toml`:

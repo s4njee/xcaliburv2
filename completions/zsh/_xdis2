@@ -82,6 +82,26 @@ _arguments "${_arguments_options[@]}" : \
 ':file -- The video file to take samples from:_files' \
 && ret=0
 ;;
+(names)
+_arguments "${_arguments_options[@]}" : \
+'--show=[The show'\''s name. It is sent to TVmaze (tvmaze.com) to get the season'\''s episodes. A number is a show'\''s number there, for one that the name does not find]:NAME:_default' \
+'--season=[The season on the discs]:N:_default' \
+'--from=[The first episode on the discs]:N:_default' \
+'-o+[The folder that the recipe publishes into]:DIR:_files' \
+'--output=[The folder that the recipe publishes into]:DIR:_files' \
+'-p+[The profile that the recipe names]:PROFILE:_default' \
+'--profile=[The profile that the recipe names]:PROFILE:_default' \
+'--recipe=[The recipe to write \[default\: the show and the season, here\]]:FILE:_files' \
+'--database=[Another server with TVmaze'\''s API]:URL:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--yes[Write the recipe without asking]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::inputs -- The files of the season, or the folders of its discs, in the discs'\'' order:_files' \
+&& ret=0
+;;
 (add)
 _arguments "${_arguments_options[@]}" : \
 '-o+[The folder to publish into (with files and folders)]:DIR:_files' \
@@ -1293,6 +1313,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(names)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (add)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1656,6 +1680,7 @@ _xdis2_commands() {
 'plan:List what a title would make, one line per file, without adding or running anything' \
 'setup:Set xdis2 up on this machine and others, with a few questions' \
 'compare:Encode samples of a file with several settings, to choose one' \
+'names:Find out which episodes the files of a disc are, and write a recipe that names them' \
 'add:Plan and submit every file of a title to xq' \
 'watch:Queue new files in the folders of the settings file as they arrive' \
 'migrate:Turn a legacy runner'\''s job.json into a recipe of the episodes it has not published' \
@@ -1926,6 +1951,7 @@ _xdis2__subcmd__help_commands() {
 'plan:List what a title would make, one line per file, without adding or running anything' \
 'setup:Set xdis2 up on this machine and others, with a few questions' \
 'compare:Encode samples of a file with several settings, to choose one' \
+'names:Find out which episodes the files of a disc are, and write a recipe that names them' \
 'add:Plan and submit every file of a title to xq' \
 'watch:Queue new files in the folders of the settings file as they arrive' \
 'migrate:Turn a legacy runner'\''s job.json into a recipe of the episodes it has not published' \
@@ -2208,6 +2234,11 @@ _xdis2__subcmd__help__subcmd__migrate_commands() {
 _xdis2__subcmd__help__subcmd__monitor_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 help monitor commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__names_commands] )) ||
+_xdis2__subcmd__help__subcmd__names_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help names commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__help__subcmd__plan_commands] )) ||
 _xdis2__subcmd__help__subcmd__plan_commands() {
@@ -2581,6 +2612,11 @@ _xdis2__subcmd__migrate_commands() {
 _xdis2__subcmd__monitor_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 monitor commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__names_commands] )) ||
+_xdis2__subcmd__names_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 names commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__plan_commands] )) ||
 _xdis2__subcmd__plan_commands() {

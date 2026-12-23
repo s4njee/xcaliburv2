@@ -110,6 +110,10 @@ def ffprobe(args):
         if "-count_frames" in args:
             s["nb_read_frames"] = str(packets // 2 if s.get("test_field_packets") else packets)
         streams.append(s)
+    if value(args, "-show_entries") == "format=duration":
+        video = streams[0]
+        print(media.get("duration", float(video.get("nb_read_packets", 0)) or 12.5))
+        return
     sel = value(args, "-select_streams")
     if sel is not None:
         if sel.startswith("v:"):

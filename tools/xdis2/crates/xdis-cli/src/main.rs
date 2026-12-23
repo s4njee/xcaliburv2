@@ -16,6 +16,7 @@ mod legacy;
 mod machines;
 mod migrate;
 mod monitor;
+mod names;
 mod piece;
 mod queue;
 mod readers;

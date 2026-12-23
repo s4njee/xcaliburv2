@@ -64,6 +64,7 @@ pub(crate) fn check(
             output_dir: work.path(),
             settings: &settings,
             output_names: &BTreeMap::new(),
+            names: &BTreeMap::new(),
             ffmpeg_version: &version,
             probe_cache: None,
             tools: &Tools::default(),

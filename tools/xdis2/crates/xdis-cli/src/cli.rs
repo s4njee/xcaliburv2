@@ -35,6 +35,8 @@ enum Command {
     Setup(crate::setup::Args),
     /// Encode samples of a file with several settings, to choose one.
     Compare(crate::compare::Args),
+    /// Find out which episodes the files of a disc are, and write a recipe that names them.
+    Names(crate::names::Args),
     /// Plan and submit every file of a title to xq.
     Add(crate::queue::AddArgs),
     /// Queue new files in the folders of the settings file as they arrive.
@@ -433,6 +435,7 @@ pub fn main() -> Result<i32> {
         Command::Verify(args) => crate::verify::run(&env, &args),
         Command::Redo(command) => crate::redo::run(&env, command),
         Command::Setup(args) => crate::setup::run(&env, &args),
+        Command::Names(args) => crate::names::run(&env, &args),
         Command::Compare(args) => crate::compare::run(&env, &args),
         Command::Report(args) => crate::report::run(&env, &args),
         Command::Ledger(command) => crate::ledger::run(&env, command),
