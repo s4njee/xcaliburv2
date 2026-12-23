@@ -591,6 +591,12 @@ impl Shell {
             self.extract_from_ark(&paths, destination, cx);
             return;
         }
+        if let Some(links) = xx_sys::link_dnd::from_paths(&paths) {
+            if destination != xx_desktop::places::trash_files_dir() {
+                cx.emit(super::PaneEvent::DownloadLinks(links, destination));
+            }
+            return;
+        }
         if destination == xx_desktop::places::trash_files_dir() {
             self.trash_items(paths, window, cx);
             return;

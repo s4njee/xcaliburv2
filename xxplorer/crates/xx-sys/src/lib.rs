@@ -54,6 +54,7 @@ pub mod images;
 pub mod inhibit;
 pub mod jobview;
 pub mod kernel_mount;
+pub mod link_dnd;
 pub mod login_servers;
 #[cfg(target_os = "macos")]
 pub mod media;

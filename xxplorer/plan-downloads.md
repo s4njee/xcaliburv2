@@ -188,7 +188,7 @@ macOS against a local server: progress, pause, a 404, and continuing after `kill
 links is covered by a window test. Not tried on Linux.
 
 - DL-03.1: in the narrowest windows the button is only in the ••• menu.
-- Open in DL-03.3: links can't be dropped from a browser, because GPUI passes on only file paths.
+- Links dropped from a browser onto the panel or the button came with DL-04.1.
 - The Mac key is ⇧⌘Y, not ⌥⌘L: the Finder key map already has ⌥⌘L for Go ▸ Downloads.
 - Quitting asks while downloads run, and pauses them.
 
@@ -212,6 +212,16 @@ links is covered by a window test. Not tried on Linux.
 | DL-04.2 | Paste a link into a folder. | Paste in a pane with only a URL on the clipboard offers "Download Here" instead of doing nothing. | P2 | S |
 | DL-04.3 | Download from the command line. | `xxplorer --download URL… [--to DIR]` adds to the running instance's queue over D-Bus (a new window only if none runs). | P2 | S |
 | DL-04.4 | Download into a phone, share or xs:// folder. | The queue writes through the same backend as copies; the stage lives beside the destination when the backend can rename, else locally then copied. | P3 | L |
+
+**DL-04.1 as built** (`xx_sys::link_dnd`, `Shell::drop_files`, `DownloadPanel::take`)
+- GPUI passes on only files, so a link travels as a "path" that no file can have: the link itself.
+  On Linux the vendored GPUI does that (`patches/gpui-pre-linux-0.3.5-link-drop.patch`). On a Mac
+  xxplorer adds to two methods of GPUI's window classes, with no patch.
+- It works on folders in every view, a pane's background, tabs, sidebar places, the panel and its
+  button. AirDrop and the Trash refuse links.
+- If the folder can't take a download (a share, read-only), the link waits in the panel's field with
+  the reason and the folder it would go to.
+- Not done: a real drag from a browser, on KWin and on the Mac (DL-06.2).
 
 ## DL-05 — Benchmark against aria2
 

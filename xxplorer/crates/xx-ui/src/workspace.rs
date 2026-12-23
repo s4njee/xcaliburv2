@@ -828,6 +828,9 @@ impl Workspace {
                 PaneEvent::OpenSftpRight(path) => {
                     this.replace_right_pane(id, path.clone(), window, cx)
                 }
+                PaneEvent::DownloadLinks(links, folder) => {
+                    this.download_links(links.clone(), folder.clone(), window, cx)
+                }
                 PaneEvent::LocationChanged => {
                     this.left_disk_usage(id, cx);
                     this.follow_in_step(id, window, cx);
@@ -1174,6 +1177,22 @@ impl Workspace {
     }
 
     /// Opens the Downloads panel, or closes it.
+    /// Links dropped on `folder`: the panel opens and takes them.
+    fn download_links(
+        &mut self,
+        links: Vec<String>,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.downloads.is_none() {
+            self.show_downloads(window, cx);
+        }
+        if let Some((panel, _)) = &self.downloads {
+            panel.update(cx, |panel, cx| panel.take(links, folder, cx));
+        }
+    }
+
     fn show_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_downloads(window, cx) {
             return;

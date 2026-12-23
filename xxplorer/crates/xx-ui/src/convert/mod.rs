@@ -1589,7 +1589,9 @@ impl Render for Convert {
             .gap(px(12.))
             .when(ready, |d| {
                 d.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
-                    this.drop_sources(paths.0.iter().cloned().collect(), cx);
+                    if xx_sys::link_dnd::from_paths(paths.paths()).is_none() {
+                        this.drop_sources(paths.0.iter().cloned().collect(), cx);
+                    }
                     cx.stop_propagation();
                 }))
                 .on_drop(cx.listener(

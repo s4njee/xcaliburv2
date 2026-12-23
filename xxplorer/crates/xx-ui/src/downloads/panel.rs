@@ -194,8 +194,44 @@ impl DownloadPanel {
         .detach();
     }
 
+    /// Downloads links dropped on `folder` into it. If it can't take them, they wait in the
+    /// field with the reason and the folder they would go to instead.
+    pub(crate) fn take(&mut self, links: Vec<String>, folder: PathBuf, cx: &mut Context<Self>) {
+        let fallback = super::downloads_folder(&crate::settings::downloads(cx));
+        // Off the UI thread, as in `settle`.
+        let look = folder.clone();
+        let task = cx.background_spawn(async move { destination(&look, fallback) });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let text = links.join(" ");
+                if found.note.is_some() {
+                    this.field.update(cx, |field, cx| field.set_value(text, cx));
+                    this.choose(folder, cx);
+                    return;
+                }
+                let (links, others) = text::links(&text);
+                this.message = text::skipped(&others);
+                if !links.is_empty() {
+                    let added = this
+                        .downloads
+                        .update(cx, |downloads, cx| downloads.add(links, &found.folder, cx));
+                    if let Err(problem) = added {
+                        this.message = Some(problem);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn dropped(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        if let Some(links) = xx_sys::link_dnd::from_paths(&paths) {
+            self.take(links, self.destination.folder.clone(), cx);
+            return;
+        }
         if let [folder] = &paths[..] {
             self.choose(folder.clone(), cx);
         }
@@ -674,6 +710,12 @@ impl Render for DownloadPanel {
             .on_action(cx.listener(|this, _: &AddDownloads, _, cx| this.add(cx)))
             .on_action(cx.listener(|_, _: &CloseDownloads, _, cx| cx.emit(PanelEvent::Close)))
             .occlude()
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                // Files belong on the destination line, which has its own.
+                if xx_sys::link_dnd::from_paths(paths.paths()).is_some() {
+                    this.dropped(paths.paths().to_vec(), cx);
+                }
+            }))
             .w(px(WIDTH))
             // Up to 24 px above the window's bottom. The list scrolls; the rest stays.
             .max_h((window.viewport_size().height - top - px(8. + 24.)).max(px(200.)))
@@ -783,6 +825,46 @@ mod tests {
         panel.read_with(cx, |panel, cx| {
             assert_eq!(panel.field.read(cx).text(), "nonsense");
             assert!(panel.message.is_some());
+        });
+    }
+
+    /// Links dropped on a folder go there at once; where that can't be, they wait.
+    #[gpui::test]
+    fn dropped_links_go_to_the_folder_they_were_dropped_on(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let queue =
+            DownloadQueue::open(&dir.path().join("state.sqlite"), DownloadOptions::default())
+                .unwrap();
+        let downloads = cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            super::super::install(Ok(queue), cx)
+        });
+        let folder = dir.path().join("in view");
+        let target = dir.path().join("target");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        let shown = downloads.clone();
+        let (panel, cx) =
+            cx.add_window_view(|window, cx| DownloadPanel::new(shown, folder, window, cx));
+        let drop = |to: &Path, cx: &mut gpui::VisualTestContext| {
+            let links = vec!["http://127.0.0.1:9/a.iso".to_owned()];
+            panel.update(cx, |panel, cx| panel.take(links, to.to_path_buf(), cx));
+            cx.run_until_parked();
+        };
+        drop(&dir.path().join("gone"), cx);
+        assert!(downloads.read_with(cx, |downloads, _| downloads.rows.is_empty()));
+        panel.read_with(cx, |panel, cx| {
+            assert_eq!(panel.field.read(cx).text(), "http://127.0.0.1:9/a.iso");
+            assert!(panel.destination.note.is_some());
+        });
+        drop(&target, cx);
+        downloads.read_with(cx, |downloads, _| {
+            let rows: Vec<_> = downloads.rows.iter().map(|r| r.folder.clone()).collect();
+            assert_eq!(rows, [target]);
         });
     }
 }

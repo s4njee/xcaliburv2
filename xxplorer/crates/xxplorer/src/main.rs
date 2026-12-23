@@ -189,6 +189,9 @@ fn main() {
     let app = gpui_platform::application().with_assets(Assets);
     #[cfg(target_os = "macos")]
     {
+        if !xx_sys::link_dnd::install() {
+            tracing::warn!("links can't be dropped: GPUI's window classes are not as expected");
+        }
         app.on_open_urls(move |urls| {
             let mut paths = Vec::new();
             for url in urls {
@@ -287,6 +290,15 @@ mod tests {
         tracing::warn!("a warning");
         tracing::info!("a remark");
         panic!("a fault");
+    }
+
+    /// GPUI's window classes are private, so a GPUI update could rename them.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn links_can_be_dropped_on_gpuis_windows() {
+        // Named, so that they are linked in.
+        std::hint::black_box(gpui_platform::headless as fn() -> gpui::Application);
+        assert!(xx_sys::link_dnd::install());
     }
 
     #[test]

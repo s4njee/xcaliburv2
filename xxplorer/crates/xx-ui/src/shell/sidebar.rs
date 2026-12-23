@@ -270,7 +270,9 @@ impl Shell {
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 cx.stop_propagation();
                 crate::spring::mark_dropped(cx);
-                this.airdrop(paths.0.iter().cloned().collect(), cx);
+                if xx_sys::link_dnd::from_paths(paths.paths()).is_none() {
+                    this.airdrop(paths.0.iter().cloned().collect(), cx);
+                }
             }));
         Some(row)
     }
@@ -834,7 +836,9 @@ impl Shell {
                     cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
                         cx.stop_propagation();
                         crate::spring::mark_dropped(cx);
-                        if xx_sys::ark_dnd::is_ark_marker(paths.paths()) {
+                        if xx_sys::ark_dnd::is_ark_marker(paths.paths())
+                            || xx_sys::link_dnd::from_paths(paths.paths()).is_some()
+                        {
                             return;
                         }
                         this.trash_items(paths.0.iter().cloned().collect(), window, cx);

@@ -369,6 +369,8 @@ pub(crate) enum PaneEvent {
     AnalyzeDiskUsage(PathBuf),
     /// A successful explicit SFTP connection should replace the originating tab's right pane.
     OpenSftpRight(PathBuf),
+    /// Links were dropped on this folder: download them there (DL-04.1).
+    DownloadLinks(Vec<String>, PathBuf),
     /// The selection or scroll changed (B19); the workspace saves it with the session.
     ViewChanged,
     /// The status bar's "In step" was clicked: let the panes go their own ways (UI-16).
@@ -4352,7 +4354,27 @@ impl Shell {
                 let downloads = fit
                     .downloads
                     .then(|| crate::downloads::button(fit.icon_button_width, p, window, cx))
-                    .flatten();
+                    .flatten()
+                    .map(|button| {
+                        // A link dropped on it goes to the folder in view.
+                        div()
+                            .id("downloads-drop")
+                            .child(button)
+                            .on_drop(cx.listener(
+                                |this, paths: &gpui::ExternalPaths, window, cx| {
+                                    if xx_sys::link_dnd::from_paths(paths.paths()).is_some() {
+                                        let folder = this.location.clone();
+                                        this.drop_files(
+                                            paths.paths().to_vec(),
+                                            folder,
+                                            true,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                },
+                            ))
+                    });
                 let more = tip(
                     "More options",
                     icon_button("more", "more", 32., p.text, p)
