@@ -170,6 +170,9 @@ jobs:
     name: xxplorer (macos-universal)
     runs-on: macos-15
     timeout-minutes: 120
+    env:
+      # Ad-hoc signature. A development certificate would put its owner's email in the download.
+      XX_SIGN_IDENTITY: '-'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -188,6 +191,7 @@ jobs:
           codesign --verify --deep --strict "$app"
           for program in "$app"/Contents/MacOS/*; do
             xcrun lipo "$program" -verify_arch x86_64 arm64
+            codesign -dvv "$program" 2>&1 | grep -x 'Signature=adhoc'
           done
           "$app/Contents/MacOS/xxplorer" --version
           if arch -x86_64 /usr/bin/true 2>/dev/null; then
