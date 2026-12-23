@@ -51,8 +51,7 @@ fn make_tree(source: &Path) {
     }
 }
 
-/// Every file under `dir`, relative to it, with its contents. A copy may be running there: what is
-/// renamed or removed between listing and reading is left out.
+/// Every file under `dir`, relative to it, with its contents.
 fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -64,9 +63,10 @@ fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
                 continue;
             }
             match fs::read(&path) {
-                Ok(contents) => out.push((path.strip_prefix(dir).unwrap().to_path_buf(), contents)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => panic!("{}: {e}", path.display()),
+                Ok(bytes) => out.push((path.strip_prefix(dir).unwrap().to_path_buf(), bytes)),
+                // A temporary file that a copy still running has just renamed.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("{}: {error}", path.display()),
             }
         }
     }

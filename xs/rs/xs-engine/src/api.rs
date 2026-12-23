@@ -316,6 +316,8 @@ impl Transfer {
         }
         cli.fallback = Some(false);
         cli.progress = Some(false);
+        // A caller that wants what a stopped run leaves asks for it (`--partial-dir`).
+        cli.options.keep_large = false;
         match crate::run_client(&mut cli) {
             Ok(code) => code,
             Err(error) => {
