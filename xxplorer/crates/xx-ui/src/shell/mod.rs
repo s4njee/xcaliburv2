@@ -31,7 +31,6 @@ pub(crate) use mutations::{AcceptFileOperation, CONTEXT as FORM_CONTEXT};
 pub(crate) use mutations::{cloud_note, locked_note, rename_finished, trash_changed, undo_notice};
 mod computer;
 pub(crate) use computer::tilde;
-#[cfg(target_os = "linux")]
 pub(crate) use network::remote_folder_changed;
 pub(crate) use network::{own_mounts, unmounted_share};
 mod gallery;
@@ -41,6 +40,7 @@ pub(crate) use list_view::DraggedColumn;
 mod mutations;
 pub(crate) mod network;
 mod pairs;
+mod parent_row;
 mod paste_from;
 pub(crate) mod photo_import;
 mod preview;
@@ -67,6 +67,7 @@ mod send_to;
 mod server_bar;
 pub(crate) mod service_menus;
 mod share;
+mod transfer_to;
 #[cfg(target_os = "macos")]
 mod uninstall;
 
@@ -104,7 +105,7 @@ use gpui::{
 use mkit::context_menu::{CheckedChanged, ContextMenu, ItemSelected, MenuItem, OpenChanged};
 use mkit::search_field::{SearchChanged, SearchField};
 use mkit::text_field::TextField;
-use xx_core::fs::{ListOptions, count_visible, hidden_entry_state, stat_entry};
+use xx_core::fs::{ListOptions, count_visible, hidden_entry_state, stat_changed};
 use xx_core::group::GroupBy;
 use xx_core::history::{History, PaneView, Visit};
 use xx_core::{
@@ -204,6 +205,9 @@ actions!(
     ]
 );
 
+/// How long a listing waits for its folder's watch, so nothing changes unseen between the two. It
+/// takes a few milliseconds, unless a server doesn't answer; the folder is then read regardless.
+const WATCH_WAIT: Duration = Duration::from_millis(250);
 /// Room the "Ctrl+F" hint takes at the end of the search field (12 px text, 11 px from the edge).
 const SEARCH_HINT_INSET: f32 = 46.;
 const SHELL_CONTEXT: &str = "Shell";
@@ -321,6 +325,8 @@ struct Menu {
     targets: Vec<PathBuf>,
     terminal_dir: Option<PathBuf>,
     drop_destination: Option<PathBuf>,
+    /// The links that were pasted, and the clipboard's text they came from (DL-04.2).
+    pasted: Option<(Vec<String>, xx_sys::clipboard::Contents)>,
     /// Set when the menu belongs to a sidebar entry (B12).
     sidebar: Option<sidebar::SidebarItem>,
     _subs: [Subscription; 3],
@@ -368,6 +374,8 @@ pub(crate) enum PaneEvent {
     AnalyzeDiskUsage(PathBuf),
     /// A successful explicit SFTP connection should replace the originating tab's right pane.
     OpenSftpRight(PathBuf),
+    /// Links were dropped on this folder: download them there (DL-04.1).
+    DownloadLinks(Vec<String>, PathBuf),
     /// The selection or scroll changed (B19); the workspace saves it with the session.
     ViewChanged,
     /// The status bar's "In step" was clicked: let the panes go their own ways (UI-16).
@@ -392,6 +400,8 @@ pub struct Shell {
     in_step: bool,
     /// The item menu's Send to entries, for `send:N` picks.
     send_targets: Vec<xx_sys::send_to::Target>,
+    /// The folders of Copy to and Move to, for `copy-to:N` and `move-to:N` picks.
+    transfer_targets: Vec<transfer_to::Destination>,
     listing: Listing,
     /// Why the folder isn't shown as asked, in a bar above the view (B7).
     problem: Option<problems::FolderProblem>,
@@ -425,7 +435,9 @@ pub struct Shell {
     /// The next search is for a tag from the sidebar, wherever its files are.
     of_tag: bool,
     /// Where searches look: the folder, or This Mac (MAC-X2).
-    search_scope: search::SearchScope,
+    /// What this pane's searches look in and for, where picked; else the settings (S35).
+    search_scope: Option<search::SearchScope>,
+    search_picks: search::Picks,
     /// Column view: select the first item once the folder entered with → has loaded.
     select_first: bool,
     /// Back/Forward, each step with the view as it was left (B19).
@@ -465,6 +477,8 @@ pub struct Shell {
     /// nothing was typed since.
     typed_search: u64,
     location_bar: Option<Entity<TextField>>,
+    /// The bar is there because Settings says so, not because someone is editing (S11).
+    location_resident: bool,
     /// The item whose name is being edited in place (backlog B4).
     renaming: Option<inline_rename::InlineRename>,
     /// Path segments folded into the breadcrumb's "…" menu while it is open (B6).
@@ -484,6 +498,8 @@ pub struct Shell {
     view_fades: u64,
     /// B26: a zoom easing from the sizes it started at.
     zoom_motion: Option<ZoomMotion>,
+    /// The ".." row was clicked or reached with the arrows; see [`Shell::on_parent_row`].
+    parent_row: bool,
     /// Where the drag that sprang folders open started (and the history depth then).
     spring_origin: Option<(PathBuf, usize)>,
     /// Whether the search field has been in a rendered frame. mkit's `SearchField` panics if
@@ -606,6 +622,7 @@ impl Shell {
             in_split: false,
             in_step: false,
             send_targets: Vec::new(),
+            transfer_targets: Vec::new(),
             listing: Listing::default(),
             problem: None,
             home_volume: None,
@@ -623,7 +640,8 @@ impl Shell {
             pending_select: Vec::new(),
             old_trash: 0,
             of_tag: false,
-            search_scope: Default::default(),
+            search_scope: None,
+            search_picks: Default::default(),
             select_first: false,
             history: History::default(),
             pending_scroll: None,
@@ -649,6 +667,7 @@ impl Shell {
             gallery: None,
             typed_search: 0,
             location_bar: None,
+            location_resident: false,
             renaming: None,
             folded_crumbs: Vec::new(),
             status_path_width: Default::default(),
@@ -658,6 +677,7 @@ impl Shell {
             slow_load: false,
             view_fades: 0,
             zoom_motion: None,
+            parent_row: false,
             spring_origin: None,
             search_mounted: std::cell::Cell::new(false),
             header_press: None,
@@ -714,7 +734,6 @@ impl Shell {
             cx.observe_global::<crate::volumes::Volumes>(Self::volumes_changed)
                 .detach();
         }
-        #[cfg(target_os = "linux")]
         Self::observe_remote_changes(cx);
         Self::observe_drafts(cx);
         if attached {
@@ -736,6 +755,55 @@ impl Shell {
 
     /// The selection and scroll as they stand, or as they will be put back once the folder
     /// being loaded is listed.
+    pub(crate) fn history(&self) -> &History {
+        &self.history
+    }
+
+    /// A duplicated tab starts with the original's (V5).
+    pub(crate) fn set_history(&mut self, history: History) {
+        self.history = history;
+    }
+
+    /// Whether something here belongs to the window it was opened in, so that the pane can't go
+    /// to another one (V5).
+    pub(crate) fn tied_to_window(&self) -> bool {
+        self.file_prompt.is_some()
+            || self.network_dialog.is_some()
+            || self.network_connecting
+            || self.pending_paste.is_some()
+            || self.properties.is_some()
+            || self.format.is_some()
+            || self.photo_import.is_some()
+            || self.archive_prompt.is_some()
+            || self.convert_prompt.is_some()
+            || !self.extract_prompts.is_empty()
+            || self.extract_options.is_some()
+    }
+
+    /// The pane goes to another window: what only the old one could finish is put away.
+    pub(crate) fn leave_window(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.history_menu = false;
+        self.renaming = None;
+        self.location_bar = None;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_for_test(&mut self, path: &Path) {
+        self.listing.select_path(path).expect("listed");
+    }
+
+    #[cfg(test)]
+    pub(crate) fn back_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_back(&GoBack, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tie_for_test(&mut self) {
+        self.network_connecting = true;
+    }
+
     pub(crate) fn view_state(&self) -> PaneView {
         let selection = if self.pending_select.is_empty() {
             self.selected_paths()
@@ -805,15 +873,16 @@ impl Shell {
         let watcher = DirWatcher::new(move |changes| {
             let updates = changes
                 .into_iter()
-                .map(|c| match c {
-                    Change::Path(p) => {
-                        let mut e = stat_entry(&p);
-                        if let Some(e) = e.as_mut() {
-                            annotate(e, watch_mime.as_deref());
-                        }
-                        Update::Entry(p, e.map(Box::new))
-                    }
-                    Change::Rescan(d) => Update::Rescan(d),
+                .flat_map(|c| match c {
+                    Change::Path(p) => (stat_changed(p).into_iter())
+                        .map(|(p, mut e)| {
+                            if let Some(e) = e.as_mut() {
+                                annotate(e, watch_mime.as_deref());
+                            }
+                            Update::Entry(p, e.map(Box::new))
+                        })
+                        .collect(),
+                    Change::Rescan(d) => vec![Update::Rescan(d)],
                 })
                 .collect();
             let _ = tx.send_blocking(updates);
@@ -1101,6 +1170,7 @@ impl Shell {
     fn load(&mut self, location: PathBuf, select: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.cancel.store(true, Ordering::Relaxed);
         self.scrollbar.cancel();
+        self.parent_row = false;
         // Going anywhere (or back to `~` itself) leaves My Computer.
         self.computer = None;
         self.gallery = None;
@@ -1167,6 +1237,7 @@ impl Shell {
                 self.settings = self.typed(settings, &v.0);
             }
             self.listing.set_filter("");
+            self.listing.clear_facets();
         }
         // A new folder gets a new field (its placeholder names the folder). After a search in
         // the same folder the field stays, so it keeps the keyboard.
@@ -1226,7 +1297,11 @@ impl Shell {
         let list_cancel = cancel.clone();
         let (done_tx, done_rx) = async_channel::bounded::<std::io::Result<()>>(1);
         let listed_at = location.clone();
+        let watching = self.watcher.as_ref().map(DirWatcher::placed);
         let work = move || {
+            if let Some(watching) = watching {
+                watching.wait(WATCH_WAIT);
+            }
             let result = xx_core::fs::list_dir_streaming(&listed_at, &opts, |mut batch| {
                 if list_cancel.load(Ordering::Relaxed) {
                     return false;
@@ -1263,8 +1338,12 @@ impl Shell {
                             return false;
                         }
                         crate::tags::see(&batch, cx);
+                        let first = this.listing.is_empty();
                         this.listing.add_batch(batch);
                         this.apply_pending_select();
+                        if first {
+                            this.publish(cx);
+                        }
                         cx.notify();
                         true
                     })
@@ -1540,9 +1619,9 @@ impl Shell {
             self.pending_updates.extend(updates);
             return;
         }
-        let mut changed = false;
         let mut folders_moved = false;
         let mut dirs = Vec::new();
+        let mut changes = Vec::new();
         for u in updates {
             match u {
                 Update::Rescan(dir) if dir == self.location => {
@@ -1564,48 +1643,50 @@ impl Shell {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    let state = entry.as_ref().map(|e| {
-                        hidden_entry_state(&self.location, &name, e.is_dir, e.hidden, &self.opts())
-                    });
                     // A folder added, renamed or removed here changes the Folders tree.
                     folders_moved |= entry.as_ref().is_none_or(|e| e.is_dir);
                     self.cloud_item_changed(&path);
                     self.git_item_changed();
-                    match entry.zip(state) {
-                        Some((e, (hidden, true))) => {
-                            let mut e = *e;
-                            // Shown hidden items are drawn translucent (B10): dotfiles are
-                            // marked already, `.hidden` names and patterns here.
-                            e.hidden = hidden;
-                            // Keep the badge until it has been asked about again.
-                            if let Some(ix) = self.listing.index_of(&path) {
-                                e.cloud = self.listing.entries()[ix].cloud.clone();
-                            }
-                            if e.is_dir {
-                                dirs.push(e.path.clone());
-                            }
-                            // UI-25: a new or changed item glows, once it is listed at all.
-                            let before = (self.listing.index_of(&path))
-                                .map(|ix| &self.listing.entries()[ix])
-                                .map(|old| (old.modified, old.size));
-                            let news = fresh::news(before, (e.modified, e.size));
-                            self.listing.upsert(e);
-                            if let Some(new) = news
-                                && !self.listing.loading
-                                && self.visible
-                            {
-                                self.mark_fresh(path.clone(), new, cx);
-                            }
-                        }
-                        _ => {
-                            self.listing.remove(&path);
-                        }
+                    let shown = entry.and_then(|mut e| {
+                        let (hidden, shown) = hidden_entry_state(
+                            &self.location,
+                            &name,
+                            e.is_dir,
+                            e.hidden,
+                            &self.opts(),
+                        );
+                        // Shown hidden items are drawn translucent (B10): dotfiles are
+                        // marked already, `.hidden` names and patterns here.
+                        e.hidden = hidden;
+                        shown.then_some(*e)
+                    });
+                    if let Some(e) = &shown
+                        && e.is_dir
+                    {
+                        dirs.push(e.path.clone());
                     }
-                    changed = true;
+                    changes.push((path, shown));
                 }
             }
         }
-        if changed {
+        if !changes.is_empty() {
+            // UI-25: a new or changed item glows, once it is listed at all. When very many
+            // change at once it would point at nothing.
+            let glow = self.visible && changes.len() <= fresh::MOST;
+            let mut glowing = Vec::new();
+            self.listing.apply(&self.location, changes, |e, old| {
+                // Keep the badge until it has been asked about again.
+                if let Some(old) = old {
+                    e.cloud = old.cloud.clone();
+                }
+                let before = old.map(|old| (old.modified, old.size));
+                if glow && let Some(new) = fresh::news(before, (e.modified, e.size)) {
+                    glowing.push((e.path.clone(), new));
+                }
+            });
+            for (path, new) in glowing {
+                self.mark_fresh(path, new, cx);
+            }
             if folders_moved {
                 self.folders_changed(cx);
             }
@@ -2162,6 +2243,10 @@ impl Shell {
     }
 
     fn open_selected(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_parent_row() {
+            self.go_up_selecting(cx);
+            return;
+        }
         let selected = self.listing.selected_entries();
         let mut folders = selected
             .iter()
@@ -2350,6 +2435,7 @@ impl Shell {
     }
 
     fn after_selection(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        self.parent_row = false;
         self.sync_groups(cx);
         if let Some(ix) = ix {
             self.scroll
@@ -2477,15 +2563,18 @@ impl Shell {
 
     fn move_cursor(&mut self, m: Move, extend: bool, cx: &mut Context<Self>) {
         let n = self.listing.len();
-        if n == 0 {
-            return;
-        }
         let mode = self.settings.mode;
         let cols = if mode == ViewMode::Icons {
             self.grid().cols.max(1) as isize
         } else {
             1
         };
+        if !extend && self.move_over_parent_row(m, cols as usize, cx) {
+            return;
+        }
+        if n == 0 {
+            return;
+        }
         let page = self.page_rows() as isize * cols;
         if let Some(lines) = self.lines() {
             let rows = match m {
@@ -2593,9 +2682,10 @@ impl Shell {
 
     /// Esc: the selection goes first, then the filter, as in Dolphin (B21).
     fn clear_selection_or_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.listing.selection_len() > 0 || self.listing.filter().is_empty() {
+        if self.listing.selection_len() > 0 || !self.listing.is_filtered() {
             self.listing.clear_selection();
         } else {
+            self.listing.clear_facets();
             self.listing.set_filter("");
             self.search.update(cx, |s, cx| s.set_query("", cx));
         }
@@ -2740,6 +2830,11 @@ impl Shell {
             items.insert(
                 0,
                 MenuItem::new("save-search", "Save search…").icon("icons/search.svg"),
+            );
+            let options = self.search_options_menu(cx);
+            items.insert(
+                1,
+                MenuItem::new("search-options", "Search options").submenu(options),
             );
         }
         if self.attached {
@@ -3124,19 +3219,7 @@ impl Shell {
             if let Some(send) = self.send_to_menu(cx) {
                 items.push(send);
             }
-            let mut organise = Vec::new();
-            if self.in_split {
-                organise.push(
-                    MenuItem::new("copy-other-pane", "Copy to other pane")
-                        .icon("icons/columns.svg")
-                        .shortcut("F5"),
-                );
-                organise.push(
-                    MenuItem::new("move-other-pane", "Move to other pane")
-                        .icon("icons/columns.svg")
-                        .shortcut("F6"),
-                );
-            }
+            let mut organise = self.transfer_menus(&targets, cx);
             if targets.len() == 1 && targets[0].is_dir() {
                 let placed = crate::places::get(cx)
                     .places
@@ -3220,12 +3303,7 @@ impl Shell {
             "make-alias",
             "folder-with-selection",
         ];
-        let removes: &[&str] = &[
-            "cut-files",
-            "rename-files",
-            "trash-files",
-            "move-other-pane",
-        ];
+        let removes: &[&str] = &["cut-files", "rename-files", "trash-files", "move-to"];
         // One is enough, and a huge selection needn't be looked through.
         let no_removing =
             (targets.iter().take(500)).any(|path| refused_by_system(path, Need::Remove).is_some());
@@ -3279,6 +3357,7 @@ impl Shell {
             targets,
             terminal_dir: None,
             drop_destination: None,
+            pasted: None,
             sidebar: None,
             _subs: [picked, checked, closed],
         });
@@ -3486,6 +3565,18 @@ impl Shell {
             }
             return;
         }
+        if let Some(pick) = id.strip_prefix("search-option:") {
+            self.pick_search_option(pick, cx);
+            return;
+        }
+        if let Some(pick) = id.strip_prefix("facet:") {
+            self.pick_facet(pick, cx);
+            return;
+        }
+        if id == "facets-clear" {
+            self.clear_facets(cx);
+            return;
+        }
         #[cfg(target_os = "macos")]
         if let Some(pick) = id.strip_prefix("search-token:") {
             self.pick_search_token(pick, cx);
@@ -3570,6 +3661,9 @@ impl Shell {
             .and_then(|i| i.parse::<usize>().ok())
         {
             self.run_send_to(index, targets, window, cx);
+            return;
+        }
+        if self.run_transfer_item(id, &targets, window, cx) {
             return;
         }
         if let Some(tag) = id.strip_prefix("tag-toggle:") {
@@ -3710,6 +3804,8 @@ impl Shell {
             "copy-files" => self.clipboard_copy(targets, false, cx),
             "cut-files" => self.clipboard_copy(targets, true, cx),
             "paste-files" => self.clipboard_paste(window, cx),
+            "download-here" => self.paste_choice(true, window, cx),
+            "paste-as-text" => self.paste_choice(false, window, cx),
             "paste-from" => self.prompt_paste_from(window, cx),
             "duplicate-files" if !self.held_by_draft("Duplicate", cx) => {
                 crate::operations::duplicate(targets, self.location.clone(), cx)
@@ -3785,7 +3881,8 @@ impl Shell {
             "save-search" => {
                 if let Some(run) = &self.searching {
                     let query = run.text.clone();
-                    self.prompt_save_search(self.location.clone(), query, window, cx);
+                    let folder = self.saved_search_folder(cx);
+                    self.prompt_save_search(folder, query, window, cx);
                 }
             }
             "select-none" => {
@@ -3936,6 +4033,32 @@ impl Shell {
         window.focus(&field.focus_handle(cx), cx);
         self.location_bar = Some(field);
         cx.notify();
+    }
+
+    /// S11: with the location bar always editable, it is a field from the start, and shows the
+    /// folder in view whenever it isn't being typed in.
+    fn sync_location_bar(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let always = crate::settings::general(cx).location_editable && self.pane_active;
+        let typing = (self.location_bar.as_ref())
+            .is_some_and(|field| field.focus_handle(cx).is_focused(window));
+        if typing {
+            return;
+        }
+        if !always {
+            if std::mem::take(&mut self.location_resident) {
+                self.location_bar = None;
+            }
+            return;
+        }
+        self.location_resident = true;
+        let text = self.location.display().to_string();
+        let field = self
+            .location_bar
+            .get_or_insert_with(|| cx.new(TextField::new))
+            .clone();
+        if field.read(cx).text() != text {
+            field.update(cx, |field, cx| field.set_value(text, cx));
+        }
     }
 
     fn cancel_location(&mut self, _: &CancelLocation, window: &mut Window, cx: &mut Context<Self>) {
@@ -4302,7 +4425,27 @@ impl Shell {
                 let downloads = fit
                     .downloads
                     .then(|| crate::downloads::button(fit.icon_button_width, p, window, cx))
-                    .flatten();
+                    .flatten()
+                    .map(|button| {
+                        // A link dropped on it goes to the folder in view.
+                        div()
+                            .id("downloads-drop")
+                            .child(button)
+                            .on_drop(cx.listener(
+                                |this, paths: &gpui::ExternalPaths, window, cx| {
+                                    if xx_sys::link_dnd::from_paths(paths.paths()).is_some() {
+                                        let folder = this.location.clone();
+                                        this.drop_files(
+                                            paths.paths().to_vec(),
+                                            folder,
+                                            true,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                },
+                            ))
+                    });
                 let more = tip(
                     "More options",
                     icon_button("more", "more", 32., p.text, p)
@@ -4872,11 +5015,15 @@ impl Shell {
             // The bar above says why; nothing to list.
             div().flex_1().into_any_element()
         } else if self.listing.is_empty() && self.settings.mode != ViewMode::Columns {
-            self.render_empty(p, cx)
+            let empty = self.render_empty(p, cx);
+            self.below_parent_row(empty, p, cx)
         } else {
             match self.settings.mode {
                 ViewMode::List => self.render_list_view(p, window, cx),
-                ViewMode::Icons => self.render_icon_view(p, window, cx),
+                ViewMode::Icons => {
+                    let icons = self.render_icon_view(p, window, cx);
+                    self.below_parent_row(icons, p, cx)
+                }
                 ViewMode::Columns => self.render_column_view(p, cx),
                 ViewMode::Gallery => self.render_gallery_view(p, cx),
             }
@@ -5105,7 +5252,7 @@ impl Shell {
         let sel = self.listing.selected_entries();
         // UI-5: with everything selected, say so once instead of repeating the count.
         let all = sel.len() > 1 && sel.len() == n && !self.listing.loading;
-        let mut s = match (all, self.listing.filter().is_empty()) {
+        let mut s = match (all, !self.listing.is_filtered()) {
             (true, true) => format!("All {} items selected", count(n)),
             (true, false) => format!("{} of {} items, all selected", count(n), count(total)),
             (false, true) => format!("{} item{}", count(n), if n == 1 { "" } else { "s" }),
@@ -5155,6 +5302,19 @@ impl Shell {
     }
 
     /// The selection as the hidden status bar would say it, for the window's title (S33).
+    /// The folder's whole path for the window's title (S11); a view that isn't a folder keeps
+    /// its name.
+    pub(crate) fn title_path(&self) -> String {
+        let named = self.is_computer()
+            || self.gallery_crumbs().is_some()
+            || self.location == xx_desktop::places::trash_files_dir();
+        if self.location.is_absolute() && !named {
+            self.location.display().to_string()
+        } else {
+            self.tab_title().to_string()
+        }
+    }
+
     pub(crate) fn title_selection(&self, cx: &App) -> Option<String> {
         if crate::settings::general(cx).status_bar != xx_core::config::StatusBar::Hidden {
             return None;
@@ -5393,6 +5553,30 @@ impl Shell {
                             .or_else(|| self.computer_status(cx))
                             .unwrap_or_else(|| self.status_text()),
                     )
+                    // V11: what the column headers filter by; a click stops it.
+                    .when_some(self.facets_text(), |d, text| {
+                        d.child("·").child(
+                            div()
+                                .id("facets")
+                                .debug_selector(|| "facets".into())
+                                .role(Role::Button)
+                                .aria_label(format!("Clear column filters: {text}"))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .max_w(px(280.))
+                                .text_color(p.link)
+                                .cursor_pointer()
+                                .child(div().min_w_0().truncate().child(text))
+                                .child(crate::widgets::icon("close", 12., p.link))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.clear_facets(cx)
+                                    }),
+                                ),
+                        )
+                    })
                     // UI-32: take back what the notice reports, as Ctrl+Z would.
                     .when(self.notice.is_some() && self.notice_undo.is_some(), |d| {
                         d.child("·").child(
@@ -5426,7 +5610,7 @@ impl Shell {
                         )
                     })
                     // An index answered: one click walks the folder instead (plan §6.8).
-                    .when(self.notice.is_none() && self.search_from_index(), |d| {
+                    .when(self.notice.is_none() && self.search_from_index(cx), |d| {
                         d.child("·").child(
                             div()
                                 .id("search-live")
@@ -5745,7 +5929,9 @@ pub(crate) fn is_package(path: &Path) -> bool {
 /// `open_with_system` runs xdg-open without one (spikes/activation/RESULTS.md).
 pub(crate) fn open_file(path: &Path, cx: &mut App) {
     #[cfg(all(target_os = "macos", not(test)))]
-    xx_sys::activation::note_recent(path);
+    if crate::settings::general(cx).record_recent {
+        xx_sys::activation::note_recent(path);
+    }
     match url::Url::from_file_path(path) {
         Ok(u) => cx.open_url(u.as_str()),
         Err(()) => cx.open_with_system(path),
@@ -6141,6 +6327,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_groups(cx);
+        self.sync_location_bar(window, cx);
         if let Some((server, inside, open)) = self.remount_first.take() {
             cx.defer_in(window, move |this, window, cx| {
                 this.remount_then(server, inside, open, window, cx)
@@ -6780,6 +6967,149 @@ mod tests {
             assert_eq!(dims("big.png"), Some((20, 10)));
             assert_eq!(dims("small.png"), Some((2, 2)));
             assert_eq!(dims("notes.txt"), None, "text files aren't read");
+        });
+    }
+
+    /// DL-04.2: pasted links can be downloaded or kept as text; other text asks nothing.
+    #[gpui::test]
+    fn pasted_links_ask_whether_to_download(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(Views(xx_core::ViewStore::default()));
+        });
+        let start = path.clone();
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(start, cx));
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = asked.clone();
+        let _events = cx.update(|_, cx| {
+            cx.subscribe(&shell, move |_, event: &PaneEvent, _| {
+                if let PaneEvent::DownloadLinks(links, folder) = event {
+                    heard.borrow_mut().push((links.clone(), folder.clone()));
+                }
+            })
+        });
+        let text = "https://example.org/a.iso\nhttps://example.org/b.iso\n";
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let contents = xx_sys::clipboard::Contents {
+                    bytes: text.into(),
+                    extension: "txt",
+                };
+                shell.paste_or_download(contents, window, cx);
+                assert!(shell.menu.is_some());
+                shell.activate_menu_item("download-here", window, cx);
+                assert!(shell.menu.is_none());
+            })
+        });
+        let links = text.split_whitespace().map(str::to_owned).collect();
+        assert_eq!(*asked.borrow(), [(links, path)]);
+        for other in ["see https://example.org/a.iso", "example.org/a.iso", ""] {
+            assert_eq!(crate::downloads::only_links(other), None, "{other}");
+        }
+    }
+
+    /// S11: a location bar that is always a field follows the folder, and typing is kept.
+    #[gpui::test]
+    fn an_always_editable_location_bar_follows_the_folder(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        let path = dir.path().to_path_buf();
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(Views(xx_core::ViewStore::default()));
+            crate::settings::install(Default::default(), cx);
+        });
+        let set = |on: bool, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let mut prefs = crate::settings::general(cx);
+                prefs.location_editable = on;
+                crate::settings::set_general(prefs, cx).detach();
+            });
+            cx.run_until_parked();
+        };
+        let start = path.clone();
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(start, cx));
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            shell.read_with(cx, |shell, cx| {
+                (shell.location_bar.as_ref()).map(|field| field.read(cx).text().to_string())
+            })
+        };
+        cx.run_until_parked();
+        assert_eq!(shown(cx), None);
+        assert_eq!(
+            shell.read_with(cx, |shell, _| shell.title_path()),
+            path.display().to_string()
+        );
+        set(true, cx);
+        assert_eq!(shown(cx), Some(path.display().to_string()));
+        shell.update(cx, |shell, cx| shell.navigate(inner.clone(), cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), Some(inner.display().to_string()));
+        // What is being typed stays, until it is cancelled.
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.edit_location(&EditLocation, window, cx);
+                let field = shell.location_bar.clone().unwrap();
+                field.update(cx, |field, cx| field.set_value("/typed", cx));
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), Some("/typed".into()));
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.cancel_location(&CancelLocation, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), Some(inner.display().to_string()));
+        set(false, cx);
+        assert_eq!(shown(cx), None);
+    }
+
+    /// V11: a header's values filter the folder, survive a refresh and end with the folder.
+    #[gpui::test]
+    fn a_header_filters_the_folder_until_it_is_left(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(Views(xx_core::ViewStore::default()));
+        });
+        let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(path.clone(), cx));
+        visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let files = ["a.txt", "b.txt", "c.pdf"]
+                    .map(|name| Entry::new(path.join(name), false, 5, None));
+                shell.listing.clear();
+                shell.listing.add_batch(files.to_vec());
+                shell.open_facet_menu(Column::Extension, gpui::point(px(9.), px(9.)), window, cx);
+                assert!(shell.menu.is_some());
+                let txt = format!("facet:{}:txt", Column::Extension.token());
+                shell.activate_menu_item(&txt, window, cx);
+                assert_eq!(shell.listing.len(), 2);
+                assert!(shell.status_text().starts_with("2 of 3 items"));
+                assert_eq!(shell.facets_text().unwrap(), "Extension: txt");
+                // Refresh, then a folder of its own.
+                shell.navigate(path.clone(), cx);
+                assert_eq!(shell.listing.facets().len(), 1);
+                shell.navigate(path.parent().unwrap().to_path_buf(), cx);
+                assert!(shell.listing.facets().is_empty());
+            });
         });
     }
 

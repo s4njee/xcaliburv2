@@ -18,7 +18,7 @@ use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::SftpString;
 use ssh2_config::{HostParams, ParseRule, SshConfig};
 
-use super::{Authentication, Credentials, Protocol, Server};
+use super::{Authentication, Credentials, Protocol, Server, xs};
 
 #[cfg(target_os = "linux")]
 pub(crate) mod filesystem;
@@ -75,7 +75,8 @@ impl HostKey {
 }
 
 pub enum Outcome {
-    Mounted(Mount),
+    /// The folder, and how to find out whether copies onto and off it can run through xs.
+    Mounted(Mount, xs::Probe),
     Authentication(Authentication),
     ReviewHost(HostKey),
 }
@@ -88,6 +89,8 @@ pub struct Directories {
 
 struct Connection {
     host: String,
+    /// The host as the address names it.
+    alias: String,
     port: u16,
     user: String,
     root: Vec<u8>,
@@ -148,6 +151,7 @@ impl Connection {
         ensure!(!root.contains(&0), "Remote path contains a NUL byte");
         Ok(Self {
             host,
+            alias,
             port,
             user,
             root,
@@ -242,6 +246,14 @@ async fn authenticate(
     credentials: Option<Credentials>,
 ) -> anyhow::Result<bool> {
     let user = &connection.user;
+    // A password typed is the way asked for: a wrong one is refused, not hidden by a key, and
+    // offering keys first could use up the tries the server allows.
+    if let Some(credentials) = credentials.filter(|c| !c.password.is_empty()) {
+        return Ok(handle
+            .authenticate_password(user, credentials.password)
+            .await?
+            .success());
+    }
     if connection.config.pubkey_authentication != Some(false) {
         let rsa = handle.best_supported_rsa_hash().await?.flatten();
         if let Ok(mut agent) = AgentClient::connect_env().await
@@ -272,12 +284,6 @@ async fn authenticate(
                 return Ok(true);
             }
         }
-    }
-    if let Some(credentials) = credentials {
-        return Ok(handle
-            .authenticate_password(user, credentials.password)
-            .await?
-            .success());
     }
     Ok(false)
 }
@@ -366,13 +372,11 @@ pub fn connect(
                 root.is_absolute(),
                 "The server returned an invalid SFTP path"
             );
-            ensure!(
-                sftp.metadata(root.as_os_str().as_encoded_bytes().to_vec())
-                    .await?
-                    .is_dir(),
-                "The SFTP path is not a folder"
-            );
-            Ok::<_, anyhow::Error>(Some((handle, sftp, root)))
+            let there = sftp
+                .metadata(root.as_os_str().as_encoded_bytes().to_vec())
+                .await?;
+            ensure!(there.is_dir(), "The SFTP path is not a folder");
+            Ok::<_, anyhow::Error>(Some((handle, sftp, root, there.mtime)))
         })
         .await
     });
@@ -380,7 +384,7 @@ pub fn connect(
         return Ok(Outcome::ReviewHost(host));
     }
     let result = result.context("SSH connection timed out")??;
-    let Some((ssh, sftp, root)) = result else {
+    let Some((ssh, sftp, root, modified)) = result else {
         return Ok(Outcome::Authentication(Authentication {
             username: connection.user,
             domain: String::new(),
@@ -390,6 +394,7 @@ pub fn connect(
             saving_supported: false,
         }));
     };
+    let far = root.clone();
     let symlinks = SymlinkOrder::for_server(&server_id.lock().unwrap());
     #[cfg(target_os = "linux")]
     let mounted = filesystem::mount(
@@ -411,7 +416,20 @@ pub fn connect(
         &server.label(),
         &directories.runtime,
     )?;
-    Ok(Outcome::Mounted(mounted))
+    let at = mounted.path().to_path_buf();
+    let probe = xs::Probe {
+        mount: at.clone(),
+        root: far,
+        modified,
+        label: server.label(),
+        host: connection.alias,
+        user: connection.user,
+        port: connection.port,
+        known_hosts: connection.known_hosts,
+        config_dir: directories.data.join("xs"),
+    };
+    let mounted = mounted.hold(Box::new(xs::Registered(at)));
+    Ok(Outcome::Mounted(mounted, probe))
 }
 
 /// Serve the session from the loopback NFS server and mount it (MAC-N5).

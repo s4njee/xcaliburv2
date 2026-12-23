@@ -7,6 +7,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollWheelEvent, Styled, Window,
     canvas, div, img, point, prelude::*, size,
 };
+use xx_core::config::SelectToggles;
 use xx_core::group::Section;
 use xx_core::{BandMode, Entry, ViewMode};
 
@@ -299,6 +300,9 @@ impl Shell {
 
     /// Keep the listing's groups as the view asks for them; a new day moves "Yesterday" on.
     pub(super) fn sync_groups(&mut self, cx: &gpui::App) {
+        if !self.listing.facets().is_empty() {
+            self.listing.renew_facets(&xx_core::dates::now());
+        }
         let by = (self.settings.group)
             .filter(|_| matches!(self.settings.mode, ViewMode::List | ViewMode::Icons));
         if by.is_some() || self.grouped {
@@ -681,7 +685,7 @@ impl Shell {
     }
 
     /// Row-sized kind icon (list and column views).
-    /// In single-click mode (B14), `glyph` with the selection toggle on its top-left corner:
+    /// In single-click mode (B14), or as Settings says (S25), `glyph` with the selection toggle on its top-left corner:
     /// a round button that selects or deselects the item without opening it. It shows while
     /// the item (an element in [`ITEM_GROUP`]) is hovered, and always on selected items.
     pub(super) fn selectable(
@@ -692,7 +696,11 @@ impl Shell {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !crate::settings::single_click(cx) {
+        // S25: always, never, or while a single click opens.
+        let toggles = crate::settings::general(cx).select_toggles;
+        if toggles == SelectToggles::Never
+            || toggles == SelectToggles::SingleClick && !crate::settings::single_click(cx)
+        {
             return glyph;
         }
         let Some(e) = self.listing.entries().get(ix) else {
@@ -719,8 +727,9 @@ impl Shell {
             .when(!selected, |d| {
                 d.bg(p.background)
                     .border_color(p.border)
-                    .opacity(0.)
-                    .group_hover(ITEM_GROUP, |s| s.opacity(1.))
+                    .when(toggles == SelectToggles::SingleClick, |d| {
+                        d.opacity(0.).group_hover(ITEM_GROUP, |s| s.opacity(1.))
+                    })
             })
             .child(icon(
                 if selected { "check" } else { "plus" },

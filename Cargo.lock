@@ -15805,6 +15805,7 @@ dependencies = [
  "image",
  "jiff 0.2.46",
  "mkit",
+ "percent-encoding",
  "pulldown-cmark",
  "rustix 1.1.6",
  "serde_json",
@@ -15835,6 +15836,7 @@ dependencies = [
  "notify",
  "tempfile",
  "tracing",
+ "xx-core",
 ]
 
 [[package]]

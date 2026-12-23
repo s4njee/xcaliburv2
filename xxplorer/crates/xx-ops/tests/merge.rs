@@ -137,3 +137,56 @@ fn files_cannot_be_merged() {
     job.skip(outcome.errors[0].index).unwrap();
     assert_eq!(fs::read_to_string(f.dst.join("x.txt")).unwrap(), "2");
 }
+
+/// V14: each conflict of one job answered its own way, with the job stopped after its first
+/// replacement and picked up from its journal.
+#[test]
+fn mixed_answers_survive_an_interruption() {
+    let f = fixture();
+    for name in ["both", "keep", "new", "take"] {
+        fs::write(f.src.join(name), "incoming").unwrap();
+        if name != "new" {
+            fs::write(f.dst.join(name), "existing").unwrap();
+        }
+    }
+    let sources = ["both", "keep", "new", "photos", "take"].map(|name| f.src.join(name));
+    let mut job = Job::create(&f.jobs, &sources, &f.dst, Transfer::Move, quiet).unwrap();
+    let outcome = job.run(quiet).unwrap();
+    assert_eq!((outcome.completed, outcome.errors.len()), (1, 4));
+    let mut merged = None;
+    for error in &outcome.errors {
+        match error.source.file_name().unwrap().to_str().unwrap() {
+            "both" => drop(job.keep_both(error.index).unwrap()),
+            "keep" => job.skip(error.index).unwrap(),
+            "photos" => merged = Some(job.merge(error.index).unwrap()),
+            _ => {
+                let details = error.conflict_details.unwrap();
+                job.overwrite(details.overwrite.unwrap()).unwrap();
+            }
+        }
+    }
+    job.run(|event| match event {
+        JobProgress::Published { .. } => Err(io::ErrorKind::Interrupted.into()),
+        _ => Ok(()),
+    })
+    .unwrap_err();
+    let journal = job.path().to_owned();
+    drop(job);
+    let outcome = Job::open(&journal).unwrap().run(quiet).unwrap();
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(outcome.skipped, 2, "the one kept and the merged folder");
+
+    let read = |name: &str| fs::read_to_string(f.dst.join(name)).unwrap();
+    assert_eq!(
+        ["both", "both (2)", "keep", "new", "take"].map(read),
+        ["existing", "incoming", "existing", "incoming", "incoming"]
+    );
+    // What wasn't taken is still where it was, the folder to merge included.
+    let left: Vec<_> = tree(&f.src)
+        .into_iter()
+        .filter(|n| !n.contains('/'))
+        .collect();
+    assert_eq!(left, ["keep=incoming"]);
+    assert_eq!(merged.unwrap().sources.len(), 3);
+    assert!(f.src.join("photos/a.jpg").exists());
+}

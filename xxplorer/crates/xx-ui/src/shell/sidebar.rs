@@ -270,7 +270,9 @@ impl Shell {
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 cx.stop_propagation();
                 crate::spring::mark_dropped(cx);
-                this.airdrop(paths.0.iter().cloned().collect(), cx);
+                if xx_sys::link_dnd::from_paths(paths.paths()).is_none() {
+                    this.airdrop(paths.0.iter().cloned().collect(), cx);
+                }
             }));
         Some(row)
     }
@@ -834,7 +836,9 @@ impl Shell {
                     cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
                         cx.stop_propagation();
                         crate::spring::mark_dropped(cx);
-                        if xx_sys::ark_dnd::is_ark_marker(paths.paths()) {
+                        if xx_sys::ark_dnd::is_ark_marker(paths.paths())
+                            || xx_sys::link_dnd::from_paths(paths.paths()).is_some()
+                        {
                             return;
                         }
                         this.trash_items(paths.0.iter().cloned().collect(), window, cx);
@@ -1402,10 +1406,10 @@ impl Shell {
         }
         // A search of `/` on a Mac is one of This Mac (MAC-X2).
         let folder = if crate::words::MAC && search.folder == Path::new("/") {
-            self.search_scope = super::search::SearchScope::Mac;
+            self.search_scope = Some(super::search::SearchScope::Mac);
             xx_desktop::xdg::home()
         } else {
-            self.search_scope = super::search::SearchScope::Folder;
+            self.search_scope = Some(super::search::SearchScope::Folder);
             search.folder.clone()
         };
         if self.location != folder {

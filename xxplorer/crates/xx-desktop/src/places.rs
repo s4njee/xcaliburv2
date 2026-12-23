@@ -117,7 +117,43 @@ impl Places {
 }
 
 pub fn places_file() -> PathBuf {
-    crate::xdg::data_home().join("user-places.xbel")
+    file_in(&crate::xdg::data_home())
+}
+
+/// Dolphin's file on Linux. A Mac has no Dolphin to share it with, so there it is with
+/// xxplorer's other files (MAC-P6), unless an earlier version's couldn't be moved.
+fn file_in(data_home: &Path) -> PathBuf {
+    let shared = data_home.join("user-places.xbel");
+    if !cfg!(target_os = "macos") {
+        return shared;
+    }
+    let own = data_home.join("xxplorer/user-places.xbel");
+    if !own.exists() && shared.exists() {
+        shared
+    } else {
+        own
+    }
+}
+
+/// Move the file of an earlier version into xxplorer's folder, once. A link stays where the user
+/// put it and is still used.
+#[cfg(target_os = "macos")]
+pub fn move_old_file() -> std::io::Result<()> {
+    move_old_file_in(&crate::xdg::data_home())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn move_old_file_in(data_home: &Path) -> std::io::Result<()> {
+    let old = data_home.join("user-places.xbel");
+    let own = data_home.join("xxplorer/user-places.xbel");
+    let there = old.symlink_metadata().is_ok_and(|meta| meta.is_file());
+    if !there || own.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(data_home.join("xxplorer"))?;
+    // A second name first: it fails rather than replace a file made meanwhile.
+    std::fs::hard_link(&old, &own)?;
+    std::fs::remove_file(&old)
 }
 
 /// Read places from `user-places.xbel`, or a default set if it doesn't exist or is empty.
@@ -949,6 +985,39 @@ mod tests {
  <bookmark href="file:///mnt/old"><title>old</title><info><metadata owner="http://www.kde.org"><IsHidden>true</IsHidden></metadata></info></bookmark>
  <bookmark href="sftp://mars/"><title></title></bookmark>
 </xbel>"#;
+
+    /// MAC-P6
+    #[test]
+    fn the_old_places_file_moves_once_and_replaces_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let old = data.path().join("user-places.xbel");
+        let own = data.path().join("xxplorer/user-places.xbel");
+        let mac = cfg!(target_os = "macos");
+        move_old_file_in(data.path()).unwrap();
+        assert!(!own.exists(), "nothing to move");
+        assert_eq!(file_in(data.path()), if mac { &*own } else { &*old });
+
+        std::fs::write(&old, XBEL).unwrap();
+        assert_eq!(file_in(data.path()), old, "used until it is moved");
+        move_old_file_in(data.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), XBEL);
+        assert!(!old.exists());
+        assert_eq!(file_in(data.path()), if mac { &*own } else { &*old });
+
+        // Another file at the old place later is someone else's.
+        std::fs::write(&old, "other").unwrap();
+        move_old_file_in(data.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), XBEL);
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "other");
+
+        // A link to a file kept elsewhere stays.
+        std::fs::remove_file(&own).unwrap();
+        std::fs::rename(&old, data.path().join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink("elsewhere", &old).unwrap();
+        move_old_file_in(data.path()).unwrap();
+        assert!(old.is_symlink() && !own.exists());
+        assert_eq!(file_in(data.path()), old);
+    }
 
     #[test]
     fn parses_kde_places() {
