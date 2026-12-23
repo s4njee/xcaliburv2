@@ -20,6 +20,7 @@ pub mod reconnect;
 pub mod remote;
 pub mod route;
 pub mod serve;
+pub mod sessions;
 pub mod signal;
 pub mod ssh;
 pub mod view;

@@ -247,6 +247,31 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// How the last session went: frame times, worst stalls, codec, bitrate and path.
+    #[command(
+        after_help = "Examples:\n  xv last              the most recent session\n  xv last desk         the most recent one with \"desk\"\n  xv last --list       every session on record (the last 20 per host)"
+    )]
+    Last {
+        /// Only sessions with this saved host, name or address.
+        host: Option<String>,
+        /// One line per session instead of one full report.
+        #[arg(long)]
+        list: bool,
+        /// JSON: the session, or with --list one object per line.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write down what went wrong, with the current or latest session's report attached.
+    #[command(
+        after_help = "Examples:\n  xv note \"typing lagged for a few seconds\"\n  xv note              show the notes\n  xv note --json       the notes with their session reports"
+    )]
+    Note {
+        /// The note. Leave it out to show the notes.
+        text: Vec<String>,
+        /// Show the notes as one JSON object per line.
+        #[arg(long, conflicts_with = "text")]
+        json: bool,
+    },
     /// Saved hosts: list, rename, change address, forget.
     #[command(
         after_help = "Examples:\n  xv hosts\n  xv hosts rename desk-pc studio\n  xv hosts set-address studio studio.lan\n  xv hosts forget studio          pair again on the next connection"

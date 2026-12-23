@@ -57,6 +57,8 @@ impl Plan {
 
 pub(crate) struct Connection {
     pub address: String,
+    /// The route in words, for example "192.168.1.84:47810, via en0, Wi-Fi, 33 ms".
+    pub path: String,
     pub tunnel: Option<crate::remote::Tunnel>,
 }
 
@@ -91,6 +93,7 @@ pub(crate) fn supervise<S: MediaSink>(
         && !matches!(plan.display, Some(DisplayTarget::Match(_)));
     let mut off_lan = current.off_lan(&link.client());
     let mut next_watch = Instant::now();
+    let mut next_sample = Instant::now();
     let mut bandwidth = crate::bandwidth::Monitor::new(
         plan.request.bitrate_kbps,
         link.info().fps,
@@ -100,6 +103,10 @@ pub(crate) fn supervise<S: MediaSink>(
     while !done.load(Ordering::Relaxed) {
         let client = link.client();
         let now = Instant::now();
+        if now >= next_sample {
+            next_sample = now + Duration::from_secs(1);
+            link.sample();
+        }
         let why = if now >= next_watch {
             next_watch = now + Duration::from_millis(100);
             off_lan = current.off_lan(&client);
@@ -229,6 +236,7 @@ fn resize_stream<S: MediaSink>(
     if size == (previous.width, previous.height) {
         return true;
     }
+    link.restarting();
     link.set_state(LinkState::Reconnecting(
         "adjusting the stream resolution".into(),
     ));
@@ -399,7 +407,16 @@ fn attempt<S: MediaSink>(
     let address = chosen
         .as_ref()
         .map_or_else(|| address.to_string(), |r| r.addr.clone());
-    let connection = Connection { address, tunnel };
+    let path = match (&tunnel, &chosen) {
+        (Some(tunnel), _) => tunnel.path(),
+        (None, Some(chosen)) => format!("{}, {}", chosen.addr, chosen.describe()),
+        (None, None) => unreachable!("route selection must supply a path"),
+    };
+    let connection = Connection {
+        address,
+        path: path.clone(),
+        tunnel,
+    };
     let connected = (|| -> Result<_> {
         let options = ConnectOptions {
             host: connection.address.clone(),
@@ -443,11 +460,6 @@ fn attempt<S: MediaSink>(
                 let _ =
                     route::Routes::load(&plan.viewer_dir).remember(&plan.fingerprint, chosen, &[]);
             }
-            let path = match (&connection.tunnel, chosen) {
-                (Some(tunnel), _) => tunnel.path(),
-                (None, Some(chosen)) => format!("{}, {}", chosen.addr, chosen.describe()),
-                (None, None) => unreachable!("route selection must supply a path"),
-            };
             Ok((client, info, connection, path))
         }
         Err(e) => {

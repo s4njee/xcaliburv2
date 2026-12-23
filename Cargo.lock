@@ -15442,6 +15442,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "opus",
  "pollster 1.0.3",
+ "serde",
  "serde_json",
  "smithay-client-toolkit",
  "streetlight-client-core",

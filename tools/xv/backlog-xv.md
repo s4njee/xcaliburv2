@@ -317,6 +317,9 @@ As the owner, every time I reach for another tool, or retry in xv, it is written
   - `xv note "TEXT"` appends to a local friction log with the session's stats attached.
   - A two-week run on the home machines, for both work and play, produces the next round of
     stories.
+- **Status (2026-12-23) · Command built, the two-week run is Sanjee's.** `xv note TEXT` adds a line
+  to `notes.jsonl` with the running session's report, or the latest one's from the past hour.
+  `xv note` lists them.
 
 ### C5 · The viewer as an app (after v1)
 
@@ -1253,6 +1256,12 @@ As a player after a session, `xv last` shows how it went: frame-time percentiles
 with their causes, codec, bitrate, path and input latency.
 - **Done when:** the report is written from `--stats-json` at the end of every session and kept for
   the last 20 sessions per host.
+- **Status (2026-12-23) · Built, input latency left out.** Every session writes a record under the
+  viewer's folder, whether or not it was started with `--stats-json`, and rewrites it every 10
+  seconds so a viewer that crashes still leaves one. `xv last [HOST]`, `--list` and `--json` read
+  them. Input latency needs a known picture on the server (`xv bench input`), so an ordinary
+  session cannot report it. Checked on macOS over loopback with placeholder frames; a windowed
+  session on a real link is still to be looked at.
 
 ---
 

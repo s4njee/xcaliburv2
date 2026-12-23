@@ -743,7 +743,7 @@ impl<'a> App<'a> {
             let p = frame.picture;
             self.client
                 .report_presentation(p.decoded_us, p.capture_us, submitted);
-            self.timing.record(FrameTimes {
+            let times = FrameTimes {
                 received: frame.received_us,
                 decode_started: frame.decode_started_us,
                 decoded: p.decoded_us,
@@ -751,7 +751,17 @@ impl<'a> App<'a> {
                 uploaded,
                 submitted,
                 context: frame.context,
+            };
+            let capture_to_present_us = self
+                .client
+                .clock_report()
+                .filter(|clock| clock.usable_for_one_way())
+                .and_then(|_| submitted.checked_sub(self.client.host_to_local_us(p.capture_us)));
+            self.link.frame_shown(crate::session::Shown {
+                times,
+                capture_to_present_us,
             });
+            self.timing.record(times);
         }
     }
 

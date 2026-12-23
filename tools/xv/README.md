@@ -320,6 +320,8 @@ xv server files offer PATH
 xv list [--json]          servers on this network
 xv apps HOST [--json]     app IDs and names announced by a server
 xv play HOST APP          launch an announced app by ID or name and connect
+xv last [HOST]            how the last session went; --list shows every one on record, --json
+xv note "TEXT"            write down what went wrong, with that report; `xv note` shows the notes
 xv wake HOST              wake a saved host and wait for its pinned identity
 xv hosts [--json]         saved hosts; also show, rename, set-address, forget
 xv hosts show HOST        effective work profile and the source for each setting
@@ -334,6 +336,11 @@ xv completions zsh        shell completions (bash, zsh, fish, powershell)
 fingerprint and short fingerprint. Pairing and trusted reconnects save the
 peer's certificate. The JSON then includes its complete public key in `key`,
 with `key_format` set to `spki-der-hex`.
+
+`xv last` shows frame times, the worst stalls and their causes, the codec, bitrate and path of a
+session. The last 20 sessions with each host are kept in the viewer's own folder. A running session
+is updated every 10 seconds, so `xv note` can be used while something is wrong. Input latency needs
+a test pattern on the server to measure, so it is not in the report; use `xv bench input`.
 
 Work requests 60 fps and starts with a 20 ms adaptive audio buffer. Play requests the
 viewer's current display rate, falling back to 60 fps when it is unavailable. Play prefers

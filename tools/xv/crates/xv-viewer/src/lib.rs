@@ -25,6 +25,8 @@ mod keyboard;
 pub mod kms;
 mod pointer;
 pub mod render;
+mod session;
+pub use session::{LinkUse, Percentiles, Stall, Window};
 mod timing;
 mod window;
 
@@ -117,6 +119,8 @@ pub struct Link {
     play: AtomicBool,
     rate_prompt_available: AtomicBool,
     bandwidth_choice: Mutex<BandwidthChoice>,
+    /// What the whole session measured, over every connection it used (P11.2).
+    session: Mutex<session::Session>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +151,7 @@ impl Link {
             play: AtomicBool::new(false),
             rate_prompt_available: AtomicBool::new(false),
             bandwidth_choice: Mutex::default(),
+            session: Mutex::default(),
         })
     }
     pub fn client(&self) -> Arc<Client> {
@@ -205,11 +210,33 @@ impl Link {
     /// A new connection, streaming; returns the old one.
     pub fn replace(&self, client: Arc<Client>, info: StreamInfo) -> Arc<Client> {
         let mut inner = self.inner.lock().unwrap();
+        if !Arc::ptr_eq(&inner.0, &client) {
+            self.session.lock().unwrap().reconnected(&inner.0.stats());
+        }
         let old = std::mem::replace(&mut inner.0, client);
         inner.1 = info;
         inner.2 = LinkState::Up;
         self.generation.fetch_add(1, Ordering::AcqRel);
         old
+    }
+    /// Notes the round trip and bandwidth now; the supervisor calls this about once a second.
+    pub fn sample(&self) {
+        let stats = self.client().stats();
+        self.session.lock().unwrap().sample(&stats);
+    }
+    /// Keeps the current connection's counts before its stream starts again, which resets them.
+    pub fn restarting(&self) {
+        let stats = self.client().stats();
+        self.session.lock().unwrap().add(&stats);
+    }
+    pub(crate) fn frame_shown(&self, frame: session::Shown) {
+        self.session.lock().unwrap().shown(frame);
+    }
+    /// Totals for the session so far, and what the window measured if it showed anything.
+    pub fn summary(&self) -> (LinkUse, Option<Window>) {
+        let stats = self.client().stats();
+        let session = self.session.lock().unwrap();
+        (session.link(&stats), session.window())
     }
     /// Why the window should close, if it should: the supervisor gave up, or with no supervisor,
     /// the connection ended.

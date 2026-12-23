@@ -373,7 +373,7 @@ pub fn parse_bitrate(text: &str) -> Result<u32> {
     }
 }
 
-fn codec_name(codec: Codec) -> &'static str {
+pub(crate) fn codec_name(codec: Codec) -> &'static str {
     match codec {
         Codec::H264 => "H.264",
         Codec::H264444 => "H.264 4:4:4",
@@ -879,6 +879,9 @@ pub(crate) fn connect_input_only(
     Ok((
         client,
         reconnect::Connection {
+            path: tunnel
+                .as_ref()
+                .map_or_else(|| target.address.clone(), crate::remote::Tunnel::path),
             address: target.address,
             tunnel,
         },
@@ -955,11 +958,17 @@ fn connect_to(
     {
         tracing::debug!("routes.json: {e:#}");
     }
-    let (tunnel, description) = match route {
-        Dial::Native(_) => (None, String::new()),
+    let (tunnel, description, path) = match route {
+        Dial::Native(routes) => {
+            let path = routes.first().map_or_else(
+                || target.address.clone(),
+                |route| format!("{}, {}", target.address, route.describe()),
+            );
+            (None, String::new(), path)
+        }
         Dial::Remote(tunnel) => {
-            let description = format!(", {}", tunnel.path());
-            (Some(tunnel), description)
+            let path = tunnel.path();
+            (Some(tunnel), format!(", {path}"), path)
         }
     };
     say(format!(
@@ -972,6 +981,7 @@ fn connect_to(
         welcome,
         reconnect::Connection {
             address: target.address.clone(),
+            path,
             tunnel,
         },
     ))
@@ -1405,6 +1415,7 @@ fn supervised<S: MediaSink, T>(
         mode(&client, opts),
         selection_reason(profile, info.color),
     ));
+    let record = crate::sessions::Recorder::start(&plan, &info, &connection.path, opts);
     let link = Link::new(client, info, true);
     link.set_play(opts.mode == crate::config::Mode::Play);
     link.set_frame_rate_prompt_available(!opts.headless);
@@ -1416,9 +1427,17 @@ fn supervised<S: MediaSink, T>(
             connection
         })
     };
+    let recorder = {
+        let (link, done) = (link.clone(), done.clone());
+        std::thread::spawn(move || record.follow(&link, &done))
+    };
     let out = run(&link);
     done.store(true, Ordering::Relaxed);
+    let record = recorder.join();
     let _connection = supervisor.join().ok();
+    if let Ok(record) = record {
+        record.finish(&link);
+    }
     let client = link.client();
     client.stop();
     client.disconnect();

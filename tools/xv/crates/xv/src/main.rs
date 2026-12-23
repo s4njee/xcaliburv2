@@ -135,6 +135,12 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         (Some(Command::Hosts { action, json }), _) => hosts_command(&paths, &config, action, json),
+        (Some(Command::Last { host, list, json }), _) => {
+            xv::sessions::last(&paths, host.as_deref(), list, json)
+        }
+        (Some(Command::Note { text, json }), _) => {
+            xv::sessions::note(&paths, &text.join(" "), json, cli.quiet)
+        }
         (Some(Command::Wake { host }), _) => xv::wake::run(&paths, &config, &host, cli.quiet),
         (
             Some(Command::Kvm {

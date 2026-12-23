@@ -325,6 +325,23 @@ fn pair_view_reconnect_and_exit_codes() {
         l.starts_with("paired with")
     });
 
+    // The session left a report, and a note takes it along.
+    let (code, last, _) = xv(viewer_dir.path(), &["last"]);
+    assert_eq!(code, 0);
+    assert!(
+        last.contains("ended            closed by the viewer") && last.contains("H.264 1920×1080"),
+        "{last}"
+    );
+    assert_eq!(
+        xv(viewer_dir.path(), &["note", "the picture", "froze"]).0,
+        0
+    );
+    let (_, notes, _) = xv(viewer_dir.path(), &["note"]);
+    assert!(
+        notes.contains("the picture froze") && notes.contains("closed by the viewer"),
+        "{notes}"
+    );
+
     // Saved: `xv hosts` lists it, and a rename lets the name stand for the address.
     let (_, listed, _) = xv(viewer_dir.path(), &["hosts", "--json"]);
     assert!(
