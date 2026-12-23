@@ -343,7 +343,7 @@ impl Watch {
         }
         self.last_probe = Instant::now();
         let answered = xv_viewer::core::probe(
-            &[address.to_string()],
+            std::slice::from_ref(address),
             &plan.viewer_dir,
             Duration::ZERO,
             PROBE_TIMEOUT,

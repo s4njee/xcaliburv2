@@ -22,13 +22,16 @@ struct LockPolicy {
     schedule: Mutex<crate::leave_lock::LeaveLock>,
 }
 
+/// Says whether a viewer's fingerprint is this computer's own.
+type ViewerCheck = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub struct Guard {
     inner: Arc<dyn DesktopPlatform>,
     clipboard: Option<bool>,
     wake_sender: Option<WakeSender>,
     lock_policy: Option<LockPolicy>,
     service: std::sync::OnceLock<std::sync::Weak<Service>>,
-    own_viewer: Option<Box<dyn Fn(&str) -> bool + Send + Sync>>,
+    own_viewer: Option<ViewerCheck>,
     /// Input is dropped: the viewer is this machine.
     blocked: AtomicBool,
     /// A session started and nobody has said yet whether its viewer is this machine.
@@ -346,6 +349,8 @@ mod tests {
             displays: Vec::new(),
             layout: None,
             curtain: None,
+            cursor_metadata: false,
+            viewer: String::new(),
         };
         guard.start(1, &format).unwrap();
         let key = InputEvent::Key {

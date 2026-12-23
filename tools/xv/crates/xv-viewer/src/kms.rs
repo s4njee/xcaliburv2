@@ -171,11 +171,7 @@ impl Viewer {
             }
             if let Some(frame) = frame.filter(|_| !menu.open) {
                 let presented = self.display.present(frame.picture)?;
-                client.report_presentation(
-                    frame.decoded,
-                    client.host_to_local_us(frame.capture),
-                    presented,
-                );
+                client.report_presentation(frame.decoded, frame.capture, presented);
                 displayed += 1;
             } else {
                 std::thread::sleep(Duration::from_millis(2));

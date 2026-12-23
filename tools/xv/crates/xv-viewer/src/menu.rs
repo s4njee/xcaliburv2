@@ -236,7 +236,13 @@ pub(crate) fn image(quit_selected: bool, rate_prompt: bool) -> Vec<u8> {
 }
 
 fn fill(canvas: &mut [u8], (x, y, w, h): (usize, usize, usize, usize), shade: u8) {
-    for row in canvas.chunks_exact_mut(SIZE.0 as usize).skip(y).take(h) {
+    for row in canvas
+        .as_chunks_mut::<{ SIZE.0 as usize }>()
+        .0
+        .iter_mut()
+        .skip(y)
+        .take(h)
+    {
         row[x..x + w].fill(shade);
     }
 }

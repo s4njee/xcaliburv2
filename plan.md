@@ -463,9 +463,10 @@ stranded in an archive I will forget about.*
 
 **MONO-12 — xv in the workspace graph.** M
 *As a user, I want xv to build with everything else, so that `cargo build` at the root covers it.*
-- Today xv builds only with `-p xv`, and only against the owner's local Streetlight checkout:
-  - xv's snapshot uses Streetlight API that is not on Streetlight's `master` yet
-    (`client_core::probe`, `Status::client_fingerprint`), uncommitted in `~/Projects/streetlight`.
+- Status (2026-12-23): the pin is Streetlight `master` commit 957b4a4, and CI checks xv on Linux
+  and macOS. The commits after it need Streetlight to move from rusqlite 0.37 to this workspace's
+  0.41 first: Cargo links one SQLite. The ashpd and spake2 criteria below are open.
+- Today xv builds only with `-p xv`:
   - `streetlight-host` turns on ashpd's `tokio` backend and GPUI its `async-io` backend; ashpd
     refuses both in one build, which feature unification makes the case whenever xv and a GUI
     crate are built together.

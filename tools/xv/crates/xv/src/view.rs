@@ -738,6 +738,7 @@ pub fn view(
     result
 }
 
+#[allow(clippy::large_enum_variant)] // One lives at a time.
 enum Dial {
     Native(Vec<route::Route>),
     Remote(crate::remote::Tunnel),
@@ -814,6 +815,7 @@ fn routes_to(
     Ok(Dial::Native(Vec::new()))
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn connect_input_only(
     paths: &Paths,
     config: &crate::config::Config,
@@ -1031,11 +1033,7 @@ pub fn exchange_files(
         if crate::signal::stopping() {
             return false;
         }
-        let step = if total == 0 {
-            100
-        } else {
-            done.saturating_mul(100) / total
-        };
+        let step = done.saturating_mul(100).checked_div(total).unwrap_or(100);
         let previous = last.get();
         if previous.is_none_or(|(old_phase, old_step)| {
             old_phase != phase || step >= old_step + 10 || (step == 100 && step != old_step)

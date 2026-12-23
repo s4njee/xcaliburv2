@@ -100,6 +100,8 @@ mod mac {
                     displays: Vec::new(),
                     layout: None,
                     curtain: None,
+                    cursor_metadata: false,
+                    viewer: String::new(),
                 };
                 match Encoder::create(&format, ptr::null_mut()) {
                     Ok(session) => {

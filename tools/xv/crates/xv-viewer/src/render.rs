@@ -1083,8 +1083,13 @@ mod tests {
             };
         let rgb10 = render(&picture, TextureFormat::Rgb10a2Unorm, OutputEncoding::Sdr)?;
         let mut previous = None;
-        for (step, rgba) in rgb10[..(width * 4) as usize].chunks_exact(4).enumerate() {
-            let packed = u32::from_le_bytes(rgba.try_into().unwrap());
+        for (step, rgba) in rgb10[..(width * 4) as usize]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            let packed = u32::from_le_bytes(*rgba);
             let red = packed & 1023;
             let expected = step.min(876) as f32 * 1023.0 / 876.0;
             for channel in [red, (packed >> 10) & 1023, (packed >> 20) & 1023] {
@@ -1136,8 +1141,8 @@ mod tests {
             .repeat((width * height) as usize);
         red.planes[1] = neutral.repeat((width * height / 2) as usize);
         let linear = render(&red, TextureFormat::Rgba16Float, OutputEncoding::ScRgb)?;
-        for channel in linear[..6].chunks_exact(2) {
-            let value = u16::from_le_bytes(channel.try_into().unwrap());
+        for channel in linear[..6].as_chunks::<2>().0 {
+            let value = u16::from_le_bytes(*channel);
             assert!(
                 value.abs_diff(0x4a40) <= 12,
                 "unexpected scRGB highlight {value:#06x}"

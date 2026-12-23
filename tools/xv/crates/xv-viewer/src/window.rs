@@ -741,11 +741,8 @@ impl<'a> App<'a> {
             self.presented += 1;
             let submitted = now_us();
             let p = frame.picture;
-            self.client.report_presentation(
-                p.decoded_us,
-                self.client.host_to_local_us(p.capture_us),
-                submitted,
-            );
+            self.client
+                .report_presentation(p.decoded_us, p.capture_us, submitted);
             self.timing.record(FrameTimes {
                 received: frame.received_us,
                 decode_started: frame.decode_started_us,

@@ -11138,11 +11138,12 @@ dependencies = [
 [[package]]
 name = "streetlight-client-core"
 version = "0.1.0"
-source = "git+https://github.com/s4njee/streetlight.git?rev=92b4f3558f3efef875a379efe3b171695874780a#92b4f3558f3efef875a379efe3b171695874780a"
+source = "git+https://github.com/s4njee/streetlight.git?rev=957b4a4453eee5b4a6316e4d45473dc3bb546940#957b4a4453eee5b4a6316e4d45473dc3bb546940"
 dependencies = [
  "anyhow",
  "libc",
  "mdns-sd",
+ "opus",
  "quinn",
  "rand 0.9.5",
  "serde",
@@ -11157,17 +11158,18 @@ dependencies = [
 [[package]]
 name = "streetlight-file-io"
 version = "0.1.0"
-source = "git+https://github.com/s4njee/streetlight.git?rev=92b4f3558f3efef875a379efe3b171695874780a#92b4f3558f3efef875a379efe3b171695874780a"
+source = "git+https://github.com/s4njee/streetlight.git?rev=957b4a4453eee5b4a6316e4d45473dc3bb546940#957b4a4453eee5b4a6316e4d45473dc3bb546940"
 dependencies = [
  "rand 0.9.5",
  "rustix 1.1.6",
  "streetlight-proto",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "streetlight-host"
 version = "0.1.0"
-source = "git+https://github.com/s4njee/streetlight.git?rev=92b4f3558f3efef875a379efe3b171695874780a#92b4f3558f3efef875a379efe3b171695874780a"
+source = "git+https://github.com/s4njee/streetlight.git?rev=957b4a4453eee5b4a6316e4d45473dc3bb546940#957b4a4453eee5b4a6316e4d45473dc3bb546940"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -11193,6 +11195,8 @@ dependencies = [
  "serde",
  "serde_json",
  "socket2",
+ "steam-vdf-parser",
+ "steamlocate",
  "streetlight-host-core",
  "streetlight-proto",
  "tokio",
@@ -11201,13 +11205,15 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-plasma",
  "wayland-scanner",
+ "xkbcommon",
 ]
 
 [[package]]
 name = "streetlight-host-core"
 version = "0.1.0"
-source = "git+https://github.com/s4njee/streetlight.git?rev=92b4f3558f3efef875a379efe3b171695874780a#92b4f3558f3efef875a379efe3b171695874780a"
+source = "git+https://github.com/s4njee/streetlight.git?rev=957b4a4453eee5b4a6316e4d45473dc3bb546940#957b4a4453eee5b4a6316e4d45473dc3bb546940"
 dependencies = [
  "anyhow",
  "mdns-sd",
@@ -11227,7 +11233,7 @@ dependencies = [
 [[package]]
 name = "streetlight-proto"
 version = "0.1.0"
-source = "git+https://github.com/s4njee/streetlight.git?rev=92b4f3558f3efef875a379efe3b171695874780a#92b4f3558f3efef875a379efe3b171695874780a"
+source = "git+https://github.com/s4njee/streetlight.git?rev=957b4a4453eee5b4a6316e4d45473dc3bb546940#957b4a4453eee5b4a6316e4d45473dc3bb546940"
 dependencies = [
  "anyhow",
  "postcard",

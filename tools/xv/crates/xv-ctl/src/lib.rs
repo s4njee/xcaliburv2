@@ -50,6 +50,7 @@ pub enum Request {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // One reply lives at a time.
 pub enum Reply {
     Ok { message: String },
     Status(ServerStatus),

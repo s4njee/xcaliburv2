@@ -1,6 +1,6 @@
 # xv's recipes in the xcalibur workspace. Cargo builds the whole workspace when run from a
 # project folder, so these pass -p for this project's crates only (xcalibur plan.md, MONO-2).
-packages := "-p xv -p xv-ctl -p xv-keymap -p xv-server -p xv-viewer"
+packages := "-p xv -p xv-clipboard -p xv-ctl -p xv-keymap -p xv-server -p xv-viewer"
 
 default: build
 
