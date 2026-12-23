@@ -1848,8 +1848,13 @@ fn log(paths: &Queue, reference: &str, follow: bool, lines: Option<usize>, json:
         ]);
     }
     let mut stdout = std::io::stdout().lock();
-    let mut follower = follow.then(|| logs::Follow::from_end(&path));
-    let kept = logs::read(&path).map_err(|e| (format!("{}: {e}", path.display()), exit::IO_ERR))?;
+    let kept = if follow {
+        logs::read_and_follow(&path).map(|(kept, follower)| (kept, Some(follower)))
+    } else {
+        logs::read(&path).map(|kept| (kept, None))
+    };
+    let (kept, mut follower) =
+        kept.map_err(|e| (format!("{}: {e}", path.display()), exit::IO_ERR))?;
     let shown = match lines {
         Some(n) => logs::tail(&kept, n),
         None => &kept[..],

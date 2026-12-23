@@ -2292,8 +2292,12 @@ fn serve_log(
     else {
         return proto::send(stream, &response);
     };
-    let mut follower = follow.then(|| logs::Follow::from_end(&path));
-    let data = logs::read(&path)?;
+    let (data, mut follower) = if follow {
+        let (data, follower) = logs::read_and_follow(&path)?;
+        (data, Some(follower))
+    } else {
+        (logs::read(&path)?, None)
+    };
     let shown = lines.map_or(data.as_slice(), |n| logs::tail(&data, n));
     let send_data = |stream: &mut UnixStream, bytes: &[u8]| -> io::Result<()> {
         for chunk in bytes.chunks(16 * 1024) {
