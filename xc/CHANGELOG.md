@@ -67,6 +67,8 @@ New elsewhere:
 
 - `xc extract --dry-run` shows what would be written, replaced, skipped or refused, and ends with the
   status that the extraction would have.
+- Stopping `xc create` (Ctrl-C, or a cancelled job) no longer waits for the zstd frame at hand. At
+  level 19 that took most of a minute. Archives of level 6 and up are up to 0.2% larger for it.
 - `xc test` goes on past a damaged member and names every one, or says that the rest could not
   be checked, as when a compressed tar breaks. It used to stop at the first.
 - `xc list` reads only names, so it lists an encrypted ZIP or 7z without the password, and is quicker on

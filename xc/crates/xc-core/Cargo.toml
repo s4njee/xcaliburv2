@@ -51,6 +51,7 @@ zeroize.workspace = true
 zstd = { workspace = true, features = ["default"] }
 
 [dev-dependencies]
+rustix = { workspace = true, features = ["time"] }
 
 [build-dependencies]
 pkg-config = { workspace = true, optional = true }
