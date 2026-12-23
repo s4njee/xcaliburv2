@@ -53,8 +53,16 @@ jobs:
       - uses: actions/checkout@v5
       - name: Install libraries and interoperability tools
         run: |
-          brew install pkgconf coreutils findutils gnu-sed xz zstd lz4 7zip groff openssl@3
-          for package in coreutils findutils gnu-sed; do
+          gnu=(coreutils findutils gnu-sed)
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            # Homebrew no longer has prebuilt packages for Intel Macs, and compiling them
+            # takes hours. Keep the versions the runner comes with. Without coreutils,
+            # which would bring in another OpenSSL, the tests use the sha256sum of macOS.
+            export HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+            gnu=(findutils gnu-sed)
+          fi
+          brew install pkgconf "${gnu[@]}" xz zstd lz4 7zip openssl@3
+          for package in "${gnu[@]}"; do
             echo "$(brew --prefix "$package")/libexec/gnubin" >> "$GITHUB_PATH"
           done
       # Use the same upstream libarchive release as the Linux XC tests.
