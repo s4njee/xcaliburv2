@@ -16,9 +16,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Global, Hsla, InteractiveElement, IntoElement,
-    ParentElement, PathBuilder, Pixels, Role, StatefulInteractiveElement, Styled, Window, WindowId,
-    canvas, div, point,
+    App, AppContext, Bounds, Context, Entity, Global, Hsla, InteractiveElement, ParentElement,
+    PathBuilder, Pixels, Role, StatefulInteractiveElement, Styled, Window, WindowId, canvas, div,
+    point,
 };
 use xx_core::config::{ClearFinished, DownloadPrefs};
 use xx_ops::downloads::{
@@ -417,7 +417,7 @@ pub(crate) fn button(
     p: Palette,
     window: &Window,
     cx: &App,
-) -> Option<impl IntoElement> {
+) -> Option<mkit::tooltip::Tooltip> {
     let downloads = view(cx)?;
     let downloads = downloads.read(cx);
     let badge = downloads.badge();

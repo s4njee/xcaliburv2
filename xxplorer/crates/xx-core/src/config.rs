@@ -26,6 +26,10 @@
 //! select_toggles = "single-click" # check marks on icons: single-click (while a single click
 //!                    # opens, on the item under the pointer), always or never (S25)
 //!
+//! [toolbar]
+//! buttons = ["view", "search", "split"] # the header's own buttons, in order: also new-folder
+//!                    # and terminal (UI-24). Search stays on its key when hidden.
+//!
 //! [privacy]
 //! record_recent = true # count the folders visited, and on a Mac tell the system which files were
 //!                    # opened here (S36)
@@ -519,6 +523,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("general", "terminal_app"),
             ("general", "middle_click"),
             ("general", "split_close"),
+            ("toolbar", "buttons"),
             ("privacy", "record_recent"),
             ("general", "new_window_size"),
             ("general", "title_full_path"),
@@ -935,6 +940,52 @@ token_enum!(
     }
 );
 token_enum!(
+    /// A button of the header that can be moved or hidden (`[toolbar] buttons`, UI-24). The
+    /// others, Up, Back, Forward, the path and More, are always there.
+    Tool {
+        /// The switch between the view modes.
+        View = "view",
+        Search = "search",
+        Split = "split",
+        NewFolder = "new-folder",
+        Terminal = "terminal",
+    }
+);
+
+impl Tool {
+    /// What the header has until told otherwise.
+    pub const DEFAULT: [Tool; 3] = [Tool::View, Tool::Search, Tool::Split];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::View => "View switcher",
+            Tool::Search => "Search",
+            Tool::Split => "Split view",
+            Tool::NewFolder => "New folder",
+            Tool::Terminal => "Terminal",
+        }
+    }
+
+    /// `tools` with this one shown at the end, or no longer shown.
+    pub fn toggle(self, tools: &mut Vec<Tool>) {
+        match tools.iter().position(|tool| *tool == self) {
+            Some(at) => drop(tools.remove(at)),
+            None => tools.push(self),
+        }
+    }
+
+    /// Move it one place towards the start or the end of `tools`, if it can go there.
+    pub fn shift(self, tools: &mut [Tool], later: bool) {
+        if let Some(at) = tools.iter().position(|tool| *tool == self) {
+            let to = if later { at + 1 } else { at.wrapping_sub(1) };
+            if to < tools.len() {
+                tools.swap(at, to);
+            }
+        }
+    }
+}
+
+token_enum!(
     /// Where a search looks until told otherwise (`[search] scope`, S35).
     SearchIn {
         Here = "here",
@@ -1090,6 +1141,8 @@ pub struct GeneralPrefs {
     pub record_recent: bool,
     pub location_editable: bool,
     /// The search backend (`[search] index`).
+    /// The header's own buttons, in order (UI-24).
+    pub toolbar: Vec<Tool>,
     pub search_index: SearchIndex,
     /// Defaults for a new search (S35), which its menu changes for the pane.
     pub search_in: SearchIn,
@@ -1191,6 +1244,7 @@ impl Default for GeneralPrefs {
             clock: Clock::Locale,
             record_recent: true,
             location_editable: false,
+            toolbar: Tool::DEFAULT.to_vec(),
             search_index: SearchIndex::Auto,
             search_in: SearchIn::Here,
             search_contents: false,
@@ -2336,6 +2390,10 @@ impl Config {
             let words: toml_edit::Array = new.default_columns.iter().map(|c| c.token()).collect();
             save_value(file, "view", "default_columns", words.into())?;
         }
+        if old.toolbar != new.toolbar {
+            let words: toml_edit::Array = new.toolbar.iter().map(|tool| tool.token()).collect();
+            save_value(file, "toolbar", "buttons", words.into())?;
+        }
         if old.search_exclude != new.search_exclude {
             let globs: toml_edit::Array = new.search_exclude.iter().collect();
             save_value(file, "search", "exclude", globs.into())?;
@@ -2754,6 +2812,35 @@ fn parse_general(doc: &DocumentMut, prefs: &mut GeneralPrefs) -> Option<Problem>
                      [\"kind\", \"size\", \"modified\"]"
                         .into(),
                 ))
+            }
+        }
+    }
+    if let Some(value) = get("toolbar", "buttons") {
+        let tools: Option<Vec<Tool>> = value.as_array().and_then(|array| {
+            (array.iter())
+                .map(|word| word.as_str().and_then(Tool::from_token))
+                .collect()
+        });
+        match tools {
+            Some(mut tools) => {
+                let mut seen = Vec::new();
+                tools.retain(|tool| {
+                    !seen.contains(tool) && {
+                        seen.push(*tool);
+                        true
+                    }
+                });
+                prefs.toolbar = tools;
+            }
+            None => {
+                let words: Vec<String> = Tool::ALL
+                    .iter()
+                    .map(|tool| format!("\"{}\"", tool.token()))
+                    .collect();
+                let words = words.join(", ");
+                problem = Some(Problem(format!(
+                    "config.toml: toolbar.buttons must be a list of any of {words}"
+                )))
             }
         }
     }
@@ -3973,6 +4060,39 @@ mod tests {
             "{text}"
         );
         assert_eq!(Config::parse(&text).0.general, dialog);
+    }
+
+    #[test]
+    fn toolbar_buttons_round_trip() {
+        let (config, problem) =
+            Config::parse("[toolbar]\nbuttons = [\"terminal\", \"view\", \"terminal\"]\n");
+        assert_eq!(problem, None);
+        assert_eq!(config.general.toolbar, [Tool::Terminal, Tool::View]);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        Config::save_general(&file, &GeneralPrefs::default(), &config.general).unwrap();
+        assert_eq!(Config::load(&file).0.general, config.general);
+        assert_eq!(
+            Config::parse("[toolbar]\nbuttons = []\n").0.general.toolbar,
+            []
+        );
+        let (config, problem) = Config::parse("[toolbar]\nbuttons = [\"up\"]\n");
+        assert!(
+            problem
+                .unwrap()
+                .0
+                .contains("toolbar.buttons must be a list")
+        );
+        assert_eq!(config.general.toolbar, Tool::DEFAULT);
+
+        let mut tools = Tool::DEFAULT.to_vec();
+        Tool::View.shift(&mut tools, false);
+        Tool::Split.shift(&mut tools, true);
+        assert_eq!(tools, Tool::DEFAULT);
+        Tool::View.shift(&mut tools, true);
+        Tool::Split.toggle(&mut tools);
+        Tool::NewFolder.toggle(&mut tools);
+        assert_eq!(tools, [Tool::Search, Tool::View, Tool::NewFolder]);
     }
 
     #[test]
