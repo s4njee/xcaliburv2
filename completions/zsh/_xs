@@ -15,6 +15,7 @@ _xs() {
 
     local context curcontext="$curcontext" state line
     _arguments "${_arguments_options[@]}" : \
+'*--reconnect=[when the connection of a remote copy is lost, connect again and go on, giving up after N failures in a row (default 12)]::N:_default' \
 '*--memory=[keep each end'\''s buffers within SIZE, at least 32M (default\: up to 128M, less when memory is short)]:SIZE:_default' \
 '*-j+[worker threads or connections per download (default 4)]:N:_default' \
 '*--jobs=[worker threads or connections per download (default 4)]:N:_default' \
