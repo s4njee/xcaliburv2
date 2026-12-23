@@ -174,9 +174,7 @@ impl<'a> Replacement<'a> {
 
     fn file(&mut self) -> io::Result<&mut File> {
         if self.temp.is_none() {
-            self.temp = Some(tempfile::NamedTempFile::new_in(crate::parent_of(
-                self.path,
-            ))?);
+            self.temp = Some(crate::stage_output(self.path, None)?);
         }
         Ok(self.temp.as_mut().unwrap().as_file_mut())
     }

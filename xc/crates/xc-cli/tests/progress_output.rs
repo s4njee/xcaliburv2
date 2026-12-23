@@ -131,7 +131,7 @@ fn progress_modes_and_rejections_do_not_interfere_with_data_or_errors() {
         &["cat", "backup.tar", "file", "missing", "--progress=always"],
     );
     let stderr = String::from_utf8(failed.stderr).unwrap();
-    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(failed.status.code(), Some(3));
     assert_eq!(failed.stdout, PAYLOAD);
     assert!(stderr.contains("no member named missing"), "{stderr}");
     assert!(!stderr.contains("Read members from"), "{stderr}");
@@ -352,7 +352,7 @@ fn json_progress_writes_the_suites_events() {
 
     // A failure: an error event with xc's stable code, then done with the exit code.
     let failed = run(root, &["extract", "--progress=json", "missing.zip"]);
-    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(failed.status.code(), Some(3));
     let failed = events(&failed);
     let error = failed
         .iter()
@@ -363,7 +363,7 @@ fn json_progress_writes_the_suites_events() {
         error["message"].as_str().unwrap().contains("missing.zip"),
         "{error}"
     );
-    assert_eq!(failed.last().unwrap()["exit_code"], 1);
+    assert_eq!(failed.last().unwrap()["exit_code"], 3);
 
     // Set in the environment, it applies unless the command line picks another mode.
     let output = Command::new(XC)

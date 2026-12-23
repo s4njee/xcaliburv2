@@ -129,10 +129,29 @@ before the paths to treat them all as inputs.
 .B \-\-reproducible
 Sort tar and ZIP members and normalize metadata using
 .BR SOURCE_DATE_EPOCH .
-.B \-\-prefix
-adds a relative path to stored names, and
 .B \-\-git
 uses tracked working-tree files.
+.TP
+.BR \-C ", " \-\-as ", " \-\-absolute\-names ", " \-\-prefix
+A relative input is stored under its own path. An absolute input is stored under
+its last component, so
+.I /srv/data/p
+becomes
+.IR p ;
+.B \-\-absolute\-names
+keeps the whole path without its leading slash.
+.BI \-C " DIR"
+finds the inputs in
+.IR DIR ,
+and
+.BI \-\-as " SRC=DST"
+adds
+.I SRC
+under the name
+.IR DST .
+.B \-\-prefix
+then puts a relative path in front of every stored name.
+Two inputs that would be stored under one name are refused.
 .TP
 .BI \-\-split\-size= SIZE
 Write independent tar shards such as data-000.tar.zst, with member boundaries
@@ -672,19 +691,43 @@ Outside a UTF-8 locale, bars, spinners and marks are drawn in ASCII.
 .I ~/.config/xc/config.toml
 Defaults for every user command; see CONFIGURATION.
 .SH EXIT STATUS
-Zero indicates success.
-A nonzero status indicates an error.
-For
-.BR "xc verify" ,
-1 is a general failure, 2 is a usage error, 3 is a missing input,
-4 is an unsupported format, 5 is a verification failure, and 6 is a
-conflict. Under
-.BR \-\-strict ,
-7 indicates completion with warnings.
-An invalid configuration file or
-.B XC_*
-variable, like a usage error, returns 2.
-An interrupt returns 130. A second interrupt exits immediately.
+.TP
+.B 0
+Success.
+.TP
+.B 1
+General failure, such as a read or permission error.
+.TP
+.B 2
+Usage error, or an invalid configuration.
+.TP
+.B 3
+A file or archive member was not found.
+.TP
+.B 4
+Not an archive, or an unsupported format or method.
+.TP
+.B 5
+Damaged or truncated data, or failed verification.
+.TP
+.B 6
+Conflict with an existing file, or a refused entry or limit.
+.TP
+.B 7
+Stopped by a warning under \-\-strict.
+.TP
+.B 8
+The signer is unknown.
+.TP
+.B 9
+The signer is outside its configured archive-name scope.
+.TP
+.B 130
+Interrupted.
+.PP
+.B xc grep
+also returns 1, without a message, when nothing matched.
+A second interrupt exits immediately.
 Bytes already delivered on stdout cannot be recalled after an error.
 .SH EXAMPLES
 .EX

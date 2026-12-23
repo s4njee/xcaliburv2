@@ -49,8 +49,24 @@ fn every_request(dir: &Path) -> Vec<Request> {
             level: Some(19),
             overwrite: false,
         }),
+        Request::CreateMapped(xc_core::job::CreateMapped {
+            archive: p("mapped.tar"),
+            sources: vec![xc_core::job::SourceMapping {
+                source: p("tree"),
+                member: "renamed".into(),
+            }],
+            excludes: vec!["**/*.tmp".into()],
+            follow_symlinks: false,
+            one_file_system: true,
+            encoding: Default::default(),
+            overwrite: xc_core::job::OverwritePolicy::Ask,
+        }),
         Request::Test(Test {
             archive: p("a.tar.xz"),
+        }),
+        Request::TestSelected(xc_core::job::TestSelected {
+            archive: p("a.tar.xz"),
+            selection: vec![xc_core::job::MemberSelector::Glob("**/*.txt".into())],
         }),
         Request::Edit(Edit {
             archive: p("a.tar"),

@@ -115,6 +115,8 @@ pub mod record {
     pub const LITERAL: u8 = 16;
     pub const DELTA_END: u8 = 32;
     pub const COPY: u8 = 64;
+    /// xs only, with `extended::LOCAL_COPY`: a source on the receiver's own machine, by path.
+    pub const LOCAL: u8 = 128;
 }
 
 /// `F_MSG` kinds: plain output, an error, or a fatal error after which the sender exits.
@@ -255,6 +257,11 @@ pub mod extended {
     /// A receiving far end puts each written file's XXH3-128 in its OUTPUT events
     /// (XDO-05.1). Asked for by a `--progress=json` client.
     pub const FILE_DIGESTS: u64 = 1 << 1;
+    /// The receiver copies large files itself from the paths the sender names (OPT-B1). Only a
+    /// local copy's own peer offers or accepts it.
+    pub const LOCAL_COPY: u64 = 1 << 2;
+    /// `--no-atomic`: a receiving far end writes a new file under its own name.
+    pub const DIRECT_NEW: u64 = 1 << 3;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.
