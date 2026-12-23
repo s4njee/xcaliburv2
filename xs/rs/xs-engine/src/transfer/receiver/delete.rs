@@ -15,8 +15,10 @@ use std::sync::atomic::Ordering;
 use xs_wire::output::file_type;
 
 use crate::filter::FilterList;
+use crate::protocol::Options;
 use crate::scan;
 use crate::transfer::event::taken_event;
+use crate::trash::run::Had;
 
 use super::Receiving;
 
@@ -161,6 +163,8 @@ pub(super) fn remove_tree(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8], 
     }
     let opts = r.opts;
     if is_dir {
+        // As it is before what is in it goes, for --trash.
+        let had = opts.trash.as_ref().filter(|_| !opts.dry_run).and_then(|_| path.symlink_metadata().ok()).map(|meta| Had::from(&meta));
         let filters = opts.filters.in_directory(path, true);
         let mut children = match list(path) {
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -194,7 +198,7 @@ pub(super) fn remove_tree(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8], 
             return false;
         }
         if !opts.dry_run {
-            if let Err(error) = fs::remove_dir(path) {
+            if let Err(error) = remove_folder(opts, path, had) {
                 // -b without a directory leaves its backups in it: rsync says so, and goes on.
                 if opts.backup && error.raw_os_error() == Some(libc::ENOTEMPTY) {
                     crate::progress::eprint(&format!("xs: cannot delete non-empty directory: {}", String::from_utf8_lossy(rel)));
@@ -222,6 +226,14 @@ pub(super) fn remove_tree(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8], 
         r.delete_count.fetch_add(1, Ordering::Relaxed);
     }
     true
+}
+
+/// Remove an empty folder, which had the attributes `had`; `--trash` notes it.
+pub(super) fn remove_folder(opts: &Options, path: &Path, had: Option<Had>) -> io::Result<()> {
+    if let (Some(trash), Some(had)) = (&opts.trash, had) {
+        trash.removed_folder(path, had)?;
+    }
+    fs::remove_dir(path)
 }
 
 /// A directory's entries, by name, each with whether it is a directory (not followed).

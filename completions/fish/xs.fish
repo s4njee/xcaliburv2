@@ -35,6 +35,7 @@ complete -c xs -l eject -d 'unmount the destination\'s removable disk after a co
 complete -c xs -l no-defaults -d 'ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options go before the command line\'s'
 complete -c xs -l confirm -d 'say how much would be copied and how much room there is, and ask before starting'
 complete -c xs -l no-atomic -d 'write a large new file under its own name, not under a temporary one until it is whole'
+complete -c xs -l trash -d 'move files that are replaced or deleted into DST/.xs-trash, from where xs undo or xs trash puts them back'
 complete -c xs -s z -l compress -d 'zstd frames'
 complete -c xs -l no-auto-compress -d 'pushing without -z, never compress (by default a pushing client compresses while the link is slower than compression)'
 complete -c xs -l direct -d 'over ssh, send file data on sealed TCP connections of its own; hosts.toml can ask for it (direct = true under [host.xs]), and --no-direct turns it off'

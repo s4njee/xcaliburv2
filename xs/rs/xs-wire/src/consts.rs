@@ -284,6 +284,13 @@ pub mod extended {
     /// The receiver leaves out what a FAT or exFAT disk cannot keep, and says when a
     /// removable disk has everything (UX-U14, UX-U15).
     pub const FIT_DISK: u64 = 1 << 9;
+    /// `--trash`: the receiver moves what it replaces or deletes into the destination's trash
+    /// folder. The client's word is followed by which run this is, a str (UX-U7).
+    pub const TRASH: u64 = 1 << 16;
+    /// The second pass of `xs mv`: the receiver writes no data, but compares and syncs what it
+    /// has, and only then says which sources, folders included, may go (UX-U8). Followed by
+    /// which run this is, as TRASH is.
+    pub const VERIFY: u64 = 1 << 17;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

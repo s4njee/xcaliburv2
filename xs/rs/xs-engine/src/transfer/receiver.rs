@@ -20,6 +20,7 @@ use crate::idmap;
 use crate::memory::Sizes;
 use crate::output::Output;
 use crate::protocol::{self, bad, decode_err, feature, frame_type, Attrs, Options};
+use crate::trash::run::Trash;
 use crate::xattr;
 
 use crate::parallel::WritePool;
@@ -27,6 +28,7 @@ use crate::parallel::WritePool;
 use super::file::{DestDir, Stat, WRITE_FAILED};
 use super::hardlink::{finalize_hardlinks, HardLinks};
 use super::event::progress_ack;
+use super::moving::Moving;
 use super::msg_code;
 use super::outbox::{send_fatal, FrameOut, FrameTx};
 
@@ -236,7 +238,7 @@ struct Lanes {
 /// What the frame reader and the receiver's workers share. The reader decodes frames and
 /// queues work; workers compare listings, create what is missing, send NEEDs and write files.
 /// No lock is held across a file's creation and publication.
-struct Receiving<'a> {
+pub(super) struct Receiving<'a> {
     opts: &'a Options,
     features: u64,
     dest: &'a Path,
@@ -305,6 +307,8 @@ struct Receiving<'a> {
     /// `--remove-source-files` with `--delay-updates`: what is confirmed once the renames at
     /// the end have gone through.
     removals: Mutex<Vec<(u32, u32)>>,
+    /// The second pass of `xs mv`: what this end does for it.
+    moving: Option<Moving>,
 }
 
 
@@ -339,10 +343,10 @@ impl Receiving<'_> {
     /// `--remove-source-files`: tell the sender these entries (listing id, index) are in
     /// place, now or, under `--delay-updates`, once the delayed renames are done.
     fn confirm(&self, entries: &[(u32, u32)]) -> io::Result<()> {
-        if self.features & feature::REMOVE_SOURCE == 0 || self.opts.dry_run || entries.is_empty() {
+        if self.features & feature::REMOVE_SOURCE == 0 || (self.opts.dry_run && self.moving.is_none()) || entries.is_empty() {
             return Ok(());
         }
-        if self.opts.delay_updates {
+        if self.opts.delay_updates || self.moving.is_some() {
             self.removals.lock().unwrap().extend_from_slice(entries);
             return Ok(());
         }
@@ -518,7 +522,7 @@ impl Receiving<'_> {
 
     /// A destination entry that could not be written or removed (`message` without `xs: `):
     /// said, naming it, and the transfer is partial.
-    fn file_failed(&self, path: &std::path::Path, error: Option<&io::Error>, message: &str) {
+    pub(super) fn file_failed(&self, path: &std::path::Path, error: Option<&io::Error>, message: &str) {
         crate::errors::receiver_failed(message, &self.detail(path, error.and_then(io::Error::raw_os_error)));
         self.partial_failure.store(true, Ordering::Relaxed);
     }
@@ -766,8 +770,13 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         None => opts,
     };
     let resolved;
-    let opts = if opts.temp_dir.is_some() || !opts.alt_dirs.is_empty() || opts.backup_dir.is_some() {
+    let trash = opts.trash_request.clone().filter(|_| !opts.dry_run && !opts.list_only);
+    let opts = if opts.temp_dir.is_some() || !opts.alt_dirs.is_empty() || opts.backup_dir.is_some() || trash.is_some() {
         let mut changed = opts.clone();
+        if let Some(request) = trash {
+            changed.trash = Some(Arc::new(Trash::new(base, request)));
+            changed.backup = true;
+        }
         if let Some(dir) = &opts.backup_dir {
             changed.backup_dir = Some(base.join(dir));
             changed.backup_base = base.to_path_buf();
@@ -879,6 +888,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         index,
         filesystem,
         removals: Mutex::new(Vec::new()),
+        moving: opts.verify.as_ref().map(|run| Moving::begin(run, base)),
     };
     for text in journal_notes {
         r.notice(format!("journal: {text}"));
@@ -907,9 +917,21 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         cleanup_partial(&mut data.infiles, opts, r.failure());
         super::file::discard_delayed();
     }
+    if let Some(trash) = &opts.trash {
+        trash.finish();
+    }
     match received {
         Ok((code, true)) => {
             output.finish()?;
+            if r.moving.is_some() {
+                // The sender looks for the marks as it removes, and then closes its end.
+                while let Ok(Some(frame)) = protocol::read_checked(input, keepalive, features) {
+                    if frame.kind == frame_type::MSG {
+                        // What it could not remove; its exit code says so too.
+                        let _ = msg_code(&frame);
+                    }
+                }
+            }
             Ok(code)
         }
         Ok((code, false)) => Ok(code),
@@ -1190,7 +1212,8 @@ fn receive<R: Read, W: Write + Send + 'static>(
     // --delay-updates: confirmed only if every file went in place; which one did not is
     // not known here.
     let held = std::mem::take(&mut *r.removals.lock().unwrap());
-    if renamed_all && !held.is_empty() {
+    let durable = r.moving.as_ref().is_none_or(|moving| moving.checked(r, &held));
+    if renamed_all && durable && !held.is_empty() {
         send_removals(&r.tx, &held)?;
     }
     if opts.del {
@@ -1287,6 +1310,10 @@ fn receive<R: Read, W: Write + Send + 'static>(
             totals.var(counter.load(Ordering::Relaxed));
         }
         output.send(frame_type::TOTALS, &totals.bytes)?;
+    }
+    // Before the other end hears that the run is over, and may start another.
+    if let Some(trash) = &opts.trash {
+        trash.finish();
     }
     let mut done = Encoder::new();
     done.var(code as u64);

@@ -3,7 +3,7 @@
 //!
 //! They become part of the arguments before anything is parsed, after `--no-defaults`, which
 //! tells the runs this one starts that they are in already. Only a client's copies get them:
-//! not a server, `xs backup`, a download or a disk image, nor a program named `rsync`.
+//! not a server, `xs backup`, `xs mv`, `xs trash`, `xs undo`, a download or a disk image, nor a program named `rsync`.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -76,8 +76,7 @@ fn applies(args: &[OsString]) -> bool {
     let device = |arg: &OsString| arg.as_bytes().starts_with(b"/dev/");
     !args.is_empty()
         && !cli::as_rsync()
-        && args[0] != "backup"
-        && args[0] != crate::backup::KEEPER
+        && !["backup", "mv", "trash", "undo", crate::backup::KEEPER, crate::trash::KEEPER].iter().any(|command| args[0] == *command)
         && !args.iter().take_while(|arg| *arg != "--").any(stop)
         && !crate::download::has_url(args)
         && !args.iter().any(device)
@@ -207,7 +206,7 @@ mod tests {
             assert!(applies(&words(copy)), "{copy}");
         }
         for other in
-            ["", "--server", "backup s d", "--backup-keeper x", "--install host", "--version", "--apply=f", "--no-defaults s d", "http://h/f", "/dev/sdb d"]
+            ["", "--server", "backup s d", "mv s d", "trash list d", "undo d", "--backup-keeper x", "--install host", "--version", "--apply=f", "--no-defaults s d", "http://h/f", "/dev/sdb d"]
         {
             assert!(!applies(&words(other)), "{other}");
         }

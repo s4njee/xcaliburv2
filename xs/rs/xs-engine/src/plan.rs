@@ -109,7 +109,7 @@ fn compared(change: &str) -> Option<String> {
 }
 
 /// Undo `output::escape_name`: `\#ooo` is a byte.
-fn unescape(text: &str) -> Vec<u8> {
+pub(crate) fn unescape(text: &str) -> Vec<u8> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -132,7 +132,7 @@ fn unescape(text: &str) -> Vec<u8> {
     out
 }
 
-fn escape(bytes: &[u8]) -> String {
+pub(crate) fn escape(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&crate::output::escape_name(bytes, false)).into_owned()
 }
 
@@ -177,7 +177,7 @@ pub fn command(args: &[OsString], cli: &Cli, more: &[OsString]) -> Vec<OsString>
 }
 
 /// Run this program with `args` and return its exit code and what it prints.
-pub fn capture(args: &[OsString]) -> Result<(i32, String), Failure> {
+pub(crate) fn capture(args: &[OsString]) -> Result<(i32, String), Failure> {
     let failed = |error: std::io::Error| (12, format!("cannot start a run: {}", crate::errors::describe(&error)));
     let mut command = Command::new(std::env::current_exe().map_err(failed)?);
     if let Some(name) = std::env::args_os().next() {
@@ -194,7 +194,7 @@ pub fn capture(args: &[OsString]) -> Result<(i32, String), Failure> {
 }
 
 /// How to reach the destination, as the copy does.
-fn connection(cli: &Cli) -> Vec<OsString> {
+pub(crate) fn connection(cli: &Cli) -> Vec<OsString> {
     let mut args = vec![crate::defaults::OFF.into(), "--no-fallback".into()];
     for (option, value) in [("--rsh=", &cli.rsh), ("--rsync-path=", &cli.rsync_path)] {
         if let Some(value) = value {

@@ -199,6 +199,8 @@ struct Sending<'a> {
     dirs: Mutex<Vec<Option<Arc<SentDir>>>>,
     /// `--remove-source-files`: listings kept past their NEED, for the receiver's REMOVEs.
     removable: Mutex<HashMap<u32, Arc<SentDir>>>,
+    /// The second pass of `xs mv`.
+    moving: Option<super::moving::Sources>,
     prune_budget: Option<Arc<DirectoryBudget>>,
     work: Mutex<WorkState>,
     work_changed: Condvar,
@@ -1554,6 +1556,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         data_limit: data_out.limit,
         data_outs: Mutex::new(data_outs),
         removable: Mutex::new(HashMap::new()),
+        moving: opts.verify.as_ref().map(super::moving::Sources::new),
     };
     let jobs = crate::parallel::sender_jobs(opts.jobs);
     s.work.lock().unwrap().workers = jobs;
@@ -1602,6 +1605,8 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
 /// `--remove-source-files`: remove the sources of entries the receiver has in place. Only
 /// entries of this side's own listings, never a directory, and, as rsync's, not a file that
 /// changed since it was listed.
+/// For `xs mv` folders too, once everything in them has gone (`remove_folders`), and nothing
+/// from a folder that is the destination by another name.
 fn remove_sources(s: &Sending, payload: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let mut d = Decoder::new(payload);
@@ -1609,13 +1614,22 @@ fn remove_sources(s: &Sending, payload: &[u8]) -> io::Result<()> {
     let listings = s.removable.lock().unwrap();
     for _ in 0..count {
         let (id, index) = (d.var().map_err(decode_err)?, d.var().map_err(decode_err)?);
-        let entry = u32::try_from(id)
+        let (rel, entry) = u32::try_from(id)
             .ok()
             .and_then(|id| listings.get(&id))
-            .and_then(|dir| dir.dest_entries.get(usize::try_from(index).ok()?))
+            .and_then(|dir| Some((&dir.rel, dir.dest_entries.get(usize::try_from(index).ok()?)?)))
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "protocol error: bad REMOVE entry"))?;
         let meta = &entry.meta;
-        if meta.kind == T_DIR {
+        if let Some(sources) = &s.moving {
+            let depth = 1 + rel.split(|&byte| byte == b'/').filter(|name| !name.is_empty()).count();
+            if sources.is_destination(&entry.path, depth) {
+                continue;
+            }
+            if meta.kind == T_DIR {
+                sources.folder_done(&entry.path);
+                continue;
+            }
+        } else if meta.kind == T_DIR {
             return bad("protocol error: REMOVE names a directory");
         }
         let Ok(now) = std::fs::symlink_metadata(&entry.path) else { continue };
@@ -1625,7 +1639,11 @@ fn remove_sources(s: &Sending, payload: &[u8]) -> io::Result<()> {
                     && now.mtime() == meta.attrs.mtime
                     && now.mtime_nsec() == i64::from(meta.attrs.mtime_ns)));
         if !unchanged {
-            crate::progress::eprint(&format!("xs: Skipping sender remove for changed file: {}", entry.path.display()));
+            if s.moving.is_some() {
+                crate::errors::report(crate::errors::PARTIAL, &format!("{} changed since it was copied, so it stays", entry.path.display()));
+            } else {
+                crate::progress::eprint(&format!("xs: Skipping sender remove for changed file: {}", entry.path.display()));
+            }
             continue;
         }
         if let Err(error) = std::fs::remove_file(&entry.path) {
@@ -1699,6 +1717,10 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
                 }
             }),
             frame_type::DONE => {
+                // Before this side's own code is asked for.
+                if let Some(sources) = &s.moving {
+                    sources.remove_folders();
+                }
                 // code, then files, directories, links and specials created, then deleted.
                 let mut d = Decoder::new(&frame.payload);
                 d.var().map_err(decode_err).map(|code| {

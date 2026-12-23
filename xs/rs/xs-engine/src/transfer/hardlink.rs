@@ -160,11 +160,11 @@ mod limit_tests {
         fs::write(&source, "data").unwrap();
         fs::write(&old, "other").unwrap();
         for target in [&new, &old, &old] {
-            publish_hardlink(&source, target).unwrap();
+            publish_hardlink(&source, target, &Options::default()).unwrap();
             assert!(same_inode(&source, target), "{}", target.display());
         }
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3, "no temporary name is left");
-        assert!(publish_hardlink(&root.path().join("missing"), &new).is_err());
+        assert!(publish_hardlink(&root.path().join("missing"), &new, &Options::default()).is_err());
         assert_eq!(fs::read(&new).unwrap(), b"data");
     }
 
@@ -292,7 +292,11 @@ pub(super) fn same_inode(left: &Path, right: &Path) -> bool {
 
 /// Make `target` a link to `source`, replacing what is there. A new name is linked directly,
 /// which leaves nothing half made and takes half as long as a temporary name and a rename.
-pub(super) fn publish_hardlink(source: &Path, target: &Path) -> io::Result<()> {
+/// With `--trash` what it replaces is kept.
+pub(super) fn publish_hardlink(source: &Path, target: &Path, opts: &Options) -> io::Result<()> {
+    if opts.trash.is_some() && fs::symlink_metadata(target).is_err() {
+        super::file::note_added(opts, target, false)?;
+    }
     match fs::hard_link(source, target) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         result => return result,
@@ -306,7 +310,7 @@ pub(super) fn publish_hardlink(source: &Path, target: &Path) -> io::Result<()> {
         let temp = parent.join(format!(".xsync-hardlink-{}-{}", std::process::id(), ATTEMPT.fetch_add(1, Ordering::Relaxed)));
         match fs::hard_link(source, &temp) {
             Ok(()) => {
-                let result = fs::rename(&temp, target);
+                let result = super::file::keep_replaced(opts, target).and_then(|()| fs::rename(&temp, target));
                 if result.is_err() {
                     let _ = fs::remove_file(&temp);
                 }
@@ -330,7 +334,7 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
     say_refused: &dyn Fn(&Path, io::Error),
 ) -> io::Result<()> {
     // Whether `target` is linked now. One name refused leaves the others.
-    let link = |source: &Path, target: &Path| match publish_hardlink(source, target) {
+    let link = |source: &Path, target: &Path| match publish_hardlink(source, target, opts) {
         Err(error) if refused(&error) => {
             say_refused(target, error);
             Ok(false)

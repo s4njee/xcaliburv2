@@ -8,7 +8,7 @@ xs \- copy files like rsync, faster, over ssh
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxs\fR [\fB\-a\fR|\fB\-\-archive\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-safe\-links\fR] [\fB\-\-inplace\fR] [\fB\-\-no\-clone\fR] [\fB\-\-plan\fR] [\fB\-\-apply\fR] [\fB\-\-no\-mkpath\fR] [\fB\-\-eject\fR] [\fB\-\-no\-defaults\fR] [\fB\-\-confirm\fR] [\fB\-\-reconnect\fR] [\fB\-\-memory\fR] [\fB\-\-no\-atomic\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-z\fR|\fB\-\-compress\fR] [\fB\-\-no\-auto\-compress\fR] [\fB\-\-direct\fR] [\fB\-e\fR|\fB\-\-rsh\fR] [\fB\-\-rsync\-path\fR] [\fB\-\-progress\fR] [\fB\-\-install\fR] [\fB\-\-upgrade\fR] [\fB\-\-force\fR] [\fB\-\-insecure\-mirror\fR] [\fB\-\-receiver\-sandbox\fR] [\fB\-\-no\-fallback\fR] [\fB\-\-require\-same\-version\fR] [\fB\-\-require\-version\fR] [\fB\-\-require\-pq\fR] [\fB\-\-lanes\fR] [\fB\-\-write\-devices\fR] [\fB\-\-force\-device\fR] [\fB\-\-no\-verify\fR] [\fB\-\-server\fR] [\fB\-\-browse\fR] [\fB\-\-download\fR] [\fB\-s\fR|\fB\-\-split\fR] [\fB\-x\fR|\fB\-\-max\-connection\-per\-server\fR] [\fB\-\-max\-concurrent\-downloads\fR] [\fB\-k\fR|\fB\-\-min\-split\-size\fR] [\fB\-c\fR|\fB\-\-continue\fR] [\fB\-\-allow\-overwrite\fR] [\fB\-d\fR|\fB\-\-dir\fR] [\fB\-o\fR|\fB\-\-out\fR] [\fB\-i\fR|\fB\-\-input\-file\fR] [\fB\-\-checksum\fR] [\fB\-\-max\-tries\fR] [\fB\-\-retry\-wait\fR] [\fB\-\-timeout\fR] [\fB\-\-connect\-timeout\fR] [\fB\-\-header\fR] [\fB\-\-user\-agent\fR] [\fB\-\-referer\fR] [\fISRC... DEST\fR] 
+\fBxs\fR [\fB\-a\fR|\fB\-\-archive\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-safe\-links\fR] [\fB\-\-inplace\fR] [\fB\-\-no\-clone\fR] [\fB\-\-plan\fR] [\fB\-\-apply\fR] [\fB\-\-no\-mkpath\fR] [\fB\-\-eject\fR] [\fB\-\-no\-defaults\fR] [\fB\-\-confirm\fR] [\fB\-\-reconnect\fR] [\fB\-\-memory\fR] [\fB\-\-no\-atomic\fR] [\fB\-\-trash\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-z\fR|\fB\-\-compress\fR] [\fB\-\-no\-auto\-compress\fR] [\fB\-\-direct\fR] [\fB\-e\fR|\fB\-\-rsh\fR] [\fB\-\-rsync\-path\fR] [\fB\-\-progress\fR] [\fB\-\-install\fR] [\fB\-\-upgrade\fR] [\fB\-\-force\fR] [\fB\-\-insecure\-mirror\fR] [\fB\-\-receiver\-sandbox\fR] [\fB\-\-no\-fallback\fR] [\fB\-\-require\-same\-version\fR] [\fB\-\-require\-version\fR] [\fB\-\-require\-pq\fR] [\fB\-\-lanes\fR] [\fB\-\-write\-devices\fR] [\fB\-\-force\-device\fR] [\fB\-\-no\-verify\fR] [\fB\-\-server\fR] [\fB\-\-browse\fR] [\fB\-\-download\fR] [\fB\-s\fR|\fB\-\-split\fR] [\fB\-x\fR|\fB\-\-max\-connection\-per\-server\fR] [\fB\-\-max\-concurrent\-downloads\fR] [\fB\-k\fR|\fB\-\-min\-split\-size\fR] [\fB\-c\fR|\fB\-\-continue\fR] [\fB\-\-allow\-overwrite\fR] [\fB\-d\fR|\fB\-\-dir\fR] [\fB\-o\fR|\fB\-\-out\fR] [\fB\-i\fR|\fB\-\-input\-file\fR] [\fB\-\-checksum\fR] [\fB\-\-max\-tries\fR] [\fB\-\-retry\-wait\fR] [\fB\-\-timeout\fR] [\fB\-\-connect\-timeout\fR] [\fB\-\-header\fR] [\fB\-\-user\-agent\fR] [\fB\-\-referer\fR] [\fISRC... DEST\fR] 
 .SH DESCRIPTION
 .B xs
 copies files and trees like
@@ -72,6 +72,9 @@ keep each end\*(Aqs buffers within SIZE, at least 32M (default: up to 128M, less
 .TP
 \fB\-\-no\-atomic\fR
 write a large new file under its own name, not under a temporary one until it is whole
+.TP
+\fB\-\-trash\fR
+move files that are replaced or deleted into DST/.xs\-trash, from where xs undo or xs trash puts them back
 .TP
 \fB\-j\fR, \fB\-\-jobs\fR \fI<N>\fR
 worker threads or connections per download (default 4)

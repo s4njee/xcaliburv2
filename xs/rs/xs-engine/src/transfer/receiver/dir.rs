@@ -33,16 +33,20 @@ use crate::scan;
 use crate::xattr;
 
 use crate::transfer::file::{
-    destination_listing, make_dir, refused, remove_any, set_dir_working_mode_with, write_error, DestDir, MetadataDiffers, Stat,
+    destination_listing, make_dir, note_added, refused, remove_or_keep, set_dir_working_mode_with, write_error, DestDir, MetadataDiffers, Stat,
 };
 use crate::transfer::hardlink::{hardlink_member, HardLinks};
 use crate::transfer::event::{
-    atime_differs, directory_event, link_code, metadata_code, taken_event, transferred_code, wanted_perms,
+    atime_differs, directory_event, link_code, metadata_code, metadata_differs, taken_event, transferred_code, wanted_perms,
 };
 use crate::transfer::restart;
+use crate::trash::run::{is_trash, Had};
 
 use super::index::Listing;
 use super::Receiving;
+
+/// `trash::DIR`, as a listing has it.
+const TRASH: &[u8] = crate::trash::DIR.as_bytes();
 
 pub(super) const CHANGE_DIR_FAILED: &str = "change_dir ";
 /// Several files for one destination that is not a directory: rsync's selection error (3).
@@ -474,7 +478,7 @@ fn make_way(r: &Receiving, target: &Path, existing: &Stat, what: &str, rel: &[u8
     }
     if existing.is_dir() {
         // A dry run predicts success, as C++ does.
-        if r.opts.dry_run || fs::remove_dir(target).is_ok() {
+        if r.opts.dry_run || super::delete::remove_folder(r.opts, target, Some(had(existing))).is_ok() {
             return Ok(true);
         }
         r.file_failed(target, None, &format!("could not make way for new {what}: {}", String::from_utf8_lossy(rel)));
@@ -953,6 +957,16 @@ mod limit_tests {
     }
 }
 
+/// What `--trash` records of an entry whose attributes change.
+fn had(stat: &Stat) -> Had {
+    Had { mode: stat.mode() & 0o7777, uid: stat.uid(), gid: stat.gid(), mtime: stat.mtime(), nanos: stat.mtime_nsec() }
+}
+
+/// `--trash`: the attributes of `path`, which stays, are about to change.
+fn note_changed(opts: &Options, path: &Path, before: &Stat) -> io::Result<()> {
+    opts.trash.as_ref().map_or(Ok(()), |trash| trash.changed(path, had(before)))
+}
+
 /// Compare `-A`/`-X` metadata with an existing entry of the same type before anything is
 /// written, for the `a` and `x` columns (`compare_xattrs` in fs.cpp).
 /// `xattr` is the comparison made before the directory's pass began, when there was one.
@@ -1014,8 +1028,8 @@ fn use_alt(opts: &Options, alt: &Path, target: &Path, existing: Option<&Stat>, e
         return Some(false);
     }
     match opts.alt_dest {
-        1 => crate::transfer::hardlink::publish_hardlink(alt, target).ok().map(|()| true),
-        2 => Some(existing.filter(|m| !m.is_dir()).is_some_and(|_| remove_any(target).is_ok())),
+        1 => crate::transfer::hardlink::publish_hardlink(alt, target, opts).ok().map(|()| true),
+        2 => Some(existing.filter(|m| !m.is_dir()).is_some_and(|_| remove_or_keep(opts, target).is_ok())),
         _ => {
             let mut attrs = entry.attrs.clone();
             attrs.mode = crate::transfer::file::file_mode(opts, entry.attrs.mode, existing);
@@ -1104,6 +1118,9 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     "{CHANGE_DIR_FAILED}\"{}\" failed: {}", parent.display(), crate::errors::describe(&error),
                 )))?;
             }
+            if let Some(trash) = &opts.trash {
+                trash.in_folder(parent);
+            }
             (parent.to_path_buf(), Some(name), false, None, false, None)
         } else {
             let created = if let Some(metadata) = &exists {
@@ -1185,6 +1202,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 made => made.map_err(|error| write_error(&path, error))?,
             };
             if made {
+                note_added(opts, &path, true)?;
                 r.created_dirs.fetch_add(1, Ordering::Relaxed);
             } else {
                 created = false;
@@ -1198,7 +1216,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             // Not a directory at the destination yet: it would be made, empty.
             created = true;
         } else if !created {
-            remove_any(&path)?;
+            remove_or_keep(opts, &path)?;
             let made = match make_dir(&path, mode) {
                 Err(error) if refused(&error) => {
                     // As rsync: it and what is in it are left out, and the rest goes on.
@@ -1209,6 +1227,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 made => made.map_err(|error| write_error(&path, error))?,
             };
             if made {
+                note_added(opts, &path, true)?;
                 r.created_dirs.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -1243,6 +1262,12 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         (Some(index), false) if rename_to.is_none() => index.listing(&rel, &dir_path, metadata.as_ref()),
         _ => (destination_listing(&dir_path), None),
     };
+    // A trash folder is no part of the destination, with or without --trash: it is neither
+    // compared, counted nor deleted, and the source's own does not take its place.
+    let top = parent_plus1 == 0 && rename_to.is_none();
+    if listing.get(TRASH).is_some_and(|stat| stat.is_dir()) && (top || !entries.iter().any(|entry| is_trash(&entry.name))) {
+        listing.remove(TRASH);
+    }
     // --partial: what a killed run left here is kept first, before --delete takes it.
     if (opts.partial || opts.keeps_large()) && !opts.dry_run && !created && split.is_none() {
         let notes = listing.range(restart::PREFIX.to_vec()..).map(|(name, _)| name).take_while(|name| name.starts_with(restart::PREFIX));
@@ -1300,13 +1325,22 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             })
             .collect()
     };
-    let mut recheck_mtime = split.as_ref().is_some_and(|part| part.recheck_mtime);
+    // Making the trash folder changes the time of the folder it is in.
+    let mut recheck_mtime = split.as_ref().is_some_and(|part| part.recheck_mtime) || (top && opts.trash.is_some());
     // Hard-link members: their other names may be linked in at the end.
     let mut links = false;
     // Finals of subdirectories no DIR frame describes, then this directory's own.
     let mut finals = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         if is_pruned(index) {
+            skipped[index] = true;
+            existing_entries.push(None);
+            continue;
+        }
+        if top && entry.kind == T_DIR && is_trash(&entry.name) {
+            if split.is_none() {
+                r.notice(format!("leaving out the source's trash folder, {}", crate::trash::DIR));
+            }
             skipped[index] = true;
             existing_entries.push(None);
             continue;
@@ -1391,11 +1425,15 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                             made => made.map_err(|error| write_error(&target, error))?,
                         };
                         if made {
+                            note_added(opts, &target, true)?;
                             r.created_dirs.fetch_add(1, Ordering::Relaxed);
                         }
                         made
                     }
                 } else {
+                    if r.moving.is_some() {
+                        placed.push(index as u32);
+                    }
                     // A subdirectory whose own DIR frame follows is opened up to work in by
                     // its own pass, which checks its index first: opened here, its change
                     // time would move, and it would never match the index.
@@ -1430,6 +1468,9 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 let same = existing.filter(|m| m.is_file()).is_some_and(|m| up_to_date(opts, digest, m, entry, &target));
                 if same {
                     if let (Some(metadata), false) = (existing, opts.dry_run) {
+                        if opts.trash.is_some() && metadata_differs(opts, T_REG, metadata, entry) {
+                            note_changed(opts, &target, metadata)?;
+                        }
                         set_owner_and_perms(opts, &target, T_REG, metadata, &entry.attrs);
                         let mtime = (opts.times && !same_time(opts, metadata, entry))
                             .then_some((entry.attrs.mtime, entry.attrs.mtime_ns as i64));
@@ -1447,7 +1488,9 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     if let Some(key) = link_key.clone() {
                         r.hardlinks.lock().unwrap().register_ready(key, hardlink_member(entry, &event_path, &target, existing))?;
                     }
-                    placed.push(index as u32);
+                    if r.moving.as_ref().is_none_or(|moving| moving.sync(r, &target)) {
+                        placed.push(index as u32);
+                    }
                     if let Some(before) = existing {
                         if let Some(code) = metadata_code(opts, T_REG, before, entry) {
                             touched.insert((before.dev(), before.ino()));
@@ -1551,6 +1594,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 if !same {
                     dir_modified = true;
                     if !opts.dry_run {
+                        note_added(opts, &target, false)?;
                         if let Err(error) = std::os::unix::fs::symlink(OsStr::from_bytes(value), &target) {
                             if !refused(&error) {
                                 return Err(write_error(&target, error));
@@ -1577,6 +1621,9 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     }
                 }
                 if opts.dry_run {
+                    if same && r.moving.is_some() {
+                        placed.push(index as u32);
+                    }
                     existing_entries.push(before);
                     continue;
                 }
@@ -1616,6 +1663,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 if !same {
                     dir_modified = true;
                     if !opts.dry_run {
+                        note_added(opts, &target, false)?;
                         let made = if entry.kind == T_FIFO {
                             ffi::make_fifo(&target, entry.attrs.mode)
                         } else {
@@ -1644,10 +1692,16 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     }
                 }
                 if opts.dry_run {
+                    if same && r.moving.is_some() {
+                        placed.push(index as u32);
+                    }
                     existing_entries.push(before);
                     continue;
                 }
                 if let (true, Some(metadata)) = (same, existing) {
+                    if opts.trash.is_some() && metadata_differs(opts, entry.kind, metadata, entry) {
+                        note_changed(opts, &target, metadata)?;
+                    }
                     set_owner_and_perms(opts, &target, entry.kind, metadata, &entry.attrs);
                 }
                 let (mtime_needed, atime_needed) = match (same, existing) {
@@ -1675,6 +1729,23 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             _ => {}
         }
         existing_entries.push(before);
+    }
+    if let Some(moving) = &r.moving {
+        // One file that is given another name may well stay in its folder.
+        let renamed = rename_to.as_ref().is_some_and(|name| entries.iter().any(|entry| entry.name != *name));
+        if !created && split.is_none() && !renamed && !rel.contains(&b'/') {
+            moving.mark(r, &dir_path);
+        }
+        let held: HashSet<u32> = placed.iter().copied().collect();
+        for (index, entry) in entries.iter().enumerate() {
+            let left_out = is_pruned(index) || skipped[index] || (entry.kind == T_REG && opts.skips_file_size(entry.size));
+            if !left_out && !held.contains(&(index as u32)) {
+                moving.missing(r, &dir_path.join(OsStr::from_bytes(rename_to.as_ref().unwrap_or(&entry.name))));
+            }
+        }
+        if !created && !moving.sync(r, &dir_path) {
+            placed.clear();
+        }
     }
     // What was kept of large files goes, once it is of no use: they are in place or no longer
     // large, or with --delete the source has none of that name.
@@ -1716,6 +1787,11 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             && entries.iter().zip(&existing_entries).all(|(entry, before)| super::index::untouched(opts, before.as_ref(), entry));
         let unchanged = listed_key.filter(|_| untouched).map(|key| (key, listing.clone()));
         index.visited(rel.clone(), dir_path.clone(), unchanged, working_changed);
+    }
+    if let (Some(stat), false, false) = (&before, opts.dry_run, more) {
+        if opts.trash.is_some() && (dir_modified || (apply_attrs && dir_attrs_differ(opts, stat, &attrs))) {
+            note_changed(opts, &dir_path, stat)?;
+        }
     }
     // Whether the directory's attributes are its own to set, for each later part.
     let apply_attrs_wanted = apply_attrs;

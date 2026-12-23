@@ -30,7 +30,7 @@ const HEARTBEAT: Duration = Duration::from_secs(30);
 
 type Result<T> = std::result::Result<T, String>;
 
-fn said(path: &Path, error: &io::Error) -> String {
+pub(crate) fn said(path: &Path, error: &io::Error) -> String {
     format!("{}: {}", path.display(), crate::errors::describe(error))
 }
 
@@ -71,6 +71,18 @@ fn say(line: &[u8]) {
     let _ = out.write_all(line).and_then(|()| out.write_all(b"\n")).and_then(|()| out.flush());
 }
 
+/// `dest` with a leading `~` as the shell of a copy's far end would have it.
+pub(crate) fn home_path(dest: &OsStr) -> Result<PathBuf> {
+    Ok(match dest.as_bytes().strip_prefix(b"~") {
+        Some(rest) if rest.is_empty() || rest.starts_with(b"/") => {
+            let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+            let rest = rest.strip_prefix(b"/").unwrap_or_default();
+            Path::new(&home).join(OsStr::from_bytes(rest))
+        }
+        _ => PathBuf::from(dest),
+    })
+}
+
 struct Place {
     /// Absolute, for the copy's own connection to find the same folder.
     root: PathBuf,
@@ -79,14 +91,7 @@ struct Place {
 impl Place {
     /// The folder of backups. With `make` it is made if only it is missing, not its parents.
     fn open(dest: &OsStr, make: bool) -> Result<Place> {
-        let path = match dest.as_bytes().strip_prefix(b"~") {
-            Some(rest) if rest.is_empty() || rest.starts_with(b"/") => {
-                let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-                let rest = rest.strip_prefix(b"/").unwrap_or_default();
-                Path::new(&home).join(OsStr::from_bytes(rest))
-            }
-            _ => PathBuf::from(dest),
-        };
+        let path = home_path(dest)?;
         if make && !path.exists() {
             DirBuilder::new().create(&path).map_err(|error| said(&path, &error))?;
         }
@@ -136,21 +141,7 @@ impl Place {
 
     /// Everything written so far is on disk, or an error says it is not.
     fn sync(&self) -> io::Result<()> {
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsRawFd;
-            let root = File::open(&self.root)?;
-            // SAFETY: a system call on a descriptor that is open for its length.
-            if unsafe { libc::syncfs(root.as_raw_fd()) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        // SAFETY: a system call without arguments.
-        #[cfg(not(target_os = "linux"))]
-        unsafe {
-            libc::sync()
-        };
-        Ok(())
+        crate::ffi::sync_filesystem(&self.root)
     }
 
     /// The copy into `name` is complete: make it a backup.
@@ -204,7 +195,7 @@ fn names_in(dir: &Path) -> io::Result<Vec<String>> {
 
 /// Move a folder to another parent, which needs leave to write in the folder itself: a backup
 /// has the mode its source has.
-fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
     let before = fs::symlink_metadata(from)?;
     let mode = before.mode() & 0o7777;
     if mode & 0o200 != 0 {
@@ -218,7 +209,7 @@ fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Remove a folder and what is in it, folders without write permission too. Files are only
 /// unlinked: their modes belong to the other backups that share them.
-fn remove_tree(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
     if fs::remove_dir_all(path).is_ok() {
         return Ok(());
     }
@@ -337,13 +328,13 @@ fn list(dest: &OsStr) -> Result<()> {
 }
 
 /// A path as given, inside a backup.
-fn inside(path: &OsStr) -> Result<PathBuf> {
+pub(crate) fn inside(path: &OsStr) -> Result<PathBuf> {
     let mut clean = PathBuf::new();
     for component in Path::new(path).components() {
         match component {
             Component::Normal(part) => clean.push(part),
             Component::RootDir | Component::CurDir => {}
-            _ => return Err(format!("{}: write the path as it is inside a backup, without ..", path.display())),
+            _ => return Err(format!("{}: write the path as it is inside, without ..", path.display())),
         }
     }
     Ok(clean)

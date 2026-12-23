@@ -3,7 +3,7 @@
 //! Each run is an ordinary copy with `--link-dest`, started as a child, into a folder that
 //! `keeper` prepares beside the backups and turns into `DST/DATE/` once the copy is complete.
 
-mod dates;
+pub(crate) mod dates;
 pub mod keeper;
 
 use std::ffi::{OsStr, OsString};
@@ -18,6 +18,7 @@ use crate::remote::{self, shell_quote};
 use crate::watch::Runner;
 
 pub const KEEPER: &str = "--backup-keeper";
+const FAR_END: Kind = Kind { option: KEEPER, hello: keeper::HELLO, purpose: "backups" };
 
 const HELP: &str = "usage: xs backup [options] SRC... DST
        xs backup list DST
@@ -45,7 +46,7 @@ To back up a folder called list, versions, restore or prune, write it as ./list"
 const PRESET: [&str; 4] = ["-H", "-A", "-X", "--no-fallback"];
 
 /// A message for the user, and the exit code.
-type Failure = (i32, String);
+pub(crate) type Failure = (i32, String);
 
 fn usage(text: impl Into<String>) -> Failure {
     (1, text.into())
@@ -66,6 +67,11 @@ pub fn run(args: &[OsString]) -> i32 {
         }
         _ => make(args),
     };
+    finish(result)
+}
+
+/// A command's exit code, once what went wrong is said.
+pub(crate) fn finish(result: Result<i32, Failure>) -> i32 {
     match result {
         Ok(code) => code,
         Err((code, text)) => {
@@ -77,24 +83,25 @@ pub fn run(args: &[OsString]) -> i32 {
     }
 }
 
-fn parse(args: &[OsString]) -> Result<Cli, Failure> {
+/// The options and paths of `command`, whose paths are folders here or over ssh.
+pub(crate) fn parse(command: &str, args: &[OsString]) -> Result<Cli, Failure> {
     let mut parsed = cli::parse(args.to_vec()).map_err(|text| usage(crate::with_suggestion(text)))?;
     crate::transport::load_pq_defaults(&mut parsed).map_err(|error| usage(error.to_string()))?;
     for path in &parsed.paths {
         let spec = cli::parse_remote(path);
         if cli::object_url(path) || cli::daemon_address(path) || crate::download::has_url(std::slice::from_ref(path)) || spec.iroh || spec.xsh {
-            return Err(usage(format!("backup works with folders here and over ssh (HOST:PATH), not {}", path.to_string_lossy())));
+            return Err(usage(format!("{command} works with folders here and over ssh (HOST:PATH), not {}", path.to_string_lossy())));
         }
     }
     Ok(parsed)
 }
 
-fn text(value: OsString) -> Result<String, Failure> {
+pub(crate) fn text(value: OsString) -> Result<String, Failure> {
     value.into_string().map_err(|value| usage(format!("{}: not valid text", value.to_string_lossy())))
 }
 
 /// The options among `args`, without the paths.
-fn options(args: &[OsString], cli: &Cli) -> Vec<OsString> {
+pub(crate) fn options(args: &[OsString], cli: &Cli) -> Vec<OsString> {
     let end = cli.rest_at.unwrap_or(args.len());
     args[..end].iter().enumerate().filter(|(at, _)| !cli.path_at.contains(at)).map(|(_, arg)| arg.clone()).collect()
 }
@@ -113,20 +120,27 @@ fn join(parts: &[&[u8]]) -> OsString {
     OsString::from_vec(parts.concat())
 }
 
+/// What a process beside the destination is for, and how it is started and known.
+pub(crate) struct Kind {
+    pub(crate) option: &'static str,
+    pub(crate) hello: &'static str,
+    pub(crate) purpose: &'static str,
+}
+
 /// The keeper's process and what it says.
-struct Keeper {
+pub(crate) struct Keeper {
     child: Child,
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
-    place: String,
+    pub(crate) place: String,
 }
 
 impl Keeper {
     /// Start one beside `dest` with `action` and its arguments, and hear that it is there.
-    fn open(cli: &Cli, dest: &OsStr, action: &str, rest: &[OsString]) -> Result<Keeper, Failure> {
+    pub(crate) fn open(kind: &Kind, cli: &Cli, dest: &OsStr, action: &str, rest: &[OsString]) -> Result<Keeper, Failure> {
         let spec = cli::parse_remote(dest);
         let place = if spec.remote { String::from_utf8_lossy(&spec.host).into_owned() } else { "this computer".into() };
-        let mut words = vec![OsString::from(KEEPER), action.into(), OsString::from_vec(spec.path.clone())];
+        let mut words = vec![OsString::from(kind.option), action.into(), OsString::from_vec(spec.path.clone())];
         words.extend_from_slice(rest);
         let mut command = if spec.remote {
             let mut command = remote::shell_command(cli, &spec.host).map_err(|error| usage(error.to_string()))?;
@@ -158,7 +172,7 @@ impl Keeper {
         // A login shell may print something of its own first.
         for _ in 0..1000 {
             match keeper.raw_line() {
-                Some(line) if line == keeper::HELLO.as_bytes() => return Ok(keeper),
+                Some(line) if line == kind.hello.as_bytes() => return Ok(keeper),
                 Some(_) => {}
                 None => break,
             }
@@ -167,7 +181,7 @@ impl Keeper {
         Err(match code {
             255 => (255, format!("cannot connect to {}", keeper.place)),
             127 => (127, format!("xs is not installed on {0}; `xs --install {0}` puts it there", keeper.place)),
-            _ => (code.max(1), format!("the xs on {0} is too old for backups; `xs --install {0}` updates it", keeper.place)),
+            _ => (code.max(1), format!("the xs on {0} is too old for {1}; `xs --install {0}` updates it", keeper.place, kind.purpose)),
         })
     }
 
@@ -179,7 +193,7 @@ impl Keeper {
 
     /// Its next line that is not only a sign of life, as a word and the rest. `None` when it
     /// is gone.
-    fn line(&mut self) -> Result<Option<(String, Vec<u8>)>, Failure> {
+    pub(crate) fn line(&mut self) -> Result<Option<(String, Vec<u8>)>, Failure> {
         loop {
             let Some(line) = self.raw_line() else { return Ok(None) };
             let at = line.iter().position(|&byte| byte == b' ').unwrap_or(line.len());
@@ -216,7 +230,7 @@ impl Keeper {
     }
 
     /// Close its input, which ends it, and wait for it.
-    fn end(&mut self) -> i32 {
+    pub(crate) fn end(&mut self) -> i32 {
         self.input = None;
         let _ = std::io::copy(&mut self.output, &mut std::io::sink());
         self.child.wait().ok().and_then(|status| status.code()).unwrap_or(12)
@@ -236,6 +250,7 @@ fn refuse(cli: &Cli) -> Result<(), Failure> {
         (options.alt_dest != 0, "chooses what to link to by itself, without --link-dest, --compare-dest or --copy-dest"),
         (options.inplace || options.append != 0 || options.write_devices, "does not work with --inplace, --append or --write-devices"),
         (options.del, "needs no --delete: each backup is a new folder"),
+        (cli.trash, "needs no --trash: each backup is a new folder"),
         (options.backup, "needs no -b: each backup is a new folder"),
         (options.remove_source, "does not remove what it backs up (--remove-source-files)"),
     ];
@@ -284,7 +299,7 @@ fn leave_out(cli: &Cli, sources: &[OsString], root: &Path) -> Result<Vec<OsStrin
 
 fn make(args: &[OsString]) -> Result<i32, Failure> {
     // Parsed as a run will parse it, so that what is wrong is said before anything is made.
-    let cli = parse(args)?;
+    let cli = parse("backup", args)?;
     let Some((dest, sources)) = cli.paths.split_last().filter(|(_, sources)| !sources.is_empty()) else {
         return Err(usage("backup needs what to back up and where to: xs backup [options] SRC... DST (a folder called backup is ./backup)"));
     };
@@ -303,7 +318,7 @@ fn make(args: &[OsString]) -> Result<i32, Failure> {
     // Two backups can start within a second of each other.
     let names: Vec<OsString> = (0..10).map(|later| dates::name_at(now + later).into()).collect();
     crate::signals::reconnecting();
-    let mut keeper = Keeper::open(&cli, dest, if dry_run { "peek" } else { "start" }, if dry_run { &[] } else { &names })?;
+    let mut keeper = Keeper::open(&FAR_END, &cli, dest, if dry_run { "peek" } else { "start" }, if dry_run { &[] } else { &names })?;
     let answers = keeper.answers()?;
     let root = answer(&answers, "root");
     let name = if dry_run { names[0].as_bytes().to_vec() } else { answer(&answers, "name").to_vec() };
@@ -337,7 +352,7 @@ fn make(args: &[OsString]) -> Result<i32, Failure> {
     if !keeper.done()? {
         // Its connection may have been lost during the copy, which had one of its own.
         keeper.end();
-        keeper = Keeper::open(&cli, dest, "finish", &[OsStr::from_bytes(&name).to_owned()])?;
+        keeper = Keeper::open(&FAR_END, &cli, dest, "finish", &[OsStr::from_bytes(&name).to_owned()])?;
         if !keeper.saved()? {
             return Err((12, format!("lost the connection to {} before the backup was complete. Run it again to go on from what was copied", keeper.place)));
         }
@@ -351,12 +366,12 @@ fn make(args: &[OsString]) -> Result<i32, Failure> {
 
 /// `list` and `versions`.
 fn look(action: &str, args: &[OsString]) -> Result<i32, Failure> {
-    let cli = parse(args)?;
+    let cli = parse("backup", args)?;
     let wanted = if action == "list" { 1 } else { 2 };
     if cli.paths.len() != wanted {
         return Err(usage(format!("usage: xs backup {action} DST{}", if wanted == 2 { " PATH" } else { "" })));
     }
-    print(Keeper::open(&cli, &cli.paths[0], action, &cli.paths[1..])?)
+    print(Keeper::open(&FAR_END, &cli, &cli.paths[0], action, &cli.paths[1..])?)
 }
 
 fn print(mut keeper: Keeper) -> Result<i32, Failure> {
@@ -379,14 +394,14 @@ fn prune(args: &[OsString]) -> Result<i32, Failure> {
     let before = args.len();
     args.retain(|arg| arg != "--yes");
     let yes = args.len() < before;
-    let cli = parse(&args)?;
+    let cli = parse("backup", &args)?;
     let [dest] = &cli.paths[..] else {
         return Err(usage("usage: xs backup prune --keep=daily=7,weekly=4,monthly=12 [--yes] DST"));
     };
     if yes && cli.options.dry_run {
         return Err(usage("prune takes --yes or -n, not both"));
     }
-    print(Keeper::open(&cli, dest, "prune", &[keep.into(), if yes { "yes" } else { "no" }.into()])?)
+    print(Keeper::open(&FAR_END, &cli, dest, "prune", &[keep.into(), if yes { "yes" } else { "no" }.into()])?)
 }
 
 fn restore(args: &[OsString]) -> Result<i32, Failure> {
@@ -396,7 +411,7 @@ fn restore(args: &[OsString]) -> Result<i32, Failure> {
         None => String::new(),
     };
     let to = take(&mut args, "--to")?.ok_or_else(|| usage("restore needs --to=DIR, the folder to copy into"))?;
-    let cli = parse(&args)?;
+    let cli = parse("backup", &args)?;
     refuse(&cli)?;
     let [dest, path] = &cli.paths[..] else {
         return Err(usage("usage: xs backup restore [--from=DATE] --to=DIR DST PATH (PATH as it is inside a backup, . for all of it)"));
@@ -405,7 +420,7 @@ fn restore(args: &[OsString]) -> Result<i32, Failure> {
         return Err(usage("restore copies to this computer: --to is a folder here"));
     }
     crate::signals::reconnecting();
-    let mut keeper = Keeper::open(&cli, dest, "find", &[path.clone(), from.into()])?;
+    let mut keeper = Keeper::open(&FAR_END, &cli, dest, "find", &[path.clone(), from.into()])?;
     let answers = keeper.answers()?;
     keeper.end();
     let (root, name, path) = (answer(&answers, "root"), answer(&answers, "name"), answer(&answers, "path"));
@@ -443,7 +458,7 @@ mod tests {
     #[test]
     fn options_are_told_from_paths() {
         let args = words(&["-e", "ssh -p 2", "a/", "--exclude=x", "--exclude", "y", "b", "-v", "--", "-c", "host:d"]);
-        let cli = parse(&args).unwrap();
+        let cli = parse("backup", &args).unwrap();
         assert_eq!(cli.paths, words(&["a/", "b", "-c", "host:d"]));
         assert_eq!(options(&args, &cli), words(&["-e", "ssh -p 2", "--exclude=x", "--exclude", "y", "-v"]));
     }
