@@ -41,6 +41,9 @@ fn other_build(dir: &Path) -> PathBuf {
     let path = dir.join("xs-other");
     fs::write(&path, bytes).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    // macOS kills a program whose signature does not match its bytes.
+    #[cfg(target_os = "macos")]
+    assert!(Command::new("codesign").args(["--force", "--sign", "-"]).arg(&path).output().unwrap().status.success());
     assert_eq!(git_field(&version_line(&path)), other);
     path
 }

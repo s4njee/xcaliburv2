@@ -30,6 +30,9 @@ pub(crate) mod flag {
     pub const DIRECT: u32 = 1 << 10;
     /// The archive stores its uncompressed size.
     pub const SIZE: u32 = 1 << 11;
+    #[cfg(feature = "libarchive")]
+    pub const PROTECTED_7Z: u32 = 1 << 12;
+    pub const WEAK_ZIP_CRYPTO: u32 = 1 << 13;
     /// Bits 16..20: which of `seconds` hold a time.
     pub const TIME: u32 = 1 << 16;
 }

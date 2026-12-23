@@ -1307,13 +1307,34 @@ async fn hold(spec: Spec) -> Result<()> {
             }
         }
     };
-    let keep = Duration::from_secs(spec.keep_secs);
-    let reason = tokio::select! {
-        () = accept => unreachable!("the session socket never stops"),
-        reason = session.finished(keep) => reason,
-        _ = terminate.recv() => "stopped by the system",
-    };
     let mut record = record;
+    let finish = |record: &mut serde_json::Value| -> Result<()> {
+        let exit = session.state.lock().unwrap().exit.clone();
+        record["exit"] = serde_json::to_value(exit)?;
+        record["seconds"] = now().saturating_sub(session.started).into();
+        log.append("end", record);
+        Ok(())
+    };
+    let keep = Duration::from_secs(spec.keep_secs);
+    let finished = session.finished(keep);
+    tokio::pin!(accept, finished);
+    let mut recorded = false;
+    let reason = loop {
+        tokio::select! {
+            () = &mut accept => unreachable!("the session socket never stops"),
+            reason = &mut finished => break reason,
+            _ = terminate.recv() => break "stopped by the system",
+            // Its client may be gone, and then the session waits long for one that wants the result.
+            // The program has ended all the same.
+            () = session.until(|state| state.drained), if !recorded => {
+                finish(&mut record)?;
+                recorded = true;
+            }
+        }
+    };
+    if recorded {
+        return Ok(());
+    }
     if session.state.lock().unwrap().exit.is_none() {
         // As when a terminal's line drops. A stopped program must run to notice.
         session.signal(Signal::SIGHUP);
@@ -1329,11 +1350,7 @@ async fn hold(spec: Spec) -> Result<()> {
         .await;
         record["reason"] = reason.into();
     }
-    let exit = session.state.lock().unwrap().exit.clone();
-    record["exit"] = serde_json::to_value(exit)?;
-    record["seconds"] = now().saturating_sub(session.started).into();
-    log.append("end", &record);
-    Ok(())
+    finish(&mut record)
 }
 
 impl Session {

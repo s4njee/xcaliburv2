@@ -1,8 +1,8 @@
-[existing member] exit 1
+[existing member] exit 6
 xc: p/a.txt: Cannot open: File exists
 xc: hint: Use --overwrite to replace existing files, --skip-existing to keep them, or -C another/dir to extract elsewhere.
 
-[plain text] exit 1
+[plain text] exit 4
 xc: loose.txt is UTF-8 text, not an archive
 xc: hint: Give xc a tar, ZIP, 7z, or RAR archive. For a raw compressed stream, use xc decompress INPUT.
 
@@ -20,7 +20,7 @@ xc: hint: Give xc a tar, ZIP, 7z, or RAR archive. For a raw compressed stream, u
 
 [extract one member] exit 0
 
-[cat by basename] exit 1
+[cat by basename] exit 3
 xc: p.tar.gz: no member named a.txt
 xc: hint: Did you mean `p/a.txt`? Use xc list to see all member names.
 
@@ -28,7 +28,7 @@ xc: hint: Did you mean `p/a.txt`? Use xc list to see all member names.
 
 [JSON listing] exit 0
 
-[ZIP level] exit 1
+[ZIP level] exit 2
 xc: invalid compression level 30 for ZIP
 xc: hint: ZIP accepts --level 0 to 9 (default 6). Omit --level for the default. Try --level 1 for speed or --level 9 for size.
 
@@ -40,15 +40,15 @@ Extracting p.tar.gz: scanning.
 
 [create help] exit 0
 
-[unknown archive suffix] exit 1
+[unknown archive suffix] exit 2
 xc: ./p.unknown: unknown archive suffix
 xc: hint: Use --format or one of these suffixes: .tar, .tar.gz (.tgz), .tar.bz2 (.tbz, .tbz2), .tar.bz3 (.tbz3), .tar.xz (.txz), .tar.zst (.tar.zstd, .tzst), .zip, .7z, .rar.
 
-[unknown compression suffix] exit 1
+[unknown compression suffix] exit 2
 xc: ./s.unknown: unknown compression suffix
 xc: hint: Use --format or one of these suffixes: .gz (.tgz), .bz2 (.tbz, .tbz2), .bz3 (.tbz3), .xz (.txz), .zst (.zstd, .tzst).
 
-[tar level] exit 1
+[tar level] exit 2
 xc: invalid compression level 30 for tar.zst
 xc: hint: tar.zst accepts --level 0 to 22 (default 3). Omit --level for the default. For fast tar compression use --format tar.zst --level 3, or --format tar.zst --level 19 for a smaller archive.
 
