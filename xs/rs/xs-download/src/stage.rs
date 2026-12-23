@@ -1,4 +1,5 @@
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
@@ -46,12 +47,19 @@ pub(crate) fn check_destination(path: &Path, overwrite: bool) -> io::Result<()> 
     }
 }
 
-pub(crate) fn atomic_record(dir: &Path, path: &Path, data: &[u8]) -> io::Result<()> {
+fn atomic_record(dir: &Path, path: &Path, data: &[u8]) -> io::Result<()> {
     let mut temp = tempfile::Builder::new().prefix(".record-").tempfile_in(dir)?;
     temp.write_all(data)?;
     temp.as_file().sync_all()?;
     temp.persist(path)?;
     Ok(())
+}
+
+/// The first `pos` bytes of the piece that starts at `first`, and their hash.
+pub(crate) struct Range {
+    pub first: u64,
+    pub pos: u64,
+    pub hash: [u64; 2],
 }
 
 pub(crate) struct Stage {
@@ -60,11 +68,47 @@ pub(crate) struct Stage {
     pub payload: File,
 }
 
+/// The private folder that holds the partial file for `dest`.
+fn stage_dir(dest: &Path) -> io::Result<PathBuf> {
+    let name = dest.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing output filename"))?;
+    let hash = Sha256::digest(name.as_bytes());
+    Ok(parent(dest).join(format!(".xs-download-{:x}.part", hash)))
+}
+
+/// The bytes an earlier run saved of the file for `dest`, which the next run checks and keeps.
+/// `None` when there is no partial file, or none that can resume.
+pub fn saved(dest: &Path) -> Option<u64> {
+    let dir = stage_dir(dest).ok()?;
+    fs::symlink_metadata(dir.join("identity")).ok()?;
+    let mut bytes = 0u64;
+    for entry in fs::read_dir(&dir).ok()?.flatten() {
+        if entry.file_name().as_bytes().starts_with(b"range-") {
+            let record = fs::read_to_string(entry.path()).ok()?;
+            bytes = bytes.saturating_add(record.split_whitespace().next()?.parse().ok()?);
+        }
+    }
+    Some(bytes)
+}
+
+/// Deletes the partial file for `dest`, if there is one. Fails while a download is writing it.
+pub fn discard(dest: &Path) -> io::Result<()> {
+    let dir = stage_dir(dest)?;
+    match fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        Ok(_) => {}
+    }
+    Stage::open(dest)?.clean();
+    match fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::other("could not delete the partial download")),
+    }
+}
+
 impl Stage {
     pub fn open(dest: &Path) -> io::Result<Self> {
-        let name = dest.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing output filename"))?;
-        let hash = Sha256::digest(name.as_bytes());
-        let dir = parent(dest).join(format!(".xs-download-{:x}.part", hash));
+        let dir = stage_dir(dest)?;
         match fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -117,10 +161,20 @@ impl Stage {
     }
 
     /// Records the pieces, as each one's start and length in id order, once they are no longer
-    /// the even ones every run of this file starts from.
-    pub fn save_layout(&self, pieces: &[(u64, u64)]) -> io::Result<()> {
-        let text: String = pieces.iter().map(|(first, len)| format!("{first} {len}\n")).collect();
-        atomic_record(&self.dir, &self.dir.join("layout"), text.as_bytes())?;
+    /// the even ones every run of this file starts from, and how much of which piece is written.
+    pub fn save(&self, layout: Option<&[(u64, u64)]>, ranges: &BTreeMap<usize, Range>) -> io::Result<()> {
+        if !ranges.is_empty() {
+            // The bytes first: a record must not outlive them.
+            self.payload.sync_data()?;
+        }
+        if let Some(pieces) = layout {
+            let text: String = pieces.iter().map(|(first, len)| format!("{first} {len}\n")).collect();
+            atomic_record(&self.dir, &self.dir.join("layout"), text.as_bytes())?;
+        }
+        for (id, Range { first, pos, hash: [low, high] }) in ranges {
+            let text = format!("{pos} {low} {high} {first}\n");
+            atomic_record(&self.dir, &self.dir.join(format!("range-{id}")), text.as_bytes())?;
+        }
         self.lock.sync_all()
     }
 
@@ -229,13 +283,6 @@ pub(crate) fn resume_prefix(stage: &Stage, id: usize, first: u64, len: u64) -> i
     }
 }
 
-pub(crate) fn checkpoint(stage: &Stage, id: usize, first: u64, pos: u64, sum: &PrefixHash) -> io::Result<()> {
-    let [low, high] = sum.digest();
-    stage.payload.sync_data()?;
-    atomic_record(&stage.dir, &stage.dir.join(format!("range-{id}")), format!("{pos} {low} {high} {first}\n").as_bytes())?;
-    stage.lock.sync_all()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,7 +309,7 @@ mod tests {
         let mut sum = PrefixHash::new();
         sum.update(&[0; 10]);
         let held = |first| resume_prefix(&stage, 0, first, 50).unwrap().0;
-        checkpoint(&stage, 0, 50, 10, &sum).unwrap();
+        stage.save(None, &BTreeMap::from([(0, Range { first: 50, pos: 10, hash: sum.digest() })])).unwrap();
         assert_eq!(held(50), 10);
         // The bytes at 0 are the same zeros, but nobody has fetched them.
         assert_eq!(held(0), 0);

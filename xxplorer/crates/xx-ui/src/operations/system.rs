@@ -21,6 +21,8 @@ pub(super) struct System {
     files: HashMap<usize, Vec<FileProgress>>,
     /// What the Dock shows: the percentage and the number of jobs.
     dock: (Option<u8>, usize),
+    /// The downloads running, and the part of them that is done.
+    pub(super) downloads: (usize, Option<f64>),
 }
 
 /// What the jobs add up to, worked out apart from the system calls so it can be tested.
@@ -34,7 +36,10 @@ pub(super) struct Summary {
     pub fraction: Option<f64>,
 }
 
-pub(super) fn summary(jobs: &BTreeMap<usize, Card>) -> Summary {
+pub(super) fn summary(
+    jobs: &BTreeMap<usize, Card>,
+    (downloads, downloaded): (usize, Option<f64>),
+) -> Summary {
     let mut count = 0;
     let mut busy = None;
     let mut fractions = Vec::new();
@@ -51,8 +56,13 @@ pub(super) fn summary(jobs: &BTreeMap<usize, Card>) -> Summary {
         }
         fractions.extend(progress.fraction().map(f64::from));
     }
+    if downloads > 0 {
+        // Together they count as one job in the mean, as the toolbar's ring shows them.
+        busy = busy.or(Some("Downloading"));
+        fractions.extend(downloaded);
+    }
     Summary {
-        jobs: count,
+        jobs: count + downloads,
         busy,
         fraction: (!fractions.is_empty())
             .then(|| fractions.iter().sum::<f64>() / fractions.len() as f64),
@@ -61,7 +71,7 @@ pub(super) fn summary(jobs: &BTreeMap<usize, Card>) -> Summary {
 
 impl System {
     pub(super) fn sync(&mut self, jobs: &BTreeMap<usize, Card>) {
-        let summary = summary(jobs);
+        let summary = summary(jobs, self.downloads);
         xx_sys::quit::set_busy(summary.jobs > 0);
         match (summary.busy, &self.activity) {
             (Some(what), None) => {
@@ -144,7 +154,7 @@ mod tests {
     fn running_jobs_keep_the_mac_awake_and_paused_ones_do_not() {
         let mut jobs = BTreeMap::new();
         assert_eq!(
-            summary(&jobs),
+            summary(&jobs, (0, None)),
             Summary {
                 jobs: 0,
                 busy: None,
@@ -152,14 +162,18 @@ mod tests {
             }
         );
         jobs.insert(1, card(true, 100, 50));
-        let paused = summary(&jobs);
+        let paused = summary(&jobs, (0, None));
         assert_eq!((paused.jobs, paused.busy), (1, None));
         jobs.insert(2, card(false, 100, 100));
-        let both = summary(&jobs);
+        let both = summary(&jobs, (0, None));
         assert_eq!(both.jobs, 2);
         assert_eq!(both.busy, Some("Copying"));
         assert!((both.fraction.unwrap() - 0.75).abs() < 1e-6);
         jobs.get_mut(&2).unwrap().state = State::Complete("Copied".into());
-        assert_eq!(summary(&jobs).jobs, 1);
+        assert_eq!(summary(&jobs, (0, None)).jobs, 1);
+        // Downloads count, and keep the Mac awake beside a paused job.
+        let with = summary(&jobs, (2, Some(0.25)));
+        assert_eq!((with.jobs, with.busy), (3, Some("Downloading")));
+        assert!((with.fraction.unwrap() - 0.375).abs() < 1e-6);
     }
 }

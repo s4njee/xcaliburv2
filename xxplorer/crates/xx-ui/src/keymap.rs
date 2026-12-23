@@ -18,6 +18,7 @@ pub(crate) fn built_in() -> Vec<KeyBinding> {
         .chain(crate::workspace::key_bindings())
         .chain(crate::diskusage::key_bindings())
         .chain(crate::palette::key_bindings())
+        .chain(crate::downloads::key_bindings())
         .collect()
 }
 
@@ -199,6 +200,7 @@ const MENU_ACTIONS: &[(&str, &str)] = &[
     ("zoom-out", "ZoomOut"),
     ("zoom-reset", "ZoomReset"),
     ("split-view", "ToggleSplit"),
+    ("downloads", "ShowDownloads"),
     ("new-window", "NewWindow"),
     ("analyze-disk-usage", "AnalyzeDiskUsage"),
     ("hidden", "ToggleHidden"),

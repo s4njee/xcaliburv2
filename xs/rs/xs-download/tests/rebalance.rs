@@ -87,6 +87,8 @@ impl Drop for Server {
 }
 
 fn serve(mut connection: TcpStream, state: &State, stop: &AtomicBool) {
+    // On a Mac an accepted socket is non-blocking, as its listener is.
+    connection.set_nonblocking(false).unwrap();
     connection.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     connection.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut reader = BufReader::new(&mut connection);

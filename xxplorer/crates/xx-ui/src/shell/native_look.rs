@@ -167,8 +167,9 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("a");
         std::fs::write(&file, "x").unwrap();
-        let mut e = xx_core::fs::stat_entry(&file).unwrap();
-        let mut is = |mime: &str, drawn: Option<(bool, Option<&Special>)>| {
+        let entry = xx_core::fs::stat_entry(&file).unwrap();
+        let is = |mime: &str, drawn: Option<(bool, Option<&Special>)>| {
+            let mut e = entry.clone();
             e.mime = Some(mime.into());
             wanted(&e, drawn, true)
         };
@@ -184,6 +185,7 @@ mod tests {
         }
         assert!(!is("image/png", Some((false, None))));
         // S19: with play_media off, ours, which doesn't play.
+        let mut e = entry.clone();
         e.mime = Some("video/mp4".into());
         assert!(!wanted(&e, None, false));
         e.mime = Some("audio/mpeg".into());

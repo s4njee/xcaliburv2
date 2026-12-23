@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt, symlink};
@@ -58,7 +58,7 @@ struct Kept {
     flags: u32,
     /// The item's own rules.
     rules: Vec<Rule>,
-    attributes: String,
+    attributes: BTreeMap<String, String>,
 }
 
 fn kept(root: &Path) -> BTreeMap<PathBuf, Kept> {
@@ -78,12 +78,7 @@ fn kept(root: &Path) -> BTreeMap<PathBuf, Kept> {
                 modified: (meta.mtime(), meta.mtime_nsec()),
                 flags: meta.st_flags() & KEPT,
                 rules: rules(&file, false),
-                attributes: String::from_utf8(attributes.stdout)
-                    .unwrap()
-                    .split("com.apple.provenance")
-                    .next()
-                    .unwrap()
-                    .to_owned(),
+                attributes: attributes_in(&String::from_utf8(attributes.stdout).unwrap()),
             },
         );
         if meta.is_dir() {
@@ -94,6 +89,26 @@ fn kept(root: &Path) -> BTreeMap<PathBuf, Kept> {
     }
     let mut all = BTreeMap::new();
     visit(root, root, &mut all);
+    all
+}
+
+/// Each attribute `xattr -lx` printed with its bytes, but not the one macOS adds by itself.
+fn attributes_in(listing: &str) -> BTreeMap<String, String> {
+    let mut all = BTreeMap::new();
+    let mut name = String::new();
+    for line in listing.lines() {
+        // Rows of bytes start with their offset: 00000010  6B 65 …
+        let offset = line.split(' ').next().unwrap_or_default();
+        if offset.len() == 8 && offset.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            all.entry(name.clone())
+                .or_insert_with(String::new)
+                .push_str(line);
+        } else if let Some(header) = line.strip_suffix(':') {
+            name = header.to_owned();
+            all.insert(name.clone(), String::new());
+        }
+    }
+    all.remove("com.apple.provenance");
     all
 }
 
@@ -137,6 +152,14 @@ impl Fixture {
             jobs: at("jobs"),
             root,
         }
+    }
+
+    /// What this test put in the Trash. The Trash of every mounted disk is listed, and other
+    /// tests have disks mounted meanwhile.
+    fn trashed(&self, trash: &Trash) -> Vec<crate::TrashEntry> {
+        let mut entries = trash.entries().unwrap();
+        entries.retain(|entry| entry.path.starts_with(self.root.path()));
+        entries
     }
 
     /// A folder with one of everything, which is itself hidden, locked and undeletable.
@@ -615,7 +638,7 @@ fn undo_trashes_a_locked_copy_even_when_interrupted() {
     with(CRASH_AFTER_UNSEAL, || history.undo(&trash).unwrap_err());
     assert_eq!(history.undo(&trash).unwrap(), Some(1));
     assert!(!f.dst.join("tree").exists());
-    assert_eq!(trash.entries().unwrap().len(), 1);
+    assert_eq!(f.trashed(&trash).len(), 1);
     assert_eq!(kept(&tree), before, "the original stays locked");
 }
 
@@ -660,13 +683,22 @@ impl Volume {
         let image = folder.join(format!("{format}.dmg"));
         let mount = folder.join(format!("volume {format}"));
         fs::create_dir(&mount).unwrap();
-        tool(
-            "hdiutil",
-            &[
-                "create", "-quiet", "-size", "40m", "-fs", format, "-volname", "xxtest",
-            ],
-            &image,
-        );
+        // Now and then a busy Mac fails to make one.
+        for attempt in 1.. {
+            let output = Command::new("hdiutil")
+                .args([
+                    "create", "-size", "40m", "-fs", format, "-volname", "xxtest",
+                ])
+                .args(["-ov".as_ref(), image.as_os_str()])
+                .output()
+                .unwrap();
+            if output.status.success() {
+                break;
+            }
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(attempt < 5, "no {format} disk image: {error}");
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
         Self::attach(&image, mount)
     }
 
@@ -713,6 +745,176 @@ fn a_move_to_another_volume_keeps_everything_and_removes_the_source() {
     assert_eq!(kept(&tree), before);
     assert!(!f.dst.join("tree").exists());
     f.assert_no_stage();
+}
+
+/// What of `source` a copy at `copy` doesn't have. Formats keep dates to the second at best.
+fn losses(source: &Path, copy: &Path) -> BTreeSet<(PathBuf, String)> {
+    let near = |a: (i64, i64), b: (i64, i64)| (a.0 - b.0).abs() <= 1;
+    let copied = kept(copy);
+    let mut lost = BTreeSet::new();
+    for (path, item) in kept(source) {
+        let mut lose = |what: &str| lost.insert((path.clone(), what.to_owned()));
+        let Some(new) = copied.get(&path) else {
+            lose("item");
+            continue;
+        };
+        let from = source.join(&path);
+        if from.is_symlink() {
+            if fs::read_link(&from).ok() != fs::read_link(copy.join(&path)).ok() {
+                lose("target");
+            }
+        } else if from.is_file() && fs::read(&from).unwrap() != fs::read(copy.join(&path)).unwrap()
+        {
+            lose("data");
+        }
+        if item.mode != new.mode {
+            lose("mode");
+        }
+        if !near(item.created, new.created) {
+            lose("created");
+        }
+        if !near(item.modified, new.modified) {
+            lose("modified");
+        }
+        if item.flags != new.flags {
+            lose("flags");
+        }
+        if item.rules != new.rules {
+            lose("rules");
+        }
+        for (name, value) in &item.attributes {
+            if new.attributes.get(name) != Some(value) {
+                lose(name);
+            }
+        }
+    }
+    lost
+}
+
+/// MAC-T2: every kind of metadata, after each operation and on each format, against `cp -Rp`.
+#[test]
+fn no_operation_loses_metadata_that_cp_keeps() {
+    for format in ["APFS", "Case-sensitive APFS", "HFS+", "ExFAT"] {
+        let mut f = Fixture::new();
+        let volume = Volume::new(&f, format);
+        let tree = f.tree();
+        let rich = tree.join("rich");
+        fs::write(&rich, "rich").unwrap();
+        fs::write(rich.join("..namedfork/rsrc"), "a resource fork").unwrap();
+        let info = "54455854747478740000".to_owned() + &"0".repeat(44);
+        let large = "5A".repeat(20_000);
+        for (name, hex) in [
+            ("com.apple.FinderInfo", info.as_str()),
+            ("com.apple.metadata:_kMDItemUserTags", "62706C697374"),
+            ("user.large", &large),
+        ] {
+            tool("xattr", &["-wx", name, hex], &rich);
+        }
+        let quarantine = "0083;5f000000;Safari;";
+        tool("xattr", &["-w", "com.apple.quarantine", quarantine], &rich);
+        tool(
+            "xattr",
+            &["-s", "-w", "user.note", "link"],
+            &tree.join("hidden"),
+        );
+        tool("chmod", &["+a", "user:_www allow read"], &rich);
+        fs::write(tree.join("program"), "#!/bin/sh").unwrap();
+        fs::set_permissions(tree.join("program"), fs::Permissions::from_mode(0o751)).unwrap();
+        fs::write(tree.join("empty"), "").unwrap();
+        age(&rich);
+        age(&tree);
+        let exfat = format == "ExFAT";
+        if exfat {
+            for name in ["link", "denied"] {
+                unseal(&open(&tree.join(name))).unwrap();
+                fs::remove_file(tree.join(name)).unwrap(); // exFAT has no links
+            }
+        }
+        let place = |name: &str| {
+            let folder = volume.0.join(name);
+            fs::create_dir(&folder).unwrap();
+            folder
+        };
+
+        // cp may complain about what the format can't hold. What it did copy counts.
+        let reference = place("cp").join("tree");
+        let _ = Command::new("cp")
+            .arg("-Rp")
+            .args([&tree, &reference])
+            .output()
+            .unwrap();
+        let allowed = losses(&tree, &reference);
+        let check = |what: &str, copy: &Path| {
+            let lost = losses(&tree, copy);
+            let more: Vec<_> = lost.difference(&allowed).collect();
+            assert!(more.is_empty(), "{format}, {what}: {more:?}");
+            if !exfat {
+                assert!(lost.is_empty(), "{format}, {what}: {lost:?}");
+            }
+        };
+        let report = |outcome: &JobOutcome| {
+            assert!(outcome.errors.is_empty(), "{format}: {:?}", outcome.errors);
+            if exfat {
+                assert!(outcome.permissions_dropped);
+                assert!(outcome.metadata_dropped.contains(&"access lists"));
+            } else {
+                clean(outcome);
+            }
+        };
+
+        f.dst = place("copy");
+        report(&f.job(&tree, Transfer::Copy).run(quiet).unwrap());
+        check("copy", &f.dst.join("tree"));
+
+        f.dst = place("resumed");
+        let mut job = f.job(&tree, Transfer::Copy);
+        job.run(|progress| match progress {
+            JobProgress::Ready { .. } => Err(crashed()),
+            _ => Ok(()),
+        })
+        .unwrap_err();
+        drop(job);
+        report(&f.resume());
+        check("resumed copy", &f.dst.join("tree"));
+
+        // From the volume to itself: nothing more is lost.
+        let there = f.dst.join("tree");
+        f.dst = place("within");
+        let outcome = f.job(&there, Transfer::Copy).run(quiet).unwrap();
+        assert!(outcome.errors.is_empty(), "{format}: {:?}", outcome.errors);
+        check("copy within the volume", &f.dst.join("tree"));
+
+        f.dst = place("replaced");
+        let old = f.dst.join(rich.file_name().unwrap());
+        fs::write(&old, "old").unwrap();
+        let mut job = f.job(&rich, Transfer::Copy);
+        overwrite(&mut job);
+        report(&job.run(quiet).unwrap());
+        drop(job);
+        let lost = losses(&rich, &old);
+        let named = Path::new(rich.file_name().unwrap());
+        assert!(
+            lost.iter()
+                .all(|(_, what)| allowed.contains(&(named.to_owned(), what.clone()))),
+            "{format}, replacing: {lost:?}"
+        );
+
+        f.dst = place("moved");
+        let before = kept(&tree);
+        report(&f.job(&tree, Transfer::Move).run(quiet).unwrap());
+        assert!(!tree.exists());
+        f.assert_no_stage();
+        if exfat {
+            continue;
+        }
+        let trash = Trash::new(&f.root.path().join("data"));
+        assert_eq!(UndoHistory::new(&f.jobs).undo(&trash).unwrap(), Some(1));
+        if format != "HFS+" {
+            assert_eq!(kept(&tree), before, "{format}, move and undo");
+        }
+        check("the other copies still match after undo", &there);
+        f.assert_no_stage();
+    }
 }
 
 #[test]
@@ -992,30 +1194,30 @@ fn a_locked_item_is_trashed_restored_and_deleted_only_after_asking() {
     assert_eq!(count, 0);
     assert!(errors[0].is::<crate::Locked>());
     assert_eq!(kept(&source), before);
-    assert!(trash.entries().unwrap().is_empty());
+    assert!(f.trashed(&trash).is_empty());
 
     let agreed = trash.clone().unlocking();
     let (count, errors) = history.trash(&agreed, std::slice::from_ref(&source));
     assert!(count == 1 && errors.is_empty(), "{errors:?}");
     assert!(!source.exists());
-    let entry = trash.entries().unwrap().remove(0);
+    let entry = f.trashed(&trash).remove(0);
     assert_eq!(kept(&entry.path), before, "still locked in the Trash");
     assert_eq!(history.undo(&trash).unwrap(), Some(1));
     assert_eq!(kept(&source), before);
 
     agreed.put(&source).unwrap();
-    let entry = trash.entries().unwrap().remove(0);
+    let entry = f.trashed(&trash).remove(0);
     trash.restore(&entry).unwrap();
     assert_eq!(kept(&source), before);
 
     // Something else took its place: it stays locked in the Trash.
     agreed.put(&source).unwrap();
     fs::write(&source, "another").unwrap();
-    let entry = trash.entries().unwrap().remove(0);
+    let entry = f.trashed(&trash).remove(0);
     trash.restore(&entry).unwrap_err();
     assert_eq!(kept(&entry.path), before);
 
-    let entry = trash.entries().unwrap().remove(0);
+    let entry = f.trashed(&trash).remove(0);
     assert_eq!(trash.locked(std::slice::from_ref(&entry)), 1);
     assert!(trash.delete(&entry).unwrap_err().is::<crate::Locked>());
     assert!(entry.path.exists());
@@ -1032,7 +1234,7 @@ fn an_interrupted_trash_loses_at_most_the_lock() {
     assert_eq!(fs::read(&source).unwrap(), b"locked");
     let stored = with(CRASH_BEFORE_RELOCK, || trash.put(&source)).unwrap();
     assert_eq!(fs::read(stored).unwrap(), b"locked");
-    assert_eq!(trash.entries().unwrap().len(), 1);
+    assert_eq!(f.trashed(&trash).len(), 1);
 }
 
 #[test]
@@ -1108,7 +1310,7 @@ fn an_access_rule_is_explained_and_never_removed() {
         assert!(text.contains("“denied” has an access rule"), "{text}");
     }
     assert_eq!(kept(&source), before);
-    assert!(trash.entries().unwrap().is_empty());
+    assert!(f.trashed(&trash).is_empty());
 }
 
 // The system's Trash. Each test has its own volume, whose Trash is on that volume, so nothing
@@ -1260,7 +1462,8 @@ fn an_interrupted_move_to_the_system_trash_is_found_again() {
             let file = f.src.join("file.txt");
             // Take the name, so that macOS picks one the journal didn't expect.
             fs::write(&file, "other").unwrap();
-            trash.put(&file).unwrap();
+            let put = trash.put(&file);
+            put.unwrap_or_else(|e| panic!("{format} {contents:?}: {e:#}"));
             fs::write(&file, contents).unwrap();
             let history = UndoHistory::new(&f.jobs);
             let snapshot = crate::TrashSnapshot::file(&file).unwrap();
@@ -1279,6 +1482,25 @@ fn an_interrupted_move_to_the_system_trash_is_found_again() {
             assert_eq!(trash.entries().unwrap().len(), 1);
         }
     }
+}
+
+#[test]
+fn a_refused_move_to_the_system_trash_says_what_changed() {
+    let _turn = TRASH.lock().unwrap_or_else(|err| err.into_inner());
+    let (f, _volume, trash) = on_volume("APFS");
+    let file = f.src.join("file");
+    fs::write(&file, "x").unwrap();
+    let source = crate::tree::PinnedDir::resolve(&f.src).unwrap();
+    let name = OsStr::new("file");
+    let stamp = source.open().unwrap().stamp(name).unwrap().unwrap();
+    let refused = trash.put_checked(&source, name, stamp, |_, _, _| {
+        fs::write(&file, "longer")?;
+        Ok(())
+    });
+    let error = format!("{:#}", refused.err().unwrap());
+    assert!(error.contains("Trash: different size"), "{error}");
+    assert_eq!(fs::read(&file).unwrap(), b"longer");
+    assert!(trash.entries().unwrap().is_empty());
 }
 
 #[test]
@@ -1662,7 +1884,10 @@ fn a_copy_can_leave_attribute_files_out_where_the_disk_needs_them() {
     };
     let copied = copy(&volume.0);
     assert_eq!(names(&volume.0), ["tree"]);
-    assert_eq!(names(&copied), ["._old", "broken", "inner", "noted", "old"]);
+    let mut found = names(&copied);
+    // macOS 15 stores the fork that is no fork, and later versions refuse it.
+    found.retain(|name| name != "._broken");
+    assert_eq!(found, ["._old", "broken", "inner", "noted", "old"]);
     let mut value = [0; 400];
     let size = rustix::fs::getxattr(copied.join("old"), fork, &mut value).unwrap();
     assert_eq!(value[..size], content);

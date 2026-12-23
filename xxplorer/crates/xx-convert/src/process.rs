@@ -74,22 +74,24 @@ pub(crate) fn supervise_io(
     mut on_line: impl FnMut(&str) -> bool,
 ) -> Result<Capture> {
     control.check()?;
+    command.process_group(0);
+    // Not on a Mac: with a hook, `spawn` waits until the program has started, by reading a pipe
+    // to its end. macOS can't open a pipe that other programs don't inherit in one step, so an
+    // encoder started at that moment could hold it, and `spawn` hung until that encoder ended,
+    // deaf to pause and cancel (**measured**). Without a hook there is no pipe.
+    #[cfg(target_os = "linux")]
     // SAFETY: the child hook calls only async-signal-safe system functions.
     unsafe {
-        #[cfg(target_os = "linux")]
         let parent = libc::getpid();
-        command.process_group(0).pre_exec(move || {
-            #[cfg(target_os = "linux")]
+        command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            #[cfg(target_os = "linux")]
             if libc::getppid() != parent {
                 return Err(io::Error::from_raw_os_error(libc::ESRCH));
             }
             if low_priority {
                 libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-                #[cfg(target_os = "linux")]
                 libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
             }
             Ok(())
@@ -108,6 +110,11 @@ pub(crate) fn supervise_io(
                 )
             })?,
     );
+    #[cfg(not(target_os = "linux"))]
+    if low_priority {
+        // SAFETY: takes plain integers; the child isn't reaped yet, so the number is still its.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, child.0.id(), 10) };
+    }
     let mut stdout = child.0.stdout.take();
     let mut stderr = child.0.stderr.take().expect("piped stderr");
     if let Some(pipe) = &stdout {
@@ -238,6 +245,48 @@ fn drain(reader: &mut impl Read, mut take: impl FnMut(&[u8])) -> io::Result<bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Of programs started at the same moment, each stops when it alone is cancelled.
+    #[test]
+    fn programs_started_together_stop_one_by_one() {
+        for _ in 0..30 {
+            let controls: [JobControl; 8] = Default::default();
+            let together = std::sync::Barrier::new(controls.len());
+            std::thread::scope(|scope| {
+                let programs = controls.each_ref().map(|control| {
+                    scope.spawn(|| {
+                        together.wait();
+                        let limit = Deadline::Wall(Duration::from_secs(60));
+                        let mut command = Command::new("sleep");
+                        supervise(command.arg("8"), control, limit, true, |_| false)
+                            .map(|_| ())
+                            .unwrap_err();
+                    })
+                });
+                std::thread::sleep(Duration::from_millis(100));
+                for (control, program) in controls.iter().zip(programs) {
+                    let cancelled = Instant::now();
+                    control.cancel();
+                    program.join().unwrap();
+                    assert!(cancelled.elapsed() < Duration::from_secs(5));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_background_program_has_a_lower_priority() {
+        let mut nice = String::new();
+        let limit = Deadline::Wall(Duration::from_secs(30));
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 0.3; ps -o nice= -p $$"]);
+        supervise(&mut command, &JobControl::default(), limit, true, |line| {
+            line.trim().clone_into(&mut nice);
+            false
+        })
+        .unwrap();
+        assert!(nice.parse::<i32>().unwrap() >= 10, "{nice}");
+    }
 
     #[test]
     fn consumes_packet_rows_faster_than_the_control_poll_interval_and_keeps_the_trailer() {

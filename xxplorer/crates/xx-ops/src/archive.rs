@@ -1096,7 +1096,8 @@ pub fn extract_placed(
 /// members… Found by reading the start of the first member with data, before anything is
 /// staged; in a zip, where each member has its own method, the start of every member (7-Zip
 /// stores small files even with `-mm=Deflate64`). A password it needs (but can decrypt) isn't a
-/// reason: the normal path asks for it.
+/// reason: the normal path asks for it. If that password is wrong and the archive needs 7-Zip
+/// too, the password is what the user hears about.
 fn needs_external(
     source: &Source,
     file: &mut File,
@@ -1113,10 +1114,14 @@ fn needs_external(
         }
     };
     let mut buffer = [0; 512];
+    let mut wrong = false;
     loop {
         let header = match reader.next_header() {
             Ok(Some(h)) => h,
             Ok(None) => return Ok(None),
+            Err(xx_archive::Error::Unsupported(_)) if wrong => {
+                return Err(xx_archive::Error::WrongPassword.into());
+            }
             Err(xx_archive::Error::Unsupported(m)) => return Ok(Some(m)),
             Err(_) => return Ok(None),
         };
@@ -1126,6 +1131,7 @@ fn needs_external(
         match reader.read(&mut buffer) {
             Err(xx_archive::Error::Unsupported(m)) => return Ok(Some(m)),
             Ok(_) if every_member => {}
+            Err(xx_archive::Error::WrongPassword) if every_member => wrong = true,
             _ => return Ok(None),
         }
     }

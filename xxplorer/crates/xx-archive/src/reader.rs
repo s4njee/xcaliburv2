@@ -327,6 +327,10 @@ impl Reader {
             } else {
                 Error::PasswordRequired
             }
+        } else if !self.password_given && lower.contains("link entry (99:") {
+            // A symlink in an AES-encrypted zip, whose target libarchive never decrypts. It
+            // doesn't ask for the password either, which 7-Zip will need.
+            Error::PasswordRequired
         } else if lower.contains("encrypt")
             || lower.contains("not supported")
             || lower.contains("unsupported")

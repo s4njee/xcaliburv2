@@ -21,9 +21,10 @@ use mkit::select::{OptionItem, Select, ValueChanged as SelectChanged};
 use mkit::slider::Slider;
 use mkit::switch::Switch;
 use xx_core::config::{
-    Accent, ArchivePrefs, BackgroundTint, BadgeStyle, Click, ConsoleDetail, Corners,
-    DiskUsagePrefs, DuColours, DuHidden, DuSize, ExternalTools, ExtractHere, GeneralPrefs,
-    OpenArchives, PreviewPrefs, PreviewType, Scale, SearchIndex, Startup, StatusBar, Theme, Typing,
+    Accent, ArchivePrefs, BackgroundTint, BadgeStyle, ClearFinished, Click, ConsoleDetail, Corners,
+    DiskUsagePrefs, DownloadPrefs, DuColours, DuHidden, DuSize, ExternalTools, ExtractHere,
+    GeneralPrefs, OpenArchives, PreviewPrefs, PreviewType, Scale, SearchIndex, Startup, StatusBar,
+    Theme, Typing,
 };
 use xx_core::dates::DateStyle;
 use xx_core::hidden::{HiddenFolders, HiddenPrefs, Remember};
@@ -56,13 +57,14 @@ enum Section {
     Confirmations,
     Archives,
     DiskUsage,
+    Downloads,
     Keyboard,
     Advanced,
     ContextMenu,
 }
 
 impl Section {
-    const ALL: [Section; 12] = [
+    const ALL: [Section; 13] = [
         Section::Appearance,
         Section::General,
         Section::Files,
@@ -73,6 +75,7 @@ impl Section {
         Section::ContextMenu,
         Section::Archives,
         Section::DiskUsage,
+        Section::Downloads,
         Section::Keyboard,
         Section::Advanced,
     ];
@@ -90,6 +93,7 @@ impl Section {
             Section::Archives => "archive",
             Section::ContextMenu => "list",
             Section::DiskUsage => "treemap",
+            Section::Downloads => "download",
             Section::Keyboard => "keyboard",
             Section::Advanced => "file-text",
         }
@@ -107,6 +111,7 @@ impl Section {
             Section::Archives => "archives",
             Section::ContextMenu => "menu",
             Section::DiskUsage => "diskusage",
+            Section::Downloads => "downloads",
             Section::Keyboard => "keyboard",
             Section::Advanced => "advanced",
         }
@@ -124,6 +129,7 @@ impl Section {
             Section::Archives => "Archives",
             Section::ContextMenu => "Context menu",
             Section::DiskUsage => "Disk usage",
+            Section::Downloads => "Downloads",
             Section::Keyboard => "Keyboard",
             Section::Advanced => "Advanced",
         }
@@ -1274,6 +1280,114 @@ impl PreviewControls {
     }
 }
 
+/// The `[downloads]` controls (DL-03.8).
+struct DownloadControls {
+    streams: Entity<Select>,
+    at_once: Entity<Select>,
+    per_server: Entity<Select>,
+    clear: Entity<Select>,
+    button: Entity<Switch>,
+}
+
+/// The numbers a select offers, with the one in `config.toml` if it is another.
+fn counts(usual: &[u32], now: u32) -> Vec<OptionItem> {
+    let mut all = usual.to_vec();
+    if !all.contains(&now) {
+        all.push(now);
+        all.sort_unstable();
+    }
+    all.into_iter()
+        .map(|n| OptionItem::new(n.to_string(), n.to_string()))
+        .collect()
+}
+
+impl DownloadControls {
+    fn new(prefs: &DownloadPrefs, cx: &mut Context<SettingsPane>) -> Self {
+        let count =
+            |label: &'static str, usual: &[u32], now: u32, cx: &mut Context<SettingsPane>| {
+                let options = counts(usual, now);
+                cx.new(|_| Select::new(label, options, Some(now.to_string())))
+            };
+        Self {
+            streams: count("Streams", &[1, 2, 4, 8, 16], prefs.streams, cx),
+            at_once: count("At once", &[1, 2, 3, 4, 6, 8, 16], prefs.at_once, cx),
+            per_server: count("Per server", &[2, 4, 8, 16, 32], prefs.per_server, cx),
+            clear: cx.new(|_| {
+                Select::new(
+                    "Finished downloads",
+                    vec![
+                        OptionItem::new("never", "Stay until cleared"),
+                        OptionItem::new("quit", "Clear on quit"),
+                        OptionItem::new("day", "Clear after a day"),
+                    ],
+                    Some(prefs.clear_finished.token().to_owned()),
+                )
+            }),
+            button: cx
+                .new(|_| Switch::controlled("Show the Downloads button", prefs.toolbar_button)),
+        }
+    }
+
+    fn subscriptions(&self, cx: &mut Context<SettingsPane>) -> Vec<Subscription> {
+        let select = |entity: &Entity<Select>,
+                      cx: &mut Context<SettingsPane>,
+                      set: fn(&mut DownloadPrefs, &str)| {
+            cx.subscribe(entity, move |this, _, ev: &SelectChanged, cx| {
+                if let Some(value) = ev.0.clone() {
+                    this.pick_downloads(|p| set(p, &value), cx);
+                }
+            })
+        };
+        vec![
+            select(&self.streams, cx, |p, v| {
+                p.streams = v.parse().unwrap_or(p.streams)
+            }),
+            select(&self.at_once, cx, |p, v| {
+                p.at_once = v.parse().unwrap_or(p.at_once)
+            }),
+            select(&self.per_server, cx, |p, v| {
+                p.per_server = v.parse().unwrap_or(p.per_server)
+            }),
+            select(&self.clear, cx, |p, v| {
+                p.clear_finished = ClearFinished::from_token(v).unwrap_or(p.clear_finished)
+            }),
+            cx.subscribe(
+                &self.button,
+                |this, switch, ev: &mkit::switch::ChangeRequested, cx| {
+                    let on = ev.0;
+                    this.pick_downloads(|p| p.toolbar_button = on, cx);
+                    switch.update(cx, |switch, cx| {
+                        switch.set_checked(on);
+                        cx.notify();
+                    });
+                },
+            ),
+        ]
+    }
+
+    /// Show what `config.toml` says after a hand edit.
+    fn show(&self, prefs: &DownloadPrefs, cx: &mut Context<SettingsPane>) {
+        for (select, value) in [
+            (&self.streams, prefs.streams.to_string()),
+            (&self.at_once, prefs.at_once.to_string()),
+            (&self.per_server, prefs.per_server.to_string()),
+            (&self.clear, prefs.clear_finished.token().to_owned()),
+        ] {
+            select.update(cx, |select, cx| {
+                if select.value() != Some(value.as_str()) {
+                    select.set_value(Some(value), cx);
+                }
+            });
+        }
+        self.button.update(cx, |switch, cx| {
+            if switch.is_checked() != prefs.toolbar_button {
+                switch.set_checked(prefs.toolbar_button);
+                cx.notify();
+            }
+        });
+    }
+}
+
 /// The `[diskusage]` controls (plan-ncdu §10). Threads stay a `config.toml` key.
 struct DiskUsageControls {
     size: Entity<Select>,
@@ -1676,6 +1790,18 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("Colours", "colors map kinds"),
     ("Map", "treemap"),
     ("Scans", "disk usage cache"),
+    (
+        "Streams",
+        "download connections segments split aria2 parallel speed",
+    ),
+    (
+        "At once",
+        "downloads parallel simultaneous queue concurrent",
+    ),
+    ("Per server", "downloads connections host limit site"),
+    ("Save to", "download folder destination location links"),
+    ("Finished downloads", "clear list remove history day quit"),
+    ("Toolbar", "downloads button hide show"),
     ("Settings file", "config.toml edit text editor open"),
     ("Reset", "defaults restore factory backup"),
     (pick("Dolphin", ""), "import kde dolphinrc migrate settings"),
@@ -1809,6 +1935,7 @@ pub struct SettingsPane {
     hidden: HiddenControls,
     archives: ArchiveControls,
     disk_usage: DiskUsageControls,
+    downloads: DownloadControls,
     general: GeneralControls,
     /// What the context menu shows (S34).
     menu: MenuControls,
@@ -2028,6 +2155,8 @@ impl SettingsPane {
         subs.extend(archives.subscriptions(cx));
         let disk_usage = DiskUsageControls::new(&crate::settings::disk_usage(cx), cx);
         subs.extend(disk_usage.subscriptions(cx));
+        let downloads = DownloadControls::new(&crate::settings::downloads(cx), cx);
+        subs.extend(downloads.subscriptions(cx));
         let terminal = cx.new(|cx| {
             Select::new(
                 "Terminal application",
@@ -2290,6 +2419,7 @@ impl SettingsPane {
                 this.show_hidden_prefs(&config.hidden, cx);
                 this.archives.show(&config.archives, cx);
                 this.disk_usage.show(&config.disk_usage, cx);
+                this.downloads.show(&config.downloads, cx);
                 this.general.show(&config.general, cx);
                 this.menu.show(&config.general, cx);
                 this.previews.show(&config.previews, cx);
@@ -2329,6 +2459,7 @@ impl SettingsPane {
             hidden,
             archives,
             disk_usage,
+            downloads,
             general,
             menu,
             terminal,
@@ -2422,6 +2553,123 @@ impl SettingsPane {
             let task = crate::settings::set_disk_usage(prefs, cx);
             self.saved(task, cx);
         }
+    }
+
+    /// Apply a change to the download settings, unless nothing changed.
+    fn pick_downloads(&mut self, change: impl FnOnce(&mut DownloadPrefs), cx: &mut Context<Self>) {
+        let mut prefs = crate::settings::downloads(cx);
+        change(&mut prefs);
+        if crate::settings::downloads(cx) != prefs || self.save_error.is_some() {
+            let task = crate::settings::set_downloads(prefs, cx);
+            self.saved(task, cx);
+        }
+    }
+
+    fn choose_download_folder(&mut self, cx: &mut Context<Self>) {
+        let pick = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Save here".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = pick.await
+                && let Some(folder) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.pick_downloads(|p| p.folder = Some(folder), cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn render_downloads(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let row = |selector: &'static str, control: gpui::AnyElement| {
+            div().debug_selector(move || selector.into()).child(control)
+        };
+        let c = &self.downloads;
+        let prefs = crate::settings::downloads(cx);
+        let own = prefs.folder.is_some();
+        let folder = crate::downloads::downloads_folder(&prefs);
+        self.form(Section::Downloads)
+            .row(
+                Row::new(
+                    "Streams",
+                    row("settings-dl-streams", c.streams.clone().into_any_element()),
+                )
+                .description("Connections per file. Applies to links added from now on."),
+            )
+            .row(
+                Row::new(
+                    "At once",
+                    row("settings-dl-at-once", c.at_once.clone().into_any_element()),
+                )
+                .description("Files that download together. The others wait their turn."),
+            )
+            .row(
+                Row::new(
+                    "Per server",
+                    row(
+                        "settings-dl-per-server",
+                        c.per_server.clone().into_any_element(),
+                    ),
+                )
+                .description("The most connections to one server, over all files."),
+            )
+            .row(
+                Row::new(
+                    "Save to",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(p.text)
+                                .child(tilde(&folder)),
+                        )
+                        .child(
+                            Button::new("Choose…")
+                                .id(46)
+                                .size(ButtonSize::Small)
+                                .variant(Variant::Outline)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.choose_download_folder(cx)),
+                                ),
+                        )
+                        .children(own.then(|| {
+                            Button::new("Reset")
+                                .id(47)
+                                .size(ButtonSize::Small)
+                                .variant(Variant::Ghost)
+                                .aria_label("Use the Downloads folder")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pick_downloads(|p| p.folder = None, cx);
+                                    cx.notify();
+                                }))
+                        })),
+                )
+                .description("Used when the folder in view can’t take files."),
+            )
+            .row(
+                Row::new(
+                    "Finished downloads",
+                    row("settings-dl-clear", c.clear.clone().into_any_element()),
+                )
+                .description("Only the list is cleared. The files stay."),
+            )
+            .row(
+                Row::new(
+                    "Toolbar",
+                    row("settings-dl-button", c.button.clone().into_any_element()),
+                )
+                .description("The panel stays in the menus when the button is hidden."),
+            )
     }
 
     fn render_disk_usage(&self) -> impl IntoElement {
@@ -3959,6 +4207,7 @@ impl SettingsPane {
             Section::Archives => self.render_archives(cx).into_any_element(),
             Section::ContextMenu => self.render_menu(cx).into_any_element(),
             Section::DiskUsage => self.render_disk_usage().into_any_element(),
+            Section::Downloads => self.render_downloads(cx).into_any_element(),
             Section::Keyboard => self.keyboard.clone().into_any_element(),
             Section::Advanced => self.render_advanced(cx).into_any_element(),
         }
@@ -5019,6 +5268,40 @@ mod tests {
             split_patterns(" *~, ,node_modules "),
             ["*~", "node_modules"]
         );
+    }
+
+    /// Downloads (DL-03.8): picks reach the settings, and a number set by hand stays on offer.
+    #[gpui::test]
+    fn picking_download_settings_applies_them(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::settings::install(xx_core::config::Config::default(), cx);
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+        });
+        let (pane, visual) = cx.add_window_view(|_, cx| SettingsPane::new(cx));
+        visual.update(|_, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.section = Section::Downloads;
+                cx.notify();
+            })
+        });
+        pick_second(visual, "settings-dl-streams");
+        pick_second(visual, "settings-dl-clear");
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let button = visual.debug_bounds("settings-dl-button").expect("bounds");
+        visual.simulate_click(button.center(), Modifiers::none());
+        visual.run_until_parked();
+        visual.read(|cx| {
+            let prefs = crate::settings::downloads(cx);
+            assert_eq!(prefs.streams, 2);
+            assert_eq!(prefs.clear_finished, ClearFinished::Quit);
+            assert!(!prefs.toolbar_button);
+        });
+        assert_eq!(counts(&[1, 2, 4], 3).len(), 4);
+        assert_eq!(counts(&[1, 2, 4], 2).len(), 3);
     }
 
     /// S20, S10, S12, S26, S8: picks in Behaviour, General, Previews and Confirmations reach

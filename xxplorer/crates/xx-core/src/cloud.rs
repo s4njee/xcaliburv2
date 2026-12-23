@@ -507,6 +507,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_program_gets_the_threads_setting() {
+        use std::os::unix::process::CommandExt;
         const CHILD: &str = "XXPLORER_TEST_POLICY_CHILD";
         if std::env::var_os(CHILD).is_some() {
             println!("policy={}", policy::get(policy::PROCESS));
@@ -518,6 +519,9 @@ mod tests {
                 .args(["--exact", "--nocapture"])
                 .arg("cloud::tests::a_program_gets_the_threads_setting")
                 .env(CHILD, "1");
+            // Whatever started the tests may have turned downloads off for them.
+            // SAFETY: the closure makes one system call and touches no memory.
+            unsafe { command.pre_exec(|| policy::set(policy::PROCESS, policy::ON)) };
             let out = pass_on(&mut command).output().unwrap();
             String::from_utf8(out.stdout).unwrap()
         };

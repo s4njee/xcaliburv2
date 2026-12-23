@@ -1728,8 +1728,8 @@ impl Job {
     }
 
     /// Replace `to`, which must still be `expected`. With `RENAME_EXCHANGE` the two swap in one
-    /// step. Shares have no exchange (EINVAL), so there the old item first moves into the
-    /// stage as [`DISPLACED`], then the new one publishes as if `to` were free. A resumed job
+    /// step. Shares (EINVAL) and a Mac's exFAT and HFS+ disks (ENOTSUP) have no exchange, so
+    /// there the old item first moves into the stage as [`DISPLACED`], then the new one publishes as if `to` were free. A resumed job
     /// finds the old item in the stage and carries on from there.
     fn publish_over(
         &mut self,
@@ -1795,7 +1795,11 @@ impl Job {
                 }
                 return Ok(());
             }
-            Err(err) if err.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error()) => {}
+            Err(err)
+                if err
+                    .raw_os_error()
+                    .map(rustix::io::Errno::from_raw_os_error)
+                    .is_some_and(tree::rename_flags_unsupported) => {}
             Err(err) => return Err(err.into()),
         }
         target.rename(to, stage, displaced)?;
@@ -2225,7 +2229,7 @@ fn apply(
 
 /// "a.tar.gz" → ("a", "tar.gz"): known double extensions stay together, so a kept copy is
 /// "a (2).tar.gz" rather than "a.tar (2).gz". Dotfiles keep their name as the stem.
-fn split_extension(name: &OsStr) -> (&OsStr, Option<&OsStr>) {
+pub(crate) fn split_extension(name: &OsStr) -> (&OsStr, Option<&OsStr>) {
     let bytes = name.as_bytes();
     let lower = bytes.to_ascii_lowercase();
     for compound in [

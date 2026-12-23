@@ -132,6 +132,13 @@ process. The `xs-rs` command still behaves the same.
   resuming a split download, damaged layouts, and 12 seeded runs with dropped connections, pauses
   and restarts).
 
+**Done 2026-12-22: DL-01.6.**
+
+- `hosts.rs` counts the connections to each server over all downloads of one `Client`. A stream over
+  the cap waits, and still answers pause and cancel. xxplorer's cap is 8; `xs` has none, as before.
+- A refusal now has its status (`Error::Status`), and an untrusted certificate its own error, so the
+  queue can say what happened. A request refused before its first byte leaves no partial folder.
+
 ## DL-02 — The download queue (xx-ops)
 
 Aim: a queue that is safe with data and survives anything short of a dead disk. Every fault below
@@ -146,6 +153,18 @@ has a test (plan §6.5).
 | DL-02.5 | Write down where it came from. | The finished file carries the URL: `user.xdg.origin.url` on Linux (as browsers write it); `kMDItemWhereFroms` and `com.apple.quarantine` on the Mac, so Gatekeeper still checks a downloaded app. | P1 | S |
 | DL-02.6 | Verify when asked. | An optional checksum per download (sha256, sha512 or blake3, pasted as `ALGO:HEX` or found in a `.sha256` file beside the URL); a mismatch keeps nothing. | P2 | S |
 | DL-02.7 | Send headers per site. | An `Authorization` or other header saved per host, in the keyring rather than the config file, for sites behind a token. | P3 | M |
+
+**Done 2026-12-22: DL-02.1–02.5**, in `xx-ops/src/downloads/`. Tested on macOS only.
+
+- Pause ends the run and Resume starts another from the saved bytes, so a paused download holds no
+  connection. Without ranges, or without a strong ETag, it starts over.
+- After a restart, unfinished downloads are paused; nothing starts by itself.
+- One that doesn't fit waits, and continues by itself when there is room.
+- A second xxplorer process can't open the list while the first has it.
+- A finished file gets a new file's ordinary permissions; the partial one is private.
+- The origin marks are written in xx-ops (`origin.rs`), not xx-sys: they go on the open file, just
+  before it gets its name.
+- Tests: `tests/downloads.rs` (17, and one ignored that fills a small disk image).
 
 ## DL-03 — The toolbar button and the panel (xx-ui)
 
@@ -163,6 +182,27 @@ Aim: the panel in the mockup, working with the keyboard and the mouse.
 | DL-03.8 | A Downloads section in Settings. | Streams per download, downloads at once, connections per server, speed limit, where links go when no folder is open, clear finished rows (never, on quit, after a day), and whether the toolbar shows the button. Each with a search keyword (S29). | P1 | S |
 | DL-03.9 | Tell the user when done. | A system notification for a download that finished or failed while the panel was closed, with Show in Folder; Dock progress on the Mac (MAC-H3's mechanism). The new file is highlighted in any pane showing the folder (`fresh.rs`). | P1 | S |
 | DL-03.10 | Words and access. | Every string through `words::pick` where the desktops differ; rows are list items to screen readers with their state and percentage; colours from the theme only. | P1 | S |
+
+**Mostly done 2026-12-22: DL-03.1–03.6 and 03.10**, in `xx-ui/src/downloads/`. Tried in the app on
+macOS against a local server: progress, pause, a 404, and continuing after `kill -9`. Adding typed
+links is covered by a window test. Not tried on Linux.
+
+- DL-03.1: in the narrowest windows the button is only in the ••• menu.
+- Open in DL-03.3: links can't be dropped from a browser, because GPUI passes on only file paths.
+- The Mac key is ⇧⌘Y, not ⌥⌘L: the Finder key map already has ⌥⌘L for Go ▸ Downloads.
+- Quitting asks while downloads run, and pauses them.
+
+**DL-03.8 and 03.9 done 2026-12-22**, tested on macOS only.
+
+- Settings ▸ Downloads writes `[downloads]` in `config.toml`; a hand edit applies at once. There is no
+  speed limit until DL-01.7. Tried in the app: the section, hiding the button, a hand edit.
+- "Clear on quit" takes the finished rows off at the next start, so quitting stays quick. The list
+  now keeps when each download finished; a row from before that counts as old.
+- A notice is sent only while xxplorer is behind other apps. With a window in front, the button's
+  dot and the new file's glow (the folder watcher already gave it, UI-25) say it. Downloads that end
+  together share one notice.
+- Downloads count as jobs for the Dock's progress and keep the Mac awake. Covered by tests; the
+  notice and the Dock tile have not been looked at on screen, nor anything on Linux.
 
 ## DL-04 — Links elsewhere in the app
 

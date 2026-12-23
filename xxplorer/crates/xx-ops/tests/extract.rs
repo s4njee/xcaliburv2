@@ -1322,8 +1322,68 @@ fn walk(root: &Path) -> Vec<String> {
     out
 }
 
+/// A zip that holds one symlink, encrypted with AES: nothing here can write one but 7-Zip.
+fn zip_with_an_encrypted_link() -> Vec<u8> {
+    let (name, data) = (b"link", [0x5a_u8; 25]);
+    let extra: &[u8] = &[0x01, 0x99, 7, 0, 2, 0, b'A', b'E', 3, 0, 0];
+    let le16 =
+        |values: &[u16]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    let le32 =
+        |values: &[u32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    // Version, flags (encrypted), method (AES), time, date; checksum and sizes; the lengths.
+    let mut shared = le16(&[51, 1, 99, 0, 0x21]);
+    shared.extend(le32(&[0, data.len() as u32, 5]));
+    shared.extend(le16(&[name.len() as u16, extra.len() as u16]));
+    let mut zip = [b"PK\x03\x04", &shared[..], name, extra, &data].concat();
+    let directory = zip.len() as u32;
+    zip.extend(b"PK\x01\x02");
+    zip.extend(le16(&[(3 << 8) | 51])); // made on Unix
+    zip.extend(&shared);
+    zip.extend(le16(&[0, 0, 0]));
+    zip.extend(le32(&[0o120_777 << 16, 0]));
+    zip.extend([&name[..], extra].concat());
+    let length = zip.len() as u32 - directory;
+    zip.extend(b"PK\x05\x06");
+    zip.extend(le16(&[0, 0, 1, 1]));
+    zip.extend(le32(&[length, directory]));
+    zip.extend(le16(&[0]));
+    zip
+}
+
+#[test]
+fn an_encrypted_link_in_a_zip_asks_for_the_password() {
+    let f = tempfile::tempdir().unwrap();
+    let path = f.path().join("link.zip");
+    fs::write(&path, zip_with_an_encrypted_link()).unwrap();
+    assert!(archive::probe(&path).unwrap().encrypted);
+    let control = JobControl::default();
+    let e = archive::extract(&path, &f.path().join("out"), &control, quiet).unwrap_err();
+    assert_eq!(
+        archive::reader_error(&e),
+        Some(&xx_archive::Error::PasswordRequired),
+        "{e:#}"
+    );
+}
+
+/// The arguments of every running program.
+fn command_lines() -> Vec<Vec<u8>> {
+    if cfg!(target_os = "linux") {
+        let processes = fs::read_dir("/proc").unwrap().filter_map(|e| e.ok());
+        return processes
+            .filter_map(|entry| fs::read(entry.path().join("cmdline")).ok())
+            .collect();
+    }
+    let listed = Command::new("ps")
+        .args(["-axww", "-o", "args="])
+        .output()
+        .unwrap();
+    (listed.stdout.split(|byte| *byte == b'\n'))
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
 /// plan-extract E4's exit check: while 7-Zip extracts an encrypted archive, no process's
-/// `/proc/<pid>/cmdline` holds the password (it goes to the tool's stdin).
+/// arguments hold the password (it goes to the tool's stdin).
 #[test]
 fn the_password_never_reaches_a_command_line() {
     if !have("7z") {
@@ -1341,7 +1401,10 @@ fn the_password_never_reaches_a_command_line() {
         .arg(format!("-p{PW}"))
         .arg(&archive)
         .arg("tree")));
-    let needle = archive.as_os_str().as_bytes().to_vec();
+    // Without the folders before it, which macOS reaches by two paths.
+    let folder = f.path().file_name().unwrap();
+    let needle = Path::new(folder).join("big.7z").into_os_string();
+    let needle = needle.as_bytes();
     let mut seen_tool = 0;
     let options = ReadOptions {
         password: Some(PW.as_bytes().to_vec()),
@@ -1354,14 +1417,8 @@ fn the_password_never_reaches_a_command_line() {
         &JobControl::default(),
         |p| {
             if matches!(p, Progress::Note(_) | Progress::Reading { .. }) {
-                for entry in fs::read_dir("/proc").unwrap().filter_map(|e| e.ok()) {
-                    let Ok(cmdline) = fs::read(entry.path().join("cmdline")) else {
-                        continue;
-                    };
-                    if cmdline
-                        .windows(needle.len())
-                        .any(|w| w == needle.as_slice())
-                    {
+                for cmdline in command_lines() {
+                    if cmdline.windows(needle.len()).any(|w| w == needle) {
                         seen_tool += 1;
                         assert!(
                             !cmdline.windows(PW.len()).any(|w| w == PW.as_bytes()),
