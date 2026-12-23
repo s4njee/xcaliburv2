@@ -564,6 +564,7 @@ impl FlashView {
             },
             name: drive.target.name(),
             device,
+            object: drive.target.block.object.clone(),
             eject: self.eject.read(cx).is_checked(),
             events,
         };
@@ -1024,7 +1025,10 @@ impl FlashView {
             .child(self.eject.clone())
             .child(div().flex_1())
             .child(small(
-                "macOS asks for an administrator's password, to open the drive.",
+                crate::words::pick(
+                    "Your password is asked for once, by the system.",
+                    "macOS asks for an administrator's password, to open the drive.",
+                ),
                 p,
             ))
             .child(

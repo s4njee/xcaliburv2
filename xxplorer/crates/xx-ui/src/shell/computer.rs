@@ -297,7 +297,7 @@ impl Shell {
         // Blank sticks and ZFS sticks have no sidebar entry to right-click (2026-12-03).
         items.push(MenuItem::separator());
         items.push(MenuItem::new("format-drive", "Format a Drive…").icon("icons/drive.svg"));
-        if xx_sys::imager::AVAILABLE {
+        if xx_sys::imager::available() {
             items.push(MenuItem::new("flash-drive", "Flash an Image…").icon("icons/usb-stick.svg"));
         }
         self.show_menu(items, Vec::new(), position, window, cx);

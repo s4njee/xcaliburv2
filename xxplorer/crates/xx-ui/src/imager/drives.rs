@@ -36,7 +36,7 @@ impl Listed {
     /// "Photos (28 GB, 61% used) · EFI (200 MB)".
     pub fn contents(&self) -> String {
         if self.parts.is_empty() {
-            return "Nothing on it that this Mac can read".into();
+            return "Nothing on it that can be read here".into();
         }
         self.parts
             .iter()
@@ -134,7 +134,12 @@ pub(super) fn fingerprint() -> Vec<(String, Option<PathBuf>)> {
         .into_iter()
         .flatten()
         .flatten()
-        .map(|disk| (disk.file_name().to_string_lossy().into_owned(), None))
+        .map(|disk| {
+            // The size changes when a card goes into a reader that stays plugged in.
+            let size = std::fs::read_to_string(disk.path().join("size")).unwrap_or_default();
+            let name = disk.file_name();
+            (format!("{} {}", name.to_string_lossy(), size.trim()), None)
+        })
         .collect();
 }
 
@@ -154,7 +159,7 @@ pub(crate) fn menu(cx: &App) -> Vec<(String, String)> {
 
 /// Keep the menu's list, from the volume watcher's changes.
 pub(crate) fn init(cx: &mut App) {
-    if !xx_sys::imager::AVAILABLE {
+    if !xx_sys::imager::available() {
         return;
     }
     cx.set_global(Menu::default());

@@ -7,35 +7,58 @@
 //! `/usr/libexec/authopen -stdoutpipe`, which asks for an administrator in the system's own
 //! dialog and hands back the open descriptor over a socket; no root helper, and the password
 //! never passes through here. That path couldn't be tried over ssh (spike notes in
-//! `spikes/mac-imager/RESULTS.md`). On Linux udisks2 will open it (IMG-I2, not built yet).
+//! `spikes/mac-imager/RESULTS.md`). On Linux udisks2 opens it ([`linux`]).
 
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use xx_image::targets::{self, Block, Changed, Drive, Identity, Snapshot, Target};
 
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod mac;
 
-/// Whether images can be written here. The app offers nothing where they can't.
-pub const AVAILABLE: bool = cfg!(target_os = "macos");
+/// Whether images can be written here. The app offers nothing where they can't. On Linux it is
+/// off until someone has run it on a real desktop: `XXPLORER_IMAGER=1`, or the test folder,
+/// turns it on.
+pub fn available() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(target_os = "macos")
+        || *ON.get_or_init(|| {
+            std::env::var_os("XXPLORER_IMAGER").is_some_and(|v| v == "1")
+                || allowed_loop_folder().is_some()
+        })
+}
 
 /// Open the drive's device for writing and reading back, unmounted, with the size every write
 /// must be a multiple of.
 #[cfg(target_os = "macos")]
-fn open(device: &Path) -> io::Result<(mac::RawDisk, usize)> {
-    let disk = mac::open(device)?;
+fn open(_: &Snapshot, target: &Target) -> Result<(mac::RawDisk, usize), String> {
+    let disk = mac::open(&target.block.device).map_err(|e| match e.kind() {
+        std::io::ErrorKind::PermissionDenied => "macOS didn't give access to the drive.".into(),
+        _ => e.to_string(),
+    })?;
     let align = disk.block_size();
     Ok((disk, align))
 }
 
 #[cfg(target_os = "linux")]
-fn open(_: &Path) -> io::Result<(std::fs::File, usize)> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "Writing images isn't built for Linux yet",
-    ))
+fn open(snapshot: &Snapshot, target: &Target) -> Result<(linux::BlockDisk, usize), String> {
+    let disk = crate::udisks::UDisks::system()
+        .map_err(|e| e.to_string())?
+        .open_for_writing(snapshot, target)?;
+    let align = disk.block_size();
+    Ok((disk, align))
+}
+
+/// Once the device is closed: have the system see what is on it now.
+fn rescan(_target: &Target) {
+    // macOS looks by itself when the raw device closes.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = crate::udisks::UDisks::system().and_then(|u| u.rescan(&_target.block.object)) {
+        tracing::warn!("imager: couldn't rescan the drive: {e}");
+    }
 }
 
 /// The imager's view of the disks, from Format's: whole disks, their partitions, and APFS
@@ -148,10 +171,10 @@ pub fn flash(
             "The image changed since you chose it. Choose it again.".into(),
         ));
     }
-    let check = || -> Result<Target, Failed> {
+    let check = || -> Result<(Snapshot, Target), Failed> {
         let snapshot = read_snapshot().map_err(Failed::Untouched)?;
         let on = targets::holding(&snapshot, &image.path);
-        targets::recheck(
+        let target = targets::recheck(
             &job.drive,
             &snapshot,
             on.as_deref(),
@@ -165,16 +188,12 @@ pub fn flash(
                 }
                 Changed::Refused(why) => format!("The drive can't be written to now: {why}."),
             })
-        })
+        })?;
+        Ok((snapshot, target))
     };
-    let target = check()?;
-    let (mut disk, align) = open(&target.block.device).map_err(|e| {
-        Failed::Untouched(match e.kind() {
-            io::ErrorKind::PermissionDenied => "macOS didn't give access to the drive.".into(),
-            _ => e.to_string(),
-        })
-    })?;
-    if check()?.block.device != target.block.device {
+    let (snapshot, target) = check()?;
+    let (mut disk, align) = open(&snapshot, &target).map_err(Failed::Untouched)?;
+    if check()?.1.block.device != target.block.device {
         return Err(Failed::Untouched(
             "The drive changed while it was opened.".into(),
         ));
@@ -192,5 +211,7 @@ pub fn flash(
     tracing::info!(device = %target.block.device.display(), "imager: writing");
     let result = xx_image::write(&image, &mut disk, &options, cancel, progress);
     tracing::info!(ok = result.is_ok(), "imager: finished");
+    drop(disk);
+    rescan(&target);
     result.map_err(Failed::Write)
 }

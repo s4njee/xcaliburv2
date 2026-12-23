@@ -439,6 +439,8 @@ pub(crate) struct FlashRequest {
     /// Its whole-disk device: what the card counts as the job's destination, so a second write
     /// or a format of the same drive can be refused.
     pub device: PathBuf,
+    /// The same as the system's disk service names it, for ejecting.
+    pub object: String,
     /// Eject the drive once it is written.
     pub eject: bool,
     /// Progress and the result, for the Flash view.

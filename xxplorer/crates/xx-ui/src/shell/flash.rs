@@ -13,7 +13,7 @@ use crate::imager::Start;
 /// Whether an image can go to this volume's drive, as far as the sidebar knows. The view
 /// decides, from every rule of plan-imager.md §4.1.
 pub(super) fn takes_images(volume: &Volume) -> bool {
-    xx_sys::imager::AVAILABLE
+    xx_sys::imager::available()
         && volume.block.is_some()
         && (volume.removable || volume.can_eject)
         && volume.pool.is_none()
@@ -30,7 +30,7 @@ pub(super) fn image_in(paths: &[PathBuf]) -> Option<&Path> {
 impl Shell {
     /// Flash to ▸, for one disk image that is a local file.
     pub(super) fn flash_menu(&self, targets: &[PathBuf], cx: &Context<Self>) -> Option<MenuItem> {
-        if !xx_sys::imager::AVAILABLE || !self.attached || self.is_trash() {
+        if !xx_sys::imager::available() || !self.attached || self.is_trash() {
             return None;
         }
         let image = image_in(targets)?;

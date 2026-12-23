@@ -137,7 +137,8 @@ pub(crate) fn run(
     let FlashRequest {
         job,
         name,
-        device,
+        device: _,
+        object,
         eject,
         events,
     } = request;
@@ -184,8 +185,7 @@ pub(crate) fn run(
         Ok(report) => {
             let ejected = eject.then(|| {
                 card(format!("Ejecting {name}"), Some(1.));
-                let disk = image_name(&device);
-                xx_sys::drives::eject(&disk, None).map_err(|e| e.to_string())
+                xx_sys::drives::eject(&object, None).map_err(|e| e.to_string())
             });
             card(written_text(&image, &name, &report, &ejected), Some(1.));
             End::Written { report, ejected }

@@ -44,7 +44,7 @@ Decisions go in `plan.md` §11, and spike results in `spikes/<name>/RESULTS.md`.
 | §10 | Settings |
 | §11 | Performance budgets |
 | §12 | Testing |
-| §13 | Milestones I0–I5 (**current: I2 on Linux**; I0 and I1 done 2026-12-03, I3 built on the Mac 2026-12-23) |
+| §13 | Milestones I0–I5 (**current: a run of I2 and I3 on a Linux desktop**; I0 and I1 done 2026-12-03, I2 and I3 built 2026-12-23) |
 | §14 | Open questions |
 
 ---
@@ -448,6 +448,13 @@ verifies it.
 identity; `--list-targets`. Exit: the loop-device e2e writes and verifies through udisks2 with
 the owner's OK.
 
+**Built 2026-12-23** (`xx_sys::imager::linux`), and tested against the fake udisks2 only: the
+order of unmounting, locking and opening, a drive without `O_DIRECT`, a busy one, a closed
+password dialog, and a descriptor of another drive. No real udisks2 has opened a drive for it
+since spike I0, so on Linux the Flash view stays hidden unless `XXPLORER_IMAGER=1` is set. Once a
+loop device and a real stick were written there, `available()` in `xx_sys::imager` goes and it
+shows by default. `--list-targets` comes with `xximg` (I4).
+
 ### I3 — The Flash view and integration (1–1.5 weeks)
 
 Mockup on the canvas and in `design/`, then the view (§7), the confirmation, progress and
@@ -457,9 +464,9 @@ result, Flash to ▸, My Computer's cards and drops, the sidebar menu, the job a
 **Built on the Mac 2026-12-23** (`xx-ui/src/imager/`, `shell/flash.rs`, `xx_sys::imager`), and
 run in the app against a disk image: written, read back and compared, paused, cancelled, and
 found again from its card with the tab closed. A Flash tab that is duplicated opens an empty
-one. Linux shows none of it until `open` in `xx_sys::imager` has I2 behind it
-(`xx_sys::imager::AVAILABLE`). Left: `scripts/e2e/imager.sh`, `direct_io` (Linux only), and a
-real ISO on a real stick, where macOS asks for the administrator's password.
+one. Linux has it behind `XXPLORER_IMAGER=1` (I2). Left: `scripts/e2e/imager.sh`, `direct_io`
+(Linux only), and a real ISO on a real stick, where the system asks for the administrator's
+password.
 
 ### I4 — `xximg` (2–3 days)
 

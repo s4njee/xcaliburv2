@@ -44,7 +44,7 @@ The sources each have their own order, one per platform. This one puts safe dail
 6. **MAC-H5, MAC-H4, MAC-H2 and MAC-N3**: quit safely, stay awake, notify, and handle wake. All are small, and the first protects running copies.
 7. **V1, V2, V3 and V4**: the first group in backlog v2's order. V3 only needs its Linux menu and key.
 8. ~~**S29**: search in Settings~~ (done 2026-12-16).
-9. **IMG-I2**: writing images on Linux. The Flash view (IMG-I3) is built and works on the Mac.
+9. **IMG-I2, IMG-I3**: one run on a Linux desktop, on a loop device and a real stick, so that the Flash view can be shown there. It is built, and works on the Mac.
 10. **XXPLORER-N6**: port the old Windows branch, if the owner still wants Windows. It has work on 27 of the first gate's 44 stories.
 
 After these: PH0 (needs the owner's iPhone), N16 for NFS writes, and V5.
@@ -203,8 +203,8 @@ Aim: drives and disk images can be opened, made and written safely.
 
 | ID | Story | Done when | P | Size | Status | Detail |
 |---|---|---|---|---|---|---|
-| IMG-I2 | Open and release USB drives for writing, through udisks2. | `open_device`, unmount-all with busy reporting, `rescan`, `power_off` and `--list-targets` exist; a loop-device e2e writes and verifies. | — | 3–4 days | partial: the Mac side is built (MAC-D6). The Linux side isn't | [imager I2](plan-imager.md#i2--udisks2-plumbing-34-days) |
-| IMG-I3 | Build the Flash view. | The view, its confirmation, progress and result, Flash to ▸, My Computer's cards and the `[imager]` settings work; `scripts/e2e/imager.sh` passes; the owner writes one real ISO. | — | 1–1.5 weeks | partial: built, and run on a Mac against a disk image. Left: a real ISO on a real stick (the owner), and Linux, which needs IMG-I2 | [imager I3](plan-imager.md#i3--the-flash-view-and-integration-115-weeks) |
+| IMG-I2 | Open and release USB drives for writing, through udisks2. | `open_device`, unmount-all with busy reporting, `rescan`, `power_off` and `--list-targets` exist; a loop-device e2e writes and verifies. | — | 3–4 days | partial: built, and tested against a fake udisks2. Left: the run on a real one. Until then Linux shows the Flash view only with `XXPLORER_IMAGER=1` | [imager I2](plan-imager.md#i2--udisks2-plumbing-34-days) |
+| IMG-I3 | Build the Flash view. | The view, its confirmation, progress and result, Flash to ▸, My Computer's cards and the `[imager]` settings work; `scripts/e2e/imager.sh` passes; the owner writes one real ISO. | — | 1–1.5 weeks | partial: built, and run on a Mac against a disk image. Left: a real ISO on a real stick (the owner), and a run on Linux | [imager I3](plan-imager.md#i3--the-flash-view-and-integration-115-weeks) |
 | IMG-I4 | Ship `xximg` as an app of its own. | Open with ▸ Disk Imager on an ISO opens it with the image set. | — | 2–3 days | open | [imager I4](plan-imager.md#i4--xximg-23-days) |
 | IMG-I5 | Add later imager features. | Make an image from a drive, check signed checksums, and write several drives at once. | — | — | open: formatting a stick back, also on the list, shipped as Format… | [imager I5](plan-imager.md#i5--later) · A Windows installer path only if a safe design exists. |
 | V9 | Mount ISO and IMG files on Linux. | Mount sets up a read-only loop device through udisks2; it appears under Devices; Eject removes it. | P2 | — | partial: the Mac opens disk images (MAC-D2) | [backlog v2 V9](../docs/legacy/xxplorer/backlogv2.md#p2--what-makes-it-feel-finished) |
