@@ -4,7 +4,7 @@ use crate::codec::Filter;
 use crate::entry::{Entry, EntryContent};
 use crate::manifest::{ExtractionVerifier, VerifiedContent};
 use crate::progress::{Phase, Progress};
-use crate::{Error, ErrorKind, Result};
+use crate::{Error, Result};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::path::Path;
@@ -30,7 +30,7 @@ pub(super) fn read_archive(
         };
         let (prefix, mut input) = crate::probe(input)?;
         if prefix.is_empty() {
-            return Err(Error::new(ErrorKind::NotAnArchive, "empty archive input"));
+            return Err(crate::archive::empty_input());
         }
         if crate::envelope::is_age(&prefix) {
             // xc writes no manifest into an encrypted archive yet, so there is none to check.

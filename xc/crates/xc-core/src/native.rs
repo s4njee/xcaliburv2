@@ -731,10 +731,13 @@ pub(crate) fn read_entry(
     }
 }
 
+/// With `past_damage`, `visit` reads each member to its end and keeps count of the damaged ones
+/// itself; damage met again in what it left unread does not end the visit.
 pub fn visit(
     file: File,
     format: Format,
     stored_names: bool,
+    past_damage: bool,
     mut include: impl FnMut(&Entry) -> bool,
     mut visit: impl FnMut(&Entry, &mut dyn crate::entry::EntryContent) -> Result<()>,
 ) -> Result<Option<String>> {
@@ -890,8 +893,11 @@ pub fn visit(
         visit(&entry, &mut data)
             .with_context(|| format!("archive member {}", entry.path.display()))?;
         if matches!(entry.kind, Kind::File) {
-            crate::copy(&mut data, &mut io::sink())
-                .with_context(|| format!("reading archive member {}", entry.path.display()))?;
+            let rest = crate::copy(&mut data, &mut io::sink())
+                .with_context(|| format!("reading archive member {}", entry.path.display()));
+            if !past_damage {
+                rest?;
+            }
         }
     }
     // SAFETY: This live handle still owns the detected format name and the file descriptor is valid.

@@ -1305,105 +1305,107 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let first = archives.first().cloned().unwrap_or_default();
             let _keys = age.install(&password, &first, true)?;
-            if json {
-                let mode = progress.mode(root);
+            return password.access_names(&first, || {
+                if json {
+                    let mode = progress.mode(root);
+                    let job = Job {
+                        doing: "Listing",
+                        done: "Listed",
+                        target: sources(&archives).unwrap_or_default(),
+                        context: None,
+                        kind: Kind::Archive,
+                    };
+                    let display = progress::terminal(
+                        if shares_terminal() {
+                            progress::only_summary(mode)
+                        } else {
+                            mode
+                        },
+                        job,
+                    );
+                    let count = listing::write_json(&archives, display.progress())?;
+                    display.finish(Some(count));
+                    return Ok(());
+                }
+                if archives.len() != 1 {
+                    return Err(xc_core::Error::invalid_request(
+                        "use xc list --json to list several archives",
+                    )
+                    .into());
+                }
+                let archive = archives.pop().expect("one archive");
                 let job = Job {
                     doing: "Listing",
                     done: "Listed",
-                    target: sources(&archives).unwrap_or_default(),
+                    target: input_name(&archive),
                     context: None,
                     kind: Kind::Archive,
                 };
-                let display = progress::terminal(
-                    if shares_terminal() {
-                        progress::only_summary(mode)
-                    } else {
-                        mode
-                    },
-                    job,
-                );
-                let count = listing::write_json(&archives, display.progress())?;
-                display.finish(Some(count));
-                return Ok(());
-            }
-            if archives.len() != 1 {
-                return Err(xc_core::Error::invalid_request(
-                    "use xc list --json to list several archives",
-                )
-                .into());
-            }
-            let archive = archives.pop().expect("one archive");
-            let job = Job {
-                doing: "Listing",
-                done: "Listed",
-                target: input_name(&archive),
-                context: None,
-                kind: Kind::Archive,
-            };
-            let mode = if io::stdout().is_terminal() {
-                progress::only_summary(progress.mode(root))
-            } else {
-                progress.mode(root)
-            };
-            let display = progress::terminal(mode, job);
-            if remote::is_url(&archive) {
-                let index = remote::index(&archive, display.progress())
-                    .map_err(|error| diagnostics::archive_error(&archive, error))?;
-                let view = listing::View::new(view);
-                pager::automatic(no_pager, |out| {
-                    if let Some(view) = &view {
-                        return view.write(&index, out);
-                    }
-                    for member in index.entries() {
-                        xc_core::check_interrupt()?;
-                        let dir = member.kind == xc_core::browse::EntryKind::Directory;
-                        let path = if index.format() == ArchiveFormat::Zip {
-                            PathBuf::from(member.name)
-                        } else {
-                            use std::os::unix::ffi::OsStringExt;
-                            std::ffi::OsString::from_vec(member.raw_name).into()
-                        };
-                        xc_core::entry::write_name(out, &path, dir)?;
-                    }
-                    Ok(())
-                })?;
-                display.finish(Some(index.len() as u64));
-                return Ok(());
-            }
-            if let Some(view) = listing::View::new(view) {
-                let count = view
-                    .run(&archive, &display, no_pager)
-                    .map_err(|error| diagnostics::archive_error(&archive, error))?;
-                display.finish(Some(count));
-                return Ok(());
-            }
-            let request = Request::List(job::List {
-                archive,
-                print_names: true,
-            });
-            let outcome = match pager::automatic(no_pager, |out| {
-                let mut stdout = job::Stdout {
-                    writer: out,
-                    file: None,
+                let mode = if io::stdout().is_terminal() {
+                    progress::only_summary(progress.mode(root))
+                } else {
+                    progress.mode(root)
                 };
-                job::run(&request, Some(&mut stdout), display.progress())
-            }) {
-                Ok(value) => value,
-                Err(error) => {
-                    let Request::List(list) = &request else {
-                        unreachable!()
-                    };
-                    if listing::show_raw(&list.archive, &error, no_pager)? {
-                        display.finish(Some(1));
-                        return Ok(());
-                    }
-                    return Err(diagnostics::job_error(&request, error));
+                let display = progress::terminal(mode, job);
+                if remote::is_url(&archive) {
+                    let index = remote::index(&archive, display.progress())
+                        .map_err(|error| diagnostics::archive_error(&archive, error))?;
+                    let view = listing::View::new(view);
+                    pager::automatic(no_pager, |out| {
+                        if let Some(view) = &view {
+                            return view.write(&index, out);
+                        }
+                        for member in index.entries() {
+                            xc_core::check_interrupt()?;
+                            let dir = member.kind == xc_core::browse::EntryKind::Directory;
+                            let path = if index.format() == ArchiveFormat::Zip {
+                                PathBuf::from(member.name)
+                            } else {
+                                use std::os::unix::ffi::OsStringExt;
+                                std::ffi::OsString::from_vec(member.raw_name).into()
+                            };
+                            xc_core::entry::write_name(out, &path, dir)?;
+                        }
+                        Ok(())
+                    })?;
+                    display.finish(Some(index.len() as u64));
+                    return Ok(());
                 }
-            };
-            if let Some(job::Outcome::Listed { members }) = outcome {
-                display.finish(Some(members.len() as u64));
-            }
-            return Ok(());
+                if let Some(view) = listing::View::new(view) {
+                    let count = view
+                        .run(&archive, &display, no_pager)
+                        .map_err(|error| diagnostics::archive_error(&archive, error))?;
+                    display.finish(Some(count));
+                    return Ok(());
+                }
+                let request = Request::List(job::List {
+                    archive,
+                    print_names: true,
+                });
+                let outcome = match pager::automatic(no_pager, |out| {
+                    let mut stdout = job::Stdout {
+                        writer: out,
+                        file: None,
+                    };
+                    job::run(&request, Some(&mut stdout), display.progress())
+                }) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let Request::List(list) = &request else {
+                            unreachable!()
+                        };
+                        if listing::show_raw(&list.archive, &error, no_pager)? {
+                            display.finish(Some(1));
+                            return Ok(());
+                        }
+                        return Err(diagnostics::job_error(&request, error));
+                    }
+                };
+                if let Some(job::Outcome::Listed { members }) = outcome {
+                    display.finish(Some(members.len() as u64));
+                }
+                Ok(())
+            });
         }
         Action::Test {
             archive,
@@ -1534,8 +1536,16 @@ fn run(cli: Cli) -> Result<()> {
     };
     let (password, _keys) = password;
     let outcome = password.access(archive, true, || {
-        stdout::with_stdout(|stdout| job::run(&request, Some(stdout), display.progress()))
-            .map_err(|error| diagnostics::job_error(&request, error))
+        let mut damage = job::Damage::default();
+        stdout::with_stdout(|stdout| {
+            let (outcome, found) = job::run_test(&request, Some(stdout), display.progress());
+            damage = found;
+            outcome
+        })
+        .map_err(|error| {
+            display.clear_live_rows();
+            diagnostics::test_error(&request, archive, error, &damage)
+        })
     })?;
     match outcome {
         job::Outcome::Tested { entries } => {

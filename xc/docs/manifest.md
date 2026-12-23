@@ -496,10 +496,5 @@ check the exact bytes in both directions and reject malformed records. The
 manifest fuzz target starts from the same vector and checks that any input the
 parser accepts round-trips as the identical byte sequence.
 
-From the workspace root, run the parser fuzz target with the published vector as its seed.
-
-```sh
-corpus="$(mktemp -d)"
-cp xc/crates/xc-core/tests/fixtures/manifest/v1.jsonl "$corpus/"
-cargo +nightly fuzz run --fuzz-dir xc/fuzz manifest "$corpus" -- -runs=20000
-```
+Run the parser's fuzz target for a minute, starting from the published vector, with
+`xc/fuzz/fuzz.sh 60 manifest`. [Fuzzing](../fuzz/README.md) lists the other targets.

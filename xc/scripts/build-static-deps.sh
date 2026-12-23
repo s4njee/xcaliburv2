@@ -7,6 +7,7 @@ if [ "$#" -ne 1 ]; then
 fi
 scripts=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 manifest=$scripts/static-sources.tsv
+fetch=$scripts/../../scripts/fetch.sh
 os=$(uname -s)
 arch=$(uname -m)
 case "$os:$arch" in
@@ -33,13 +34,12 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 cd "$work"
-while read -r sha name url; do
+while read -r sha name urls; do
     case "$sha" in '#'|'') continue ;; esac
     case "$name:$os" in openssl-*:Darwin) continue ;; esac
     if [ ! -f "$cache/$name" ]; then
-        curl --retry 3 -fLsS -o "$work/$name" "$url"
-        printf '%s  %s\n' "$sha" "$work/$name" | shasum -a 256 -c -
-        mv -- "$work/$name" "$cache/$name"
+        # shellcheck disable=SC2086 # the sources are separate words
+        "$fetch" "$sha" "$cache/$name" $urls
     fi
     printf '%s  %s\n' "$sha" "$cache/$name" | shasum -a 256 -c -
     tar -xf "$cache/$name"
