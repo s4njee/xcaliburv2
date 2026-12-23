@@ -2018,6 +2018,22 @@ fn xq_orders_lookahead_moves_and_withdraws_jobs() {
     assert_eq!(notices.len(), 1);
 }
 
+/// Encodes wait for this file, which is made once both hosts encode. Without it a host that is
+/// slow to get its source finds that the other one has done everything.
+fn release_when_both_encode(f: &FleetFixture, hold: &Path, process: &mut std::process::Child) {
+    await_child(
+        process,
+        || {
+            let log = f.fixture.log();
+            ["north: encode", "south: encode"]
+                .iter()
+                .all(|start| log.iter().any(|line| line.starts_with(start)))
+        },
+        || f.diagnostics(),
+    );
+    std::fs::write(hold, "").unwrap();
+}
+
 #[test]
 fn fleet_transfers_and_repairs_a_coordinator_crash_without_reencoding() {
     let f = FleetFixture::new();
@@ -2034,7 +2050,13 @@ fn fleet_transfers_and_repairs_a_coordinator_crash_without_reencoding() {
     let key = job.source_key();
     let caches =
         ["north", "south"].map(|host| f.fixture.root().join(host).join("xdis2/sources").join(&key));
-    let mut first = f.daemon();
+    let hold = f.fixture.root().join("release");
+    let holding = || {
+        f.daemon_with(|daemon| {
+            daemon.env("XDIS2_FAKE_HOLD", &hold);
+        })
+    };
+    let mut first = holding();
     let mut client = f
         .command(&["job", "run", "1"])
         .stdout(Stdio::piped())
@@ -2055,13 +2077,14 @@ fn fleet_transfers_and_repairs_a_coordinator_crash_without_reencoding() {
     let result = client.wait_with_output().unwrap();
     assert_eq!(result.status.code(), Some(75), "{}", f.diagnostics());
 
-    let mut restarted = f.daemon();
+    let mut restarted = holding();
     let mut client = f
         .command(&["job", "run", "1", "--progress=json"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    release_when_both_encode(&f, &hold, &mut client);
     await_child(
         &mut client,
         || f.fixture.output().is_file(),
@@ -2087,11 +2110,13 @@ fn fleet_transfers_and_repairs_a_coordinator_crash_without_reencoding() {
     );
     assert!(
         log.iter().any(|line| line.starts_with("north: encode")),
-        "{log:?}"
+        "{log:?}\n{}",
+        f.diagnostics()
     );
     assert!(
         log.iter().any(|line| line.starts_with("south: encode")),
-        "{log:?}"
+        "{log:?}\n{}",
+        f.diagnostics()
     );
     assert!(log.iter().any(|line| line == "mux"), "{log:?}");
     let verified = f.fixture.probe(&f.fixture.output());
@@ -3520,8 +3545,11 @@ fn an_upgrade_replaces_the_program_under_a_running_chunk() {
 fn one_host_indexes_and_the_other_copies_it() {
     let f = FleetFixture::new();
     let root = f.fixture.root();
+    let hold = root.join("release");
     let mut coordinator = f.daemon_with(|daemon| {
-        daemon.env("XDIS2_FAKE_INDEX_DELAY", "1");
+        daemon
+            .env("XDIS2_FAKE_INDEX_DELAY", "1")
+            .env("XDIS2_FAKE_HOLD", &hold);
     });
     let client = f
         .command(&["job", "run", "1"])
@@ -3529,6 +3557,7 @@ fn one_host_indexes_and_the_other_copies_it() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    release_when_both_encode(&f, &hold, coordinator.0.as_mut().unwrap());
     await_child(
         coordinator.0.as_mut().unwrap(),
         || f.fixture.output().is_file(),
@@ -3545,7 +3574,12 @@ fn one_host_indexes_and_the_other_copies_it() {
         .filter(|task| task.kind == xdis_core::TaskKind::Encode)
         .filter_map(|task| task.host.clone())
         .collect();
-    assert_eq!(hosts.len(), 2, "both hosts encoded from one index");
+    assert_eq!(
+        hosts.len(),
+        2,
+        "both hosts encoded from one index: {}",
+        f.diagnostics()
+    );
     let copies: Vec<_> = store
         .events(0, 500)
         .unwrap()
