@@ -817,7 +817,7 @@ fn agent_rejoins_a_detached_encode_and_reports_a_verified_manifest() {
             ..Limits::default()
         },
     });
-    first.receive(|r| matches!(r, Reply::LimitsSet { cpus: Some(cpus) } if !cpus.is_empty()));
+    first.receive(|r| matches!(r, Reply::LimitsSet { cpus: Some(cpus), .. } if !cpus.is_empty()));
     first.send(assign(index, Task::Index));
     first.receive(|r| matches!(r, Reply::Done { lease, manifest: None } if *lease == index));
     let chunk = spec.decision.chunks[0].clone();
@@ -892,6 +892,113 @@ fn agent_rejoins_a_detached_encode_and_reports_a_verified_manifest() {
     second.receive(|r| matches!(r, Reply::Released { job: 1 }));
     assert!(!manifest.path.exists());
     second.close();
+}
+
+/// G15.1 and G15.3: new limits reach every process of an encode that runs already.
+#[test]
+fn live_limits_reach_a_running_encode() {
+    use xdis_wire::{
+        AgentReply as Reply, AgentRequest as Request, Assignment, Lease, Limits, Task, VERSION,
+    };
+    let linux = cfg!(target_os = "linux");
+    let f = Fixture::new();
+    f.add();
+    let spec = xdis_store::Store::open(&f.root().join("fleet.db"))
+        .unwrap()
+        .job(1)
+        .unwrap()
+        .spec;
+    let mut agent = AgentSession::open(&f);
+    agent.send(Request::Hello { version: VERSION });
+    agent.receive(|r| matches!(r, Reply::Hello { facts, .. } if facts.live_limits));
+    for (id, task) in [
+        (1, Task::Index),
+        (2, Task::Encode(spec.decision.chunks[0].clone())),
+    ] {
+        let lease = Lease {
+            job: 1,
+            task: id,
+            epoch: 1,
+        };
+        agent.send(Request::Assign {
+            assignment: Box::new(Assignment {
+                lease,
+                task,
+                source: spec.source.clone(),
+                spec: spec.clone(),
+            }),
+        });
+        agent.receive(|r| match r {
+            Reply::Done { lease: l, .. } => *l == lease && id == 1,
+            Reply::Progress { lease: l, .. } => *l == lease && id == 2,
+            _ => false,
+        });
+    }
+    // The encoder writes under this test's own folder. Each with its nice value and its CPUs.
+    let encoders = || -> Vec<(i32, String)> {
+        let table = Command::new("ps")
+            .args(["-axww", "-o", "pid=,nice=,command="])
+            .output()
+            .unwrap();
+        String::from_utf8(table.stdout)
+            .unwrap()
+            .lines()
+            .filter(|line| {
+                line.contains("chunks/00000") && line.contains(f.root().to_str().unwrap())
+            })
+            .map(|line| {
+                let mut words = line.split_whitespace();
+                let pid = words.next().unwrap();
+                let nice = words.next().unwrap().parse().unwrap();
+                let status = std::fs::read_to_string(format!("/proc/{pid}/status"));
+                let cpus = status
+                    .unwrap_or_default()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                (nice, cpus)
+            })
+            .collect()
+    };
+    let before = encoders();
+    assert!(
+        !before.is_empty() && before.iter().all(|(nice, _)| *nice < 19),
+        "{before:?}"
+    );
+    agent.send(Request::SetLimits {
+        limits: Limits {
+            choice: linux.then(|| "1".into()),
+            yields: true,
+            ..Limits::default()
+        },
+    });
+    let Reply::LimitsSet { cpus, .. } =
+        agent.receive(|r| matches!(r, Reply::LimitsSet { .. } | Reply::LimitsRejected { .. }))
+    else {
+        panic!("the agent rejected the limits");
+    };
+    let now = encoders();
+    assert_eq!(now.len(), before.len());
+    assert!(now.iter().all(|(nice, _)| *nice == 19), "{now:?}");
+    if linux {
+        let cpus: Vec<_> = cpus.unwrap().into_iter().map(usize::from).collect();
+        let list = x_hosts::cpus::list(&cpus);
+        assert!(now.iter().all(|(_, cpus)| *cpus == list), "{list}: {now:?}");
+        // And back: every CPU again.
+        agent.send(Request::SetLimits {
+            limits: Limits {
+                yields: true,
+                ..Limits::default()
+            },
+        });
+        agent.receive(|r| matches!(r, Reply::LimitsSet { cpus: None, .. }));
+        assert_eq!(encoders()[0].1, before[0].1);
+    }
+    std::fs::write(f.root().join("finish"), "").unwrap();
+    agent.receive(|r| matches!(r, Reply::Done { lease, .. } if lease.task == 2));
+    agent.close();
 }
 
 #[test]
@@ -2417,6 +2524,267 @@ fn hosts_toml_edits_count_and_live_slots_stay_until_reset() {
     );
 }
 
+fn fleet_json(f: &FleetFixture, args: &[&str]) -> Value {
+    let out = f.command(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn fleet_host(f: &FleetFixture, name: &str) -> Value {
+    fleet_json(f, &["fleet", "--json"])["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|host| host["name"] == name)
+        .unwrap()
+        .clone()
+}
+
+/// G12.3, G12.4 and G14.3: one request changes several settings of several hosts or nothing, says
+/// so in the log, and goes back when its time is over, also across a restart.
+#[test]
+fn one_command_changes_settings_for_a_while_and_logs_them() {
+    let f = FleetFixture::empty();
+    let mut daemon = f.daemon();
+    let done = |what: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + PATIENCE;
+        while !what() {
+            assert!(Instant::now() < deadline, "{}", f.diagnostics());
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    };
+    done(&|| {
+        fleet_host(&f, "north")["online"] == true && fleet_host(&f, "south")["online"] == true
+    });
+    let changed = fleet_json(
+        &f,
+        &[
+            "fleet",
+            "set",
+            "north",
+            "south",
+            "slots=3",
+            "min-free=1M",
+            "--json",
+        ],
+    );
+    let north = &changed["hosts"][0];
+    assert_eq!(north["host"], "north");
+    assert_eq!(
+        (&north["before"]["slots"], &north["after"]["slots"]),
+        (&json!(1), &json!(3))
+    );
+    assert_eq!(north["after"]["min_free_mib"], 1);
+    assert_eq!(changed["hosts"].as_array().unwrap().len(), 2);
+    // One wrong host or value, and nothing changes.
+    for wrong in [
+        &["fleet", "set", "north", "nowhere", "slots=2"][..],
+        &["fleet", "set", "north", "slots=2", "cores=4000"],
+        &["fleet", "set", "north", "slots=2", "min-free=9000000G"],
+    ] {
+        let out = f.command(wrong).output().unwrap();
+        assert!(!out.status.success(), "{wrong:?}");
+    }
+    assert_eq!(fleet_host(&f, "north")["slots"], 3);
+    let out = f
+        .command(&["fleet", "slots", "north=2", "--for", "4s"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let host = fleet_host(&f, "north");
+    assert_eq!(
+        (&host["slots"], &host["normal_slots"]),
+        (&json!(2), &json!(1))
+    );
+    assert!(host["timers"]["slots"].is_i64(), "{host}");
+    // The time runs out while no coordinator is there.
+    daemon.crash();
+    std::thread::sleep(Duration::from_secs(4));
+    let _second = f.daemon();
+    done(&|| fleet_host(&f, "north")["slots"] == 3);
+    assert!(fleet_host(&f, "north").get("timers").is_none());
+    fleet_json(&f, &["fleet", "reset", "all", "--json"]);
+    let store = xdis_store::Store::open(&f.fixture.root().join("fleet.db")).unwrap();
+    let log: Vec<_> = store
+        .events(0, 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "setting" && event.body["host"] == "north")
+        .filter(|event| event.body["setting"] == "slots")
+        .map(|event| {
+            (
+                event.body["old"].as_u64().unwrap(),
+                event.body["new"].as_u64().unwrap(),
+                event.body["source"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let row = |old, new, source: &str| (old, new, source.to_owned());
+    assert_eq!(
+        log,
+        [
+            row(1, 3, "command"),
+            row(3, 2, "command"),
+            row(2, 3, "timer"),
+            row(3, 1, "command")
+        ]
+    );
+}
+
+/// G14.2: a paused machine's encode stops at once and keeps its lease, also while the coordinator
+/// restarts. It continues after `resume`, and `--give-back` hands it to the other machine.
+#[test]
+fn a_paused_host_keeps_its_chunk_until_it_resumes_or_gives_it_back() {
+    let f = FleetFixture::new();
+    let hold = f.fixture.root().join("go-on");
+    let start = || {
+        f.daemon_with(|command| {
+            command.env("XDIS2_FAKE_HOLD", &hold);
+        })
+    };
+    let mut first = start();
+    assert!(
+        f.command(&["fleet", "drain", "south"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut client = DaemonProcess(Some(client));
+    let task = || {
+        xdis_store::Store::open(&f.fixture.root().join("fleet.db"))
+            .unwrap()
+            .tasks(1)
+            .unwrap()
+            .into_iter()
+            .find(|task| task.kind == xdis_core::TaskKind::Encode && task.host.is_some())
+    };
+    let running = |host: &str| {
+        task().is_some_and(|task| {
+            task.host.as_deref() == Some(host) && task.state == xdis_core::TaskState::Running
+        })
+    };
+    await_child(
+        first.0.as_mut().unwrap(),
+        || running("north"),
+        || f.diagnostics(),
+    );
+    let changed = fleet_json(&f, &["fleet", "pause", "north", "--json"]);
+    assert_eq!(changed["hosts"][0]["after"]["paused"], true);
+    let before = task().unwrap();
+    let host = fleet_host(&f, "north");
+    assert_eq!(host["paused"]["chunks"], 1, "{host}");
+    assert!(host["paused"]["held_mib"].as_u64().unwrap() > 0);
+    std::fs::write(&hold, "").unwrap();
+    first.crash();
+    let mut second = start();
+    let client_gone = Instant::now() + PATIENCE;
+    while client.0.as_mut().unwrap().try_wait().unwrap().is_none() {
+        assert!(Instant::now() < client_gone);
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    await_child(
+        second.0.as_mut().unwrap(),
+        || fleet_host(&f, "north")["online"] == true,
+        || f.diagnostics(),
+    );
+    // Long enough for the encode to end if it ran.
+    std::thread::sleep(Duration::from_secs(5));
+    let now = task().unwrap();
+    assert_eq!((now.epoch, now.state), (before.epoch, before.state));
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _client = DaemonProcess(Some(client));
+    for args in [
+        &["fleet", "pause", "north", "--give-back", "1s"][..],
+        &["fleet", "resume", "south"],
+    ] {
+        assert!(f.command(args).status().unwrap().success());
+    }
+    await_child(
+        second.0.as_mut().unwrap(),
+        || running("south") || f.fixture.output().is_file(),
+        || f.diagnostics(),
+    );
+    assert!(
+        f.command(&["fleet", "resume", "north"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    await_child(
+        second.0.as_mut().unwrap(),
+        || f.fixture.output().is_file(),
+        || f.diagnostics(),
+    );
+}
+
+/// G14.1: `--now` gives back the chunk beyond the new slots, without counting an attempt.
+#[test]
+fn fewer_slots_now_gives_a_chunk_back() {
+    let f = FleetFixture::new();
+    let hold = f.fixture.root().join("go-on");
+    let mut daemon = f.daemon_with(|command| {
+        command.env("XDIS2_FAKE_HOLD", &hold);
+    });
+    for args in [
+        &["fleet", "drain", "south"][..],
+        &["fleet", "slots", "north=2"],
+    ] {
+        assert!(f.command(args).status().unwrap().success());
+    }
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _client = DaemonProcess(Some(client));
+    let running = || fleet_host(&f, "north")["running"].as_u64().unwrap();
+    await_child(
+        daemon.0.as_mut().unwrap(),
+        || running() == 2,
+        || f.diagnostics(),
+    );
+    assert!(
+        f.command(&["fleet", "slots", "north=1"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(running(), 2, "without --now a chunk is never cut short");
+    assert!(
+        f.command(&["fleet", "slots", "north=1", "--now"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    await_child(
+        daemon.0.as_mut().unwrap(),
+        || running() == 1,
+        || f.diagnostics(),
+    );
+    let tasks = xdis_store::Store::open(&f.fixture.root().join("fleet.db"))
+        .unwrap()
+        .tasks(1)
+        .unwrap();
+    assert!(tasks.iter().all(|task| task.attempts == 0), "{tasks:?}");
+}
+
 /// G13.1: a host taken out of hosts.toml while it held a lease, the mux placement and checked
 /// results gives all of them back at the next start, and the job finishes on the hosts left.
 #[test]
@@ -3378,7 +3746,10 @@ fn a_live_change_sends_one_host_whole_sources() {
     fleet(&["fleet", "reset", "north"]);
     let listed = fleet(&["fleet"]);
     let north = listed.lines().find(|l| l.starts_with("north ")).unwrap();
-    assert!(north.ends_with(" · pieces"), "{listed}");
+    assert!(
+        north.contains(" · pieces") && !north.contains("normally"),
+        "{listed}"
+    );
 }
 
 /// G27.2: a piece that fails its check turns the job to whole sources, without using up an

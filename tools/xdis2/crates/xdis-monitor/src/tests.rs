@@ -448,3 +448,25 @@ fn machines_follow_the_order_of_the_hosts_file() {
     let at_panel = |name: &str| panels.find(name).unwrap();
     assert!(at_panel("freya") < at_panel("apollo") && at_panel("apollo") < at_panel("windows"));
 }
+
+#[test]
+fn a_machine_says_why_it_rests_and_for_how_long() {
+    let mut model = recorded();
+    let now = model.at_ms;
+    let freya = model.state.hosts.get_mut("freya").unwrap();
+    freya.idle = vec!["waiting for the source".into()];
+    freya.settling_seconds = Some(300);
+    let windows = model.state.hosts.get_mut("windows").unwrap();
+    windows.online = true;
+    windows.paused = Some(xdis_wire::PauseView {
+        since_ms: now,
+        chunks: 1,
+        held_mib: 1600,
+        give_back_ms: None,
+    });
+    windows.timers = BTreeMap::from([("paused".into(), now + 3_600_000)]);
+    let text = draw(&model, 200, 60).join("\n");
+    assert!(text.contains(" waiting for the source"), "{text}");
+    assert!(text.contains(" in 5m"), "{text}");
+    assert!(text.contains(" paused for 1h"), "{text}");
+}

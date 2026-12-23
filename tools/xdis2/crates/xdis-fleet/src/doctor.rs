@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use xdis_core::Spec;
 use xdis_pipeline::{Layout, ResolvedTools, check, files, probe};
-use xdis_wire::{AgentReply, AgentRequest, Assignment, Lease, Limits, Manifest, Task, VERSION};
+use xdis_wire::{AgentReply, AgentRequest, Assignment, Lease, Manifest, Task, VERSION};
 use xs_engine::api::Cancel;
 
 use crate::{
@@ -263,7 +263,7 @@ impl Diagnostic<'_> {
                 return;
             }
         }
-        let encoded = self.encode(&session, &source);
+        let encoded = self.encode(&session, &source, facts.live_limits);
         let (chunk, manifest) = match encoded {
             Ok(result) => result,
             Err(error) => {
@@ -389,13 +389,16 @@ impl Diagnostic<'_> {
         Ok(())
     }
 
-    fn encode(&self, session: &Session, source: &Path) -> Result<(xdis_core::Chunk, Manifest)> {
+    fn encode(
+        &self,
+        session: &Session,
+        source: &Path,
+        live: bool,
+    ) -> Result<(xdis_core::Chunk, Manifest)> {
         session.send(AgentRequest::SetLimits {
-            limits: Limits {
-                min_free_mib: self.target.defaults.min_free_mib,
-                cpus: self.target.cpus.clone(),
-                cores: self.target.cores,
-            },
+            limits: self
+                .target
+                .limits(live, self.target.defaults.min_free_mib, None, None),
         })?;
         let reply = session.until(REPLY, |reply| {
             matches!(

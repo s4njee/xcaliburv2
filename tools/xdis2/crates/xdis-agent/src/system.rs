@@ -39,6 +39,31 @@ mod imp {
         fs::read(format!("/proc/{pid}/cmdline")).ok()
     }
 
+    pub fn set_yields(session: i32, yields: bool) -> io::Result<()> {
+        let nice = if yields { LOWEST } else { 0 };
+        for _ in 0..50 {
+            let mut changed = false;
+            for (pid, threads) in x_hosts::cpus::session_threads(session) {
+                // Desktop kernels share the processor between sessions first, and only then by
+                // priority. This is the session's own, which may also be raised again.
+                let _ = fs::write(format!("/proc/{pid}/autogroup"), nice.to_string());
+                for thread in threads {
+                    changed |= renice(thread, nice);
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn yields(session: i32) -> bool {
+        x_hosts::cpus::session_threads(session)
+            .into_iter()
+            .any(|(pid, _)| priority(pid) == Some(LOWEST))
+    }
+
     pub fn mem_available_mib() -> Option<u64> {
         let text = fs::read_to_string("/proc/meminfo").ok()?;
         let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
@@ -90,6 +115,38 @@ mod imp {
         None
     }
 
+    /// A worker and what it started, by their parents.
+    fn processes(worker: i32) -> Vec<i32> {
+        let table: Vec<(i32, i32)> = output("/bin/ps", &["-axo", "pid=,ppid="])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let mut ids = line.split_whitespace().map(|id| id.parse().ok());
+                Some((ids.next()??, ids.next()??))
+            })
+            .collect();
+        let mut found = vec![worker];
+        let mut next = 0;
+        while let Some(&parent) = found.get(next) {
+            found.extend(table.iter().filter(|p| p.1 == parent).map(|p| p.0));
+            next += 1;
+        }
+        found
+    }
+
+    pub fn set_yields(session: i32, yields: bool) -> io::Result<()> {
+        for pid in processes(session) {
+            renice(pid, if yields { LOWEST } else { 0 });
+        }
+        Ok(())
+    }
+
+    pub fn yields(session: i32) -> bool {
+        processes(session)
+            .into_iter()
+            .any(|pid| priority(pid) == Some(LOWEST))
+    }
+
     pub fn mem_available_mib() -> Option<u64> {
         let text = output("/usr/bin/vm_stat", &[])?;
         let page: u64 = text
@@ -121,6 +178,21 @@ mod imp {
     }
 }
 
+/// The nice value of a task that lets every other program go first.
+const LOWEST: i32 = 19;
+
+fn priority(id: i32) -> Option<i32> {
+    rustix::process::getpriority_process(rustix::process::Pid::from_raw(id)).ok()
+}
+
+/// Whether the priority was changed. Raising it again needs a privilege, so that may fail.
+fn renice(id: i32, nice: i32) -> bool {
+    let task = rustix::process::Pid::from_raw(id);
+    task.is_some()
+        && priority(id).is_some_and(|now| now != nice)
+        && rustix::process::setpriority_process(task, nice).is_ok()
+}
+
 fn exited() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, "process has exited")
 }
@@ -139,6 +211,17 @@ pub(crate) fn boot() -> io::Result<(String, u64)> {
 /// A process's arguments, each ended by a zero byte.
 pub(crate) fn arguments(pid: i32) -> Option<Vec<u8>> {
     imp::arguments(pid)
+}
+
+/// Gives the tasks of a worker's session the lowest priority, or takes it back where the system
+/// allows that.
+pub(crate) fn set_yields(session: i32, yields: bool) -> io::Result<()> {
+    imp::set_yields(session, yields)
+}
+
+/// Whether anything in the session still has the lowest priority.
+pub(crate) fn yields(session: i32) -> bool {
+    imp::yields(session)
 }
 
 /// Free memory as the kernel counts it (`MemAvailable`), in MiB.

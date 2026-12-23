@@ -17,8 +17,8 @@ use xdis_pipeline::{Layout, files};
 use xdis_sched::{self as sched, Action, JobStatus, SourceState};
 use xdis_store::{Artifact, CapabilityFailures, JobRow, SourceRow, Store, TaskRow, now_ms};
 use xdis_wire::{
-    AgentReply, AgentRequest, FleetReply, FleetRequest, HostView, JobView, Lease, LeaseReport,
-    LeaseState, Limits, Manifest, MuxInput, Progress, VERSION,
+    AgentReply, AgentRequest, FleetReply, FleetRequest, HostChange, HostView, JobView, Lease,
+    LeaseReport, LeaseState, Manifest, MuxInput, Progress, VERSION,
 };
 use xq::ledger::{Job as QueueJob, State as QueueState};
 use xs_engine::api::Cancel;
@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod collect;
+mod controls;
 mod indexes;
 mod monitor;
 mod notifications;
@@ -134,6 +135,8 @@ struct Coordinator {
     /// Pieces of sources for hosts that take them (G27), by encode task.
     pieces: BTreeMap<i64, pieces::Piece>,
     piece_retry: HashMap<usize, Instant>,
+    /// Why hosts that accept work have free slots, by name.
+    idle: BTreeMap<String, String>,
 }
 
 pub fn run(options: Options) -> Result<()> {
@@ -210,7 +213,9 @@ pub fn run(options: Options) -> Result<()> {
         transfer,
         pieces: BTreeMap::new(),
         piece_retry: HashMap::new(),
+        idle: BTreeMap::new(),
     };
+    coordinator.note_file_settings()?;
     coordinator.recover_returned()?;
     coordinator.load_pieces()?;
     coordinator.forget_removed_hosts()?;
@@ -269,6 +274,7 @@ pub fn run(options: Options) -> Result<()> {
             }
             if draining.is_none() {
                 coordinator.tick_hosts(&agent_tx)?;
+                coordinator.tick_controls()?;
                 for snapshot in queues.try_iter().take(4) {
                     coordinator.update_queues(snapshot)?;
                 }
@@ -450,38 +456,43 @@ impl Coordinator {
                 }
                 return Ok(None);
             }
-            FleetRequest::SetSlots { host, slots } => {
-                self.require_host(&host)?;
-                self.store.set_host_slots(&host, slots)?;
-                FleetReply::Updated
-            }
-            FleetRequest::SetHost { host, drain } => {
-                self.require_host(&host)?;
-                self.store.set_host_draining(&host, drain)?;
-                FleetReply::Updated
-            }
-            FleetRequest::SetStaging { host, pieces } => {
-                let index = self.require_host(&host)?;
-                if self.wants_pieces(index, None).is_none() {
-                    return Ok(Some(host_error(format!(
-                        "{host} reads the library itself, so it never gets pieces"
-                    ))));
-                }
-                let normal = self.hosts[index].target.pieces;
-                self.store
-                    .set_host_staging(&host, (pieces != normal).then_some(pieces))?;
-                FleetReply::Updated
-            }
-            FleetRequest::Reset { host } => {
-                let index = self.require_host(&host)?;
-                self.store.reset_host(&host)?;
-                if self.hosts[index].facts.is_some()
-                    && let Err(error) = self.send_limits(index)
-                {
-                    self.hosts[index].lose(error.to_string());
-                }
-                FleetReply::Updated
-            }
+            FleetRequest::Change {
+                hosts,
+                change,
+                now,
+                until_ms,
+                source,
+            } => FleetReply::Changed {
+                hosts: self.change(&hosts, &change, now, until_ms, &source)?,
+            },
+            FleetRequest::SetSlots { host, slots } => self.change_one(
+                host,
+                HostChange {
+                    slots: Some(slots),
+                    ..HostChange::default()
+                },
+            )?,
+            FleetRequest::SetHost { host, drain } => self.change_one(
+                host,
+                HostChange {
+                    draining: Some(drain),
+                    ..HostChange::default()
+                },
+            )?,
+            FleetRequest::SetStaging { host, pieces } => self.change_one(
+                host,
+                HostChange {
+                    pieces: Some(pieces),
+                    ..HostChange::default()
+                },
+            )?,
+            FleetRequest::Reset { host } => self.change_one(
+                host,
+                HostChange {
+                    reset: true,
+                    ..HostChange::default()
+                },
+            )?,
             FleetRequest::Stop { job } => {
                 let row = self.store.job(job)?;
                 if row.state.is_final() {
@@ -512,23 +523,10 @@ impl Coordinator {
             .with_context(|| format!("unknown fleet host {name}"))
     }
 
-    /// The memory floor in force and hosts.toml's cores, for the agent of host `index`.
-    fn send_limits(&self, index: usize) -> Result<()> {
-        let name = &self.hosts[index].target.defaults.name;
-        let floor = self
-            .store
-            .hosts()?
-            .into_iter()
-            .find(|host| host.name == *name)
-            .map_or(0, |host| host.min_free_mib);
-        self.hosts[index].send(AgentRequest::SetLimits {
-            limits: Limits {
-                min_free_mib: floor,
-                cpus: self.hosts[index].target.cpus.clone(),
-                cores: self.hosts[index].target.cores,
-            },
-        })?;
-        Ok(())
+    /// A change from a client that is older than `FleetRequest::Change`.
+    fn change_one(&mut self, host: String, change: HostChange) -> Result<FleetReply> {
+        self.change(&[host], &change, false, None, "command")?;
+        Ok(FleetReply::Updated)
     }
 
     fn attach(&mut self, id: u64, job: i64) -> Result<FleetReply> {
@@ -769,6 +767,8 @@ impl Coordinator {
                 self.store
                     .event("host", None, &json!({"host":facts.host,"online":true}))?;
                 self.reconcile(index, leases)?;
+                // It may have been paused or resumed while it was away.
+                self.sync_pause(index)?;
             }
             AgentReply::Pong { sequence } => self.hosts[index].pong(sequence),
             AgentReply::Stats { stats } => self.hosts[index].stats = stats,
@@ -792,7 +792,13 @@ impl Coordinator {
                         .event("log", Some(task.job), &json!({"message":message}))?;
                 }
             }
-            AgentReply::Progress { lease, progress } => {
+            AgentReply::Progress {
+                lease,
+                mut progress,
+            } => {
+                if self.hosts[index].paused {
+                    progress.fps = 0.0;
+                }
                 if self.current(index, lease)?.is_some() && progress.fps.is_finite() {
                     self.progress.insert(lease, progress);
                 }
@@ -824,15 +830,10 @@ impl Coordinator {
                     &json!({"host":self.hosts[index].target.defaults.name,"message":message}),
                 )?;
             }
-            AgentReply::LimitsSet { cpus } => {
-                let host = &mut self.hosts[index];
-                host.limits_blocked = (host.target.cores.is_some() && cpus.is_none())
-                    .then(|| "physical core limits require an updated agent".into());
+            AgentReply::LimitsSet { cpus, lagging } => {
+                self.limits_set(index, cpus.as_deref(), lagging)?
             }
-            AgentReply::LimitsRejected { message } => {
-                self.hosts[index].limits_blocked =
-                    Some(format!("agent rejected limits: {message}"));
-            }
+            AgentReply::LimitsRejected { message } => self.limits_rejected(index, &message)?,
             AgentReply::Released { job } => {
                 self.releases.remove(&(index, job));
                 self.store
@@ -1627,7 +1628,11 @@ impl Coordinator {
                 })
             {
                 slots += 1;
-                if let Some(progress) = self.progress.get(&lease_of(task)) {
+                if let Some(progress) = self
+                    .progress
+                    .get(&lease_of(task))
+                    .filter(|progress| progress.fps > 0.0)
+                {
                     frames_per_second += progress.fps;
                     busy += 1;
                 }
@@ -1872,6 +1877,7 @@ impl Coordinator {
                 name: name.clone(),
                 accepting: host.facts.is_some()
                     && !settings.draining
+                    && !host.paused
                     && self.compatible(index).is_none(),
                 slots: settings.slots,
                 running_slots: u16::try_from(busy).unwrap_or(u16::MAX),
@@ -2068,6 +2074,11 @@ impl Coordinator {
         let capability_failures = self.store.capability_failures()?;
         let mut snapshot = self.scheduler(&jobs, &sources, &capability_failures)?;
         self.fail_unrunnable_jobs(&mut snapshot, &sources, &capability_failures)?;
+        self.idle = snapshot
+            .hosts
+            .iter()
+            .filter_map(|host| Some((host.name.clone(), sched::idle(&snapshot, host)?)))
+            .collect();
         for action in sched::plan(&snapshot) {
             let (name, job_id) = match &action {
                 Action::Assign { host, job, .. }
@@ -2097,14 +2108,7 @@ impl Coordinator {
             match action {
                 Action::Cancel { task, .. } => {
                     let lease = lease_of(&self.store.task(task)?);
-                    let generation = self.hosts[index].generation;
-                    if !self.cancellations.contains(&(index, generation, lease))
-                        && self.hosts[index]
-                            .send(AgentRequest::Cancel { lease })
-                            .is_ok()
-                    {
-                        self.cancellations.insert((index, generation, lease));
-                    }
+                    self.cancel(index, lease);
                 }
                 Action::Stage {
                     ref source_key,
@@ -2466,12 +2470,12 @@ impl Coordinator {
                 .iter()
                 .find(|row| row.name == *name)
                 .expect("seeded host");
-            let running = self
-                .store
-                .active_on(name)?
+            let active = self.store.active_on(name)?;
+            let running = active
                 .iter()
                 .filter(|task| task.kind == TaskKind::Encode)
                 .count() as u16;
+            let file_cores = session.target.file_cores();
             hosts.push(HostView {
                 name: name.clone(),
                 online: session.facts.is_some(),
@@ -2488,6 +2492,21 @@ impl Coordinator {
                     .pieces
                     .filter(|pieces| *pieces != session.target.pieces)
                     .map(|_| session.target.pieces),
+                normal_cores: settings
+                    .cores
+                    .as_ref()
+                    .filter(|cores| **cores != file_cores)
+                    .map(|_| file_cores.clone()),
+                cores: settings.cores.clone().unwrap_or(file_cores),
+                yields: settings.yields.unwrap_or(session.target.yields),
+                normal_yield: settings
+                    .yields
+                    .filter(|yields| *yields != session.target.yields)
+                    .map(|_| session.target.yields),
+                paused: self.pause_view(settings, &active)?,
+                timers: settings.timers.clone(),
+                settling_seconds: self.settling_seconds(settings, &active),
+                idle: self.idle_reasons(i, settings, running),
                 blocked: self.compatible(i).or_else(|| session.unavailable.clone()),
                 xsh: session
                     .target

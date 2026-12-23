@@ -154,7 +154,7 @@ impl Screen<'_> {
             let help = if self.replay {
                 "q quit   Tab pane   ↑↓ select   ←→ host   ? help"
             } else {
-                "q quit   Tab pane   ↑↓ select   ←→ host   +/− slots   d drain   p pause   K stop   l log   ? help"
+                "q quit   Tab pane   ↑↓ select   ←→ host   +/− slots   Enter edit   d drain   p pause   K stop   l log   ? help"
             };
             let line = if self.status.is_empty() {
                 help
@@ -675,6 +675,12 @@ pub(super) fn bytes(value: u64) -> String {
 
 pub(super) fn rate(value: u64) -> String {
     format!("{}/s", bytes(value))
+}
+
+/// An amount of memory given in MiB.
+pub fn gib(mib: u64) -> String {
+    let text = format!("{:.1}", mib as f64 / 1024.0);
+    format!("{} GiB", text.strip_suffix(".0").unwrap_or(&text))
 }
 
 pub fn duration(seconds: u64) -> String {

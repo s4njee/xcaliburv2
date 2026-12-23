@@ -1,0 +1,649 @@
+//! Live settings of the hosts (backlog.md G12, G14 and G15): one request changes any of them on
+//! any number of hosts, for good or for a while, and the ledger keeps what is in force.
+
+use x_hosts::cpus::Choice;
+use xdis_store::{HostEdit, HostRow, HostSetting};
+use xdis_wire::{HostChange, HostChanged, HostSettings, PauseView, Signal};
+
+use super::*;
+
+/// Fewer physical cores than this for each chunk, and the encoders wait for each other.
+const CORES_PER_CHUNK: u32 = 2;
+
+impl Coordinator {
+    /// What hosts.toml says of a host, and an event for each value that was edited since the last
+    /// start.
+    pub(super) fn note_file_settings(&mut self) -> Result<()> {
+        for index in 0..self.hosts.len() {
+            let target = &self.hosts[index].target;
+            let name = target.defaults.name.clone();
+            let file = serde_json::to_value(HostSettings {
+                slots: target.defaults.slots,
+                min_free_mib: target.defaults.min_free_mib,
+                staging: self
+                    .wants_pieces(index, Some(target.pieces))
+                    .map(staging_name),
+                cores: target.file_cores(),
+                yields: target.yields,
+                ..HostSettings::default()
+            })?;
+            if let Some(before) = self.store.file_settings(&name, &file)? {
+                self.log_changes(&name, &before, &file, "file", &BTreeMap::new())?;
+            }
+        }
+        let rows = self.store.hosts()?;
+        for host in &mut self.hosts {
+            host.paused = rows
+                .iter()
+                .any(|row| row.name == host.target.defaults.name && row.paused_ms.is_some());
+        }
+        Ok(())
+    }
+
+    fn row(&self, index: usize) -> Result<HostRow> {
+        let name = &self.hosts[index].target.defaults.name;
+        self.store
+            .hosts()?
+            .into_iter()
+            .find(|row| row.name == *name)
+            .with_context(|| format!("unknown fleet host {name}"))
+    }
+
+    fn settings(&self, index: usize, row: &HostRow) -> HostSettings {
+        let target = &self.hosts[index].target;
+        HostSettings {
+            slots: row.slots,
+            min_free_mib: row.min_free_mib,
+            staging: self.wants_pieces(index, row.pieces).map(staging_name),
+            cores: row.cores.clone().unwrap_or_else(|| target.file_cores()),
+            yields: row.yields.unwrap_or(target.yields),
+            paused: row.paused_ms.is_some(),
+            draining: row.draining,
+        }
+    }
+
+    /// Every setting of a request is checked for every host before any of them changes.
+    pub(super) fn change(
+        &mut self,
+        names: &[String],
+        change: &HostChange,
+        now: bool,
+        until_ms: Option<i64>,
+        source: &str,
+    ) -> Result<Vec<HostChanged>> {
+        let indexes: BTreeSet<usize> = if names.is_empty() {
+            (0..self.hosts.len()).collect()
+        } else {
+            names
+                .iter()
+                .map(|name| self.require_host(name))
+                .collect::<Result<_>>()?
+        };
+        ensure!(
+            until_ms.is_none_or(|until| until > now_ms()),
+            "that time has passed already"
+        );
+        let mut edits = Vec::new();
+        for &index in &indexes {
+            let target = &self.hosts[index].target;
+            let name = &target.defaults.name;
+            let mut edit = |setting, value: Option<String>| {
+                edits.push(HostEdit {
+                    host: name.clone(),
+                    setting,
+                    value,
+                    until_ms,
+                });
+            };
+            if change.reset {
+                for setting in HostSetting::IN_FILE {
+                    edit(setting, None);
+                }
+            }
+            if let Some(slots) = change.slots {
+                ensure!(slots <= 32, "{name}: slots is 0 to 32, not {slots}");
+                edit(HostSetting::Slots, Some(slots.to_string()));
+            }
+            if let Some(mib) = change.min_free_mib {
+                let total = self.hosts[index]
+                    .stats
+                    .host
+                    .as_ref()
+                    .map(|stats| stats.mem_total >> 20);
+                ensure!(
+                    total.is_none_or(|total| mib < total) && i64::try_from(mib).is_ok(),
+                    "{name} has {} of memory",
+                    gib(total.unwrap_or_default())
+                );
+                edit(HostSetting::MinFree, Some(mib.to_string()));
+            }
+            if let Some(pieces) = change.pieces {
+                if self.wants_pieces(index, None).is_some() {
+                    let live = (pieces != target.pieces).then(|| staging_name(pieces));
+                    edit(HostSetting::Staging, live);
+                } else {
+                    // `all` means every host that has the setting.
+                    ensure!(
+                        names.is_empty(),
+                        "{name} reads the library itself, so it never gets pieces"
+                    );
+                }
+            }
+            if let Some(cores) = &change.cores {
+                let choice: Choice = cores.parse().map_err(anyhow::Error::msg)?;
+                self.check_cores(index, choice)?;
+                let cores = choice.to_string();
+                edit(
+                    HostSetting::Cores,
+                    (cores != target.file_cores()).then_some(cores),
+                );
+            }
+            if let Some(yields) = change.yields {
+                if yields {
+                    self.check_live_limits(index)?;
+                }
+                let live = (yields != target.yields).then(|| on_off(yields).to_owned());
+                edit(HostSetting::Yield, live);
+            }
+            if let Some(paused) = change.paused {
+                // A second pause keeps the start of the first.
+                let since = self.row(index)?.paused_ms.unwrap_or_else(now_ms);
+                edit(HostSetting::Paused, paused.then(|| since.to_string()));
+                let give_back = change
+                    .give_back_ms
+                    .filter(|_| paused)
+                    .map(|after| now_ms().saturating_add_unsigned(after).to_string());
+                edits.push(HostEdit {
+                    host: name.clone(),
+                    setting: HostSetting::GiveBack,
+                    value: give_back,
+                    until_ms: None,
+                });
+            }
+            if let Some(draining) = change.draining {
+                edits.push(HostEdit {
+                    host: name.clone(),
+                    setting: HostSetting::Draining,
+                    value: draining.then(|| "draining".to_owned()),
+                    until_ms,
+                });
+            }
+        }
+        let changed = self.apply(&indexes, &edits, source)?;
+        if now {
+            for &index in &indexes {
+                self.give_back_surplus(index)?;
+            }
+        }
+        Ok(changed)
+    }
+
+    fn check_live_limits(&self, index: usize) -> Result<()> {
+        let host = &self.hosts[index];
+        ensure!(
+            host.facts.as_ref().is_none_or(|facts| facts.live_limits),
+            "update {} first: its agent is too old for this setting",
+            host.target.defaults.name
+        );
+        Ok(())
+    }
+
+    fn check_cores(&self, index: usize, choice: Choice) -> Result<()> {
+        if choice == Choice::All {
+            return Ok(());
+        }
+        self.check_live_limits(index)?;
+        let host = &self.hosts[index];
+        let name = &host.target.defaults.name;
+        let facts = host
+            .facts
+            .as_ref()
+            .with_context(|| format!("{name} is offline, so its cores are not known"))?;
+        ensure!(
+            facts.target.ends_with("-linux"),
+            "{name} does not run Linux, and only there can tasks be kept to some of the cores"
+        );
+        if matches!(choice, Choice::Fast | Choice::Slow) {
+            ensure!(
+                facts.core_kinds,
+                "{name} has cores of one kind, neither fast nor slow"
+            );
+        }
+        let Some(stats) = &host.stats.host else {
+            return Ok(());
+        };
+        let (cores, threads) = (stats.cores_total, stats.cpus.len() as u32);
+        let fits = match choice {
+            Choice::Cores(n) => n > 0 && n <= cores,
+            Choice::LeaveCores(n) => n < cores,
+            Choice::LeaveThreads(n) => n < threads,
+            Choice::All | Choice::Fast | Choice::Slow => true,
+        };
+        ensure!(
+            fits || cores == 0,
+            "{name} has {cores} cores with {threads} threads, and tasks need at least one"
+        );
+        Ok(())
+    }
+
+    /// Writes the changes, logs them, and tells the agents.
+    fn apply(
+        &mut self,
+        indexes: &BTreeSet<usize>,
+        edits: &[HostEdit],
+        source: &str,
+    ) -> Result<Vec<HostChanged>> {
+        let mut before = Vec::new();
+        for &index in indexes {
+            before.push(self.settings(index, &self.row(index)?));
+        }
+        self.store.change_hosts(edits)?;
+        let mut changed = Vec::new();
+        for (&index, before) in indexes.iter().zip(before) {
+            let row = self.row(index)?;
+            let after = self.settings(index, &row);
+            self.log_changes(
+                &row.name,
+                &serde_json::to_value(&before)?,
+                &serde_json::to_value(&after)?,
+                source,
+                &row.timers,
+            )?;
+            if self.hosts[index].facts.is_some()
+                && (&before.min_free_mib, &before.cores, before.yields)
+                    != (&after.min_free_mib, &after.cores, after.yields)
+                && let Err(error) = self.send_limits(index)
+            {
+                self.hosts[index].lose(error.to_string());
+            }
+            if before.paused != after.paused {
+                self.hosts[index].paused = after.paused;
+                self.sync_pause(index)?;
+            }
+            changed.push(HostChanged {
+                warning: self.core_warning(index, &after),
+                host: row.name,
+                before,
+                after,
+            });
+        }
+        Ok(changed)
+    }
+
+    fn core_warning(&self, index: usize, settings: &HostSettings) -> Option<String> {
+        let stats = self.hosts[index].stats.host.as_ref()?;
+        let cores = match settings.cores.parse().ok()? {
+            Choice::Cores(n) => n,
+            Choice::LeaveCores(n) => stats.cores_total.checked_sub(n)?,
+            // The agent says how many these are once it has picked them.
+            Choice::All | Choice::LeaveThreads(_) | Choice::Fast | Choice::Slow => return None,
+        };
+        let slots = u32::from(settings.slots);
+        (slots > 1 && cores < slots * CORES_PER_CHUNK).then(|| {
+            format!(
+                "{slots} slots share {cores} cores; {} would suit them better",
+                match (cores / CORES_PER_CHUNK).max(1) {
+                    1 => "1 slot".to_owned(),
+                    n => format!("{n} slots"),
+                }
+            )
+        })
+    }
+
+    /// One event for each setting that differs.
+    fn log_changes(
+        &mut self,
+        host: &str,
+        before: &Value,
+        after: &Value,
+        source: &str,
+        timers: &BTreeMap<String, i64>,
+    ) -> Result<()> {
+        let (Some(old), Some(new)) = (before.as_object(), after.as_object()) else {
+            return Ok(());
+        };
+        for (setting, value) in new {
+            let earlier = old.get(setting).unwrap_or(&Value::Null);
+            if earlier == value {
+                continue;
+            }
+            let until = timers.get(setting);
+            let mut message = describe(setting, earlier, value);
+            if let Some(at) = until.and_then(|&until| local_time(until)) {
+                message.push_str(&format!(" until {at}"));
+            }
+            message.push_str(&format!(" ({source})"));
+            self.store.event(
+                "setting",
+                None,
+                &json!({
+                    "host": host, "setting": setting, "old": earlier, "new": value,
+                    "source": source, "until_ms": until, "message": message,
+                }),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Settings whose time is over, and pauses whose chunks go back.
+    pub(super) fn tick_controls(&mut self) -> Result<()> {
+        let now = now_ms();
+        let expired = self.store.expired_timers(now)?;
+        if !expired.is_empty() {
+            let indexes = expired
+                .iter()
+                .filter_map(|edit| self.require_host(&edit.host).ok())
+                .collect();
+            self.apply(&indexes, &expired, "timer")?;
+        }
+        for index in 0..self.hosts.len() {
+            if !self.hosts[index].paused || self.hosts[index].facts.is_none() {
+                continue;
+            }
+            let row = self.row(index)?;
+            if row.give_back_ms.is_none_or(|at| at > now) {
+                continue;
+            }
+            let running = self.running(index)?;
+            let count = running.len();
+            for task in running {
+                self.cancel(index, lease_of(&task));
+            }
+            self.store.change_hosts(&[HostEdit {
+                host: row.name.clone(),
+                setting: HostSetting::GiveBack,
+                value: None,
+                until_ms: None,
+            }])?;
+            let message = format!("{count} paused tasks go back to the pile");
+            self.store
+                .event("log", None, &json!({"host": row.name, "message": message}))?;
+        }
+        Ok(())
+    }
+
+    /// Tasks whose process runs, or is about to, on the host.
+    fn running(&self, index: usize) -> Result<Vec<TaskRow>> {
+        let mut tasks = self
+            .store
+            .active_on(&self.hosts[index].target.defaults.name)?;
+        tasks.retain(|task| {
+            let lease = lease_of(task);
+            task.state != TaskState::Returned
+                && !self.pending.contains_key(&lease)
+                && !self.pulling.contains(&lease)
+                && !self.imports.contains_key(&lease)
+        });
+        Ok(tasks)
+    }
+
+    /// Asks once for each connection. The agent's `Cancelled` gives the task back without
+    /// counting an attempt.
+    pub(super) fn cancel(&mut self, index: usize, lease: Lease) {
+        let key = (index, self.hosts[index].generation, lease);
+        if !self.cancellations.contains(&key)
+            && self.hosts[index]
+                .send(AgentRequest::Cancel { lease })
+                .is_ok()
+        {
+            self.cancellations.insert(key);
+        }
+    }
+
+    /// Freezes or continues every task on the host.
+    pub(super) fn sync_pause(&mut self, index: usize) -> Result<()> {
+        if self.hosts[index].facts.is_none() {
+            return Ok(());
+        }
+        let paused = self.hosts[index].paused;
+        for task in self.running(index)? {
+            let lease = lease_of(&task);
+            let signal = if paused {
+                Signal::Pause
+            } else {
+                Signal::Resume
+            };
+            if let Err(error) = self.hosts[index].send(AgentRequest::Signal { lease, signal }) {
+                self.hosts[index].lose(error.to_string());
+                break;
+            }
+            if paused && let Some(progress) = self.progress.get_mut(&lease) {
+                progress.fps = 0.0;
+            }
+        }
+        Ok(())
+    }
+
+    /// `--now`: chunks beyond the slots, and as many as the memory floor needs, go back to the
+    /// pile. The ones that have done the least go first.
+    fn give_back_surplus(&mut self, index: usize) -> Result<()> {
+        let row = self.row(index)?;
+        let generation = self.hosts[index].generation;
+        let mut chunks = self.running(index)?;
+        chunks.retain(|task| {
+            task.kind == TaskKind::Encode
+                && !self
+                    .cancellations
+                    .contains(&(index, generation, lease_of(task)))
+        });
+        chunks.sort_by_key(|task| {
+            self.progress
+                .get(&lease_of(task))
+                .map_or(0, |progress| progress.frames)
+        });
+        let mut surplus = chunks.len().saturating_sub(usize::from(row.slots));
+        let mut free = self.hosts[index].stats.mem_available_mib;
+        for task in chunks {
+            let short = free.is_some_and(|free| free < row.min_free_mib);
+            if surplus == 0 && !short {
+                break;
+            }
+            surplus = surplus.saturating_sub(1);
+            let held = self.store.job(task.job)?.spec.encode_memory_mib();
+            free = free.map(|free| free.saturating_add(held));
+            self.cancel(index, lease_of(&task));
+        }
+        Ok(())
+    }
+
+    /// The memory floor, the cores and the priority in force, for the agent of host `index`.
+    pub(super) fn send_limits(&self, index: usize) -> Result<()> {
+        let host = &self.hosts[index];
+        let row = self.row(index)?;
+        let limits = host.target.limits(
+            host.facts.as_ref().is_some_and(|facts| facts.live_limits),
+            row.min_free_mib,
+            row.cores.as_deref(),
+            row.yields,
+        );
+        self.hosts[index].send(AgentRequest::SetLimits { limits })?;
+        Ok(())
+    }
+
+    pub(super) fn limits_set(
+        &mut self,
+        index: usize,
+        cpus: Option<&[u16]>,
+        lagging: bool,
+    ) -> Result<()> {
+        let row = self.row(index)?;
+        let host = &mut self.hosts[index];
+        let live = host.facts.as_ref().is_some_and(|facts| facts.live_limits);
+        // An older agent leaves out what it does not know.
+        host.limits_blocked = (!live
+            && cpus.is_none()
+            && host
+                .target
+                .cores
+                .is_some_and(|choice| choice != Choice::All))
+        .then(|| {
+            format!(
+                "update {} first: its agent is too old for cores={}",
+                row.name,
+                host.target.file_cores()
+            )
+        });
+        if lagging {
+            let message = "running tasks keep the lowest priority until they end; the system lets \
+                           only root raise it again";
+            self.store
+                .event("log", None, &json!({"host": row.name, "message": message}))?;
+        }
+        Ok(())
+    }
+
+    /// A live choice of cores that the host cannot do ends; one from hosts.toml stops its work.
+    pub(super) fn limits_rejected(&mut self, index: usize, message: &str) -> Result<()> {
+        let row = self.row(index)?;
+        if row.cores.is_none() {
+            self.hosts[index].limits_blocked = Some(format!("agent rejected limits: {message}"));
+            return Ok(());
+        }
+        self.store.event(
+            "log",
+            None,
+            &json!({"host": row.name, "message": format!("agent rejected limits: {message}")}),
+        )?;
+        let edit = HostEdit {
+            host: row.name,
+            setting: HostSetting::Cores,
+            value: None,
+            until_ms: None,
+        };
+        self.apply(&BTreeSet::from([index]), &[edit], "agent")?;
+        Ok(())
+    }
+
+    pub(super) fn pause_view(
+        &self,
+        row: &HostRow,
+        active: &[TaskRow],
+    ) -> Result<Option<PauseView>> {
+        let Some(since_ms) = row.paused_ms else {
+            return Ok(None);
+        };
+        let (mut chunks, mut held_mib) = (0, 0);
+        for task in active {
+            if task.kind == TaskKind::Encode && task.state == TaskState::Running {
+                chunks += 1;
+                held_mib += self.store.job(task.job)?.spec.encode_memory_mib();
+            }
+        }
+        Ok(Some(PauseView {
+            since_ms,
+            chunks,
+            held_mib,
+            give_back_ms: row.give_back_ms,
+        }))
+    }
+
+    /// Every reason for the host's free slots (G16.2).
+    pub(super) fn idle_reasons(&self, index: usize, row: &HostRow, running: u16) -> Vec<String> {
+        let host = &self.hosts[index];
+        let blocked = self
+            .compatible(index)
+            .or_else(|| host.unavailable.clone())
+            .or_else(|| host.facts.is_none().then(|| "offline".to_owned()));
+        let states = [
+            blocked,
+            row.paused_ms.map(|_| "paused".to_owned()),
+            (row.draining || row.slots == 0).then(|| "drained".to_owned()),
+        ];
+        let mut reasons: Vec<_> = states.into_iter().flatten().collect();
+        if reasons.is_empty() && running < row.slots {
+            reasons.extend(self.idle.get(&row.name).cloned());
+        }
+        reasons
+    }
+
+    /// How long until the chunks beyond the slots are done, at the speed of each now.
+    pub(super) fn settling_seconds(&self, row: &HostRow, active: &[TaskRow]) -> Option<u64> {
+        let chunks: Vec<_> = active
+            .iter()
+            .filter(|task| task.kind == TaskKind::Encode)
+            .collect();
+        let surplus = chunks.len().checked_sub(usize::from(row.slots))?;
+        let mut left: Vec<f64> = chunks
+            .iter()
+            .filter_map(|task| {
+                if task.state == TaskState::Returned {
+                    return Some(0.0);
+                }
+                let progress = self.progress.get(&lease_of(task))?;
+                let frames = task.frames?.saturating_sub(progress.frames);
+                (progress.fps > 0.0).then(|| frames as f64 / progress.fps)
+            })
+            .collect();
+        left.sort_by(f64::total_cmp);
+        let last = left.get(surplus.checked_sub(1)?)?;
+        Some(last.ceil() as u64)
+    }
+}
+
+pub(super) fn staging_name(pieces: bool) -> String {
+    if pieces { "pieces" } else { "whole" }.to_owned()
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+fn gib(mib: u64) -> String {
+    let text = format!("{:.1}", mib as f64 / 1024.0);
+    format!("{} GiB", text.strip_suffix(".0").unwrap_or(&text))
+}
+
+fn local_time(at_ms: i64) -> Option<String> {
+    let at = x_time::jiff::Timestamp::from_millisecond(at_ms).ok()?;
+    let now = x_time::now();
+    Some(x_time::format_time(
+        &at.to_zoned(now.time_zone().clone()),
+        &now,
+    ))
+}
+
+/// A change in words: `slots 4 → 2`.
+fn describe(setting: &str, old: &Value, new: &Value) -> String {
+    let show = |value: &Value| match (setting, value) {
+        ("min_free_mib", Value::Number(mib)) => gib(mib.as_u64().unwrap_or_default()),
+        (_, Value::Bool(on)) => on_off(*on).to_owned(),
+        (_, Value::String(text)) => text.clone(),
+        (_, Value::Null) => "none".to_owned(),
+        (_, other) => other.to_string(),
+    };
+    match (setting, new.as_bool()) {
+        ("paused", Some(true)) => "paused".into(),
+        ("paused", _) => "no longer paused".into(),
+        ("draining", Some(true)) => "takes no new work".into(),
+        ("draining", _) => "takes new work again".into(),
+        _ => {
+            let name = match setting {
+                "min_free_mib" => "min-free",
+                other => other,
+            };
+            format!("{name} {} → {}", show(old), show(new))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_reads_as_a_sentence() {
+        assert_eq!(describe("slots", &json!(4), &json!(2)), "slots 4 → 2");
+        assert_eq!(
+            describe("min_free_mib", &json!(2048), &json!(6656)),
+            "min-free 2 GiB → 6.5 GiB"
+        );
+        assert_eq!(
+            describe("yield", &json!(false), &json!(true)),
+            "yield off → on"
+        );
+        assert_eq!(
+            describe("paused", &json!(true), &json!(false)),
+            "no longer paused"
+        );
+    }
+}

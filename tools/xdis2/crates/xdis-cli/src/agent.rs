@@ -102,6 +102,11 @@ pub(crate) fn serve(env: &Env, args: AgentArgs) -> Result<i32> {
         sensors: true,
         remote_mux: true,
         pieces: true,
+        live_limits: true,
+        core_kinds: x_hosts::cpus::allowed()
+            .ok()
+            .and_then(|allowed| x_hosts::cpus::fast_cpus(&allowed))
+            .is_some(),
     };
     service::serve(
         &agent,

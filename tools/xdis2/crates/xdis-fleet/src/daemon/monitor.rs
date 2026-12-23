@@ -413,11 +413,9 @@ impl Publisher {
         // the shares, as every remaining queue can use the slots it freed.
         while !active.is_empty() {
             let mut rates = BTreeMap::<String, f64>::new();
-            for host in state
-                .hosts
-                .values()
-                .filter(|h| h.online && !h.draining && h.blocked.is_none() && h.slots > 0)
-            {
+            for host in state.hosts.values().filter(|h| {
+                h.online && !h.draining && h.paused.is_none() && h.blocked.is_none() && h.slots > 0
+            }) {
                 let eligible: Vec<_> = active
                     .keys()
                     .filter_map(|name| {
@@ -591,18 +589,9 @@ mod tests {
                 HostView {
                     name: name.into(),
                     online: true,
-                    draining: false,
                     slots: 1,
                     running: 1,
-                    facts: None,
-                    stats: Default::default(),
-                    min_free_mib: 0,
-                    normal_slots: None,
-                    normal_min_free_mib: None,
-                    pieces: None,
-                    normal_pieces: None,
-                    blocked: None,
-                    xsh: None,
+                    ..HostView::default()
                 },
             );
         }

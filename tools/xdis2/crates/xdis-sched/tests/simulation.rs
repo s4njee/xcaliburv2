@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use xdis_core::{FailureClass, QueuePolicy, Schedule, TaskKind, TaskState};
 use xdis_sched::{
-    Action, Host, Job, JobStatus, Memory, Outcome, Queue, Retry, State, Task, plan, retry,
+    Action, Host, Job, JobStatus, Memory, Outcome, Queue, Retry, SourceState, State, Task, idle,
+    plan, retry,
 };
 
 fn host(name: &str, slots: u16) -> Host {
@@ -696,4 +697,43 @@ fn a_failed_index_does_not_hold_the_indexing_turn() {
     // Where it failed on one host only, another host still reads it.
     state.hosts[1].sources.insert("source-1".into(), Staged);
     assert_eq!(plan(&state), [index("apollo", 1), index("freya", 2)]);
+}
+
+#[test]
+fn a_free_slot_has_a_reason() {
+    let mut state = State {
+        hosts: vec![host("freya", 2)],
+        queues: vec![queue("tv", 1, vec![job(1, 1)])],
+        ..State::default()
+    };
+    let why = |state: &State| idle(state, &state.hosts[0]);
+    let source = |state: &mut State, now| {
+        state.hosts[0].sources.insert("source-1".into(), now);
+    };
+    assert_eq!(why(&state).as_deref(), Some("waiting for the source"));
+    source(&mut state, SourceState::Indexing);
+    assert_eq!(why(&state).as_deref(), Some("indexing the source"));
+    source(&mut state, SourceState::Indexed);
+    assert_eq!(why(&state), None);
+    state.hosts[0].memory.free_mib = Some(4096);
+    assert_eq!(
+        why(&state).as_deref(),
+        Some("not enough memory: 4.0 GiB free, a chunk needs 1.6 GiB, and 3.4 GiB stays free")
+    );
+    state.hosts[0].tools.clear();
+    assert_eq!(why(&state).as_deref(), Some("it has no ffmpeg/base"));
+    state.queues[0].policy.hosts = Some(vec!["apollo".into()]);
+    assert_eq!(
+        why(&state).as_deref(),
+        Some("the work left is for other machines")
+    );
+    state.queues[0].paused = true;
+    assert_eq!(
+        why(&state).as_deref(),
+        Some("the queues with work are paused")
+    );
+    state.queues[0].jobs.clear();
+    assert_eq!(why(&state).as_deref(), Some("no work left"));
+    state.hosts[0].running_slots = 2;
+    assert_eq!(why(&state), None);
 }

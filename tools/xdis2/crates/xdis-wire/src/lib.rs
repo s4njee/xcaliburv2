@@ -1,5 +1,6 @@
 //! The fleet-to-agent protocol (tools/xdis2/plan.md §4.5). One bounded JSON object per line.
 
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
 
@@ -130,6 +131,13 @@ pub struct Limits {
     pub cpus: Option<Vec<u16>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cores: Option<u32>,
+    /// Which cores, as [`x_hosts::cpus::Choice`] writes it. Only an agent with
+    /// [`AgentFacts::live_limits`] gets it; others get `cores`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+    /// Run tasks at the lowest priority, so that other programs go first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub yields: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +237,12 @@ pub struct AgentFacts {
     /// Takes chunks as pieces of their source (G27).
     #[serde(default)]
     pub pieces: bool,
+    /// Applies limits to running tasks too, and knows every choice of cores and `yields` (G15).
+    #[serde(default)]
+    pub live_limits: bool,
+    /// The processor has fast and slow cores, so tasks can be kept to either kind.
+    #[serde(default)]
+    pub core_kinds: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -311,6 +325,10 @@ pub enum AgentReply {
     LimitsSet {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cpus: Option<Vec<u16>>,
+        /// Running tasks that stay at the lowest priority until they end, because the system
+        /// lets nobody but root raise a priority again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lagging: bool,
     },
     LimitsRejected {
         message: String,
@@ -361,8 +379,63 @@ pub enum AgentReply {
     },
 }
 
-/// Requests on the coordinator's private Unix socket. `Reset` drops a host's live changes, so
-/// hosts.toml's values count again.
+/// Changes of a host's settings (G12.3). What is `None` stays as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slots: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_free_mib: Option<u64>,
+    /// Pieces of sources, or whole sources (G27.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<bool>,
+    /// Which cores tasks may use, as [`x_hosts::cpus::Choice`] writes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cores: Option<String>,
+    #[serde(rename = "yield", skip_serializing_if = "Option::is_none")]
+    pub yields: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+    /// After this many milliseconds of a pause, its chunks go back to the pile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub give_back_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draining: Option<bool>,
+    /// First drop every live change of the settings that hosts.toml has.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
+}
+
+/// The settings in force on a host.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostSettings {
+    pub slots: u16,
+    pub min_free_mib: u64,
+    /// `pieces` or `whole`; none for a host that reads the library itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staging: Option<String>,
+    pub cores: String,
+    #[serde(rename = "yield")]
+    pub yields: bool,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub draining: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostChanged {
+    pub host: String,
+    pub before: HostSettings,
+    pub after: HostSettings,
+    /// What to know about the new settings, such as too few cores for the slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+/// Requests on the coordinator's private Unix socket. The requests for one setting each come from
+/// a client older than `Change`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "request")]
 pub enum FleetRequest {
@@ -379,6 +452,19 @@ pub enum FleetRequest {
         job: i64,
     },
     Snapshot,
+    /// Changes the settings of hosts, or of every host if none is named: all of it or nothing.
+    Change {
+        hosts: Vec<String>,
+        change: HostChange,
+        /// Give chunks back until the new slots and memory floor fit, instead of waiting.
+        #[serde(default)]
+        now: bool,
+        /// When the settings go back to what they are now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until_ms: Option<i64>,
+        /// Where the change comes from, for the log: `command` or `monitor`.
+        source: String,
+    },
     Subscribe {
         since: Option<i64>,
     },
@@ -400,7 +486,19 @@ pub enum FleetRequest {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A host whose tasks are frozen (G14.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PauseView {
+    pub since_ms: i64,
+    /// Chunks that wait on the host, and the memory they are expected to hold.
+    pub chunks: u16,
+    pub held_mib: u64,
+    /// When the chunks go back to the pile for other hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub give_back_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HostView {
     pub name: String,
     pub online: bool,
@@ -424,6 +522,29 @@ pub struct HostView {
     /// hosts.toml's choice, when `pieces` is a live change that differs from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normal_pieces: Option<bool>,
+    /// Which cores tasks may use, as [`x_hosts::cpus::Choice`] writes it; empty from an older
+    /// coordinator.
+    #[serde(default)]
+    pub cores: String,
+    /// hosts.toml's choice, when `cores` is a live change that differs from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_cores: Option<String>,
+    /// Tasks run at the lowest priority.
+    #[serde(default, rename = "yield")]
+    pub yields: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_yield: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<PauseView>,
+    /// When a setting goes back to its earlier value, by its name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub timers: BTreeMap<String, i64>,
+    /// About how long until no more chunks run than there are slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settling_seconds: Option<u64>,
+    /// Why slots are idle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub idle: Vec<String>,
     pub blocked: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xsh: Option<XshPeer>,
@@ -479,6 +600,9 @@ pub enum FleetReply {
         message: String,
     },
     Updated,
+    Changed {
+        hosts: Vec<HostChanged>,
+    },
     Error {
         code: u8,
         message: String,

@@ -141,8 +141,8 @@ impl Registry {
         read_or_default(&self.directory.join("limits.json"))
     }
 
-    pub fn set_limits(&self, limits: &Limits) -> io::Result<()> {
-        let _lock = self.lock()?;
+    /// Call it inside [`Registry::update`], whose lock a starting worker takes to read them.
+    pub fn write_limits(&self, limits: &Limits) -> io::Result<()> {
         write_json(&self.directory.join("limits.json"), limits)
     }
 

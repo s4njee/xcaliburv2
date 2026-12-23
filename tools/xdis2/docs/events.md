@@ -28,11 +28,16 @@ milliseconds and a `kind` with its payload.
 | `job` | `job` contains its identity, queue order, xq state, frames, measured fps, optional ETA, task states and per-host source preparation. Tasks and live transfers include progress where available. A shared transfer reports the whole batch. |
 | `job_removed` | The numeric `job` leaves the active projection. |
 | `progress` | Update the job in `progress.id` with current frames, fps, ETA, transfer counters and the progress values of changed tasks. |
-| `host` | `host` contains capabilities, limits, slots and the latest telemetry. `min_free_mib` is the configured memory floor used with the agent's `mem_available_mib`. Optional `xsh` carries the coordinator's paired-peer reachability and path. |
+| `host` | `host` contains capabilities, limits, slots and the latest telemetry. `min_free_mib` is the configured memory floor used with the agent's `mem_available_mib`. `cores` and `yield` are the choice of cores and the priority in force. For each live change, `normal_…` has the value in `hosts.toml`, and `timers` says when (Unix milliseconds) a setting goes back to its earlier value. `paused` has the start of a pause, the chunks that wait, the memory they are expected to hold and when they are given back. `settling_seconds` is the time until no more chunks run than there are slots, and `idle` lists why slots are free. Optional `xsh` carries the coordinator's paired-peer reachability and path. |
 | `stats` | Replace the telemetry for the named `host` with `stats`, including any custom sensor readings. |
 | `xq` | The `available` Boolean reports whether the coordinator can read xq. |
 | `published_today` | `totals` replaces the snapshot's local-day publication totals. |
-| `notice` | A ledger event with `category`, optional numeric `job` and `body`. Categories include job, task, host, transfer, source cache, notification and log entries. These describe what happened without changing the projection. |
+| `notice` | A ledger event with `category`, optional numeric `job` and `body`. Categories include job, task, host, setting, transfer, source cache, notification and log entries. These describe what happened without changing the projection. |
+
+A `setting` notice records one changed setting of a machine. Its `body` has `host`, `setting`,
+the `old` and `new` values, `until_ms` if the change is for a while, a `message` in words, and
+`source`: `command`, `monitor`, `file` (an edit of `hosts.toml`), `timer` (the time was over) or
+`agent` (the machine could not do it).
 
 A client can send `Subscribe {since}` after the version handshake. The live snapshot always
 comes first. If the cursor is retained, `replay_after` echoes it and the coordinator
@@ -76,6 +81,10 @@ have is `—`. When room runs out, the CPUs change in this order:
 
 Memory, network, disk and the other lines give way to the CPU bars before that happens. Where panels
 do not fit at all, each machine has two or three lines instead.
+
+`Enter` on a machine in the fleet pane opens its settings. `←` and `→` change a value, and leaving
+the line applies it. `+` and `−` change the slots, `Space` pauses, `d` drains and `z` takes back your
+last change. With `--kiosk` every key that changes something is off.
 
 ## Remote display and sensors
 

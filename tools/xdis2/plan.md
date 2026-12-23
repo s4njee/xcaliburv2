@@ -340,7 +340,9 @@ slots = 4                   # the starting slot target
 min_free_mib = 4500
 # min_scratch_free_mib = 4096   # evict unused sources below this free space
 # staging = "whole"         # whole sources, not each chunk's piece (G27); pieces unless library is set
-# cores = 8                 # physical cores to use for tasks, or set cpus to logical CPU IDs
+# cores = 8                 # physical cores to use for tasks, or "-2" (all but two), "leave-threads=4",
+                            # "fast" or "slow"; or set cpus to logical CPU IDs
+# yield = true              # tasks run at the lowest priority, so other programs go first
 # runtime = "~/.local/share/xdis-runtime"   # override the runtime path on this host
 # keepalive = ["ssh", "windows-native", "wsl.exe", "-d", "archlinux", "…"]   for the WSL guest
 ```

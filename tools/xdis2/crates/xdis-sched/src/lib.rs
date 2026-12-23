@@ -228,6 +228,84 @@ pub fn plan(state: &State) -> Vec<Action> {
     actions
 }
 
+/// Why a host that accepts work has a free slot, in plain words (backlog.md G16.2). `None` when it
+/// has none, or gets a chunk in this pass.
+pub fn idle(state: &State, host: &Host) -> Option<String> {
+    if !host.accepting || host.running_slots >= host.slots {
+        return None;
+    }
+    // The furthest any chunk got on its way to this host.
+    let mut found: Option<(u8, String)> = None;
+    let mut note = |rank: u8, reason: &str| {
+        if found.as_ref().is_none_or(|(best, _)| rank > *best) {
+            found = Some((rank, reason.to_owned()));
+        }
+    };
+    note(0, "no work left");
+    for queue in &state.queues {
+        for job in jobs_for(queue, JobStatus::Open) {
+            for task in job.tasks.iter().filter(|task| {
+                task.kind == TaskKind::Encode
+                    && task.state == TaskState::Planned
+                    && task.piece.as_ref().is_none_or(|p| p.host == host.name)
+            }) {
+                let elsewhere =
+                    |pin: &Option<String>| pin.as_ref().is_some_and(|p| *p != host.name);
+                let source = host.source(&job.source_key);
+                let piece = task.piece.as_ref().is_some_and(|piece| piece.ready);
+                if queue.paused {
+                    note(1, "the queues with work are paused");
+                } else if queue
+                    .policy
+                    .hosts
+                    .as_ref()
+                    .is_some_and(|allowed| !allowed.contains(&host.name))
+                    || elsewhere(&job.file_host)
+                    || elsewhere(&task.on_host)
+                {
+                    note(2, "the work left is for other machines");
+                } else if let Some(tool) = job
+                    .tools
+                    .union(&task.tools)
+                    .find(|tool| !host.tools.contains(*tool))
+                {
+                    note(3, &format!("it has no {tool}"));
+                } else if task.excluded_hosts.contains(&host.name)
+                    || source == SourceState::IndexFailed
+                {
+                    note(3, "it cannot do the chunks that are left");
+                } else if !task.ready {
+                    note(4, "waiting to try a failed chunk again");
+                } else if !host.memory.allows(task.memory_mib) {
+                    let memory = match host.memory.free_mib {
+                        Some(free) => format!(
+                            "not enough memory: {} free, a chunk needs {}, and {} stays free",
+                            gib(free),
+                            gib(task.memory_mib),
+                            gib(host.memory.floor_mib)
+                        ),
+                        None => "its free memory is not known yet".to_owned(),
+                    };
+                    note(6, &memory);
+                } else if source == SourceState::Indexed || piece {
+                    return None;
+                } else if by_piece(state, host, job) {
+                    note(5, "waiting for a piece of the source");
+                } else if matches!(source, SourceState::Staged | SourceState::Indexing) {
+                    note(5, "indexing the source");
+                } else {
+                    note(5, "waiting for the source");
+                }
+            }
+        }
+    }
+    found.map(|(_, reason)| reason)
+}
+
+fn gib(mib: u64) -> String {
+    format!("{:.1} GiB", mib as f64 / 1024.0)
+}
+
 /// Whether the host takes this job's chunks as pieces (G27).
 fn by_piece(state: &State, host: &Host, job: &Job) -> bool {
     host.pieces

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use nix::sys::signal::Signal as UnixSignal;
 use nix::sys::statvfs::statvfs;
 use nix::unistd::setsid;
-use x_hosts::{cpus, telemetry::HostSampler};
+use x_hosts::{cpus, stats::HostStats, telemetry::HostSampler};
 use xdis_core::FailureClass;
 use xdis_pipeline::{files, probe};
 use xdis_sched::{Memory, RESERVATION_WINDOW};
@@ -22,7 +22,7 @@ use xdis_wire::{
     Limits, Manifest, MuxInput, Progress, Signal, VERSION,
 };
 
-use crate::{Agent, CancelToken, Task, TaskError, check_failed, mem_available_mib};
+use crate::{Agent, CancelToken, Task, TaskError, check_failed, mem_available_mib, system};
 use registry::{Process, Record, Registry, now_ms, read_json, write_json};
 
 pub mod sensors;
@@ -85,6 +85,7 @@ pub fn serve(
     let mut importing = BTreeSet::<Lease>::new();
     let mut last_stats = None;
     let mut sampler = HostSampler::new("/");
+    let mut limited = Limited::default();
     let mut sensors = sensors::Sampler::default();
     let mut next_poll = Instant::now();
     let mut progress = BTreeMap::new();
@@ -230,13 +231,38 @@ pub fn serve(
                     #[allow(clippy::useless_conversion)]
                     u64::from(stat.blocks_available()).saturating_mul(stat.fragment_size())
                 }),
-                host: sampler.sample().map(Box::new),
+                host: sampler
+                    .sample()
+                    .map(|stats| Box::new(limited.show(&registry, stats))),
                 gpus: sampler.gpus(),
                 sensors: sensors.sample(),
             };
             xdis_wire::write(&mut output, &AgentReply::Stats { stats })?;
             last_stats = Some(Instant::now());
         }
+    }
+}
+
+/// The CPUs that tasks are limited to, for the host's stats.
+#[derive(Default)]
+struct Limited {
+    cpus: Vec<u16>,
+    cores: u32,
+}
+
+impl Limited {
+    fn show(&mut self, registry: &Registry, mut stats: HostStats) -> HostStats {
+        let Some(chosen) = registry.limits().ok().and_then(|limits| limits.cpus) else {
+            return stats;
+        };
+        if self.cpus != chosen {
+            let cpus: Vec<_> = chosen.iter().map(|&cpu| usize::from(cpu)).collect();
+            self.cores = cpus::cores(&cpus).map_or(0, |cores| cores.len() as u32);
+            self.cpus = chosen;
+        }
+        stats.allowed.clone_from(&self.cpus);
+        stats.cores = self.cores;
+        stats
     }
 }
 
@@ -305,7 +331,7 @@ fn handle(
             Ok(reply(lease, record.state.clone()))
         }),
         AgentRequest::SetLimits { limits } => Ok(match apply_limits(registry, limits) {
-            Ok(cpus) => AgentReply::LimitsSet { cpus },
+            Ok((cpus, lagging)) => AgentReply::LimitsSet { cpus, lagging },
             Err(error) => AgentReply::LimitsRejected {
                 message: error.to_string(),
             },
@@ -690,8 +716,15 @@ fn assign(
     })
 }
 
-fn apply_limits(registry: &Registry, mut limits: Limits) -> io::Result<Option<Vec<u16>>> {
-    if let Some(count) = limits.cores.take() {
+/// Keeps the limits for tasks to come and applies them to the running ones. Returns the CPUs that
+/// were chosen, and whether running tasks keep a low priority that cannot be raised.
+fn apply_limits(registry: &Registry, mut limits: Limits) -> io::Result<(Option<Vec<u16>>, bool)> {
+    let choice = match (&limits.choice, limits.cores) {
+        (Some(choice), _) => Some(choice.parse::<cpus::Choice>().map_err(io::Error::other)?),
+        (None, Some(count)) => Some(cpus::Choice::Cores(count)),
+        (None, None) => None,
+    };
+    if let Some(choice) = choice.filter(|choice| *choice != cpus::Choice::All) {
         if limits.cpus.is_some() {
             return Err(io::Error::other(
                 "choose either physical cores or logical CPUs",
@@ -699,12 +732,8 @@ fn apply_limits(registry: &Registry, mut limits: Limits) -> io::Result<Option<Ve
         }
         let allowed = cpus::allowed().map_err(io::Error::other)?;
         let cores = cpus::cores(&allowed).map_err(io::Error::other)?;
-        let chosen = cpus::choose(&cores, count as usize).ok_or_else(|| {
-            io::Error::other(format!(
-                "requested {count} cores, {} available",
-                cores.len()
-            ))
-        })?;
+        let chosen = cpus::pick(&cores, choice, cpus::fast_cpus(&allowed).as_deref())
+            .map_err(|error| io::Error::other(format!("cores={choice}: {error}")))?;
         limits.cpus = Some(
             chosen
                 .into_iter()
@@ -713,11 +742,55 @@ fn apply_limits(registry: &Registry, mut limits: Limits) -> io::Result<Option<Ve
                 .map_err(io::Error::other)?,
         );
     }
+    (limits.cores, limits.choice) = (None, None);
     if limits.cpus.as_ref().is_some_and(Vec::is_empty) {
         return Err(io::Error::other("CPU list must not be empty"));
     }
-    registry.set_limits(&limits)?;
-    Ok(limits.cpus)
+    let lagging = registry.update(|records| {
+        let before = registry.limits()?;
+        registry.write_limits(&limits)?;
+        let mut lagging = false;
+        // A worker that is not ready yet takes the lock next, and reads the new limits.
+        for record in records
+            .iter()
+            .filter(|record| record.state == LeaseState::Running && record.ready)
+        {
+            let session = record.process.pid;
+            if limits.cpus != before.cpus {
+                let cpus = match &limits.cpus {
+                    Some(cpus) => cpus.iter().map(|&cpu| usize::from(cpu)).collect(),
+                    None => cpus::allowed().map_err(io::Error::other)?,
+                };
+                cpus::pin_session(session, &cpus)
+                    .map_err(|error| io::Error::other(format!("{error:#}")))?;
+            }
+            // Also when nothing changed: a task may still lag behind an earlier change.
+            if limits.yields || before.yields {
+                system::set_yields(session, limits.yields)?;
+            }
+            lagging |= !limits.yields && system::yields(session);
+        }
+        Ok(lagging)
+    })?;
+    Ok((limits.cpus, lagging))
+}
+
+/// The limits of a worker that is about to start its tools, for its own session.
+fn limit_self(limits: &Limits) -> Result<(), TaskError> {
+    let me = std::process::id() as i32;
+    if let Some(chosen) = &limits.cpus {
+        let chosen: Vec<_> = chosen.iter().map(|&cpu| usize::from(cpu)).collect();
+        cpus::pin_session(me, &chosen).map_err(|error| {
+            crate::failed(
+                FailureClass::Capability,
+                format!("set CPU affinity: {error:#}"),
+            )
+        })?;
+    }
+    if limits.yields {
+        system::set_yields(me, true).map_err(crate::process::io_failed)?;
+    }
+    Ok(())
 }
 
 /// Runs in a child with no stdio connection to the fleet. The registry lock ensures the lease
@@ -728,7 +801,9 @@ pub fn worker(agent: &Agent, lease: Lease) -> io::Result<()> {
     setsid()?;
     let registry = Registry::open(&agent.layout)?;
     let process = Process::get(std::process::id() as i32)?;
-    registry.update(|records| {
+    // In one step with `ready`: a change of the limits finds this worker either ready, and applies
+    // to it, or not yet, and is what it reads here.
+    let limited = registry.update(|records| {
         let record = lookup_mut(records, lease)?;
         if record.process != process || record.state != LeaseState::Running {
             return Err(io::Error::other("this process does not own the lease"));
@@ -738,7 +813,7 @@ pub fn worker(agent: &Agent, lease: Lease) -> io::Result<()> {
         }
         cancel.set_paused(record.paused);
         record.ready = true;
-        Ok(())
+        Ok(limit_self(&registry.limits()?))
     })?;
     let folder = registry.task_folder(lease);
     let result = (|| {
@@ -748,16 +823,7 @@ pub fn worker(agent: &Agent, lease: Lease) -> io::Result<()> {
         let assignment: Assignment =
             read_json(&folder.join("assignment.json")).map_err(crate::process::io_failed)?;
         validate_assignment(&agent.layout, lease, &assignment)?;
-        let limits = registry.limits().map_err(crate::process::io_failed)?;
-        if let Some(chosen) = &limits.cpus {
-            let chosen: Vec<_> = chosen.iter().map(|&cpu| usize::from(cpu)).collect();
-            cpus::pin_tree(&chosen).map_err(|error| {
-                crate::failed(
-                    FailureClass::Capability,
-                    format!("set CPU affinity: {error:#}"),
-                )
-            })?;
-        }
+        limited?;
         if !matches!(assignment.task, Task::EncodePiece { .. }) {
             // A piece was checked against its hash when it came, and is checked frame by frame.
             verify_source(&assignment)?;

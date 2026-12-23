@@ -8,10 +8,11 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use x_hosts::{
     Host, Hosts, Transport,
+    cpus::Choice,
     ssh::{self, Ssh},
 };
 use xdis_store::HostRow;
-use xdis_wire::{AgentFacts, AgentReply, AgentRequest, AgentStats, VERSION};
+use xdis_wire::{AgentFacts, AgentReply, AgentRequest, AgentStats, Limits, VERSION};
 
 use crate::{deploy, transfer::Remote};
 
@@ -33,10 +34,20 @@ pub(crate) struct Options {
     #[serde(alias = "xs_rs_path")]
     pub(crate) xs: Option<String>,
     cpus: Option<Vec<u16>>,
-    cores: Option<u32>,
+    /// A number, or a choice such as `"-2"`, `"leave-threads=4"` or `"fast"`.
+    cores: Option<Cores>,
+    #[serde(rename = "yield")]
+    yields: bool,
     /// `"pieces"`: chunks come as pieces of their source (backlog.md G27). `"whole"`, the
     /// default: the whole source is staged.
     staging: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Cores {
+    Count(i64),
+    Text(String),
 }
 
 pub(crate) struct Target {
@@ -44,7 +55,9 @@ pub(crate) struct Target {
     pub remote: Option<Remote>,
     pub library: Option<PathBuf>,
     pub cpus: Option<Vec<u16>>,
-    pub cores: Option<u32>,
+    pub cores: Option<Choice>,
+    /// Tasks run at the lowest priority, so that other programs go first.
+    pub yields: bool,
     pub scratch_floor: u64,
     /// hosts.toml's choice: chunks as pieces of their source (G27). By default, for a machine
     /// without `library`.
@@ -56,6 +69,44 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    /// hosts.toml's cores in one word: a choice, or a list of CPUs.
+    pub(crate) fn file_cores(&self) -> String {
+        match (&self.cpus, self.cores) {
+            (Some(cpus), _) => {
+                let cpus: Vec<_> = cpus.iter().map(|&cpu| usize::from(cpu)).collect();
+                format!("cpus {}", x_hosts::cpus::list(&cpus))
+            }
+            (None, choice) => choice.unwrap_or(Choice::All).to_string(),
+        }
+    }
+
+    /// The limits for the host's agent, with the live changes `cores` and `yields` on top. An
+    /// agent without `live` limits gets what it knows.
+    pub(crate) fn limits(
+        &self,
+        live: bool,
+        min_free_mib: u64,
+        cores: Option<&str>,
+        yields: Option<bool>,
+    ) -> Limits {
+        let mut limits = Limits {
+            min_free_mib,
+            cpus: self.cpus.clone(),
+            ..Limits::default()
+        };
+        if live {
+            limits.yields = yields.unwrap_or(self.yields);
+            limits.choice = self.cores.map(|choice| choice.to_string());
+            if let Some(cores) = cores {
+                limits.cpus = None;
+                limits.choice = Some(cores.to_owned());
+            }
+        } else if let Some(Choice::Cores(count)) = self.cores {
+            limits.cores = Some(count);
+        }
+        limits
+    }
+
     pub(crate) fn remote(&self) -> Option<Remote> {
         self.remote.clone()
     }
@@ -193,9 +244,16 @@ pub(crate) fn load_targets(
                 "{}: xdis slots must be between 0 and 32",
                 host.name
             );
+            let cores = options
+                .cores
+                .map(|cores| match cores {
+                    Cores::Count(count) => count.to_string().parse(),
+                    Cores::Text(text) => text.parse(),
+                })
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("{}: xdis cores: {error}", host.name))?;
             ensure!(
-                options.cores.is_none_or(|n| n > 0)
-                    && (options.cores.is_none() || options.cpus.is_none()),
+                cores != Some(Choice::Cores(0)) && (cores.is_none() || options.cpus.is_none()),
                 "{}: specify positive physical cores or a logical CPU list",
                 host.name
             );
@@ -234,14 +292,12 @@ pub(crate) fn load_targets(
                     name: host.name,
                     slots: slot_target as u16,
                     min_free_mib: options.min_free_mib.unwrap_or(floor),
-                    draining: false,
-                    normal_slots: None,
-                    normal_min_free_mib: None,
-                    pieces: None,
+                    ..HostRow::default()
                 },
                 library: options.library,
                 cpus: options.cpus,
-                cores: options.cores,
+                cores,
+                yields: options.yields,
                 pieces,
                 scratch_floor: options
                     .min_scratch_free_mib
@@ -291,6 +347,8 @@ pub(crate) struct Session {
     pub generation: u64,
     pub unavailable: Option<String>,
     pub limits_blocked: Option<String>,
+    /// Its tasks are frozen, and it gets no new ones.
+    pub paused: bool,
     pub disconnected: Option<Instant>,
     retry_at: Instant,
     backoff: Duration,
@@ -313,6 +371,7 @@ impl Session {
             disconnected: Some(Instant::now()),
             retry_at: Instant::now(),
             backoff: PING,
+            paused: false,
             conn: None,
             deploying: None,
             deployed: None,

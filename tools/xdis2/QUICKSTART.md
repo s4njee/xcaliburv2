@@ -305,6 +305,9 @@ This works when the source names contain the season and episode, such as `My.Sho
 
 | You want to | Command |
 |---|---|
+| Have a workstation's whole processor at once | `xdis2 fleet pause workstation1 --for 2h` |
+| Keep two cores for yourself, and let your programs go first | `xdis2 fleet set workstation1 cores=-2 yield=on` |
+| Keep more memory free | `xdis2 fleet set workstation1 min-free=6G` |
 | Use a workstation for something else | `xdis2 fleet drain workstation1` |
 | Give it back | `xdis2 fleet resume workstation1` |
 | Use fewer or more slots | `xdis2 fleet slots workstation1=2` |

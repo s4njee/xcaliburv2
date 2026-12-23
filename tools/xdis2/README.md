@@ -164,7 +164,9 @@ xdis2 monitor
 
 | You want to | Command |
 |---|---|
-| Have a machine to yourself, and give it back | `xdis2 fleet drain workstation1`, `xdis2 fleet resume workstation1` |
+| Have the whole machine this second, and continue later | `xdis2 fleet pause workstation1 --for 2h`, `xdis2 fleet resume workstation1` |
+| Keep working on a machine that encodes | `xdis2 fleet set workstation1 yield=on cores=-2` |
+| Have a machine to yourself once its pieces are done, and give it back | `xdis2 fleet drain workstation1`, `xdis2 fleet resume workstation1` |
 | Encode fewer or more pieces at once | `xdis2 fleet slots workstation1=2` |
 | Send a machine whole sources, not pieces | `xdis2 fleet set workstation1 staging=whole` |
 | Go back to the settings in `hosts.toml` | `xdis2 fleet reset workstation1` |
