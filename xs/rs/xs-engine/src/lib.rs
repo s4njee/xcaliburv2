@@ -3355,7 +3355,7 @@ mod worker_tests {
         assert_eq!(hello.options.backup_dir.as_deref(), Some(std::path::Path::new("old")));
         assert_eq!(missing_attribute_feature(&cli.options, features & !feature::LINK_DEST, b'R'), Some("--copy-dest"));
         // --remove-source-files: both roles, and only when asked.
-        for role in [b'R', b'S'] {
+        for role in *b"RS" {
             let cli = parse(&["-a", "--remove-source-files", "src", "dst"]);
             let features = client_advertised(&cli.options, cli.verbose, role);
             assert_ne!(features & feature::REMOVE_SOURCE, 0);

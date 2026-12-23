@@ -220,7 +220,7 @@ mod tests {
         // As a walk does, which never enters a folder left out.
         let mut ends: Vec<usize> = path.match_indices('/').map(|(at, _)| at).collect();
         ends.push(path.len());
-        ends.iter().all(|&end| !filters.excluded(path[..end].as_bytes(), end < path.len() || is_dir))
+        ends.iter().all(|&end| !filters.excluded(&path.as_bytes()[..end], end < path.len() || is_dir))
     }
 
     #[test]
