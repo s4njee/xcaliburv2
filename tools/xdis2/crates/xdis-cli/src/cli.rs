@@ -180,7 +180,7 @@ enum RuntimeCommand {
         /// The installed runtime to send [default: [tools] runtime, else ~/.local/share/xdis-runtime]
         #[arg(long, value_name = "DIR")]
         from: Option<PathBuf>,
-        /// Destination on the host [default: ~/.local/share/xdis-runtime]
+        /// Destination on the host [default: its runtime in hosts.toml, else ~/.local/share/xdis-runtime]
         #[arg(long, value_name = "DIR")]
         to: Option<String>,
     },

@@ -176,7 +176,9 @@ impl Screen<'_> {
         let mode = if let Some(leaving) = &leaving {
             leaving
         } else if !host.online {
-            if host.xsh.is_some() {
+            if host.optional {
+                " away"
+            } else if host.xsh.is_some() {
                 " agent offline"
             } else {
                 " offline"

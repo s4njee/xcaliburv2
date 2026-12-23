@@ -31,8 +31,8 @@ pub(crate) struct Options {
     min_scratch_free_mib: Option<u64>,
     library: Option<PathBuf>,
     keepalive: Vec<String>,
-    agent: Option<String>,
-    runtime: Option<String>,
+    pub(crate) agent: Option<String>,
+    pub(crate) runtime: Option<String>,
     #[serde(alias = "xs_rs_path")]
     pub(crate) xs: Option<String>,
     cpus: Option<Vec<u16>>,

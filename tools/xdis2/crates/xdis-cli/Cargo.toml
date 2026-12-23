@@ -18,6 +18,7 @@ serde_json.workspace = true
 sha2.workspace = true
 signal-hook = { workspace = true, features = ["default"] }
 tempfile.workspace = true
+toml_edit.workspace = true
 x-config.workspace = true
 x-hosts.workspace = true
 x-term.workspace = true

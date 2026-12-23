@@ -177,7 +177,7 @@ xdis2 fleet set workstation1 slots=4 cores=12 cpu=75% yield=on min-free=6G
   scratch folder of the coordinator's own machine still need a restart. Tests: `hosts_toml_counts_without_a_restart`,
   `a_host_that_is_away_is_cleaned_when_it_returns`, `a_mistake_names_its_line`.
 
-**G13.3 `xdis2 fleet add`.** P1 · M
+**G13.3 `xdis2 fleet add`.** P1 · M · **in progress:** built, tested on a Mac only; user docs are missing
 *As the owner of a new machine, I want one command that takes it from "ssh works" to "encodes".*
 
 ```bash
@@ -209,12 +209,12 @@ xdis2 fleet add workstation3 --slots 4
   `a_removed_host_finishes_its_chunk_and_is_cleaned`, `a_host_removed_now_gives_its_chunk_back_at_once`,
   `a_host_that_is_away_is_cleaned_when_it_returns`, `cleaning_removes_only_what_xdis2_made`.
 
-**G13.5 Machines that come and go.** P2 · S
+**G13.5 Machines that come and go.** P2 · S · **in progress:** `optional = true` is built; the second AC waits for G25.1
 *As the owner of a gaming PC or a laptop, I want it to help when it is on, and not to hear about it when it is off.*
 - AC: `optional = true`: no notification when it goes offline, and a quiet line in the monitor.
 - AC: sources are copied to it only when the work left is worth the copy (G25.1).
 
-**G13.6 Update every machine.** P1 · M
+**G13.6 Update every machine.** P1 · M · **in progress:** built, tested on a Mac only; user docs are missing
 *As the owner, I want one command after a build, so that I never copy a program by hand.*
 - Today a worker with `agent` set in `hosts.toml` has to be updated by hand, and two different builds fail in the
   middle of a copy with `protocol error`.

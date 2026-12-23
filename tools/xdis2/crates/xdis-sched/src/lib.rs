@@ -114,6 +114,9 @@ pub struct Task {
     pub failed_on: Option<String>,
     /// An encode's piece, on its way to a host or there (G27). Only that host encodes it.
     pub piece: Option<Piece>,
+    /// Hosts that have the same chunk of the same source for another job (the source made twice,
+    /// with other settings), and will use it soon. They keep one piece of a chunk at a time.
+    pub piece_taken: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -386,6 +389,7 @@ fn send_pieces(state: &State, hosts: &[Host], assigned: &BTreeSet<i64>, actions:
                             && task.state == TaskState::Planned
                             && task.ready
                             && task.piece.is_none()
+                            && !task.piece_taken.contains(&host.name)
                             && task.on_host.as_ref().is_none_or(|pin| *pin == host.name)
                             && !assigned.contains(&task.id)
                             && !chosen.contains(&task.id)

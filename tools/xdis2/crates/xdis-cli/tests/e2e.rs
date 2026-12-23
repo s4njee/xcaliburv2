@@ -3181,6 +3181,160 @@ fn a_host_that_is_away_is_cleaned_when_it_returns() {
     assert!(log.contains("deleted: 5.0 MiB freed"), "{log}");
 }
 
+/// G13.3: a machine goes from "ssh works" to its place in the fleet with one command, and
+/// hosts.toml changes only when every check has passed.
+#[test]
+fn one_command_adds_a_machine() {
+    let f = FleetFixture::empty();
+    let root = f.fixture.root();
+    let runtime = root.join("fake-runtime");
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::write(runtime.join("pinned"), "fixture runtime").unwrap();
+    let config = root.join("xdis2.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let tools = format!("[tools]\nruntime = {:?}\n", runtime.to_str().unwrap());
+    std::fs::write(&config, text.replace("[tools]\n", &tools)).unwrap();
+    let text = std::fs::read_to_string(&f.hosts).unwrap();
+    let hosts = format!("# mine\n{}", &text[..text.rfind("\n[[host]]").unwrap()]);
+    std::fs::write(&f.hosts, &hosts).unwrap();
+    let mut coordinator = f.daemon();
+    let down = root.join("down");
+    std::fs::create_dir(&down).unwrap();
+    std::fs::write(down.join("south.lan"), "").unwrap();
+    let scratch = root.join("south").display().to_string();
+    let add = || {
+        f.command(&["fleet", "add", "south", "--ssh", "south.lan"])
+            .args(["--slots", "3", "--scratch", &scratch])
+            .env("XDIS2_FAKE_DOWN", &down)
+            .output()
+            .unwrap()
+    };
+    let out = add();
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        !out.status.success() && error.contains("ssh does not work yet"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_to_string(&f.hosts).unwrap(), hosts);
+
+    std::fs::remove_file(down.join("south.lan")).unwrap();
+    let out = add();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for step in [
+        "ssh: ",
+        "settings: slots 3",
+        "(installed)",
+        "encode: ",
+        "south joins the fleet",
+    ] {
+        assert!(text.contains(step), "{step}: {text}");
+    }
+    assert!(root.join("home/.local/bin/xdis2").is_file());
+    let now = std::fs::read_to_string(&f.hosts).unwrap();
+    assert!(now.starts_with(&hosts), "{now}");
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || {
+            let south = fleet_host(&f, "south");
+            south["online"] == true && south["slots"] == 3
+        },
+        || f.diagnostics(),
+    );
+    assert!(!add().status.success());
+}
+
+/// The same program as another build: with another hash, and it still runs.
+fn other_build(to: &Path) {
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_xdis2"), to).unwrap();
+    if cfg!(target_os = "macos") {
+        // A changed file needs a new signature, which is change enough.
+        let signed = Command::new("codesign")
+            .args(["--force", "--sign", "-", "--identifier", "another-build"])
+            .arg(to)
+            .output()
+            .unwrap();
+        assert!(signed.status.success(), "{signed:?}");
+    } else {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(to).unwrap();
+        file.write_all(b"another build").unwrap();
+    }
+    await_executable(to);
+}
+
+/// G13.6: another build is reported, and replaced while a chunk runs on under it.
+#[test]
+fn an_upgrade_replaces_the_program_under_a_running_chunk() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let program = root.join("north-bin/xdis2");
+    other_build(&program);
+    let old = std::fs::read(&program).unwrap();
+    let own = std::fs::read(env!("CARGO_BIN_EXE_xdis2")).unwrap();
+    assert!(old != own);
+    let text = std::fs::read_to_string(&f.hosts).unwrap();
+    let named = format!("agent = {:?}", env!("CARGO_BIN_EXE_xdis2"));
+    let text = text.replacen(
+        &named,
+        &format!("agent = {:?}", program.to_str().unwrap()),
+        1,
+    );
+    std::fs::write(&f.hosts, text).unwrap();
+    let (mut coordinator, _client) = held_fleet(&f);
+    let daemon = coordinator.0.as_mut().unwrap();
+    await_child(
+        daemon,
+        || running_on(&f, "north").is_some(),
+        || f.diagnostics(),
+    );
+    let task = running_on(&f, "north").unwrap();
+    let notes = || fleet_json(&f, &["fleet", "--json"])["notes"].to_string();
+    assert!(
+        notes().contains("runs on north; `xdis2 fleet upgrade`"),
+        "{}",
+        notes()
+    );
+
+    let upgrade = |args: &[&str]| {
+        let out = f
+            .command(&["fleet", "upgrade"])
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{text}\n{errors}");
+        text
+    };
+    let text = upgrade(&[]);
+    assert!(
+        text.contains("is replaced") && text.contains("south: up to date"),
+        "{text}"
+    );
+    assert!(std::fs::read(&program).unwrap() == own);
+    await_child(daemon, || notes() == "null", || f.diagnostics());
+    std::fs::write(root.join("go-on"), "").unwrap();
+    await_child(daemon, || f.fixture.output().is_file(), || f.diagnostics());
+    let after = encodes(&f).into_iter().find(|t| t.id == task.id).unwrap();
+    assert_eq!(after.epoch, task.epoch, "{after:?}");
+
+    upgrade(&["north", "--rollback"]);
+    assert!(std::fs::read(&program).unwrap() == old);
+    // Nothing that is not an xdis2 is installed.
+    let wrong = f
+        .command(&["fleet", "upgrade", "north", "--from", "/bin/echo"])
+        .output()
+        .unwrap();
+    assert!(!wrong.status.success());
+    assert!(std::fs::read(&program).unwrap() == old);
+}
+
 #[test]
 fn one_host_indexes_and_the_other_copies_it() {
     let f = FleetFixture::new();
@@ -4111,6 +4265,54 @@ fn a_checked_piece_outlives_a_coordinator_restart() {
         "{log:?}"
     );
     assert!(store.pieces().unwrap().is_empty());
+}
+
+/// Two jobs with the same source, as with two profiles: a piece that waits for the first, which
+/// stopped, does not keep the second from its own piece of the same chunk.
+#[test]
+fn jobs_with_the_same_source_do_not_wait_for_each_others_pieces() {
+    let f = FleetFixture::empty();
+    let root = f.fixture.root();
+    let source = root.join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+    media["streams"][0]["field_order"] = json!("progressive");
+    std::fs::write(&source, media.to_string()).unwrap();
+    let twin = root.join("library").join(EPISODE.replace("E02", "E03"));
+    std::fs::copy(&source, &twin).unwrap();
+    let modified = source.metadata().unwrap().modified().unwrap();
+    let times = std::fs::FileTimes::new().set_modified(modified);
+    let file = std::fs::File::options().write(true).open(&twin).unwrap();
+    file.set_times(times).unwrap();
+    f.fixture.add();
+    let store = || xdis_store::Store::open_read_only(&root.join("fleet.db")).unwrap();
+    let key = |job| store().job(job).unwrap().spec.source_key();
+    assert_eq!(key(1), key(2));
+    let mut coordinator = f.daemon();
+    let run = |job: &str| {
+        let client = f
+            .command(&["job", "run", job])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        DaemonProcess(Some(client))
+    };
+    let mut first = run("1");
+    let waiting =
+        || {
+            store().pieces().unwrap().into_iter().any(|piece| {
+                store().task(piece.task).unwrap().state == xdis_core::TaskState::Planned
+            })
+        };
+    let daemon = coordinator.0.as_mut().unwrap();
+    await_child(daemon, waiting, || f.diagnostics());
+    first.crash();
+    let _second = run("2");
+    await_child(
+        daemon,
+        || store().job(2).unwrap().state == xdis_core::JobState::Published,
+        || f.diagnostics(),
+    );
 }
 
 /// G27.1 on the fake tools: a QTGMC job sends whole sources; a progressive one's chunk is cut

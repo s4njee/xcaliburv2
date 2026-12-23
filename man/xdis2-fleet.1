@@ -54,6 +54,12 @@ End a pause or drain: the hosts continue and take new tasks again
 xdis2\-fleet\-reload(1)
 Read hosts.toml and xdis2.toml again. The coordinator also does so by itself a moment after they change
 .TP
+xdis2\-fleet\-add(1)
+Bring a new machine from "ssh works" to its first chunk: check it, copy the program and the runtime, encode two seconds there, and then add it to hosts.toml
+.TP
+xdis2\-fleet\-upgrade(1)
+Copy this xdis2, and the runtime if it changed, to the machines, one after another. Chunks that run carry on under the old program
+.TP
 xdis2\-fleet\-remove(1)
 Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and then what xdis2 made there is deleted
 .TP

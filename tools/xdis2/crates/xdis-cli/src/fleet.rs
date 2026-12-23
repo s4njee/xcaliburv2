@@ -18,6 +18,7 @@ use xdis_monitor::gib;
 use xdis_wire::{FleetReply, FleetRequest, HostChange, HostView, JobView, VERSION};
 
 use crate::cli::{Env, ProgressFormat, RunArgs};
+use crate::machines::{self, AddArgs, UpgradeArgs};
 
 #[derive(Debug, Args)]
 pub(crate) struct DaemonArgs {
@@ -105,6 +106,12 @@ enum FleetAction {
     /// Read hosts.toml and xdis2.toml again. The coordinator also does so by itself a moment after
     /// they change.
     Reload,
+    /// Bring a new machine from "ssh works" to its first chunk: check it, copy the program and the
+    /// runtime, encode two seconds there, and then add it to hosts.toml.
+    Add(AddArgs),
+    /// Copy this xdis2, and the runtime if it changed, to the machines, one after another. Chunks
+    /// that run carry on under the old program.
+    Upgrade(UpgradeArgs),
     /// Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and
     /// then what xdis2 made there is deleted.
     Remove {
@@ -444,6 +451,51 @@ pub(crate) fn stop(env: &Env, job: i64) -> Result<i32> {
 }
 
 pub(crate) fn fleet(env: &Env, args: FleetArgs) -> Result<i32> {
+    let args = match args {
+        FleetArgs {
+            action: Some(FleetAction::Add(add)),
+            json,
+            ..
+        } => {
+            ensure!(!json, "fleet add has no JSON output");
+            let mut messages = machines::add(env, add)?;
+            match Client::connect(&env.socket()) {
+                Ok(mut client) => messages.extend(done(client.request(FleetRequest::Reload))?),
+                Err(_) => messages.push("it gets work when the coordinator starts".into()),
+            }
+            messages.iter().for_each(|message| println!("{message}"));
+            return Ok(exit::OK);
+        }
+        FleetArgs {
+            action: Some(FleetAction::Upgrade(upgrade)),
+            json,
+            ..
+        } => {
+            let (hosts, code) = machines::upgrade(env, &upgrade, json)?;
+            let mut messages = Vec::new();
+            if !hosts.is_empty()
+                && let Ok(mut client) = Client::connect(&env.socket())
+            {
+                let own = xdis_pipeline::files::hash_file(&std::env::current_exe()?)?.1;
+                let request = FleetRequest::Reconnect {
+                    hosts: hosts.clone(),
+                    build: upgrade.is_own().then_some(own),
+                };
+                messages = done(client.request(request))
+                    .context("the machines are updated and use it when they connect again")?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "changed": hosts, "messages": messages })
+                );
+            } else {
+                messages.iter().for_each(|message| println!("{message}"));
+            }
+            return Ok(code);
+        }
+        args => args,
+    };
     let mut client = Client::connect(&env.socket())?;
     match args.action {
         None => {
@@ -584,7 +636,8 @@ fn host_line(host: &HostView) -> String {
         let away = if host.online { "" } else { ", offline" };
         format!("{}{away}", leaving.words())
     } else if !host.online {
-        "offline".to_owned()
+        let word = if host.optional { "away" } else { "offline" };
+        word.to_owned()
     } else if host.paused.is_some() {
         format!("paused{}", clock("paused"))
     } else if host.draining || host.slots == 0 {
@@ -742,7 +795,10 @@ fn changes(action: FleetAction) -> Result<Vec<Change>> {
             };
             vec![(every(hosts), change, false, None)]
         }
-        FleetAction::Reload | FleetAction::Remove { .. } => unreachable!("handled by the caller"),
+        FleetAction::Reload
+        | FleetAction::Remove { .. }
+        | FleetAction::Add(_)
+        | FleetAction::Upgrade(_) => unreachable!("handled by the caller"),
         FleetAction::Reset { hosts } => {
             let change = HostChange {
                 reset: true,
@@ -761,7 +817,7 @@ fn parse_slots(text: &str) -> Result<u16> {
 }
 
 /// `6G`, `1.5GiB`, `800M` or a number of MiB.
-fn parse_mib(text: &str) -> Result<u64> {
+pub(crate) fn parse_mib(text: &str) -> Result<u64> {
     let wrong = || format!("min-free is an amount of memory such as 6G or 800M, not {text:?}");
     let lower = text.to_ascii_lowercase();
     let number = lower.trim_end_matches("ib").trim_end_matches('b');

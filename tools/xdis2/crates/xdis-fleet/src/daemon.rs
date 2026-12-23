@@ -497,6 +497,9 @@ impl Coordinator {
             FleetRequest::Reload => FleetReply::Done {
                 messages: self.reload()??,
             },
+            FleetRequest::Reconnect { hosts, build } => FleetReply::Done {
+                messages: self.reconnect_updated(&hosts, build.as_deref())?,
+            },
             FleetRequest::Remove {
                 host,
                 now,
@@ -1558,6 +1561,18 @@ impl Coordinator {
         Ok(())
     }
 
+    /// Whether a client runs the job, and xq agrees.
+    fn is_running(&self, job: &JobRow) -> bool {
+        self.clients
+            .values()
+            .any(|client| client.job == Some(job.id) && client.last.elapsed() < HEARTBEAT)
+            && (job.xq_id.is_none()
+                || self.queue.is_none()
+                || self
+                    .xq_job(job)
+                    .is_some_and(|j| j.state == QueueState::Running))
+    }
+
     fn xq_job(&self, job: &JobRow) -> Option<&QueueJob> {
         self.queue.as_ref()?.job(job)
     }
@@ -1944,26 +1959,13 @@ impl Coordinator {
         }
         let mut queues = BTreeMap::<String, sched::Queue>::new();
         let whole_only = self.store.whole_only()?;
-        let open: BTreeSet<_> = self
-            .clients
-            .values()
-            .filter(|client| client.last.elapsed() < HEARTBEAT)
-            .filter_map(|client| client.job)
-            .collect();
+        let taken = self.taken_pieces()?;
         for job in jobs {
             let status = match job.state {
                 JobState::Failed => JobStatus::Held,
                 JobState::Stopped => JobStatus::Stopped,
                 JobState::Added | JobState::Preparing | JobState::Ready => JobStatus::Queued,
-                _ if open.contains(&job.id)
-                    && (job.xq_id.is_none()
-                        || self.queue.is_none()
-                        || self
-                            .xq_job(job)
-                            .is_some_and(|j| j.state == QueueState::Running)) =>
-                {
-                    JobStatus::Open
-                }
+                _ if self.is_running(job) => JobStatus::Open,
                 _ => JobStatus::Held,
             };
             let rows = self.store.tasks(job.id)?;
@@ -2025,6 +2027,13 @@ impl Coordinator {
                         .failure
                         .filter(|(class, _)| *class == FailureClass::Deterministic)
                         .and(row.host),
+                    piece_taken: taken
+                        .get(&(job.spec.source_key(), row.ordinal))
+                        .into_iter()
+                        .flatten()
+                        .filter(|(task, _)| row.kind == TaskKind::Encode && *task != row.id)
+                        .map(|(_, host)| host.clone())
+                        .collect(),
                     piece: self
                         .pieces
                         .get(&row.id)

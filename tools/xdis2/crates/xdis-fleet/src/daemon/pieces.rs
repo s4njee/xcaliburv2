@@ -6,6 +6,7 @@
 //! A piece goes Preparing (the host makes its folder), Cutting (cut and sent), Checking (the
 //! host hashes it), Ready (in the ledger), Leased (its chunk runs there).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -51,6 +52,9 @@ impl Piece {
     }
 }
 
+/// Tasks and hosts by source key and chunk.
+pub(super) type TakenPieces = BTreeMap<(String, u32), Vec<(i64, String)>>;
+
 impl Coordinator {
     /// Whether the host gets chunks as pieces: hosts.toml's choice or a live change, for a remote
     /// host that does not read the library itself. None for one that does.
@@ -80,6 +84,25 @@ impl Coordinator {
                 })
             })
             .collect()
+    }
+
+    /// The tasks and hosts of the pieces that stay where they are, by source and chunk. Two jobs
+    /// can share a source, and a host has one file for a chunk of it. Only a piece that waits for
+    /// a job that is not running gives way: see [`Self::send_piece`].
+    pub(super) fn taken_pieces(&self) -> Result<TakenPieces> {
+        let mut taken = TakenPieces::new();
+        for (&task, piece) in &self.pieces {
+            let job = self.store.job(piece.job)?;
+            if !matches!(piece.progress, Progress::Ready(_))
+                || (self.is_running(&job) && !self.group_paused(&job.queue))
+            {
+                taken
+                    .entry((piece.key.clone(), piece.chunk.index))
+                    .or_default()
+                    .push((task, self.name(piece.host).to_owned()));
+            }
+        }
+        Ok(taken)
     }
 
     /// The pieces in the ledger, after a restart. Pieces on their way were lost with the
@@ -133,6 +156,13 @@ impl Coordinator {
             root: facts.scratch_root.clone(),
         }
         .piece(&key, chunk.index);
+        // Another job's piece of the same chunk, in the same file. That job gets a new one later.
+        if let Some(other) = self.piece_at(index, &key, chunk.index) {
+            if !matches!(self.pieces[&other].progress, Progress::Ready(_)) {
+                return Ok(());
+            }
+            self.give_up_piece(other, None, true)?;
+        }
         let request = AgentRequest::PreparePiece {
             key: key.clone(),
             chunk: chunk.index,

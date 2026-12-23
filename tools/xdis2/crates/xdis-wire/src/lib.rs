@@ -478,6 +478,13 @@ pub enum FleetRequest {
     },
     /// Read hosts.toml and xdis2.toml again (G13.2).
     Reload,
+    /// Connect again to hosts whose program was replaced by the build with this hash (xxh3). Their
+    /// tasks run on.
+    Reconnect {
+        hosts: Vec<String>,
+        #[serde(default)]
+        build: Option<String>,
+    },
     /// Take a host out of the fleet and of hosts.toml (G13.4).
     Remove {
         host: String,

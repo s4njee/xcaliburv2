@@ -524,7 +524,7 @@ _arguments "${_arguments_options[@]}" : \
 (push)
 _arguments "${_arguments_options[@]}" : \
 '--from=[The installed runtime to send \[default\: \[tools\] runtime, else ~/.local/share/xdis-runtime\]]:DIR:_files' \
-'--to=[Destination on the host \[default\: ~/.local/share/xdis-runtime\]]:DIR:_default' \
+'--to=[Destination on the host \[default\: its runtime in hosts.toml, else ~/.local/share/xdis-runtime\]]:DIR:_default' \
 '--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
 '--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
@@ -710,6 +710,37 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+'--ssh=[The ssh destination \[default\: the one in hosts.toml, else the name\]]:DEST:_default' \
+'--slots=[Chunks at a time \[default\: from its processor and memory\]]:SLOTS:_default' \
+'--min-free=[Memory to keep free, such as 6G \[default\: an eighth of it, 2 to 8 GiB\]]:SIZE:_default' \
+'--scratch=[The folder for sources and chunks \[default\: ~/.cache, or its largest disk if that is small\]]:DIR:_default' \
+'--agent=[The xdis2 that is installed there, for a machine of another platform \[default\: this one is copied to ~/.local/bin/xdis2\]]:PATH:_default' \
+'--source=[Where the change comes from, for the log]:SOURCE:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[Print JSON\: the fleet, or the settings before and after a change]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name -- Its name in the fleet, and in hosts.toml:_default' \
+&& ret=0
+;;
+(upgrade)
+_arguments "${_arguments_options[@]}" : \
+'--from=[The program to install, for machines of another platform \[default\: this xdis2\]]:PROGRAM:_files' \
+'--source=[Where the change comes from, for the log]:SOURCE:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'(--from)--rollback[Go back to the program of before the last upgrade]' \
+'--json[Print JSON\: the fleet, or the settings before and after a change]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::hosts -- The machines \[default\: all whose program hosts.toml names\]:_default' \
+&& ret=0
+;;
 (remove)
 _arguments "${_arguments_options[@]}" : \
 '--source=[Where the change comes from, for the log]:SOURCE:_default' \
@@ -769,6 +800,14 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (reload)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(upgrade)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -1085,6 +1124,14 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(upgrade)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (remove)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1198,11 +1245,18 @@ _xdis2__subcmd__fleet_commands() {
 'drain:Stop assigning work to the hosts as their current tasks finish' \
 'resume:End a pause or drain\: the hosts continue and take new tasks again' \
 'reload:Read hosts.toml and xdis2.toml again. The coordinator also does so by itself a moment after they change' \
+'add:Bring a new machine from "ssh works" to its first chunk\: check it, copy the program and the runtime, encode two seconds there, and then add it to hosts.toml' \
+'upgrade:Copy this xdis2, and the runtime if it changed, to the machines, one after another. Chunks that run carry on under the old program' \
 'remove:Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and then what xdis2 made there is deleted' \
 'reset:Drop the live changes made with \`set\` and \`slots\`\: the values in hosts.toml count again' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'xdis2 fleet commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet__subcmd__add_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet add commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__fleet__subcmd__drain_commands] )) ||
 _xdis2__subcmd__fleet__subcmd__drain_commands() {
@@ -1218,11 +1272,18 @@ _xdis2__subcmd__fleet__subcmd__help_commands() {
 'drain:Stop assigning work to the hosts as their current tasks finish' \
 'resume:End a pause or drain\: the hosts continue and take new tasks again' \
 'reload:Read hosts.toml and xdis2.toml again. The coordinator also does so by itself a moment after they change' \
+'add:Bring a new machine from "ssh works" to its first chunk\: check it, copy the program and the runtime, encode two seconds there, and then add it to hosts.toml' \
+'upgrade:Copy this xdis2, and the runtime if it changed, to the machines, one after another. Chunks that run carry on under the old program' \
 'remove:Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and then what xdis2 made there is deleted' \
 'reset:Drop the live changes made with \`set\` and \`slots\`\: the values in hosts.toml count again' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'xdis2 fleet help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet__subcmd__help__subcmd__add_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__help__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet help add commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__fleet__subcmd__help__subcmd__drain_commands] )) ||
 _xdis2__subcmd__fleet__subcmd__help__subcmd__drain_commands() {
@@ -1269,6 +1330,11 @@ _xdis2__subcmd__fleet__subcmd__help__subcmd__slots_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 fleet help slots commands' commands "$@"
 }
+(( $+functions[_xdis2__subcmd__fleet__subcmd__help__subcmd__upgrade_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__help__subcmd__upgrade_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet help upgrade commands' commands "$@"
+}
 (( $+functions[_xdis2__subcmd__fleet__subcmd__pause_commands] )) ||
 _xdis2__subcmd__fleet__subcmd__pause_commands() {
     local commands; commands=()
@@ -1303,6 +1369,11 @@ _xdis2__subcmd__fleet__subcmd__set_commands() {
 _xdis2__subcmd__fleet__subcmd__slots_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 fleet slots commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet__subcmd__upgrade_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__upgrade_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet upgrade commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__help_commands] )) ||
 _xdis2__subcmd__help_commands() {
@@ -1364,10 +1435,17 @@ _xdis2__subcmd__help__subcmd__fleet_commands() {
 'drain:Stop assigning work to the hosts as their current tasks finish' \
 'resume:End a pause or drain\: the hosts continue and take new tasks again' \
 'reload:Read hosts.toml and xdis2.toml again. The coordinator also does so by itself a moment after they change' \
+'add:Bring a new machine from "ssh works" to its first chunk\: check it, copy the program and the runtime, encode two seconds there, and then add it to hosts.toml' \
+'upgrade:Copy this xdis2, and the runtime if it changed, to the machines, one after another. Chunks that run carry on under the old program' \
 'remove:Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and then what xdis2 made there is deleted' \
 'reset:Drop the live changes made with \`set\` and \`slots\`\: the values in hosts.toml count again' \
     )
     _describe -t commands 'xdis2 help fleet commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__fleet__subcmd__add_commands] )) ||
+_xdis2__subcmd__help__subcmd__fleet__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help fleet add commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__help__subcmd__fleet__subcmd__drain_commands] )) ||
 _xdis2__subcmd__help__subcmd__fleet__subcmd__drain_commands() {
@@ -1408,6 +1486,11 @@ _xdis2__subcmd__help__subcmd__fleet__subcmd__set_commands() {
 _xdis2__subcmd__help__subcmd__fleet__subcmd__slots_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 help fleet slots commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__fleet__subcmd__upgrade_commands] )) ||
+_xdis2__subcmd__help__subcmd__fleet__subcmd__upgrade_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help fleet upgrade commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__help__subcmd__help_commands] )) ||
 _xdis2__subcmd__help__subcmd__help_commands() {

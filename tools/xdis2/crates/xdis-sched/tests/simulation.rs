@@ -40,6 +40,7 @@ fn task(id: i64, kind: TaskKind) -> Task {
         excluded_hosts: BTreeSet::new(),
         failed_on: None,
         piece: None,
+        piece_taken: BTreeSet::new(),
     }
 }
 
@@ -396,6 +397,11 @@ fn a_held_jobs_pieces_do_not_keep_a_host_idle() {
         ..State::default()
     };
     assert_eq!(plan(&state), [send_piece("apollo", 2, 200)]);
+    // Apollo has that chunk of the source for another job: the next one goes first.
+    let mut taken = state.clone();
+    let first = &mut taken.queues[1].jobs[0].tasks[0];
+    first.piece_taken.insert("apollo".into());
+    assert_eq!(plan(&taken), [send_piece("apollo", 2, 201)]);
     let earlier = &mut state.queues[0];
     (earlier.paused, earlier.jobs[0].status) = (true, JobStatus::Open);
     assert_eq!(plan(&state), [send_piece("apollo", 2, 200)]);

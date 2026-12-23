@@ -113,6 +113,13 @@ impl Coordinator {
     /// What needs the owner's eye.
     pub(super) fn notes(&self) -> Vec<String> {
         let mut notes = Vec::from_iter(self.problem.clone());
+        let others = self.other_builds();
+        if !others.is_empty() {
+            notes.push(format!(
+                "another xdis2 build than here runs on {}; `xdis2 fleet upgrade` puts this one there",
+                others.join(", ")
+            ));
+        }
         for host in &self.hosts {
             if let Stay::Cleaning(state) = &host.stay
                 && !state.keep_files
@@ -374,6 +381,44 @@ impl Coordinator {
             self.hosts[index].lose(error.to_string());
         }
         Ok(None)
+    }
+
+    /// `xdis2 fleet upgrade` replaced the program of these machines.
+    pub(super) fn reconnect_updated(
+        &mut self,
+        names: &[String],
+        build: Option<&str>,
+    ) -> Result<Vec<String>> {
+        for name in names {
+            let index = self.require_host(name)?;
+            self.store.forget_capability_failures(name)?;
+            self.hosts[index].reconnect("its program was updated");
+            self.say(
+                Some(name),
+                &format!("{name} reconnects with another program"),
+            )?;
+        }
+        let own = files::hash_file(&self.options.executable).ok();
+        let other = build.is_some() && own.map(|(_, hash)| hash).as_deref() != build;
+        Ok(Vec::from_iter(other.then(|| {
+            "the coordinator runs another build; restart it with this one".to_owned()
+        })))
+    }
+
+    /// Machines like the coordinator's whose program is not the same build. Said before copies
+    /// between the two fail in the middle.
+    fn other_builds(&self) -> Vec<&str> {
+        let Some(own) = &self.hosts[self.here].facts else {
+            return Vec::new();
+        };
+        self.order
+            .iter()
+            .filter(|&&index| {
+                let facts = self.hosts[index].facts.as_ref();
+                facts.is_some_and(|facts| facts.target == own.target && facts.build != own.build)
+            })
+            .map(|&index| self.name(index))
+            .collect()
     }
 
     /// `xdis2 fleet remove`.

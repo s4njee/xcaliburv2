@@ -8,6 +8,7 @@ mod doctor;
 mod events;
 mod fleet;
 mod legacy;
+mod machines;
 mod migrate;
 mod monitor;
 mod piece;
