@@ -368,7 +368,7 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 **P2 · L.** After G14 and G15, since it only turns their controls. Order of precedence: what you set by hand, then a
 timer, then a rule, then `hosts.toml`. The monitor always names the one that counts.
 
-**G17.1 By the clock.** P2 · M
+**G17.1 By the clock.** P2 · M · **done 2026-12-23**
 
 ```toml
 [[host.xdis.schedule]]
@@ -382,6 +382,9 @@ yield = true
 - AC: it uses the machine's own time zone, and is right over midnight and when the clocks change.
 - AC: `xdis2 fleet` shows what is next: `from 18:00: slots 6`.
 - AC: the finish time in the monitor takes the schedule into account.
+- Done. A timer is a change by hand with an end, so both come before the schedule. `days` are those on which an entry
+  starts. The finish time looks eight days ahead. Test: `a_machine_follows_its_schedule`, and unit tests with both
+  changes of the clocks.
 
 **G17.2 When someone is using the machine.** P2 · M
 - AC: a machine steps back (fewer slots, or paused) when other programs need the processor or a full-screen game

@@ -104,6 +104,7 @@ pub(crate) fn serve(env: &Env, args: AgentArgs) -> Result<i32> {
         pieces: true,
         live_limits: true,
         cleans: true,
+        time_zone: x_time::now().time_zone().iana_name().map(str::to_owned),
         core_kinds: x_hosts::cpus::allowed()
             .ok()
             .and_then(|allowed| x_hosts::cpus::fast_cpus(&allowed))

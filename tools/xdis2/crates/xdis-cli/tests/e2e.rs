@@ -4112,6 +4112,73 @@ fn setup_asks_and_makes_a_fleet() {
     assert_eq!(std::fs::read_to_string(&f.hosts).unwrap(), hosts);
 }
 
+/// G17.1: the schedule counts in the machine's own time zone, under a change by hand.
+#[test]
+fn a_machine_follows_its_schedule() {
+    use x_time::jiff::{ToSpan, tz::TimeZone};
+
+    let f = FleetFixture::new();
+    // Far from every machine that runs this, or not: the times are the zone's.
+    let zone = TimeZone::get("Pacific/Auckland").unwrap();
+    let now = x_time::now().with_time_zone(zone);
+    let clock = |at: x_time::jiff::Zoned| format!("{:02}:{:02}", at.hour(), at.minute());
+    let from = clock(now.checked_sub(2.hours()).unwrap());
+    // At least a minute, for a slow machine to see the first state.
+    let to = clock(now.checked_add(2.minutes()).unwrap());
+    let text = std::fs::read_to_string(&f.hosts).unwrap();
+    let at = text.find("slots = 1\n").unwrap() + "slots = 1\n".len();
+    let schedule = format!(
+        "time_zone = \"Pacific/Auckland\"\nyield = true\n[[host.xdis.schedule]]\nfrom = \"{from}\"\nto = \"{to}\"\nslots = 2\n"
+    );
+    let name = text[..at].rsplit("name = \"").next().unwrap();
+    let name = name.split('"').next().unwrap().to_owned();
+    // The schedule is a table of its own, so it goes after the machine's other settings.
+    let end = text[at..].find("[[host]]").map_or(text.len(), |n| at + n);
+    let edited = format!("{}{schedule}{}", &text[..end], &text[end..]);
+    std::fs::write(&f.hosts, edited).unwrap();
+
+    let _coordinator = f.daemon();
+    let deadline = Instant::now() + PATIENCE;
+    while fleet_host(&f, &name)["online"] != true {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let host = fleet_host(&f, &name);
+    assert_eq!(host["slots"], 2, "{host}");
+    assert_eq!(host["rules"], json!({"slots": "schedule"}));
+    assert_eq!(host["next"]["text"], format!("from {to}: slots 1"));
+    let out = f.command(&["fleet"]).output().unwrap();
+    let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(shown.contains("slots by schedule"), "{shown}");
+    assert!(shown.contains(&format!("from {to}: slots 1")), "{shown}");
+
+    fleet_json(&f, &["fleet", "set", &name, "slots=3", "--json"]);
+    let host = fleet_host(&f, &name);
+    assert_eq!(
+        (&host["slots"], &host["normal_slots"]),
+        (&json!(3), &json!(2))
+    );
+    assert!(
+        host.get("rules").is_none() && host.get("next").is_none(),
+        "{host}"
+    );
+    fleet_json(&f, &["fleet", "reset", &name, "--json"]);
+    assert_eq!(fleet_host(&f, &name)["rules"]["slots"], "schedule");
+
+    let deadline = Instant::now() + Duration::from_secs(120) + PATIENCE;
+    while fleet_host(&f, &name)["slots"] != 1 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let store = xdis_store::Store::open(&f.fixture.root().join("fleet.db")).unwrap();
+    assert!(store.events(0, 1000).unwrap().iter().any(|event| {
+        event.kind == "setting"
+            && event.body["host"] == name.as_str()
+            && event.body["source"] == "schedule"
+            && event.body["new"] == 1
+    }));
+}
+
 /// The same program as another build: with another hash, and it still runs.
 fn other_build(to: &Path) {
     std::fs::create_dir_all(to.parent().unwrap()).unwrap();

@@ -3,9 +3,10 @@
 
 use x_hosts::cpus::Choice;
 use xdis_store::{HostEdit, HostRow, HostSetting};
-use xdis_wire::{HostChange, HostChanged, HostSettings, PauseView, Signal};
+use xdis_wire::{HostChange, HostChanged, HostSettings, NextSettings, PauseView, Signal};
 
 use super::*;
+use crate::schedule;
 
 /// Fewer physical cores than this for each chunk, and the encoders wait for each other.
 const CORES_PER_CHUNK: u32 = 2;
@@ -18,14 +19,14 @@ impl Coordinator {
             let target = &self.hosts[index].target;
             let name = target.defaults.name.clone();
             let file = serde_json::to_value(HostSettings {
-                slots: target.defaults.slots,
-                min_free_mib: target.defaults.min_free_mib,
+                slots: target.file.slots,
+                min_free_mib: target.file.min_free_mib,
                 staging: self
                     .wants_pieces(index, Some(target.pieces))
                     .map(staging_name),
-                cores: target.file_cores(),
-                yields: target.yields,
-                bandwidth: limit_name(target.bandwidth),
+                cores: host::cores_name(target.file.cpus.as_deref(), target.file.cores),
+                yields: target.file.yields,
+                bandwidth: limit_name(target.file.bandwidth),
                 ..HostSettings::default()
             })?;
             if let Some(before) = self.store.file_settings(&name, &file)? {
@@ -264,11 +265,22 @@ impl Coordinator {
         edits: &[HostEdit],
         source: &str,
     ) -> Result<Vec<HostChanged>> {
+        self.changing(indexes, source, |this| {
+            Ok(this.store.change_hosts(edits)?)
+        })
+    }
+
+    fn changing(
+        &mut self,
+        indexes: &BTreeSet<usize>,
+        source: &str,
+        change: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<Vec<HostChanged>> {
         let mut before = Vec::new();
         for &index in indexes {
             before.push(self.settings(index, &self.row(index)?));
         }
-        self.store.change_hosts(edits)?;
+        change(self)?;
         let mut changed = Vec::new();
         for (&index, before) in indexes.iter().zip(before) {
             let row = self.row(index)?;
@@ -360,8 +372,142 @@ impl Coordinator {
         Ok(())
     }
 
+    pub(super) fn time_zone(&self, index: usize) -> Option<&str> {
+        self.hosts[index].facts.as_ref()?.time_zone.as_deref()
+    }
+
+    /// What the machine's schedule says now takes the place of hosts.toml's other values. A
+    /// change by hand stays on top.
+    pub(super) fn follow_clock(&mut self, index: usize) -> Result<()> {
+        if self.hosts[index].target.windows.is_empty() {
+            return Ok(());
+        }
+        let now = self.hosts[index].target.time(self.time_zone(index));
+        if !self.hosts[index].target.clock_differs(&now) {
+            return Ok(());
+        }
+        self.changing(&BTreeSet::from([index]), "schedule", |this| {
+            let target = &mut this.hosts[index].target;
+            target.follow_clock(&now);
+            Ok(this.store.ensure_host(&target.defaults)?)
+        })?;
+        Ok(())
+    }
+
+    /// The names of the settings with a change by hand.
+    fn by_hand(row: &HostRow) -> BTreeSet<&'static str> {
+        [
+            ("slots", row.normal_slots.is_some()),
+            ("min_free_mib", row.normal_min_free_mib.is_some()),
+            ("cores", row.cores.is_some()),
+            ("yield", row.yields.is_some()),
+            ("bandwidth", row.bandwidth.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, live)| live.then_some(name))
+        .collect()
+    }
+
+    pub(super) fn rules(&self, index: usize, row: &HostRow) -> BTreeMap<String, String> {
+        let by_hand = Self::by_hand(row);
+        let by_clock = &self.hosts[index].target.by_clock;
+        by_clock
+            .difference(&by_hand)
+            .map(|name| ((*name).to_owned(), "schedule".to_owned()))
+            .collect()
+    }
+
+    /// The next change by the clock that a change by hand does not hide.
+    pub(super) fn next_settings(&self, index: usize, row: &HostRow) -> Option<NextSettings> {
+        let target = &self.hosts[index].target;
+        if target.windows.is_empty() {
+            return None;
+        }
+        let now = target.time(self.time_zone(index));
+        let by_hand = Self::by_hand(row);
+        let mut last = schedule::at(&target.windows, &target.file, &now).0;
+        for next in schedule::changes(&target.windows, &target.file, &now) {
+            let (old, new) = (&last, &next.levels);
+            let cores =
+                |levels: &schedule::Levels| host::cores_name(levels.cpus.as_deref(), levels.cores);
+            let limit = |levels: &schedule::Levels| match levels.bandwidth {
+                0 => "copies without a limit".to_owned(),
+                limit => format!("copies at {}/s", xdis_core::bandwidth::show(limit)),
+            };
+            let words: Vec<_> = [
+                (
+                    "slots",
+                    old.slots != new.slots,
+                    format!("slots {}", new.slots),
+                ),
+                (
+                    "min_free_mib",
+                    old.min_free_mib != new.min_free_mib,
+                    format!("keeps {} free", gib(new.min_free_mib)),
+                ),
+                (
+                    "cores",
+                    cores(old) != cores(new),
+                    format!("cores {}", cores(new)),
+                ),
+                (
+                    "yield",
+                    old.yields != new.yields,
+                    format!("yield {}", on_off(new.yields)),
+                ),
+                ("bandwidth", old.bandwidth != new.bandwidth, limit(new)),
+            ]
+            .into_iter()
+            .filter(|(name, changes, _)| *changes && !by_hand.contains(name))
+            .map(|(_, _, words)| words)
+            .collect();
+            if !words.is_empty() {
+                let at = x_time::format_time(&next.at, &now);
+                return Some(NextSettings {
+                    at_ms: next.at.timestamp().as_millisecond(),
+                    text: format!("from {at}: {}", words.join(", ")),
+                });
+            }
+            last = next.levels;
+        }
+        None
+    }
+
+    /// The slots of each machine from now on: seconds from now, and the number from then.
+    pub(super) fn slot_plan(&self) -> Result<BTreeMap<String, Vec<(f64, u16)>>> {
+        let mut plan = BTreeMap::new();
+        for row in self.store.hosts()? {
+            let session = self
+                .order
+                .iter()
+                .map(|&index| (index, &self.hosts[index].target))
+                .find(|(_, target)| target.defaults.name == row.name);
+            let Some((index, target)) = session else {
+                continue;
+            };
+            if target.windows.is_empty() || row.normal_slots.is_some() {
+                continue;
+            }
+            let now = target.time(self.time_zone(index));
+            let mut slots = vec![(0.0, row.slots)];
+            slots.extend(
+                schedule::changes(&target.windows, &target.file, &now)
+                    .into_iter()
+                    .map(|next| {
+                        let away = next.at.timestamp().as_second() - now.timestamp().as_second();
+                        (away as f64, next.levels.slots)
+                    }),
+            );
+            plan.insert(row.name, slots);
+        }
+        Ok(plan)
+    }
+
     /// Settings whose time is over, and pauses whose chunks go back.
     pub(super) fn tick_controls(&mut self) -> Result<()> {
+        for index in self.order.clone() {
+            self.follow_clock(index)?;
+        }
         let now = now_ms();
         let expired = self.store.expired_timers(now)?;
         if !expired.is_empty() {

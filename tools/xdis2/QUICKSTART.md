@@ -320,6 +320,29 @@ output_name = "{title}.S{season:02}E{episode:02}.{height}p.AV1.mkv"
 
 This works when the source names contain the season and episode, such as `My.Show.S01E01.mkv`.
 
+## Settings by the clock
+
+A machine can have other settings at some hours. Put this under its `[host.xdis]` table in `hosts.toml`:
+
+```toml
+[[host.xdis.schedule]]
+days = "mon-fri"      # or "sat,sun", or "daily", which is the default
+from = "09:00"
+to = "18:00"
+slots = 2
+yield = true
+```
+
+- It can set `slots`, `min_free_mib`, `cores`, `yield` and `bandwidth`. Outside its hours the other values count.
+- The times are those of the machine's own time zone. If a machine does not say which one it has, the coordinator's
+  counts; `time_zone = "Europe/Berlin"` in `[host.xdis]` names it.
+- When `to` is earlier than `from`, it holds over midnight, and `days` are those on which it starts.
+- Where two entries overlap, the later one counts. A change by hand (`xdis2 fleet set`) counts more than both, until
+  `xdis2 fleet reset`.
+- Fewer slots let running chunks finish. `slots = 0` starts no new ones.
+
+`xdis2 fleet` shows what is next, such as `from 18:00: slots 6`.
+
 ## While it runs
 
 | You want to | Command |
@@ -327,6 +350,7 @@ This works when the source names contain the season and episode, such as `My.Sho
 | Have a workstation's whole processor at once | `xdis2 fleet pause workstation1 --for 2h` |
 | Keep two cores for yourself, and let your programs go first | `xdis2 fleet set workstation1 cores=-2 yield=on` |
 | Keep more memory free | `xdis2 fleet set workstation1 min-free=6G` |
+| Have fewer slots in working hours | a [schedule](#settings-by-the-clock) in `hosts.toml` |
 | Use a workstation for something else | `xdis2 fleet drain workstation1` |
 | Give it back | `xdis2 fleet resume workstation1` |
 | Use fewer or more slots | `xdis2 fleet slots workstation1=2` |

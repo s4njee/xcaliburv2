@@ -12,10 +12,15 @@ use x_hosts::{
     cpus::Choice,
     ssh::{self, Ssh},
 };
+use x_time::jiff::{Zoned, tz::TimeZone};
 use xdis_store::HostRow;
 use xdis_wire::{AgentFacts, AgentReply, AgentRequest, AgentStats, Limits, VERSION};
 
-use crate::{deploy, transfer::Remote};
+use crate::{
+    deploy,
+    schedule::{self, Levels, Window},
+    transfer::Remote,
+};
 
 const PING: Duration = Duration::from_secs(5);
 const HANDSHAKE: Duration = Duration::from_secs(60);
@@ -47,13 +52,32 @@ pub(crate) struct Options {
     /// Such as `"50M"`: the most that copies to it take a second, and those from it.
     bandwidth: Option<String>,
     optional: bool,
+    /// Settings by the clock (G17.1).
+    schedule: Vec<schedule::Entry>,
+    /// Such as `"Europe/Berlin"`, when the machine does not say so itself.
+    time_zone: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
-enum Cores {
+pub(crate) enum Cores {
     Count(i64),
     Text(String),
+}
+
+impl Cores {
+    pub(crate) fn choice(self) -> Result<Choice> {
+        let choice = match self {
+            Self::Count(count) => count.to_string().parse(),
+            Self::Text(text) => text.parse(),
+        };
+        let choice = choice.map_err(|error| anyhow::anyhow!("cores: {error}"))?;
+        ensure!(
+            choice != Choice::Cores(0),
+            "cores: at least one core is needed"
+        );
+        Ok(choice)
+    }
 }
 
 pub(crate) struct Target {
@@ -74,6 +98,12 @@ pub(crate) struct Target {
     pub bandwidth: u64,
     /// It comes and goes, so nobody is told when it does.
     pub optional: bool,
+    /// What hosts.toml says without the clock. The settings above are those in force now.
+    pub file: Levels,
+    pub windows: Vec<Window>,
+    /// The names of the settings that the schedule sets now.
+    pub by_clock: std::collections::BTreeSet<&'static str>,
+    zone: Option<TimeZone>,
     pub(crate) scratch: PathBuf,
     pub(crate) executable: Option<String>,
     runtime: Option<String>,
@@ -101,15 +131,43 @@ impl Target {
         Ok(Hosts::from_hosts(vec![self.entry.clone()])?.to_toml())
     }
 
-    /// hosts.toml's cores in one word: a choice, or a list of CPUs.
+    /// hosts.toml's cores for now in one word: a choice, or a list of CPUs.
     pub(crate) fn file_cores(&self) -> String {
-        match (&self.cpus, self.cores) {
-            (Some(cpus), _) => {
-                let cpus: Vec<_> = cpus.iter().map(|&cpu| usize::from(cpu)).collect();
-                format!("cpus {}", x_hosts::cpus::list(&cpus))
-            }
-            (None, choice) => choice.unwrap_or(Choice::All).to_string(),
+        cores_name(self.cpus.as_deref(), self.cores)
+    }
+
+    /// The time where the machine is. `reported` is the zone that its agent named.
+    pub(crate) fn time(&self, reported: Option<&str>) -> Zoned {
+        let now = x_time::now();
+        let reported = || reported.and_then(|name| TimeZone::get(name).ok());
+        match self.zone.clone().or_else(reported) {
+            Some(zone) => now.with_time_zone(zone),
+            None => now,
         }
+    }
+
+    pub(crate) fn clock_differs(&self, now: &Zoned) -> bool {
+        let levels = Levels {
+            slots: self.defaults.slots,
+            min_free_mib: self.defaults.min_free_mib,
+            cpus: self.cpus.clone(),
+            cores: self.cores,
+            yields: self.yields,
+            bandwidth: self.bandwidth,
+        };
+        (levels, self.by_clock.clone()) != schedule::at(&self.windows, &self.file, now)
+    }
+
+    /// Takes up what the schedule says at `now`.
+    pub(crate) fn follow_clock(&mut self, now: &Zoned) {
+        let (levels, names) = schedule::at(&self.windows, &self.file, now);
+        self.by_clock = names;
+        self.defaults.slots = levels.slots;
+        self.defaults.min_free_mib = levels.min_free_mib;
+        self.cpus = levels.cpus;
+        self.cores = levels.cores;
+        self.yields = levels.yields;
+        self.bandwidth = levels.bandwidth;
     }
 
     /// The limits for the host's agent, with the live changes `cores` and `yields` on top. An
@@ -220,6 +278,16 @@ pub(crate) fn options_for(host: &Host) -> Result<Options> {
         .unwrap_or_default())
 }
 
+pub(crate) fn cores_name(cpus: Option<&[u16]>, cores: Option<Choice>) -> String {
+    match cpus {
+        Some(cpus) => {
+            let cpus: Vec<_> = cpus.iter().map(|&cpu| usize::from(cpu)).collect();
+            format!("cpus {}", x_hosts::cpus::list(&cpus))
+        }
+        None => cores.unwrap_or(Choice::All).to_string(),
+    }
+}
+
 pub(crate) fn shell_program(path: &str) -> String {
     match path.strip_prefix("~/") {
         Some(rest) => format!("\"$HOME\"/{}", ssh::sh_quote(rest)),
@@ -301,14 +369,11 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
     );
     let cores = options
         .cores
-        .map(|cores| match cores {
-            Cores::Count(count) => count.to_string().parse(),
-            Cores::Text(text) => text.parse(),
-        })
+        .map(Cores::choice)
         .transpose()
-        .map_err(|error| anyhow::anyhow!("{}: xdis cores: {error}", host.name))?;
+        .with_context(|| format!("{}: xdis", host.name))?;
     ensure!(
-        cores != Some(Choice::Cores(0)) && (cores.is_none() || options.cpus.is_none()),
+        cores.is_none() || options.cpus.is_none(),
         "{}: specify positive physical cores or a logical CPU list",
         host.name
     );
@@ -352,21 +417,57 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
         "{}: nothing is copied to this machine over a network, so bandwidth has no use",
         host.name
     );
+    let windows = options
+        .schedule
+        .into_iter()
+        .enumerate()
+        .map(|(n, entry)| {
+            Window::new(entry).with_context(|| format!("{}: xdis schedule {}", host.name, n + 1))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        !local || !windows.iter().any(Window::limits_copies),
+        "{}: nothing is copied to this machine over a network, so bandwidth has no use",
+        host.name
+    );
+    let zone = options
+        .time_zone
+        .as_deref()
+        .map(TimeZone::get)
+        .transpose()
+        .with_context(|| {
+            format!(
+                "{}: xdis time_zone is a name such as \"Europe/Berlin\"",
+                host.name
+            )
+        })?;
+    let file = Levels {
+        slots: slot_target as u16,
+        min_free_mib: options.min_free_mib.unwrap_or(defaults.floor),
+        cpus: options.cpus,
+        cores,
+        yields: options.yields,
+        bandwidth,
+    };
     Ok(Target {
         entry,
         remote,
         defaults: HostRow {
             name: host.name,
-            slots: slot_target as u16,
-            min_free_mib: options.min_free_mib.unwrap_or(defaults.floor),
+            slots: file.slots,
+            min_free_mib: file.min_free_mib,
             ..HostRow::default()
         },
         library: options.library,
-        cpus: options.cpus,
+        cpus: file.cpus.clone(),
         cores,
-        yields: options.yields,
+        yields: file.yields,
         pieces,
         bandwidth,
+        file,
+        windows,
+        by_clock: Default::default(),
+        zone,
         optional: options.optional,
         xs: options.xs,
         scratch_floor: options

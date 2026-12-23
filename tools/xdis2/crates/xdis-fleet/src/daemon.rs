@@ -193,7 +193,10 @@ pub fn run(options: Options) -> Result<()> {
         floor: options.min_free_mib,
     };
     let watch = machines::Watch::new(&options.config);
-    let targets = host::load_targets(&defaults)?;
+    let mut targets = host::load_targets(&defaults)?;
+    for target in &mut targets {
+        target.follow_clock(&target.time(None));
+    }
     let here = targets
         .iter()
         .position(|host| host.remote.is_none())
@@ -833,6 +836,7 @@ impl Coordinator {
                 }
                 self.store
                     .host_facts(&facts.host, &serde_json::to_value(&facts)?)?;
+                self.follow_clock(index)?;
                 if let Err(error) = self.send_limits(index) {
                     self.hosts[index].lose(error.to_string());
                     return Ok(());
@@ -2657,6 +2661,8 @@ impl Coordinator {
                 leaving: self.leaving_view(i, running),
                 optional: session.target.optional,
                 timers: settings.timers.clone(),
+                rules: self.rules(i, settings),
+                next: self.next_settings(i, settings),
                 settling_seconds: self.settling_seconds(settings, &active),
                 idle: self.idle_reasons(i, settings, running),
                 blocked: self.compatible(i).or_else(|| session.unavailable.clone()),

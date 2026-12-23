@@ -714,6 +714,11 @@ fn host_line(host: &HostView) -> String {
         Some(normal) => format!(" (normally {normal}{})", clock(setting)),
         None => clock(setting),
     };
+    let ruled = |setting: &str| match host.rules.get(setting) {
+        Some(rule) => format!(" by {rule}"),
+        None => String::new(),
+    };
+    let normally = |normal, setting: &str| ruled(setting) + &normally(normal, setting);
     let mut parts = vec![host.name.clone(), state];
     let settling = match host.settling_seconds {
         Some(seconds) if host.running > host.slots => format!(
@@ -742,14 +747,15 @@ fn host_line(host: &HostView) -> String {
             gib(pause.held_mib)
         ));
     }
-    if !matches!(host.cores.as_str(), "" | "all") || host.normal_cores.is_some() {
+    let ruled = |setting: &str| host.rules.contains_key(setting);
+    if !matches!(host.cores.as_str(), "" | "all") || host.normal_cores.is_some() || ruled("cores") {
         parts.push(format!(
             "cores {}{}",
             host.cores,
             normally(host.normal_cores.clone(), "cores")
         ));
     }
-    if host.yields || host.normal_yield.is_some() {
+    if host.yields || host.normal_yield.is_some() || ruled("yield") {
         let on = |on| if on { "on" } else { "off" };
         parts.push(format!(
             "yield {}{}",
@@ -757,7 +763,10 @@ fn host_line(host: &HostView) -> String {
             normally(host.normal_yield.map(|n| on(n).to_owned()), "yield")
         ));
     }
-    if host.normal_min_free_mib.is_some() || host.timers.contains_key("min_free_mib") {
+    if host.normal_min_free_mib.is_some()
+        || host.timers.contains_key("min_free_mib")
+        || ruled("min_free_mib")
+    {
         parts.push(format!(
             "keeps {} free{}",
             gib(host.min_free_mib),
@@ -772,7 +781,7 @@ fn host_line(host: &HostView) -> String {
             normally(host.normal_pieces.map(|n| name(n).to_owned()), "staging")
         ));
     }
-    if host.bandwidth.is_some() || host.normal_bandwidth.is_some() {
+    if host.bandwidth.is_some() || host.normal_bandwidth.is_some() || ruled("bandwidth") {
         parts.push(format!(
             "copies {}{}",
             host.bandwidth
@@ -781,6 +790,7 @@ fn host_line(host: &HostView) -> String {
             normally(host.normal_bandwidth.clone(), "bandwidth")
         ));
     }
+    parts.extend(host.next.as_ref().map(|next| next.text.clone()));
     parts.extend(host.blocked.clone());
     // The state says these already.
     let told = |reason: &&String| {

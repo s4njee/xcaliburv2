@@ -39,6 +39,14 @@ impl Setting {
         }
     }
 
+    /// Its name in the ledger.
+    fn rule(self) -> &'static str {
+        match self {
+            Self::MinFree => "min_free_mib",
+            other => other.key(),
+        }
+    }
+
     /// As `fleet set` reads it.
     fn value(self, host: &HostView) -> String {
         match self {
@@ -292,6 +300,8 @@ impl HostControls {
             let mut note = |text: String| line.push_str(&format!("   {text}"));
             if let Some(normal) = setting.normal(host) {
                 note(format!("normally {}", setting.show(&normal)));
+            } else if let Some(rule) = host.rules.get(setting.rule()) {
+                note(format!("by {rule}"));
             }
             match setting {
                 Setting::Slots if host.running != host.slots => {

@@ -259,8 +259,10 @@ impl Coordinator {
         let mut messages = Vec::new();
         let old_config = std::mem::replace(&mut self.config, config);
         let old_order = std::mem::take(&mut self.order);
-        for target in targets {
+        for mut target in targets {
             let name = target.defaults.name.clone();
+            let zone = self.position(&name).and_then(|index| self.time_zone(index));
+            target.follow_clock(&target.time(zone));
             self.store.ensure_host(&target.defaults)?;
             let index = self.position(&name).unwrap_or(self.hosts.len());
             self.order.push(index);

@@ -29,6 +29,9 @@ xs-engine = { path = "../../../../xs/rs/xs-engine" }
 xq = { path = "../../../xq" }
 xx-ops.workspace = true
 
+[dev-dependencies]
+toml = { workspace = true, features = ["parse", "serde", "std"] }
+
 [lints.rust]
 unsafe_code = "deny"
 [lints.clippy]

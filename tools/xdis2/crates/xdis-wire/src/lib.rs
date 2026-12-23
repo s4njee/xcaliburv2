@@ -249,6 +249,9 @@ pub struct AgentFacts {
     /// Can remove everything that xdis2 made on the host (G13.4).
     #[serde(default)]
     pub cleans: bool,
+    /// The name of its time zone, such as `Europe/Berlin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -618,6 +621,13 @@ pub struct HostView {
     /// When a setting goes back to its earlier value, by its name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub timers: BTreeMap<String, i64>,
+    /// What set a value that neither hosts.toml nor a change by hand did, by the setting's name.
+    /// Today that is `schedule`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rules: BTreeMap<String, String>,
+    /// The next change of its schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<NextSettings>,
     /// About how long until no more chunks run than there are slots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settling_seconds: Option<u64>,
@@ -627,6 +637,13 @@ pub struct HostView {
     pub blocked: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xsh: Option<XshPeer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NextSettings {
+    pub at_ms: i64,
+    /// Such as `from 18:00: slots 6, yield off`, in the machine's own time.
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

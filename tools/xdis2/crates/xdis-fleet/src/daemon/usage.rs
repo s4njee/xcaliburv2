@@ -121,12 +121,16 @@ impl Coordinator {
     }
 
     fn note_uses(&mut self, index: usize, row: &xdis_store::HostRow) -> Result<()> {
-        let mut uses = vec![("slots", row.slots.to_string())];
         let target = &self.hosts[index].target;
-        uses.push((
-            "cores",
-            row.cores.clone().unwrap_or_else(|| target.file_cores()),
-        ));
+        let mut uses = vec![
+            ("slots", row.slots.to_string()),
+            (
+                "cores",
+                row.cores.clone().unwrap_or_else(|| target.file_cores()),
+            ),
+        ];
+        // What the clock changes every day is no news.
+        uses.retain(|(what, _)| !target.by_clock.contains(what));
         if let Some(facts) = &self.hosts[index].facts {
             uses.push(("program", facts.build.clone()));
             uses.extend(facts.ffmpeg_version.clone().map(|value| ("FFmpeg", value)));

@@ -344,8 +344,14 @@ min_free_mib = 4500
                             # "fast" or "slow"; or set cpus to logical CPU IDs
 # bandwidth = "50M"          # the most that copies to it take a second, and those from it
 # yield = true              # tasks run at the lowest priority, so other programs go first
+# time_zone = "Europe/Berlin"   # for the schedule, when the machine does not name its own
 # runtime = "~/.local/share/xdis-runtime"   # override the runtime path on this host
 # keepalive = ["ssh", "windows-native", "wsl.exe", "-d", "archlinux", "…"]   for the WSL guest
+# [[host.xdis.schedule]]    # other settings at some hours (G17.1); below the other keys
+# days = "mon-fri"
+# from = "09:00"
+# to = "18:00"
+# slots = 2
 ```
 
 The coordinator reads both files again when they change, or on `xdis2 fleet reload`. A mistake changes

@@ -299,6 +299,9 @@ impl Screen<'_> {
         if let Some(reason) = why_idle(host) {
             head.push(Line::styled(format!(" {}", clean(reason)), style));
         }
+        if let Some(next) = &host.next {
+            optional.push(Line::styled(format!(" {}", clean(&next.text)), style));
+        }
         if let Some(peer) = &host.xsh {
             let path = peer.path.as_deref().map(clean).unwrap_or_default();
             match peer.reachable {
