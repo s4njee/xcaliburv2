@@ -581,7 +581,7 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
         if opts.fsync {
             infile.file.sync_all()?;
         }
-        device_attrs(&infile.file, &infile.attrs.clone().unwrap_or_default(), opts);
+        device_attrs(&infile.file, &infile.final_path, &infile.attrs.clone().unwrap_or_default(), opts);
         return Ok(true);
     }
     if infile.inplace {
@@ -598,7 +598,7 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
         infile.file.sync_all()?;
     }
     let attrs = infile.attrs.clone().unwrap_or_default();
-    set_temp_attrs(&infile.file, &infile.temp, &attrs, opts);
+    set_temp_attrs(&infile.file, &infile.temp, &infile.final_path, &attrs, opts);
     if infile.direct {
         return Ok(true);
     }
@@ -618,10 +618,10 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
 }
 
 /// A finished temporary file's owner, mode (`attrs.mode` is already `file_mode`'s answer),
-/// times, xattrs and ACLs.
-pub(super) fn set_temp_attrs(file: &File, temp: &Path, attrs: &Attrs, opts: &Options) {
-    idmap::chown_file(file, opts, attrs);
-    let _ = file.set_permissions(fs::Permissions::from_mode(attrs.mode & 0o7777));
+/// times, xattrs and ACLs. It is to become `final_path`, which an error names.
+pub(super) fn set_temp_attrs(file: &File, temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) {
+    let mode = idmap::chown_file(file, final_path, opts, attrs);
+    let _ = file.set_permissions(fs::Permissions::from_mode(mode));
     if let Some((atime, mtime)) = file_times(opts, attrs) {
         let _ = ffi::set_times(temp, atime, mtime, false);
     }
@@ -707,7 +707,7 @@ pub(super) fn copy_from(source: &Path, target: &Path, attrs: &Attrs, opts: &Opti
         if opts.fsync {
             file.sync_all()?;
         }
-        set_temp_attrs(&file, &temp, attrs, opts);
+        set_temp_attrs(&file, &temp, target, attrs, opts);
         drop(file);
         publish(&temp, target, attrs, opts)
     });
@@ -748,7 +748,7 @@ fn place(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) -> io::R
                 if opts.fsync {
                     file.sync_all()?;
                 }
-                set_temp_attrs(&file, &copy, attrs, opts);
+                set_temp_attrs(&file, &copy, final_path, attrs, opts);
                 fs::rename(&copy, final_path)
             });
             match result {
@@ -871,10 +871,7 @@ fn finish_inplace(file: &File, path: &Path, length: u64, attrs: &Attrs, opts: &O
     let (uid, gid) = idmap::targets(opts, attrs);
     let uid = uid.filter(|&id| id != open.uid());
     let gid = gid.filter(|&id| id != open.gid());
-    if uid.is_some() || gid.is_some() {
-        let _ = ffi::fchown_fd(file.as_raw_fd(), uid, gid);
-    }
-    let mode = attrs.mode & 0o7777;
+    let mode = idmap::chown_open(file, path, (uid, gid), attrs.mode);
     if open.mode() & 0o7777 != mode || mode & 0o6000 != 0 {
         file.set_permissions(fs::Permissions::from_mode(mode))?;
     }
@@ -919,7 +916,7 @@ pub(super) fn write_whole(
         if opts.fsync {
             file.sync_all()?;
         }
-        device_attrs(&file, attrs, opts);
+        device_attrs(&file, final_path, attrs, opts);
         return Ok(());
     }
     if let Some(before) = before.filter(|before| opts.inplace && before.is_file()) {
@@ -947,7 +944,7 @@ pub(super) fn write_whole(
             Ok(file) => {
                 // A signal removes the half-written file, as it would a temporary one.
                 let _guard = TempGuard::new(final_path, final_path);
-                let result = fill(dir, name, file, created, attrs, bytes, opts);
+                let result = fill(dir, name, final_path, file, created, attrs, bytes, opts);
                 if result.is_err() {
                     let _ = ffi::unlink_at(fd, name);
                 }
@@ -979,7 +976,7 @@ pub(super) fn write_whole(
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "cannot create a temporary file"));
     };
     let _guard = TempGuard::new(&dir.path.join(OsString::from_vec(temp.clone())), &dir.path.join(OsStr::from_bytes(name)));
-    let result = fill(dir, &temp, file, created, attrs, bytes, opts).and_then(|()| ffi::rename_at(fd, &temp, name));
+    let result = fill(dir, &temp, final_path, file, created, attrs, bytes, opts).and_then(|()| ffi::rename_at(fd, &temp, name));
     if result.is_err() {
         let _ = ffi::unlink_at(fd, &temp);
     }
@@ -988,16 +985,14 @@ pub(super) fn write_whole(
 
 /// A just-created file `written` in `dir`: its contents, then owner, mode, times (last, so a
 /// file cut short never carries the source's), xattrs and ACLs. Closes it.
-fn fill(dir: &DestDir, written: &[u8], file: File, created: u32, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
+fn fill(dir: &DestDir, written: &[u8], final_path: &Path, file: File, created: u32, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
     write_contents(&file, bytes, opts)?;
     let uid = (opts.owner && ffi::is_root() && attrs.uid != ffi::effective_uid()).then_some(attrs.uid);
     let gid = (opts.group && ffi::can_set_gid(attrs.gid) && Some(attrs.gid) != dir.new_gid).then_some(attrs.gid);
-    if uid.is_some() || gid.is_some() {
-        let _ = ffi::fchown_fd(file.as_raw_fd(), uid, gid);
-    }
+    let wanted = attrs.mode & 0o7777;
+    let mode = idmap::chown_open(&file, final_path, (uid, gid), attrs.mode);
     // Set-id and sticky bits are always set explicitly: create may drop them, and so does fchown.
-    let mode = attrs.mode & 0o7777;
-    if mode & 0o7000 != 0 || created & 0o777 & !ffi::current_umask() != mode {
+    if wanted & 0o7000 != 0 || created & 0o777 & !ffi::current_umask() != mode {
         file.set_permissions(fs::Permissions::from_mode(mode))?;
     }
     if opts.xattrs != 0 || opts.acls {
@@ -1020,8 +1015,8 @@ fn write_whole_by_path(path_dir: &Path, name: &[u8], final_path: &Path, attrs: &
     let _guard = TempGuard::new(&temp, final_path);
     let result = (|| {
         write_contents(&file, bytes, opts)?;
-        idmap::chown_file(&file, opts, attrs);
-        file.set_permissions(fs::Permissions::from_mode(attrs.mode & 0o7777))?;
+        let mode = idmap::chown_file(&file, final_path, opts, attrs);
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
         if let Some((atime, mtime)) = file_times(opts, attrs) {
             let _ = ffi::set_times(&temp, atime, mtime, false);
         }
@@ -1042,10 +1037,10 @@ fn write_whole_by_path(path_dir: &Path, name: &[u8], final_path: &Path, attrs: &
 
 /// A device written into gets what rsync gives any file it updates, as far as it may:
 /// owner and group, the source's mode with `-p` only, and times.
-fn device_attrs(file: &File, attrs: &Attrs, opts: &Options) {
-    idmap::chown_file(file, opts, attrs);
+fn device_attrs(file: &File, path: &Path, attrs: &Attrs, opts: &Options) {
+    let mode = idmap::chown_file(file, path, opts, attrs);
     if opts.perms {
-        let _ = file.set_permissions(fs::Permissions::from_mode(attrs.mode & 0o7777));
+        let _ = file.set_permissions(fs::Permissions::from_mode(mode));
     }
     if let Some((atime, mtime)) = file_times(opts, attrs) {
         let _ = ffi::set_file_times(file, atime, mtime);

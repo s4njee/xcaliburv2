@@ -127,7 +127,7 @@ pub(super) fn copy(
         if opts.fsync {
             file.sync_all()?;
         }
-        set_temp_attrs(&file, &temp, attrs, opts);
+        set_temp_attrs(&file, &temp, final_path, attrs, opts);
         publish(&temp, final_path, attrs, opts)
     })();
     if let Err(error) = finished {

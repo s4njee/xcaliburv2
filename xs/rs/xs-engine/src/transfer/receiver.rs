@@ -756,6 +756,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     // returned (a stick that resets) fails the transfer instead of passing silently.
     let removable = !opts.fsync && !opts.dry_run && crate::device::is_removable(&dest_path);
     let filesystem = if removable { crate::device::Filesystem::open(&dest_path) } else { None };
+    crate::errors::receiving(&dest_path);
     let r = Receiving {
         opts,
         features,
@@ -1144,7 +1145,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
         );
     }
     let sender_code = sender_code.unwrap_or(0);
-    let partial_failure = r.partial_failure.load(Ordering::Relaxed);
+    let partial_failure = r.partial_failure.load(Ordering::Relaxed) || crate::errors::attributes_failed();
     let code = if sender_code != 0 {
         sender_code
     } else if write_failed {

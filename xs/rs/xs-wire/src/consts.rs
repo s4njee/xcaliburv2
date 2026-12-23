@@ -268,6 +268,9 @@ pub mod extended {
     /// The receiver keeps the start of a large file whose copy stops, without being asked
     /// (UX-U30), so NEED offers resume prefixes as with `--partial`.
     pub const KEEP_LARGE: u64 = 1 << 5;
+    /// A device's number is sent as its major times 2^32 plus its minor, not as the sending
+    /// system's 32-bit `dev_t` (P2-5).
+    pub const DEVICE_NUMBERS: u64 = 1 << 6;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

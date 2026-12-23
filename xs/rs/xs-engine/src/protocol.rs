@@ -263,7 +263,9 @@ pub struct EntryMeta {
     pub attrs: Attrs,
     pub size: i64,
     pub link: Vec<u8>,
-    pub rdev: u32,
+    /// A device's number ([`ffi::device_number`]); of a directory, 1 for a mount point that -x
+    /// does not descend into.
+    pub rdev: u64,
     /// The sender's source path, carried by every entry when `PF_OUTPUT` is negotiated. Only
     /// a receiver fills it (from the wire): a sender encodes `SourceEntry::path` instead, so it
     /// does not hold every path in the tree twice more.
@@ -323,7 +325,8 @@ pub fn put_entry(e: &mut Encoder, entry: &EntryMeta, source: &[u8], opts: &Optio
             e.str(&entry.link);
         }
         T_CHR | T_BLK => {
-            e.var(entry.rdev as u64);
+            let portable = opts.extended & xs_wire::consts::extended::DEVICE_NUMBERS != 0;
+            e.var(if portable { entry.rdev } else { u64::from(crate::ffi::raw_device(entry.rdev) as u32) });
         }
         _ => {}
     }
@@ -364,7 +367,7 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
     let mut attrs = Attrs { mode, uid, gid, mtime, mtime_ns, atime, size: 0, ..Attrs::default() };
     let mut size = 0i64;
     let mut link = Vec::new();
-    let mut rdev = 0u32;
+    let mut rdev = 0u64;
     let mut selected = false;
     let mut sum = [0u64; 2];
     match kind {
@@ -375,7 +378,7 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
             }
         }
         T_DIR => {
-            rdev = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("directory rdev"))?;
+            rdev = d.var().map_err(decode_err)?;
             if features & (feature::RELATIVE | feature::FILES_FROM) != 0 {
                 let flag = d.byte().map_err(decode_err)?;
                 if flag > 1 {
@@ -391,7 +394,11 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
             }
         }
         T_CHR | T_BLK => {
-            rdev = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("device rdev"))?;
+            rdev = d.var().map_err(decode_err)?;
+            if opts.extended & xs_wire::consts::extended::DEVICE_NUMBERS == 0 {
+                let raw = u32::try_from(rdev).map_err(|_| io_err("device rdev"))?;
+                rdev = crate::ffi::device_number(u64::from(raw));
+            }
         }
         _ => {}
     }
@@ -680,6 +687,8 @@ pub struct Options {
     /// Keep the start of a large file whose copy stops (UX-U30): what a client asks for when
     /// its options say nothing of such files. `keeps_large` is whether both ends do.
     pub keep_large: bool,
+    /// The client wants device numbers sent as major and minor; agreed in `extended`.
+    pub device_numbers: bool,
     /// Say which files go on from where an earlier run stopped.
     pub announce_resumed: bool,
     /// `--memory`: what this end's buffers may take, in bytes (`memory`). 0 is for it to choose.
@@ -811,6 +820,7 @@ impl Default for Options {
             no_clone: false,
             direct_new: false,
             keep_large: false,
+            device_numbers: false,
             announce_resumed: false,
             memory: 0,
             extended: 0,

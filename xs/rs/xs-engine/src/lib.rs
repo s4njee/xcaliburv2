@@ -241,7 +241,8 @@ const VERSION: u64 = 4;
 const MAGIC: &[u8; 6] = b"XSYNC\x01";
 /// The `extended` feature bits this build has (`feature::EXTENDED`).
 pub(crate) const EXTENDED_SUPPORTED: u64 =
-    extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY | extended::KEEP_LARGE;
+    extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY | extended::KEEP_LARGE
+        | extended::DEVICE_NUMBERS;
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
@@ -266,6 +267,9 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     }
     if cli.options.keep_large {
         wanted |= extended::KEEP_LARGE;
+    }
+    if cli.options.device_numbers {
+        wanted |= extended::DEVICE_NUMBERS;
     }
     wanted
 }
@@ -1534,16 +1538,6 @@ fn spawn_peer(cli: &cli::Cli, host: &[u8], selected: PeerTransport) -> io::Resul
             let mut command = Command::new(program);
             // An object store (F12) pushes and pulls as a remote server does: no --local-peer.
             command.arg("--server").arg(if cli.options.object_store { "--object-store" } else { "--local-peer" });
-            if cli.options.ownership.requested() {
-                let mut value = cli.options.ownership.user.clone();
-                if cli.options.ownership.group_set {
-                    value.push(b':');
-                    value.extend_from_slice(&cli.options.ownership.group);
-                }
-                let mut argument = b"--chown=".to_vec();
-                argument.extend_from_slice(&value);
-                command.arg(OsString::from_vec(argument));
-            }
             return start_peer(&mut command, false).map(|child| (child, None));
         }
         PeerTransport::Xsh => return start_xsh(cli, host, false),

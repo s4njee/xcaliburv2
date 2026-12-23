@@ -1426,6 +1426,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
         || options.dry_run
         || options.list_only
         || as_rsync());
+    cli.options.device_numbers = cli.options.devices;
     cli.options.announce_resumed = cli.options.keep_large && cli.verbose >= 0;
     Ok(cli)
 }

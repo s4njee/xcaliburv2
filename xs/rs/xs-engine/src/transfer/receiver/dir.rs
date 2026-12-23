@@ -430,10 +430,8 @@ pub(super) fn apply_final(opts: &Options, final_dir: &FinalDir) {
     if !final_dir.apply {
         return;
     }
-    if !final_dir.owner_ok {
-        idmap::chown_path(&final_dir.path, opts, &final_dir.attrs, false);
-    }
-    let mode = final_dir.attrs.mode & 0o7777;
+    let owned = final_dir.owner_ok || idmap::chown_path(&final_dir.path, opts, &final_dir.attrs, false);
+    let mode = final_dir.attrs.mode & if owned { 0o7777 } else { 0o1777 };
     // `attrs.mode` is the directory's final mode, with or without -p.
     if !final_dir.mode_ok || (!final_dir.owner_ok && mode & 0o6000 != 0) {
         let _ = fs::set_permissions(&final_dir.path, fs::Permissions::from_mode(mode));
@@ -638,8 +636,9 @@ fn dir_attrs_differ(opts: &Options, before: &Stat, attrs: &Attrs) -> bool {
 }
 
 /// Change ownership only when a target id differs from what the entry already
-/// has, as `tweak_attrs` does; a matching lchown still dirties the inode.
-fn chown_changed(path: &Path, opts: &Options, attrs: &Attrs, nofollow: bool, before: Option<&Stat>) {
+/// has, as `tweak_attrs` does; a matching lchown still dirties the inode. `None` when nothing
+/// was to change, otherwise whether it did.
+fn chown_changed(path: &Path, opts: &Options, attrs: &Attrs, nofollow: bool, before: Option<&Stat>) -> Option<bool> {
     let id_differs = match before {
         Some(metadata) => {
             (opts.owner && metadata.uid() != attrs.uid) || (opts.group && metadata.gid() != attrs.gid)
@@ -647,7 +646,7 @@ fn chown_changed(path: &Path, opts: &Options, attrs: &Attrs, nofollow: bool, bef
         None => true,
     };
     if !id_differs {
-        return;
+        return None;
     }
     let (uid, gid) = idmap::targets(opts, attrs);
     let needed = match before {
@@ -656,9 +655,7 @@ fn chown_changed(path: &Path, opts: &Options, attrs: &Attrs, nofollow: bool, bef
         }
         None => uid.is_some() || gid.is_some(),
     };
-    if needed {
-        idmap::chown_path(path, opts, attrs, nofollow);
-    }
+    needed.then(|| idmap::chown_path(path, opts, attrs, nofollow))
 }
 
 pub(super) struct RecvDir {
@@ -966,10 +963,14 @@ fn note_metadata(opts: &Options, before: &mut Stat, target: &Path, kind: u8, att
     before.set_differs(MetadataDiffers { acl, access_acl, xattr });
 }
 
-/// Give an existing entry the permission bits this transfer wants for it, if they differ.
-fn set_perms(opts: &Options, target: &Path, kind: u8, before: &Stat, source_mode: u32) {
-    if let Some(mode) = wanted_perms(opts, kind, before, source_mode) {
-        if mode != before.mode() & 0o7777 {
+/// Give an existing entry the owner, group and then permission bits this transfer wants for it,
+/// where they differ. A changed owner clears the set-id bits, so they are set again; one that
+/// could not be changed gets none, which would run the file as someone else.
+fn set_owner_and_perms(opts: &Options, target: &Path, kind: u8, before: &Stat, attrs: &Attrs) {
+    let owner = chown_changed(target, opts, attrs, false, Some(before));
+    if let Some(mode) = wanted_perms(opts, kind, before, attrs.mode) {
+        let set_id = mode & 0o6000 != 0;
+        if (mode != before.mode() & 0o7777 && !(set_id && owner == Some(false))) || (set_id && owner == Some(true)) {
             let _ = fs::set_permissions(target, fs::Permissions::from_mode(mode));
         }
     }
@@ -1366,14 +1367,13 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 let same = existing.filter(|m| m.is_file()).is_some_and(|m| up_to_date(opts, digest, m, entry, &target));
                 if same {
                     if let (Some(metadata), false) = (existing, opts.dry_run) {
-                        set_perms(opts, &target, T_REG, metadata, entry.attrs.mode);
+                        set_owner_and_perms(opts, &target, T_REG, metadata, &entry.attrs);
                         let mtime = (opts.times && !same_time(opts, metadata, entry))
                             .then_some((entry.attrs.mtime, entry.attrs.mtime_ns as i64));
                         let atime = atime_differs(opts, T_REG, metadata, &entry.attrs).then_some(entry.attrs.atime);
                         if mtime.is_some() || atime.is_some() {
                             let _ = ffi::set_times(&target, atime, mtime, false);
                         }
-                        chown_changed(&target, opts, &entry.attrs, false, Some(metadata));
                     }
                     if opts.xattrs != 0 && !opts.dry_run && existing.is_some_and(|m| m.differs().xattr) {
                         xattr::apply(&entry.attrs.xattrs, &target, T_REG, &opts.filters, opts)?;
@@ -1525,7 +1525,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             T_FIFO | T_SOCK | T_CHR | T_BLK => {
                 let device = matches!(entry.kind, T_CHR | T_BLK);
                 let same = existing.is_some_and(|m| m.kind() == entry.kind)
-                    && (!device || fs::symlink_metadata(&target).is_ok_and(|m| std::os::unix::fs::MetadataExt::rdev(&m) as u32 == entry.rdev));
+                    && (!device || fs::symlink_metadata(&target).is_ok_and(|m| ffi::device_number(std::os::unix::fs::MetadataExt::rdev(&m)) == entry.rdev));
                 if if existing.is_some() { opts.ignore_existing } else { opts.existing } {
                     existing_entries.push(before);
                     continue;
@@ -1569,7 +1569,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     continue;
                 }
                 if let (true, Some(metadata)) = (same, existing) {
-                    set_perms(opts, &target, entry.kind, metadata, entry.attrs.mode);
+                    set_owner_and_perms(opts, &target, entry.kind, metadata, &entry.attrs);
                 }
                 let (mtime_needed, atime_needed) = match (same, existing) {
                     (true, Some(metadata)) => {
@@ -1582,7 +1582,9 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 if mtime.is_some() || atime.is_some() {
                     let _ = ffi::set_times(&target, atime, mtime, false);
                 }
-                chown_changed(&target, opts, &entry.attrs, false, if same { existing } else { None });
+                if !same {
+                    chown_changed(&target, opts, &entry.attrs, false, None);
+                }
                 if opts.xattrs != 0 && (!same || existing.is_some_and(|m| m.differs().xattr)) {
                     xattr::apply(&entry.attrs.xattrs, &target, entry.kind, &opts.filters, opts)?;
                 }
