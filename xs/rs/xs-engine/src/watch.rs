@@ -60,7 +60,7 @@ impl Batch {
         out
     }
 
-    fn decode(bytes: &[u8]) -> Option<Batch> {
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Batch> {
         let mut batch = Batch::default();
         if bytes.is_empty() {
             return Some(batch);
