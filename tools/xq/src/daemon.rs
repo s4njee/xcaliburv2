@@ -50,6 +50,7 @@ use crate::when;
 mod apps;
 mod far;
 mod files;
+mod hosts;
 mod past;
 #[cfg(test)]
 mod sim;
@@ -135,6 +136,7 @@ struct Inner {
     ledger: Ledger,
     running: HashMap<i64, Running>,
     hosts: Vec<x_hosts::Host>,
+    known: hosts::Hosts,
     /// xq.toml as last read, and which version of the file that was.
     config: Arc<Config>,
     config_stamp: Option<(SystemTime, u64)>,
@@ -222,11 +224,13 @@ pub fn run(paths: Paths) -> Result<(), String> {
     let mut ledger = open_ledger(&paths)?;
     let hosts = load_hosts();
     let recovery = recover(&mut ledger, &paths)?;
+    let known = hosts::Hosts::load(&ledger)?;
     let shared = Arc::new(Shared {
         inner: Mutex::new(Inner {
             ledger,
             running: HashMap::new(),
             hosts,
+            known,
             config: Arc::default(),
             config_stamp: None,
             machine: Machine::detect(&config::MachineConfig::default()),
@@ -576,6 +580,8 @@ struct Plan {
     whys: HashMap<i64, Why>,
     /// Jobs that cannot start at all (`--on` a host that is gone).
     failed: Vec<(i64, String)>,
+    /// The hosts to ask about themselves, each for a program too.
+    ask: Vec<(x_hosts::Host, Option<String>)>,
     /// The next time something is due.
     next: Option<i64>,
 }
@@ -647,9 +653,10 @@ fn plan(inner: &Inner, live: &[Job], states: &Deps, now: i64) -> Result<Plan, St
     let mut grants: Vec<Grant> = Vec::new();
     for j in live.iter().filter(|j| j.state.active()) {
         *busy.entry(j.group.as_str()).or_default() += 1;
-        if let Some(h) = &j.host {
-            *on_host.entry(h.clone()).or_default() += 1;
-        }
+        // Those here under no name.
+        *on_host
+            .entry(j.host.clone().unwrap_or_default())
+            .or_default() += 1;
         if let Some(grant) = &j.granted {
             used.entry(j.host.clone().unwrap_or_default())
                 .or_default()
@@ -741,19 +748,73 @@ fn plan(inner: &Inner, live: &[Job], states: &Deps, now: i64) -> Result<Plan, St
         };
         let host = match &job.on {
             None => None,
-            Some(on) => match remote::pick(on, &inner.hosts, &on_host, |h| {
-                needs.over(&free(h)).is_none()
-            }) {
-                Ok(Some(host)) => Some(host),
-                Ok(None) => {
-                    plan.whys.insert(job.id, Why::HostsFull);
-                    continue;
+            Some(on) => {
+                let candidates = match remote::candidates(&inner.hosts, on) {
+                    Ok(candidates) => candidates,
+                    Err(e) => {
+                        plan.failed.push((job.id, e));
+                        continue;
+                    }
+                };
+                // One host is taken as it is; it fails the job when it does not answer.
+                let choice = candidates.len() > 1;
+                let program = hosts::program(job);
+                let (mut asking, mut lacking, mut drained) = (false, 0, 0);
+                let mut ranks: HashMap<&str, remote::Rank> = HashMap::new();
+                for host in &candidates {
+                    if inner.known.is_drained(&host.name) {
+                        drained += 1;
+                        continue;
+                    }
+                    if !choice {
+                        ranks.insert(&host.name, remote::Rank::default());
+                        continue;
+                    }
+                    plan.ask.push(((*host).clone(), program.map(String::from)));
+                    match inner.known.judge(host, program) {
+                        hosts::Use::Yes(rank) => {
+                            ranks.insert(&host.name, rank);
+                        }
+                        hosts::Use::No => {}
+                        hosts::Use::Ask => asking = true,
+                        hosts::Use::Lacks => lacking += 1,
+                    }
                 }
-                Err(e) => {
+                if lacking > 0 && ranks.is_empty() && !asking && drained == 0 {
+                    let program = program.unwrap_or_default();
+                    let e = format!("--on {on}: no host that answers has {program}");
                     plan.failed.push((job.id, e));
                     continue;
                 }
-            },
+                let picked = remote::pick(on, &inner.hosts, &on_host, |h| {
+                    let strained = h.is_local() && choice && inner.strain.over.is_some();
+                    let fits = !strained && needs.over(&free(h)).is_none();
+                    ranks.get(h.name.as_str()).copied().filter(|_| fits)
+                });
+                match picked {
+                    Ok(Some(host)) if !asking => Some(host),
+                    Ok(_) => {
+                        // Asked again after a while: one that was down may be back.
+                        let again = now + if asking { 2_000 } else { 30_000 };
+                        if choice {
+                            plan.next = Some(plan.next.map_or(again, |n| n.min(again)));
+                        }
+                        let why = if drained == candidates.len() {
+                            Why::HostsDrained
+                        } else if asking {
+                            Why::HostsAsked
+                        } else {
+                            Why::HostsFull
+                        };
+                        plan.whys.insert(job.id, why);
+                        continue;
+                    }
+                    Err(e) => {
+                        plan.failed.push((job.id, e));
+                        continue;
+                    }
+                }
+            }
         };
         let here = host.as_ref().is_none_or(|h| h.is_local());
         if here
@@ -800,9 +861,8 @@ fn plan(inner: &Inner, live: &[Job], states: &Deps, now: i64) -> Result<Plan, St
         if job.spec.service.is_none() {
             total += 1;
         }
-        if let Some(h) = &host {
-            *on_host.entry(h.name.clone()).or_default() += 1;
-        }
+        let name = host.as_ref().filter(|_| !here).map(|h| h.name.clone());
+        *on_host.entry(name.unwrap_or_default()).or_default() += 1;
         plan.starts.push(Start {
             job: job.clone(),
             host,
@@ -873,6 +933,9 @@ fn schedule(shared: &Arc<Shared>, inner: &mut Inner) -> Result<Option<i64>, Stri
     }
     time::sync_conditions(shared, inner, &live);
     let plan = plan(inner, &live, &states, now)?;
+    for (host, program) in plan.ask {
+        hosts::ask(shared, inner, &host, program.as_deref());
+    }
     for (id, e) in plan.failed {
         note(shared, id, &format!("[xq: {e}]\n"));
         finish(shared, inner, id, &End::new(State::Failed))?;
@@ -1912,6 +1975,8 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
                     name: h.name.clone(),
                     running: busy.get(h.name.as_str()).copied().unwrap_or(0),
                     slots: remote::slots(h),
+                    drained: inner.known.is_drained(&h.name),
+                    ..HostLoad::default()
                 })
                 .collect();
             let live = inner.ledger.live().map_err(failed)?;
@@ -1936,6 +2001,49 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
                     .map_err(failed)?,
                 max_total: inner.max_total,
             })
+        }
+        Request::Hosts => {
+            let live = inner.ledger.live().map_err(failed)?;
+            let mut running: HashMap<&str, u32> = HashMap::new();
+            let mut taken: HashMap<&str, Needs> = HashMap::new();
+            for job in live.iter().filter(|j| j.state.active()) {
+                let host = job.host.as_deref().unwrap_or_default();
+                *running.entry(host).or_default() += 1;
+                if let Some(grant) = &job.granted {
+                    taken.entry(host).or_default().add(&grant.needs);
+                }
+            }
+            let mut list = Vec::new();
+            for host in inner.hosts.clone() {
+                hosts::ask(shared, inner, &host, None);
+                let name = if host.is_local() { "" } else { &host.name };
+                let mut load = HostLoad {
+                    name: host.name.clone(),
+                    here: host.is_local(),
+                    running: running.get(name).copied().unwrap_or(0),
+                    slots: remote::slots(&host),
+                    taken: taken.get(name).copied().unwrap_or_default(),
+                    ..HostLoad::default()
+                };
+                inner.known.describe(&mut load);
+                list.push(load);
+            }
+            Ok(Response::Hosts { hosts: list })
+        }
+        Request::DrainHost { name, drain } => {
+            if !inner.hosts.iter().any(|h| h.name == name) {
+                let text = format!("{name}: no such host in hosts.toml");
+                return Err((text, x_term::exit::NO_INPUT));
+            }
+            let Inner { known, ledger, .. } = &mut *inner;
+            let changed = known.drain(ledger, &name, drain).map_err(failed)?;
+            shared.wake.notify_all();
+            done(vec![match (changed, drain) {
+                (true, true) => format!("{name} gets no new jobs; those it runs go on"),
+                (true, false) => format!("{name} gets jobs again"),
+                (false, true) => format!("{name} was drained already"),
+                (false, false) => format!("{name} was not drained"),
+            }])
         }
         Request::Get { reference, env } => {
             let job = resolve_one(&inner.ledger, &reference)?;

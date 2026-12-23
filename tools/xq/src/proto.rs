@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::ledger::{Attempt, Batch, Cost, Group, Job, NewJob, Past, State, Variables};
+use crate::spec::Needs;
 use crate::timers::Timer;
 
 /// Goes up when a request or a field of one is added. The protocol only grows: nothing is taken
@@ -28,6 +29,13 @@ pub enum Request {
     Ping,
     Add {
         job: Box<NewJob>,
+    },
+    /// The hosts and how they are; asks those that were not asked for a while.
+    Hosts,
+    /// No new jobs for a host, or jobs again.
+    DrainHost {
+        name: String,
+        drain: bool,
     },
     /// Submit with the daemon's own environment and explicit client overrides.
     AddRemote {
@@ -246,6 +254,9 @@ pub enum DelegationAction {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Response {
+    Hosts {
+        hosts: Vec<HostLoad>,
+    },
     Hello {
         protocol: u32,
         version: String,
@@ -389,11 +400,30 @@ pub struct Sample {
 }
 
 /// A host from hosts.toml that xq may use, and how busy xq keeps it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HostLoad {
     pub name: String,
     pub running: u32,
     pub slots: u32,
+    /// It is this machine.
+    #[serde(default)]
+    pub here: bool,
+    /// It gets no new jobs.
+    #[serde(default)]
+    pub drained: bool,
+    /// What its jobs have reserved.
+    #[serde(default)]
+    pub taken: Needs,
+    /// Whether it answers, once it was asked.
+    #[serde(default)]
+    pub up: Option<bool>,
+    #[serde(default)]
+    pub asking: bool,
+    /// Its load for each CPU, and its hottest sensor in degrees Celsius.
+    #[serde(default)]
+    pub load: Option<f64>,
+    #[serde(default)]
+    pub temp: Option<f64>,
 }
 
 /// A job's change, as `xq events --json` prints it and webhooks receive it.

@@ -48,6 +48,7 @@ complete -c xq -n "__fish_xq_needs_command" -f -a "history" -d 'Search the jobs 
 complete -c xq -n "__fish_xq_needs_command" -f -a "grep" -d 'Search the output of jobs; without JOBS all that is kept'
 complete -c xq -n "__fish_xq_needs_command" -f -a "graph" -d 'Draw what waits for what'
 complete -c xq -n "__fish_xq_needs_command" -f -a "timers" -d 'List the recurring jobs (--every, --cron) and when each is next due'
+complete -c xq -n "__fish_xq_needs_command" -f -a "hosts" -d 'The machines from hosts.toml: how busy they are and what xq runs there'
 complete -c xq -n "__fish_xq_needs_command" -f -a "show" -d 'Everything about one job'
 complete -c xq -n "__fish_xq_needs_command" -f -a "log" -d 'Print a job\'s output'
 complete -c xq -n "__fish_xq_needs_command" -f -a "start" -d 'Keep a command running as a service: xq start web -- npm run serve'
@@ -228,6 +229,24 @@ complete -c xq -n "__fish_xq_using_subcommand timers; and __fish_seen_subcommand
 complete -c xq -n "__fish_xq_using_subcommand timers; and __fish_seen_subcommand_from run" -s q -l quiet -d 'Print less: errors only'
 complete -c xq -n "__fish_xq_using_subcommand timers; and __fish_seen_subcommand_from run" -s v -l verbose -d 'Print more'
 complete -c xq -n "__fish_xq_using_subcommand timers; and __fish_seen_subcommand_from run" -s h -l help -d 'Print help'
+complete -c xq -n "__fish_xq_using_subcommand hosts; and not __fish_seen_subcommand_from drain resume" -l queue-host -d 'Address the queue on a paired xsh peer' -r
+complete -c xq -n "__fish_xq_using_subcommand hosts; and not __fish_seen_subcommand_from drain resume" -l color -d 'Colour: auto, always or never' -r
+complete -c xq -n "__fish_xq_using_subcommand hosts; and not __fish_seen_subcommand_from drain resume" -l json -d 'Print them as JSON'
+complete -c xq -n "__fish_xq_using_subcommand hosts; and not __fish_seen_subcommand_from drain resume" -s q -l quiet -d 'Print less: errors only'
+complete -c xq -n "__fish_xq_using_subcommand hosts; and not __fish_seen_subcommand_from drain resume" -s v -l verbose -d 'Print more'
+complete -c xq -n "__fish_xq_using_subcommand hosts; and not __fish_seen_subcommand_from drain resume" -s h -l help -d 'Print help'
+complete -c xq -n "__fish_xq_using_subcommand hosts; and not __fish_seen_subcommand_from drain resume" -f -a "drain" -d 'Start no new jobs there; those it runs go on'
+complete -c xq -n "__fish_xq_using_subcommand hosts; and not __fish_seen_subcommand_from drain resume" -f -a "resume" -d 'Start jobs there again'
+complete -c xq -n "__fish_xq_using_subcommand hosts; and __fish_seen_subcommand_from drain" -l queue-host -d 'Address the queue on a paired xsh peer' -r
+complete -c xq -n "__fish_xq_using_subcommand hosts; and __fish_seen_subcommand_from drain" -l color -d 'Colour: auto, always or never' -r
+complete -c xq -n "__fish_xq_using_subcommand hosts; and __fish_seen_subcommand_from drain" -s q -l quiet -d 'Print less: errors only'
+complete -c xq -n "__fish_xq_using_subcommand hosts; and __fish_seen_subcommand_from drain" -s v -l verbose -d 'Print more'
+complete -c xq -n "__fish_xq_using_subcommand hosts; and __fish_seen_subcommand_from drain" -s h -l help -d 'Print help'
+complete -c xq -n "__fish_xq_using_subcommand hosts; and __fish_seen_subcommand_from resume" -l queue-host -d 'Address the queue on a paired xsh peer' -r
+complete -c xq -n "__fish_xq_using_subcommand hosts; and __fish_seen_subcommand_from resume" -l color -d 'Colour: auto, always or never' -r
+complete -c xq -n "__fish_xq_using_subcommand hosts; and __fish_seen_subcommand_from resume" -s q -l quiet -d 'Print less: errors only'
+complete -c xq -n "__fish_xq_using_subcommand hosts; and __fish_seen_subcommand_from resume" -s v -l verbose -d 'Print more'
+complete -c xq -n "__fish_xq_using_subcommand hosts; and __fish_seen_subcommand_from resume" -s h -l help -d 'Print help'
 complete -c xq -n "__fish_xq_using_subcommand show" -l queue-host -d 'Address the queue on a paired xsh peer' -r
 complete -c xq -n "__fish_xq_using_subcommand show" -l color -d 'Colour: auto, always or never' -r
 complete -c xq -n "__fish_xq_using_subcommand show" -l env -d 'Its saved environment (values of secret-looking names masked)'

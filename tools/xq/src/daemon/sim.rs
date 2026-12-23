@@ -119,6 +119,7 @@ impl World {
                 ledger,
                 running: HashMap::new(),
                 hosts: Vec::new(),
+                known: Default::default(),
                 config: Arc::default(),
                 config_stamp: None,
                 machine: Machine::detect(&machine),

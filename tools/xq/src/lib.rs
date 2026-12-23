@@ -12,6 +12,7 @@ mod complete;
 pub mod config;
 pub mod daemon;
 mod delegation;
+mod hosts;
 mod input;
 pub mod ledger;
 pub mod logs;
@@ -180,6 +181,14 @@ enum Cmd {
         json: bool,
         #[command(subcommand)]
         action: Option<TimerCommand>,
+    },
+    /// The machines from hosts.toml: how busy they are and what xq runs there
+    Hosts {
+        /// Print them as JSON
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<hosts::HostCommand>,
     },
     /// Everything about one job
     Show {
@@ -795,6 +804,7 @@ fn run(mut cli: Cli) -> i32 {
             list(&paths, &out, &view, &group, &jobs)
         }
         (Some(Cmd::Run(args)), None) => batches::run(&paths, &out, args),
+        (Some(Cmd::Hosts { json, action }), None) => hosts::run(&paths, &out, json, action),
         (Some(Cmd::Top), None) => top::run(&paths, &out),
         (Some(Cmd::Status { short, waybar }), None) => search::status(&paths, &out, short, waybar),
         (Some(Cmd::Edit { job }), None) => search::edit(&paths, &out, &job),
@@ -1537,6 +1547,7 @@ fn state_text(job: &Job) -> String {
             }
             Some(Why::GroupPaused) => "queued (paused)".into(),
             Some(Why::HostsFull) => "queued (hosts full)".into(),
+            Some(Why::HostsDrained) => "queued (host drained)".into(),
             Some(Why::Window { ms }) => format!("queued (from {})", time_text(*ms)),
             Some(Why::When { condition, .. }) => format!("queued ({condition})"),
             Some(Why::Resources { .. }) => "queued (needs room)".into(),
@@ -1576,7 +1587,9 @@ fn why_text(why: &Why) -> String {
             format!("for a slot: its group runs {running} of {slots} (xq -j)")
         }
         Why::Behind { ahead } => format!("behind {ahead} other job(s) in its group"),
-        Why::HostsFull => "for room on a host".into(),
+        Why::HostsFull => "for room on a host that answers (xq hosts)".into(),
+        Why::HostsDrained => "for a host to take jobs again (xq hosts resume)".into(),
+        Why::HostsAsked => "for the hosts to say how busy they are".into(),
         Why::Total { running, max } => {
             format!("for a slot: {running} of {max} jobs run in all (xq --max-total)")
         }

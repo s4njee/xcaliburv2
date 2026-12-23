@@ -66,28 +66,47 @@ pub fn slots(host: &Host) -> u32 {
         .unwrap_or(1)
 }
 
-/// The host to start a job on now: the one with the most free slots (the fewest running, on a
-/// tie; then file order), or `None` when every one is full. This machine, when `on` names it,
-/// is never full here: the job's group limits it. `fits`: whether a host has what the job needs.
+/// How good a host is, among those with room.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Rank {
+    /// Overloaded or hot: only when there is no other.
+    pub busy: bool,
+    pub load: f64,
+}
+
+/// The host to start a job on now: the one with the most free slots (then the lowest load, the
+/// fewest running, and file order), or `None` when every one is full. This machine, when `on` names
+/// only it, is never full here: the job's group limits it. `rank`: how good a host is for the job,
+/// or `None` if it cannot have it.
 pub fn pick(
     on: &str,
     hosts: &[Host],
     running: &HashMap<String, u32>,
-    fits: impl Fn(&Host) -> bool,
+    rank: impl Fn(&Host) -> Option<Rank>,
 ) -> Result<Option<Host>, String> {
     let chosen = candidates(hosts, on)?;
-    if let Some(local) = chosen.iter().find(|h| h.is_local()) {
-        return Ok(Some((*local).clone()));
+    if let [only] = chosen[..]
+        && only.is_local()
+    {
+        return Ok(rank(only).map(|_| only.clone()));
     }
     let best = chosen
         .into_iter()
-        .map(|h| {
-            let busy = running.get(&h.name).copied().unwrap_or(0);
-            (h, slots(h).saturating_sub(busy), busy)
+        .filter_map(|h| {
+            // Jobs here are counted under no name.
+            let name = if h.is_local() { "" } else { &h.name };
+            let busy = running.get(name).copied().unwrap_or(0);
+            let free = slots(h).saturating_sub(busy);
+            (free > 0).then_some(())?;
+            Some((h, rank(h)?, free, busy))
         })
-        .filter(|(host, free, _)| *free > 0 && fits(host))
-        .min_by_key(|(_, free, busy)| (std::cmp::Reverse(*free), *busy));
-    Ok(best.map(|(h, _, _)| h.clone()))
+        .min_by(|(_, a, a_free, a_busy), (_, b, b_free, b_busy)| {
+            (a.busy, b_free)
+                .cmp(&(b.busy, a_free))
+                .then(a.load.total_cmp(&b.load))
+                .then(a_busy.cmp(b_busy))
+        });
+    Ok(best.map(|(h, ..)| h.clone()))
 }
 
 /// The programs that start the command under its limits there. A host without one of them fails the
@@ -350,6 +369,17 @@ pub fn signal(host: &Host, pid: i64, signal: i32) {
         .status();
 }
 
+/// What `script` prints on `host`, or `None` when it does not answer.
+pub fn output(host: &Host, config_dir: &Path, script: &str) -> Option<String> {
+    let mut command = shell(host, config_dir).ok()?;
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = command.stderr(Stdio::null()).spawn().ok()?;
+    let _ = send(child.stdin.take()?, script, None);
+    let out = child.wait_with_output().ok()?;
+    let ok = out.status.code() != Some(255);
+    ok.then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// Whether `host` can be reached now.
 pub fn answers(host: &Host, config_dir: &Path) -> bool {
     if host.transport == x_hosts::Transport::Xsh {
@@ -383,43 +413,62 @@ mod tests {
     #[test]
     fn any_picks_the_host_with_the_most_room() {
         let hosts = hosts();
+        let all = |_: &Host| Some(Rank::default());
         let mut running = HashMap::new();
         assert_eq!(
-            pick("any", &hosts, &running, |_| true)
-                .unwrap()
-                .unwrap()
-                .name,
+            pick("any", &hosts, &running, all).unwrap().unwrap().name,
             "apollo"
         );
         running.insert("apollo".to_string(), 1);
         // apollo 1 free, zeus 1 free: zeus is less busy.
         assert_eq!(
-            pick("any", &hosts, &running, |_| true)
-                .unwrap()
-                .unwrap()
-                .name,
+            pick("any", &hosts, &running, all).unwrap().unwrap().name,
             "zeus"
         );
         running.insert("zeus".to_string(), 1);
         assert_eq!(
-            pick("any", &hosts, &running, |_| true)
-                .unwrap()
-                .unwrap()
-                .name,
+            pick("any", &hosts, &running, all).unwrap().unwrap().name,
             "apollo"
         );
         running.insert("apollo".to_string(), 2);
-        assert!(pick("any", &hosts, &running, |_| true).unwrap().is_none());
-        assert!(pick("zeus", &hosts, &running, |_| true).unwrap().is_none());
+        assert!(pick("any", &hosts, &running, all).unwrap().is_none());
+        assert!(pick("zeus", &hosts, &running, all).unwrap().is_none());
         assert_eq!(
-            pick("@gpu,here", &hosts, &running, |_| true)
+            pick("@gpu,here", &hosts, &running, all)
                 .unwrap()
                 .unwrap()
                 .name,
             "here"
         );
-        assert!(pick("mars", &hosts, &running, |_| true).is_err());
-        assert!(pick("any", &[], &running, |_| true).is_err());
+        // This machine counts like the others when there is a choice.
+        running.clear();
+        let busy = |name: &'static str| {
+            move |h: &Host| {
+                let busy = h.name == name;
+                Some(Rank { busy, load: 0.0 })
+            }
+        };
+        let name = |on: &str, rank: &dyn Fn(&Host) -> Option<Rank>, running: &HashMap<_, _>| {
+            pick(on, &hosts, running, rank).unwrap().map(|h| h.name)
+        };
+        assert_eq!(
+            name("all", &busy("apollo"), &running).as_deref(),
+            Some("here")
+        );
+        running.insert(String::new(), 1);
+        assert_eq!(
+            name("all", &busy("apollo"), &running).as_deref(),
+            Some("zeus")
+        );
+        assert_eq!(name("here", &all, &running).as_deref(), Some("here"));
+        let load = |h: &Host| {
+            let load = if h.name == "zeus" { 0.1 } else { 0.5 };
+            Some(Rank { busy: false, load })
+        };
+        running.insert("apollo".into(), 1);
+        assert_eq!(name("any", &load, &running).as_deref(), Some("zeus"));
+        assert!(pick("mars", &hosts, &running, all).is_err());
+        assert!(pick("any", &[], &running, all).is_err());
     }
 
     #[test]

@@ -55,6 +55,9 @@ _xq() {
             xq,history)
                 cmd="xq__subcmd__history"
                 ;;
+            xq,hosts)
+                cmd="xq__subcmd__hosts"
+                ;;
             xq,kill)
                 cmd="xq__subcmd__kill"
                 ;;
@@ -139,6 +142,12 @@ _xq() {
             xq__subcmd__config,path)
                 cmd="xq__subcmd__config__subcmd__path"
                 ;;
+            xq__subcmd__hosts,drain)
+                cmd="xq__subcmd__hosts__subcmd__drain"
+                ;;
+            xq__subcmd__hosts,resume)
+                cmd="xq__subcmd__hosts__subcmd__resume"
+                ;;
             xq__subcmd__service,install)
                 cmd="xq__subcmd__service__subcmd__install"
                 ;;
@@ -164,7 +173,7 @@ _xq() {
 
     case "${cmd}" in
         xq)
-            opts="-j -a -W -q -v -h -V --queue-host --parallel --max-total --json --all --state --since --format --watch --quiet --verbose --color --help --version add list run top status edit history grep graph timers show log start stop ps logs up down signal env metrics pause resume kill restart stats config reload remove clean wait first move bump priority events daemon shutdown service"
+            opts="-j -a -W -q -v -h -V --queue-host --parallel --max-total --json --all --state --since --format --watch --quiet --verbose --color --help --version add list run top status edit history grep graph timers hosts show log start stop ps logs up down signal env metrics pause resume kill restart stats config reload remove clean wait first move bump priority events daemon shutdown service"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -756,6 +765,72 @@ _xq() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --queue-host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xq__subcmd__hosts)
+            opts="-q -v -h --json --queue-host --quiet --verbose --color --help drain resume"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --queue-host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xq__subcmd__hosts__subcmd__drain)
+            opts="-q -v -h --queue-host --quiet --verbose --color --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --queue-host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xq__subcmd__hosts__subcmd__resume)
+            opts="-q -v -h --queue-host --quiet --verbose --color --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
                 --queue-host)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0

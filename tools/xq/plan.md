@@ -468,7 +468,10 @@ again until it can.
   reads the output it missed from the worker's spool.
 - AC: when it cannot reattach, the job is `interrupted` and its remote process is stopped.
 
-**QG-4: Choosing hosts.** S.
+**QG-4: Choosing hosts.** S. Done. The command is `xq hosts drain`, since `xq host example.com` queues
+`host`. The hosts are asked over ssh (`daemon/hosts.rs`) for their load, temperature and the job's
+program. `roles` do not count: a selector takes groups. This machine is one of `all`, while `any`
+still means another one.
 *As a user, I want `--on any` to choose well.*
 - AC: hosts are chosen by free resources (QB-11), tools they have (from the worker's fingerprint),
   `roles` and labels, and the load and temperature in the worker's host stats. This machine counts

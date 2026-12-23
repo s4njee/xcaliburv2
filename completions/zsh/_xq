@@ -327,6 +327,57 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(hosts)
+_arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'--json[Print them as JSON]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xq__subcmd__hosts_commands" \
+"*::: :->hosts" \
+&& ret=0
+
+    case $state in
+    (hosts)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xq-hosts-command-$line[1]:"
+        case $line[1] in
+            (drain)
+_arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name:_default' \
+&& ret=0
+;;
+(resume)
+_arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name:_default' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (show)
 _arguments "${_arguments_options[@]}" : \
 '--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
@@ -883,6 +934,7 @@ _xq_commands() {
 'grep:Search the output of jobs; without JOBS all that is kept' \
 'graph:Draw what waits for what' \
 'timers:List the recurring jobs (--every, --cron) and when each is next due' \
+'hosts:The machines from hosts.toml\: how busy they are and what xq runs there' \
 'show:Everything about one job' \
 'log:Print a job'\''s output' \
 'start:Keep a command running as a service\: xq start web -- npm run serve' \
@@ -992,6 +1044,24 @@ _xq__subcmd__grep_commands() {
 _xq__subcmd__history_commands() {
     local commands; commands=()
     _describe -t commands 'xq history commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__hosts_commands] )) ||
+_xq__subcmd__hosts_commands() {
+    local commands; commands=(
+'drain:Start no new jobs there; those it runs go on' \
+'resume:Start jobs there again' \
+    )
+    _describe -t commands 'xq hosts commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__hosts__subcmd__drain_commands] )) ||
+_xq__subcmd__hosts__subcmd__drain_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq hosts drain commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__hosts__subcmd__resume_commands] )) ||
+_xq__subcmd__hosts__subcmd__resume_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq hosts resume commands' commands "$@"
 }
 (( $+functions[_xq__subcmd__kill_commands] )) ||
 _xq__subcmd__kill_commands() {

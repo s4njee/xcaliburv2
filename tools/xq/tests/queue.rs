@@ -686,6 +686,64 @@ fn files_go_to_another_host_and_come_back() {
     );
 }
 
+/// QG-4: hosts that do not answer, lack the program or are drained get no jobs.
+#[test]
+fn hosts_are_chosen_by_what_they_say() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = fake_ssh(dir.path());
+    let text = std::fs::read_to_string(&ssh).unwrap();
+    let text = text.replace(
+        "exec /bin/sh",
+        "case \"$*\" in *dead.example*) exit 255;; esac\nexec /bin/sh",
+    );
+    std::fs::write(&ssh, text).unwrap();
+    let q = Queue::with(&[("XCAL_SSH", ssh.to_str().unwrap())]);
+    let host = |name: &str, slots: u32| {
+        format!("[[host]]\nname = \"{name}\"\nssh = \"{name}.example\"\nslots = {slots}\n")
+    };
+    std::fs::write(
+        q.path("hosts.toml"),
+        host("dead", 9) + &host("far", 1) + &host("near", 2),
+    )
+    .unwrap();
+    q.ok(&["-j", "8"]);
+    // The dead one has the most slots.
+    let a = q.add(&["--on", "any", "--", "sleep", "30"]);
+    q.until_state(a, "running");
+    assert_eq!(q.job(a)["host"], "near");
+    let listed: Value = serde_json::from_str(&q.ok(&["hosts", "--json"])).unwrap();
+    let ups: Vec<_> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["up"].as_bool())
+        .collect();
+    assert_eq!(ups, [Some(false), Some(true), Some(true)], "{listed}");
+    assert!(q.ok(&["hosts"]).contains("no answer"));
+
+    q.ok(&["hosts", "drain", "near"]);
+    let b = q.add(&["--on", "any", "--", "sleep", "30"]);
+    q.until_state(b, "running");
+    assert_eq!(q.job(b)["host"], "far");
+    let c = q.add(&["--on", "near", "--", "true"]);
+    q.until("a drained host", || {
+        q.ok(&["list"]).contains("host drained")
+    });
+    assert_eq!(q.state(a), "running", "what runs there goes on");
+    q.ok(&["hosts", "resume", "near"]);
+    assert_eq!(q.run(&["wait", &c.to_string()]).status.code(), Some(0));
+    assert_eq!(q.run(&["hosts", "drain", "mars"]).status.code(), Some(66));
+
+    let d = q.add(&["--on", "any", "--", "no-such-program-anywhere"]);
+    assert_eq!(q.run(&["wait", &d.to_string()]).status.code(), Some(1));
+    assert!(
+        q.log(d).contains("no host that answers has"),
+        "{}",
+        q.log(d)
+    );
+    q.ok(&["kill", "--all"]);
+}
+
 #[test]
 fn usage_errors_and_the_version() {
     let q = Queue::new();

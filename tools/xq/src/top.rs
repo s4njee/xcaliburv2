@@ -708,6 +708,7 @@ mod tests {
                 name: name.into(),
                 running: 1,
                 slots: 2,
+                ..HostLoad::default()
             })
             .into();
         let sample = |ms: i64, cpu_ms: u64| Sample {

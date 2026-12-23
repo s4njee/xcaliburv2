@@ -353,6 +353,10 @@ pub enum Why {
     },
     /// Every host it may use is full.
     HostsFull,
+    /// Every host it may use gets no new jobs (`xq hosts drain`).
+    HostsDrained,
+    /// The hosts it may use are asked how they are.
+    HostsAsked,
     /// As many jobs run as may in all (`xq --max-total`).
     Total {
         running: u32,

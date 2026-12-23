@@ -552,6 +552,7 @@ it is safe, and it is queued again instead.
 ```sh
 xq --on apollo make -j32  # a host named in ~/.config/xcalibur/hosts.toml
 xq --on any ./render.sh   # the remote host with the most free slots
+xq --on all ./render.sh   # the same, and this machine counts too
 xq --on @gpu ./train.sh   # any x-hosts selector: @group, a,b, all,-zeus
 ```
 
@@ -560,6 +561,11 @@ must exist there. The job receives the worker's login environment and any `-e`
 overrides. A host runs as many jobs at once as its `slots` in hosts.toml (default 1).
 A job waits if every eligible host is full. `kill`, `pause`, `resume` and timeouts
 reach the process group on the worker.
+
+With a choice of hosts, xq asks each one how it is, about once a minute while jobs want one. Hosts
+that do not answer or that lack the job's program are left out, and overloaded or hot ones (90 °C)
+come last. Then the most free slots count, and then the lowest load. `xq hosts` shows all of this.
+`xq hosts drain apollo` starts nothing new there, and `xq hosts resume apollo` ends that.
 
 The job does not depend on the connection. If it breaks, the job goes on there, and xq connects
 again and takes up the output where it was. The same holds for the daemon: after `xq shutdown`, a
