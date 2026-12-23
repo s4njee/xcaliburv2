@@ -325,6 +325,25 @@ fn pair_view_reconnect_and_exit_codes() {
         l.starts_with("paired with")
     });
 
+    // A picture and a recording, which are not sessions to report on and replace no file.
+    let files = tempfile::tempdir().unwrap();
+    let file = |name: &str| files.path().join(name).to_str().unwrap().to_string();
+    let (png, mp4) = (file("screen.png"), file("clip.mp4"));
+    let (code, _, text) = xv(viewer_dir.path(), &["shot", &addr, &png]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("saved") && text.contains("128×72"), "{text}");
+    assert!(std::fs::read(&png).unwrap().starts_with(b"\x89PNG"));
+    let (code, _, text) = xv(viewer_dir.path(), &["shot", &addr, &png]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("is there already"), "{text}");
+    let (code, _, text) = xv(viewer_dir.path(), &["record", &addr, &mp4, "--for", "1s"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("recorded 1 s"), "{text}");
+    assert_eq!(&std::fs::read(&mp4).unwrap()[4..8], b"ftyp");
+    assert_eq!(std::fs::read_dir(files.path()).unwrap().count(), 2);
+    let (_, sessions, _) = xv(viewer_dir.path(), &["last", "--list", "--json"]);
+    assert_eq!(sessions.lines().count(), 1, "{sessions}");
+
     // The session left a report, and a note takes it along.
     let (code, last, _) = xv(viewer_dir.path(), &["last"]);
     assert_eq!(code, 0);

@@ -218,6 +218,10 @@ pub struct ViewerDefaults {
     pub keymap: Option<KeyMap>,
     pub clipboard: Option<bool>,
     pub clipboard_background: Option<bool>,
+    /// Keep the last 30 seconds of a session, for Ctrl+Alt+Shift+I to save.
+    pub instant_replay: Option<bool>,
+    /// Where replays go. The default is "xv" in your videos folder.
+    pub replay_folder: Option<std::path::PathBuf>,
     /// Commands to run when a session starts and ends (BL-305).
     pub hooks: Option<crate::hooks::Hooks>,
 }
@@ -321,6 +325,8 @@ impl Config {
             keymap: resolve!(keymap, None),
             clipboard: resolve!(clipboard, Some(true)),
             clipboard_background: resolve!(clipboard_background, Some(false)),
+            instant_replay: resolve!(instant_replay, Some(false)),
+            replay_folder: resolve!(replay_folder, None),
             hooks: resolve!(hooks, None),
         };
         ViewerProfile {

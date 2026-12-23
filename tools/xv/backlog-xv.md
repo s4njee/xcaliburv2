@@ -1253,6 +1253,9 @@ As a player, Ctrl+Alt+Shift+R saves the last 30 seconds of the stream as an MP4.
     keyframe or intra-refresh point, and remuxes it without re-encoding.
   - It costs under 1% CPU while it is armed.
   - It is off by default and needs the server's `view` grant only.
+- **Status (2026-12-23) · Built, with Ctrl+Alt+Shift+I.** R already captures the pointer. A server
+  sends keyframes only when asked, so an armed viewer asks for one every 10 seconds and a clip holds
+  30 to 40 seconds. Arming copies no video, but its CPU use has not been measured in a live session.
 
 **P11.2 · A session report.**
 As a player after a session, `xv last` shows how it went: frame-time percentiles, worst stalls

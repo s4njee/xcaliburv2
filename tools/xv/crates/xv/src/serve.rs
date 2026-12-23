@@ -1013,7 +1013,7 @@ fn spawn_fake_frames(
                 let keyframe = controls.keyframe || n.is_multiple_of(fps);
                 service.video(
                     epoch,
-                    FakePlatform::frame(n),
+                    FakePlatform::frame(),
                     keyframe,
                     streetlight_proto::now_us() as u32,
                 );

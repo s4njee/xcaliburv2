@@ -97,6 +97,35 @@ fn run(cli: Cli) -> Result<()> {
                 view::FileExchange::Receive(directory),
             )
         }
+        (Some(Command::Shot { host, file, source }), _) => view::capture(
+            &paths,
+            &config,
+            &host,
+            source,
+            view::Capture::Shot(file),
+            cli.quiet,
+        ),
+        (
+            Some(Command::Record {
+                host,
+                file,
+                length,
+                no_audio,
+                source,
+            }),
+            _,
+        ) => view::capture(
+            &paths,
+            &config,
+            &host,
+            source,
+            view::Capture::Record {
+                file,
+                length,
+                audio: !no_audio,
+            },
+            cli.quiet,
+        ),
         (Some(Command::Apps { host, json }), _) => view::list_apps(
             &paths,
             &host,

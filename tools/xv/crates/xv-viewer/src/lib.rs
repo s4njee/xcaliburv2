@@ -19,6 +19,7 @@ mod gamepads;
 pub use gamepads::{MenuController, MenuPress};
 mod menu;
 pub use menu::MenuShortcut;
+pub mod capture;
 mod grab;
 mod keyboard;
 #[cfg(target_os = "linux")]
@@ -92,6 +93,8 @@ pub struct Options {
     pub stats_every: Option<Duration>,
     /// Write client-core's stats as JSON here, every few seconds and at the end.
     pub stats_json: Option<PathBuf>,
+    /// Keep the last 30 seconds, and save them here when asked (P11.1).
+    pub replay_folder: Option<PathBuf>,
     pub quiet: bool,
     /// While set, input is held back: this machine is being controlled from elsewhere, and
     /// sending would loop (BL-108).
@@ -271,6 +274,7 @@ pub struct SinkMaker {
     audio_device: Option<String>,
     audio_buffer_ms: Arc<AtomicU16>,
     muted: Arc<AtomicBool>,
+    tape: Option<Arc<capture::Tape>>,
 }
 
 impl SinkMaker {
@@ -288,6 +292,7 @@ impl SinkMaker {
             audio_buffer_ms: self.audio_buffer_ms.clone(),
             muted: self.muted.clone(),
             keyframes,
+            tape: self.tape.clone(),
             last_audio_report: Instant::now(),
         }
     }
@@ -323,6 +328,8 @@ pub(crate) struct DecodedFrame {
 
 /// What the media thread tells the window, which forwards it to client-core.
 pub(crate) enum Report {
+    /// Something to tell the person, from another thread.
+    Say(String),
     Decoder(String),
     Decoded(u32),
     DecodeError(String),
@@ -341,6 +348,7 @@ pub struct Viewer {
     muted: Arc<AtomicBool>,
     audio_buffer_ms: Arc<AtomicU16>,
     opts: Options,
+    tape: Option<Arc<capture::Tape>>,
     monitors: Vec<displays::MonitorTile>,
 }
 
@@ -366,6 +374,7 @@ impl Viewer {
             reports: mpsc::channel(),
             muted: Arc::new(AtomicBool::new(false)),
             audio_buffer_ms: Arc::new(AtomicU16::new(opts.presentation.audio_buffer_ms)),
+            tape: opts.replay_folder.is_some().then(Arc::default),
             opts,
             monitors: Vec::new(),
         })
@@ -439,6 +448,7 @@ impl Viewer {
             audio_device: self.opts.audio_device.clone(),
             audio_buffer_ms: self.audio_buffer_ms.clone(),
             muted: self.muted.clone(),
+            tape: self.tape.clone(),
         }
     }
 
@@ -459,6 +469,7 @@ impl Viewer {
             stop,
         );
         app.monitors = self.monitors;
+        app.replay = self.tape.zip(Some(self.reports.0));
         self.event_loop
             .run_app_on_demand(&mut app)
             .context("window event loop")?;
@@ -480,6 +491,7 @@ pub struct Sink {
     audio_buffer_ms: Arc<AtomicU16>,
     muted: Arc<AtomicBool>,
     keyframes: KeyframeRequester,
+    tape: Option<Arc<capture::Tape>>,
     last_audio_report: Instant,
 }
 
@@ -495,6 +507,9 @@ impl MediaSink for Sink {
             .reports
             .send(Report::Decoder(decoder.description.clone()));
         self.decoder = Some(decoder);
+        if let Some(tape) = &self.tape {
+            tape.configure(info, self.keyframes.clone());
+        }
         self.ten_bit = bit_depth == 10;
         if self.want_audio && info.audio_channels > 0 {
             match AudioOut::new(
@@ -549,9 +564,15 @@ impl MediaSink for Sink {
                 self.keyframes.request();
             }
         }
+        if let Some(tape) = &self.tape {
+            tape.video(frame, context.frames_lost);
+        }
     }
 
     fn audio(&mut self, packet: &[u8]) {
+        if let Some(tape) = &self.tape {
+            tape.audio(packet);
+        }
         if let Some(a) = self.audio.as_mut() {
             a.set_minimum(self.audio_buffer_ms.load(Ordering::Relaxed));
             a.push(packet);
@@ -567,6 +588,9 @@ impl MediaSink for Sink {
     }
 
     fn audio_lost(&mut self) {
+        if let Some(tape) = &self.tape {
+            tape.audio_lost();
+        }
         if let Some(a) = self.audio.as_mut() {
             a.push(&[]);
         }

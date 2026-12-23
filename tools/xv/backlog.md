@@ -499,6 +499,9 @@ As a user, `xv shot HOST out.png` and `xv record HOST --for 30s out.mp4` capture
 - **Done when:** both reuse a normal session's grant (view permission required); recordings remux
   the received H.264 without re-encoding. (plan.md puts recording out of scope for v1; this is
   after v1.)
+- **Status (2026-12-23) · Built, not tried on a real desktop.** The end-to-end test saves a picture and
+  a recording from a server with a fixed test picture. Tests read recordings back in MP4 and MKV with
+  HEVC. H.264 is the default; `--codec` takes the others.
 
 ### BL-307 · Open a URL or file on the other side
 As a user, `xv open HOST https://…` opens a link in the remote machine's browser.

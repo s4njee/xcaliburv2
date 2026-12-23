@@ -63,11 +63,32 @@ pub struct Options {
     pub software_decode: bool,
     pub kms: bool,
     pub headless: bool,
+    /// Save the stream or a picture of it instead of showing it.
+    pub capture: Option<Capture>,
+    /// Where instant replays go, when they are on.
+    pub replay_folder: Option<std::path::PathBuf>,
     /// Give up on an unanswered pairing after this long.
     pub pair_timeout: Duration,
     /// `--via`: one address, or one local interface.
     pub via: Option<String>,
     pub quiet: bool,
+}
+
+/// What `xv shot` and `xv record` save.
+#[derive(Debug, Clone)]
+pub enum Capture {
+    Shot(std::path::PathBuf),
+    Record {
+        file: std::path::PathBuf,
+        length: Option<Duration>,
+        audio: bool,
+    },
+}
+
+/// "xv" in the videos folder, or in the home folder without one.
+fn default_replay_folder() -> Option<std::path::PathBuf> {
+    let user = directories::UserDirs::new()?;
+    Some(user.video_dir().unwrap_or(user.home_dir()).join("xv"))
 }
 
 impl Options {
@@ -142,6 +163,10 @@ impl Options {
             software_decode: flags.software_decode,
             kms: flags.kms,
             headless: flags.headless,
+            capture: None,
+            replay_folder: (flags.instant_replay || defaults.instant_replay.unwrap_or(false))
+                .then(|| defaults.replay_folder.or_else(default_replay_folder))
+                .flatten(),
             pair_timeout: Duration::from_secs(flags.pair_timeout.unwrap_or(60)),
             via: flags.via.clone(),
             quiet,
@@ -695,7 +720,8 @@ pub fn view(
         curtain: opts.curtain,
         view_only: opts.view_only,
         quiet: opts.quiet,
-        reconnect: ticket.is_none(),
+        // A recording ends with its connection, so that it never hides a gap.
+        reconnect: ticket.is_none() && opts.capture.is_none(),
     };
     let (mut request, profile) =
         negotiate_request(&client, request, &viewer_caps, decoder_profiles)?;
@@ -725,13 +751,13 @@ pub fn view(
         Some(viewer) => show_kms(session, viewer, opts, &say),
         None => match window {
             Some(window) => show(session, window, opts, &say),
-            None => count(session, opts, &say),
+            None => headless(session, opts, &say),
         },
     };
     #[cfg(not(target_os = "linux"))]
     let result = match window {
         Some(window) => show(session, window, opts, &say),
-        None => count(session, opts, &say),
+        None => headless(session, opts, &say),
     };
     done.store(true, Ordering::Relaxed);
     if let Some(w) = watcher {
@@ -1358,6 +1384,7 @@ fn window_options(
         duration: opts.duration,
         stats_every: opts.stats_every,
         stats_json: opts.stats_json.clone(),
+        replay_folder: opts.replay_folder.clone(),
         quiet: opts.quiet,
         input_hold: hold,
     })
@@ -1421,7 +1448,11 @@ fn supervised<S: MediaSink, T>(
         mode(&client, opts),
         selection_reason(profile, info.color),
     ));
-    let record = crate::sessions::Recorder::start(&plan, &info, &connection.path, opts);
+    // A screenshot or a recording is not a session to report on.
+    let record = opts
+        .capture
+        .is_none()
+        .then(|| crate::sessions::Recorder::start(&plan, &info, &connection.path, opts));
     let hooks = crate::hooks::Runner::new(opts.hooks.as_ref());
     let mut about = crate::hooks::About {
         host: plan.label.clone(),
@@ -1448,13 +1479,13 @@ fn supervised<S: MediaSink, T>(
     };
     let recorder = {
         let (link, done) = (link.clone(), done.clone());
-        std::thread::spawn(move || record.follow(&link, &done))
+        std::thread::spawn(move || record.map(|record| record.follow(&link, &done)))
     };
     let out = run(&link);
     done.store(true, Ordering::Relaxed);
     let record = recorder.join();
     let _connection = supervisor.join().ok();
-    if let Ok(record) = record {
+    if let Ok(Some(record)) = record {
         about.reason = record.finish(&link);
     }
     let client = link.client();
@@ -1473,7 +1504,7 @@ fn show(
 ) -> Result<()> {
     let sinks = window.sinks();
     if !opts.quiet && !opts.view_only {
-        say("Ctrl+Alt+Shift: Q quit, F fullscreen, V view only, M mute, S connection, T type the clipboard".into());
+        say("Ctrl+Alt+Shift: Q quit, F fullscreen, V view only, M mute, S connection, T type the clipboard, I save a replay".into());
     }
     let (ended, link) = supervised(
         session,
@@ -1513,6 +1544,140 @@ fn show_kms(
         xv_viewer::Ended::Lost(reason) => Err(fail(Code::ConnectionLost, reason)),
         _ => Ok(()),
     }
+}
+
+fn headless(session: Session, opts: &Options, say: &dyn Fn(String)) -> Result<()> {
+    match opts.capture.clone() {
+        None => count(session, opts, say),
+        Some(Capture::Shot(file)) => shoot(session, opts, say, &file),
+        Some(Capture::Record { file, length, .. }) => record(session, opts, say, file, length),
+    }
+}
+
+/// `xv shot` and `xv record`: a session that only watches.
+pub fn capture(
+    paths: &Paths,
+    config: &crate::config::Config,
+    host: &str,
+    source: crate::cli::SourceArgs,
+    what: Capture,
+    quiet: bool,
+) -> Result<()> {
+    let (Capture::Shot(file) | Capture::Record { file, .. }) = &what;
+    let png = file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    if matches!(what, Capture::Shot(_)) && !png {
+        return Err(fail(
+            Code::Usage,
+            format!("{} should end in .png", file.display()),
+        ));
+    }
+    xv_viewer::capture::check_target(file).map_err(|e| fail(Code::Usage, e.to_string()))?;
+    let flags = crate::cli::ViewArgs {
+        display: source.display,
+        size: source.size.or(Some((3840, 2160))),
+        codec: Some(source.codec),
+        via: source.via,
+        pair_timeout: source.pair_timeout,
+        view_only: true,
+        no_clipboard: true,
+        no_audio: !matches!(what, Capture::Record { audio: true, .. }),
+        headless: true,
+        ..Default::default()
+    };
+    let mut opts = Options::new(&flags, config, host, quiet);
+    opts.capture = Some(what);
+    opts.hooks = None;
+    opts.replay_folder = None;
+    run(paths, host, &opts)
+}
+
+/// Waits until `done`, a signal, or the end of the connection. Says why if it was the last.
+fn wait_until(link: &Link, mut done: impl FnMut() -> bool) -> Option<String> {
+    loop {
+        if done() || crate::signal::stopping() {
+            return None;
+        }
+        if let Some(reason) = link.ended() {
+            return Some(reason);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+const FIRST_PICTURE: Duration = Duration::from_secs(10);
+
+fn shoot(
+    session: Session,
+    opts: &Options,
+    say: &dyn Fn(String),
+    file: &std::path::Path,
+) -> Result<()> {
+    let shot = xv_viewer::capture::Shot::default();
+    let sinks = shot.sinks(!opts.software_decode);
+    let (lost, _) = supervised(session, opts, say, sinks, |link| {
+        let started = Instant::now();
+        wait_until(link, || shot.ready() || started.elapsed() >= FIRST_PICTURE)
+    })?;
+    if let Some(reason) = lost {
+        return Err(fail(Code::ConnectionLost, reason));
+    }
+    let (file, width, height) = shot.save(file)?;
+    say(format!("saved {} ({width}×{height})", file.display()));
+    Ok(())
+}
+
+fn record(
+    session: Session,
+    opts: &Options,
+    say: &dyn Fn(String),
+    file: std::path::PathBuf,
+    length: Option<Duration>,
+) -> Result<()> {
+    let recorder = xv_viewer::capture::Recorder::start(file)
+        .map_err(|e| fail(Code::Usage, format!("{e:#}")))?;
+    let (lost, link) = supervised(session, opts, say, recorder.sinks(), |link| {
+        let asked = Instant::now();
+        let mut started = None;
+        wait_until(link, || {
+            if started.is_none() && recorder.started() {
+                started = Some(Instant::now());
+                say(match length {
+                    Some(length) => {
+                        format!(
+                            "recording for {}",
+                            crate::sessions::length(length.as_secs_f64())
+                        )
+                    }
+                    None => "recording; press Ctrl+C to stop".into(),
+                });
+            }
+            recorder.failed()
+                || match started {
+                    Some(at) => length.is_some_and(|length| at.elapsed() >= length),
+                    None => asked.elapsed() >= FIRST_PICTURE,
+                }
+        })
+    })?;
+    // The client holds the last sink, and the writer ends with it.
+    drop(link);
+    let done = recorder.finish();
+    for file in &done.files {
+        say(format!("saved {}", file.display()));
+    }
+    if let Some(error) = done.error {
+        anyhow::bail!("the recording stopped after {:.0} s: {error}", done.seconds);
+    }
+    if let Some(reason) = lost {
+        return Err(fail(Code::ConnectionLost, reason));
+    }
+    anyhow::ensure!(!done.files.is_empty(), "no picture arrived");
+    say(format!(
+        "recorded {}",
+        crate::sessions::length(done.seconds)
+    ));
+    Ok(())
 }
 
 /// Counts what arrives, without a window or decoding (`--headless`).

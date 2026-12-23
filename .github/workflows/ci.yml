@@ -75,7 +75,7 @@ jobs:
           esac
           if [ "$PROJECT" = tools/xv ]; then
             # Streetlight's KDE host (PipeWire, VA-API, EGL, FFmpeg, bindgen) and xv's viewer.
-            pkgs="$pkgs clang libclang-dev cmake libpipewire-0.3-dev libva-dev libegl-dev libgbm-dev libdrm-dev libavcodec-dev libavutil-dev libswscale-dev libopus-dev libasound2-dev libwayland-dev libxkbcommon-dev"
+            pkgs="$pkgs clang libclang-dev cmake libpipewire-0.3-dev libva-dev libegl-dev libgbm-dev libdrm-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libopus-dev libasound2-dev libwayland-dev libxkbcommon-dev"
           fi
           if [ "$PROJECT" = tools/xsh ]; then
             pkgs="$pkgs acl ethtool git iproute2 ncurses-term nftables openssh-client openssh-sftp-server openssl python3 rsync"

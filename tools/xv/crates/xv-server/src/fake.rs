@@ -1,7 +1,7 @@
 //! A backend with no capture, for tests and `xv server --fake-capture`.
 //!
 //! It accepts every stream, logs the input it receives, and leaves the frames to the caller:
-//! [`FakePlatform::frame`] makes a numbered placeholder access unit that no decoder can show.
+//! [`FakePlatform::frame`] is one plain blue H.264 keyframe, the same every time.
 //! The real test pattern (XV-401) needs an encoder and comes with E4.
 
 use std::sync::Mutex;
@@ -27,9 +27,9 @@ impl FakePlatform {
         self.input.lock().unwrap().clone()
     }
 
-    /// Placeholder access unit number `n`.
-    pub fn frame(n: u64) -> Vec<u8> {
-        format!("xv fake frame {n}").into_bytes()
+    /// The access unit to send for every frame: 128 by 72 pixels, whatever the stream's size.
+    pub fn frame() -> Vec<u8> {
+        include_bytes!("../fixtures/frame.h264").to_vec()
     }
 }
 

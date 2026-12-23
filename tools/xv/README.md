@@ -216,7 +216,7 @@ pinned Streetlight commit itself.
 # Arch
 sudo pacman -S --needed rust clang pkgconf ffmpeg pipewire libva opus alsa-lib
 # Debian / Ubuntu
-sudo apt install clang pkg-config libavcodec-dev libavutil-dev libva-dev libpipewire-0.3-dev \
+sudo apt install clang pkg-config libavcodec-dev libavformat-dev libavutil-dev libva-dev libpipewire-0.3-dev \
   libspa-0.2-dev libopus-dev libasound2-dev
 ```
 
@@ -303,6 +303,7 @@ xv HOST                   view and control HOST: an address, host:port, saved na
   --via ADDR|IFACE        connect only through this address or local interface
   --audio-device NAME     play sound on this output device; `list` shows them
   --stats-json FILE       write stream statistics as JSON
+  --instant-replay        keep the last 30 seconds, for Ctrl+Alt+Shift+I to save
 
 xv server                 share this desktop until Ctrl+C
   --name NAME  --port N  --view-only  --no-audio  --no-advertise  --once
@@ -321,6 +322,8 @@ xv server files offer PATH
 xv list [--json]          servers on this network
 xv apps HOST [--json]     app IDs and names announced by a server
 xv play HOST APP          launch an announced app by ID or name and connect
+xv shot HOST FILE.png     save a picture of the screen; --display N|all, --size WIDTHxHEIGHT
+xv record HOST FILE.mp4   record screen and sound; --for 30s, or until Ctrl+C; .mkv works too
 xv last [HOST]            how the last session went; --list shows every one on record, --json
 xv note "TEXT"            write down what went wrong, with that report; `xv note` shows the notes
 xv wake HOST              wake a saved host and wait for its pinned identity
@@ -342,6 +345,16 @@ with `key_format` set to `spki-der-hex`.
 session. The last 20 sessions with each host are kept in the viewer's own folder. A running session
 is updated every 10 seconds, so `xv note` can be used while something is wrong. Input latency needs
 a test pattern on the server to measure, so it is not in the report; use `xv bench input`.
+
+`xv shot` and `xv record` need only the `view` grant, and send no input. They open a session of their
+own, so close another viewer of the same server first. A recording is the stream as it arrived, not
+encoded again. If the stream changes size it goes on in a second file, and after a lost frame it
+skips to the next keyframe. A file that is there already is never replaced.
+
+Instant replay is off unless a session starts with `--instant-replay` or `instant_replay = true` is
+set under `[viewer]` or a host. Ctrl+Alt+Shift+I then saves the last 30 to 40 seconds as an MP4 in
+`replay_folder`, which is "xv" in your videos folder unless set. The clip is held in memory, about
+100 MB at 20 Mbit/s, and nothing is written until you ask. `--kms` has no instant replay.
 
 `xv server log` lists each session's device, address, length, what the device was allowed to do,
 what it did, and the files that went either way. It is kept for 90 days in the server's folder.
@@ -546,6 +559,7 @@ remote desktop's own shortcuts:
 | Ctrl+Alt+Shift+V | Toggle view only |
 | Ctrl+Alt+Shift+M | Mute |
 | Ctrl+Alt+Shift+S | Show the connection's numbers and a graph of the last 5 seconds of frames |
+| Ctrl+Alt+Shift+I | Save the last 30 seconds, with `--instant-replay` |
 | Ctrl+Alt+Shift+T | Type the clipboard's text on the server, for prompts that take no paste |
 | Ctrl+Alt+Shift+P | Switch the viewer's presentation and audio buffer between work and play |
 | Ctrl+Alt+Shift+G | Grab keyboard shortcuts or release the active grabs |

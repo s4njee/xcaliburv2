@@ -2,7 +2,7 @@
 //!
 //! Shortcuts use Ctrl+Alt+Shift so they never collide with the remote desktop: Q quits,
 //! F toggles fullscreen, V toggles view-only, S shows the connection, M mutes, P changes mode,
-//! T types the clipboard, G toggles keyboard capture or releases either grab, and R toggles pointer capture.
+//! T types the clipboard, I saves the last 30 seconds, G toggles keyboard capture or releases either grab, and R toggles pointer capture.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -46,6 +46,7 @@ pub(crate) struct App<'a> {
     muted: Arc<AtomicBool>,
     audio_buffer_ms: Arc<AtomicU16>,
     stop: &'a dyn Fn() -> bool,
+    pub(crate) replay: Option<(Arc<crate::capture::Tape>, mpsc::Sender<Report>)>,
     pub(crate) monitors: Vec<MonitorTile>,
     windows: Vec<Surface>,
     error: Option<anyhow::Error>,
@@ -143,6 +144,7 @@ impl<'a> App<'a> {
             ended: None,
             focused: None,
             clipboard,
+            replay: None,
             overlay: Overlay::default(),
             decoder: String::new(),
             typing: Typing::default(),
@@ -304,6 +306,7 @@ impl<'a> App<'a> {
             }
             KeyCode::KeyS => self.overlay.toggle(),
             KeyCode::KeyT => self.type_clipboard(),
+            KeyCode::KeyI => self.save_replay(),
             KeyCode::KeyP => self.switch_mode(),
             KeyCode::KeyG => {
                 self.toggle_grabs(event_loop);
@@ -319,6 +322,18 @@ impl<'a> App<'a> {
             _ => return false,
         }
         true
+    }
+
+    fn save_replay(&mut self) {
+        let (Some((tape, reports)), Some(folder)) = (&self.replay, &self.opts.replay_folder) else {
+            return self
+                .overlay
+                .say("instant replay is off; start with --instant-replay");
+        };
+        let reports = reports.clone();
+        tape.save(folder.clone(), move |text| {
+            let _ = reports.send(Report::Say(text));
+        });
     }
 
     /// Reads the clipboard off this thread, which a slow clipboard owner must not hold up.
@@ -771,6 +786,10 @@ impl<'a> App<'a> {
                         eprintln!("decoder: {d}");
                     }
                     self.decoder = d;
+                }
+                Report::Say(text) => {
+                    self.say(&text);
+                    self.overlay.say(&text);
                 }
                 Report::Decoded(us) => self.client.report_decode(us),
                 Report::DecodeError(e) => {

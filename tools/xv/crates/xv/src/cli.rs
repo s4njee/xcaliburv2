@@ -117,6 +117,9 @@ pub struct ViewArgs {
     /// enp4s0), instead of the fastest route to a saved host.
     #[arg(long, value_name = "ADDR|IFACE")]
     pub via: Option<String>,
+    /// Keep the last 30 seconds in memory; Ctrl+Alt+Shift+I saves them as an MP4 file.
+    #[arg(long, conflicts_with_all = ["headless", "kms"])]
+    pub instant_replay: bool,
     /// Write stream statistics as JSON to FILE, every 5 seconds and on exit.
     #[arg(long, value_name = "FILE")]
     pub stats_json: Option<std::path::PathBuf>,
@@ -138,6 +141,41 @@ pub struct ViewArgs {
     /// Give up on pairing after this many seconds (default 60; for tests).
     #[arg(long, hide = true, value_name = "SECONDS")]
     pub pair_timeout: Option<u64>,
+}
+
+/// What `xv shot` and `xv record` take from a host.
+#[derive(Debug, Default, clap::Args)]
+pub struct SourceArgs {
+    /// Display to capture: a number from the server's list, or "all".
+    #[arg(long, value_name = "N|all")]
+    pub display: Option<String>,
+    /// Maximum width and height, in pixels.
+    #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = parse_size)]
+    pub size: Option<(u32, u32)>,
+    /// Request auto, av1, hevc or h264 (the default).
+    #[arg(long, value_name = "CODEC", default_value = "h264")]
+    pub codec: String,
+    /// Connect only through this address or local interface.
+    #[arg(long, value_name = "ADDR|IFACE")]
+    pub via: Option<String>,
+    /// Give up on pairing after this many seconds (default 60; for tests).
+    #[arg(long, hide = true, value_name = "SECONDS")]
+    pub pair_timeout: Option<u64>,
+}
+
+fn parse_duration(text: &str) -> Result<std::time::Duration, &'static str> {
+    const WHY: &str = "expected a time such as 30s, 5m or 1h";
+    let (number, unit) = match text.char_indices().last() {
+        Some((at, 's')) => (&text[..at], 1.0),
+        Some((at, 'm')) => (&text[..at], 60.0),
+        Some((at, 'h')) => (&text[..at], 3600.0),
+        _ => (text, 1.0),
+    };
+    let seconds = number.parse::<f64>().map_err(|_| WHY)? * unit;
+    if !(1.0..=86_400.0).contains(&seconds) {
+        return Err("expected between 1s and 24h");
+    }
+    Ok(std::time::Duration::from_secs_f64(seconds))
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -192,6 +230,36 @@ pub enum Command {
         host: String,
         /// Defaults to your Downloads directory.
         directory: Option<PathBuf>,
+    },
+    /// Save a picture of a host's screen as a PNG file.
+    #[command(
+        after_help = "Examples:\n  xv shot desk screen.png\n  xv shot desk left.png --display 1"
+    )]
+    Shot {
+        host: String,
+        /// The file to write. A file that is there already is never replaced.
+        #[arg(value_name = "FILE.png")]
+        file: PathBuf,
+        #[command(flatten)]
+        source: SourceArgs,
+    },
+    /// Record a host's screen and sound into an MP4 or MKV file, as they arrive.
+    #[command(
+        after_help = "Examples:\n  xv record desk demo.mp4 --for 30s\n  xv record desk demo.mkv --no-audio    until Ctrl+C"
+    )]
+    Record {
+        host: String,
+        /// The file to write. A file that is there already is never replaced.
+        #[arg(value_name = "FILE.mp4")]
+        file: PathBuf,
+        /// Stop after this long, for example 30s, 5m or 1h. The default is until Ctrl+C.
+        #[arg(long = "for", value_name = "TIME", value_parser = parse_duration)]
+        length: Option<std::time::Duration>,
+        /// Leave the sound out.
+        #[arg(long)]
+        no_audio: bool,
+        #[command(flatten)]
+        source: SourceArgs,
     },
     /// List the launchable apps announced by a server.
     Apps {

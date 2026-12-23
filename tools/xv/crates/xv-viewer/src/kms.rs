@@ -158,6 +158,7 @@ impl Viewer {
             };
             for report in reports {
                 match report {
+                    Report::Say(text) => tracing::info!("{text}"),
                     Report::Decoder(name) => tracing::info!(%name, "KMS decoder"),
                     Report::Decoded(us) => client.report_decode(us),
                     Report::DecodeError(error) => {
