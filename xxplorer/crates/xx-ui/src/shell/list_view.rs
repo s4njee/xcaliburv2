@@ -673,6 +673,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(8.))
+                    .children(self.tree_arrow(e, selected, p, cx))
                     .child(glyph)
                     .child(
                         match self.is_renaming(&e.path) {

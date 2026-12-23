@@ -16,7 +16,8 @@ impl Shell {
         let targets = self.selected_paths();
         // Search results and Recent come from many folders, and have no "next to it" on screen.
         if !self.is_trash() && !self.is_searching() && !self.covered() {
-            self.make_aliases(targets, self.location.clone(), cx);
+            let folder = self.folder_of(targets.iter().map(PathBuf::as_path));
+            self.make_aliases(targets, folder, cx);
         }
     }
 

@@ -519,6 +519,7 @@ struct GeneralControls {
     system_quick_look: Entity<Switch>,
     keep_pairs: Entity<Switch>,
     git_status: Entity<Switch>,
+    expandable_folders: Entity<Switch>,
     external_open: Entity<Select>,
     tab_bar: Entity<Select>,
     status_bar: Entity<Select>,
@@ -863,6 +864,8 @@ impl GeneralControls {
                 .new(|_| Switch::controlled("Use Apple’s Quick Look", prefs.system_quick_look)),
             keep_pairs: cx.new(|_| Switch::controlled("Keep pairs together", prefs.keep_pairs)),
             git_status: cx.new(|_| Switch::controlled("Show Git status", prefs.git_status)),
+            expandable_folders: cx
+                .new(|_| Switch::controlled("Open folders in place", prefs.expandable_folders)),
             external_open: select(
                 "From other apps",
                 &[
@@ -1076,6 +1079,9 @@ impl GeneralControls {
             }),
             switch(&self.keep_pairs, cx, |p, on| p.keep_pairs = on),
             switch(&self.git_status, cx, |p, on| p.git_status = on),
+            switch(&self.expandable_folders, cx, |p, on| {
+                p.expandable_folders = on
+            }),
             switch(&self.confirm_trash, cx, |p, on| p.confirm_trash = on),
             switch(&self.confirm_cloud_trash, cx, |p, on| {
                 p.confirm_cloud_trash = on
@@ -1346,6 +1352,7 @@ impl GeneralControls {
             (&self.play_media, prefs.play_media),
             (&self.keep_pairs, prefs.keep_pairs),
             (&self.git_status, prefs.git_status),
+            (&self.expandable_folders, prefs.expandable_folders),
             (&self.status_zoom, prefs.status_zoom),
             (&self.status_free_space, prefs.status_free_space),
             (&self.confirm_trash, prefs.confirm_trash),
@@ -4388,6 +4395,18 @@ impl SettingsPane {
                         .child(self.general.icon_lines.clone()),
                 )
                 .description("In the icon view. The selected item shows its whole name."),
+            )
+            .row(
+                Row::new(
+                    "Folders in the list",
+                    div()
+                        .debug_selector(|| "settings-expandable-folders".into())
+                        .child(self.general.expandable_folders.clone()),
+                )
+                .description(
+                    "An arrow beside each folder lists what is in it below. The Right and Left \
+                     keys open and close it.",
+                ),
             )
             .row(
                 Row::new(

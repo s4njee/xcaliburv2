@@ -313,6 +313,7 @@ impl Shell {
             };
             self.listing.set_group(by, &tags, &xx_core::dates::now());
         }
+        self.sync_tree(cx);
     }
 
     /// How the view is laid out while it shows groups.

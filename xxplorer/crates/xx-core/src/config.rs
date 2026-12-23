@@ -55,6 +55,7 @@
 //! default_list_icon_size = 16  # the list and column views' icons, 16 to 96 px
 //! default_columns = ["modified", "size", "kind"] # the list view's columns after Name
 //! icon_label_lines = 1         # lines an icon's name may wrap to, 1 to 4 (S18)
+//! expandable_folders = false   # arrows that open folders in place in the list view (S17)
 //! match_contents = false       # folders with no view of their own that are mostly pictures,
 //!                              # music or videos open in that type's view (V21)
 //!
@@ -563,6 +564,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("view", "default_list_icon_size"),
             ("view", "default_columns"),
             ("view", "icon_label_lines"),
+            ("view", "expandable_folders"),
             ("view", "match_contents"),
             ("files", "natural_sort"),
             ("files", "case_sensitive"),
@@ -1227,6 +1229,8 @@ pub struct GeneralPrefs {
     pub default_columns: Vec<crate::view::Column>,
     /// How many lines an icon's name may wrap to, 1 to 4 (S18).
     pub icon_label_lines: u8,
+    /// Arrows in the list view that open a folder in place (S17, PLAN-TREE).
+    pub expandable_folders: bool,
     /// Folders with no view of their own that are mostly pictures, music or videos open in
     /// that folder type's view (V21).
     pub match_contents: bool,
@@ -1310,6 +1314,7 @@ impl Default for GeneralPrefs {
             default_list_zoom: crate::view::NewFolderView::default().list_zoom,
             default_columns: crate::view::NewFolderView::default().columns,
             icon_label_lines: 1,
+            expandable_folders: false,
             match_contents: false,
             preview_fields: PreviewField::ALL.to_vec(),
             play_media: true,
@@ -1332,7 +1337,7 @@ impl GeneralPrefs {
     }
 
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 38] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 39] {
         [
             ("general", "startup_split", &mut self.startup_split),
             ("files", "natural_sort", &mut self.natural_sort),
@@ -1370,6 +1375,7 @@ impl GeneralPrefs {
             ("statusbar", "zoom", &mut self.status_zoom),
             ("statusbar", "free_space", &mut self.status_free_space),
             ("view", "match_contents", &mut self.match_contents),
+            ("view", "expandable_folders", &mut self.expandable_folders),
             ("preview", "play_media", &mut self.play_media),
             ("menu", "show_delete", &mut self.show_delete),
             ("search", "content", &mut self.search_contents),
