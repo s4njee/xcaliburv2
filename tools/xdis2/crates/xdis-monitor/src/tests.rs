@@ -118,6 +118,22 @@ fn only_running_encodes_are_listed() {
     assert!(text.contains("No active encodes"), "{text}");
 }
 
+/// G27.3: a chunk's piece on its way says which chunk and which machine.
+#[test]
+fn a_piece_on_its_way_names_its_chunk_and_machine() {
+    let mut model = recorded();
+    model.state.jobs.get_mut(&17).unwrap().transfers = vec![xdis_wire::MonitorTransfer {
+        host: "apollo".into(),
+        direction: xdis_wire::TransferDirection::Piece,
+        batch: false,
+        bytes: 62,
+        total_bytes: 100,
+        chunk: Some(14),
+    }];
+    let text = draw(&model, 200, 60).join("\n");
+    assert!(text.contains("piece 14 → apollo 62%"), "{text}");
+}
+
 #[test]
 fn each_encode_says_which_episode_it_is() {
     let mut model = recorded();
@@ -431,4 +447,26 @@ fn machines_follow_the_order_of_the_hosts_file() {
     let panels = &text[fleet..];
     let at_panel = |name: &str| panels.find(name).unwrap();
     assert!(at_panel("freya") < at_panel("apollo") && at_panel("apollo") < at_panel("windows"));
+}
+
+#[test]
+fn a_machine_says_why_it_rests_and_for_how_long() {
+    let mut model = recorded();
+    let now = model.at_ms;
+    let freya = model.state.hosts.get_mut("freya").unwrap();
+    freya.idle = vec!["waiting for the source".into()];
+    freya.settling_seconds = Some(300);
+    let windows = model.state.hosts.get_mut("windows").unwrap();
+    windows.online = true;
+    windows.paused = Some(xdis_wire::PauseView {
+        since_ms: now,
+        chunks: 1,
+        held_mib: 1600,
+        give_back_ms: None,
+    });
+    windows.timers = BTreeMap::from([("paused".into(), now + 3_600_000)]);
+    let text = draw(&model, 200, 60).join("\n");
+    assert!(text.contains(" waiting for the source"), "{text}");
+    assert!(text.contains(" in 5m"), "{text}");
+    assert!(text.contains(" paused for 1h"), "{text}");
 }

@@ -27,6 +27,8 @@ pub struct Model {
     pub history: BTreeMap<String, VecDeque<u8>>,
     pub log: VecDeque<String>,
     pub last_event: Option<Instant>,
+    /// The coordinator's clock at the last event.
+    pub at_ms: i64,
     pub disconnected: Option<String>,
     pub local: Option<Local>,
     /// The machines' order on screen, as hosts.toml lists them. Others follow by name.
@@ -44,6 +46,7 @@ impl Model {
                     self.history.clear();
                 }
                 self.snapshot_seq = Some(snapshot.seq);
+                self.at_ms = snapshot.at_ms;
                 self.seq = snapshot.replay_after.unwrap_or(snapshot.seq);
                 self.state = snapshot.state;
                 self.history
@@ -64,6 +67,7 @@ impl Model {
                     return;
                 }
                 self.seq = update.seq;
+                self.at_ms = update.at_ms;
                 if update.seq <= baseline || matches!(update.change, MonitorChange::Notice { .. }) {
                     self.notice(*update);
                 } else {
@@ -149,6 +153,10 @@ impl Model {
             MonitorChange::QueueRemoved { name } => {
                 self.state.queues.remove(&name);
             }
+            MonitorChange::HostRemoved { name } => {
+                self.state.hosts.remove(&name);
+            }
+            MonitorChange::Notes { notes } => self.state.notes = notes,
             MonitorChange::Job { job } => {
                 self.state.jobs.insert(job.view.id, *job);
             }

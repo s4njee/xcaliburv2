@@ -64,9 +64,10 @@ impl Coordinator {
 
     fn refresh_peers(&mut self) {
         let mut remote_names = self
-            .hosts
+            .order
             .iter()
-            .filter_map(|host| {
+            .filter_map(|&index| {
+                let host = &self.hosts[index];
                 host.target
                     .remote
                     .as_ref()
@@ -146,6 +147,7 @@ impl Coordinator {
     fn monitor_state(&mut self) -> Result<MonitorState> {
         let mut state = MonitorState {
             xq_available: self.queue.is_some(),
+            notes: self.notes(),
             hosts: self
                 .host_views()?
                 .into_iter()
@@ -276,7 +278,8 @@ impl Coordinator {
             JobState::Open | JobState::Muxing | JobState::Preparing | JobState::Ready
         ) {
             let key = row.spec.source_key();
-            for (index, host) in self.hosts.iter().enumerate() {
+            for &index in &self.order {
+                let host = &self.hosts[index];
                 let name = &host.target.defaults.name;
                 let stage = self.staging.get(&index).and_then(|stages| stages.get(&key));
                 if let Some(Stage {
@@ -294,6 +297,7 @@ impl Coordinator {
                         batch: shared,
                         bytes: progress.bytes,
                         total_bytes: progress.total_bytes,
+                        chunk: None,
                     });
                 }
                 let saved = sources
@@ -334,9 +338,11 @@ impl Coordinator {
                     batch: batch.files > 1,
                     bytes: progress.bytes,
                     total_bytes: progress.total_bytes,
+                    chunk: None,
                 });
             }
         }
+        transfers.extend(self.piece_transfers(row.id));
         let episode = row.spec.source.file_stem().and_then(|stem| {
             let scene = SceneName::parse(&stem.to_string_lossy());
             Some(format!("S{:02}E{:02}", scene.season?, scene.episode?))
@@ -410,11 +416,9 @@ impl Publisher {
         // the shares, as every remaining queue can use the slots it freed.
         while !active.is_empty() {
             let mut rates = BTreeMap::<String, f64>::new();
-            for host in state
-                .hosts
-                .values()
-                .filter(|h| h.online && !h.draining && h.blocked.is_none() && h.slots > 0)
-            {
+            for host in state.hosts.values().filter(|h| {
+                h.online && !h.draining && h.paused.is_none() && h.blocked.is_none() && h.slots > 0
+            }) {
                 let eligible: Vec<_> = active
                     .keys()
                     .filter_map(|name| {
@@ -498,6 +502,18 @@ fn diff(before: &MonitorState, after: &MonitorState) -> Vec<Change> {
         }
         changes.push(Change::Host {
             host: Box::new(host.clone()),
+        });
+    }
+    for name in before
+        .hosts
+        .keys()
+        .filter(|name| !after.hosts.contains_key(*name))
+    {
+        changes.push(Change::HostRemoved { name: name.clone() });
+    }
+    if before.notes != after.notes {
+        changes.push(Change::Notes {
+            notes: after.notes.clone(),
         });
     }
     for (name, queue) in &after.queues {
@@ -588,16 +604,9 @@ mod tests {
                 HostView {
                     name: name.into(),
                     online: true,
-                    draining: false,
                     slots: 1,
                     running: 1,
-                    facts: None,
-                    stats: Default::default(),
-                    min_free_mib: 0,
-                    normal_slots: None,
-                    normal_min_free_mib: None,
-                    blocked: None,
-                    xsh: None,
+                    ..HostView::default()
                 },
             );
         }

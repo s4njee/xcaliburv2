@@ -6,16 +6,19 @@
 
 pub mod process;
 pub mod service;
+mod system;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use xdis_core::{Chunk, FailureClass, Probe, Spec, SubAction, SubTrack};
+use xdis_core::piece;
+use xdis_core::{Chunk, FailureClass, Fingerprint, Probe, Spec, SubAction, SubTrack};
 use xdis_pipeline::commands::{self, Ctx};
 use xdis_pipeline::{Layout, ResolvedTools, check, files, probe};
 
 pub use process::CancelToken;
+pub use system::{host_name, mem_available_mib};
 pub use xdis_wire::{Manifest, Progress, Task};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -42,7 +45,9 @@ fn check_failed(message: String) -> TaskError {
 
 fn log_name(task: &Task) -> String {
     match task {
-        Task::Encode(c) => format!("encode-{:05}.log", c.index),
+        Task::Encode(c) | Task::EncodePiece { chunk: c, .. } => {
+            format!("encode-{:05}.log", c.index)
+        }
         Task::Subs(t) => format!("subs-{}.log", t.ordinal),
         other => format!("{}.log", other.kind()),
     }
@@ -89,13 +94,6 @@ impl ProgressReader {
     }
 }
 
-/// Free memory as the kernel counts it (`MemAvailable`), in MiB.
-pub fn mem_available_mib() -> Option<u64> {
-    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
-    Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024)
-}
-
 /// The tools and scratch of this host.
 pub struct Agent {
     pub host: String,
@@ -120,6 +118,7 @@ impl Agent {
             tools: &self.tools,
             layout: &self.layout,
             job,
+            index: None,
         }
     }
 
@@ -131,7 +130,9 @@ impl Agent {
     pub fn result_path(&self, job: i64, task: &Task) -> Option<PathBuf> {
         match task {
             Task::Index => None,
-            Task::Encode(c) => Some(self.layout.chunk(job, c.index)),
+            Task::Encode(c) | Task::EncodePiece { chunk: c, .. } => {
+                Some(self.layout.chunk(job, c.index))
+            }
             Task::Audio => Some(self.layout.audio(job)),
             Task::Subs(t) => Some(self.layout.sub(job, t.ordinal)),
             Task::Mux | Task::MuxCollected(_) => Some(self.layout.mux(job)),
@@ -165,6 +166,21 @@ impl Agent {
         match task {
             Task::Index => self.index(&ctx, &log, cancel).map(|()| None),
             Task::Encode(c) => self.encode(&ctx, c, &log, cancel, progress).map(Some),
+            Task::EncodePiece { chunk, fingerprint } => {
+                let result = if fingerprint.chunk == chunk.index {
+                    self.encode_piece(job, spec, source, fingerprint, cancel, progress)
+                } else {
+                    Err(check_failed(format!(
+                        "chunk {}'s piece came with chunk {}'s fingerprint",
+                        chunk.index, fingerprint.chunk
+                    )))
+                };
+                // Used or not, the piece goes: a retry gets a new one, here or elsewhere.
+                if let Err(e) = self.drop_piece(&spec.source_key(), chunk.index) {
+                    note(&log, &format!("piece: could not delete it: {e}"));
+                }
+                result.map(Some)
+            }
             Task::Audio => self.audio(&ctx, &log, cancel, progress).map(Some),
             Task::Subs(t) => self.subs(&ctx, t, &log, cancel).map(Some),
             Task::Mux => self.mux(&ctx, &log, cancel, progress, None).map(Some),
@@ -260,6 +276,223 @@ impl Agent {
         check(&part)?;
         std::fs::rename(&part, &dest).map_err(process::io_failed)?;
         manifest(&dest)
+    }
+
+    /// Cuts a chunk's piece of the source and fingerprints the chunk from the whole file, which
+    /// this host has (backlog.md G27). The piece goes to `Layout::piece`.
+    pub fn make_piece(
+        &self,
+        job: i64,
+        spec: &Spec,
+        chunk: &Chunk,
+        cancel: &CancelToken,
+    ) -> Result<(PathBuf, Fingerprint), TaskError> {
+        let d = &spec.decision;
+        if let Some(why) = piece::refused(d) {
+            return Err(failed(
+                FailureClass::Capability,
+                format!("no pieces: {why}"),
+            ));
+        }
+        let ctx = self.ctx(job, spec, &spec.source);
+        let log = self.log_path(job, &Task::Encode(chunk.clone()));
+        self.index(&ctx, &self.log_path(job, &Task::Index), cancel)?;
+
+        let (first, after) = piece::chunk_times(chunk, d.rate, 0.0);
+        let near = [
+            ((first - piece::LOOK).max(0.0), first + 1.0),
+            ((after - 1.0).max(0.0), after + piece::LOOK),
+        ];
+        let out = Mutex::new(String::new());
+        process::run(
+            &mut commands::keyframes(&self.tools, &spec.source, &near),
+            &log,
+            cancel,
+            |l| {
+                let mut o = out.lock().unwrap();
+                o.push_str(l);
+                o.push('\n');
+            },
+        )?;
+        let keyframes = xdis_pipeline::piece::keyframe_times(&out.into_inner().unwrap());
+        let cut = piece::plan_cut(&keyframes, first, after, d.rate);
+
+        let dest = self.layout.piece(&spec.source_key(), chunk.index);
+        std::fs::create_dir_all(dest.parent().unwrap()).map_err(process::io_failed)?;
+        let part = Layout::partial(&dest);
+        process::run(
+            &mut commands::cut(&self.tools, &spec.source, &cut, &part),
+            &log,
+            cancel,
+            |_| {},
+        )?;
+        std::fs::rename(&part, &dest).map_err(process::io_failed)?;
+
+        let last = chunk.start + chunk.count - 1;
+        let head = self.hashes(&ctx, chunk.start, chunk.start + 1, &log, cancel)?;
+        let tail = self.hashes(&ctx, last - 1, last, &log, cancel)?;
+        let pair = |h: Vec<String>| -> Result<[String; 2], TaskError> {
+            <[String; 2]>::try_from(h).map_err(|h| {
+                check_failed(format!(
+                    "chunk {}: {} frames decoded where 2 were asked for",
+                    chunk.index,
+                    h.len()
+                ))
+            })
+        };
+        let fp = Fingerprint {
+            chunk: chunk.index,
+            count: chunk.count,
+            expected: cut.expected,
+            head: pair(head)?,
+            tail: pair(tail)?,
+        };
+        Ok((dest, fp))
+    }
+
+    /// The hashes of decoded frames `first` to `last`.
+    fn hashes(
+        &self,
+        ctx: &Ctx,
+        first: u64,
+        last: u64,
+        log: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, TaskError> {
+        process::run_read(
+            &mut commands::frames(ctx, first, last),
+            log,
+            cancel,
+            xdis_pipeline::piece::hash_y4m,
+        )?
+        .map_err(|e| check_failed(format!("frames {first} to {last}: {e}")))
+    }
+
+    /// Deletes a chunk's piece and its index, if they are here.
+    pub fn drop_piece(&self, source_key: &str, chunk: u32) -> std::io::Result<()> {
+        let piece = self.layout.piece(source_key, chunk);
+        let index = self.layout.piece_index_prefix(source_key, chunk);
+        let Some(dir) = piece.parent().filter(|d| d.is_dir()) else {
+            return Ok(());
+        };
+        let stale = format!("{}.", index.file_name().unwrap().to_string_lossy());
+        for entry in std::fs::read_dir(dir)?.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&stale) {
+                files::remove_durably(&entry.path())?;
+            }
+        }
+        files::remove_durably(&piece)?;
+        files::remove_durably(&Layout::partial(&piece))
+    }
+
+    /// Encodes a chunk from its piece: indexes the piece, finds the chunk's first frames in it,
+    /// checks its last, and encodes those frames. A piece that fails a check is a capability
+    /// failure: the chunk is encoded from the whole source instead.
+    pub fn encode_piece(
+        &self,
+        job: i64,
+        spec: &Spec,
+        piece_path: &Path,
+        fp: &Fingerprint,
+        cancel: &CancelToken,
+        progress: &(dyn Fn(&Progress) + Sync),
+    ) -> Result<Manifest, TaskError> {
+        let d = &spec.decision;
+        let Some(chunk) = d.chunks.iter().find(|c| c.index == fp.chunk) else {
+            return Err(check_failed(format!("the job has no chunk {}", fp.chunk)));
+        };
+        let refuse = |why: String| failed(FailureClass::Capability, format!("piece: {why}"));
+        if !piece_path.is_file() {
+            // Gone with the scratch folder, say: another one is sent, so no reason to give up on
+            // pieces.
+            return Err(failed(
+                FailureClass::Transient,
+                format!("chunk {}'s piece is missing", fp.chunk),
+            ));
+        }
+        if fp.count != chunk.count {
+            return Err(refuse(format!(
+                "chunk {} has {} frames, not {}",
+                chunk.index, chunk.count, fp.count
+            )));
+        }
+        let key = spec.source_key();
+        let index = self.layout.piece_index_prefix(&key, chunk.index);
+        // A piece is cut again for each attempt, and an index of an earlier one misleads.
+        let dir = index.parent().unwrap();
+        std::fs::create_dir_all(dir).map_err(process::io_failed)?;
+        let stale = format!("{}.", index.file_name().unwrap().to_string_lossy());
+        for entry in std::fs::read_dir(dir)
+            .map_err(process::io_failed)?
+            .flatten()
+        {
+            if entry.file_name().to_string_lossy().starts_with(&stale) {
+                files::remove_durably(&entry.path()).map_err(process::io_failed)?;
+            }
+        }
+        let ctx = Ctx {
+            index: Some(&index),
+            ..self.ctx(job, spec, piece_path)
+        };
+        let log = self.log_path(job, &Task::Encode(chunk.clone()));
+
+        let out = Mutex::new(String::new());
+        process::run(&mut commands::index(&ctx), &log, cancel, |l| {
+            let mut o = out.lock().unwrap();
+            o.push_str(l);
+            o.push('\n');
+        })?;
+        let out = out.into_inner().unwrap();
+        let Some((frames, rate)) = check::vspipe_info(&out) else {
+            return Err(refuse(format!("vspipe --info said {:?}", out.trim())));
+        };
+        if rate != d.rate {
+            return Err(refuse(format!(
+                "the piece is {rate}, the source {}",
+                d.rate
+            )));
+        }
+
+        // Two seconds each way: more than the frames a decoder adds or drops at an open GOP.
+        let reach = d.rate.frames_in(2);
+        let lo = fp.expected.saturating_sub(reach);
+        let hi = (fp.expected + reach + 1).min(frames.saturating_sub(1));
+        if lo >= hi {
+            return Err(refuse(format!(
+                "it has {frames} frames, and chunk {} is expected at {}",
+                chunk.index, fp.expected
+            )));
+        }
+        let near = self.hashes(&ctx, lo, hi, &log, cancel)?;
+        let at = piece::locate(fp, lo, &near).map_err(refuse)?;
+        note(
+            &log,
+            &format!(
+                "piece: chunk {} is at frame {at} of {frames} (expected at {})",
+                chunk.index, fp.expected
+            ),
+        );
+        let last = at + chunk.count - 1;
+        if last >= frames {
+            return Err(refuse(format!(
+                "chunk {} starts at frame {at} of {frames}, and has {} frames",
+                chunk.index, chunk.count
+            )));
+        }
+        let tail = self.hashes(&ctx, last - 1, last, &log, cancel)?;
+        if tail[..] != fp.tail[..] {
+            return Err(refuse(format!(
+                "chunk {}: its last frames differ at {} and {last}: a frame is missing or \
+                 repeated",
+                chunk.index,
+                last - 1
+            )));
+        }
+        let moved = Chunk {
+            start: at,
+            ..chunk.clone()
+        };
+        self.encode(&ctx, &moved, &log, cancel, progress)
     }
 
     fn audio(
@@ -483,6 +716,18 @@ impl Agent {
 }
 
 /// BestSource's files for one source: `source-index.<track>.bsindex`.
+/// A line of xdis2's own in a task's log.
+fn note(log: &Path, line: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(log)
+    {
+        let _ = writeln!(f, "xdis2: {line}");
+    }
+}
+
 fn index_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir)? {
