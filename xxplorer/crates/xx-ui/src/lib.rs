@@ -46,6 +46,8 @@ pub mod shell;
 pub mod sidebar_mode;
 mod spring;
 pub mod tags;
+#[cfg(all(target_os = "macos", feature = "test-socket"))]
+pub mod test_socket;
 pub mod text_keys;
 pub mod theme;
 pub mod thumbnails;

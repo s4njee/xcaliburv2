@@ -5,7 +5,8 @@
 //! `entries()` is what the view shows: the sorted entries that pass the filter. Entries the
 //! filter hides are kept aside (unsorted) and come back when the filter changes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::entry::Entry;
@@ -294,6 +295,51 @@ impl Listing {
         self.entries.insert(ix, entry);
     }
 
+    /// Bring `folder`'s listed items up to date with a batch of changes: each path with what is
+    /// there now, or `None` if it's gone. One pass over the listing however many there are, where
+    /// [`upsert`](Self::upsert) goes through it for each (MAC-T6). `adopt` gets each new entry
+    /// with the listed one it replaces, to keep what a stat doesn't tell. The selection stays,
+    /// except on items that are gone or filtered out.
+    pub fn apply(
+        &mut self,
+        folder: &Path,
+        changes: Vec<(PathBuf, Option<Entry>)>,
+        mut adopt: impl FnMut(&mut Entry, Option<&Entry>),
+    ) {
+        let mut changes: HashMap<OsString, (PathBuf, Option<Entry>)> = changes
+            .into_iter()
+            .filter(|(path, _)| path.parent() == Some(folder))
+            .filter_map(|(path, entry)| Some((path.file_name()?.to_owned(), (path, entry))))
+            .collect();
+        if changes.is_empty() {
+            return;
+        }
+        let mut old = HashMap::new();
+        for list in [&mut self.entries, &mut self.filtered_out] {
+            for entry in list.extract_if(.., |e| {
+                // The name first: comparing whole paths costs far more.
+                (e.path.file_name().and_then(|name| changes.get(name)))
+                    .is_some_and(|(path, _)| *path == e.path)
+            }) {
+                old.insert(entry.path.clone(), entry);
+            }
+        }
+        let mut now = Vec::new();
+        for (_, (path, entry)) in changes.drain() {
+            match entry {
+                Some(mut entry) => {
+                    adopt(&mut entry, old.get(&path));
+                    if !self.passes(&entry) {
+                        self.selected.remove(&path);
+                    }
+                    now.push(entry);
+                }
+                None => self.forget(&path),
+            }
+        }
+        self.add_batch(now);
+    }
+
     fn take(&mut self, path: &Path) -> Option<Entry> {
         if let Some(ix) = self.index_of(path) {
             return Some(self.entries.remove(ix));
@@ -304,6 +350,11 @@ impl Listing {
 
     /// Remove one entry (watcher delete / move-out). Drops it from the selection too.
     pub fn remove(&mut self, path: &Path) -> bool {
+        self.forget(path);
+        self.take(path).is_some()
+    }
+
+    fn forget(&mut self, path: &Path) {
         self.selected.remove(path);
         if self.anchor.as_deref() == Some(path) {
             self.anchor = None;
@@ -311,7 +362,6 @@ impl Listing {
         if self.cursor.as_deref() == Some(path) {
             self.cursor = None;
         }
-        self.take(path).is_some()
     }
 
     /// Update entries in place by path (background child counts, type names). Re-sorts when
@@ -549,6 +599,45 @@ mod tests {
         let mut l = Listing::default();
         l.add_batch(["a", "b", "c", "d"].iter().map(|n| e(n, false)).collect());
         l
+    }
+
+    #[test]
+    fn a_batch_of_changes_is_applied_whole() {
+        let at = |name: &str| Path::new("/d").join(name);
+        let mut l = abcd();
+        l.select_only(1);
+        l.toggle(2);
+        let mut b = e("b", false);
+        b.size = 9;
+        l.apply(
+            Path::new("/d"),
+            vec![
+                (at("0"), None),
+                (at("a"), None),
+                (at("b"), Some(b)),
+                (at("c"), None),
+                (at("bb"), Some(e("bb", false))),
+                // The later news about one item wins.
+                (at("x"), Some(e("x", false))),
+                (at("x"), None),
+                // Not in this folder.
+                (PathBuf::from("/other/d"), None),
+            ],
+            |new, old| assert_eq!(old.is_some(), new.display_name == "b"),
+        );
+        assert_eq!(names(&l), ["b", "bb", "d"]);
+        assert_eq!(l.entries()[0].size, 9);
+        assert_eq!(sel(&l), ["b"]);
+        // What the filter hides is kept up to date as well.
+        l.set_filter("b");
+        l.apply(
+            Path::new("/d"),
+            vec![(at("d"), None), (at("e"), Some(e("e", false)))],
+            |_, _| {},
+        );
+        assert_eq!(names(&l), ["b", "bb"]);
+        l.set_filter("");
+        assert_eq!(names(&l), ["b", "bb", "e"]);
     }
 
     #[test]

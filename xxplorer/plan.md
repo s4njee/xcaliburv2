@@ -694,6 +694,20 @@ vs open (Dolphin) is the main conflict — preset decides. All bindings are GPUI
 | Memory, one window at `~` | < 120 MB RSS |
 | Local copy throughput | within 5% of `cp --reflink=auto` |
 
+On a Mac with Apple silicon (MAC-T5), `scripts/mac/budgets.py` measures these and fails if one is
+over. It takes the best of three runs. Measured on an M1 Max on 2026-12-23 while other builds kept
+the Mac busy (load average about 50 on 10 cores), so there is room on a quiet one:
+
+| Metric | Budget | Measured |
+|---|---|---|
+| Launch to a folder of 200 items, files already cached | < 400 ms | 293 ms |
+| Open 1,000 items | < 50 ms | 24 ms |
+| Open 100,000 items, first ones / all | < 50 ms / < 800 ms | 13 ms / 735 ms |
+| Scroll 100,000 items, slowest frame in 100, list / icons (120 Hz) | < 8.3 ms | 4.0 ms / 5.0 ms |
+| Memory with 200 items / added by 100,000 | < 150 MB / < 120 MB | 108 MB / 61 MB |
+| Idle, window showing | < 2 % of a core, < 130 wakeups/s | 0.9 %, 122/s |
+| Idle, window hidden | < 0.3 % of a core, < 5 wakeups/s | 0.01 %, 1/s |
+
 Benchmarks live in `xtask bench` (directory fixtures generated on tmpfs) and run on every PR;
 regressions >10% fail CI.
 
@@ -1386,6 +1400,9 @@ user's file associations. Its implementation and verification are tracked under
 | 2026-12-23 | Connect via SFTP asks for the server, username and password apart (the owner's request). Both of the last may stay empty: an SSH key signs in. `user@server` typed or pasted into the server field fills the username. A typed password signs in once, is tried instead of the keys, so that a wrong one is reported, and is kept nowhere. |
 | 2026-12-23 | "xs first, then SFTP" (the owner's request) means xs for copies and SFTP for the folder itself in Connect via SFTP: an xs browse session is read-only and needs FUSE, so it can't rename, delete or save, or run on a Mac. Once the folder is shown, a probe signs in with the system's `ssh` (keys only), starts the server's xs and checks that it sees the same folder; if that works, plain copies onto and off the folder run as xs transfers, and the server bar says "copies use xs". Moves, duplicates, names already taken and copies within the server stay with SFTP, and so does everything when a password was needed or either side has no xs. An xs copy that fails before anything arrives is done over SFTP. xs copies have no Undo. Connect to Server still tries `xs://` first on Linux for a host typed alone. |
 | 2026-12-23 | Leaving the Convert dialog by Esc or a click outside it asks first when settings differ from the preset they came from, or a preset name is being typed (CV-301). The edit is measured against the form as the preset filled it, so a dialog that was only looked at closes at once. Cancel and Close do not ask: they are deliberate. |
+| 2026-12-23 | The listing under load (MAC-T6). A listing waits up to 250 ms for its folder's watch: the watch is added on a thread of its own, and what changed between the reading and the watch was never heard of. A path the watcher names is looked up under the spelling its folder has: on a Mac "notes" still finds "Notes", so a file whose name changed only in case or accents was listed twice. A batch of changes is applied in one pass over the listing instead of one for each, and more than 200 at once don't glow. |
+| 2026-12-23 | The Mac's end-to-end checks (MAC-T3) and screenshots (MAC-T4) use a socket inside the app, in builds with the `test-socket` feature only, instead of Accessibility and Screen Recording. Those permissions are given to whatever starts the check, bring the app to the front and take the person's keyboard; the socket needs none, so the same commands run in CI and while someone works. Keys still go in as AppKit events, through key equivalents, the menu bar and the input method. The process swaps `NSPasteboard.generalPasteboard` for one of its own, and runs on a disk image so that its Trash is not the person's. GPUI draws the pictures, so they lack the system's window buttons. |
+| 2026-12-23 | The Mac's speed budgets (MAC-T5) are in §8.1. "Idle CPU ~0%" can't be met there while the window shows: GPUI runs a display link and asks 120 times a second whether anything needs drawing, about 1 % of a core. It stops when the window is hidden, minimised or covered, so the Mac has one budget for each case; fixing the first belongs in GPUI. Batches of a listing are now merged in place: a new buffer for each left about 300 MB of old ones with the Mac's allocator after a folder of 100,000. |
 | 2026-12-23 | A picture whose file is cut short is not converted (CV-1201). libvips refuses one itself, but ImageIO decodes half a photo and reports it complete, so without libvips the file is read first for its end marker (JPEG, PNG) or box sizes (HEIF, AVIF, WebP). ImageIO also gets a size limit, checked before decoding: 32,768 pixels a side, as libvips has here, and 500 megapixels in all, since it holds the whole picture in memory. |
 | 2026-12-23 | Copying a folder its owner cannot write to works (XXPLORER-N1). The kernel refuses to rename such a folder into another one, so the staged copy gets owner write permission just before it is published and loses it right after. A resumed job accepts either state and finishes. The original is never changed: a move of one, which would need that, is refused as `mv` refuses it, and before copying when it goes to another disk. Undo makes the copy writable to put it in the Trash, so a copy that Redo brings back stays writable. |
 | 2026-12-23 | A move uses the same journal note as a copy when it has to claim a name (XXPLORER-N2: exFAT, FAT and some shares can't rename without replacing). Resuming renames over the claim, if it is still empty. Setting a moved source aside claims a name in a private folder, where a leftover is recognised without a note. |

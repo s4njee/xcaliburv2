@@ -15833,6 +15833,7 @@ dependencies = [
  "notify",
  "tempfile",
  "tracing",
+ "xx-core",
 ]
 
 [[package]]

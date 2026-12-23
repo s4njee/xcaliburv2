@@ -105,7 +105,7 @@ use gpui::{
 use mkit::context_menu::{CheckedChanged, ContextMenu, ItemSelected, MenuItem, OpenChanged};
 use mkit::search_field::{SearchChanged, SearchField};
 use mkit::text_field::TextField;
-use xx_core::fs::{ListOptions, count_visible, hidden_entry_state, stat_entry};
+use xx_core::fs::{ListOptions, count_visible, hidden_entry_state, stat_changed};
 use xx_core::group::GroupBy;
 use xx_core::history::{History, PaneView, Visit};
 use xx_core::{
@@ -205,6 +205,9 @@ actions!(
     ]
 );
 
+/// How long a listing waits for its folder's watch, so nothing changes unseen between the two. It
+/// takes a few milliseconds, unless a server doesn't answer; the folder is then read regardless.
+const WATCH_WAIT: Duration = Duration::from_millis(250);
 /// Room the "Ctrl+F" hint takes at the end of the search field (12 px text, 11 px from the edge).
 const SEARCH_HINT_INSET: f32 = 46.;
 const SHELL_CONTEXT: &str = "Shell";
@@ -870,15 +873,16 @@ impl Shell {
         let watcher = DirWatcher::new(move |changes| {
             let updates = changes
                 .into_iter()
-                .map(|c| match c {
-                    Change::Path(p) => {
-                        let mut e = stat_entry(&p);
-                        if let Some(e) = e.as_mut() {
-                            annotate(e, watch_mime.as_deref());
-                        }
-                        Update::Entry(p, e.map(Box::new))
-                    }
-                    Change::Rescan(d) => Update::Rescan(d),
+                .flat_map(|c| match c {
+                    Change::Path(p) => (stat_changed(p).into_iter())
+                        .map(|(p, mut e)| {
+                            if let Some(e) = e.as_mut() {
+                                annotate(e, watch_mime.as_deref());
+                            }
+                            Update::Entry(p, e.map(Box::new))
+                        })
+                        .collect(),
+                    Change::Rescan(d) => vec![Update::Rescan(d)],
                 })
                 .collect();
             let _ = tx.send_blocking(updates);
@@ -1293,7 +1297,11 @@ impl Shell {
         let list_cancel = cancel.clone();
         let (done_tx, done_rx) = async_channel::bounded::<std::io::Result<()>>(1);
         let listed_at = location.clone();
+        let watching = self.watcher.as_ref().map(DirWatcher::placed);
         let work = move || {
+            if let Some(watching) = watching {
+                watching.wait(WATCH_WAIT);
+            }
             let result = xx_core::fs::list_dir_streaming(&listed_at, &opts, |mut batch| {
                 if list_cancel.load(Ordering::Relaxed) {
                     return false;
@@ -1330,8 +1338,12 @@ impl Shell {
                             return false;
                         }
                         crate::tags::see(&batch, cx);
+                        let first = this.listing.is_empty();
                         this.listing.add_batch(batch);
                         this.apply_pending_select();
+                        if first {
+                            this.publish(cx);
+                        }
                         cx.notify();
                         true
                     })
@@ -1607,9 +1619,9 @@ impl Shell {
             self.pending_updates.extend(updates);
             return;
         }
-        let mut changed = false;
         let mut folders_moved = false;
         let mut dirs = Vec::new();
+        let mut changes = Vec::new();
         for u in updates {
             match u {
                 Update::Rescan(dir) if dir == self.location => {
@@ -1631,48 +1643,50 @@ impl Shell {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    let state = entry.as_ref().map(|e| {
-                        hidden_entry_state(&self.location, &name, e.is_dir, e.hidden, &self.opts())
-                    });
                     // A folder added, renamed or removed here changes the Folders tree.
                     folders_moved |= entry.as_ref().is_none_or(|e| e.is_dir);
                     self.cloud_item_changed(&path);
                     self.git_item_changed();
-                    match entry.zip(state) {
-                        Some((e, (hidden, true))) => {
-                            let mut e = *e;
-                            // Shown hidden items are drawn translucent (B10): dotfiles are
-                            // marked already, `.hidden` names and patterns here.
-                            e.hidden = hidden;
-                            // Keep the badge until it has been asked about again.
-                            if let Some(ix) = self.listing.index_of(&path) {
-                                e.cloud = self.listing.entries()[ix].cloud.clone();
-                            }
-                            if e.is_dir {
-                                dirs.push(e.path.clone());
-                            }
-                            // UI-25: a new or changed item glows, once it is listed at all.
-                            let before = (self.listing.index_of(&path))
-                                .map(|ix| &self.listing.entries()[ix])
-                                .map(|old| (old.modified, old.size));
-                            let news = fresh::news(before, (e.modified, e.size));
-                            self.listing.upsert(e);
-                            if let Some(new) = news
-                                && !self.listing.loading
-                                && self.visible
-                            {
-                                self.mark_fresh(path.clone(), new, cx);
-                            }
-                        }
-                        _ => {
-                            self.listing.remove(&path);
-                        }
+                    let shown = entry.and_then(|mut e| {
+                        let (hidden, shown) = hidden_entry_state(
+                            &self.location,
+                            &name,
+                            e.is_dir,
+                            e.hidden,
+                            &self.opts(),
+                        );
+                        // Shown hidden items are drawn translucent (B10): dotfiles are
+                        // marked already, `.hidden` names and patterns here.
+                        e.hidden = hidden;
+                        shown.then_some(*e)
+                    });
+                    if let Some(e) = &shown
+                        && e.is_dir
+                    {
+                        dirs.push(e.path.clone());
                     }
-                    changed = true;
+                    changes.push((path, shown));
                 }
             }
         }
-        if changed {
+        if !changes.is_empty() {
+            // UI-25: a new or changed item glows, once it is listed at all. When very many
+            // change at once it would point at nothing.
+            let glow = self.visible && changes.len() <= fresh::MOST;
+            let mut glowing = Vec::new();
+            self.listing.apply(&self.location, changes, |e, old| {
+                // Keep the badge until it has been asked about again.
+                if let Some(old) = old {
+                    e.cloud = old.cloud.clone();
+                }
+                let before = old.map(|old| (old.modified, old.size));
+                if glow && let Some(new) = fresh::news(before, (e.modified, e.size)) {
+                    glowing.push((e.path.clone(), new));
+                }
+            });
+            for (path, new) in glowing {
+                self.mark_fresh(path, new, cx);
+            }
             if folders_moved {
                 self.folders_changed(cx);
             }

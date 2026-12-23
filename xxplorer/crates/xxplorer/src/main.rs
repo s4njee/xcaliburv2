@@ -248,6 +248,16 @@ fn main() {
         }
     };
 
+    // The Mac's end-to-end checks (MAC-T3).
+    #[cfg(all(target_os = "macos", feature = "test-socket"))]
+    let test_socket = xx_ui::test_socket::wanted();
+    #[cfg(not(all(target_os = "macos", feature = "test-socket")))]
+    let test_socket: Option<PathBuf> = None;
+    #[cfg(all(target_os = "macos", feature = "test-socket"))]
+    if test_socket.is_some() {
+        xx_sys::test_input::private_clipboard();
+    }
+
     let app = gpui_platform::application().with_assets(Assets);
     #[cfg(target_os = "macos")]
     {
@@ -305,6 +315,12 @@ fn main() {
         xx_ui::init_session(cx);
         #[cfg(target_os = "macos")]
         xx_ui::menubar::init(cx);
+        // A check runs behind whatever the person at this computer is doing.
+        let behind = test_socket.is_some();
+        #[cfg(all(target_os = "macos", feature = "test-socket"))]
+        if let Some(path) = test_socket {
+            xx_ui::test_socket::serve(path, snapshot.clone(), cx);
+        }
         xx_ui::serve_requests(rx, snapshot, cx);
         if !args.service {
             if open_paths {
@@ -326,7 +342,9 @@ fn main() {
             }
         })
         .detach();
-        cx.activate(true);
+        if !behind {
+            cx.activate(true);
+        }
     });
 }
 

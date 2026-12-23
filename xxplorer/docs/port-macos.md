@@ -51,6 +51,25 @@ name, with your email address, can be read in the app: before you give a build t
 Open an application bundle or document package to launch it through macOS. To browse inside a
 package, select it and choose **Show Package Contents** from its context menu.
 
+## Checks that run the app
+
+Each of these is one command. They run a build with a test socket
+(`crates/xx-ui/src/test_socket.rs`, a feature no released build has), on a disk image with a home,
+settings, Trash and clipboard of its own. The window stays behind your others and never takes the
+keyboard, and no Accessibility or Screen Recording permission is needed.
+
+- `scripts/mac/e2e.py`: open, navigate, create, copy, paste, trash, undo, tag and relaunch, each
+  checked on the disk as well as in the window (MAC-T3). `--keep DIR` saves logs, and a
+  screenshot of a check that fails.
+- `scripts/mac/shots.py OUT_DIR`: every view in dark and light, beside the design boards in
+  `OUT_DIR/index.html` (MAC-T4). Finder's sidebar and tags, the computer's name and recent files
+  are your own, so look before you share the pictures.
+- `scripts/mac/budgets.py`: the speed budgets of plan §8.1 (MAC-T5). Run it when the Mac is doing
+  nothing else.
+
+Keys go to the window as AppKit events, so the way from AppKit on is tested, but not the
+system's own handling of the keyboard, VoiceOver, or anything only the active app does.
+
 ## Verification and remaining work
 
 The signed arm64 release build launched through Launch Services on macOS 26.6.2. It received

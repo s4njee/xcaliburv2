@@ -97,6 +97,8 @@ pub mod share_sheet;
 #[cfg(target_os = "macos")]
 pub mod spotlight;
 pub mod tags;
+#[cfg(all(target_os = "macos", feature = "test-socket"))]
+pub mod test_input;
 pub mod timemachine;
 pub mod udisks;
 #[cfg(target_os = "macos")]
