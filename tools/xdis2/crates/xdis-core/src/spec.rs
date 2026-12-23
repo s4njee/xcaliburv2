@@ -96,6 +96,9 @@ impl Spec {
         if d.assume_rate {
             list.push(serde_json::json!("assume_rate"));
         }
+        if let Some(crop) = &d.crop {
+            list.push(serde_json::json!({ "crop": crop }));
+        }
         if let Some(hdr) = &d.hdr {
             // Tagged, with its metadata in every chunk: never an SDR chunk's.
             list.push(serde_json::json!({ "hdr": hdr }));

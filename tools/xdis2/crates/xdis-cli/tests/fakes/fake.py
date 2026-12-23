@@ -184,6 +184,14 @@ def ffmpeg(args):
     if value(args, "-c:v") == "libsvtav1" and value(args, "-f") == "null":
         print("Svt[info]: SVT [version]:\tSVT-AV1 Encoder Lib v9.9-fake", file=sys.stderr)
         return
+    if "cropdetect" in (value(args, "-vf") or ""):
+        video = load(inputs[0])["streams"][0]
+        # A tenth of the places are dark.
+        dark = int(float(value(args, "-ss")) * 10) % 10 == 0
+        area = [320, 200, 800, 440] if dark else video.get("test_picture", [video["width"], video["height"], 0, 0])
+        for key, n in zip("whxy", area):
+            print(f"lavfi.cropdetect.{key}={n}")
+        return
     if "metadata=print" in (value(args, "-vf") or ""):
         # The picture gets brighter, and is the most restless and grainy in the middle.
         at = float(value(args, "-ss"))
@@ -228,6 +236,10 @@ def ffmpeg(args):
         return
     if inputs[0] == "pipe:0":
         return encode(args, out)
+    if value(args, "-f") == "sup" and out.endswith("whole.sup"):
+        # To be moved: a stream with nothing on the screen.
+        Path(out).write_bytes(b"PG" + bytes(8) + bytes([0x80, 0, 0]))
+        return
     if value(args, "-f") == "sup":
         save(out, {"pgs": value(args, "-map")})
         return
@@ -254,6 +266,9 @@ def encode(args, out):
         "test_data": "x" * (stream["frames"] * (64 - int(value(args, "-crf"))) // 8),
     }
     video.update(colours(args))
+    vf = value(args, "-vf") or ""
+    if vf.startswith("crop="):
+        video["width"], video["height"] = (int(n) for n in vf[len("crop="):].split(":")[:2])
     side = side_data(args)
     if side:
         video["side_data_list"] = side
@@ -367,6 +382,11 @@ def mux(args, inputs, out):
             if "Roboto Medium" not in Path(path).read_text():
                 die("the ASS has no look")
             streams.append({"codec_type": "subtitle", "codec_name": "ass"})
+            continue
+        if path.endswith(".sup"):
+            if Path(path).read_bytes()[13:17] != bytes([1920 >> 8, 1920 & 255, 800 >> 8, 800 & 255]):
+                die("the pictures are not moved")
+            streams.append({"codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle"})
             continue
         if path.endswith(".srt"):
             streams.append({"codec_type": "subtitle", "codec_name": "subrip", "test_text": Path(path).read_text()})

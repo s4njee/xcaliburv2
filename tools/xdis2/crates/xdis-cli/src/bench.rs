@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use xdis_agent::process::{self, CancelToken};
-use xdis_core::{AudioMode, QueuePolicy, Settings, SubtitleMode, TaskKind, Tools};
+use xdis_core::settings::BlackBars;
+use xdis_core::{AudioMode, Crop, QueuePolicy, Settings, Spec, SubtitleMode, TaskKind, Tools};
 use xdis_pipeline::commands::{self, Ctx};
 use xdis_pipeline::plan::TitlePlan;
 use xdis_pipeline::samples::{self, Look, Sizes};
@@ -25,6 +26,8 @@ const LOOKS: usize = 40;
 pub(crate) struct Sample {
     pub name: String,
     pub file: PathBuf,
+    /// The whole source's: a sample alone may be all dark.
+    crop: Option<Crop>,
     /// The bytes of the source's picture in it.
     pub bytes: u64,
 }
@@ -124,7 +127,8 @@ impl<'a> Bench<'a> {
     }
 
     /// Cuts a sample out. `name` becomes a file's name.
-    pub fn cut(&mut self, source: &Path, name: &str, at: f64, seconds: f64) -> Result<()> {
+    pub fn cut(&mut self, spec: &Spec, name: &str, at: f64, seconds: f64) -> Result<()> {
+        let source = &spec.source;
         let look = xdis_core::piece::LOOK;
         let around = [((at - look).max(0.0), at + seconds + look)];
         let mut lines = String::new();
@@ -140,6 +144,7 @@ impl<'a> Bench<'a> {
         self.run(&mut command, |_| {})?;
         self.samples.push(Sample {
             name: name.to_owned(),
+            crop: spec.decision.crop,
             bytes: std::fs::metadata(&file)?.len(),
             file,
         });
@@ -202,6 +207,7 @@ impl<'a> Bench<'a> {
         settings.subtitles.mode = SubtitleMode::None;
         settings.subtitles.tracks = None;
         settings.output_name = None;
+        settings.video.crop = BlackBars::None;
         // A sample is one chunk.
         settings.video.chunk_seconds = 600;
         let folder = self.work.path().join(format!("{}-{n}", self.rounds));
@@ -219,8 +225,13 @@ impl<'a> Bench<'a> {
         let samples = self.samples.iter();
         samples
             .map(|sample| {
-                plan_file(&self.tools, &sample.file, &plan)
-                    .map_err(|e| anyhow!("the {} sample: {e}", sample.name))
+                let mut planned = plan_file(&self.tools, &sample.file, &plan)
+                    .map_err(|e| anyhow!("the {} sample: {e}", sample.name))?;
+                planned.spec.decision.crop = sample.crop;
+                let salt = xdis_pipeline::salt();
+                planned.identity = planned.spec.identity(&salt);
+                planned.video_key = planned.spec.video_key(&salt);
+                Ok(planned)
             })
             .collect()
     }
@@ -530,12 +541,7 @@ pub(crate) fn spread(bench: &mut Bench, planned: &[&Planned]) -> Result<()> {
         let seconds = spec.decision.rate.seconds(spec.decision.frames);
         let places = samples::places(seconds, SECONDS, TOTAL / files);
         for (place, at) in places.into_iter().enumerate() {
-            bench.cut(
-                &spec.source,
-                &format!("{}-{}", n + 1, place + 1),
-                at,
-                SECONDS,
-            )?;
+            bench.cut(spec, &format!("{}-{}", n + 1, place + 1), at, SECONDS)?;
         }
     }
     Ok(())

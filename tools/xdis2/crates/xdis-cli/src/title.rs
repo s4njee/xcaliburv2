@@ -193,6 +193,13 @@ pub(crate) fn describe(p: &Planned) -> String {
         parts[0].push(' ');
         parts[0].push_str(hdr.name());
     }
+    if let Some(crop) = &d.crop {
+        parts.push(format!(
+            "cropped to {}x{} from {}x{}",
+            crop.width, crop.height, d.width, d.height
+        ));
+    }
+    parts.extend(p.note.clone());
     for dropped in &d.dropped {
         parts.push(format!("drops {dropped}"));
     }
@@ -223,7 +230,7 @@ pub(crate) fn describe(p: &Planned) -> String {
         .map(|s| match &s.action {
             SubAction::Copy => format!("copy {}", s.codec.trim_start_matches("hdmv_")),
             SubAction::Ocr { language } => format!("OCR {language}"),
-        } + if s.look.is_some() { " to ASS" } else { "" })
+        } + if s.is_styled() { " to ASS" } else { "" })
         .collect();
     if !subs.is_empty() {
         parts.push(subs.join(" + "));

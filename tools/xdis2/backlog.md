@@ -495,10 +495,14 @@ would do before.
 
 **P2 · L.** Such files are refused today, or come out as they went in.
 
-**G21.1 Crop black bars.** P1 · M
+**G21.1 Crop black bars.** P1 · M · **built** 2026-12-23
 - AC: `crop = "auto"` looks at many places in the file, and `plan` shows the result. Changing formats within a film
-  are left alone.
+  are left alone. *Built:* it looks at 72 places and cuts nothing that any of them shows. `plan` says why bars stay.
+  A part in another format of less than 1/72 of the film can be missed.
 - AC: the crop is part of the chunk's key, and subtitles still sit in the right place.
+  *Built:* copied PGS tracks are moved. With a copied ASS or DVD track, whose places cannot be moved, the bars stay.
+- Tested with stand-in tools, and the black bar search and the join of a moved track with a real FFmpeg. Not tried on a
+  real film or player.
 
 **G21.2 HDR10.** P1 · L · **done 2026-12-15** (plan.md's "G11.1 status")
 - plan.md's G11.1. AC: the mastering data and light levels of the source are in every chunk and in the joined file.

@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
-use xdis_core::{AudioAction, Chunk, Spec, SubAction};
+use xdis_core::{AudioAction, Chunk, Spec, SubAction, SubTrack};
 
 use crate::layout::Layout;
 use crate::tools::ResolvedTools;
@@ -144,6 +144,14 @@ pub fn cut(
     c
 }
 
+/// The frame source passes the whole picture, so that a crop does not change what it is.
+pub fn crop_filter(crop: &xdis_core::Crop) -> String {
+    format!(
+        "crop={}:{}:{}:{}",
+        crop.width, crop.height, crop.left, crop.top
+    )
+}
+
 /// The frame source and the encoder of one chunk: `vspipe … | ffmpeg …`. FFmpeg's `-progress`
 /// goes to its stdout.
 pub fn encode(ctx: &Ctx, chunk: &Chunk, part: &Path) -> (Command, Command) {
@@ -191,10 +199,15 @@ pub fn encode(ctx: &Ctx, chunk: &Chunk, part: &Path) -> (Command, Command) {
         "-an",
         "-sn",
     ]);
+    let mut filters = Vec::new();
+    filters.extend(d.crop.as_ref().map(crop_filter));
     if d.hdr.is_some() {
         // A Y4M frame has a range and a matrix, and no primaries or transfer: the output options
         // below lose to the frames' "unknown", so the frames are tagged.
-        ff.args(["-vf", &setparams(&d.color_args)]);
+        filters.push(setparams(&d.color_args));
+    }
+    if !filters.is_empty() {
+        ff.args(["-vf", &filters.join(",")]);
     }
     ff.args([
         "-c:v",
@@ -640,7 +653,8 @@ pub fn mux(
             };
             c.args([format!("-disposition:s:{i}"), flags.to_string()]);
         } else if let Some(look) = &t.look {
-            c.args([format!("-c:s:{i}"), "ass".into()]);
+            let format = if t.is_pgs() { "copy" } else { "ass" };
+            c.args([format!("-c:s:{i}"), format.into()]);
             let language = look.language.as_deref().unwrap_or("und");
             c.args([format!("-metadata:s:s:{i}"), format!("language={language}")]);
             if let Some(title) = &t.title {
@@ -654,7 +668,7 @@ pub fn mux(
             c.args([format!("-disposition:s:{i}"), flags.to_string()]);
         }
     }
-    if d.subtitles.iter().any(|t| t.look.is_some()) {
+    if d.subtitles.iter().any(SubTrack::is_styled) {
         for (n, (name, _)) in crate::ass::FONTS.iter().enumerate() {
             let n = attached + n;
             c.arg("-attach").arg(ctx.layout.font(name));
@@ -683,7 +697,7 @@ pub fn mux(
 mod tests {
     use std::path::PathBuf;
 
-    use xdis_core::{AudioTrack, Decision, Rate, Settings, SourceId, SubTrack};
+    use xdis_core::{AudioTrack, Decision, Rate, Settings, SourceId};
 
     use super::*;
     use xdis_core::{Reuse, SubLook};
@@ -712,6 +726,7 @@ mod tests {
                 pix_fmt: "yuv420p10le".into(),
                 width: 1920,
                 height: 1080,
+                crop: None,
                 color_args: vec!["-color_range".into(), "tv".into()],
                 hdr: None,
                 dropped: Vec::new(),

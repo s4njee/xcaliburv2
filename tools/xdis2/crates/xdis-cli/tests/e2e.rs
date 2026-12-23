@@ -3752,6 +3752,58 @@ fn a_title_is_estimated_and_aimed_at_a_score() {
     assert_eq!(small.arg(&library).output().unwrap().status.code(), Some(2));
 }
 
+/// G21.1: bars that are there all through the file go, and copied picture subtitles move with the
+/// picture. Without the setting nothing changes.
+#[test]
+fn black_bars_are_cropped() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let source = root.join("library").join(EPISODE);
+    let text = std::fs::read_to_string(&source).unwrap();
+    let mut media: Value = serde_json::from_str(&text).unwrap();
+    media["streams"][0]["test_picture"] = serde_json::json!([1920, 800, 0, 140]);
+    std::fs::write(&source, media.to_string()).unwrap();
+    let config = root.join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(
+        "\n[profile.cropped]\nvideo = { chunk_seconds = 5, crop = \"auto\" }\n\
+         subtitles = { mode = \"copy\" }\n",
+    );
+    std::fs::write(config, text).unwrap();
+    let title = |command: &[&str], profile: &str| {
+        let mut command = f.command(command);
+        command
+            .args(["-p", profile, "-o"])
+            .arg(root.join("cropped"));
+        let done = command.arg(root.join("library")).output().unwrap();
+        assert_eq!(done.status.code(), Some(0), "{}", err(&done));
+        String::from_utf8(done.stdout).unwrap()
+    };
+    let told = title(&["plan"], "cropped");
+    assert!(
+        told.contains("cropped to 1920x800 from 1920x1080"),
+        "{told}"
+    );
+    assert!(!title(&["plan"], "test").contains("cropped to"));
+
+    let _daemon = f.daemon();
+    title(&["job", "add"], "cropped");
+    let ran = f.command(&["job", "run", "2"]).output().unwrap();
+    assert_eq!(
+        ran.status.code(),
+        Some(0),
+        "{}{}",
+        err(&ran),
+        f.diagnostics()
+    );
+    let made = std::fs::read_dir(root.join("cropped")).unwrap();
+    let made: Vec<_> = made.map(|entry| entry.unwrap().path()).collect();
+    let made: Value = serde_json::from_slice(&std::fs::read(&made[0]).unwrap()).unwrap();
+    assert_eq!(made["streams"][0]["height"], 800);
+    assert_eq!(made["streams"][2]["codec_name"], "hdmv_pgs_subtitle");
+    assert_eq!(made["streams"][2]["tags"]["title"], "SDH");
+}
+
 /// G25.4: a limit in hosts.toml slows a source on its way to a worker, and lifting it counts for
 /// the copy that runs. At 64 KiB a second this one would need more than a minute.
 #[test]

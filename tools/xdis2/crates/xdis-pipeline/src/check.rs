@@ -196,6 +196,14 @@ pub fn check_mux(spec: &Spec, out: &Probe, source: &Probe) -> Result<(), String>
             {
                 problems.push(format!("frame rate {:?}, not {}", v.avg_frame_rate, d.rate));
             }
+            if let Some(crop) = &d.crop
+                && (v.width, v.height) != (Some(crop.width), Some(crop.height))
+            {
+                problems.push(format!(
+                    "a picture of {:?} by {:?}, not cropped to {} by {}",
+                    v.width, v.height, crop.width, crop.height
+                ));
+            }
             check_hdr(spec, v, &mut problems);
         }
         _ => problems.push(format!("{} video streams", video.len())),
@@ -208,7 +216,7 @@ pub fn check_mux(spec: &Spec, out: &Probe, source: &Probe) -> Result<(), String>
         problems.push(format!("{subs} subtitle tracks, not {}", d.subtitles.len()));
     }
     for (track, want) in out.of("subtitle").iter().zip(&d.subtitles) {
-        if want.look.is_some() && track.codec_name.as_deref() != Some("ass") {
+        if want.is_styled() && track.codec_name.as_deref() != Some("ass") {
             problems.push(format!(
                 "subtitle track {} as {:?}, not ASS",
                 want.ordinal, track.codec_name

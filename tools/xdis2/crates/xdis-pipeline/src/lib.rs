@@ -9,6 +9,7 @@
 pub mod ass;
 pub mod check;
 pub mod commands;
+pub mod crop;
 pub mod cues;
 pub mod files;
 pub mod layout;

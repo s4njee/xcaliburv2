@@ -83,6 +83,7 @@ pub(crate) fn show(env: &Env, id: i64, json: bool) -> Result<i32> {
         crate::title::describe(&xdis_pipeline::Planned {
             spec: s.clone(),
             identity: job.identity.clone(),
+            note: None,
             video_key: job.video_key.clone()
         })
     );

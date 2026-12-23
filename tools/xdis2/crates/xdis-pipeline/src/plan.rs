@@ -39,6 +39,8 @@ pub struct Planned {
     pub spec: Spec,
     pub identity: String,
     pub video_key: String,
+    /// What the owner should know of the choice.
+    pub note: Option<String>,
 }
 
 fn utf8(p: &Path, what: &str) -> Result<(), PlanError> {
@@ -113,6 +115,15 @@ pub fn plan_file(
     let (probe, timing) = probe_source(tools, t.probe_cache, &source, id)?;
     let mut decision = decide(&probe, timing.frames, t.settings)?;
     decision.assume_rate = timing.assume_rate;
+    let mut note = None;
+    if t.settings.video.crop == xdis_core::settings::BlackBars::Auto {
+        let subtitles = probe.of("subtitle");
+        let looks: Vec<_> = subtitles
+            .into_iter()
+            .map(xdis_core::decide::sub_look)
+            .collect();
+        note = crate::crop::apply(tools, t.probe_cache, &source, id, &mut decision, &looks)?;
+    }
     let sample = crate::files::source_sample(&source)
         .map_err(|error| PlanError::Io(format!("{}: {error}", source.display())))?;
     let current = std::fs::metadata(&source)
@@ -147,6 +158,7 @@ pub fn plan_file(
     Ok(Planned {
         identity: spec.identity(&salt),
         video_key: spec.video_key(&salt),
+        note,
         spec,
     })
 }

@@ -220,6 +220,7 @@ audio = { tracks = [0] }
 |---|---|
 | **Video** | AV1 at constant quality, 8 or 10 bit, with any SVT-AV1 option, film grain included |
 | **Interlaced sources** | QTGMC, at the full field rate |
+| **Black bars** | Cropped with `crop = "auto"`, when they are the same all through the file. Copied Blu-ray subtitles move with the picture |
 | **HDR** | HDR10 and HLG kept in 10 bits, with their mastering display and light levels |
 | **Audio** | Opus, or copied. All tracks or the ones you choose |
 | **Subtitles** | Copied, or Blu-ray pictures read as text |
@@ -230,7 +231,7 @@ audio = { tracks = [0] }
 - **Variable frame rates.** Such files are refused.
 - **Dolby Vision and HDR10+.** HDR10 and HLG are kept, with their mastering data. A Dolby Vision file is encoded as its
   HDR10 (or HLG) base layer, and its dynamic metadata is dropped; `xdis2 plan` says so. Profile 5 is refused.
-- **Cropping, resizing, denoising and burned-in subtitles.**
+- **Resizing, denoising and burned-in subtitles.**
 - **Any codec but AV1, or any encoder on a graphics card.**
 - **Workers on macOS or Windows itself.** Linux under WSL2 works. All machines need the same type of CPU.
 - **A target file size.** Quality is constant, and the size follows from it.

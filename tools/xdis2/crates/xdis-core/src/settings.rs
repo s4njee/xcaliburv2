@@ -67,6 +67,16 @@ pub enum Deinterlace {
     Auto,
 }
 
+/// What becomes of black bars around the picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlackBars {
+    #[default]
+    None,
+    /// They go, if they are the same all through the file.
+    Auto,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PixelFormat {
@@ -88,6 +98,8 @@ impl PixelFormat {
 pub struct Video {
     pub schedule: Schedule,
     pub deinterlace: Deinterlace,
+    #[serde(skip_serializing_if = "is_default")]
+    pub crop: BlackBars,
     pub crf: u8,
     pub preset: i8,
     pub lp: u8,
@@ -109,6 +121,7 @@ impl Default for Video {
         Video {
             schedule: Schedule::Chunks,
             deinterlace: Deinterlace::Auto,
+            crop: BlackBars::None,
             crf: 23,
             preset: 4,
             lp: 3,

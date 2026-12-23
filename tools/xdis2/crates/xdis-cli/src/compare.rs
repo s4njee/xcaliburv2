@@ -172,7 +172,7 @@ pub(crate) fn run(env: &Env, args: &Args) -> Result<i32> {
             "xdis2: {kind}: {}",
             xdis_pipeline::cues::stamp((at * 1000.0) as i64, '.')
         );
-        bench.cut(&source, &format!("{}-{kind}", n + 1), *at, seconds)?;
+        bench.cut(&plan.spec, &format!("{}-{kind}", n + 1), *at, seconds)?;
     }
     let settings: Vec<_> = variants.iter().map(|v| v.settings.clone()).collect();
     let tried = bench.encode(&settings)?;

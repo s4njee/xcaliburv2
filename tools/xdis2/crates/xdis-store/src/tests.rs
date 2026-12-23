@@ -28,6 +28,7 @@ pub(crate) fn spec(output: &str) -> Spec {
             pix_fmt: "yuv420p".into(),
             width: 64,
             height: 48,
+            crop: None,
             color_args: vec![],
             hdr: None,
             dropped: Vec::new(),

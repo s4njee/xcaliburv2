@@ -72,7 +72,7 @@ pub struct SubTrack {
     /// The published title of an OCRed track. `None`: the source's, marked as OCR.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// It is made into ASS with a look of its own.
+    /// It is made into ASS with a look of its own, or its pictures are moved for a crop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<SubLook>,
     /// Lines that the user has put right. They are added when the track is about to be read, and
@@ -100,6 +100,27 @@ pub struct SubLook {
     pub flags: String,
 }
 
+impl SubTrack {
+    /// It is copied as pictures, whose places are pixels of the whole picture.
+    pub fn is_pgs(&self) -> bool {
+        self.action == SubAction::Copy && self.codec == "hdmv_pgs_subtitle"
+    }
+
+    /// It is made into ASS.
+    pub fn is_styled(&self) -> bool {
+        self.look.is_some() && !self.is_pgs()
+    }
+}
+
+/// The part of the picture that is encoded, in the source's pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Crop {
+    pub width: u32,
+    pub height: u32,
+    pub left: u32,
+    pub top: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Decision {
     /// The video stream's absolute index in the source.
@@ -114,8 +135,11 @@ pub struct Decision {
     pub rate: Rate,
     pub frames: u64,
     pub pix_fmt: String,
+    /// The source's, before a crop.
     pub width: u32,
     pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Crop>,
     pub color_args: Vec<String>,
     /// A PQ or HLG source: what the encoder is told and every result is checked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -548,16 +572,7 @@ pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decisi
                         && codec != "ass"
                         && codec != "ssa"
                         && roboto_writes(s.language()))
-                    .then(|| SubLook {
-                        language: s.language().map(str::to_owned),
-                        flags: s
-                            .disposition
-                            .iter()
-                            .filter(|(_, on)| **on != 0)
-                            .map(|(flag, _)| flag.as_str())
-                            .collect::<Vec<_>>()
-                            .join("+"),
-                    });
+                    .then(|| sub_look(s));
                     Ok(SubTrack {
                         ordinal,
                         codec,
@@ -597,6 +612,7 @@ pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decisi
         pix_fmt,
         width: video.width.unwrap_or(0),
         height: video.height.unwrap_or(0),
+        crop: None,
         color_args,
         hdr,
         dropped,
@@ -604,6 +620,20 @@ pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decisi
         subtitles,
         chunks,
     })
+}
+
+/// What a track that is made anew takes over from the source's.
+pub fn sub_look(stream: &Stream) -> SubLook {
+    SubLook {
+        language: stream.language().map(str::to_owned),
+        flags: stream
+            .disposition
+            .iter()
+            .filter(|(_, on)| **on != 0)
+            .map(|(flag, _)| flag.as_str())
+            .collect::<Vec<_>>()
+            .join("+"),
+    }
 }
 
 /// The HDR the output keeps, and the dynamic metadata it drops. The frame source (BestSource

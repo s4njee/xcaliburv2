@@ -98,6 +98,7 @@ pub(crate) fn run(env: &Env, command: Command) -> Result<i32> {
             spec,
             // The old job has this one until its file is replaced.
             identity: xdis_store::redo_identity(&job.identity, job.id),
+            note: None,
             video_key: job.video_key,
         });
         earlier.push(Earlier::Replaced(old));
