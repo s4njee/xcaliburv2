@@ -23,12 +23,20 @@ _xs() {
 
     case "${cmd}" in
         xs)
-            opts="-a -n -j -z -e -s -x -k -c -d -o -i --archive --dry-run --safe-links --inplace --no-clone --reconnect --memory --no-atomic --jobs --compress --no-auto-compress --direct --rsh --rsync-path --progress --install --upgrade --force --insecure-mirror --receiver-sandbox --no-fallback --require-same-version --require-version --require-pq --lanes --write-devices --force-device --no-verify --server --browse --download --split --max-connection-per-server --max-concurrent-downloads --min-split-size --continue --allow-overwrite --dir --out --input-file --checksum --max-tries --retry-wait --timeout --connect-timeout --header --user-agent --referer"
+            opts="-a -n -j -z -e -s -x -k -c -d -o -i --archive --dry-run --safe-links --inplace --no-clone --plan --apply --reconnect --memory --no-atomic --jobs --compress --no-auto-compress --direct --rsh --rsync-path --progress --install --upgrade --force --insecure-mirror --receiver-sandbox --no-fallback --require-same-version --require-version --require-pq --lanes --write-devices --force-device --no-verify --server --browse --download --split --max-connection-per-server --max-concurrent-downloads --min-split-size --continue --allow-overwrite --dir --out --input-file --checksum --max-tries --retry-wait --timeout --connect-timeout --header --user-agent --referer"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --plan)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --apply)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --reconnect)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0

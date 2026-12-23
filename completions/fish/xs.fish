@@ -1,3 +1,5 @@
+complete -c xs -l plan -d 'save what the copy would do in FILE, and change nothing else' -r
+complete -c xs -l apply -d 'do what the plan in FILE says, unless either side changed since' -r
 complete -c xs -l reconnect -d 'when the connection of a remote copy is lost, connect again and go on, giving up after N failures in a row (default 12)' -r
 complete -c xs -l memory -d 'keep each end\'s buffers within SIZE, at least 32M (default: up to 128M, less when memory is short)' -r
 complete -c xs -s j -l jobs -d 'worker threads or connections per download (default 4)' -r

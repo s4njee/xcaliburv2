@@ -1001,6 +1001,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 cli.require_version = Some(RequiredVersion::commit(&text(&value))?);
                 continue;
             }
+            // `plan::run` takes these from a command line before it is parsed.
+            if name == "plan" || name == "apply" {
+                return Err(format!("--{name} works only on a command line of its own"));
+            }
             if name == "max-delete" || name == "modify-window" {
                 let value = match inline {
                     Some(value) => value,

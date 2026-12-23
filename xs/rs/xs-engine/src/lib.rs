@@ -41,6 +41,7 @@ mod logfile;
 mod memory;
 mod output;
 mod parallel;
+mod plan;
 mod perms;
 mod progress;
 mod protocol;
@@ -2651,6 +2652,12 @@ pub fn main() {
         transport::finish();
         std::process::exit(code);
     }
+    if !server_mode {
+        if let Some(code) = plan::run(&args) {
+            transport::finish();
+            std::process::exit(code);
+        }
+    }
     let parsed = cli::parse(args.clone());
     if sandbox_requested && parsed.as_ref().is_ok_and(|cli| cli.receiver_sandbox.is_none()) {
         signals::install(server_mode);
@@ -2834,6 +2841,8 @@ usage: xs [options] SRC... DEST
       --inplace             update existing regular files in place, preserving hardlinks
       --no-clone            write a local copy's bytes anew, instead of sharing large
                             files' storage where the filesystem can clone them
+      --plan=FILE           save what the copy would do in FILE, and change nothing else
+      --apply=FILE          do what the plan in FILE says, unless either side changed since
       --reconnect[=N]       when the connection of a remote copy is lost, connect again and
                             go on, giving up after N failures in a row (default 12)
       --memory=SIZE         keep each end's buffers within SIZE, at least 32M
@@ -2918,6 +2927,8 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(None, "safe-links", "skip symlinks whose targets leave the transfer root"),
     x_docs::Opt::flag(None, "inplace", "update existing regular files in place, preserving hardlinks"),
     x_docs::Opt::flag(None, "no-clone", "write a local copy's bytes anew, instead of sharing large files' storage where the filesystem can clone them"),
+    x_docs::Opt::value(None, "plan", "FILE", "save what the copy would do in FILE, and change nothing else"),
+    x_docs::Opt::value(None, "apply", "FILE", "do what the plan in FILE says, unless either side changed since"),
     x_docs::Opt {
         short: None,
         long: Some("reconnect"),

@@ -13,6 +13,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use crate::cli::{self, Cli, RemoteSpec};
+use crate::plan::take;
 use crate::remote::{self, shell_quote};
 use crate::watch::Runner;
 
@@ -60,6 +61,9 @@ pub fn run(args: &[OsString]) -> i32 {
         Some("versions") => look("versions", &args[1..]),
         Some("restore") => restore(&args[1..]),
         Some("prune") => prune(&args[1..]),
+        _ if ["--plan", "--apply"].iter().any(|name| take(&mut args.to_vec(), name).is_ok_and(|value| value.is_some())) => {
+            Err(usage("backup does not work with --plan or --apply: -n shows what it would copy"))
+        }
         _ => make(args),
     };
     match result {
@@ -83,24 +87,6 @@ fn parse(args: &[OsString]) -> Result<Cli, Failure> {
         }
     }
     Ok(parsed)
-}
-
-/// Take `--name=VALUE` or `--name VALUE` out of `args`.
-fn take(args: &mut Vec<OsString>, name: &str) -> Result<Option<OsString>, Failure> {
-    let end = args.iter().position(|arg| arg == "--").unwrap_or(args.len());
-    let inline = format!("{name}=");
-    let Some(at) = args[..end].iter().position(|arg| arg == name || arg.as_bytes().starts_with(inline.as_bytes())) else {
-        return Ok(None);
-    };
-    let arg = args.remove(at);
-    if let Some(value) = arg.as_bytes().strip_prefix(inline.as_bytes()) {
-        return Ok(Some(OsStr::from_bytes(value).to_owned()));
-    }
-    if at < args.len() {
-        Ok(Some(args.remove(at)))
-    } else {
-        Err(usage(format!("{name} needs a value")))
-    }
 }
 
 fn text(value: OsString) -> Result<String, Failure> {
