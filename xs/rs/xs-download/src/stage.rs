@@ -13,6 +13,7 @@ use crate::pieces::covers;
 
 /// The XXH3-128 of a staged prefix, as the C library's `XXH3_128bits` gives it, so stage files
 /// written before this crate existed still resume.
+#[derive(Clone)]
 pub(crate) struct PrefixHash(Xxh3Default);
 
 impl PrefixHash {

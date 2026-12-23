@@ -60,6 +60,8 @@ struct State {
     requests: Mutex<Vec<String>>,
     /// Each request's path and `Authorization` header.
     tokens: Mutex<Vec<(String, Option<String>)>>,
+    /// First and last byte of every range asked for.
+    ranges: Mutex<Vec<(usize, usize)>>,
     sent: AtomicU64,
     open: Mutex<Vec<Arc<TcpStream>>>,
     most_open: AtomicUsize,
@@ -82,6 +84,7 @@ impl Server {
             plan: Box::new(plan),
             requests: Mutex::default(),
             tokens: Mutex::default(),
+            ranges: Mutex::default(),
             sent: AtomicU64::new(0),
             open: Mutex::default(),
             most_open: AtomicUsize::new(0),
@@ -224,6 +227,7 @@ fn serve(mut connection: &TcpStream, state: &State) -> std::io::Result<()> {
     let size = reply.claim.unwrap_or(state.bytes.len() as u64);
     let body = match range.filter(|_| reply.ranges) {
         Some((first, last)) => {
+            state.ranges.lock().unwrap().push((first, last));
             write!(
                 connection,
                 "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {first}-{last}/{size}\r\nContent-Length: {}\r\n{head}\r\n",
@@ -944,13 +948,18 @@ fn a_killed_download_continues() {
     // What was saved is still there.
     assert!(row.done >= 16 * MIB as u64, "{row:?}");
     std::thread::sleep(Duration::from_millis(200));
-    let before = server.sent();
+    let before = server.state.ranges.lock().unwrap().len();
     setup.queue.resume(id).unwrap();
     server.assert_whole(&setup.done(id).path());
-    let again = server.sent() - before;
-    // It didn't start over. Not to the byte: a stream that another takes work from is cut off with
-    // some of what the server sent still on its way.
-    assert!(again <= SIZE as u64 - row.done / 2, "{again} for {row:?}");
+    // It asked only for what was missing. What the server sent would say less: a stream that another
+    // takes work from is cut off with some of it still on its way. The probe asks for one byte.
+    let ranges = server.state.ranges.lock().unwrap()[before..].to_vec();
+    let mut asked = vec![false; SIZE];
+    for &(first, last) in ranges.iter().filter(|range| **range != (0, 0)) {
+        asked[first..=last].fill(true);
+    }
+    let asked = asked.iter().filter(|asked| **asked).count() as u64;
+    assert_eq!(asked, SIZE as u64 - row.done, "{ranges:?} for {row:?}");
     assert_eq!(setup.names(), ["big.iso"]);
 }
 

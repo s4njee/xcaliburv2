@@ -225,9 +225,13 @@ fn the_rust_server_refuses_a_malformed_io_configuration_before_creating_the_dest
     let mut server = open_server(feature::CORE | feature::IO_CONTROL, &root);
     assert_eq!(next(&mut server).kind, frame_type::HELLO);
     for payload in [vec![0u8; 21], vec![0x80], vec![0, 0, 0], vec![0u8; 1]] {
-        write_frame(&mut server.input, frame_type::IO_CONFIG, &payload).unwrap();
+        // Only the first is read. The server may have refused it and ended before the last is sent.
+        match write_frame(&mut server.input, frame_type::IO_CONFIG, &payload) {
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => break,
+            sent => sent.unwrap(),
+        }
     }
-    // Only the first is read; it must be refused before the destination appears.
+    // It must be refused before the destination appears.
     let frame = next(&mut server);
     assert_eq!(frame.kind, frame_type::MSG);
     let message = Message::decode(&frame.payload).unwrap();

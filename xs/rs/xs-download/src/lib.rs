@@ -739,6 +739,8 @@ impl Job<'_> {
             stream.set(StreamState::Receiving);
             piece.receiving();
             let mut reader = res.into_body().into_reader();
+            // Where the last read before the end began, and the hash up to there.
+            let mut before_end = None;
             let result = (|| {
                 while pos < asked {
                     let want = (asked - pos).min(buf.len() as u64) as usize;
@@ -751,6 +753,9 @@ impl Job<'_> {
                         break;
                     }
                     stage.payload.write_all_at(&buf[..n], first + pos)?;
+                    if pos + n as u64 == asked {
+                        before_end = Some((pos, sum.clone()));
+                    }
                     sum.update(&buf[..n]);
                     pos += n as u64;
                     progress.add(stream, n as u64);
@@ -771,6 +776,15 @@ impl Job<'_> {
                 Err(Failure::Retry(..) | Failure::Paused) if pos == len && len < asked => Ok(()),
                 result => result,
             };
+            // The end isn't trusted until the server has sent nothing after it. Stopped before
+            // that, only the last read is fetched again, not all since the last checkpoint.
+            if entity.checkpoint_safe && matches!(result, Err(Failure::Retry(..) | Failure::Paused | Failure::Interrupted)) {
+                if let Some((at, before)) = before_end {
+                    progress.take_back(stream, pos - at);
+                    (pos, sum) = (at, before);
+                    piece.hold(pos);
+                }
+            }
             if entity.checkpoint_safe
                 && (result.is_ok()
                     || matches!(result, Err(Failure::Retry(_, _) | Failure::Paused | Failure::Interrupted) if pos < asked))
