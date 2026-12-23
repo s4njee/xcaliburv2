@@ -210,6 +210,56 @@ mod tests {
         assert!(!view.read_with(cx, |v, _| v.current.changed));
     }
 
+    /// §5.6: zooming in and out grows and shrinks, and what a scan adds fades in.
+    #[gpui::test]
+    fn the_map_moves_from_one_view_to_the_next(cx: &mut TestAppContext) {
+        use super::super::{Change, model};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("sub/deep")).unwrap();
+        std::fs::write(root.join("sub/deep/a.mkv"), vec![1; 50_000]).unwrap();
+        std::fs::write(root.join("b.txt"), vec![1; 50_000]).unwrap();
+        let (view, cx) = view(&root, cx);
+        cx.run_until_parked();
+        let tile = |v: &super::super::DiskUsageView, name: &str| {
+            let s = v.snapshot.as_ref().unwrap();
+            s.tiles[s.tile_for(&root.join(name)).unwrap()].rect
+        };
+        view.update(cx, |v, cx| {
+            v.end_anim();
+            let sub = tile(v, "sub");
+            v.zoom_in(root.join("sub"), cx);
+            assert_eq!(v.anim.as_ref().unwrap().change, Change::In(sub));
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            v.zoom_out(cx);
+            assert_eq!(v.zoomed_out_of.as_deref(), Some(&*root.join("sub")));
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            let sub = tile(v, "sub");
+            assert_eq!(v.anim.as_ref().unwrap().change, Change::Out(sub));
+            assert_eq!(v.zoomed_out_of, None);
+            v.end_anim();
+            // The same view again, while a scan runs and after it.
+            let again = |v: &super::super::DiskUsageView, tree| {
+                model::build(tree, &v.request.lock().unwrap().clone())
+            };
+            let tree = v.tree.clone().unwrap();
+            let snap = again(v, &tree);
+            v.set_snapshot(snap, cx);
+            assert!(v.anim.is_none());
+            v.tree = None;
+            let snap = again(v, &tree);
+            v.set_snapshot(snap, cx);
+            assert_eq!(v.anim.as_ref().unwrap().change, Change::Fade);
+            let retired = v.retired.len();
+            v.end_anim();
+            assert_eq!(v.retired.len(), retired + 1, "the old image goes once");
+        });
+    }
+
     #[gpui::test]
     fn the_map_and_the_legend_have_keys(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();

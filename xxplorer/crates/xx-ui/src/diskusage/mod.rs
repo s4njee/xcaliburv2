@@ -80,21 +80,49 @@ fn hsla(rgb_bytes: [u8; 3]) -> Hsla {
         .into()
 }
 
-/// A zoom in under way (§5.6): the old image, scaled so the tile zoomed into grows to fill the
-/// map, until the time is up.
-struct ZoomAnim {
+/// A change of the map under way (§5.6): an image that is painted until the time is up.
+struct MapAnim {
     image: Arc<RenderImage>,
-    from: xx_du::treemap::Rect,
+    change: Change,
     start: std::time::Instant,
     ms: f32,
 }
 
-impl ZoomAnim {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    /// The old map, scaled so the tile zoomed into grows to fill the map.
+    In(xx_du::treemap::Rect),
+    /// The new map, scaled so the folder zoomed out of shrinks from the whole map to its tile.
+    Out(xx_du::treemap::Rect),
+    /// The old map, fading away over the new one, which came from the scan.
+    Fade,
+}
+
+impl MapAnim {
+    fn new(image: Arc<RenderImage>, change: Change, ms: f32) -> Self {
+        Self {
+            image,
+            change,
+            start: std::time::Instant::now(),
+            ms,
+        }
+    }
+
     /// 0–1, eased out.
     fn progress(&self) -> f32 {
         let t = (self.start.elapsed().as_secs_f32() * 1000. / self.ms.max(1.)).min(1.);
         1. - (1. - t) * (1. - t)
     }
+}
+
+/// Where an image of a `w` by `h` map goes so that its `tile` fills `part` of the way from its
+/// own place (0) to the whole map (1): x, y, width, height.
+fn zoomed(tile: xx_du::treemap::Rect, part: f64, w: f64, h: f64) -> (f64, f64, f64, f64) {
+    let lerp = |a: f64, b: f64| a + (b - a) * part;
+    let kx = lerp(tile.w, w) / tile.w.max(1.);
+    let ky = lerp(tile.h, h) / tile.h.max(1.);
+    let (x, y) = (lerp(tile.x, 0.), lerp(tile.y, 0.));
+    (x - tile.x * kx, y - tile.y * ky, w * kx, h * ky)
 }
 
 actions!(
@@ -242,7 +270,9 @@ pub struct DiskUsageView {
     last_wheel: Option<std::time::Instant>,
     /// When the scan started, until the first map is in (§11's 100 ms budget, logged).
     started: Option<std::time::Instant>,
-    anim: Option<ZoomAnim>,
+    anim: Option<MapAnim>,
+    /// The folder zoomed out of, until the map with it in arrives.
+    zoomed_out_of: Option<PathBuf>,
     /// Paths skipped by "Skip in this session's scans" (globs), and `--exclude`s.
     session_excludes: Vec<String>,
     overrides: Overrides,
@@ -364,6 +394,7 @@ impl DiskUsageView {
             last_wheel: None,
             started: None,
             anim: None,
+            zoomed_out_of: None,
             session_excludes: overrides.exclude.clone(),
             overrides,
             menu: None,
@@ -561,10 +592,52 @@ impl DiskUsageView {
         cx.notify();
     }
 
+    /// Start `anim`, letting the image of one still under way go.
+    fn animate(&mut self, anim: MapAnim) {
+        self.end_anim();
+        self.anim = Some(anim);
+    }
+
+    fn end_anim(&mut self) {
+        if let Some(old) = self.anim.take()
+            && !(self.snapshot.as_ref())
+                .and_then(|s| s.image.as_ref())
+                .is_some_and(|shown| Arc::ptr_eq(shown, &old.image))
+        {
+            self.retired.push(old.image);
+        }
+    }
+
+    /// How the map changes from the one shown to `snap` (§5.6).
+    fn change_to(&mut self, snap: &Snapshot, cx: &Context<Self>) -> Option<MapAnim> {
+        let new = snap.image.as_ref()?;
+        if let Some(folder) = self.zoomed_out_of.clone()
+            && folder.starts_with(&snap.zoom)
+            && folder != snap.zoom
+        {
+            self.zoomed_out_of = None;
+            let tile = snap.tile_for(&folder).filter(|tile| *tile > 0)?;
+            let ms = crate::plasma::animation_ms(150., cx);
+            let change = Change::Out(snap.tiles[tile].rect);
+            return (ms > 0.).then(|| MapAnim::new(new.clone(), change, ms));
+        }
+        // Only what the scan adds fades: anything else was asked for and shows at once.
+        let shown = self.snapshot.as_ref()?;
+        let old = shown.image.as_ref()?;
+        if self.tree.is_some() || self.anim.is_some() || shown.request != snap.request {
+            return None;
+        }
+        let ms = crate::plasma::animation_ms(120., cx);
+        (ms > 0.).then(|| MapAnim::new(old.clone(), Change::Fade, ms))
+    }
+
     fn set_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
+        if let Some(anim) = self.change_to(&snap, cx) {
+            self.animate(anim);
+        }
         if let Some(old) = self.snapshot.take()
             && let Some(img) = old.image
-            // The zoom animation still paints it; it's let go when the animation ends.
+            // The animation still paints it; it's let go when the animation ends.
             && !self
                 .anim
                 .as_ref()
@@ -646,12 +719,18 @@ impl DiskUsageView {
         if !path.starts_with(&self.root) {
             return;
         }
+        let shown = self.zoom();
+        self.zoomed_out_of = (shown != path && shown.starts_with(&path)).then_some(shown);
         self.want(|r| r.zoom = path, cx);
         self.watch_shown(cx);
     }
 
     fn zoom_in(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.forward.clear();
+        self.grow_into(path, cx);
+    }
+
+    fn grow_into(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         // Animate from the folder's tile to the whole map (§5.6), unless Plasma's animation
         // speed is "Instant" (reduced motion).
         let ms = crate::plasma::animation_ms(150., cx);
@@ -660,17 +739,8 @@ impl DiskUsageView {
             && let (Some(image), Some(i)) = (s.image.clone(), s.tile_for(&path))
             && i > 0
         {
-            if let Some(old) = self.anim.take()
-                && !s.image.as_ref().is_some_and(|c| Arc::ptr_eq(c, &old.image))
-            {
-                self.retired.push(old.image);
-            }
-            self.anim = Some(ZoomAnim {
-                image,
-                from: s.tiles[i].rect,
-                start: std::time::Instant::now(),
-                ms,
-            });
+            let tile = s.tiles[i].rect;
+            self.animate(MapAnim::new(image, Change::In(tile), ms));
         }
         self.zoom_to(path, cx);
     }
@@ -698,7 +768,7 @@ impl DiskUsageView {
 
     fn zoom_forward(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.forward.pop() {
-            self.zoom_to(path, cx);
+            self.grow_into(path, cx);
         }
     }
 
@@ -997,17 +1067,9 @@ impl DiskUsageView {
         let want = self.request.lock().unwrap().size;
         let scale = window.scale_factor();
         let origin = self.map_origin.clone();
-        // The zoom animation, once over, lets its image go.
+        // The animation, once over, lets its image go.
         if self.anim.as_ref().is_some_and(|a| a.progress() >= 1.) {
-            let a = self.anim.take().unwrap();
-            if !self
-                .snapshot
-                .as_ref()
-                .and_then(|s| s.image.as_ref())
-                .is_some_and(|c| Arc::ptr_eq(c, &a.image))
-            {
-                self.retired.push(a.image);
-            }
+            self.end_anim();
         }
         // A theme change re-colours the map.
         let style = map_style(cx);
@@ -1024,8 +1086,18 @@ impl DiskUsageView {
         let anim = self
             .anim
             .as_ref()
-            .map(|a| (a.image.clone(), a.from, a.progress()));
-        let animating = anim.is_some();
+            .map(|a| (a.image.clone(), a.change, a.progress()));
+        // GPUI paints an image with the opacity of the element it is painted in.
+        let fading = match &anim {
+            Some((old, Change::Fade, t)) => Some((old.clone(), 1. - t)),
+            _ => None,
+        };
+        let zooming = anim.and_then(|(image, change, t)| match change {
+            Change::In(tile) => Some((image, tile, t)),
+            Change::Out(tile) => Some((image, tile, 1. - t)),
+            Change::Fade => None,
+        });
+        let animating = zooming.is_some();
         let retired = std::mem::take(&mut self.retired);
         let rect_of = |s: &Snapshot, i: usize| s.tiles.get(i).map(|t| t.rect);
         let hover = self
@@ -1055,29 +1127,12 @@ impl DiskUsageView {
                 for old in retired {
                     let _ = window.drop_image(old);
                 }
-                if let Some((img, from, t)) = anim {
-                    // Scale the old map so the zoomed tile grows from its place to the whole
-                    // map: tile rect R(t) = lerp(from, full, t); the image follows it.
-                    let (w, h) = (
-                        f64::from(f32::from(bounds.size.width)),
-                        f64::from(f32::from(bounds.size.height)),
-                    );
-                    let t = f64::from(t);
-                    let lerp = |a: f64, b: f64| a + (b - a) * t;
-                    let (rx, ry, rw, rh) = (
-                        lerp(from.x, 0.),
-                        lerp(from.y, 0.),
-                        lerp(from.w, w),
-                        lerp(from.h, h),
-                    );
-                    let (kx, ky) = (rw / from.w.max(1.), rh / from.h.max(1.));
+                if let Some((img, tile, part)) = zooming {
+                    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                    let (x, y, w, h) = zoomed(tile, f64::from(part), f64::from(w), f64::from(h));
                     let image_bounds = Bounds::new(
-                        bounds.origin
-                            + point(
-                                gpui::px((rx - from.x * kx) as f32),
-                                gpui::px((ry - from.y * ky) as f32),
-                            ),
-                        size(gpui::px((w * kx) as f32), gpui::px((h * ky) as f32)),
+                        bounds.origin + point(gpui::px(x as f32), gpui::px(y as f32)),
+                        size(gpui::px(w as f32), gpui::px(h as f32)),
                     );
                     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                         let _ = window.paint_image(
@@ -1118,6 +1173,20 @@ impl DiskUsageView {
             },
         )
         .size_full();
+        let fade = fading.map(|(old, opacity)| {
+            let old = canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let _ = window.paint_image(bounds, bounds, Corners::default(), old, 0, false);
+                    window.request_animation_frame();
+                },
+            );
+            div()
+                .absolute()
+                .inset_0()
+                .opacity(opacity)
+                .child(old.size_full())
+        });
         let tooltip = if animating {
             None
         } else {
@@ -1244,6 +1313,7 @@ impl DiskUsageView {
                 }
             }))
             .child(map)
+            .children(fade)
             .children(headers)
             // Over the picture, which would hide a shadow.
             .when(
@@ -2203,6 +2273,22 @@ mod tests {
         assert_eq!(at(5 * 7 * 86_400 + 5), "5 weeks ago");
         assert_eq!(at(200 * 86_400), "6 months ago");
         assert_eq!(at(3 * 365 * 86_400 + 5), "3 years ago");
+    }
+
+    #[test]
+    fn a_zoomed_tile_goes_from_its_place_to_the_whole_map() {
+        let tile = xx_du::treemap::Rect {
+            x: 50.,
+            y: 20.,
+            w: 25.,
+            h: 40.,
+        };
+        assert_eq!(super::zoomed(tile, 0., 100., 80.), (0., 0., 100., 80.));
+        // Then the tile's corner is the map's, and it is as large.
+        assert_eq!(
+            super::zoomed(tile, 1., 100., 80.),
+            (-200., -40., 400., 160.)
+        );
     }
 
     #[test]

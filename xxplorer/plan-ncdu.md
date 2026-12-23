@@ -788,8 +788,8 @@ trait, mount rules, classes, ncdu JSON) and a headless `xxdu` in `crates/xxplore
     other classes (a video tile 64,100,139 → 22,30,40); Age recolours; Largest files lists
     film.mkv first.
 - **Not done in D3:**
-  - **Animation:** the 120 ms cross-fade on scan updates (GPUI's image painting has no
-    opacity), and a zoom-out animation; the zoom-in animation is only exercised by the e2e
+  - **Animation:** the 120 ms cross-fade on scan updates and the zoom-out animation came
+    2026-12-23 (DU-ANIM); the zoom-in animation is only exercised by the e2e
     (no crash, correct result), not inspected frame by frame.
   - **Accessibility:** the legend had no keyboard access. Done 2026-12-23 (DU-KEYS).
 
