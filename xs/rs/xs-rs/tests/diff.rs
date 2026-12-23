@@ -130,7 +130,7 @@ fn trouble_is_not_a_difference() {
         let output = lab.diff(args);
         assert!(output.status.code() == Some(2) && !output.stderr.is_empty(), "{args:?}: {output:?}");
     }
-    fs::set_permissions(lab.path("a/sub"), fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(lab.path("a/sub"), fs::Permissions::from_mode(0o000)).unwrap();
     let output = lab.diff(&["a", "b"]);
     fs::set_permissions(lab.path("a/sub"), fs::Permissions::from_mode(0o755)).unwrap();
     assert!(output.status.code() == Some(23) && !text(&output).contains("No differences"), "{output:?}");
