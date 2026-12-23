@@ -7,9 +7,13 @@ pub use mode::Mode;
 
 use super::Pax;
 use crate::entry::{Entry, Kind, Restore, Source, selinux};
-use crate::error::{Context, Result, bail, ensure};
+use crate::error::{Context, Result};
+#[cfg(target_os = "linux")]
+use crate::error::{bail, ensure};
 use filetime::FileTime;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
+use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
@@ -19,10 +23,14 @@ use std::ptr;
 use tar::Header;
 use xattr::FileExt;
 
+#[cfg(target_os = "linux")]
 const ACL_ACCESS: &str = "system.posix_acl_access";
+#[cfg(target_os = "linux")]
 const ACL_DEFAULT: &str = "system.posix_acl_default";
 const PAX_ACCESS: &[u8] = b"SCHILY.acl.access";
 const PAX_DEFAULT: &[u8] = b"SCHILY.acl.default";
+#[cfg(target_os = "macos")]
+const PAX_FLAGS: &[u8] = b"SCHILY.fflags";
 const PAX_XATTR: &[u8] = b"SCHILY.xattr.";
 
 pub(super) type Fields = Vec<(Vec<u8>, Vec<u8>)>;
@@ -125,7 +133,15 @@ impl Attributes {
             })
         };
         (if self.include.is_empty() {
-            writing || name.starts_with(b"user.")
+            writing
+                || name.starts_with(b"user.")
+                || (cfg!(target_os = "macos")
+                    && matches!(
+                        name,
+                        b"com.apple.quarantine"
+                            | b"com.apple.FinderInfo"
+                            | b"com.apple.ResourceFork"
+                    ))
         } else {
             matches(&self.include)
         }) && !matches(&self.exclude)
@@ -135,12 +151,13 @@ impl Attributes {
         &self,
         source: &Source,
         file: Option<&File>,
-        numeric: bool,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] numeric: bool,
         fields: &mut Fields,
     ) -> Result<()> {
         if !self.active() {
             return Ok(());
         }
+        #[cfg(target_os = "linux")]
         let directory = matches!(source.entry.kind, Kind::Directory);
         let unsupported = |error: &io::Error| error.kind() == io::ErrorKind::Unsupported;
         let get = |name: &OsStr| -> io::Result<Option<Vec<u8>>> {
@@ -156,6 +173,7 @@ impl Attributes {
                 }
             })
         };
+        #[cfg(target_os = "linux")]
         if self.acls && !matches!(source.entry.kind, Kind::Symlink(_)) {
             let access = get(OsStr::new(ACL_ACCESS))?;
             let default = if directory {
@@ -177,12 +195,19 @@ impl Attributes {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
         if self.selinux
             && let Some(label) = selinux::get(source, file)
         {
             fields.push((selinux::PAX_KEY.to_vec(), selinux::context(&label).to_vec()));
         }
         if self.xattrs {
+            #[cfg(target_os = "macos")]
+            if matches!(source.entry.kind, Kind::File | Kind::Directory)
+                && let Some(flags) = crate::macos_metadata::pax_flags(&source.metadata)
+            {
+                fields.push((PAX_FLAGS.to_vec(), flags.to_vec()));
+            }
             let names = match file {
                 Some(file) => file.list_xattr(),
                 None => xattr::list(&source.disk),
@@ -218,6 +243,7 @@ impl Attributes {
             owner: owner
                 .then(|| archive_owner(header, pax, numeric))
                 .transpose()?,
+            #[cfg(target_os = "linux")]
             selinux: pax
                 .get(selinux::PAX_KEY)
                 .filter(|_| {
@@ -230,6 +256,7 @@ impl Attributes {
             return Ok(result);
         }
         let mut values = BTreeMap::new();
+        #[cfg(target_os = "linux")]
         if self.acls {
             if let Some(value) = pax.get(PAX_ACCESS) {
                 values.insert(OsString::from(ACL_ACCESS), Acl::from_text(value)?.binary());
@@ -247,6 +274,10 @@ impl Attributes {
             }
         }
         if self.xattrs {
+            #[cfg(target_os = "macos")]
+            if let Some(flags) = pax.get(PAX_FLAGS) {
+                result.bsd_flags = Some(crate::macos_metadata::parse_pax_flags(flags));
+            }
             for (key, value) in pax.records() {
                 if let Some(name) = key
                     .strip_prefix(PAX_XATTR)
@@ -521,6 +552,7 @@ pub fn archive_owner(header: &Header, pax: &Pax, numeric: bool) -> Result<(u32, 
     ))
 }
 
+#[cfg(target_os = "linux")]
 fn parse_id(bytes: &[u8]) -> Option<u32> {
     if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
         return None;
@@ -610,21 +642,31 @@ fn lookup(kind: NameKind, name: Option<&CStr>, id: u32) -> Option<(u32, Vec<u8>)
     }
 }
 
+#[cfg(target_os = "linux")]
 const USER_OBJ: u16 = 0x01;
+#[cfg(target_os = "linux")]
 const USER: u16 = 0x02;
+#[cfg(target_os = "linux")]
 const GROUP_OBJ: u16 = 0x04;
+#[cfg(target_os = "linux")]
 const GROUP: u16 = 0x08;
+#[cfg(target_os = "linux")]
 const MASK: u16 = 0x10;
+#[cfg(target_os = "linux")]
 const OTHER: u16 = 0x20;
+#[cfg(target_os = "linux")]
 const UNDEFINED: u32 = u32::MAX;
 
+#[cfg(target_os = "linux")]
 struct Ace {
     tag: u16,
     permissions: u16,
     id: u32,
 }
+#[cfg(target_os = "linux")]
 struct Acl(Vec<Ace>);
 
+#[cfg(target_os = "linux")]
 impl Acl {
     fn mode(mode: u32) -> Self {
         Self(
