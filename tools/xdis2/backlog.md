@@ -361,9 +361,10 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 - Done: `y` lets its chunks finish, `n` stops them. `xdis2 fleet add` without a name lists the machines that `a`
   offers. Test: `the_monitor_adds_and_removes_machines`, with a real terminal window.
 
-**G16.4 From another computer.** P2 · S
+**G16.4 From another computer.** P2 · S · **done 2026-12-23**
 - AC: all of it works with `xdis2 monitor --on main`, also from a Mac.
 - AC: `--kiosk` changes nothing by accident: there every changing key is off. (Done 2026-12-23.)
+- Done: tested on a Mac with a stand-in for ssh, in `the_monitor_adds_and_removes_machines`.
 
 ---
 

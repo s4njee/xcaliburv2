@@ -2569,13 +2569,22 @@ fn fleet_host(f: &FleetFixture, name: &str) -> Value {
         .clone()
 }
 
-/// G16.3: the monitor adds and removes machines, and asks before it removes one.
+/// G16.3 and G16.4: the monitor adds and removes machines, and asks before it removes one. All of
+/// it also works over ssh.
 #[test]
 fn the_monitor_adds_and_removes_machines() {
     let f = FleetFixture::empty();
     let root = f.fixture.root();
     let mut text = std::fs::read_to_string(&f.hosts).unwrap();
     text.push_str("\n[[host]]\nname = \"west\"\nssh = \"west.lan\"\n");
+    let xdis2 = f.command(&[]);
+    let program: Vec<_> = std::iter::once(xdis2.get_program())
+        .chain(xdis2.get_args())
+        .collect();
+    // This one has the coordinator, but does not encode.
+    text.push_str(&format!(
+        "\n[[host]]\nname = \"main\"\nssh = \"main.lan\"\n[host.xdis]\nmonitor = {program:?}\n"
+    ));
     std::fs::write(&f.hosts, &text).unwrap();
     let down = root.join("down");
     std::fs::create_dir(&down).unwrap();
@@ -2587,10 +2596,10 @@ fn the_monitor_adds_and_removes_machines() {
         || f.diagnostics(),
     );
     let addable = fleet_json(&f, &["fleet", "add", "--json"]);
-    assert_eq!(addable, json!({"hosts": ["west"]}));
+    assert_eq!(addable, json!({"hosts": ["west", "main"]}));
 
-    let monitor = f.command(&["monitor"]);
-    let press = |steps: &[&str]| {
+    let press = |monitor: &[&str], steps: &[&str]| {
+        let monitor = f.command(monitor);
         let mut command = Command::new("python3");
         command
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes/monitor.py"))
@@ -2609,17 +2618,22 @@ fn the_monitor_adds_and_removes_machines() {
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{said}\n{}", f.diagnostics());
     };
-    // `here` is the first machine, and `north` the second.
-    press(&["=north", "a=west", "\r=ssh does not work yet"]);
-    assert_eq!(std::fs::read_to_string(&f.hosts).unwrap(), text);
-    press(&["=north", "\x1b[Cx=Remove north?"]);
-    assert_eq!(std::fs::read_to_string(&f.hosts).unwrap(), text);
-    press(&["=north", "\x1b[Cx=Remove north?", "y=Sending"]);
-    let deadline = Instant::now() + PATIENCE;
-    while fleet_json(&f, &["fleet", "add", "--json"]) != json!({"hosts": ["north", "west"]}) {
-        assert!(Instant::now() < deadline, "{}", f.diagnostics());
-        std::thread::sleep(Duration::from_millis(40));
+    for monitor in [&["monitor"][..], &["monitor", "--on", "main"]] {
+        press(monitor, &["=north", "a=west", "\r=ssh does not work yet"]);
+        // `here` is the first machine, and `north` the second.
+        press(monitor, &["=north", "\x1b[Cx=Remove north?"]);
+        assert_eq!(std::fs::read_to_string(&f.hosts).unwrap(), text);
     }
+    let remote = ["monitor", "--on", "main"];
+    press(&remote, &["=north", "\x1b[C+=north slots 1 → 2 (monitor)"]);
+    assert_eq!(fleet_host(&f, "north")["slots"], 2);
+    let removed = "north has left the fleet";
+    press(
+        &remote,
+        &["=north", "\x1b[Cx=Remove north?", &format!("y={removed}")],
+    );
+    let addable = fleet_json(&f, &["fleet", "add", "--json"]);
+    assert_eq!(addable, json!({"hosts": ["north", "west", "main"]}));
 }
 
 /// G14.5: numbers of slots are measured during an encode, and nothing stays changed without --apply.

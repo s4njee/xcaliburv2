@@ -282,7 +282,7 @@ xdis2 monitor
 
 This shows the queues, the encodes that are running now beside the log, and every CPU core, the
 graphics card and the power of each machine. Press `?` for the keys and `q` to leave. Leaving does
-not stop the encodes. For the waiting, finished and failed encodes, use `xdis2 queue`.
+not stop the encodes. `xdis2 monitor --on main` shows and controls the same from another computer. For the waiting, finished and failed encodes, use `xdis2 queue`.
 
 Finished episodes appear in the output folder one at a time. xdis2 never changes your source files
 and replaces a file that is already in the output folder only when you say `--replace` and it made that file itself.

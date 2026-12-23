@@ -86,7 +86,8 @@ do not fit at all, each machine has two or three lines instead.
 
 `Enter` on a machine in the fleet pane opens its settings. `←` and `→` change a value, and leaving
 the line applies it. `+` and `−` change the slots, `Space` pauses, `d` drains and `z` takes back your
-last change. With `--kiosk` every key that changes something is off.
+last change. `a` adds a machine of `hosts.toml` and shows the steps, and `x` removes the selected one
+after a question. With `--kiosk` every key that changes something is off.
 
 ## Remote display and sensors
 
