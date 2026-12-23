@@ -347,6 +347,23 @@ jobs:
       - name: Verify launchd scheduling and catch-up
         run: 'cargo test --locked -p xt --test cli launch_agent:: -- --ignored'
 
+  # xq on macOS (QI-4): its launchd agent, and jobs that end with a daemon that died.
+  xq-macos:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'tools/xq')
+    name: xq (macOS)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xq-macos
+      - run: cargo test --locked -p xq
+      - name: Start the daemon through launchd
+        run: cargo test --locked -p xq --test queue launchd -- --ignored
+
   # xxplorer on Apple silicon (MAC-T1): the matrix above builds only what Linux compiles.
   xxplorer-macos:
     needs: changes

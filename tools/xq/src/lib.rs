@@ -9,6 +9,7 @@ pub mod ledger;
 pub mod logs;
 pub mod notify;
 pub mod paths;
+mod process;
 pub mod proto;
 mod queue;
 pub mod remote;
@@ -229,7 +230,7 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
-    /// Install or remove the systemd user units (socket activation)
+    /// Have systemd or launchd start the daemon when it is needed (socket activation)
     Service {
         #[command(subcommand)]
         action: ServiceAction,
@@ -238,13 +239,13 @@ enum Cmd {
 
 #[derive(Subcommand, Debug)]
 enum ServiceAction {
-    /// Write xq.socket and xq.service to ~/.config/systemd/user and enable the socket
+    /// Write and enable systemd user units (on macOS, a launchd agent)
     Install {
-        /// Only print the units
+        /// Only print what it would write
         #[arg(short = 'n', long)]
         dry_run: bool,
     },
-    /// Disable the socket and remove the units
+    /// Disable them and remove their files
     Uninstall,
 }
 
@@ -502,7 +503,7 @@ fn run(mut cli: Cli) -> i32 {
         },
         (Some(Cmd::Service { action }), None) => match &paths {
             Queue::Local(paths) => service::run(paths, action, &out),
-            Queue::Peer(_) => Err(("service manages local systemd units".into(), exit::USAGE)),
+            Queue::Peer(_) => Err(("service manages this machine's daemon".into(), exit::USAGE)),
         },
         (Some(Cmd::Add(args)), None) => add(&paths, &out, *args),
         (
@@ -579,6 +580,7 @@ pub fn connect_with(
     paths: &Paths,
     executable: impl FnOnce() -> Result<std::path::PathBuf, (String, i32)>,
 ) -> Result<UnixStream, (String, i32)> {
+    paths.check_socket().map_err(|e| (e, exit::CONFIG))?;
     if let Ok(stream) = UnixStream::connect(&paths.socket) {
         return Ok(stream);
     }

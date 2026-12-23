@@ -33,6 +33,25 @@ impl Paths {
         Ok(Paths { state, socket })
     }
 
+    /// A Unix socket's path has room for about a hundred bytes: a longer one never works, so say
+    /// so at once instead of waiting for a daemon that cannot start.
+    pub fn check_socket(&self) -> Result<(), String> {
+        // SAFETY: an address of zeros is a valid value.
+        let room = unsafe { std::mem::zeroed::<libc::sockaddr_un>() }
+            .sun_path
+            .len()
+            - 1;
+        let length = self.socket.as_os_str().len();
+        if length <= room {
+            return Ok(());
+        }
+        Err(format!(
+            "the socket's path is too long ({length} bytes, and {room} fit): {}\n\
+             set XCAL_XQ_DIR to a shorter folder",
+            self.socket.display()
+        ))
+    }
+
     pub fn db(&self) -> PathBuf {
         self.state.join("xq.db")
     }

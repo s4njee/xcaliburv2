@@ -55,7 +55,7 @@ complete -c xq -n "__fish_xq_needs_command" -f -a "priority" -d 'Set a job\'s pr
 complete -c xq -n "__fish_xq_needs_command" -f -a "events" -d 'Print every change in the queue as it happens'
 complete -c xq -n "__fish_xq_needs_command" -f -a "daemon" -d 'Run the daemon in the foreground (clients start it when it is not running)'
 complete -c xq -n "__fish_xq_needs_command" -f -a "shutdown" -d 'Stop the daemon'
-complete -c xq -n "__fish_xq_needs_command" -f -a "service" -d 'Install or remove the systemd user units (socket activation)'
+complete -c xq -n "__fish_xq_needs_command" -f -a "service" -d 'Have systemd or launchd start the daemon when it is needed (socket activation)'
 complete -c xq -n "__fish_xq_using_subcommand add" -s g -l group -d 'The job\'s group; each group has its own number of slots' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -s n -l name -d 'A name to refer to it by, unique among jobs that have not finished' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -s l -l label -d 'A note to show in the queue' -r
@@ -198,11 +198,11 @@ complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subco
 complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subcommand_from install uninstall" -s q -l quiet -d 'Print less: errors only'
 complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subcommand_from install uninstall" -s v -l verbose -d 'Print more'
 complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subcommand_from install uninstall" -s h -l help -d 'Print help'
-complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subcommand_from install uninstall" -f -a "install" -d 'Write xq.socket and xq.service to ~/.config/systemd/user and enable the socket'
-complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subcommand_from install uninstall" -f -a "uninstall" -d 'Disable the socket and remove the units'
+complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subcommand_from install uninstall" -f -a "install" -d 'Write and enable systemd user units (on macOS, a launchd agent)'
+complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subcommand_from install uninstall" -f -a "uninstall" -d 'Disable them and remove their files'
 complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from install" -l queue-host -d 'Address the queue on a paired xsh peer' -r
 complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from install" -l color -d 'Colour: auto, always or never' -r
-complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from install" -s n -l dry-run -d 'Only print the units'
+complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from install" -s n -l dry-run -d 'Only print what it would write'
 complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from install" -s q -l quiet -d 'Print less: errors only'
 complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from install" -s v -l verbose -d 'Print more'
 complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from install" -s h -l help -d 'Print help'

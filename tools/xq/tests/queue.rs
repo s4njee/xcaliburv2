@@ -141,46 +141,27 @@ impl Queue {
 
     /// Stops the daemon, and waits until it is gone.
     fn stop(&self) {
-        let pid: Option<i32> = self.daemon_pid();
+        let pid = self.daemon_pid();
         let _ = self.run(&["shutdown", "--force"]);
-        if let Some(pid) = pid {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while Path::new(&format!("/proc/{pid}")).exists() && Instant::now() < deadline {
-                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-                if stat.contains(") Z ") {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        } else {
-            std::thread::sleep(Duration::from_millis(300));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Some(pid) = pid
+            && !process_state(&pid.to_string()).is_empty()
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
-    fn daemon_pid(&self) -> Option<i32> {
-        if !self.daemon_running() {
-            return None;
+    /// The pid the daemon itself gives.
+    fn daemon_pid(&self) -> Option<u32> {
+        use xq::proto::{Request, Response, receive, send};
+        let mut stream =
+            std::os::unix::net::UnixStream::connect(self.path("state/xq.sock")).ok()?;
+        send(&mut stream, &Request::Ping).ok()?;
+        match receive(&mut stream).ok()? {
+            Response::Pong { pid, .. } => Some(pid),
+            _ => None,
         }
-        // The daemon's pid is the one with the socket open; find it through /proc on Linux.
-        for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-            let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
-                continue;
-            };
-            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-            if !cmdline.split(|b| *b == 0).any(|a| a == b"daemon") {
-                continue;
-            }
-            let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
-            let needle = [
-                b"XCAL_XQ_DIR=".as_slice(),
-                self.path("state").as_os_str().as_encoded_bytes(),
-            ]
-            .concat();
-            if env.split(|b| *b == 0).any(|e| e == needle.as_slice()) {
-                return Some(pid);
-            }
-        }
-        None
     }
 }
 
@@ -411,35 +392,91 @@ fn pause_resume_kill_restart_and_remove() {
     assert!(!q.path(&format!("state/logs/{job}.log")).exists());
 }
 
+/// What `ps` says about `pid`'s state (`T`: stopped), or nothing when it has ended.
+fn process_state(pid: &str) -> String {
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
+    let state = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    if state.starts_with('Z') {
+        String::new()
+    } else {
+        state
+    }
+}
+
 #[test]
 fn a_paused_job_is_stopped() {
     let q = Queue::new();
-    let job = q.add(&["--", "sleep", "30"]);
-    q.until_state(job, "running");
+    let job = q.add(&["-s", "--", "echo $$ > ../pid; exec sleep 30"]);
+    let pid = q.until_file("pid", "\n");
+    let pid = pid.trim();
     q.ok(&["pause", &job.to_string()]);
-    let sleeping = std::fs::read_dir("/proc")
-        .unwrap()
-        .flatten()
-        .filter_map(|e| e.file_name().to_string_lossy().parse::<i32>().ok())
-        .filter(|pid| {
-            std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c == b"sleep\x0030\x00")
-        })
-        .filter(|pid| {
-            std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|e| {
-                let needle = [
-                    b"XCAL_XQ_DIR=".as_slice(),
-                    q.path("state").as_os_str().as_encoded_bytes(),
-                ]
-                .concat();
-                e.split(|b| *b == 0).any(|v| v == needle.as_slice())
-            })
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(sleeping.len(), 1);
-    let stat = std::fs::read_to_string(format!("/proc/{}/stat", sleeping[0])).unwrap();
-    assert!(stat.contains(") T "), "{stat}");
+    q.until("the job stopped", || process_state(pid).starts_with('T'));
     q.ok(&["kill", &job.to_string()]);
     q.until_state(job, "killed");
+}
+
+#[test]
+fn jobs_end_when_the_daemon_is_killed() {
+    let q = Queue::new();
+    q.ok(&["-j", "2"]);
+    let running = q.add(&["-s", "--", "echo $$ > ../pid; exec sleep 60"]);
+    let paused = q.add(&["-s", "--", "echo $$ > ../pid2; exec sleep 60"]);
+    let (one, two) = (q.until_file("pid", "\n"), q.until_file("pid2", "\n"));
+    q.ok(&["pause", &paused.to_string()]);
+    let daemon = q.daemon_pid().unwrap();
+    let killed = Command::new("kill")
+        .args(["-9", &daemon.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    // Not through xq: its next daemon would stop them too.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !process_state(one.trim()).is_empty() || !process_state(two.trim()).is_empty() {
+        assert!(Instant::now() < deadline, "a job outlived its daemon");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(q.state(running), "interrupted");
+    assert_eq!(q.state(paused), "interrupted");
+}
+
+#[test]
+fn a_socket_path_that_is_too_long_fails_at_once() {
+    let q = Queue::new();
+    let long = q.path(&"x".repeat(120));
+    let started = Instant::now();
+    let out = q.command(&[]).env("XCAL_XQ_DIR", &long).output().unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        message.contains("too long") && message.contains("XCAL_XQ_DIR"),
+        "{message}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// The launchd agent, in the real account: for CI (`-- --ignored launchd`).
+#[test]
+#[ignore = "installs an agent in ~/Library/LaunchAgents"]
+#[cfg(target_os = "macos")]
+fn launchd_starts_the_daemon_for_its_first_client() {
+    let q = Queue::new();
+    q.ok(&["service", "install"]);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_eq!(q.run(&["service", "install"]).status.code(), Some(3));
+        let job = q.add(&["--", "echo", "from launchd"]);
+        q.until_state(job, "succeeded");
+        let first = q.daemon_pid();
+        q.ok(&["shutdown"]);
+        q.until("another daemon", || q.daemon_pid() != first);
+        assert!(q.log(job).contains("from launchd"));
+    }));
+    q.ok(&["service", "uninstall"]);
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 #[test]

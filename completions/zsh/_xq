@@ -361,8 +361,8 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
-'-n[Only print the units]' \
-'--dry-run[Only print the units]' \
+'-n[Only print what it would write]' \
+'--dry-run[Only print what it would write]' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
 '-v[Print more]' \
@@ -413,7 +413,7 @@ _xq_commands() {
 'events:Print every change in the queue as it happens' \
 'daemon:Run the daemon in the foreground (clients start it when it is not running)' \
 'shutdown:Stop the daemon' \
-'service:Install or remove the systemd user units (socket activation)' \
+'service:Have systemd or launchd start the daemon when it is needed (socket activation)' \
     )
     _describe -t commands 'xq commands' commands "$@"
 }
@@ -495,8 +495,8 @@ _xq__subcmd__resume_commands() {
 (( $+functions[_xq__subcmd__service_commands] )) ||
 _xq__subcmd__service_commands() {
     local commands; commands=(
-'install:Write xq.socket and xq.service to ~/.config/systemd/user and enable the socket' \
-'uninstall:Disable the socket and remove the units' \
+'install:Write and enable systemd user units (on macOS, a launchd agent)' \
+'uninstall:Disable them and remove their files' \
     )
     _describe -t commands 'xq service commands' commands "$@"
 }

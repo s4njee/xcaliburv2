@@ -100,7 +100,7 @@ the hosts \fB\-\-on\fR may name.
 .SH "EXIT STATUS"
 0 on success; 1 when some of the jobs named could not be changed, or \fBxq wait\fR saw a job not
 succeed; 2 for a usage error; 3 when refused (\fBxq shutdown\fR with jobs running, a name in use);
-66 for a job that does not exist; 69 when the daemon cannot be reached; 78 for a broken xq.toml.
+66 for a job that does not exist; 69 when the daemon cannot be reached; 78 for a broken xq.toml or a socket path too long to work.
 Waiting for one job (\fBxq wait\fR, \fBxq \-w\fR, \fBxq \-f\fR, \fBxq log \-f\fR) exits as it did:
 its exit code, 128+N for signal N, 124 for a timeout.
 .SH EXAMPLES

@@ -4,7 +4,7 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xq\-service \- Install or remove the systemd user units (socket activation)
+xq\-service \- Have systemd or launchd start the daemon when it is needed (socket activation)
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
@@ -12,7 +12,7 @@ xq\-service \- Install or remove the systemd user units (socket activation)
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-Install or remove the systemd user units (socket activation)
+Have systemd or launchd start the daemon when it is needed (socket activation)
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
@@ -36,9 +36,9 @@ Print help
 .SH SUBCOMMANDS
 .TP
 xq\-service\-install(1)
-Write xq.socket and xq.service to ~/.config/systemd/user and enable the socket
+Write and enable systemd user units (on macOS, a launchd agent)
 .TP
 xq\-service\-uninstall(1)
-Disable the socket and remove the units
+Disable them and remove their files
 .SH "SEE ALSO"
 .BR xq (1)

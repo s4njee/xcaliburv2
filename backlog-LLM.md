@@ -212,7 +212,7 @@ tests, and an entry in `plan.md`. Commands that copy rsync, GNU tar or fd keep t
 | LLM-G5 | P1 | S | **`xdis2 queue`** exits 69 when `xq` is unreachable, as `xq` does. | Exit 0 always means it answered. |
 | LLM-G6 | P1 | S | **`xd --version`** names xd first, then the fd version it follows. | A model and a person can both tell which one is installed. |
 | LLM-G7 | P2 | S | **`xtop --once --json`:** one sample, then exit. Fix the "run cargo run" message. | A model can answer "what is using the CPU?" |
-| LLM-G8 | P2 | S | **`xq`:** check the socket path's length before starting the daemon. | It fails at once and suggests a shorter folder. |
+| LLM-G8 | P2 | S | **`xq`:** check the socket path's length before starting the daemon. **Done 2026-12-23.** | It fails at once and suggests a shorter folder. |
 | LLM-G9 | P2 | M | **One exit-code table.** List every place a tool departs from `plan.md` §5.3, then fix it or record why it stays. Includes 20 against 130 for an interrupt. | §1.3's second table gets shorter, and what is left is explained in `plan.md`. |
 
 ---

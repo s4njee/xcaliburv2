@@ -8,8 +8,9 @@
 //!   were added in, unless `first`, `move` or `bump` changed it. Each group has its slots;
 //!   `--now` jobs take none.
 //! - **Job processes.** A job runs in a session of its own, so that `kill` and `pause` reach
-//!   everything it started. On Linux it is also told to end with the daemon (`PR_SET_PDEATHSIG`):
-//!   a job whose daemon died is reported `interrupted`, never left running unseen.
+//!   everything it started. It is also told to end when the daemon dies (`PR_SET_PDEATHSIG` on
+//!   Linux, the guard process of `process.rs` on macOS): a job whose daemon died is reported
+//!   `interrupted`, never left running unseen.
 //! - **Ends.** An attempt's end is recorded (the `attempts` table); a failed or timed-out attempt
 //!   with retries left is queued again after its delay. A job's final end goes to `xq events`
 //!   subscribers, its hooks and notifications.
@@ -35,6 +36,7 @@ use crate::ledger::{self, Attempt, Delegation, Group, Job, Ledger, NewJob, State
 use crate::logs::{self, LogWriter};
 use crate::notify;
 use crate::paths::Paths;
+use crate::process::{self, Guard, signal_group};
 use crate::proto::{self, DelegationAction, HostLoad, Request, Response};
 use crate::remote;
 
@@ -91,8 +93,10 @@ struct Shared {
     wake: Condvar,
     paths: Paths,
     log_max: u64,
-    /// systemd passed the socket: it is systemd's to remove.
+    /// systemd or launchd passed the socket: it is theirs to remove.
     activated: bool,
+    /// Stops the jobs if this process dies (macOS).
+    guard: Guard,
     /// `xq events` clients.
     subscribers: Mutex<Vec<mpsc::Sender<String>>>,
 }
@@ -108,6 +112,8 @@ impl Shared {
 /// `xq daemon`: runs until `xq shutdown` or a signal.
 pub fn run(paths: Paths) -> Result<(), String> {
     logs::private_dir(&paths.state).map_err(|e| format!("{}: {e}", paths.state.display()))?;
+    // First: it forks, which needs a process of one thread.
+    let guard = Guard::new(KILL_GRACE).map_err(|e| format!("the guard process: {e}"))?;
     let (listener, activated) = listen(&paths)?;
     let mut ledger = open_ledger(&paths)?;
     let hosts = load_hosts();
@@ -123,6 +129,7 @@ pub fn run(paths: Paths) -> Result<(), String> {
         paths,
         log_max: logs::max(),
         activated,
+        guard,
         subscribers: Mutex::new(Vec::new()),
     });
     {
@@ -189,9 +196,41 @@ fn load_hosts() -> Vec<x_hosts::Host> {
     }
 }
 
-/// The socket systemd passed (socket activation), or one of our own. A socket another daemon
-/// answers on means this one is not needed.
+/// The socket launchd made for this agent (`xq service install`), when launchd started us.
+#[cfg(target_os = "macos")]
+fn launchd_socket() -> Option<UnixListener> {
+    unsafe extern "C" {
+        fn launch_activate_socket(
+            name: *const libc::c_char,
+            fds: *mut *mut libc::c_int,
+            count: *mut libc::size_t,
+        ) -> libc::c_int;
+    }
+    let (mut fds, mut count) = (std::ptr::null_mut(), 0);
+    // SAFETY: on success launchd gives `count` descriptors that are this process's alone, in
+    // memory to be freed. A process launchd does not manage gets an error and nothing else.
+    unsafe {
+        // The socket's name in the agent (service.rs).
+        if launch_activate_socket(c"Listeners".as_ptr(), &mut fds, &mut count) != 0 || fds.is_null()
+        {
+            return None;
+        }
+        let first = (count > 0).then(|| *fds);
+        libc::free(fds.cast());
+        first.map(|fd| {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            UnixListener::from_raw_fd(fd)
+        })
+    }
+}
+
+/// The socket systemd or launchd passed (socket activation), or one of our own. A socket another
+/// daemon answers on means this one is not needed.
 fn listen(paths: &Paths) -> Result<(UnixListener, bool), String> {
+    #[cfg(target_os = "macos")]
+    if let Some(listener) = launchd_socket() {
+        return Ok((listener, true));
+    }
     let ours = std::env::var("LISTEN_PID")
         .ok()
         .and_then(|p| p.parse::<u32>().ok())
@@ -213,6 +252,7 @@ fn listen(paths: &Paths) -> Result<(UnixListener, bool), String> {
         }
         return Ok((listener, true));
     }
+    paths.check_socket()?;
     if UnixStream::connect(&paths.socket).is_ok() {
         return Err(format!(
             "a daemon is already answering on {}",
@@ -245,7 +285,7 @@ fn recover(ledger: &mut Ledger, paths: &Paths) -> Result<RecoveredJobs, String> 
             continue;
         }
         if let (None, Some(pid), Some(start)) = (&job.host, job.pid, job.pid_start)
-            && process_start(pid as i32) == Some(start)
+            && process::started(pid as i32) == Some(start)
         {
             signal_group(pid as i32, libc::SIGKILL);
         }
@@ -262,24 +302,6 @@ fn recover(ledger: &mut Ledger, paths: &Paths) -> Result<RecoveredJobs, String> 
         }
     }
     Ok(recovery)
-}
-
-/// When process `pid` started (`/proc/PID/stat`'s field 22), to tell it from a later one that
-/// reused its pid. Linux only.
-fn process_start(pid: i32) -> Option<i64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command name, in parentheses, may hold spaces: count from after it.
-    let rest = &stat[stat.rfind(')')? + 2..];
-    rest.split(' ').nth(19)?.parse().ok()
-}
-
-fn signal_group(pid: i32, signal: i32) {
-    // SAFETY: plain system calls; the job leads its own process group.
-    unsafe {
-        if libc::kill(-pid, signal) != 0 {
-            libc::kill(pid, signal);
-        }
-    }
 }
 
 // ------------------------------------------------------------------------------------------- events
@@ -622,12 +644,13 @@ fn start(
         }
     };
     let pid = child.id() as i32;
+    shared.guard.watch(pid);
     let remote_host = host.filter(|h| !h.is_local());
     inner.ledger.started(
         id,
         remote_host.as_ref().map(|h| h.name.as_str()),
         Some(pid as i64),
-        process_start(pid),
+        process::started(pid),
         now,
     )?;
     let is_remote = remote_host.is_some();
@@ -895,7 +918,9 @@ fn copy_output(shared: &Shared, id: i64, mut reader: io::PipeReader, remote: boo
 }
 
 fn wait_job(shared: &Arc<Shared>, id: i64, mut child: Child) {
+    let pid = child.id() as i32;
     let status = child.wait();
+    shared.guard.forget(pid);
     let mut inner = shared.lock();
     if inner.shutdown {
         // Stopping with the daemon: the ledger keeps it running, so the next start reports it
@@ -2040,15 +2065,6 @@ mod tests {
         assert_eq!(wait(&[7], false, None), Wait::Blocked(7));
         assert_eq!(wait(&[1], false, Some(500)), Wait::Time(500));
         assert_eq!(wait(&[], false, Some(50)), Wait::Ready);
-    }
-
-    #[test]
-    fn a_process_start_time_tells_this_process_from_a_reused_pid() {
-        if cfg!(target_os = "linux") {
-            let me = std::process::id() as i32;
-            assert!(process_start(me).is_some());
-            assert_eq!(process_start(me), process_start(me));
-        }
     }
 
     #[test]

@@ -39,7 +39,9 @@ QI-3, QI-6.
 - Indexes and live-only reads: `xq` takes about 20 ms with 100,000 jobs in the ledger.
 
 **Left from E6.1:** inputs and outputs for remote jobs (xs-engine), xdis's worker protocol, remote
-recovery, macOS recovery.
+recovery.
+
+**Done** (macOS, 2026-12-23): QI-4 but for limits, and LLM-G8, the check of the socket path's length.
 
 **Left from phase 1**, each waiting for the work it needs: completions of job names (QA-2), the
 resources a job used in `xq show` (QA-3, with QC), a group's default timeout (QB-2, with QA-9's
@@ -546,11 +548,12 @@ xq jobs and xdis workers on apollo use the same cores, and neither knows about t
 - AC: the daemon checks the peer's uid (`SO_PEERCRED` or `getpeereid`) and refuses other users,
   even if the socket's permissions are wrong.
 
-**QI-4: macOS.** M.
+**QI-4: macOS.** M. Done, but for limits, which come with QC-3.
 - AC: `xq service install` writes a launchd agent with socket activation (`launch_activate_socket`).
 - AC: recovery checks pids with `proc_pidinfo` instead of `/proc`.
 - AC: jobs are stopped when the daemon dies through a kqueue watcher in a small supervisor,
-  because macOS has no `PR_SET_PDEATHSIG`.
+  because macOS has no `PR_SET_PDEATHSIG`. Done with a pipe instead of kqueue: it closes however
+  the daemon ends, and also tells the supervisor which jobs run.
 - AC: limits fall back to `setrlimit`. The tests run on macOS in CI.
 
 **QI-5: Protocol versioning.** S.
