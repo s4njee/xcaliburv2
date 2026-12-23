@@ -17,16 +17,17 @@ fn fixture_binary(name: &str, default: PathBuf) -> PathBuf {
     std::env::var_os("XS_TEST_BIN_DIR").map_or(default, |directory| PathBuf::from(directory).join(name))
 }
 
-/// Add directory arguments that keep the same semantics in a push and a pull.
+/// Add arguments that copy a folder's contents, or one file under the name given, the same in
+/// a push and a pull.
 #[allow(dead_code)] // The listing binary uses xsh_path for paths that may name files.
 pub fn xsh_paths(command: &mut Command, peer: &str, source: &Path, dest: &Path, pull: bool) {
-    let directory = |path: &Path| {
+    let slash = if source.is_file() { "" } else { "/" };
+    let argument = |path: &Path| {
         let mut result = path.as_os_str().to_owned();
-        result.push("/");
+        result.push(slash);
         result
     };
-    let source = directory(source);
-    let dest = directory(dest);
+    let (source, dest) = (argument(source), argument(dest));
     if pull {
         command.arg(xsh_path(peer, &source)).arg(dest);
     } else {

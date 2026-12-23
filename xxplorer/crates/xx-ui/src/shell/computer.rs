@@ -137,6 +137,7 @@ impl Shell {
         self.search
             .update(cx, |field, cx| field.set_query(String::new(), cx));
         self.listing.set_filter("");
+        self.listing.clear_facets();
         self.listing.clear_selection();
         self.computer = Some(Page {
             recent: Vec::new(),

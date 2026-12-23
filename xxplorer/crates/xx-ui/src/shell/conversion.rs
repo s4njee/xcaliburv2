@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use gpui::{AppContext, Context, Entity, ParentElement, Subscription, Window, div};
+use gpui::{AppContext, Context, Entity, Focusable, ParentElement, Subscription, Window, div};
 use mkit::context_menu::MenuItem;
 use mkit::dialog::{Dialog, OpenChanged};
 
@@ -9,6 +9,8 @@ use crate::convert::{Convert, Event, Kind};
 
 pub(super) struct Prompt {
     dialog: Entity<Dialog>,
+    #[cfg(test)]
+    view: Entity<Convert>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -162,6 +164,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let view = cx.new(|cx| Convert::new(entries, kind, cx));
+        #[cfg(test)]
+        let shown = view.clone();
         let dialog = cx.new(|_| {
             Dialog::with_content(kind.title(), {
                 let view = view.clone();
@@ -179,8 +183,14 @@ impl Shell {
         let dismissed = cx.subscribe_in(
             &dialog,
             window,
-            |shell, _, event: &OpenChanged, window, cx| {
+            move |shell, dialog, event: &OpenChanged, window, cx| {
                 if !event.0 {
+                    if !view.update(cx, |view, cx| view.may_dismiss(cx)) {
+                        // The dialog has closed itself and given the focus back.
+                        dialog.update(cx, |dialog, cx| dialog.set_open(true, cx));
+                        dialog.focus_handle(cx).focus(window, cx);
+                        return;
+                    }
                     shell.convert_prompt = None;
                     shell.focus_listing(window, cx);
                     cx.notify();
@@ -189,6 +199,8 @@ impl Shell {
         );
         self.convert_prompt = Some(Prompt {
             dialog,
+            #[cfg(test)]
+            view: shown,
             _subscriptions: [events, dismissed],
         });
         cx.notify();
@@ -198,5 +210,78 @@ impl Shell {
         self.convert_prompt
             .as_ref()
             .map(|prompt| prompt.dialog.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
+    use std::time::Duration;
+
+    fn settle(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("still waiting");
+    }
+
+    /// CV-301: Esc closes the dialog, but asks first when settings were changed.
+    #[gpui::test]
+    fn escape_asks_before_losing_edits(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("photo.jpg");
+        std::fs::write(&file, b"not really a photo").unwrap();
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(crate::Views(xx_core::ViewStore::default()));
+            crate::settings::install(Default::default(), cx);
+            cx.bind_keys(mkit::dialog::default_key_bindings());
+        });
+        let path = dir.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(path, cx));
+        settle(cx, |cx| {
+            !shell.read_with(cx, |s, _| s.listing.loading || s.listing.is_empty())
+        });
+        let show = |cx: &mut VisualTestContext| {
+            shell.update_in(cx, |shell, window, cx| {
+                shell.listing.select_all();
+                shell.convert_selection(&super::super::ConvertSelection, window, cx);
+            });
+            let view = shell.read_with(cx, |s, _| s.convert_prompt.as_ref().unwrap().view.clone());
+            settle(cx, |cx| view.read_with(cx, |view, _| view.is_ready()));
+            view
+        };
+        let open =
+            |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| s.convert_prompt.is_some());
+
+        show(cx);
+        cx.simulate_keystrokes("escape");
+        assert!(!open(cx), "nothing was changed");
+
+        let view = show(cx);
+        view.update(cx, |view, cx| view.pretend_edited(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(open(cx));
+        assert!(view.read_with(cx, |view, _| view.is_asking()));
+        cx.simulate_keystrokes("escape");
+        assert!(open(cx), "a second Esc goes back to editing");
+        assert!(!view.read_with(cx, |view, _| view.is_asking()));
+        cx.simulate_click(point(px(2.), px(2.)), Modifiers::default());
+        assert!(open(cx), "so does a click outside");
+        assert!(view.read_with(cx, |view, _| view.is_asking()));
+        view.update(cx, |_, cx| cx.emit(Event::Close));
+        cx.run_until_parked();
+        assert!(!open(cx), "Discard changes");
     }
 }

@@ -6,6 +6,11 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
+[features]
+# The Mac's end-to-end checks and screenshots (scripts/mac/). Never in a build people get.
+test-socket = ["xx-ui/test-socket"]
+test-shots = ["test-socket", "xx-ui/test-shots", "gpui_platform/test-support"]
+
 [dependencies]
 xx-thumb.workspace = true
 xx-ui.workspace = true

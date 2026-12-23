@@ -9,7 +9,6 @@ pub(crate) use nfs_bridge::bridged;
 #[cfg(target_os = "linux")]
 pub mod leftovers;
 pub mod sftp;
-#[cfg(target_os = "linux")]
 pub mod xs;
 
 #[cfg(target_os = "macos")]

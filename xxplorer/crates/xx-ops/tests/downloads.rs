@@ -123,6 +123,8 @@ impl Server {
             folder: folder.into(),
             name: None,
             paused: false,
+            streams: None,
+            check: None,
         }
     }
 
@@ -678,6 +680,110 @@ fn a_folder_that_goes_away_is_not_made_again() {
     assert!(message.contains("can't write"), "{message}");
 }
 
+/// DL-02.6: only a file that matches gets its name, and nothing of another is left.
+#[test]
+fn a_file_is_kept_only_if_it_matches_its_checksum() {
+    use sha2::{Digest, Sha256};
+    let body = |server: &Server| format!("{:x}", Sha256::digest(&server.state.bytes));
+    let server = Server::new(MIB, |path, _| {
+        if path == "alone.sha256" {
+            status(404)
+        } else {
+            good()
+        }
+    });
+    let setup = setup(options());
+    let link = |name: &str, digest: &str| {
+        let mut link = server.link(name, &setup.folder);
+        link.check = Some(Check::Digest(Checksum::parse(digest).unwrap()));
+        link.streams = Some(2);
+        link
+    };
+    let right = format!("sha256:{}", body(&server));
+    let id = setup.queue.add(vec![link("right", &right)]).unwrap()[0];
+    server.assert_whole(&setup.done(id).path());
+
+    let wrong = format!("sha256:{}", "0".repeat(64));
+    let id = setup.queue.add(vec![link("wrong", &wrong)]).unwrap()[0];
+    let message = setup.failed(id);
+    assert!(message.contains("doesn't match its checksum"), "{message}");
+
+    // No checksum file next to it: not downloaded unchecked.
+    let mut alone = server.link("alone", &setup.folder);
+    alone.check = Some(Check::Beside);
+    let id = setup.queue.add(vec![alone]).unwrap()[0];
+    let message = setup.failed(id);
+    assert!(message.contains("no .sha256 file"), "{message}");
+    assert_eq!(server.requests("alone"), 0);
+    // One that holds something else.
+    let mut other = server.link("other", &setup.folder);
+    other.check = Some(Check::Beside);
+    let id = setup.queue.add(vec![other]).unwrap()[0];
+    assert!(setup.failed(id).contains("no checksum for this file"));
+    assert_eq!(setup.names(), ["right"]);
+}
+
+/// The digest beside the file is used, and what was asked for is still checked after a restart.
+#[test]
+fn a_checksum_is_found_beside_the_file_and_outlives_a_restart() {
+    use sha2::{Digest, Sha256};
+    let hex = format!("{:x}", Sha256::digest(b"the file"));
+    for (listed, kept) in [(hex, true), ("0".repeat(64), false)] {
+        let url = serve_with_checksum(format!("{listed}  file.iso\n"));
+        let root = tempfile::tempdir().unwrap();
+        let database = root.path().join("state.sqlite");
+        let queue = DownloadQueue::open(&database, options()).unwrap();
+        let ids = queue
+            .add(vec![NewDownload {
+                url: parse_url(&format!("{url}/file.iso?token=1")).unwrap(),
+                folder: root.path().into(),
+                name: None,
+                paused: true,
+                streams: None,
+                check: Some(Check::Beside),
+            }])
+            .unwrap();
+        queue.close(Duration::from_secs(5));
+        drop(queue);
+        let queue = DownloadQueue::open(&database, options()).unwrap();
+        queue.resume(ids[0]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while queue.rows()[0].is_active() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(queue.rows()[0].state == DownloadState::Done, kept);
+        assert_eq!(root.path().join("file.iso").exists(), kept);
+        queue.close(Duration::from_secs(5));
+    }
+}
+
+/// Serves "the file", and `checksums` for any path ending in `.sha256`, until the process ends.
+fn serve_with_checksum(checksums: String) -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for connection in listener.incoming() {
+            let mut connection = connection.unwrap();
+            let mut lines = BufReader::new(connection.try_clone().unwrap()).lines();
+            let first = lines.next().unwrap().unwrap();
+            while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+            let path = first.split(' ').nth(1).unwrap();
+            let body = if path.ends_with(".sha256") {
+                &checksums[..]
+            } else {
+                "the file"
+            };
+            let _ = write!(
+                connection,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    url
+}
+
 #[test]
 fn unusable_links_and_names_are_refused_together() {
     let server = Server::new(10, |_, _| good());
@@ -758,6 +864,8 @@ fn an_untrusted_certificate_ends_it_at_once() {
             folder: setup.folder.clone(),
             name: None,
             paused: false,
+            streams: None,
+            check: None,
         }])
         .unwrap()[0];
     let message = setup.failed(id);
@@ -780,6 +888,8 @@ fn child_that_is_killed() {
             folder: root.join("into"),
             name: None,
             paused: false,
+            streams: None,
+            check: None,
         }])
         .unwrap();
     std::thread::sleep(Duration::from_secs(60));

@@ -20,6 +20,7 @@ const LONG_WITH_VALUE: &[&str] = &[
     "rsync-path",
     "chown",
     "bwlimit",
+    "memory",
     "timeout",
     "compress-level",
     "zl",
@@ -49,13 +50,26 @@ const XS_ONLY: &[&str] = &[
     "lanes",
     "atomic",
     "clone",
+    "defaults",
+    "eject",
+    "gitignore",
+    "git-dir",
+    "skip",
+    "only",
+    "newer-than",
+    "older-than",
     "fallback",
     "auto-compress",
     "local-peer",
     "object-store",
     "direct",
     "direct-port",
+    "reconnect",
+    "reconnect-child",
     "require-pq",
+    "trash",
+    "trash-run",
+    "moving",
 ];
 
 /// The arguments to give rsync: `args` without xs's own options, `--progress=json` as
@@ -158,7 +172,7 @@ pub fn run_rsync(cli: &Cli, reason: &str, strict_code: i32, stdin: Option<&[u8]>
         eprintln!("xs: {reason}");
         return strict_code;
     }
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let args = crate::defaults::args();
     if args.iter().any(|arg| arg == "--progress=json") {
         eprintln!("xs: {reason}; JSON progress needs a native transfer");
         return strict_code;

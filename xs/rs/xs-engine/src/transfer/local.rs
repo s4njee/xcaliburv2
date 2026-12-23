@@ -14,6 +14,7 @@ use std::sync::Arc;
 use crate::protocol::{Attrs, Options};
 
 use super::file::{create_temp, drop_partial, keep_partial, partial_path, publish, set_temp_attrs, write_error, TempGuard};
+use super::restart::{note_path, Notes};
 
 /// How much is copied between looks at whether the transfer stopped.
 const STEP: u64 = 64 << 20;
@@ -61,11 +62,18 @@ pub(super) fn copy(
     let name = final_path.file_name().map_or(&b""[..], |name| name.as_bytes());
     let kept_at = partial_path(opts, final_path);
     let keep_at = kept_at.as_deref().unwrap_or(final_path);
-    let kept = opts.partial.then(|| Arc::new(AtomicI64::new(0)));
+    if opts.keeps_large() && opts.keeps(total as i64) && keep_at.is_file() {
+        // It starts none of what is copied now, and may be large.
+        drop_partial(opts, final_path);
+    }
+    let keeps = opts.keeps(total as i64);
+    let kept = keeps.then(|| Arc::new(AtomicI64::new(0)));
 
     // Made first, so that a signal finds the name whichever way it is filled.
     let (temp, mut file) = create_temp(dir, name).map_err(failed)?;
-    let _guard = TempGuard::new(&temp, keep_at, kept.clone());
+    let note = keeps.then(|| note_path(final_path.parent().unwrap_or(Path::new("")), &temp));
+    let mut notes = note.clone().map_or_else(Notes::off, |note| Notes::new(note, 0));
+    let _guard = TempGuard::kept(&temp, keep_at, kept.clone(), note);
     let discard = |temp: &Path| {
         let _ = fs::remove_file(temp);
     };
@@ -88,7 +96,8 @@ pub(super) fn copy(
         Ok(None) => {
             let result = copy_bytes(&from, &file, total, |bytes, at| {
                 if let Some(kept) = &kept {
-                    kept.store(at as i64, Ordering::Relaxed);
+                    kept.store(if (at as i64) < opts.least_kept() { 0 } else { at as i64 }, Ordering::Relaxed);
+                    notes.update(at as i64, &temp, &file, final_path);
                 }
                 wrote(bytes)
             });
@@ -118,14 +127,17 @@ pub(super) fn copy(
         if opts.fsync {
             file.sync_all()?;
         }
-        set_temp_attrs(&file, &temp, attrs, opts);
+        set_temp_attrs(&file, &temp, final_path, attrs, opts);
         publish(&temp, final_path, attrs, opts)
     })();
     if let Err(error) = finished {
         discard(&temp);
         return Err(failed(error));
     }
-    drop_partial(opts, final_path);
+    notes.end();
+    if keeps {
+        drop_partial(opts, final_path);
+    }
     Ok(file)
 }
 
@@ -164,7 +176,7 @@ fn clone(from: &File, metadata: &fs::Metadata, temp: &Path, _file: &File) -> io:
     let beside = std::path::PathBuf::from(beside);
     let target = CString::new(beside.as_os_str().as_bytes())?;
     // Another run's leftover of this name would stop the clone, not be replaced by it.
-    let _guard = TempGuard::new(&beside, temp, None);
+    let _guard = TempGuard::new(&beside, temp);
     // SAFETY: the descriptor is open and the path NUL-terminated.
     if unsafe { libc::fclonefileat(from.as_raw_fd(), libc::AT_FDCWD, target.as_ptr(), CLONE_NOOWNERCOPY) } != 0 {
         return Ok(None);
@@ -228,6 +240,7 @@ fn copy_bytes(from: &File, to: &File, total: u64, mut wrote: impl FnMut(u64, u64
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(Failed::Source(error)),
         };
+        let _writing = crate::transfer::Writing::start();
         to.write_all_at(&buffer[..read], at).map_err(Failed::Write)?;
         at += read as u64;
         if at - reported >= STEP / 8 || at == total {

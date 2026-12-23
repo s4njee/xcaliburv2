@@ -1045,7 +1045,7 @@ case("a_src_slash_dot", B(basic, emptydst), "-a src/. dst", verify=present("dst/
 case("a_dest_missing", basic, "-a src/ newdst", verify=present("newdst/a.txt"))
 case("a_dest_missing_trailing_slash", basic, "-a src/ newdst/", verify=present("newdst/a.txt"))
 case("a_dest_missing_src_no_slash", basic, "-a src newdst", verify=present("newdst/src/a.txt"))
-case("a_dest_parent_missing", basic, "-a src/ no/such/dst/", rc=11, verify=absent("no"))
+case("a_dest_parent_missing", basic, "-a --no-mkpath src/ no/such/dst/", rc=11, verify=absent("no"))
 case("a_mkpath", basic, "-a --mkpath src/ made/up/dst/", verify=present("made/up/dst/a.txt"))
 case("multiple_sources", multi, "-a src1 src2/ loose.txt dst/",
      verify=present("dst/src1/a.txt", "dst/b.txt", "dst/loose.txt", "dst/sub/y.txt"))

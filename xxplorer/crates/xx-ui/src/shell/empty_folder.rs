@@ -58,8 +58,9 @@ impl Shell {
         if self.listing.loading {
             return Empty::Loading;
         }
-        if !self.listing.filter().is_empty() {
-            return Empty::NoMatch(self.listing.filter().to_owned());
+        if self.listing.is_filtered() {
+            let facets = self.facets_text();
+            return Empty::NoMatch(facets.unwrap_or_else(|| self.listing.filter().to_owned()));
         }
         if let Some(run) = &self.searching {
             return match run.recent {

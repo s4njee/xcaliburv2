@@ -48,7 +48,7 @@ fn sftp_handles_trust_and_reads_through_fuse() {
     assert_eq!(key.fingerprint(), expected_fingerprint);
     assert!(!data.join("known_hosts").exists());
 
-    let sftp::Outcome::Mounted(mount) =
+    let sftp::Outcome::Mounted(mount, _) =
         sftp::connect(&server, directories(), None, Some(key)).unwrap()
     else {
         panic!("expected an authenticated mount");
@@ -73,7 +73,8 @@ fn sftp_handles_trust_and_reads_through_fuse() {
     mount.disconnect().unwrap();
     assert!(!mount_path.exists());
 
-    let sftp::Outcome::Mounted(mount) = sftp::connect(&server, directories(), None, None).unwrap()
+    let sftp::Outcome::Mounted(mount, _) =
+        sftp::connect(&server, directories(), None, None).unwrap()
     else {
         panic!("a previously confirmed host should mount without another prompt");
     };

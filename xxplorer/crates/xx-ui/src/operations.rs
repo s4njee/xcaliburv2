@@ -1,6 +1,7 @@
 //! Window-independent operation progress and recovery. Worker threads own file I/O.
 
 mod cloud_fetch;
+mod compare;
 mod conversion_notice;
 mod conversion_queue;
 mod conversion_sleep;
@@ -42,6 +43,25 @@ impl Global for JobUi {}
 
 pub(crate) fn job_directory() -> PathBuf {
     xx_desktop::xdg::state_home().join("xxplorer/jobs")
+}
+
+/// Jobs that keep their journals in `dir`, for tests.
+#[cfg(test)]
+pub(crate) fn init_in(dir: PathBuf, cx: &mut App) {
+    let operations = cx.new(|_| Operations {
+        dir,
+        jobs: BTreeMap::new(),
+        next_id: 0,
+        undoable: None,
+        templates: Vec::new(),
+        conflict: None,
+        conversions: conversion_queue::Scheduler::default(),
+        system: system::System::default(),
+        expanded: BTreeSet::new(),
+        expand_new: false,
+        reopen: BTreeMap::new(),
+    });
+    cx.set_global(JobUi(operations));
 }
 
 pub(crate) fn init(cx: &mut App) {
@@ -677,11 +697,9 @@ enum Work {
         journal: PathBuf,
         resolution: Resolution,
     },
-    /// A copy onto or off an xs mount, as an xs transfer.
-    #[cfg(target_os = "linux")]
+    /// A copy onto or off an xs mount, or the SFTP mount of a server with xs, as an xs transfer.
     Xs(xx_sys::network::xs::copy::Plan),
     /// A transfer that can't run, and why: the card says so.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Refused(String),
 }
 
@@ -725,7 +743,6 @@ enum Message {
     /// How far a disk image is, in percent (MAC-D7).
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     ImageProgress(f32),
-    #[cfg(target_os = "linux")]
     XsProgress(xx_sys::network::xs::copy::Progress),
     Converted(Vec<PathBuf>),
     Finished(anyhow::Result<Option<JobOutcome>>),
@@ -909,9 +926,13 @@ impl Operations {
             self.spawn(id, Work::Refused(why), control, cx);
             return;
         }
-        // Onto or off an xs mount: an xs transfer, or why not.
-        #[cfg(target_os = "linux")]
-        if let Some(plan) = xx_sys::network::xs::copy::plan(&paths, &destination) {
+        // Onto or off an xs mount: an xs transfer, or why not. SFTP folders take plain copies
+        // this way and leave the rest to the job engine.
+        use xx_sys::network::xs::copy;
+        let plain = operation == Transfer::Copy && !duplicate;
+        let plan = copy::plan(&paths, &destination)
+            .filter(|plan| plain || !plan.as_ref().is_ok_and(copy::Plan::sftp_can));
+        if let Some(plan) = plan {
             let work = match plan {
                 Ok(_) if duplicate => Work::Refused("xs folders are read-only for now".into()),
                 Ok(plan) if operation == Transfer::Copy => Work::Xs(plan),
@@ -987,6 +1008,25 @@ impl Operations {
             },
         };
         self.spawn(id, work, control, cx);
+    }
+
+    /// V14: every conflict of a job in one list.
+    fn show_compare(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Card {
+            state: State::Recoverable { errors, .. },
+            ..
+        }) = self.jobs.get(&id)
+        else {
+            return;
+        };
+        let operations = cx.weak_entity();
+        let compare = cx.new(|cx| compare::Compare::new(operations, id, errors, cx));
+        let dialog = cx.new(|cx| {
+            let mut dialog = Dialog::with_content("Compare conflicts", move || compare.clone());
+            dialog.set_open(true, cx);
+            dialog
+        });
+        self.open_question(dialog, window, cx);
     }
 
     fn show_conflict(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1079,9 +1119,11 @@ impl Operations {
             )
         });
         let close = cx.weak_entity();
+        let compares = indexes.len() >= compare::FROM;
         let dialog = cx.new(move |cx| {
             let mut dialog = Dialog::with_content("File conflict", move || {
                 let close = close.clone();
+                let compare = close.clone();
                 let keep_both = keep_both.clone();
                 let skip = skip.clone();
                 div()
@@ -1129,6 +1171,20 @@ impl Operations {
                             .flex_wrap()
                             .justify_end()
                             .gap(px(8.))
+                            .when(compares, |d| {
+                                d.child(
+                                    Button::new("Compare…")
+                                        .id(6)
+                                        .size(Size::Small)
+                                        .variant(Variant::Outline)
+                                        .on_activate(move |window, cx| {
+                                            let _ = compare.update(cx, |this, cx| {
+                                                this.close_conflict(window, cx);
+                                                this.show_compare(id, window, cx);
+                                            });
+                                        }),
+                                )
+                            })
                             .child(
                                 Button::new("Cancel")
                                     .id(0)
@@ -1368,6 +1424,12 @@ impl Operations {
         let root = self.dir.clone();
         let companions = crate::settings::general(cx).companion_files;
         let (tx, rx) = async_channel::unbounded();
+        // GPUI's test scheduler refuses other threads: the job runs here.
+        if cfg!(test) {
+            let result = run(work, &root, companions, &control, &tx);
+            self.message(id, Message::Finished(result), cx);
+            return;
+        }
         let thread = std::thread::Builder::new()
             .name("xxplorer-operation".into())
             .spawn(move || {
@@ -1431,7 +1493,6 @@ impl Operations {
         let conversion_done = matches!(card.operation, CardOperation::Convert)
             && matches!(message, Message::Finished(_));
         // A copy onto an xs folder wrote on the far side: panes showing it list it again.
-        #[cfg(target_os = "linux")]
         let remote_folder = (matches!(card.operation, CardOperation::Transfer(_))
             && matches!(message, Message::Finished(_))
             && xx_sys::network::xs::remote_of(&card.destination).is_some())
@@ -1584,7 +1645,6 @@ impl Operations {
                     archive::Progress::Publishing => "Publishing archive output".into(),
                 };
             }
-            #[cfg(target_os = "linux")]
             Message::XsProgress(now) => {
                 let State::Running {
                     status, progress, ..
@@ -1903,7 +1963,6 @@ impl Operations {
         if conversion_done {
             self.conversion_finished(id, cx);
         }
-        #[cfg(target_os = "linux")]
         if let Some(folder) = remote_folder {
             crate::shell::remote_folder_changed(folder, cx);
         }
@@ -2278,23 +2337,28 @@ fn run(
     if !matches!(work, Work::Convert { .. }) {
         cloud_fetch::first(&online, control, tx)?;
     }
+    let work = match work {
+        Work::Xs(plan) => match copy_with_xs(&plan, control, tx) {
+            Ok(outcome) => return Ok(outcome),
+            Err(error) if plan.leave_to_sftp() => {
+                tracing::info!("{error:#}; copying over SFTP");
+                Work::New {
+                    paths: plan.paths,
+                    destination: plan.folder,
+                    operation: Transfer::Copy,
+                    duplicate: false,
+                    cleanup: None,
+                }
+            }
+            Err(error) => return Err(error),
+        },
+        work => work,
+    };
     let (mut job, resolution, cleanup) = match work {
         Work::Cloud { action, paths } => {
             return cloud_fetch::run(action, &paths, control, tx);
         }
-        #[cfg(target_os = "linux")]
-        Work::Xs(plan) => {
-            use xx_sys::network::xs::copy;
-            let program =
-                copy::program().ok_or_else(|| anyhow::anyhow!("xs isn't installed here"))?;
-            let copied = copy::run(&plan, &program, &|| control.is_cancelled(), &mut |now| {
-                let _ = tx.try_send(Message::XsProgress(now));
-            })?;
-            return Ok(copied.map(|_| JobOutcome {
-                completed: plan.names.len(),
-                ..JobOutcome::default()
-            }));
-        }
+        Work::Xs(_) => unreachable!("run above"),
         Work::Refused(why) => anyhow::bail!(why),
         Work::DiskImage(request) => {
             #[cfg(target_os = "macos")]
@@ -2495,7 +2559,9 @@ fn run(
                 job.keep_both(index)?;
             }
         }
-        Resolution::Conflicts(choices) => {
+        Resolution::Conflicts(mut choices) => {
+            // Merging takes a folder out of this job, so nothing after it may fail and lose it.
+            choices.sort_by_key(|choice| matches!(choice, ConflictChoice::Merge(_)));
             for choice in choices {
                 match choice {
                     ConflictChoice::KeepBoth(index) => {
@@ -2533,6 +2599,23 @@ fn run(
         let _ = std::fs::remove_dir(folder);
     }
     Ok(Some(outcome))
+}
+
+/// A copy as an xs transfer. `None`: it was cancelled.
+fn copy_with_xs(
+    plan: &xx_sys::network::xs::copy::Plan,
+    control: &JobControl,
+    tx: &async_channel::Sender<Message>,
+) -> anyhow::Result<Option<JobOutcome>> {
+    use xx_sys::network::xs::copy;
+    let program = copy::program().ok_or_else(|| anyhow::anyhow!("xs isn't installed here"))?;
+    let copied = copy::run(plan, &program, &|| control.is_cancelled(), &mut |now| {
+        let _ = tx.try_send(Message::XsProgress(now));
+    })?;
+    Ok(copied.map(|_| JobOutcome {
+        completed: plan.names.len(),
+        ..JobOutcome::default()
+    }))
 }
 
 /// Whether `path` is an app that is open, which nobody should swap for another.
@@ -3209,20 +3292,7 @@ mod tests {
                 gpui::WindowAppearance::Dark,
                 cx,
             );
-            let operations = cx.new(|_| Operations {
-                dir: jobs.clone(),
-                jobs: BTreeMap::new(),
-                next_id: 0,
-                undoable: None,
-                templates: Vec::new(),
-                conflict: None,
-                conversions: conversion_queue::Scheduler::default(),
-                system: system::System::default(),
-                expanded: BTreeSet::new(),
-                expand_new: false,
-                reopen: BTreeMap::new(),
-            });
-            cx.set_global(JobUi(operations));
+            init_in(jobs.clone(), cx);
         });
         let (_, visual) = cx.add_window_view(|_, _| Host);
         let ui = visual.update(|_, cx| view(cx).unwrap());

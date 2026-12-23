@@ -281,6 +281,8 @@ impl Inode {
     }
 }
 
+const OWNER_WRITE: u32 = 0o200;
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Kind {
     Directory,
@@ -341,6 +343,25 @@ impl Stamp {
             changed: other.changed,
             ..self
         } == other
+    }
+
+    /// A folder its owner can't write to. The kernel won't rename one into another folder,
+    /// because that changes its `..`, so a copy is writable until it has its name
+    /// ([`Dir::loosen`], [`Dir::tighten`]).
+    pub(crate) fn is_read_only_folder(self) -> bool {
+        self.kind == Kind::Directory && self.mode & OWNER_WRITE == 0
+    }
+
+    /// [`matches_after_rename`](Self::matches_after_rename), or this read-only folder while it
+    /// is loosened.
+    pub(crate) fn matches_loosened(self, other: Self) -> bool {
+        self.matches_after_rename(other)
+            || self.is_read_only_folder()
+                && Self {
+                    mode: self.mode | OWNER_WRITE,
+                    ..self
+                }
+                .matches_after_rename(other)
     }
 
     /// What differs in `now`, for an error message.
@@ -771,6 +792,29 @@ impl Dir {
                 _ => self.unlink(name),
             };
         }
+    }
+
+    /// Let the owner write to `name`, a copy of the read-only folder `kept`, so that it can be
+    /// renamed. Nothing happens to other items.
+    pub(crate) fn loosen(&self, name: &OsStr, kept: Stamp) -> io::Result<()> {
+        self.set_folder_mode(name, kept, kept.mode | OWNER_WRITE)
+    }
+
+    /// Undo [`loosen`](Self::loosen), once `name` is where it stays.
+    pub(crate) fn tighten(&self, name: &OsStr, kept: Stamp) -> io::Result<()> {
+        self.set_folder_mode(name, kept, kept.mode)
+    }
+
+    fn set_folder_mode(&self, name: &OsStr, kept: Stamp, mode: u32) -> io::Result<()> {
+        if !kept.is_read_only_folder() {
+            return Ok(());
+        }
+        let folder = self.open(name)?;
+        if !kept.matches_loosened(Stamp::of(&folder.metadata()?)?) {
+            return Err(changed());
+        }
+        set_mode(&folder.0, mode & 0o7777)?;
+        folder.sync()
     }
 
     pub fn exchange(&self, name: &OsStr, target: &Self, target_name: &OsStr) -> io::Result<()> {

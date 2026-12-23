@@ -16,6 +16,10 @@ pub(super) const GLOW: Duration = Duration::from_millis(1600);
 /// A file that keeps changing (a log, a download in progress) glows once in this long.
 const AGAIN: Duration = Duration::from_secs(10);
 
+/// More items than this changing at once don't glow: that would point at nothing, and each glow
+/// has a timer of its own.
+pub(super) const MOST: usize = 200;
+
 /// Glowing and recently glowed items: path → (serial, when).
 pub(super) type Fresh = std::collections::HashMap<PathBuf, (u64, Instant)>;
 

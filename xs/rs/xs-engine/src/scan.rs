@@ -186,7 +186,7 @@ fn entry_from(path: &Path, name: Vec<u8>, m: &fs::Metadata, opts: &Options) -> i
         attrs: attrs_from(m),
         size: if kind == T_LNK { link.len() as i64 } else { m.len() as i64 },
         link,
-        rdev: if kind == T_CHR || kind == T_BLK { m.rdev() as u32 } else { 0 },
+        rdev: if kind == T_CHR || kind == T_BLK { crate::ffi::device_number(m.rdev()) } else { 0 },
         output_source: Vec::new(),
         selected: false,
         sum: [0; 2],

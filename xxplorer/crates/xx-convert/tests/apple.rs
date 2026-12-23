@@ -11,7 +11,7 @@ use std::process::Command;
 use exif::{Field, In, Reader, Tag, Value};
 use xx_convert::{
     AVCONVERT, Codec, Container, Format, ImageJob, ImageMetadata, Job, Progress, Tools,
-    VIDEOTOOLBOX, VideoJob, execute, probe_video,
+    VIDEOTOOLBOX, VideoJob, execute, probe_image, probe_video,
 };
 use xx_ops::JobControl;
 
@@ -82,6 +82,11 @@ fn photo(dir: &Path) -> PathBuf {
             tag: Tag::Orientation,
             ifd_num: In::PRIMARY,
             value: Value::Short(vec![6]),
+        },
+        Field {
+            tag: Tag::DateTimeOriginal,
+            ifd_num: In::PRIMARY,
+            value: Value::Ascii(vec![b"2024:05:06 07:08:09".to_vec()]),
         },
         Field {
             tag: Tag::GPSLatitudeRef,
@@ -199,6 +204,27 @@ fn a_clean_mac_converts_photos_with_imageio() {
     assert!(h == 200 && (112..=113).contains(&w), "{w}×{h}");
     let exif = exif_of(&heic).expect("EXIF kept");
     assert!(exif.get_field(Tag::GPSLatitude, In::PRIMARY).is_some());
+
+    // The header, for sizes and names, and the comparison with its measured size.
+    let control = JobControl::default();
+    let header = probe_image(&tools, &source, &control).unwrap();
+    assert_eq!(header.dimensions, (400, 225));
+    assert_eq!(header.orientation, 6);
+    let named = ImageJob {
+        output: xx_convert::Output {
+            pattern: "{date} {w}x{h}".into(),
+            ..Default::default()
+        },
+        ..job.clone()
+    };
+    let (named, _) = convert(&tools, Job::Image(named), &source).unwrap();
+    assert_eq!(named.file_name().unwrap(), "2024-05-06 225x400.jpg");
+    let shown = xx_convert::preview_image(&tools, &source, &job, &control).unwrap();
+    assert!(shown.is_whole());
+    assert_eq!(shown.output, (225, 400));
+    assert_eq!(shown.sample_bytes, fs::metadata(&plain).unwrap().len());
+    assert_eq!(size_of(&shown.before()), (225, 400));
+    assert_eq!(size_of(&shown.after()), (225, 400));
 
     // What only libvips does is refused, and nothing is written.
     let before = fs::read_dir(dir.path()).unwrap().count();
@@ -426,4 +452,88 @@ fn videotoolbox_encodes_through_ffmpeg_where_it_is_installed() {
             "{info}"
         );
     }
+}
+
+/// A disk image mounted read-only, detached again when dropped.
+struct ReadOnlyDisk(PathBuf);
+
+impl Drop for ReadOnlyDisk {
+    fn drop(&mut self) {
+        let _ = Command::new("/usr/bin/hdiutil")
+            .args(["detach", "-quiet", "-force"])
+            .arg(&self.0)
+            .status();
+    }
+}
+
+/// CV-1203: nothing is encoded for a disk or a folder that can't take the result.
+#[test]
+fn read_only_destinations_are_refused_before_anything_is_encoded() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !Path::new("/System/Library/Desktop Pictures/Mac Blue.heic").exists() {
+        eprintln!("skipped: no system picture to start from");
+        return;
+    }
+    let tools = clean_mac();
+    let job = |folder: Option<PathBuf>| {
+        Job::Image(ImageJob {
+            format: Format::Jpeg,
+            output: xx_convert::Output {
+                folder,
+                pattern: "{name} small".into(),
+                ..Default::default()
+            },
+            ..ImageJob::default()
+        })
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let pictures = dir.path().join("pictures");
+    fs::create_dir(&pictures).unwrap();
+    let source = photo(&pictures);
+
+    let locked = dir.path().join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = convert(&tools, job(Some(locked.clone())), &source).unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("Cannot stage data in"),
+        "{refused:#}"
+    );
+    assert_eq!(fs::read_dir(&locked).unwrap().count(), 0);
+
+    let (image, mount) = (dir.path().join("disk.dmg"), dir.path().join("disk"));
+    run(Command::new("/usr/bin/hdiutil")
+        .args(["create", "-quiet", "-fs", "HFS+", "-srcfolder"])
+        .arg(&pictures)
+        .arg(&image));
+    fs::create_dir(&mount).unwrap();
+    run(Command::new("/usr/bin/hdiutil")
+        .args([
+            "attach",
+            "-quiet",
+            "-readonly",
+            "-nobrowse",
+            "-noautoopen",
+            "-mountpoint",
+        ])
+        .arg(&mount)
+        .arg(&image));
+    let disk = ReadOnlyDisk(mount);
+    // Beside the picture on the disk, and into the disk from elsewhere.
+    for (folder, from) in [
+        (None, disk.0.join("photo.jpg")),
+        (Some(disk.0.clone()), source.clone()),
+    ] {
+        let refused = convert(&tools, job(folder), &from).unwrap_err();
+        assert!(format!("{refused:#}").contains("read-only"), "{refused:#}");
+    }
+    // From the disk to a folder that can be written.
+    let (copy, _) = convert(
+        &tools,
+        job(Some(pictures.clone())),
+        &disk.0.join("photo.jpg"),
+    )
+    .unwrap();
+    assert!(copy.starts_with(pictures.canonicalize().unwrap()));
 }
