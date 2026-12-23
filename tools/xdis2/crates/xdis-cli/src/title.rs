@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use x_term::exit;
 use xdis_core::naming::SceneName;
-use xdis_core::{AudioAction, Recipe, Settings, SubAction, Tools};
+use xdis_core::{AudioAction, Recipe, Reuse, Settings, SubAction, Tools};
 use xdis_pipeline::plan::{TitlePlan, plan_file};
 use xdis_pipeline::{PlanError, Planned, ResolvedTools};
 use xdis_store::{JobRow, LegacyPublication, Replaced, Store};
@@ -222,7 +222,7 @@ pub(crate) fn describe(p: &Planned) -> String {
         .map(|s| match &s.action {
             SubAction::Copy => format!("copy {}", s.codec.trim_start_matches("hdmv_")),
             SubAction::Ocr { language } => format!("OCR {language}"),
-        })
+        } + if s.look.is_some() { " to ASS" } else { "" })
         .collect();
     if !subs.is_empty() {
         parts.push(subs.join(" + "));
@@ -356,9 +356,9 @@ pub(crate) fn add(
     let mut legacy = None;
     let mut ready = Vec::new();
     // Verify output ownership and receipts before enrolling any jobs in xq.
-    for (title, tools, planned) in titles {
+    for (title, tools, mut planned) in titles {
         let mut earlier = Vec::with_capacity(planned.len());
-        for p in &planned {
+        for p in &mut planned {
             let same = jobs.iter().find(|job| job.identity == p.identity);
             if let Some(same) = same
                 && store.replaced(same.id)?.is_some()
@@ -373,7 +373,10 @@ pub(crate) fn add(
             let other = owner.filter(|job| job.identity != p.identity);
             if let Some(other) = other.filter(|_| replace.replace) {
                 match old_file(&store, other, keep.as_deref())? {
-                    Ok(old) => earlier.push(Earlier::Replaced(old)),
+                    Ok(old) => {
+                        p.spec.reuse = reuse(other, p);
+                        earlier.push(Earlier::Replaced(old));
+                    }
                     Err(why) => {
                         eprintln!("xdis2: {why}; nothing was added");
                         return Ok(exit::REFUSED);
@@ -441,13 +444,14 @@ pub(crate) fn add(
         eprintln!("xdis2: {warning}");
     }
     for (title, planned, earlier) in ready {
-        submit_title(env, args, submit, &mut store, title, &planned, &earlier)?;
+        let about = (title.name.as_str(), title.recipe_text.as_deref());
+        submit_title(env, args, submit, &mut store, about, &planned, &earlier)?;
     }
     Ok(exit::OK)
 }
 
 /// What there is of a file before it is added.
-enum Earlier {
+pub(crate) enum Earlier {
     Nothing,
     Legacy(LegacyPublication),
     Replaced(Replaced),
@@ -469,8 +473,25 @@ impl Earlier {
     }
 }
 
+/// The streams of `old`'s file that the new one would have too.
+fn reuse(old: &JobRow, new: &Planned) -> Option<Reuse> {
+    let (before, now) = (&old.spec, &new.spec);
+    (old.video_key == new.video_key
+        && before.settings.video.settings_tag == now.settings.video.settings_tag)
+        .then(|| Reuse {
+            file: before.output.clone(),
+            audio: before.settings.audio == now.settings.audio
+                && before.decision.audio == now.decision.audio,
+            same_text: false,
+        })
+}
+
 /// The published file of `job`, or why it cannot be replaced.
-fn old_file(store: &Store, job: &JobRow, keep: Option<&Path>) -> Result<Result<Replaced, String>> {
+pub(crate) fn old_file(
+    store: &Store,
+    job: &JobRow,
+    keep: Option<&Path>,
+) -> Result<Result<Replaced, String>> {
     let output = &job.spec.output;
     if let Some(other) = store.replacement(job.id)? {
         return Ok(Err(format!(
@@ -497,12 +518,12 @@ fn old_file(store: &Store, job: &JobRow, keep: Option<&Path>) -> Result<Result<R
     })
 }
 
-fn submit_title(
+pub(crate) fn submit_title(
     env: &Env,
     args: &TitleArgs,
     submit: Option<&crate::queue::AddArgs>,
     store: &mut Store,
-    title: Title,
+    (name, recipe): (&str, Option<&str>),
     planned: &[Planned],
     earlier: &[Earlier],
 ) -> Result<()> {
@@ -511,18 +532,17 @@ fn submit_title(
         .transpose()?;
     let mut encoded = None;
     let mut request = |jobs: &[(usize, i64)]| {
-        let request =
-            batch
-                .as_ref()
-                .expect("the batch is reserved")
-                .request(&title.name, planned, jobs)?;
+        let request = batch
+            .as_ref()
+            .expect("the batch is reserved")
+            .request(name, planned, jobs)?;
         encoded = Some(request.clone());
         Ok(request)
     };
     let added = store.add_title_jobs(
-        &title.name,
+        name,
         &args.queue,
-        title.recipe_text.as_deref(),
+        recipe,
         planned
             .iter()
             .zip(earlier)

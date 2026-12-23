@@ -355,7 +355,10 @@ pub(crate) fn run(env: &Env, args: &RunArgs) -> Result<i32> {
                 break;
             };
             if row.kind == TaskKind::Mux {
-                store.set_job_state(job.id, JobState::Muxing, None)?;
+                // A join that is tried again is in this state already.
+                if store.job(job.id)?.state != JobState::Muxing {
+                    store.set_job_state(job.id, JobState::Muxing, None)?;
+                }
                 eprintln!("[{}] {name}: muxing", now());
             }
             if row.kind == TaskKind::Encode {

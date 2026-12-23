@@ -78,7 +78,7 @@ fn check(file: &Path, size: u64, xxh3: &str) -> Finding {
     }
 }
 
-fn select(jobs: Vec<JobRow>, only: &[String]) -> Result<Vec<JobRow>> {
+pub(crate) fn select(jobs: Vec<JobRow>, only: &[String]) -> Result<Vec<JobRow>> {
     if only.is_empty() {
         return Ok(jobs);
     }

@@ -327,6 +327,11 @@ fn colour_bsf(color_args: &[String]) -> Option<String> {
 /// Whether the job has an audio task: Opus tracks are encoded ahead of the mux. Copied tracks
 /// come straight from the source at the mux.
 pub fn has_audio_task(spec: &Spec) -> bool {
+    let reused = spec.reuse.as_ref().is_some_and(|reuse| reuse.audio);
+    !reused && has_opus(spec)
+}
+
+fn has_opus(spec: &Spec) -> bool {
     spec.decision
         .audio
         .iter()
@@ -434,7 +439,7 @@ fn settings_tag(spec: &Spec, svt: Option<&str>) -> String {
             tag["hdr_dropped"] = spec.decision.dropped.clone().into();
         }
     }
-    if has_audio_task(spec) {
+    if has_opus(spec) {
         tag["audio_codec"] = "Opus".into();
         tag["audio_stereo_target_kbps"] = a.stereo_kbps.into();
         tag["audio_surround_target_kbps"] = a.surround_kbps.into();
@@ -495,14 +500,64 @@ pub fn concat_list_named(spec: &Spec, names: impl IntoIterator<Item = String>) -
     s
 }
 
+/// A text subtitle track as plain ASS: from its own file, or by its number in the source.
+pub fn plain_ass(ctx: &Ctx, text: Option<&Path>, track: u32, out: &Path) -> Command {
+    let mut c = Command::new(&ctx.tools.ffmpeg);
+    c.args([
+        "-nostdin",
+        "-hide_banner",
+        "-v",
+        "error",
+        "-xerror",
+        "-y",
+        "-i",
+    ]);
+    c.arg(text.unwrap_or(ctx.source));
+    let map = match text {
+        Some(_) => "0:s:0".into(),
+        None => format!("0:s:{track}"),
+    };
+    c.args(["-map", &map, "-c:s", "ass", "-f", "ass"]).arg(out);
+    c
+}
+
+/// Subtitle track `track` of a finished file as SubRip text.
+pub fn text_of(tools: &ResolvedTools, file: &Path, track: usize, out: &Path) -> Command {
+    let mut c = Command::new(&tools.ffmpeg);
+    c.args(["-nostdin", "-hide_banner", "-v", "error", "-xerror", "-y"]);
+    c.arg("-i").arg(file);
+    c.args(["-map", &format!("0:s:{track}"), "-c:s", "srt", "-f", "srt"])
+        .arg(out);
+    c
+}
+
+/// Hashes of the packets of the picture and, with `audio`, the sound, to compare a joined file
+/// with the one that they came from.
+pub fn stream_hashes(tools: &ResolvedTools, spec: &Spec, file: &Path, audio: bool) -> Command {
+    let mut c = Command::new(&tools.ffmpeg);
+    c.args(["-nostdin", "-hide_banner", "-v", "error", "-xerror", "-i"]);
+    c.arg(file).args(["-map", "0:v:0"]);
+    if audio {
+        c.args(["-map", "0:a"]);
+    }
+    c.args(["-c", "copy"]);
+    if let Some(bsf) = colour_bsf(&spec.decision.color_args) {
+        c.args(["-bsf:v:0", &bsf]);
+    }
+    c.args(["-f", "streamhash", "-hash", "md5", "-"]);
+    c
+}
+
 /// Joins the chunks, the audio, the subtitles, the chapters and the metadata into one file.
-/// `subs` holds the OCRed text of each OCR track, by track.
+/// `subs` holds the text of each track that is not copied, by track, and `attached` says how many
+/// attachments the source has. A job that reuses a published file has that in place of `concat`.
 pub fn mux(
     ctx: &Ctx,
     concat: &Path,
     audio: Option<&Path>,
     subs: &BTreeMap<u32, &Path>,
     svt: Option<&str>,
+    attached: usize,
     part: &Path,
 ) -> Command {
     let d = &ctx.spec.decision;
@@ -518,7 +573,10 @@ pub fn mux(
         "-progress",
         "pipe:1",
     ]);
-    c.args(["-f", "concat", "-safe", "1", "-i"]).arg(concat);
+    match &ctx.spec.reuse {
+        Some(reuse) => c.arg("-i").arg(&reuse.file),
+        None => c.args(["-f", "concat", "-safe", "1", "-i"]).arg(concat),
+    };
     c.arg("-i").arg(ctx.source);
     let mut next = 2;
     let audio_input = audio.map(|a| {
@@ -534,10 +592,13 @@ pub fn mux(
             next += 1;
         }
     }
+    let reused_audio =
+        ctx.spec.reuse.as_ref().is_some_and(|reuse| reuse.audio) && has_opus(ctx.spec);
     c.args(["-map", "0:v:0"]);
     for (i, a) in d.audio.iter().enumerate() {
         let from = match audio_input {
             Some(n) => format!("{n}:a:{i}"),
+            None if reused_audio => format!("0:a:{i}"),
             None => format!("1:a:{}", a.ordinal),
         };
         c.args(["-map", &from]);
@@ -567,7 +628,8 @@ pub fn mux(
             let title = t.label.clone().unwrap_or_else(|| {
                 format!("{} (Tesseract OCR)", t.title.as_deref().unwrap_or(language))
             });
-            c.args([format!("-c:s:{i}"), "srt".into()]);
+            let format = if t.look.is_some() { "ass" } else { "srt" };
+            c.args([format!("-c:s:{i}"), format.into()]);
             c.args([format!("-metadata:s:s:{i}"), format!("language={language}")]);
             c.args([format!("-metadata:s:s:{i}"), format!("title={title}")]);
             let flags = if t.dispositions.is_empty() {
@@ -576,10 +638,36 @@ pub fn mux(
                 &t.dispositions
             };
             c.args([format!("-disposition:s:{i}"), flags.to_string()]);
+        } else if let Some(look) = &t.look {
+            c.args([format!("-c:s:{i}"), "ass".into()]);
+            let language = look.language.as_deref().unwrap_or("und");
+            c.args([format!("-metadata:s:s:{i}"), format!("language={language}")]);
+            if let Some(title) = &t.title {
+                c.args([format!("-metadata:s:s:{i}"), format!("title={title}")]);
+            }
+            let flags = if look.flags.is_empty() {
+                "0"
+            } else {
+                &look.flags
+            };
+            c.args([format!("-disposition:s:{i}"), flags.to_string()]);
+        }
+    }
+    if d.subtitles.iter().any(|t| t.look.is_some()) {
+        for (n, (name, _)) in crate::ass::FONTS.iter().enumerate() {
+            let n = attached + n;
+            c.arg("-attach").arg(ctx.layout.font(name));
+            c.args([
+                format!("-metadata:s:t:{n}"),
+                format!("mimetype={}", crate::ass::FONT_TYPE),
+                format!("-metadata:s:t:{n}"),
+                format!("filename={name}"),
+            ]);
         }
     }
     label_audio(&mut c, ctx.spec);
-    if ctx.spec.settings.video.settings_tag {
+    // A published picture has the tag of its own encoder.
+    if ctx.spec.settings.video.settings_tag && !reused_audio {
         c.args([
             "-metadata:s:v:0".into(),
             format!("XDIS_ENCODE_SETTINGS={}", settings_tag(ctx.spec, svt)),
@@ -597,6 +685,7 @@ mod tests {
     use xdis_core::{AudioTrack, Decision, Rate, Settings, SourceId, SubTrack};
 
     use super::*;
+    use xdis_core::{Reuse, SubLook};
 
     fn spec() -> Spec {
         Spec {
@@ -610,6 +699,7 @@ mod tests {
             },
             output: "/out/E05.av1.mkv".into(),
             source_sample: None,
+            reuse: None,
             settings: Settings::default(),
             decision: Decision {
                 video_index: 0,
@@ -641,6 +731,7 @@ mod tests {
                         title: Some("SDH".into()),
                         dispositions: "hearing_impaired".into(),
                         label: None,
+                        look: None,
                         action: SubAction::Ocr {
                             language: "eng".into(),
                         },
@@ -651,6 +742,7 @@ mod tests {
                         title: None,
                         dispositions: String::new(),
                         label: None,
+                        look: None,
                         action: SubAction::Copy,
                     },
                 ],
@@ -770,6 +862,7 @@ mod tests {
             Some(Path::new("/a.mka")),
             &BTreeMap::from([(0u32, Path::new("/0.srt"))]),
             Some("v3.1.2"),
+            0,
             Path::new("/m.mkv"),
         ))
         .join(" ");
@@ -834,6 +927,7 @@ mod tests {
             None,
             &BTreeMap::new(),
             None,
+            0,
             Path::new("/m.mkv"),
         ))
         .join(" ");
@@ -881,6 +975,7 @@ mod tests {
             Some(Path::new("/a.mka")),
             &subs,
             None,
+            0,
             Path::new("/m.mkv"),
         ))
         .join(" ");
@@ -892,6 +987,51 @@ mod tests {
         );
         assert!(m.contains("-c:s:0 srt -metadata:s:s:0 language=eng -metadata:s:s:0 title=SDH (Tesseract OCR) -disposition:s:0 hearing_impaired"), "{m}");
         assert!(!m.contains("-c:s:1 srt"));
+    }
+
+    /// The picture and the sound of the published file, and styled text with its fonts after the
+    /// source's own attachments.
+    #[test]
+    fn a_new_look_joins_the_published_file() {
+        let mut spec = spec();
+        spec.reuse = Some(Reuse {
+            file: "/out/old.mkv".into(),
+            audio: true,
+            same_text: false,
+        });
+        spec.decision.subtitles[1].look = Some(SubLook {
+            language: Some("fre".into()),
+            flags: "forced".into(),
+        });
+        let (tools, layout) = (tools(), Layout::new(Path::new("/s")));
+        let ctx = Ctx {
+            spec: &spec,
+            source: &spec.source,
+            tools: &tools,
+            layout: &layout,
+            job: 7,
+            index: None,
+        };
+        assert!(!has_audio_task(&spec));
+        let subs = BTreeMap::from([(0u32, Path::new("/0.srt")), (1, Path::new("/1.ass"))]);
+        let concat = Path::new("/unused");
+        let m = argv(&mux(
+            &ctx,
+            concat,
+            None,
+            &subs,
+            None,
+            2,
+            Path::new("/m.mkv"),
+        ))
+        .join(" ");
+        assert!(m.contains("-i /out/old.mkv -i /lib/E05.mkv -i /0.srt -i /1.ass -map 0:v:0 -map 0:a:0 -map 2:s:0 -map 3:s:0 -map 1:t?"), "{m}");
+        assert!(
+            m.contains("-c:s:1 ass -metadata:s:s:1 language=fre -disposition:s:1 forced"),
+            "{m}"
+        );
+        assert!(m.contains("-metadata:s:t:2 mimetype=application/x-truetype-font -metadata:s:t:2 filename=Roboto-Medium.ttf"), "{m}");
+        assert!(!m.contains("/unused") && m.ends_with("/m.mkv"), "{m}");
     }
 
     #[test]

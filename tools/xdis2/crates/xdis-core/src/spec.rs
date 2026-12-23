@@ -39,6 +39,22 @@ pub struct Spec {
     /// The title's own `[tools]`, over the settings file's. Not part of the identity.
     #[serde(default, skip_serializing_if = "is_default")]
     pub tools: Tools,
+    /// Streams that are taken from the published file instead of made again. Not part of the
+    /// identity either: they are what would be made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reuse: Option<Reuse>,
+}
+
+/// The published file whose picture goes into a new one (G20).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reuse {
+    #[serde(with = "crate::path_serde")]
+    pub file: PathBuf,
+    /// Its sound too.
+    pub audio: bool,
+    /// Its subtitles are read again, so the new text must have a line wherever the old one has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub same_text: bool,
 }
 
 fn is_default(t: &Tools) -> bool {

@@ -40,7 +40,7 @@ pub fn task_list(spec: &Spec) -> Vec<(NewTask, Task)> {
             ));
         }
     }
-    for c in &spec.decision.chunks {
+    for c in spec.decision.chunks.iter().filter(|_| spec.reuse.is_none()) {
         out.push((
             NewTask {
                 kind: TaskKind::Encode,

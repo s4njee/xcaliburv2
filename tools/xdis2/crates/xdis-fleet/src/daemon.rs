@@ -159,6 +159,10 @@ struct Coordinator {
 }
 
 /// Whether it is time to do again what was done `every` so often.
+/// Stands among the tools for the coordinator's own machine. A job that takes its picture from a
+/// published file has nothing for the others, so they do not get its source.
+const HERE: &str = "the published file";
+
 fn on_tick(next: &mut Option<Instant>, every: Duration) -> bool {
     let due = next.is_none_or(|next| Instant::now() >= next);
     if due {
@@ -685,9 +689,17 @@ impl Coordinator {
     }
 
     fn ensure_tasks(&mut self, job: &JobRow) -> Result<()> {
+        // The published file is here, and an older agent would leave out the look.
+        let subtitles = &job.spec.decision.subtitles;
+        let styled = subtitles.iter().any(|track| track.look.is_some());
+        let mux = if styled || job.spec.reuse.is_some() {
+            self.here
+        } else {
+            self.default_mux
+        };
         self.store.choose_mux_host(
             job.id,
-            &self.hosts[self.default_mux].target.defaults.name,
+            &self.hosts[mux].target.defaults.name,
             &self.hosts[self.here].target.defaults.name,
         )?;
         self.store.ensure_tasks(
@@ -1984,6 +1996,9 @@ impl Coordinator {
                     tools.insert(format!("ffmpeg/{version}"));
                 }
             }
+            if index == self.here {
+                tools.insert(HERE.to_owned());
+            }
             let pieces = self.wants_pieces(index, settings.pieces) == Some(true)
                 && host.facts.as_ref().is_some_and(|facts| facts.pieces);
             hosts.push(sched::Host {
@@ -2114,11 +2129,14 @@ impl Coordinator {
                 status,
                 schedule: job.spec.settings.video.schedule,
                 file_host: self.store.file_placement(job.id)?,
-                tools: BTreeSet::from([
+                tools: [
                     format!("ffmpeg/{}", job.spec.ffmpeg_version),
                     "ffprobe".into(),
                     "vspipe".into(),
-                ]),
+                ]
+                .into_iter()
+                .chain(job.spec.reuse.is_some().then(|| HERE.to_owned()))
+                .collect(),
                 pieces: job.spec.settings.video.schedule == Schedule::Chunks
                     && xdis_core::piece::refused(&job.spec.decision).is_none()
                     && !whole_only.contains_key(&job.id),

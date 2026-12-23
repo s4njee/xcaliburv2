@@ -38,6 +38,22 @@ pub(crate) struct AddArgs {
     at: Option<String>,
 }
 
+impl AddArgs {
+    /// Files that are added as they are, now.
+    pub fn plain(title: TitleArgs) -> Self {
+        Self {
+            title,
+            replace: ReplaceArgs {
+                replace: false,
+                keep_old: None,
+            },
+            priority: None,
+            after: Vec::new(),
+            at: None,
+        }
+    }
+}
+
 pub(crate) struct Submission {
     client: Queue,
     template: NewJob,

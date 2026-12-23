@@ -16,6 +16,7 @@ pub(crate) fn spec(output: &str) -> Spec {
         },
         output: PathBuf::from(output),
         source_sample: None,
+        reuse: None,
         settings: Settings::default(),
         decision: Decision {
             video_index: 0,

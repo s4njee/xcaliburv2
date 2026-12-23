@@ -184,6 +184,21 @@ def ffmpeg(args):
     if value(args, "-c:v") == "libsvtav1" and value(args, "-f") == "null":
         print("Svt[info]: SVT [version]:\tSVT-AV1 Encoder Lib v9.9-fake", file=sys.stderr)
         return
+    if value(args, "-f") == "streamhash":
+        for i, s in enumerate(load(inputs[0])["streams"]):
+            if s["codec_type"] in ("video", "audio"):
+                print(f"{i},{s['codec_type'][0]},MD5={hashlib.md5(json.dumps(s, sort_keys=True).encode()).hexdigest()}")
+        return
+    if value(args, "-f") == "srt":
+        # XDIS2_FAKE_LONGER_TEXT: the published file has lines that the new reading does not.
+        lines = 9 if os.environ.get("XDIS2_FAKE_LONGER_TEXT") else 1
+        Path(out).write_text("".join(f"{n}\n00:00:0{n},000 --> 00:00:0{n},500\nhello\n\n" for n in range(1, lines + 1)))
+        return
+    if value(args, "-f") == "ass":
+        log(f"ass {value(args, '-map')}")
+        Path(out).write_text("[Script Info]\n[V4+ Styles]\nStyle: Default,Arial,16\n\n[Events]\n"
+                             "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,hello\n")
+        return
     if value(args, "-f") == "null":
         # xdis2 verify --decode, from a file or from standard input.
         path = "/dev/stdin" if inputs[0] == "pipe:0" else inputs[0]
@@ -203,7 +218,7 @@ def ffmpeg(args):
     if value(args, "-f") == "sup":
         save(out, {"pgs": value(args, "-map")})
         return
-    if inputs[0].endswith(".ffconcat"):
+    if "-map_chapters" in args:
         return mux(args, inputs, out)
     if value(args, "-f") == "matroska" and value(args, "-map") == "0:v:0":
         return cut(args, inputs[0], out)
@@ -306,8 +321,11 @@ def audio(args, inputs, out):
 
 def mux(args, inputs, out):
     concat = Path(inputs[0])
-    chunks = [line[6:-1] for line in concat.read_text().splitlines() if line.startswith("file '")]
-    medias = [load(concat.parent / c) for c in chunks]
+    if "concat" in values(args, "-f"):
+        chunks = [line[6:-1] for line in concat.read_text().splitlines() if line.startswith("file '")]
+        medias = [load(concat.parent / c) for c in chunks]
+    else:
+        medias = [load(concat)]
     video = dict(medias[0]["streams"][0])
     video["packets"] = sum(m["streams"][0]["packets"] for m in medias)
     bsf = value(args, "-bsf:v:0") or ""
@@ -329,17 +347,27 @@ def mux(args, inputs, out):
             continue
         n, kind, k = m.split(":")
         path = inputs[int(n)]
+        if path.endswith(".ass"):
+            if "Roboto Medium" not in Path(path).read_text():
+                die("the ASS has no look")
+            streams.append({"codec_type": "subtitle", "codec_name": "ass"})
+            continue
         if path.endswith(".srt"):
             streams.append({"codec_type": "subtitle", "codec_name": "subrip"})
             continue
         media = loaded.setdefault(path, load(path))
         of = [s for s in media["streams"] if s["codec_type"] == {"a": "audio", "s": "subtitle"}[kind]]
         streams.append(dict(of[int(k)]))
+    for font in values(args, "-attach"):
+        if not Path(font).is_file():
+            die(f"{font}: no such file")
+        streams.append({"codec_type": "attachment", "codec_name": "ttf"})
     for flag, entry in zip(args, args[1:]):
         if not flag.startswith("-metadata:s:"):
             continue
         kind, n = flag.split(":")[2:]
-        of = [s for s in streams if s["codec_type"][0] == kind]
+        letter = {"video": "v", "audio": "a", "subtitle": "s", "attachment": "t"}
+        of = [s for s in streams if letter[s["codec_type"]] == kind]
         key, _, text = entry.partition("=")
         of[int(n)]["tags"] = dict(of[int(n)].get("tags", {}), **{key: text})
     log("mux")

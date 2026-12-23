@@ -136,6 +136,7 @@ pub fn plan_file(
         source,
         source_id: id,
         source_sample: Some(sample),
+        reuse: None,
         output,
         settings: t.settings.clone(),
         decision,

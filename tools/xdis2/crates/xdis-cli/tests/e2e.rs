@@ -3486,6 +3486,130 @@ fn an_interrupted_replacement_is_finished() {
     }
 }
 
+/// G20.1: another look of the subtitles makes a new join. The picture and the sound come from the
+/// published file, and no other machine gets the source.
+#[test]
+fn a_new_look_of_the_subtitles_encodes_nothing() {
+    let (f, _) = published_with_another_profile();
+    let root = f.fixture.root();
+    let config = root.join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("\n[profile.styled]\nvideo = { chunk_seconds = 5 }\nsubtitles = { mode = \"tesseract\", style = \"roboto\" }\n");
+    std::fs::write(config, text).unwrap();
+    let count = |what: &str| {
+        let log = f.fixture.log();
+        log.iter().filter(|line| line.contains(what)).count()
+    };
+    let (encodes, sounds) = (count("encode"), count("audio"));
+    let text = |name: &str| root.join(name).display().to_string();
+    let (source, out, keep) = (text("library"), text("out"), text("replaced"));
+    let add = [
+        "job",
+        "add",
+        &source,
+        "-o",
+        &out,
+        "-p",
+        "styled",
+        "-q",
+        "tv",
+        "--replace",
+        "--keep-old",
+        &keep,
+    ];
+    let added = f.fixture.run(&add, &[]);
+    assert_eq!(added.status.code(), Some(0), "{}", err(&added));
+    let _daemon = f.daemon();
+    let ran = f.command(&["job", "run", "2"]).output().unwrap();
+    assert_eq!(
+        ran.status.code(),
+        Some(0),
+        "{}{}",
+        err(&ran),
+        f.diagnostics()
+    );
+    assert_eq!((count("encode"), count("audio")), (encodes, sounds));
+    let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let events = store.events(0, 1000).unwrap();
+    assert!(
+        events.iter().all(|event| event.kind != "transfer"),
+        "{events:?}"
+    );
+    let made: Value = serde_json::from_slice(&std::fs::read(f.fixture.output()).unwrap()).unwrap();
+    let of = |kind: &str| {
+        let streams = made["streams"].as_array().unwrap().iter();
+        streams
+            .filter(|stream| stream["codec_type"] == kind)
+            .map(|stream| stream["codec_name"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of("video"), ["av1"]);
+    assert_eq!(of("audio"), ["opus"]);
+    assert_eq!(of("subtitle"), ["ass", "ass"]);
+    assert_eq!(of("attachment").len(), 2);
+}
+
+/// G20.2: the subtitles are read again and nothing else, the old file is kept, and the title is
+/// afterwards as it was. A reading that misses lines changes nothing.
+#[test]
+fn subtitles_are_read_again_without_an_encode() {
+    let (f, old) = published_with_another_profile();
+    let root = f.fixture.root();
+    let output = f.fixture.output();
+    let count = |what: &str| {
+        let log = f.fixture.log();
+        log.iter().filter(|line| line.contains(what)).count()
+    };
+    let (encodes, sounds, readings) = (count("encode"), count("audio"), count("ocr"));
+    let keep = root.join("replaced");
+    let redo = |more: &[&str]| {
+        let args = ["redo", "subtitles", "1", "--no-xq", "--keep-old"];
+        f.fixture
+            .run(&[&args[..], &[keep.to_str().unwrap()], more].concat(), &[])
+    };
+    let store = || xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let before = store().job(1).unwrap();
+    let asked = redo(&[]);
+    assert_eq!(asked.status.code(), Some(0), "{}", err(&asked));
+    assert_ne!(redo(&[]).status.code(), Some(0), "it is on its way already");
+
+    let run = |longer: Option<&str>| {
+        let args = [
+            "job",
+            "run",
+            "2",
+            "--local",
+            "--slots",
+            "2",
+            "--min-free-mib",
+            "0",
+            "--scratch",
+        ];
+        let scratch = root.join("scratch");
+        let env: Vec<_> = longer
+            .map(|on| ("XDIS2_FAKE_LONGER_TEXT", on))
+            .into_iter()
+            .collect();
+        f.fixture
+            .run(&[&args[..], &[scratch.to_str().unwrap()]].concat(), &env)
+    };
+    let short = run(Some("1"));
+    assert_ne!(short.status.code(), Some(0));
+    assert!(err(&short).contains("1 lines for 9"), "{}", err(&short));
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), old);
+
+    let ran = run(None);
+    assert_eq!(ran.status.code(), Some(0), "{}", err(&ran));
+    assert_eq!((count("encode"), count("audio")), (encodes, sounds));
+    assert!(count("ocr") > readings);
+    let kept = keep.join(output.file_name().unwrap());
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), old);
+    let job = store().job(2).unwrap();
+    assert_eq!(job.state, xdis_core::JobState::Published);
+    assert_eq!(job.identity, before.identity);
+    assert!(f.fixture.run(&["verify"], &[]).status.success());
+}
+
 /// G25.4: a limit in hosts.toml slows a source on its way to a worker, and lifting it counts for
 /// the copy that runs. At 64 KiB a second this one would need more than a minute.
 #[test]

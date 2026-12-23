@@ -16,7 +16,8 @@ pub mod state;
 
 pub use config::{Config, ConfigError, QueuePolicy, Recipe, Tools};
 pub use decide::{
-    AudioAction, AudioLabel, AudioTrack, Chunk, Decision, Hdr, Refusal, SubAction, SubTrack,
+    AudioAction, AudioLabel, AudioTrack, Chunk, Decision, Hdr, Refusal, SubAction, SubLook,
+    SubTrack,
 };
 pub use piece::Fingerprint;
 pub use probe::{Chapter, Probe, SideData, Stream};
@@ -25,7 +26,7 @@ pub use settings::{
     Audio, AudioMode, Deinterlace, PixelFormat, Schedule, Settings, SubtitleMode, Subtitles,
     TrackNames, Video,
 };
-pub use spec::{SourceId, Spec};
+pub use spec::{Reuse, SourceId, Spec};
 pub use state::{FailureClass, JobState, TaskKind, TaskState};
 
 /// xxh3-128 of `bytes`, as 32 lowercase hex digits: the suite's content hash.

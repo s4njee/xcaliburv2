@@ -203,6 +203,7 @@ All audio and subtitle tracks are kept unless you choose some. `tracks = [0]` ke
 | `audio.mode` | `opus`, `copy` (keep the original), `none` |
 | `subtitles.mode` | `copy`, `tesseract` (turn Blu-ray picture subtitles into text), `none` |
 | `subtitles.prefer_text` | `true` keeps only the text subtitles when the source has any. Needs `mode = "tesseract"`. |
+| `subtitles.style` | `plain` (SRT, the default) or `roboto`: white Roboto with a black outline, as ASS with the font in the file. Tracks in languages that Roboto has no letters for, such as Japanese or Arabic, stay SRT. |
 | `video.deinterlace` | `auto`, `qtgmc`, `none` |
 | `video.pixel_format` | `"yuv420p10le"` for 10-bit output, `"yuv420p"` for 8-bit. If you leave it out, the output matches the source, or is 10-bit after deinterlacing. |
 | `video.svt_av1_params` | Extra encoder options, like HandBrake's Advanced Options box: `"tune=0:film-grain=10"` |

@@ -303,6 +303,12 @@ fn self_replaces(tx: &Transaction<'_>, job: i64) -> Result<bool> {
     )?)
 }
 
+/// The identity of a job that makes a part of `old`'s file again. It becomes `old`'s own when the
+/// new file has the name.
+pub fn redo_identity(identity: &str, old: i64) -> String {
+    format!("redo/{old}/{identity}")
+}
+
 impl Store {
     /// Opens (creating and migrating) the ledger at `path`, with its copies beside it.
     pub fn open(path: &Path) -> Result<Store> {
@@ -534,7 +540,14 @@ impl Store {
             "UPDATE jobs SET state = 'withdrawn', error = ?2 WHERE id = ?1",
             params![old, format!("replaced by job {job}")],
         )?;
-        tx.execute("UPDATE jobs SET replaces = NULL WHERE id = ?1", [job])?;
+        // One that only redid a part is now what the old one was.
+        tx.execute(
+            "UPDATE jobs SET replaces = NULL, identity = CASE
+                 WHEN identity = 'redo/' || ?2 || '/' || (SELECT identity FROM jobs WHERE id = ?2)
+                 THEN (SELECT identity FROM jobs WHERE id = ?2) ELSE identity END
+             WHERE id = ?1",
+            params![job, old],
+        )?;
         let body = serde_json::json!({"state": "withdrawn", "replaced_by": job});
         Self::write_events(tx, at_ms, [("job", Some(old), &body)])?;
         Ok(())

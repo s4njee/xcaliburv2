@@ -207,6 +207,14 @@ pub fn check_mux(spec: &Spec, out: &Probe, source: &Probe) -> Result<(), String>
     if subs != d.subtitles.len() {
         problems.push(format!("{subs} subtitle tracks, not {}", d.subtitles.len()));
     }
+    for (track, want) in out.of("subtitle").iter().zip(&d.subtitles) {
+        if want.look.is_some() && track.codec_name.as_deref() != Some("ass") {
+            problems.push(format!(
+                "subtitle track {} as {:?}, not ASS",
+                want.ordinal, track.codec_name
+            ));
+        }
+    }
     check_names(spec, out, source, &mut problems);
     if !out.same_chapters(source) {
         problems.push(format!(

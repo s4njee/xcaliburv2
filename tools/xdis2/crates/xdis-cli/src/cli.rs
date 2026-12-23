@@ -57,6 +57,9 @@ enum Command {
     Doctor(crate::doctor::Args),
     /// Check that published files are still there and unchanged.
     Verify(crate::verify::Args),
+    /// Make a part of published files again, without encoding them.
+    #[command(subcommand)]
+    Redo(crate::redo::Command),
     /// What a title took: sizes, hours, each machine's share, retries and energy.
     Report(crate::report::Args),
     /// Copies of the ledger, which knows every job and published file.
@@ -337,6 +340,7 @@ pub fn main() -> Result<i32> {
         Command::Daemon(args) => crate::fleet::daemon(&env, args),
         Command::Fleet(args) => crate::fleet::fleet(&env, args),
         Command::Verify(args) => crate::verify::run(&env, &args),
+        Command::Redo(command) => crate::redo::run(&env, command),
         Command::Report(args) => crate::report::run(&env, &args),
         Command::Ledger(command) => crate::ledger::run(&env, command),
         Command::Doctor(args) => crate::doctor::run(&env, args),

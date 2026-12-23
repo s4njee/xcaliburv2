@@ -457,14 +457,20 @@ xdis2 compare "My.Show.S01E01.mkv" --crf 16,20,24,28 --film-grain 0,8
 **P1 · M.** Both scripts exist and were used on real seasons. They change files after publishing, which xdis2 itself
 would do before.
 
-**G20.1 Styled subtitles.** P1 · M
+**G20.1 Styled subtitles.** P1 · M · **built** 2026-12-23
 - AC: `subtitles.style` in a profile writes ASS with the fonts in the file, as `scripts/style-subtitles.py` does. SRT
-  stays the default.
-- AC: a change of style makes a new join, not a new encode.
+  stays the default. *Built:* `style = "roboto"`; `plan` says "to ASS" for each track that gets it, and languages
+  without letters in Roboto stay SRT. The join runs on the coordinator.
+- AC: a change of style makes a new join, not a new encode. *Built:* `add --replace` with the same picture settings
+  takes the picture, and unchanged sound, from the published file. The new file's packets are compared with it.
+- Not tried on a player.
 
-**G20.2 Redo the subtitles of finished episodes.** P2 · M
+**G20.2 Redo the subtitles of finished episodes.** P2 · M · **built** 2026-12-23
 - AC: `xdis2 redo subtitles TITLE` reads them again with the current reader and replaces only those tracks, with
-  the checks of `scripts/repair-subtitles.py`. The old file is kept until the new one is checked.
+  the checks of `scripts/repair-subtitles.py`. The old file is kept until the new one is checked. *Built:* a new job
+  per file, which replaces the old one as G22.2 does. A reading without a line where the old text has one, more than
+  twice in a hundred, is refused.
+- Not tried with the real reader.
 
 **G20.3 Say which lines are doubtful.** P2 · S
 - AC: lines on which the two readers disagree, and words in no dictionary, are in a report per episode with the

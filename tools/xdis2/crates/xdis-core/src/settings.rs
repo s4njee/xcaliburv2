@@ -228,6 +228,18 @@ pub enum SubtitleMode {
     None,
 }
 
+/// How text subtitles look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubtitleStyle {
+    /// As the player shows plain text (SRT).
+    #[default]
+    Plain,
+    /// ASS in Roboto Medium, white with a black outline, with the font in the file. Languages
+    /// that Roboto has no letters for stay plain.
+    Roboto,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Subtitles {
@@ -238,6 +250,8 @@ pub struct Subtitles {
     /// ones. Bitmap subtitles are read only when there is no text.
     #[serde(skip_serializing_if = "is_default")]
     pub prefer_text: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub style: SubtitleStyle,
 }
 
 impl Default for Subtitles {
@@ -246,6 +260,7 @@ impl Default for Subtitles {
             mode: SubtitleMode::Copy,
             tracks: None,
             prefer_text: false,
+            style: SubtitleStyle::Plain,
         }
     }
 }
@@ -310,6 +325,7 @@ mod tests {
                 mode: SubtitleMode::None,
                 tracks: Some(vec![1]),
                 prefer_text: false,
+                style: SubtitleStyle::Plain,
             },
             ..Settings::default()
         };
