@@ -173,7 +173,7 @@ pub struct Usage {
     pub cpu_seconds: f64,
     /// As Activity Monitor's Memory column counts it.
     pub memory_bytes: u64,
-    /// Times it woke the processor from idle, which is what costs a battery.
+    /// Times something woke it, which is what costs a battery.
     pub wakeups: u64,
 }
 
@@ -200,6 +200,6 @@ pub fn usage() -> Usage {
     Usage {
         cpu_seconds: nanoseconds / 1e9,
         memory_bytes: info.ri_phys_footprint,
-        wakeups: info.ri_pkg_idle_wkups,
+        wakeups: info.ri_interrupt_wkups,
     }
 }

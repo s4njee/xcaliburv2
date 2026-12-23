@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 /// Coarse kind used to pick an icon in the design's style (plan §3.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum EntryKind {
     Folder,
     Code,
@@ -15,6 +15,7 @@ pub enum EntryKind {
     Video,
     Audio,
     Archive,
+    #[default]
     Other,
 }
 
@@ -79,7 +80,7 @@ impl EntryKind {
 
 /// One listed item. Names are bytes on Linux; `display_name` is the lossy UTF-8 form,
 /// or the name in the user's language for some folders on a Mac ([`crate::localized`]).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Entry {
     pub path: PathBuf,
     pub name: OsString,

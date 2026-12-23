@@ -694,6 +694,20 @@ vs open (Dolphin) is the main conflict — preset decides. All bindings are GPUI
 | Memory, one window at `~` | < 120 MB RSS |
 | Local copy throughput | within 5% of `cp --reflink=auto` |
 
+On a Mac with Apple silicon (MAC-T5), `scripts/mac/budgets.py` measures these and fails if one is
+over. It takes the best of three runs. Measured on an M1 Max on 2026-12-23 while other builds kept
+the Mac busy (load average about 50 on 10 cores), so there is room on a quiet one:
+
+| Metric | Budget | Measured |
+|---|---|---|
+| Launch to a folder of 200 items, files already cached | < 400 ms | 293 ms |
+| Open 1,000 items | < 50 ms | 24 ms |
+| Open 100,000 items, first ones / all | < 50 ms / < 800 ms | 13 ms / 735 ms |
+| Scroll 100,000 items, slowest frame in 100, list / icons (120 Hz) | < 8.3 ms | 4.0 ms / 5.0 ms |
+| Memory with 200 items / added by 100,000 | < 150 MB / < 120 MB | 108 MB / 61 MB |
+| Idle, window showing | < 2 % of a core, < 130 wakeups/s | 0.9 %, 122/s |
+| Idle, window hidden | < 0.3 % of a core, < 5 wakeups/s | 0.01 %, 1/s |
+
 Benchmarks live in `xtask bench` (directory fixtures generated on tmpfs) and run on every PR;
 regressions >10% fail CI.
 
@@ -1387,3 +1401,4 @@ user's file associations. Its implementation and verification are tracked under
 | 2026-12-23 | Leaving the Convert dialog by Esc or a click outside it asks first when settings differ from the preset they came from, or a preset name is being typed (CV-301). The edit is measured against the form as the preset filled it, so a dialog that was only looked at closes at once. Cancel and Close do not ask: they are deliberate. |
 | 2026-12-23 | The listing under load (MAC-T6). A listing waits up to 250 ms for its folder's watch: the watch is added on a thread of its own, and what changed between the reading and the watch was never heard of. A path the watcher names is looked up under the spelling its folder has: on a Mac "notes" still finds "Notes", so a file whose name changed only in case or accents was listed twice. A batch of changes is applied in one pass over the listing instead of one for each, and more than 200 at once don't glow. |
 | 2026-12-23 | The Mac's end-to-end checks (MAC-T3) and screenshots (MAC-T4) use a socket inside the app, in builds with the `test-socket` feature only, instead of Accessibility and Screen Recording. Those permissions are given to whatever starts the check, bring the app to the front and take the person's keyboard; the socket needs none, so the same commands run in CI and while someone works. Keys still go in as AppKit events, through key equivalents, the menu bar and the input method. The process swaps `NSPasteboard.generalPasteboard` for one of its own, and runs on a disk image so that its Trash is not the person's. GPUI draws the pictures, so they lack the system's window buttons. |
+| 2026-12-23 | The Mac's speed budgets (MAC-T5) are in §8.1. "Idle CPU ~0%" can't be met there while the window shows: GPUI runs a display link and asks 120 times a second whether anything needs drawing, about 1 % of a core. It stops when the window is hidden, minimised or covered, so the Mac has one budget for each case; fixing the first belongs in GPUI. Batches of a listing are now merged in place: a new buffer for each left about 300 MB of old ones with the Mac's allocator after a folder of 100,000. |

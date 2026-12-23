@@ -205,10 +205,10 @@ actions!(
     ]
 );
 
-/// Room the "Ctrl+F" hint takes at the end of the search field (12 px text, 11 px from the edge).
 /// How long a listing waits for its folder's watch, so nothing changes unseen between the two. It
 /// takes a few milliseconds, unless a server doesn't answer; the folder is then read regardless.
 const WATCH_WAIT: Duration = Duration::from_millis(250);
+/// Room the "Ctrl+F" hint takes at the end of the search field (12 px text, 11 px from the edge).
 const SEARCH_HINT_INSET: f32 = 46.;
 const SHELL_CONTEXT: &str = "Shell";
 const LIST_CONTEXT: &str = "FileList";
@@ -1327,8 +1327,12 @@ impl Shell {
                             return false;
                         }
                         crate::tags::see(&batch, cx);
+                        let first = this.listing.is_empty();
                         this.listing.add_batch(batch);
                         this.apply_pending_select();
+                        if first {
+                            this.publish(cx);
+                        }
                         cx.notify();
                         true
                     })
