@@ -307,6 +307,8 @@ pub mod extended {
     pub const VERIFY: u64 = 1 << 17;
     /// `--no-super`: a push's receiver does not use what only root may do.
     pub const NO_SUPER: u64 = 1 << 18;
+    /// `--fake-super` for the other end (`-M--fake-super`), whichever way the copy goes.
+    pub const FAKE_SUPER: u64 = 1 << 19;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

@@ -28,6 +28,7 @@ mod job_display;
 mod direct;
 mod direct_secret;
 mod errors;
+mod fake_super;
 mod fallback;
 mod ffi;
 mod filter;
@@ -249,7 +250,7 @@ const MAGIC: &[u8; 6] = b"XSYNC\x01";
 /// The `extended` feature bits this build has (`feature::EXTENDED`).
 pub(crate) const EXTENDED_SUPPORTED: u64 =
     extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY | extended::KEEP_LARGE
-        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS | extended::FIT_DISK | extended::GITIGNORE | extended::AGE | extended::BLOCK_SIZE | extended::FUZZY | extended::ID_MAPS | extended::SUPER | extended::NO_SUPER | extended::TRASH | extended::VERIFY;
+        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS | extended::FIT_DISK | extended::GITIGNORE | extended::AGE | extended::BLOCK_SIZE | extended::FUZZY | extended::ID_MAPS | extended::SUPER | extended::NO_SUPER | extended::FAKE_SUPER | extended::TRASH | extended::VERIFY;
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
@@ -281,6 +282,9 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     }
     if let (true, Some(root)) = (push, cli.options.super_user) {
         wanted |= if root { extended::SUPER } else { extended::NO_SUPER };
+    }
+    if cli.remote_fake_super || (local && cli.options.fake_super) {
+        wanted |= extended::FAKE_SUPER;
     }
     if push && cli.options.fuzzy {
         wanted |= extended::FUZZY;
@@ -2024,6 +2028,7 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         (cli.options.filters.has_gitignore(), extended::GITIGNORE, "--gitignore"),
         (push && cli.options.age.is_some(), extended::AGE, "--newer-than and --older-than"),
         (push && cli.options.ownership.maps(), extended::ID_MAPS, "--usermap and --groupmap"),
+        (cli.remote_fake_super, extended::FAKE_SUPER, "--fake-super"),
         (push && cli.options.super_user.is_some(), extended::SUPER | extended::NO_SUPER, "--super"),
     ];
     if let Some((_, _, what)) = needs.iter().find(|(wanted, bit, _)| *wanted && peer.extended & bit == 0) {

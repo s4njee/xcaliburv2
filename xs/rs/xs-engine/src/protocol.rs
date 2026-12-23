@@ -704,6 +704,8 @@ pub struct Options {
     pub fuzzy: bool,
     /// `--super` or `--no-super`: whether to do what only root may, whoever this is.
     pub super_user: Option<bool>,
+    /// `--fake-super`: this end keeps what only root may set in an attribute (fake_super.rs).
+    pub fake_super: bool,
     /// Keep the start of a large file whose copy stops (UX-U30): what a client asks for when
     /// its options say nothing of such files. `keeps_large` is whether both ends do.
     pub keep_large: bool,
@@ -859,6 +861,7 @@ impl Default for Options {
             block_size: 0,
             fuzzy: false,
             super_user: None,
+            fake_super: false,
             keep_large: false,
             device_numbers: false,
             make_parents: false,
@@ -892,6 +895,12 @@ impl Options {
     /// Whether the destination gets owners: `-o` alone says only that they are sent.
     pub fn sets_owner(&self) -> bool {
         self.owner && self.plain_disk.is_none()
+    }
+
+    /// Whether an entry's owner is set here, or kept for it. A symlink has no attribute to keep
+    /// it in.
+    pub fn gives_owner(&self, kind: u8) -> bool {
+        self.sets_owner() && (self.as_root() || (self.fake_super && kind != T_LNK))
     }
 
     pub fn can_set_gid(&self, gid: u32) -> bool {

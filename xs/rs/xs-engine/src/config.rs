@@ -113,6 +113,7 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         options.memory = memory.unwrap_or(0);
         options.age = age;
         options.fuzzy = options.extended & extended::FUZZY != 0;
+        options.fake_super |= options.extended & extended::FAKE_SUPER != 0;
         if options.extended & extended::SUPER != 0 {
             options.super_user = Some(true);
         } else if options.extended & extended::NO_SUPER != 0 {

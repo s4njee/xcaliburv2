@@ -33,7 +33,7 @@ use crate::scan;
 use crate::xattr;
 
 use crate::transfer::file::{
-    destination_listing, make_dir, note_added, refused, remove_or_keep, set_dir_working_mode_with, write_error, DestDir, MetadataDiffers, Stat,
+    destination_listing, make_dir, note_added, refused, remove_or_keep, set_dir_working_mode, set_dir_working_mode_with, write_error, DestDir, MetadataDiffers, Stat,
 };
 use crate::transfer::hardlink::{hardlink_member, HardLinks};
 use crate::transfer::event::{
@@ -436,10 +436,15 @@ pub(super) fn apply_final(opts: &Options, final_dir: &FinalDir) {
     if !final_dir.apply {
         return;
     }
-    let owned = final_dir.owner_ok || idmap::chown_path(&final_dir.path, opts, &final_dir.attrs, false);
-    let mode = final_dir.attrs.mode & if owned { 0o7777 } else { 0o1777 };
+    let owned = opts.fake_super || final_dir.owner_ok || idmap::chown_path(&final_dir.path, opts, &final_dir.attrs, false);
+    let mut mode = final_dir.attrs.mode & if owned { 0o7777 } else { 0o1777 };
+    let keep = opts.fake_super && !(final_dir.mode_ok && final_dir.owner_ok);
+    if keep {
+        let (uid, gid) = idmap::targets(opts, &final_dir.attrs);
+        mode = crate::fake_super::keep(&final_dir.path, uid, gid, mode);
+    }
     // `attrs.mode` is the directory's final mode, with or without -p.
-    if !final_dir.mode_ok || (!final_dir.owner_ok && mode & 0o6000 != 0) {
+    if keep || !final_dir.mode_ok || (!opts.fake_super && !final_dir.owner_ok && mode & 0o6000 != 0) {
         perms_set(&final_dir.path, fs::set_permissions(&final_dir.path, fs::Permissions::from_mode(mode)));
     }
     if opts.preserve_mtime(T_DIR) {
@@ -510,9 +515,23 @@ fn skips_type(opts: &Options, kind: u8) -> bool {
     match kind {
         T_LNK => !opts.links && !opts.copy_links,
         T_FIFO | T_SOCK => !opts.specials,
-        T_CHR | T_BLK => !opts.devices || !opts.as_root(),
+        T_CHR | T_BLK => !opts.devices || !(opts.as_root() || opts.fake_super),
         _ => false,
     }
+}
+
+/// Make sure this user can write in a folder. `--fake-super` may keep a mode for it that is not
+/// its own.
+fn working_mode(opts: &Options, path: &Path, stat: &Stat) -> bool {
+    if opts.fake_super { set_dir_working_mode(path) } else { set_dir_working_mode_with(path, stat) }
+}
+
+/// The device number at `path`, or the one `--fake-super` keeps for it.
+fn device_at(opts: &Options, path: &Path) -> Option<u64> {
+    if let Some(kept) = crate::fake_super::read(opts, path, true) {
+        return Some(kept.rdev);
+    }
+    fs::symlink_metadata(path).ok().map(|m| ffi::device_number(std::os::unix::fs::MetadataExt::rdev(&m)))
 }
 
 /// What `--munge-links` puts before a received symlink's target, as rsync does, so that it
@@ -986,6 +1005,15 @@ fn note_metadata(opts: &Options, before: &mut Stat, target: &Path, kind: u8, att
 /// where they differ. A changed owner clears the set-id bits, so they are set again; one that
 /// could not be changed gets none, which would run the file as someone else.
 fn set_owner_and_perms(opts: &Options, target: &Path, kind: u8, before: &Stat, attrs: &Attrs) {
+    if opts.fake_super {
+        let (uid, gid) = idmap::targets(opts, attrs);
+        let mode = wanted_perms(opts, kind, before, attrs.mode).unwrap_or(before.mode() & 0o7777);
+        if mode != before.mode() & 0o7777 || uid.is_some_and(|id| id != before.uid()) || gid.is_some_and(|id| id != before.gid()) {
+            let mode = crate::fake_super::keep(target, uid, gid, mode);
+            perms_set(target, fs::set_permissions(target, fs::Permissions::from_mode(mode)));
+        }
+        return;
+    }
     let owner = chown_changed(target, opts, attrs, false, Some(before));
     if let Some(mode) = wanted_perms(opts, kind, before, attrs.mode) {
         let set_id = mode & 0o6000 != 0;
@@ -1002,7 +1030,7 @@ fn set_owner_and_perms(opts: &Options, target: &Path, kind: u8, before: &Stat, a
 fn alt_match(opts: &Options, digest: FileDigest, rel: &[u8], entry: &EntryMeta, target: &[u8]) -> Option<PathBuf> {
     opts.alt_dirs.iter().find_map(|dir| {
         let path = dir.join(OsStr::from_bytes(rel)).join(OsStr::from_bytes(&entry.name));
-        let mut stat = Stat::from(&fs::symlink_metadata(&path).ok()?);
+        let mut stat = Stat::of(opts, &path, &fs::symlink_metadata(&path).ok()?);
         let contents = match entry.kind {
             T_REG if stat.is_file() => up_to_date(opts, digest, &stat, entry, &path),
             T_LNK if stat.is_symlink() => fs::read_link(&path).is_ok_and(|link| link.as_os_str().as_bytes() == target),
@@ -1153,10 +1181,10 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 }
                 true
             };
-            let before = exists.as_ref().map(Stat::from);
+            let before = exists.as_ref().map(|metadata| Stat::of(opts, dest_arg, metadata));
             if let Some(before) = before.as_ref().filter(|_| flags & protocol::DF_ATTRS != 0 && opts.perms && !opts.dry_run) {
                 // It gets the source's mode in the end, as rsync gives it at once.
-                working_changed = set_dir_working_mode_with(dest_arg, before);
+                working_changed = working_mode(opts, dest_arg, before);
             }
             (dest_arg.to_path_buf(), None, flags & protocol::DF_ATTRS != 0, before, created, exists)
         }
@@ -1186,7 +1214,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         let (before, metadata) = match &r.index {
             Some(_) if !created => {
                 let metadata = fs::symlink_metadata(&path).ok().filter(|m| m.is_dir());
-                (metadata.as_ref().map(Stat::from), metadata)
+                (metadata.as_ref().map(|metadata| Stat::of(opts, &path, metadata)), metadata)
             }
             _ => (before, None),
         };
@@ -1209,11 +1237,11 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 r.created_dirs.fetch_add(1, Ordering::Relaxed);
             } else {
                 created = false;
-                before = fs::symlink_metadata(&path).ok().map(|m| Stat::from(&m)).filter(|m| m.is_dir());
+                before = fs::symlink_metadata(&path).ok().map(|m| Stat::of(opts, &path, &m)).filter(|m| m.is_dir());
             }
         } else if let Some(metadata) = &before {
             if !opts.dry_run {
-                working_changed = set_dir_working_mode_with(&path, metadata);
+                working_changed = working_mode(opts, &path, metadata);
             }
         } else if opts.dry_run {
             // Not a directory at the destination yet: it would be made, empty.
@@ -1355,14 +1383,17 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         let target = dir_path.join(OsStr::from_bytes(&name));
         let mut before = if in_parts { listing.remove(&name) } else { listing.get(&name).cloned() };
         if before.as_ref().is_some_and(|m| touched.contains(&(m.dev(), m.ino()))) {
-            before = fs::symlink_metadata(&target).ok().map(|m| Stat::from(&m));
+            before = fs::symlink_metadata(&target).ok().map(|m| Stat::of(opts, &target, &m));
         }
         // -K: a symlink to a directory stands for the directory the sender has, and what is
         // sent into it is written where it points.
         if opts.keep_dirlinks && entry.kind == T_DIR && before.as_ref().is_some_and(|m| m.is_symlink()) {
             if let Some(referent) = fs::metadata(&target).ok().filter(|m| m.is_dir()) {
-                before = Some(Stat::from(&referent));
+                before = Some(Stat::of(opts, &target, &referent));
             }
+        }
+        if opts.fake_super {
+            before = before.map(|stat| stat.seen(opts, &target));
         }
         if let Some(stat) = before.as_mut() {
             note_metadata(opts, stat, &target, entry.kind, &entry.attrs, xattr_differs.get(index).copied());
@@ -1652,7 +1683,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             T_FIFO | T_SOCK | T_CHR | T_BLK => {
                 let device = matches!(entry.kind, T_CHR | T_BLK);
                 let same = existing.is_some_and(|m| m.kind() == entry.kind)
-                    && (!device || fs::symlink_metadata(&target).is_ok_and(|m| ffi::device_number(std::os::unix::fs::MetadataExt::rdev(&m)) == entry.rdev));
+                    && (!device || device_at(opts, &target) == Some(entry.rdev));
                 if if existing.is_some() { opts.ignore_existing } else { opts.existing } {
                     existing_entries.push(before);
                     continue;
@@ -1670,7 +1701,9 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     dir_modified = true;
                     if !opts.dry_run {
                         note_added(opts, &target, false)?;
-                        let made = if entry.kind == T_FIFO {
+                        let made = if opts.fake_super {
+                            crate::fake_super::make_node(&target, entry, idmap::targets(opts, &entry.attrs))
+                        } else if entry.kind == T_FIFO {
                             ffi::make_fifo(&target, entry.attrs.mode)
                         } else {
                             ffi::make_node(&target, entry.kind, entry.attrs.mode, entry.rdev)

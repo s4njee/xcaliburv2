@@ -127,8 +127,8 @@ the wire-protocol reference and interop peer; its own features are in [reference
 | Preallocation | `--preallocate` | Available | xs-rs-only on the wire; a C++ receiver refuses it |
 | Flush each file | `--fsync` | Available | xs-rs-only on the wire |
 | Omit directory or link times | `-O`, `-J` | Planned (P1-10) | |
-| User and group maps | `--usermap`, `--groupmap` | Planned (P2-1) | |
-| Super and fake-super | `--super`, `--fake-super` | Planned (P2-1) | |
+| User and group maps | `--usermap`, `--groupmap` | Yes | |
+| Super and fake-super | `--super`, `--fake-super` | Yes | rsync's own attribute, so either can restore the other's copy. Not with `-A` |
 | Creation times | `-N` | Planned (P2-6) | macOS |
 | macOS file flags | `--fileflags` | Planned (P2-6) | |
 
@@ -203,7 +203,8 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 | Works with the C++ `xs` | | Available | Either can be client or server; feature bits decide what is used |
 | Server mode | `--server` | Available | Started by the client through ssh |
 | Idle timeout | `--timeout=SECONDS` | Available | |
-| ssh options | `-4`, `-6`, `--port`, `--contimeout` | Yes | Given to ssh. `-M` is planned (P2-8) |
+| ssh options | `-4`, `-6`, `--port`, `--contimeout` | Yes | Given to ssh |
+| Options for the other end | `-M` | Yes | `--fake-super` and `--super` only |
 | Filename conversion | `--iconv` | Planned (P2-9) | |
 | Serve a tree to many small requests | `xs-rs --serve-fs` | Branch (`mount/serve-fs`) | The request/response mode behind the mount (section 15) |
 | iroh/QUIC transport | `iroh:KEY` | Planned (F8) | Dial by key, through NAT; designed in `mc.md` on `iroh` |

@@ -115,6 +115,8 @@ pub struct Cli {
     pub mkpath_given: bool,
     /// `--eject` (`eject`).
     pub eject: bool,
+    /// `-M--fake-super`.
+    pub remote_fake_super: bool,
     /// `-4` or `-6`, as that digit; 0 for either. With `--port` and `--contimeout`, for ssh.
     pub ip_version: u8,
     pub ssh_port: Option<u32>,
@@ -306,7 +308,6 @@ const UNSUPPORTED: &[&str] = &[
     "write-batch",
     "read-batch",
     "only-write-batch",
-    "fake-super",
     "iconv",
     "checksum-seed",
     "stop-after",
@@ -317,7 +318,6 @@ const UNSUPPORTED: &[&str] = &[
     "trust-sender",
     "copy-as",
     "early-input",
-    "remote-option",
     "debug",
     "outbuf",
     "inc-recursive",
@@ -463,6 +463,18 @@ fn block_size(value: &str) -> Result<u32, String> {
     }
 }
 
+/// `-M`: an option for the other end only, of the few that differ from one end to the other.
+fn remote_option(cli: &mut Cli, option: &str) -> Result<(), String> {
+    match option {
+        "--fake-super" => cli.remote_fake_super = true,
+        "--no-fake-super" => cli.remote_fake_super = false,
+        "--super" => cli.options.super_user = Some(true),
+        "--no-super" => cli.options.super_user = Some(false),
+        _ => return Err(format!("-M{option} is not supported by xs, which sends --fake-super and --super only")),
+    }
+    Ok(())
+}
+
 /// `--checksum-choice`: rsync's names for the only checksums xs has.
 fn checksum_choice(value: &str) -> Result<(), String> {
     let known = |name: &str| ["auto", "xxh128", "xxh3"].iter().any(|known| name.eq_ignore_ascii_case(known));
@@ -475,7 +487,7 @@ fn checksum_choice(value: &str) -> Result<(), String> {
 /// What the backlog plans for an option xs refuses, for its error message (UX-U44).
 fn planned(name: &str) -> Option<&'static str> {
     Some(match name {
-        "fake-super" | "remote-option" | "iconv" => "planned",
+        "fake-super" | "iconv" => "planned",
         _ => return None,
     })
 }
@@ -758,6 +770,18 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             // For an rsync daemon, which xs leaves to rsync with the arguments as given. Over
             // a remote shell rsync ignores them, and so does xs.
+            if inline.is_none() && matches!(name, "fake-super" | "no-fake-super") {
+                cli.options.fake_super = name == "fake-super";
+                continue;
+            }
+            if name == "remote-option" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                remote_option(&mut cli, &text(&value))?;
+                continue;
+            }
             if inline.is_none() && matches!(name, "super" | "no-super") {
                 cli.options.super_user = Some(name == "super");
                 continue;
@@ -1507,7 +1531,16 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         };
                         cli.options.temp_dir = Some(std::path::PathBuf::from(value));
                     }
-                    'M' => return Err(refused("remote-option", "xs")),
+                    'M' => {
+                        let value = if index < bytes.len() {
+                            let value = OsString::from_vec(bytes[index..].to_vec());
+                            index = bytes.len();
+                            value
+                        } else {
+                            iter.next().ok_or_else(|| "-M needs an option".to_string())?
+                        };
+                        remote_option(&mut cli, &text(&value))?;
+                    }
                     'b' => cli.options.backup = true,
                     'y' => cli.options.fuzzy = true,
                     _ => return Err(format!("-{ch}: unknown option")),
@@ -1525,6 +1558,9 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     // `-A --no-perms` still keeps permissions.
     if cli.options.acls {
         cli.options.perms = true;
+    }
+    if cli.options.acls && (cli.options.fake_super || cli.remote_fake_super) {
+        return Err("--fake-super does not keep ACLs, so it cannot be used with -A".into());
     }
     // -C: rsync's CVS list and each directory's .cvsignore, after every other rule
     // (`add_cvs_option`), so an include given anywhere can keep a name.

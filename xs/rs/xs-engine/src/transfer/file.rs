@@ -150,6 +150,23 @@ impl Stat {
     }
 }
 
+impl Stat {
+    /// An entry as this end has it: with `--fake-super`, what is kept in its attribute.
+    pub(super) fn of(opts: &Options, path: &Path, metadata: &fs::Metadata) -> Self {
+        Stat::from(metadata).seen(opts, path)
+    }
+
+    pub(super) fn seen(mut self, opts: &Options, path: &Path) -> Self {
+        if let Some(kept) = crate::fake_super::read(opts, path, self.is_file() || self.is_dir()) {
+            if kept.mode & S_IFMT != self.mode & S_IFMT {
+                self.size = 0;
+            }
+            (self.mode, self.uid, self.gid) = (kept.mode, kept.uid, kept.gid);
+        }
+        self
+    }
+}
+
 impl From<&fs::Metadata> for Stat {
     fn from(metadata: &fs::Metadata) -> Self {
         Self {
@@ -941,9 +958,9 @@ fn finish_inplace(file: &File, path: &Path, length: u64, attrs: &Attrs, opts: &O
     }
     file.set_len(length)?;
     let (uid, gid) = idmap::targets(opts, attrs);
-    let uid = uid.filter(|&id| id != open.uid());
-    let gid = gid.filter(|&id| id != open.gid());
-    let mode = idmap::chown_open(file, path, (uid, gid), attrs.mode);
+    let uid = uid.filter(|&id| opts.fake_super || id != open.uid());
+    let gid = gid.filter(|&id| opts.fake_super || id != open.gid());
+    let mode = idmap::chown_open(file, path, (uid, gid), attrs.mode, opts);
     if open.mode() & 0o7777 != mode || mode & 0o6000 != 0 {
         perms_set(path, file.set_permissions(fs::Permissions::from_mode(mode)));
     }
@@ -1061,12 +1078,13 @@ pub(super) fn write_whole(
 #[allow(clippy::too_many_arguments)]
 fn fill(dir: &DestDir, written: &[u8], final_path: &Path, file: File, created: u32, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
     write_contents(&file, bytes, opts)?;
-    let uid = (opts.sets_owner() && opts.as_root() && attrs.uid != ffi::effective_uid()).then_some(attrs.uid);
-    let gid = (opts.sets_group() && ffi::can_set_gid(attrs.gid) && Some(attrs.gid) != dir.new_gid).then_some(attrs.gid);
+    let (uid, gid) = idmap::targets(opts, attrs);
+    let uid = uid.filter(|&id| opts.fake_super || id != ffi::effective_uid());
+    let gid = gid.filter(|&id| opts.fake_super || Some(id) != dir.new_gid);
     let wanted = attrs.mode & 0o7777;
-    let mode = idmap::chown_open(&file, final_path, (uid, gid), attrs.mode);
+    let mode = idmap::chown_open(&file, final_path, (uid, gid), attrs.mode, opts);
     // Set-id and sticky bits are always set explicitly: create may drop them, and so does fchown.
-    if wanted & 0o7000 != 0 || created & 0o777 & !ffi::current_umask() != mode {
+    if (wanted & 0o7000 != 0 && !opts.fake_super) || created & 0o777 & !ffi::current_umask() != mode {
         perms_set(final_path, file.set_permissions(fs::Permissions::from_mode(mode)));
     }
     if opts.xattrs != 0 || opts.acls {

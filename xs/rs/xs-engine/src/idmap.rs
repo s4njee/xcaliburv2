@@ -165,8 +165,8 @@ pub fn mapped(rules: &[Rule], id: u32, name: &[u8]) -> Option<u32> {
 
 /// The ids this process can actually set, as fs.cpp decides them.
 pub fn targets(opts: &Options, attrs: &Attrs) -> (Option<u32>, Option<u32>) {
-    let uid = if opts.sets_owner() && opts.as_root() { Some(attrs.uid) } else { None };
-    let gid = if opts.sets_group() && opts.can_set_gid(attrs.gid) { Some(attrs.gid) } else { None };
+    let uid = if opts.sets_owner() && (opts.as_root() || opts.fake_super) { Some(attrs.uid) } else { None };
+    let gid = if opts.sets_group() && (opts.fake_super || opts.can_set_gid(attrs.gid)) { Some(attrs.gid) } else { None };
     (uid, gid)
 }
 
@@ -174,11 +174,14 @@ pub fn targets(opts: &Options, attrs: &Attrs) -> (Option<u32>, Option<u32>) {
 /// have: a file whose owner or group could not be set gets no set-id bits, which would run it
 /// as someone else.
 pub fn chown_file(file: &File, path: &Path, opts: &Options, attrs: &Attrs) -> u32 {
-    chown_open(file, path, targets(opts, attrs), attrs.mode)
+    chown_open(file, path, targets(opts, attrs), attrs.mode, opts)
 }
 
 /// [`chown_file`] to ids already chosen.
-pub fn chown_open(file: &File, path: &Path, (uid, gid): (Option<u32>, Option<u32>), mode: u32) -> u32 {
+pub fn chown_open(file: &File, path: &Path, (uid, gid): (Option<u32>, Option<u32>), mode: u32, opts: &Options) -> u32 {
+    if opts.fake_super {
+        return crate::fake_super::keep_file(file, path, uid, gid, mode);
+    }
     if uid.is_none() && gid.is_none() {
         return mode & 0o7777;
     }
@@ -194,6 +197,10 @@ pub fn chown_open(file: &File, path: &Path, (uid, gid): (Option<u32>, Option<u32
 /// Apply `targets` to a path; symlinks are changed without following them. False when that
 /// failed.
 pub fn chown_path(path: &Path, opts: &Options, attrs: &Attrs, nofollow: bool) -> bool {
+    if opts.fake_super {
+        // A symlink cannot keep an owner.
+        return true;
+    }
     let (uid, gid) = targets(opts, attrs);
     if uid.is_none() && gid.is_none() {
         return true;

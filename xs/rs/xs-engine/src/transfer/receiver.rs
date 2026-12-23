@@ -819,7 +819,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     // Before anything is written: this run changes the destination, so whatever was
     // recorded about it no longer holds (registry.rs). A journal run gets the mark to
     // compare, and an indexed one its index.
-    let want_index = !opts.list_only && ((opts.dest_index && !opts.am_server) || features & feature::DEST_INDEX != 0);
+    let want_index = !opts.list_only && !opts.fake_super && ((opts.dest_index && !opts.am_server) || features & feature::DEST_INDEX != 0);
     let begin = crate::registry::begin(&dest_path, opts, want_index);
     if features & feature::JOURNAL != 0 {
         output.send(frame_type::JOURNAL, &begin.mark.clone().unwrap_or_default())?;
