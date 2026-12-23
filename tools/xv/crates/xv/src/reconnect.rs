@@ -173,6 +173,7 @@ pub(crate) fn supervise<S: MediaSink>(
                         _ => "view only: the server has not allowed control",
                     };
                     let old = link.replace(Arc::new(client), info);
+                    link.set_path(connection.path.clone());
                     let previous = std::mem::replace(current, connection);
                     // Dropping a client joins its threads; not on this one.
                     std::thread::spawn(move || {

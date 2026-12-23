@@ -526,6 +526,10 @@ mod mac {
             input.deliver(event, self.bounds);
         }
 
+        fn supports_text(&self) -> bool {
+            true
+        }
+
         fn supports_dragged_file(&self) -> bool {
             true
         }
@@ -1154,6 +1158,11 @@ mod mac {
                         self.key(key, down);
                     }
                 }
+                InputEvent::Text(text) => {
+                    for character in text.chars() {
+                        self.character(character);
+                    }
+                }
                 InputEvent::MouseAbs { x, y } => {
                     self.point = Some(to_display(x, y, bounds));
                     self.moved(None);
@@ -1292,6 +1301,32 @@ mod mac {
                 CGEvent::set_type(event.as_deref(), CGEventType::FlagsChanged);
             }
             self.post(event);
+        }
+
+        /// Types a character whatever the keyboard layout. Never log it: it may be a password.
+        fn character(&mut self, character: char) {
+            let key = match character {
+                '\n' => 36,
+                '\t' => 48,
+                '\u{8}' => 51,
+                _ => 0,
+            };
+            let mut units = [0; 2];
+            let units = character.encode_utf16(&mut units);
+            for down in [true, false] {
+                let event = CGEvent::new_keyboard_event(self.source.as_deref(), key, down);
+                if key == 0 {
+                    // SAFETY: the pointer and length describe `units`, which outlives the call.
+                    unsafe {
+                        CGEvent::keyboard_set_unicode_string(
+                            event.as_deref(),
+                            units.len() as _,
+                            units.as_ptr(),
+                        );
+                    }
+                }
+                self.post(event);
+            }
         }
 
         fn button(&mut self, number: u32, down: bool) {

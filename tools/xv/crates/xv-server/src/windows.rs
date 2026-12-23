@@ -344,6 +344,10 @@ impl DesktopPlatform for Windows {
         }
     }
 
+    fn supports_text(&self) -> bool {
+        true
+    }
+
     fn input(&self, epoch: u64, event: InputEvent) {
         let active = self.session.lock().unwrap();
         let Some(active) = active.as_ref().filter(|session| session.epoch == epoch) else {

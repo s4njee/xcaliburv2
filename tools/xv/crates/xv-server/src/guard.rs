@@ -363,6 +363,10 @@ impl DesktopPlatform for Guard {
         }
     }
 
+    fn supports_text(&self) -> bool {
+        self.inner.supports_text()
+    }
+
     fn accepts_gamepads(&self) -> bool {
         self.inner.accepts_gamepads()
     }

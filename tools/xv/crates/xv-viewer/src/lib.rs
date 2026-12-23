@@ -23,9 +23,11 @@ mod grab;
 mod keyboard;
 #[cfg(target_os = "linux")]
 pub mod kms;
+mod overlay;
 mod pointer;
 pub mod render;
 mod session;
+mod typing;
 pub use session::{LinkUse, Percentiles, Stall, Window};
 mod timing;
 mod window;
@@ -121,6 +123,8 @@ pub struct Link {
     bandwidth_choice: Mutex<BandwidthChoice>,
     /// What the whole session measured, over every connection it used (P11.2).
     session: Mutex<session::Session>,
+    /// The route in words, for the overlay (BL-210).
+    path: Mutex<String>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +156,14 @@ impl Link {
             rate_prompt_available: AtomicBool::new(false),
             bandwidth_choice: Mutex::default(),
             session: Mutex::default(),
+            path: Mutex::default(),
         })
+    }
+    pub fn set_path(&self, path: String) {
+        *self.path.lock().unwrap() = path;
+    }
+    pub(crate) fn path(&self) -> String {
+        self.path.lock().unwrap().clone()
     }
     pub fn client(&self) -> Arc<Client> {
         self.inner.lock().unwrap().0.clone()

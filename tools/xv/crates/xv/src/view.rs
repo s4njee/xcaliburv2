@@ -1435,6 +1435,7 @@ fn supervised<S: MediaSink, T>(
         hooks.run(crate::hooks::Event::Control, about.clone());
     }
     let link = Link::new(client, info, true);
+    link.set_path(connection.path.clone());
     link.set_play(opts.mode == crate::config::Mode::Play);
     link.set_frame_rate_prompt_available(!opts.headless);
     let done = Arc::new(AtomicBool::new(false));
@@ -1472,7 +1473,7 @@ fn show(
 ) -> Result<()> {
     let sinks = window.sinks();
     if !opts.quiet && !opts.view_only {
-        say("Ctrl+Alt+Shift: Q quit, F fullscreen, V view only, M mute, S stats".into());
+        say("Ctrl+Alt+Shift: Q quit, F fullscreen, V view only, M mute, S connection, T type the clipboard".into());
     }
     let (ended, link) = supervised(
         session,

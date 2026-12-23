@@ -120,10 +120,17 @@ fn sdr_output(encoded: vec3<f32>, position: vec2<f32>) -> vec4<f32> {
 fn fs(in: Out) -> @location(0) vec4<f32> {
     let sample_at = params.crop.xy + in.uv * params.crop.zw;
     let y = textureSample(y_tex, samp, sample_at).rg;
-    if (params.planar == 2u) {
-        let rgb = vec3<f32>(y.r);
+    // 2 is the grey menu, 3 the overlay with full-range colour. Both are at SDR brightness.
+    if (params.planar == 2u || params.planar == 3u) {
+        var rgb = vec3<f32>(y.r);
+        if (params.planar == 3u) {
+            let chroma = textureSample(u_tex, samp, sample_at).rg - vec2<f32>(128.0 / 255.0);
+            rgb = clamp(rgb + vec3<f32>(1.5748 * chroma.g, -0.1873 * chroma.r - 0.4681 * chroma.g,
+                                        1.8556 * chroma.r), vec3<f32>(0.0), vec3<f32>(1.0));
+        }
         if (params.output.x == 1u) {
-            return vec4<f32>(vec3<f32>(linear_to_pq(to_linear(rgb).r / 100.0)), 1.0);
+            let linear = to_linear(rgb) / 100.0;
+            return vec4<f32>(linear_to_pq(linear.r), linear_to_pq(linear.g), linear_to_pq(linear.b), 1.0);
         }
         if (params.output.x == 2u) {
             return vec4<f32>(to_linear(rgb) * 1.25, 1.0);
@@ -188,6 +195,8 @@ pub struct Renderer {
     planes: Option<Planes>,
     menu: Option<Planes>,
     menu_visible: bool,
+    overlay: Option<Planes>,
+    overlay_visible: bool,
     present_modes: Vec<wgpu::PresentMode>,
     vsync: Option<Vsync>,
     output: OutputEncoding,
@@ -519,6 +528,20 @@ fn upload_planes(queue: &wgpu::Queue, planes: &Planes, picture: &Picture) {
     }
 }
 
+fn write_plane(queue: &wgpu::Queue, texture: &wgpu::Texture, data: &[u8]) {
+    let bpp = texture.format().block_copy_size(None).unwrap();
+    queue.write_texture(
+        texture.as_image_copy(),
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(texture.width() * bpp),
+            rows_per_image: Some(texture.height()),
+        },
+        texture.size(),
+    );
+}
+
 fn set_params(
     queue: &wgpu::Queue,
     buffer: &wgpu::Buffer,
@@ -706,6 +729,8 @@ impl Renderer {
             planes: None,
             menu: None,
             menu_visible: false,
+            overlay: None,
+            overlay_visible: false,
             present_modes: caps.present_modes,
             vsync,
             output,
@@ -753,49 +778,67 @@ impl Renderer {
     pub(crate) fn set_menu(&mut self, image: Option<&[u8]>) {
         self.menu_visible = image.is_some();
         let Some(image) = image else { return };
-        let planes = self.menu.get_or_insert_with(|| {
-            let params = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("menu params"),
-                size: PARAMS_SIZE,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let values = [
-                2,
-                self.config.format.has_srgb_suffix() as u32,
-                0,
-                0,
-                0,
-                0,
-                1.0f32.to_bits(),
-                1.0f32.to_bits(),
-                self.output as u32,
-                0,
-                0,
-                0,
-            ];
-            self.queue
-                .write_buffer(&params, 0, bytemuck::cast_slice(&values));
-            make_planes(
-                &self.device,
-                &self.layout,
-                &self.sampler,
-                &params,
-                crate::menu::SIZE,
-                Layout::Nv12,
-            )
+        if self.menu.is_none() {
+            self.menu = Some(self.drawn_planes(2, crate::menu::SIZE));
+        }
+        write_plane(&self.queue, &self.menu.as_ref().unwrap().textures[0], image);
+    }
+
+    /// Planes for an image xv draws itself: `kind` is the shader's `planar`.
+    fn drawn_planes(&self, kind: u32, size: (u32, u32)) -> Planes {
+        let params = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("drawn image params"),
+            size: PARAMS_SIZE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
-        let texture = &planes.textures[0];
-        self.queue.write_texture(
-            texture.as_image_copy(),
-            image,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(texture.width()),
-                rows_per_image: Some(texture.height()),
-            },
-            texture.size(),
-        );
+        let values = [
+            kind,
+            self.config.format.has_srgb_suffix() as u32,
+            0,
+            0,
+            0,
+            0,
+            1.0f32.to_bits(),
+            1.0f32.to_bits(),
+            self.output as u32,
+            0,
+            0,
+            0,
+        ];
+        self.queue
+            .write_buffer(&params, 0, bytemuck::cast_slice(&values));
+        make_planes(
+            &self.device,
+            &self.layout,
+            &self.sampler,
+            &params,
+            size,
+            Layout::Nv12,
+        )
+    }
+
+    /// Shows `canvas` over the picture, in the top left corner, or nothing.
+    pub(crate) fn set_overlay(&mut self, canvas: Option<&crate::overlay::Canvas>) {
+        self.overlay_visible = canvas.is_some();
+        let Some(canvas) = canvas else { return };
+        if self.overlay.as_ref().is_none_or(|p| p.size != canvas.size) {
+            self.overlay = Some(self.drawn_planes(3, canvas.size));
+        }
+        let planes = self.overlay.as_ref().unwrap();
+        write_plane(&self.queue, &planes.textures[0], &canvas.y);
+        write_plane(&self.queue, &planes.textures[1], &canvas.uv);
+    }
+
+    /// Where the overlay goes, in whole multiples of its size so its letters stay sharp.
+    fn overlay_rect(&self, size: (u32, u32), scale: f64) -> (f32, f32, f32, f32) {
+        let window = (self.config.width as f32, self.config.height as f32);
+        let scale = (scale.round() as f32).max(1.0);
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        let fit = scale.min(window.0 / w).min(window.1 / h);
+        let (w, h) = ((w * fit).floor(), (h * fit).floor());
+        let margin = (12.0 * scale).min(window.0 - w).min(window.1 - h).max(0.0);
+        (margin, margin, w, h)
     }
 
     /// Uploads `picture` as the one to draw.
@@ -830,6 +873,11 @@ impl Renderer {
 
     /// Draws the current picture (or black). False when the surface needs another try.
     pub fn draw(&mut self) -> bool {
+        self.draw_scaled(1.0)
+    }
+
+    /// [`Self::draw`], with the overlay sized for a screen of this scale.
+    pub(crate) fn draw_scaled(&mut self, scale: f64) -> bool {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f)
             | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -872,6 +920,16 @@ impl Renderer {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &planes.bind, &[]);
                 pass.set_viewport(x, y, w, h, 0.0, 1.0);
+                pass.draw(0..3, 0..1);
+            }
+            if self.overlay_visible
+                && !self.menu_visible
+                && let Some(planes) = &self.overlay
+            {
+                let (x, y, w, h) = self.overlay_rect(planes.size, scale);
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &planes.bind, &[]);
+                pass.set_viewport(x, y, w.max(1.0), h.max(1.0), 0.0, 1.0);
                 pass.draw(0..3, 0..1);
             }
         }

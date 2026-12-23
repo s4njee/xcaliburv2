@@ -396,6 +396,10 @@ As a viewer, I can type my clipboard into a password prompt or console where pas
 - **Done when:** Ctrl+Alt+Shift+T types the local clipboard as keystrokes with the server's layout
   (Unicode where the server supports it), at a safe rate, with a length limit and a confirmation
   for long text.
+- **Status (2026-12-23) · Built, not tried on a real prompt.** Servers on KDE, macOS and Windows take
+  Unicode text; older ones get US keys, and text they cannot type is refused whole. Unit tests cover
+  the rate, limit and confirmation. Typing into a password prompt on each server OS is still to be
+  checked by hand.
 
 ### BL-208 · Clipboard both ways, beyond plain text
 As a user, copy on one machine and paste on the other for text, images and links.
@@ -421,6 +425,8 @@ As a viewer, I can glance at connection quality without a terminal.
 - **Done when:** Ctrl+Alt+Shift+S toggles a small overlay with round trip, fps, bitrate, codec,
   decoder, path (BL-103) and audio buffer; a red dot appears on its own when frames stall or loss
   rises; plan.md XV-804 output stays for scripts.
+- **Status (2026-12-23) · Built, not seen in a live session.** `--stats` and `--stats-json` still
+  print. `--kms` has no overlay.
 
 ### BL-211 · The server shows when someone is in control
 As a server owner, I always know when my desktop is being viewed or controlled.

@@ -820,6 +820,10 @@ mod kde {
                 .then_some((MAX_LAYOUT_EDGE, MAX_LAYOUT_EDGE))
         }
 
+        fn supports_text(&self) -> bool {
+            self.window.is_none()
+        }
+
         fn input(&self, epoch: u64, event: InputEvent) {
             let session = self.session.lock().unwrap();
             if !session

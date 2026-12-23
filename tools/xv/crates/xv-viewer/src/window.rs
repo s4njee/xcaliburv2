@@ -1,8 +1,8 @@
 //! The winit window: drawing, keyboard and mouse (XV-801, XV-802, XV-804, XV-901, XV-902, XV-904).
 //!
 //! Shortcuts use Ctrl+Alt+Shift so they never collide with the remote desktop: Q quits,
-//! F toggles fullscreen, V toggles view-only, S prints stats, M mutes, P changes mode
-//! G toggles keyboard capture or releases either grab, and R toggles pointer capture.
+//! F toggles fullscreen, V toggles view-only, S shows the connection, M mutes, P changes mode,
+//! T types the clipboard, G toggles keyboard capture or releases either grab, and R toggles pointer capture.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -25,9 +25,11 @@ use crate::gamepads::Gamepads;
 use crate::grab::{Grab, Status as GrabStatus};
 use crate::keyboard::HeldKeys;
 use crate::menu::{self, Change, SessionMenu};
+use crate::overlay::{self, Overlay};
 use crate::pointer::Pointer;
 use crate::render::Renderer;
 use crate::timing::{FrameTimes, Timing};
+use crate::typing::{Offer, Typing};
 use crate::{Ended, Link, LinkState, Mailbox, Options, Report, Wake};
 
 pub(crate) struct App<'a> {
@@ -55,6 +57,11 @@ pub(crate) struct App<'a> {
     audio_delay_ms: Option<usize>,
     focused: Option<WindowId>,
     clipboard: Option<crate::clipboard::Clipboard>,
+    overlay: Overlay,
+    decoder: String,
+    typing: Typing,
+    /// The clipboard's text on its way here, to type.
+    to_type: Option<mpsc::Receiver<Option<String>>>,
     pointer: Pointer,
     keyboard_grab: Option<Grab>,
     grab_status: GrabStatus,
@@ -81,6 +88,10 @@ struct Surface {
 }
 
 impl Surface {
+    fn draw(&mut self) -> bool {
+        self.renderer.draw_scaled(self.window.scale_factor())
+    }
+
     /// Window pixel to a position on the whole remote capture.
     fn to_stream(&self, x: f64, y: f64) -> Option<(u16, u16)> {
         let (rx, ry, rw, rh) = self.renderer.video_rect()?;
@@ -132,6 +143,10 @@ impl<'a> App<'a> {
             ended: None,
             focused: None,
             clipboard,
+            overlay: Overlay::default(),
+            decoder: String::new(),
+            typing: Typing::default(),
+            to_type: None,
             pointer,
             keyboard_grab: None,
             grab_status: GrabStatus::Inactive,
@@ -287,7 +302,8 @@ impl<'a> App<'a> {
                 });
                 self.update_title();
             }
-            KeyCode::KeyS => self.print_stats(),
+            KeyCode::KeyS => self.overlay.toggle(),
+            KeyCode::KeyT => self.type_clipboard(),
             KeyCode::KeyP => self.switch_mode(),
             KeyCode::KeyG => {
                 self.toggle_grabs(event_loop);
@@ -303,6 +319,89 @@ impl<'a> App<'a> {
             _ => return false,
         }
         true
+    }
+
+    /// Reads the clipboard off this thread, which a slow clipboard owner must not hold up.
+    fn type_clipboard(&mut self) {
+        if self.typing.cancel() {
+            return self.overlay.say("typing stopped");
+        }
+        if !self.keyboard_grab_allowed() {
+            return self.overlay.say("this session may not type");
+        }
+        if self.typing.confirm(Instant::now()) {
+            self.overlay.clear_message();
+            return self.release_keys();
+        }
+        // Ctrl, Alt and Shift are down for the shortcut; the text must not come with them.
+        self.release_keys();
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("xv-type-clipboard".into())
+            .spawn(move || {
+                use streetlight_proto::control::ClipboardContent;
+                let text = match xv_clipboard::read(false) {
+                    Ok(Some(ClipboardContent::Text(text))) => Some(text),
+                    _ => None,
+                };
+                let _ = tx.send(text);
+            });
+        if spawned.is_ok() {
+            self.to_type = Some(rx);
+        }
+    }
+
+    fn poll_typing(&mut self, now: Instant) {
+        let any_text = self.client.supports_text();
+        if let Some(rx) = &self.to_type {
+            let text = match rx.try_recv() {
+                Ok(text) => Some(text),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => Some(None),
+            };
+            if let Some(text) = text {
+                self.to_type = None;
+                match self.typing.offer(text.as_deref(), any_text, now) {
+                    Offer::Started => {}
+                    Offer::Say(words) => self.overlay.say(&words),
+                }
+            }
+        }
+        if self.typing.active() && !self.keyboard_grab_allowed() {
+            self.typing.cancel();
+            self.overlay.say("typing stopped");
+        }
+        for event in self.typing.poll(any_text, now) {
+            self.client.send_input(event);
+        }
+    }
+
+    fn update_overlay(&mut self, now: Instant) {
+        // The lock behind the stats is short, but there is no need for it at every wake.
+        let stats = self.client.stats();
+        self.overlay.losses(stats.frames_lost);
+        let change = self.overlay.update(now, now_us(), || overlay::Numbers {
+            rtt_ms: stats.rtt_ms,
+            fps: stats.fps,
+            mbps: stats.mbps,
+            lost: stats.frames_lost,
+            stream: format!(
+                "{:?} {}x{} AT {}",
+                self.info.codec, self.info.width, self.info.height, self.info.fps
+            ),
+            decoder: self.decoder.clone(),
+            path: self.link.path(),
+            audio_ms: self.audio_delay_ms,
+        });
+        let Some(surface) = self.windows.first_mut() else {
+            return;
+        };
+        match &change {
+            overlay::Change::None => return,
+            overlay::Change::Hide => surface.renderer.set_overlay(None),
+            overlay::Change::Show(canvas) => surface.renderer.set_overlay(Some(canvas)),
+        }
+        surface.window.request_redraw();
     }
 
     fn switch_mode(&mut self) {
@@ -444,6 +543,21 @@ impl<'a> App<'a> {
         if down && key.is_some_and(|key| self.shortcut(event_loop, key)) {
             return;
         }
+        let modifier = matches!(
+            key,
+            Some(
+                KeyCode::ControlLeft
+                    | KeyCode::ControlRight
+                    | KeyCode::AltLeft
+                    | KeyCode::AltRight
+                    | KeyCode::ShiftLeft
+                    | KeyCode::ShiftRight
+            )
+        );
+        if down && !modifier && self.typing.cancel() {
+            // This key would land in the middle of the text.
+            return self.overlay.say("typing stopped");
+        }
         if key == Some(KeyCode::Escape) {
             self.pointer.escape_since = (down && self.pointer.grabbed).then(Instant::now);
         }
@@ -539,6 +653,7 @@ impl<'a> App<'a> {
             self.client = self.link.client();
             self.info = self.link.info();
             self.timing = Timing::default();
+            self.overlay.reconnected();
             if self.reconnecting.take().is_some() {
                 self.update_title();
             }
@@ -655,6 +770,7 @@ impl<'a> App<'a> {
                     if !self.opts.quiet {
                         eprintln!("decoder: {d}");
                     }
+                    self.decoder = d;
                 }
                 Report::Decoded(us) => self.client.report_decode(us),
                 Report::DecodeError(e) => {
@@ -721,11 +837,11 @@ impl<'a> App<'a> {
     fn redraw(&mut self, index: usize) {
         self.flush_pointer();
         if self.menu.open {
-            self.windows[index].renderer.draw();
+            self.windows[index].draw();
             return;
         }
         let Some(frame) = self.mailbox.take() else {
-            self.windows[index].renderer.draw();
+            self.windows[index].draw();
             return;
         };
         let upload_started = now_us();
@@ -735,7 +851,7 @@ impl<'a> App<'a> {
         let uploaded = now_us();
         let mut shown = false;
         for surface in &mut self.windows {
-            shown |= surface.renderer.draw();
+            shown |= surface.draw();
         }
         if shown {
             self.presented += 1;
@@ -761,7 +877,13 @@ impl<'a> App<'a> {
                 times,
                 capture_to_present_us,
             });
-            self.timing.record(times);
+            let stall = self.timing.record(times);
+            self.overlay.frame(
+                submitted,
+                submitted.saturating_sub(times.received),
+                capture_to_present_us,
+                stall,
+            );
         }
     }
 
@@ -1055,6 +1177,8 @@ impl ApplicationHandler<Wake> for App<'_> {
         {
             self.flush_pointer();
         }
+        self.poll_typing(now);
+        self.update_overlay(now);
         let next = now + Duration::from_millis(50);
         let next = self
             .poll_gamepads(event_loop, now)

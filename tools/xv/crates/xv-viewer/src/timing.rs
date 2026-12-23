@@ -85,13 +85,18 @@ pub(crate) struct Timing {
 }
 
 impl Timing {
-    pub(crate) fn record(&mut self, times: FrameTimes) {
+    /// Keeps a frame's times. Returns why it was late, if it was for a reason seen from here.
+    pub(crate) fn record(&mut self, times: FrameTimes) -> Option<&'static str> {
+        let mut stall = None;
         if let Some(gap) = self.frames.back().and_then(|last| times.gap_from(last)) {
             tracing::debug!(
                 gap_ms = gap.duration as f64 / 1000.0,
                 cause = gap.reason,
                 "viewer frame gap"
             );
+            if !matches!(gap.reason, "unchanged_screen" | "upstream_unattributed") {
+                stall = Some(gap.reason);
+            }
             self.gaps.push_back(gap);
         }
         let cutoff = times.submitted.saturating_sub(WINDOW_US);
@@ -102,6 +107,7 @@ impl Timing {
             self.gaps.pop_front();
         }
         self.frames.push_back(times);
+        stall
     }
 
     pub(crate) fn gaps(&self, now_us: u64) -> Value {

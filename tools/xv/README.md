@@ -545,10 +545,20 @@ remote desktop's own shortcuts:
 | Ctrl+Alt+Shift+F | Toggle fullscreen |
 | Ctrl+Alt+Shift+V | Toggle view only |
 | Ctrl+Alt+Shift+M | Mute |
-| Ctrl+Alt+Shift+S | Print stream statistics |
+| Ctrl+Alt+Shift+S | Show the connection's numbers and a graph of the last 5 seconds of frames |
+| Ctrl+Alt+Shift+T | Type the clipboard's text on the server, for prompts that take no paste |
 | Ctrl+Alt+Shift+P | Switch the viewer's presentation and audio buffer between work and play |
 | Ctrl+Alt+Shift+G | Grab keyboard shortcuts or release the active grabs |
 | Ctrl+Alt+Shift+R | Toggle pointer capture independently |
+
+A red square in the corner means that frames stalled or were lost in the last 3 seconds. In the graph,
+each green bar is one frame and its height is how long the frame took. A full-height bar is a stall:
+red for packets lost on the network, yellow for waiting for a keyframe, orange for decoding and purple
+for drawing.
+
+Typing the clipboard sends about 200 characters a second, up to 10,000. More than 200 characters or
+more than one line needs a second press. Any key stops it. A server older than this feature takes only
+what a US keyboard can type.
 
 Play captures the pointer while the viewer has focus and control permission. Hold Escape
 for one second to release it.

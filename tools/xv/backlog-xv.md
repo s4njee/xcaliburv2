@@ -310,6 +310,9 @@ As a player, Ctrl+Alt+Shift+S shows a frame-time graph alongside BL-210's number
   - The graph shows each frame's capture-to-present time over the last 5 s, with stalls coloured
     by cause (PF-004).
   - It costs under 0.2 ms a frame to draw.
+- **Status (2026-12-23) · Built, not seen in a live session.** The panel is redrawn 10 times a second
+  and took 0.06 ms each time on an Apple silicon Mac. Where the clocks cannot be compared, the graph
+  shows arrival to screen and says so. GPU time on the Pi is not measured.
 
 **C4.4 · A dogfood log.**
 As the owner, every time I reach for another tool, or retry in xv, it is written down.

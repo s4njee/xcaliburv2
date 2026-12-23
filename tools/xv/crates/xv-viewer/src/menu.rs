@@ -249,12 +249,7 @@ fn fill(canvas: &mut [u8], (x, y, w, h): (usize, usize, usize, usize), shade: u8
 
 fn label(canvas: &mut [u8], x: usize, y: usize, scale: usize, shade: u8, text: &str) {
     for (i, byte) in text.bytes().enumerate() {
-        let Some(glyph) = (match byte {
-            b'0' => Some(&[14, 17, 17, 17, 17, 17, 14]),
-            b'3' => Some(&[30, 1, 1, 14, 1, 1, 30]),
-            b'A'..=b'Z' => GLYPHS.get((byte - b'A') as usize),
-            _ => None,
-        }) else {
+        let Some(glyph) = glyph(byte) else {
             continue;
         };
         for (row, &bits) in glyph.iter().enumerate() {
@@ -271,7 +266,39 @@ fn label(canvas: &mut [u8], x: usize, y: usize, scale: usize, shade: u8, text: &
     }
 }
 
-// Five pixels wide, top row first, one glyph for each capital letter.
+/// Five pixels wide, top row first. Small letters look like capitals.
+pub(crate) fn glyph(byte: u8) -> Option<&'static [u8; 7]> {
+    Some(match byte.to_ascii_uppercase() {
+        letter @ b'A'..=b'Z' => &GLYPHS[usize::from(letter - b'A')],
+        digit @ b'0'..=b'9' => &DIGITS[usize::from(digit - b'0')],
+        b'.' => &[0, 0, 0, 0, 0, 12, 12],
+        b',' => &[0, 0, 0, 0, 12, 4, 8],
+        b':' => &[0, 12, 12, 0, 12, 12, 0],
+        b'/' => &[1, 1, 2, 4, 8, 16, 16],
+        b'%' => &[24, 25, 2, 4, 8, 19, 3],
+        b'-' => &[0, 0, 0, 31, 0, 0, 0],
+        b'+' => &[0, 4, 4, 31, 4, 4, 0],
+        b'(' => &[2, 4, 8, 8, 8, 4, 2],
+        b')' => &[8, 4, 2, 2, 2, 4, 8],
+        b'?' => &[14, 17, 1, 2, 4, 0, 4],
+        b'_' => &[0, 0, 0, 0, 0, 0, 31],
+        _ => return None,
+    })
+}
+
+const DIGITS: [[u8; 7]; 10] = [
+    [14, 17, 17, 17, 17, 17, 14],
+    [4, 12, 4, 4, 4, 4, 14],
+    [14, 17, 1, 2, 4, 8, 31],
+    [30, 1, 1, 14, 1, 1, 30],
+    [2, 6, 10, 18, 31, 2, 2],
+    [31, 16, 30, 1, 1, 17, 14],
+    [6, 8, 16, 30, 17, 17, 14],
+    [31, 1, 2, 4, 8, 8, 8],
+    [14, 17, 17, 14, 17, 17, 14],
+    [14, 17, 17, 15, 1, 2, 12],
+];
+
 const GLYPHS: [[u8; 7]; 26] = [
     [14, 17, 17, 31, 17, 17, 17],
     [30, 17, 17, 30, 17, 17, 30],
