@@ -276,8 +276,8 @@ Aim: someone else can install it.
 | ID | Story | Done when | P | Size | Status | Detail |
 |---|---|---|---|---|---|---|
 | PLAN-PKG | Package for Arch and the AUR. | `xxplorer` and `xxplorer-git` install the apps, the helper and the desktop files. | — | — | open | [plan M8](plan.md#m8--10-polish-and-later-items) |
-| PLAN-META | Add AppStream metadata. | — | — | — | open | [plan M8](plan.md#m8--10-polish-and-later-items) |
-| PLAN-MAN | Write the man page for `xxplorer`. | — | — | — | partial: `xxdu` has one ([docs/man/xxdu.1](docs/man/xxdu.1)) | [plan M8](plan.md#m8--10-polish-and-later-items) |
+| PLAN-META | Add AppStream metadata. | — | — | — | done 2026-12-23: `assets/dev.xxplorer.Xxplorer.metainfo.xml`, installed by `scripts/install-local.sh`. Checked as XML only: `appstreamcli validate` needs a Linux machine. No screenshots yet | [plan M8](plan.md#m8--10-polish-and-later-items) |
+| PLAN-MAN | Write the man page for `xxplorer`. | — | — | — | done 2026-12-23: [docs/man/xxplorer.1](docs/man/xxplorer.1) beside [xxdu's](docs/man/xxdu.1); a test finds options left out | [plan M8](plan.md#m8--10-polish-and-later-items) |
 | PLAN-REL | Set up a release process. | — | — | — | open: the old repository tagged a 0.2.0 that this tree doesn't have (XXPLORER-N6) | [plan M8](plan.md#m8--10-polish-and-later-items) |
 
 ### Phones from Linux

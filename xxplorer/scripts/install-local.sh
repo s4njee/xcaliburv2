@@ -25,12 +25,14 @@ ICONS="$DATA/icons/hicolor"
 ICON=apps/dev.xxplorer.Xxplorer.png
 DU_DESKTOP=dev.xxplorer.DiskUsage.desktop
 DU_ICON=apps/dev.xxplorer.DiskUsage.png
+MAN="$DATA/man/man1"
+METAINFO="$DATA/metainfo/dev.xxplorer.Xxplorer.metainfo.xml"
 SIZES="16 22 24 32 48 64 128 256 512"
 # What --default makes xxplorer the handler of; --uninstall takes them back.
 DEFAULT_TYPES="inode/directory x-scheme-handler/smb x-scheme-handler/nfs"
 
 if [ "${1:-}" = "--uninstall" ]; then
-  rm -vf "$BIN/xxplorer" "$BIN/xxplorer-thumbnailer" "$BIN/xxdu" "$APPS/$DESKTOP" "$APPS/$DU_DESKTOP" "$DBUS/dev.xxplorer.Xxplorer.service" "$DBUS/org.freedesktop.FileManager1.service"
+  rm -vf "$BIN/xxplorer" "$BIN/xxplorer-thumbnailer" "$BIN/xxdu" "$APPS/$DESKTOP" "$APPS/$DU_DESKTOP" "$DBUS/dev.xxplorer.Xxplorer.service" "$DBUS/org.freedesktop.FileManager1.service" "$MAN/xxplorer.1" "$MAN/xxdu.1" "$METAINFO"
   for size in $SIZES; do rm -vf "$ICONS/${size}x${size}/$ICON" "$ICONS/${size}x${size}/$DU_ICON"; done
   for type in $DEFAULT_TYPES; do
     if [ -f "$CONFIG/mimeapps.list" ] && grep -q "^$type=$DESKTOP" "$CONFIG/mimeapps.list"; then
@@ -51,6 +53,9 @@ install -Dm644 "$ROOT/assets/$DESKTOP" "$APPS/$DESKTOP"
 sed -i "s|^Exec=xxplorer|Exec=$BIN/xxplorer|" "$APPS/$DESKTOP"
 install -Dm644 "$ROOT/assets/$DU_DESKTOP" "$APPS/$DU_DESKTOP"
 sed -i "s|^Exec=xxdu|Exec=$BIN/xxdu|" "$APPS/$DU_DESKTOP"
+install -Dm644 "$ROOT/docs/man/xxplorer.1" "$MAN/xxplorer.1"
+install -Dm644 "$ROOT/docs/man/xxdu.1" "$MAN/xxdu.1"
+install -Dm644 "$ROOT/assets/${METAINFO##*/}" "$METAINFO"
 for size in $SIZES; do
   install -Dm644 "$ROOT/assets/icons/hicolor/${size}x${size}/$ICON" "$ICONS/${size}x${size}/$ICON"
   install -Dm644 "$ROOT/assets/icons/hicolor/${size}x${size}/$DU_ICON" "$ICONS/${size}x${size}/$DU_ICON"
@@ -59,7 +64,7 @@ done
 touch "$ICONS"
 mkdir -p "$DBUS"
 sed "s|@BINDIR@|$BIN|" "$ROOT/assets/dev.xxplorer.Xxplorer.service" > "$DBUS/dev.xxplorer.Xxplorer.service"
-echo "installed: $BIN/xxplorer, $BIN/xxplorer-thumbnailer, $BIN/xxdu, $APPS/$DESKTOP, $APPS/$DU_DESKTOP, $DBUS/dev.xxplorer.Xxplorer.service, $ICONS/*/$ICON, $ICONS/*/$DU_ICON"
+echo "installed: $BIN/xxplorer, $BIN/xxplorer-thumbnailer, $BIN/xxdu, $APPS/$DESKTOP, $APPS/$DU_DESKTOP, $DBUS/dev.xxplorer.Xxplorer.service, $ICONS/*/$ICON, $ICONS/*/$DU_ICON, $MAN/xxplorer.1, $MAN/xxdu.1, $METAINFO"
 
 if [ "${1:-}" = "--default" ]; then
   sed "s|@BINDIR@|$BIN|" "$ROOT/assets/org.freedesktop.FileManager1.service" > "$DBUS/org.freedesktop.FileManager1.service"
