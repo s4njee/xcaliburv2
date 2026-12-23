@@ -264,6 +264,9 @@ stats the destination in full.
 | Remove old backups | `xs backup prune --keep=daily=7,weekly=4 [--yes] DST` | Available | Shows what would go; deletes with `--yes` (UX-U11) |
 | Find and restore a version | `xs backup list`, `versions`, `restore` | Available | `restore` copies into a folder and replaces nothing (UX-U12) |
 | Hard-link snapshots | `--link-dest`, `--compare-dest`, `--copy-dest` | Available | What `xs backup` is made of |
+| Keep what a copy replaces or deletes | `--trash`, `xs trash list`, `restore`, `empty` | Available | In `DST/.xs-trash/DATE/`; an older xs or rsync with `--delete` at the other end would delete that folder (UX-U7) |
+| Undo the last copy | `xs undo DST` | Available | After a copy with `--trash`; leaves files that changed since, unless `--force` (UX-U17) |
+| Move with a check | `xs mv SRC... DST` | Available | Renames on one disk. Otherwise compares by content and writes to disk before the source goes (UX-U8) |
 | Backups of replaced files | `-b`, `--backup-dir`, `--suffix` | Available | |
 | Filesystem snapshots before or after a run | `--snapshot-source`, `--snapshot-dest` | Planned (F4) | ZFS and btrfs |
 | Verify and scrub | `xs-rs verify` | Planned (F5) | |

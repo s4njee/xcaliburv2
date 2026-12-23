@@ -10,6 +10,14 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 use crate::protocol::Options;
+use crate::trash::run::{Kind, Request};
+
+/// The two passes of `xs mv` that are runs of xs (mv.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moving {
+    Copy,
+    Check,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Cli {
@@ -85,6 +93,12 @@ pub struct Cli {
     /// `--log-file` and `--log-file-format`, on the client only.
     pub log_file: Option<OsString>,
     pub log_file_format: Option<Vec<u8>>,
+    /// `--trash` (UX-U7): what is replaced or deleted goes to the destination's trash folder.
+    pub trash: bool,
+    /// `--trash-run=RUN`, internal: the run that this one goes on with, from `--reconnect`.
+    trash_run: Option<Request>,
+    /// `--moving=copy` or `--moving=check`, internal: a pass of `xs mv`.
+    pub moving: Option<Moving>,
     /// `--watch`: after the first run, keep running as the source changes (watch.rs).
     pub watch: bool,
     /// `--watch-delay=SECONDS`: how long the source must be quiet before a run; unset is 1.
@@ -311,6 +325,49 @@ const UNSUPPORTED: &[&str] = &[
     "implied-dirs",
     "old-args",
 ];
+
+/// `--trash`'s rules, and what the passes of `xs mv` do.
+fn trash_options(cli: &mut Cli) -> Result<(), String> {
+    let options = &mut cli.options;
+    if cli.moving == Some(Moving::Check) {
+        options.verify = Some(Request::new(Kind::Move));
+        options.dry_run = true;
+        options.checksum = true;
+        options.remove_source = true;
+        // What the copy left alone for being there, or newer, may still be the same.
+        options.update = false;
+        options.existing = false;
+        options.ignore_existing = false;
+        options.trash_request = None;
+        // The copy has said what there is to say; this only tells what went wrong.
+        options.itemize_level = 0;
+        options.out_format.clear();
+        cli.quiet = true;
+        cli.progress = Some(false);
+        cli.progress_mode = Default::default();
+        cli.stats = false;
+        cli.log_file = None;
+        return Ok(());
+    }
+    if !cli.trash || cli.server {
+        return Ok(());
+    }
+    let refused = [
+        (options.backup || options.backup_dir.is_some(), "-b or --backup-dir: each keeps the older files in its own way"),
+        (options.inplace || options.append != 0, "--inplace or --append, which write into the file it would keep"),
+        (options.write_devices, "--write-devices: a device's contents do not go to a trash folder"),
+    ];
+    if let Some((_, what)) = refused.iter().find(|(refused, _)| *refused) {
+        return Err(format!("--trash does not work with {what}"));
+    }
+    if options.partial && options.partial_dir.is_none() {
+        // Beside the file, not in its place, which would lose what is there.
+        options.partial_dir = Some(crate::protocol::KEEP_LARGE_DIR.to_vec());
+    }
+    let kind = if cli.moving == Some(Moving::Copy) { Kind::Move } else { Kind::Copy };
+    options.trash_request = Some(cli.trash_run.take().unwrap_or_else(|| Request::new(kind)));
+    Ok(())
+}
 
 /// rsync's rules for `-b`: `--backup-dir` implies it and makes the suffix empty unless one
 /// is given; without a directory the suffix may be neither empty nor hold a slash, directory
@@ -997,6 +1054,23 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 cli.reconnect_child = true;
                 continue;
             }
+            if matches!(name, "trash" | "no-trash") && inline.is_none() {
+                cli.trash = name == "trash";
+                continue;
+            }
+            if name == "trash-run" {
+                let run = inline.as_deref().and_then(OsStr::to_str).and_then(Request::parse);
+                cli.trash_run = Some(run.ok_or("--trash-run is written by --reconnect itself")?);
+                continue;
+            }
+            if name == "moving" {
+                cli.moving = Some(match inline.as_deref().and_then(OsStr::to_str) {
+                    Some("copy") => Moving::Copy,
+                    Some("check") => Moving::Check,
+                    _ => return Err("--moving is written by xs mv itself".into()),
+                });
+                continue;
+            }
             if name == "watch-child" {
                 // Only ever written by `--watch` itself, as `--watch-child` or `--watch-child=FILE`.
                 cli.watch_child = true;
@@ -1356,6 +1430,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             cli.options.dir_requested = true;
         }
     }
+    trash_options(&mut cli)?;
     backup_options(&mut cli.options, cli.backup_suffix.take())?;
     layout_options(&mut cli.options)?;
     if cli.delete_modes & cli.delete_modes.wrapping_sub(1) != 0 {

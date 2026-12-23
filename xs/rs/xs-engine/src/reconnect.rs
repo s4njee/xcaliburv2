@@ -61,6 +61,10 @@ fn defaults(cli: &Cli) -> Vec<OsString> {
     if !options.partial && options.partial_dir.is_none() && !options.inplace && options.append == 0 && !options.delay_updates {
         args.push(PARTIAL_DIR.into());
     }
+    if let Some(run) = &options.trash_request {
+        // All of them are one run, with one folder in the trash.
+        args.push(format!("--trash-run={}", run.text()).into());
+    }
     if options.timeout == 0 {
         args.push(TIMEOUT.into());
     }

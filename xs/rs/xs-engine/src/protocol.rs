@@ -697,6 +697,14 @@ pub struct Options {
     pub announce_resumed: bool,
     /// `--memory`: what this end's buffers may take, in bytes (`memory`). 0 is for it to choose.
     pub memory: u64,
+    /// `--trash`: which run this is, for the receiver to name its folder by.
+    pub trash_request: Option<crate::trash::run::Request>,
+    /// Set by the receiver: where what it replaces and deletes goes, with `backup` on.
+    pub trash: Option<std::sync::Arc<crate::trash::run::Trash>>,
+    /// The second pass of `xs mv` (`extended::VERIFY`), with `dry_run`, `checksum` and
+    /// `remove_source`: the receiver writes nothing, and the sender removes what it confirms.
+    /// The run's name is also that of the file that shows both ends to be the same folder.
+    pub verify: Option<crate::trash::run::Request>,
     /// The `extended` feature bits both ends have (`feature::EXTENDED`).
     pub extended: u64,
     /// `--ignore-errors`: delete even after the sender reported an I/O error.
@@ -829,6 +837,9 @@ impl Default for Options {
             free_space: false,
             announce_resumed: false,
             memory: 0,
+            trash_request: None,
+            trash: None,
+            verify: None,
             extended: 0,
             ignore_errors: false,
             journal: false,

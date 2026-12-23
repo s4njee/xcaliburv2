@@ -31,12 +31,15 @@ xs -az ~/Projects/ host:backup/Projects/                 # push over ssh
 xs -a --delete host:photos/ ~/photos/                    # pull, removing what the source lacks
 xs mirror ~/photos/ /mnt/backup/photos/                  # -aHAX --delete, with guards against a mass delete
 xs backup ~/photos/ /mnt/backup/photos/                  # a dated folder each time, sharing unchanged files
+xs mv ~/photos/2019 nas:archive/                          # move: the source goes once its copy is checked
+xs -a --delete --trash src/ dst/                          # keep what is replaced or deleted; xs undo dst/ takes it back
 xs --plan=p -a --delete src/ host:dst/                    # save what it would change; then: xs --apply=p
 xs --install host                                        # put xs on a remote host
 xs https://example.org/large.iso ~/Downloads/            # download over HTTP(S)
 ```
 
-Run `xs --help` or `man xs` for every option.
+[docs/commands.md](docs/commands.md) explains each command with examples. Run `xs --help` or `man xs`
+for every option.
 
 ## Install
 
@@ -82,6 +85,7 @@ root. They check that xs still talks to hosts that have not been upgraded.
 
 ## Documentation
 
+- **[Commands](docs/commands.md)**: how to copy, mirror, back up, move, undo and more, with examples
 - **[Features](docs/features.md)**: what xs does today and what is planned, by topic
 - **[Architecture](ARCHITECTURE.md)**: how the Rust engine moves a tree, what each file costs, and why
 - **[Transports](docs/transports.md)** and **[cryptography](docs/crypto.md)**: what protects a transfer

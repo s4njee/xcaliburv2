@@ -216,7 +216,8 @@ pub(super) fn link_code(opts: &Options, before: Option<&file::Stat>, entry: &Ent
     code.to_vec()
 }
 
-pub(super) fn metadata_code(opts: &Options, kind: u8, before: &file::Stat, entry: &EntryMeta) -> Option<Vec<u8>> {
+/// The columns for what differs besides the contents, and whether anything does.
+fn metadata_changes(opts: &Options, kind: u8, before: &file::Stat, entry: &EntryMeta) -> ([u8; 11], bool) {
     let letter = match kind {
         T_REG => b'f',
         T_LNK => b'L',
@@ -248,6 +249,16 @@ pub(super) fn metadata_code(opts: &Options, kind: u8, before: &file::Stat, entry
         changed = true;
     }
     changed |= metadata_columns(&mut code, before);
+    (code, changed)
+}
+
+/// Whether this transfer would change something of an entry whose contents stay.
+pub(super) fn metadata_differs(opts: &Options, kind: u8, before: &file::Stat, entry: &EntryMeta) -> bool {
+    metadata_changes(opts, kind, before, entry).1
+}
+
+pub(super) fn metadata_code(opts: &Options, kind: u8, before: &file::Stat, entry: &EntryMeta) -> Option<Vec<u8>> {
+    let (mut code, changed) = metadata_changes(opts, kind, before, entry);
     if changed && opts.output_attrs {
         Some(code.to_vec())
     } else if !changed && opts.output_unchanged {

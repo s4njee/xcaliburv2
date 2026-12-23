@@ -196,6 +196,27 @@ struct Tm {
     tm_zone: *const c_char,
 }
 
+/// Hand everything written to the filesystem of `path` to its disk. Off Linux the kernel
+/// only starts on it: a file that must be there is flushed by itself too.
+pub fn sync_filesystem(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let root = std::fs::File::open(path)?;
+        // SAFETY: a system call on a descriptor that is open for its length.
+        if unsafe { libc::syncfs(root.as_raw_fd()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        // SAFETY: a system call without arguments.
+        unsafe { libc::sync() };
+    }
+    Ok(())
+}
+
 /// `render`'s `%t`: local time as `%Y/%m/%d %H:%M:%S`, or `?` when it is not representable.
 pub fn local_time(seconds: i64) -> String {
     let mut tm = Tm {
@@ -854,6 +875,37 @@ pub fn rename_at(dir: &std::fs::File, from: &[u8], to: &[u8]) -> io::Result<()> 
     } else {
         Err(io::Error::last_os_error())
     }
+}
+
+/// Rename `from` to `to`, which must not exist.
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let (old, new) = (c_path(from)?, c_path(to)?);
+    // SAFETY: both paths are NUL terminated and live through the call.
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, old.as_ptr(), libc::AT_FDCWD, new.as_ptr(), libc::RENAME_NOREPLACE)
+    };
+    // SAFETY: as above.
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(old.as_ptr(), new.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if !matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL | libc::ENOTSUP)) {
+        return Err(error);
+    }
+    // A filesystem without that call.
+    let meta = std::fs::symlink_metadata(from)?;
+    if to.symlink_metadata().is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    if meta.is_dir() {
+        // Made meanwhile, only an empty folder would be replaced.
+        return std::fs::rename(from, to);
+    }
+    std::fs::hard_link(from, to)?;
+    std::fs::remove_file(from)
 }
 
 pub fn unlink_at(dir: &std::fs::File, name: &[u8]) -> io::Result<()> {

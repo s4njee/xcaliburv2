@@ -208,6 +208,9 @@ pub(super) fn open_infile(
     } else {
         // --no-atomic, where an interrupted file is sent again by its time (`direct_create`).
         let new = opts.direct_new && before.is_none() && attempt == 0 && opts.temp_dir.is_none() && !keeps && direct_create(opts);
+        if new {
+            crate::transfer::file::note_added(opts, &final_path, false)?;
+        }
         match new.then(|| create_direct(&final_path)).transpose().map(Option::flatten) {
             Ok(Some(file)) => {
                 direct = true;

@@ -6,6 +6,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
+use xs_wire::consts::extended;
 use xs_wire::config::{decode_files_end, files_data, files_end, Config};
 use xs_wire::io_control::IoControl;
 use xs_wire::Frame;
@@ -105,11 +106,17 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
     }
     if features & feature::EXTENDED != 0 {
         let frame = config_frame(reader, false)?;
-        let Ok(Config::Extended { word, memory }) = Config::decode(frame.kind, &frame.payload, features) else {
+        let Ok(Config::Extended { word, memory, run }) = Config::decode(frame.kind, &frame.payload, features) else {
             return Err((2, "protocol error: expected extended features".into()));
         };
         options.extended = word & crate::EXTENDED_SUPPORTED;
         options.memory = memory.unwrap_or(0);
+        if let Some(run) = run {
+            let run = std::str::from_utf8(&run).ok().and_then(crate::trash::run::Request::parse);
+            let run = run.ok_or((2, "protocol error: malformed run".to_string()))?;
+            options.verify = (options.extended & extended::VERIFY != 0).then(|| run.clone());
+            options.trash_request = (options.extended & extended::TRASH != 0).then_some(run);
+        }
     }
     if features & feature::IO_CONTROL != 0 {
         let frame = config_frame(reader, false)?;

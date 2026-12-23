@@ -279,6 +279,13 @@ pub mod extended {
     pub const FREE_SPACE: u64 = 1 << 7;
     /// The receiver makes the destination's missing parents, and says which (UX-U3).
     pub const MAKE_PARENTS: u64 = 1 << 8;
+    /// `--trash`: the receiver moves what it replaces or deletes into the destination's trash
+    /// folder. The client's word is followed by which run this is, a str (UX-U7).
+    pub const TRASH: u64 = 1 << 16;
+    /// The second pass of `xs mv`: the receiver writes no data, but compares and syncs what it
+    /// has, and only then says which sources, folders included, may go (UX-U8). Followed by
+    /// which run this is, as TRASH is.
+    pub const VERIFY: u64 = 1 << 17;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

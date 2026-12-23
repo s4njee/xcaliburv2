@@ -39,6 +39,7 @@ mod journal;
 mod listing;
 mod logfile;
 mod memory;
+mod mv;
 mod output;
 mod parallel;
 mod confirm;
@@ -62,6 +63,7 @@ mod source_guard;
 mod signals;
 mod sparse;
 mod transfer;
+mod trash;
 mod transport;
 mod watch;
 mod xattr;
@@ -245,7 +247,7 @@ const MAGIC: &[u8; 6] = b"XSYNC\x01";
 /// The `extended` feature bits this build has (`feature::EXTENDED`).
 pub(crate) const EXTENDED_SUPPORTED: u64 =
     extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY | extended::KEEP_LARGE
-        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS;
+        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS | extended::TRASH | extended::VERIFY;
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
@@ -288,6 +290,12 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     };
     if push && cli.options.free_space && !(local && shares()) {
         wanted |= extended::FREE_SPACE;
+    }
+    if push && cli.options.trash_request.is_some() {
+        wanted |= extended::TRASH;
+    }
+    if cli.options.verify.is_some() {
+        wanted |= extended::VERIFY;
     }
     wanted
 }
@@ -531,6 +539,9 @@ fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), S
     if objects[last] {
         if cli.options.inplace {
             return Err("--inplace needs a filesystem destination".into());
+        }
+        if cli.trash {
+            return Err("--trash needs a filesystem destination; a bucket can keep versions of its own".into());
         }
         if objects[..last].iter().any(|&object| object) {
             return Err("copying from one s3:// address to another is not supported".into());
@@ -1010,6 +1021,11 @@ fn server<R: Read, W: Write + Send + 'static>(
     // Whatever the client asked for, only what was offered.
     hello.options.extended &= server_extended(server_options.local_peer, sandbox_root.is_some());
     hello.options.direct_new = hello.options.extended & extended::DIRECT_NEW != 0;
+    if hello.options.verify.is_some() && !(hello.options.dry_run && features & feature::REMOVE_SOURCE != 0) {
+        write_message(&mut writer, msg_kind::FATAL, 2, "protocol error: a check that is not one")?;
+        writer.flush()?;
+        return Ok(2);
+    }
     kept_starts_stay(&mut hello.options, hello.role == b'S');
     if hello.role == b'R' {
         if hello.options.ownership.user_set {
@@ -1975,6 +1991,16 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         peer.stop();
         return Ok(Err(4));
     }
+    let needs = [
+        (push && cli.options.trash_request.is_some(), extended::TRASH, "--trash"),
+        // Asked before the copy too, which would otherwise be for nothing.
+        (cli.moving.is_some(), extended::VERIFY, "xs mv"),
+    ];
+    if let Some((_, _, what)) = needs.iter().find(|(wanted, bit, _)| *wanted && peer.extended & bit == 0) {
+        eprintln!("xs: the xs at the other end does not know {what}: install this version there too (xs --install HOST)");
+        peer.stop();
+        return Ok(Err(4));
+    }
     if cli.options.memory != 0 && peer.extended & extended::MEMORY == 0 && cli.verbose >= 0 {
         progress::eprint("xs: warning: the other end does not know --memory; it applies to this end only");
     }
@@ -1998,7 +2024,10 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         // An older peer would not expect the value that follows this bit.
         let wanted = if *server_extended & extended::MEMORY != 0 { wanted } else { wanted & !extended::MEMORY };
         let memory = (wanted & extended::MEMORY != 0).then_some(cli.options.memory);
-        let config = Config::Extended { word: wanted, memory }.encode();
+        // Of --trash and xs mv, the peer has what is asked for: checked above.
+        let trash = cli.options.trash_request.as_ref().filter(|_| wanted & extended::TRASH != 0);
+        let run = cli.options.verify.as_ref().or(trash).map(|run| run.text().into_bytes());
+        let config = Config::Extended { word: wanted, memory, run }.encode();
         xs_wire::write_frame(output, config.kind, &config.payload)?;
         output.flush()?;
         control.note_write(true);
@@ -2252,10 +2281,10 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         // rsync cannot say which build it is.
         cli.fallback = Some(false);
     }
-    if cli.watch_child || cli.mirror {
+    if cli.watch_child || cli.mirror || cli.options.trash_request.is_some() {
         // rsync knows neither --watch nor a run of only some directories: a watch's run
         // fails instead, and its first run says how to install xs on the peer. Nor does
-        // it have xs mirror's guards.
+        // it have xs mirror's guards or a trash folder.
         cli.fallback = Some(false);
     }
     let list_only = cli.options.list_only;
@@ -2626,8 +2655,12 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     drop(input);
     // DONE settles a successful transfer without another round trip. On failure,
     // the connector's timeout status is more specific than a broken engine pipe.
-    if !matches!(result, Ok(0)) {
+    if !matches!(result, Ok(0)) || cli.options.verify.is_some() {
         let status = child.wait()?;
+        if matches!(result, Ok(0)) && !push {
+            // What a source at the other end could not remove, only that end knows.
+            result = Ok(status.code().unwrap_or(12));
+        }
         if status.code() == Some(30) && (matches!(result, Ok(12)) || xsh && matches!(result, Ok(2) | Err(_))) {
             result = Ok(peer_timeout());
         }
@@ -2666,6 +2699,9 @@ pub fn main() {
     if args.first().is_some_and(|arg| arg == backup::KEEPER) {
         std::process::exit(backup::keeper::serve(&args[1..]));
     }
+    if args.first().is_some_and(|arg| arg == trash::KEEPER) {
+        std::process::exit(trash::keeper::serve(&args[1..]));
+    }
     let flags = || args.iter().take_while(|arg| *arg != "--");
     let sandbox_requested = flags().any(|arg| {
         arg == "--receiver-sandbox" || arg.as_bytes().starts_with(b"--receiver-sandbox=")
@@ -2681,6 +2717,13 @@ pub fn main() {
     ffi::current_umask();
     if args.first().is_some_and(|arg| arg == "backup") {
         let code = backup::run(&args[1..]);
+        transport::finish();
+        std::process::exit(code);
+    }
+    let command = args.first().and_then(|arg| arg.to_str()).filter(|_| !cli::as_rsync());
+    let commands: [(&str, fn(&[OsString]) -> i32); 3] = [("mv", mv::run), ("trash", trash::run), ("undo", trash::undo)];
+    if let Some((_, run)) = commands.iter().find(|(name, _)| command == Some(*name)) {
+        let code = run(&args[1..]);
         transport::finish();
         std::process::exit(code);
     }
@@ -2870,6 +2913,9 @@ const HELP: &str = "xs: a Rust xs speaking the version 4 stream
 usage: xs [options] SRC... DEST
        xs mirror [options] SRC/ DST/
        xs backup [options] SRC... DST (xs backup --help)
+       xs mv [options] SRC... DST (xs mv --help)
+       xs trash list|restore|empty DST (xs trash --help)
+       xs undo DST (xs undo --help)
        xs [download options] HTTP_URL... [DEST]
        xs --download --input-file=LIST [DEST]
        xs --write-devices IMAGE /dev/DISK
@@ -2910,6 +2956,8 @@ usage: xs [options] SRC... DEST
                             copies them from there
   -b, --backup              keep replaced and deleted files as NAME~ (--suffix), or
                             in --backup-dir=DIR
+      --trash               move files that are replaced or deleted into DST/.xs-trash,
+                            from where xs undo or xs trash puts them back
       --remove-source-files remove each source file once the destination has it
                             (sent, or already up to date); directories stay
       --max-delete=N%       with --delete, delete nothing when more than N% of the
@@ -2993,6 +3041,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     },
     x_docs::Opt::value(None, "memory", "SIZE", "keep each end's buffers within SIZE, at least 32M (default: up to 128M, less when memory is short)"),
     x_docs::Opt::flag(None, "no-atomic", "write a large new file under its own name, not under a temporary one until it is whole"),
+    x_docs::Opt::flag(None, "trash", "move files that are replaced or deleted into DST/.xs-trash, from where xs undo or xs trash puts them back"),
     x_docs::Opt::value(Some('j'), "jobs", "N", "worker threads or connections per download (default 4)"),
     x_docs::Opt::flag(Some('z'), "compress", "zstd frames"),
     x_docs::Opt::flag(
@@ -3080,7 +3129,7 @@ mod docs_tests {
         let cmd = x_docs::command(
             "xs",
             "copy files like rsync, faster, over ssh",
-            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
+            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
             &all,
             Some("SRC... DEST"),
         );

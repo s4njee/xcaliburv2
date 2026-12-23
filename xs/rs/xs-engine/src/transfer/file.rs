@@ -667,6 +667,9 @@ pub(super) fn backup(opts: &Options, path: &Path, copy: bool) -> io::Result<bool
     if metadata.is_dir() {
         return Ok(false);
     }
+    if let Some(trash) = &opts.trash {
+        return trash.keep(path).map(|()| true);
+    }
     let kept = backup_path(opts, path);
     if opts.backup_dir.is_some() {
         if let Some(parent) = kept.parent() {
@@ -695,6 +698,17 @@ pub(super) fn backup(opts: &Options, path: &Path, copy: bool) -> io::Result<bool
         }
     }
     Ok(true)
+}
+
+/// `--trash`: `path`, where nothing is, is about to be made by this run.
+pub(super) fn note_added(opts: &Options, path: &Path, folder: bool) -> io::Result<()> {
+    opts.trash.as_ref().map_or(Ok(()), |trash| trash.added(path, folder))
+}
+
+/// `--trash`: keep what a rename over `path` replaces. (`-b` has never kept what a hard link
+/// replaces, as rsync does not.)
+pub(super) fn keep_replaced(opts: &Options, path: &Path) -> io::Result<()> {
+    if opts.trash.is_some() { backup(opts, path, false).map(|_| ()) } else { Ok(()) }
 }
 
 /// Remove a non-directory, or with `-b` keep it ([`backup`]).
@@ -746,7 +760,9 @@ pub(super) fn publish(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Opti
 /// Rename `temp` over `final_path`; from a `-T` directory on another filesystem, copy it
 /// beside the destination first and rename that, as rsync's `robust_rename` does.
 fn place(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) -> io::Result<()> {
-    backup(opts, final_path, false)?;
+    if !backup(opts, final_path, false)? {
+        note_added(opts, final_path, false)?;
+    }
     match fs::rename(temp, final_path) {
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
             let dir = final_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -948,6 +964,7 @@ pub(super) fn write_whole(
     // `attrs.mode` is already `file_mode`'s answer, with or without -p.
     let created = (attrs.mode & 0o7777) | 0o600;
     if before.is_none() && direct_create(opts) {
+        note_added(opts, final_path, false)?;
         match ffi::create_at(fd, name, created) {
             Ok(file) => {
                 // A signal removes the half-written file, as it would a temporary one.

@@ -60,6 +60,9 @@ const XS_ONLY: &[&str] = &[
     "reconnect",
     "reconnect-child",
     "require-pq",
+    "trash",
+    "trash-run",
+    "moving",
 ];
 
 /// The arguments to give rsync: `args` without xs's own options, `--progress=json` as
