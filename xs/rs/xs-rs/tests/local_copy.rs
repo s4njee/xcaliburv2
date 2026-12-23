@@ -154,7 +154,8 @@ fn no_atomic_writes_under_the_final_name() {
                 .map(|entry| entry.unwrap().file_name().into_string().unwrap())
                 .filter(large)
                 .collect();
-            if !seen.is_empty() || started.elapsed() > Duration::from_secs(20) {
+            // `sub/read-only` may go first, which takes 7 seconds, or more on a busy computer.
+            if !seen.is_empty() || started.elapsed() > Duration::from_secs(60) {
                 break seen;
             }
             std::thread::sleep(Duration::from_millis(10));
