@@ -1022,6 +1022,28 @@ fn use_alt(opts: &Options, alt: &Path, target: &Path, existing: Option<&Stat>, e
     }
 }
 
+/// Whether the destination's parents are made without `--mkpath`.
+fn makes_parents(opts: &Options) -> bool {
+    if opts.am_server { opts.extended & xs_wire::consts::extended::MAKE_PARENTS != 0 } else { opts.make_parents }
+}
+
+/// Make `dir` and what leads to it, and unless `--mkpath` asked for that, say where it began:
+/// a mistyped path is then seen, and is easy to remove.
+fn make_parents(r: &Receiving, dir: &Path) -> io::Result<()> {
+    let missing = dir.ancestors().take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists()).last();
+    let Some(first) = missing else {
+        return if dir.is_dir() { Ok(()) } else { Err(io::Error::from_raw_os_error(libc::ENOTDIR)) };
+    };
+    if !r.opts.dry_run {
+        fs::create_dir_all(dir)?;
+    }
+    if !r.opts.mkpath {
+        let made = if r.opts.dry_run { "would create" } else { "created" };
+        r.notice(format!("{made} the missing folder {}", first.display()));
+    }
+    Ok(())
+}
+
 /// `Receiver::gen` for one directory, on a worker: find or make it, compare its listing
 /// with the destination's, create what needs no data, and ask for the rest with a NEED.
 /// Its parent's generator has run.
@@ -1070,10 +1092,8 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             if name.is_empty() {
                 return bad("protocol error: bad single-file destination");
             }
-            if opts.mkpath {
-                if !opts.dry_run {
-                    fs::create_dir_all(parent).map_err(|error| write_error(parent, error))?;
-                }
+            if opts.mkpath || makes_parents(opts) {
+                make_parents(r, parent).map_err(|error| write_error(parent, error))?;
             } else {
                 let found = fs::metadata(parent).and_then(|entry| {
                     if entry.is_dir() { Ok(()) } else { Err(io::ErrorKind::NotADirectory.into()) }
@@ -1090,8 +1110,12 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 }
                 false
             } else {
+                if opts.mkpath || makes_parents(opts) {
+                    let parent = dest_arg.parent().filter(|parent| !parent.as_os_str().is_empty());
+                    parent.map_or(Ok(()), |parent| make_parents(r, parent)).map_err(|error| write_error(dest_arg, error))?;
+                }
                 if !opts.dry_run {
-                    let made = if opts.mkpath { fs::create_dir_all(dest_arg) } else { fs::create_dir(dest_arg) };
+                    let made = fs::create_dir(dest_arg);
                     if let Err(error) = made {
                         if error.kind() != io::ErrorKind::AlreadyExists || !dest_arg.is_dir() {
                             return Err(write_error(dest_arg, error));

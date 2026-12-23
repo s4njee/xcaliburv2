@@ -97,6 +97,8 @@ pub struct Cli {
     /// `--watch-child[=FILE]`, internal: one run started by `--watch`, which does not watch.
     /// FILE names the directories to list (`watch::Batch`); without it the run is full.
     pub watch_child: bool,
+    /// `--mkpath` or `--no-mkpath`: not left to the default (`Options::make_parents`).
+    pub mkpath_given: bool,
     pub watch_batch: Option<OsString>,
 }
 
@@ -190,7 +192,10 @@ impl Cli {
             "remove-source-files" => self.options.remove_source = on,
             "append" => self.options.append = u8::from(on),
             "append-verify" => self.options.append = if on { 2 } else { 0 },
-            "mkpath" => self.options.mkpath = on,
+            "mkpath" => {
+                self.options.mkpath = on;
+                self.mkpath_given = true;
+            }
             "prune-empty-dirs" => self.options.prune_empty = on,
             "whole-file" | "W" => self.options.whole_file = on,
             "ignore-times" => self.options.ignore_times = on,
@@ -1431,6 +1436,8 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
         || options.list_only
         || as_rsync());
     cli.options.device_numbers = cli.options.devices;
+    // `xs mirror` stops at a wrong path rather than make it.
+    cli.options.make_parents = !(cli.mkpath_given || cli.mirror || as_rsync());
     // How much a sparse file takes is not known, nor what a device holds.
     cli.options.free_space =
         !(cli.verbose < 0 || cli.options.sparse || cli.options.write_devices || cli.options.list_only || as_rsync());

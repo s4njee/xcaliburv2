@@ -689,6 +689,8 @@ pub struct Options {
     pub keep_large: bool,
     /// The client wants device numbers sent as major and minor; agreed in `extended`.
     pub device_numbers: bool,
+    /// The client wants the destination's missing parents made, and to be told (UX-U3).
+    pub make_parents: bool,
     /// The client says when a copy will not fit (UX-U23).
     pub free_space: bool,
     /// Say which files go on from where an earlier run stopped.
@@ -823,6 +825,7 @@ impl Default for Options {
             direct_new: false,
             keep_large: false,
             device_numbers: false,
+            make_parents: false,
             free_space: false,
             announce_resumed: false,
             memory: 0,

@@ -277,6 +277,8 @@ pub mod extended {
     /// The receiver sends `msg_kind::SPACE` once it asks for more than its disk has free, and at
     /// the end of a dry run (UX-U23).
     pub const FREE_SPACE: u64 = 1 << 7;
+    /// The receiver makes the destination's missing parents, and says which (UX-U3).
+    pub const MAKE_PARENTS: u64 = 1 << 8;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

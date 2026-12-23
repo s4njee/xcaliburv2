@@ -228,7 +228,7 @@ All of this is in the [backlog](../backlog.md) under "Settings from the hardware
 - **A send queue sized by the link.** It is a fixed 48 MiB, about 12 s of data on a 4 MB/s link,
   which delays progress and cancellation on slow Wi-Fi.
 - **Personal defaults** in `~/.config/xsync/config`, so a host or path can carry its settings
-  (P1-15; today only the `--require-pq` lines of that file are read).
+  (P1-15). The file's options apply to every copy today; settings for one host or path are left.
 
 ## Where the numbers come from
 
