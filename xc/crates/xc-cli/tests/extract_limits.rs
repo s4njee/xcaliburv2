@@ -285,8 +285,8 @@ mod terminal {
                 &mut master,
                 &mut slave,
                 std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
             )
         };
         assert_eq!(result, 0, "openpty: {}", io::Error::last_os_error());
@@ -304,7 +304,7 @@ mod terminal {
         // SAFETY: only system calls run before exec, and the slave stays open meanwhile.
         unsafe {
             command.pre_exec(move || {
-                if libc::setsid() == -1 || libc::ioctl(fd, libc::TIOCSCTTY, 0) == -1 {
+                if libc::setsid() == -1 || libc::ioctl(fd, libc::TIOCSCTTY as _, 0) == -1 {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(())

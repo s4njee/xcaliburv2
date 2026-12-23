@@ -61,6 +61,8 @@ pub(super) struct Header {
     pub icon_button_width: f32,
     pub gap: f32,
     pub split_width: Option<f32>,
+    /// The Downloads button is there. In the narrowest windows it is only in More.
+    pub downloads: bool,
 }
 
 impl Header {
@@ -76,6 +78,22 @@ pub(super) fn header(
     split_button: bool,
     crumbs: &[f32],
 ) -> Header {
+    let with = ICON_BUTTON + GAP;
+    let fit = fit(width - with, sidebar_button, split_button, crumbs);
+    if fit.breadcrumb >= DRAG + CURRENT_MIN {
+        // What a smaller button or gap leaves over goes to the breadcrumb.
+        let taken = fit.icon_button_width + fit.gap;
+        return Header {
+            downloads: true,
+            breadcrumb: fit.breadcrumb + with - taken,
+            ..fit
+        };
+    }
+    self::fit(width, sidebar_button, split_button, crumbs)
+}
+
+/// [`header`] without the Downloads button.
+pub(super) fn fit(width: f32, sidebar_button: bool, split_button: bool, crumbs: &[f32]) -> Header {
     let all = row_width(crumbs);
     let current = crumbs.last().copied().unwrap_or_default();
     let wanted = DRAG + all.min(ELLIPSIS + SEPARATOR + current.min(CURRENT_WANTED));
@@ -130,6 +148,7 @@ pub(super) fn header(
                 icon_button_width,
                 gap,
                 split_width,
+                downloads: false,
             };
             if candidate.breadcrumb >= wanted {
                 return candidate;
@@ -228,10 +247,12 @@ mod tests {
     }
 
     const PATH: [f32; 6] = [70., 90., 60., 50., 120., 50.];
+    /// What the Downloads button takes.
+    const DOWNLOADS: f32 = ICON_BUTTON + GAP;
 
     #[test]
     fn everything_fits_on_a_wide_header() {
-        let h = header(1324., false, true, &PATH);
+        let h = header(1324. + DOWNLOADS, false, true, &PATH);
         assert_eq!((h.search, h.switcher), (Search::Full, true));
         assert!(h.split_labeled());
         let c = crumbs(&PATH, h.breadcrumb - DRAG);
@@ -250,13 +271,13 @@ mod tests {
 
     #[test]
     fn the_search_field_gives_way_before_the_current_folder() {
-        // 1040 px window minus the 220 px sidebar.
-        let wide = header(820., false, false, &PATH);
+        // Header widths without the Downloads button, which takes the same from each.
+        let wide = header(820. + DOWNLOADS, false, false, &PATH);
         assert_eq!(wide.search, Search::Full);
-        let middle = header(620., false, false, &PATH);
+        let middle = header(620. + DOWNLOADS, false, false, &PATH);
         assert_eq!((middle.search, middle.switcher), (Search::Button, true));
         assert!(middle.breadcrumb >= DRAG + ELLIPSIS + SEPARATOR + 50.);
-        let narrow = header(580., false, false, &PATH);
+        let narrow = header(580. + DOWNLOADS, false, false, &PATH);
         assert_eq!((narrow.search, narrow.switcher), (Search::Button, false));
         assert_eq!(narrow.nav_button_width, NAV_BUTTON);
     }
@@ -276,6 +297,19 @@ mod tests {
         assert_eq!((narrow.search, narrow.switcher), (Search::Button, false));
         assert_eq!(narrow.split_width, Some(narrow.icon_button_width));
         assert!(!narrow.split_labeled());
+    }
+
+    #[test]
+    fn downloads_gives_way_only_in_the_narrowest_windows() {
+        assert!(header(1324., false, true, &PATH).downloads);
+        assert!(header(500., false, true, &PATH).downloads);
+        assert!(!header(420., false, true, &PATH).downloads);
+        // Its room comes out of the breadcrumb's, to the pixel.
+        let (with, without) = (
+            header(1324., false, true, &PATH),
+            fit(1324., false, true, &PATH),
+        );
+        assert_eq!(with.breadcrumb, without.breadcrumb - ICON_BUTTON - GAP);
     }
 
     #[test]

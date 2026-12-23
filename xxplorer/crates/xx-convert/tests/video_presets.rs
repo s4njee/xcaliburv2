@@ -82,15 +82,22 @@ fn every_available_video_preset_encodes_the_fixture() {
         .remove(0);
         let result = probe_video(tools, &output, &control).unwrap();
         let codec = match preset.settings.codec {
-            Codec::H264 | Codec::VaapiH264 | Codec::NvencH264 => "h264",
-            Codec::Hevc10 | Codec::VaapiHevc | Codec::VaapiHevc10 | Codec::NvencHevc => "hevc",
+            Codec::H264 | Codec::VaapiH264 | Codec::NvencH264 | Codec::VtH264 => "h264",
+            Codec::Hevc10
+            | Codec::VaapiHevc
+            | Codec::VaapiHevc10
+            | Codec::NvencHevc
+            | Codec::VtHevc
+            | Codec::VtHevc10 => "hevc",
+            Codec::VtProRes => "prores",
             Codec::Av1 | Codec::VaapiAv1 | Codec::VaapiAv1Ten | Codec::NvencAv1 => "av1",
             codec => panic!("Unexpected preset codec {codec:?}"),
         };
         assert_eq!(result.codec.as_deref(), Some(codec), "{}", preset.label);
         assert_eq!(
             result.ten_bit,
-            preset.settings.codec.ten_bit(),
+            // ProRes 422 is always 10-bit, so its codec has no 8-bit twin to tell apart.
+            preset.settings.codec.ten_bit() || preset.settings.codec == Codec::VtProRes,
             "{}",
             preset.label
         );

@@ -8,6 +8,7 @@ pub use blackbird::csd;
 mod cli_tools;
 pub mod diskusage;
 mod doctor;
+mod downloads;
 mod drafts;
 pub mod extract;
 pub mod gallery;
@@ -230,6 +231,7 @@ pub fn init(cx: &mut App) {
     {
         mac_icons::init(cx);
         text_keys::init(cx);
+        shell::network::init(cx);
     }
     // SFTP and xs:// mounts a killed xxplorer left behind (XXPLORER-N4).
     #[cfg(target_os = "linux")]
@@ -288,6 +290,7 @@ pub fn init(cx: &mut App) {
         ..IconPrefs::default()
     });
     operations::init(cx);
+    downloads::init(cx);
     drafts::init(cx);
     quit::init(cx);
     #[cfg(target_os = "macos")]

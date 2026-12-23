@@ -391,6 +391,7 @@ pub fn menus(state: &State) -> Vec<Menu> {
             ToggleSplit,
             any,
         ),
+        item("Show Downloads", ShowDownloads, any),
         item("Show Hidden Files", ToggleHidden, any)
             .checked(files.is_some_and(|files| files.hidden)),
         MenuItem::separator(),

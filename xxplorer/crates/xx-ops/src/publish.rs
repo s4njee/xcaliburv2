@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use rustix::fs::{FlockOperation, flock};
 
-use crate::tree::{Dir, Kind, Stamp, component, no_replace_unsupported};
+use crate::tree::{Dir, Kind, Stamp, component, rename_flags_unsupported};
 
 /// In a stage: the name that its finished file is about to take.
 const NOTE: &str = "publishing";
@@ -32,7 +32,7 @@ pub fn publish_complete(
                 if err
                     .raw_os_error()
                     .map(rustix::io::Errno::from_raw_os_error)
-                    .is_some_and(no_replace_unsupported) => {}
+                    .is_some_and(rename_flags_unsupported) => {}
             other => return other,
         }
     }

@@ -1,0 +1,193 @@
+//! The download list on disk, in the session database next to the windows.
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, params};
+use rustix::fs::{FlockOperation, flock};
+
+use super::DownloadId;
+
+/// How a download stands between runs. Whatever was running counts as `Unfinished`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Saved {
+    Unfinished,
+    Done,
+    Failed,
+    /// Taken off the list, but its partial file may still be there.
+    Removed,
+}
+
+impl Saved {
+    fn from_i64(value: i64) -> Self {
+        match value {
+            1 => Self::Done,
+            2 => Self::Failed,
+            3 => Self::Removed,
+            _ => Self::Unfinished,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Record {
+    pub id: DownloadId,
+    pub url: String,
+    pub folder: PathBuf,
+    pub name: OsString,
+    /// The user chose the name, so the server's is not used.
+    pub named: bool,
+    /// The name was checked and is this download's own; its partial file is stored under it.
+    pub placed: bool,
+    pub streams: usize,
+    pub total: Option<u64>,
+    pub saved: Saved,
+    pub message: String,
+    /// When it finished, in seconds since 1970.
+    pub finished: Option<i64>,
+}
+
+pub(super) struct Store {
+    conn: Connection,
+    // Two processes must not run the same downloads.
+    _owner: File,
+}
+
+impl Store {
+    pub fn open(database: &Path) -> Result<Self> {
+        let parent = database
+            .parent()
+            .context("The download list has no folder")?;
+        fs::create_dir_all(parent)?;
+        let owner = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+            )
+            .open(parent.join("download-queue.lock"))?;
+        ensure!(
+            owner.metadata()?.is_file(),
+            "The download list's lock is not a regular file"
+        );
+        flock(&owner, FlockOperation::NonBlockingLockExclusive)
+            .context("The download list is in use by another process")?;
+        let conn = Connection::open(database)?;
+        conn.busy_timeout(Duration::from_secs(2))?;
+        conn.execute_batch(
+            "PRAGMA synchronous = FULL;
+             CREATE TABLE IF NOT EXISTS session_download (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER NOT NULL,
+                 url TEXT NOT NULL, folder BLOB NOT NULL, name BLOB NOT NULL,
+                 named INTEGER NOT NULL, placed INTEGER NOT NULL, streams INTEGER NOT NULL,
+                 total INTEGER, saved INTEGER NOT NULL, message TEXT NOT NULL
+             );",
+        )?;
+        // Added after the first lists were written.
+        let dated = conn
+            .prepare("SELECT 1 FROM pragma_table_info('session_download') WHERE name = 'finished'")?
+            .exists([])?;
+        if !dated {
+            conn.execute_batch("ALTER TABLE session_download ADD COLUMN finished INTEGER")?;
+        }
+        Ok(Self {
+            conn,
+            _owner: owner,
+        })
+    }
+
+    pub fn load(&self) -> rusqlite::Result<Vec<Record>> {
+        let mut query = self.conn.prepare(
+            "SELECT id, url, folder, name, named, placed, streams, total, saved, message,
+                    finished
+             FROM session_download ORDER BY position, id",
+        )?;
+        let rows = query.query_map([], |row| {
+            Ok(Record {
+                id: DownloadId(row.get(0)?),
+                url: row.get(1)?,
+                folder: OsString::from_vec(row.get(2)?).into(),
+                name: OsString::from_vec(row.get(3)?),
+                named: row.get(4)?,
+                placed: row.get(5)?,
+                streams: row.get::<_, i64>(6)?.clamp(1, 16) as usize,
+                total: row
+                    .get::<_, Option<i64>>(7)?
+                    .and_then(|n| u64::try_from(n).ok()),
+                saved: Saved::from_i64(row.get(8)?),
+                message: row.get(9)?,
+                finished: row.get(10)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Adds the downloads at the end, all or none. Gives each its id.
+    pub fn add(&mut self, records: &mut [Record]) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        for record in records {
+            tx.execute(
+                "INSERT INTO session_download
+                     (position, url, folder, name, named, placed, streams, total, saved, message)
+                 VALUES ((SELECT coalesce(max(position), 0) + 1 FROM session_download),
+                         ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    record.url,
+                    record.folder.as_os_str().as_bytes(),
+                    record.name.as_bytes(),
+                    record.named,
+                    record.placed,
+                    record.streams as i64,
+                    record.total.map(|n| n as i64),
+                    record.saved as i64,
+                    record.message,
+                ],
+            )?;
+            record.id = DownloadId(tx.last_insert_rowid());
+        }
+        tx.commit()
+    }
+
+    /// Writes what can change after a download is added.
+    pub fn update(&self, record: &Record) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE session_download SET name = ?, placed = ?, total = ?, saved = ?, message = ?,
+                 finished = ?
+             WHERE id = ?",
+            params![
+                record.name.as_bytes(),
+                record.placed,
+                record.total.map(|n| n as i64),
+                record.saved as i64,
+                record.message,
+                record.finished,
+                record.id.0,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn reorder(&mut self, ids: impl Iterator<Item = DownloadId>) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        for (position, id) in ids.enumerate() {
+            tx.execute(
+                "UPDATE session_download SET position = ? WHERE id = ?",
+                params![position as i64, id.0],
+            )?;
+        }
+        tx.commit()
+    }
+
+    pub fn delete(&self, id: DownloadId) -> rusqlite::Result<()> {
+        self.conn
+            .execute("DELETE FROM session_download WHERE id = ?", [id.0])?;
+        Ok(())
+    }
+}

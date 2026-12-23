@@ -592,7 +592,7 @@ fn copy_checked(
             let unsupported = e
                 .raw_os_error()
                 .map(rustix::io::Errno::from_raw_os_error)
-                .is_some_and(crate::tree::no_replace_unsupported);
+                .is_some_and(crate::tree::rename_flags_unsupported);
             if unsupported && !folder.join(name).exists() {
                 fs::rename(&hidden, folder.join(name))
             } else {

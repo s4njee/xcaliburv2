@@ -143,7 +143,7 @@ pub fn write(
     let mut staged = Vec::new();
     while let Some(range) = ranges.pop() {
         xc_core::check_interrupt()?;
-        let mut archive = tempfile::NamedTempFile::new_in(xc_core::parent_of(output))?;
+        let mut archive = xc_core::stage_output(&name(output, options.format, staged.len()), None)?;
         let members = &sources[range.start..range.end];
         let encode = |writer: &mut dyn Write| -> Result<Option<tempfile::NamedTempFile>> {
             if let Some(member_options) = options.manifest {
@@ -228,7 +228,13 @@ pub fn write(
         let path = name(output, options.format, i);
         let side = options
             .checksum
-            .then(|| checksum_file(&path, pending.digest.as_deref().expect("computed checksum")))
+            .then(|| {
+                checksum_file(
+                    &path,
+                    pending.digest.as_deref().expect("computed checksum"),
+                    None,
+                )
+            })
             .transpose()?;
         publish(pending.archive, &path, options.overwrite)?;
         if let Some(side) = side {

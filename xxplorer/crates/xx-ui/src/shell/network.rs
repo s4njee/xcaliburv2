@@ -33,6 +33,49 @@ use crate::widgets::{icon, stop};
 pub(super) struct SftpMounts(pub(super) HashMap<String, sftp::Mount>);
 impl Global for SftpMounts {}
 
+/// How long quitting waits for the SFTP folders to be unmounted.
+#[cfg(target_os = "macos")]
+const LEAVE: Duration = Duration::from_secs(5);
+
+/// The folder SFTP folders are mounted in.
+#[cfg(target_os = "macos")]
+fn sftp_folder() -> PathBuf {
+    std::env::temp_dir().join("xxplorer/sftp")
+}
+
+/// Unmount the SFTP folders when xxplorer quits, and at launch those a crash left behind.
+/// xxplorer serves them itself (MAC-N5), so without it every program that looks at one hangs
+/// until a timeout.
+#[cfg(target_os = "macos")]
+pub(crate) fn init(cx: &mut App) {
+    cx.background_executor()
+        .spawn(async { sftp::sweep(&sftp_folder()) })
+        .detach();
+    cx.on_app_quit(|cx| {
+        let mounts = std::mem::take(&mut cx.default_global::<SftpMounts>().0);
+        // Here and not in the future below, for which GPUI waits only a fifth of a second.
+        leave(mounts.into_values().map(|mount| move || drop(mount)), LEAVE);
+        async {}
+    })
+    .detach();
+}
+
+/// Run every one of `work` at once, and wait for them, but no longer than `limit`.
+#[cfg(target_os = "macos")]
+fn leave<F: FnOnce() + Send + 'static>(work: impl Iterator<Item = F>, limit: Duration) {
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    for one in work {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            one();
+            drop(done);
+        });
+    }
+    drop(done);
+    // Nothing is ever sent: this ends when the last one is done.
+    let _ = wait.recv_timeout(limit);
+}
+
 /// Key context of the Connect to Server form: Up and Down walk the Favourites.
 const CONNECT_CONTEXT: &str = "ConnectServer";
 
@@ -279,16 +322,17 @@ fn open(
         }
         (None, Protocol::Sftp) => {
             #[cfg(target_os = "macos")]
-            let runtime = std::env::temp_dir();
+            let runtime = sftp_folder();
             #[cfg(target_os = "linux")]
             let runtime = std::env::var_os("XDG_RUNTIME_DIR")
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
-                .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is required for SFTP mounts"))?;
+                .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is required for SFTP mounts"))?
+                .join("xxplorer/sftp");
             let directories = sftp::Directories {
                 home: xx_desktop::xdg::home(),
                 data: xx_desktop::xdg::config_home().join("xxplorer/ssh"),
-                runtime: runtime.join("xxplorer/sftp"),
+                runtime,
             };
             match sftp::connect(remote, directories, credentials, accepted)? {
                 sftp::Outcome::Mounted(mount) => Connection::Sftp(mount),
@@ -2805,6 +2849,26 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::volumes::Volumes;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quitting_waits_for_every_folder_but_not_forever() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Instant;
+        static LEFT: AtomicUsize = AtomicUsize::new(0);
+        let slow = |time: u64| {
+            move || {
+                std::thread::sleep(Duration::from_millis(time));
+                LEFT.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        leave([10, 200, 100].map(slow).into_iter(), LEAVE);
+        assert_eq!(LEFT.load(Ordering::SeqCst), 3);
+        let started = Instant::now();
+        leave([60_000].map(slow).into_iter(), Duration::from_millis(50));
+        leave([].map(slow).into_iter(), LEAVE);
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
 
     #[test]
     fn right_pane_addresses_default_to_sftp_and_refuse_other_protocols() {
