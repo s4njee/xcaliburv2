@@ -448,7 +448,9 @@ everywhere.*
   ssh.
 - Needs: QH-3.
 
-**QG-2: Inputs and outputs.** M.
+**QG-2: Inputs and outputs.** M. Done: `--in`, `--out` and `--changes`. The `xs` program copies, not
+the engine in the daemon, which would bring its TLS and S3 code along; `rsync` does where there is
+no xs. So the check is the copier's own whole-file one, before anything here is replaced.
 *As a user, I want `xq --on apollo --in in.mkv --out out.mp4 ffmpeg -i in.mkv out.mp4` to work
 without a shared filesystem.*
 - AC: three modes:

@@ -29,7 +29,7 @@ use serde::Deserialize;
 
 use crate::config::duration_ms;
 use crate::ledger::{self, Hooks, NewJob, Retry, Variables};
-use crate::spec::{Health, Limits, Needs, Restart, Service, Spec, Watch};
+use crate::spec::{Files, Health, Limits, Needs, Restart, Service, Spec, Watch};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -85,6 +85,12 @@ pub struct Entry {
     pub priority: i64,
     pub timeout: Option<String>,
     pub on: Option<String>,
+    /// Files for the other machine and from it, as `--in`, `--out` and `--changes`.
+    #[serde(rename = "in")]
+    pub send: Vec<String>,
+    #[serde(rename = "out")]
+    pub bring: Vec<String>,
+    pub changes: bool,
     pub notify: bool,
     pub on_success: Option<String>,
     pub on_failure: Option<String>,
@@ -317,6 +323,11 @@ impl Entry {
             },
             window: self.window.clone(),
             window_stop: self.window_stop,
+            files: Files {
+                send: self.send.clone(),
+                bring: self.bring.clone(),
+                changes: self.changes,
+            },
             ..Spec::default()
         };
         spec.check()?;

@@ -567,6 +567,22 @@ crash or a reboot of this machine, the next daemon finds the job where it is. On
 machine itself was restarted is the job `interrupted`. The worker needs ssh and a POSIX shell,
 nothing of xq.
 
+Without a shared folder, let the files go with the job:
+
+```sh
+xq --on apollo --out out.mp4 ffmpeg -i in.mkv out.mp4   # in.mkv goes there, out.mp4 comes back
+xq --on apollo --in src --in Makefile --out build -s make
+xq --on any --changes ./convert.sh photos               # all that is new or changed comes back
+xq --each '*.mkv' --on any --out {.}.mp4 ffmpeg -i {} {.}.mp4
+```
+
+The job then has a folder of its own on the worker. It starts with what `--in` names, or else with
+the files that the command names, and is removed afterwards. Paths are relative to this folder and
+stay in it. Files come back when the job succeeds, by way of `xs` (or `rsync` where there is no
+xs), which checks them. Only when all of them are here do they go to their places. A file that
+changed here while the job ran is not replaced: the job's goes next to it as `out.mp4.xq-12`, and
+the job counts as failed. In a project file these are `in`, `out` and `changes`.
+
 ### Start it with the session (systemd, launchd)
 
 You never need to start the daemon: the first `xq` command starts it if nothing answers. To have

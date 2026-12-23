@@ -49,6 +49,7 @@ use crate::when;
 
 mod apps;
 mod far;
+mod files;
 mod past;
 #[cfg(test)]
 mod sim;
@@ -2506,6 +2507,14 @@ fn validate_with(
             {
                 return Err(usage(format!(
                     "--stdin does not reach {} (xsh); it goes to hosts over ssh",
+                    host.name
+                )));
+            }
+            if !job.spec.files.is_empty()
+                && let Some(host) = hosts.iter().find(|h| xsh(&&***h))
+            {
+                return Err(usage(format!(
+                    "--in, --out and --changes do not reach {} (xsh), only hosts over ssh",
                     host.name
                 )));
             }

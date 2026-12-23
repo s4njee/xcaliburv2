@@ -571,6 +571,121 @@ fn a_job_on_another_host_outlives_its_connection() {
     assert_eq!(q.log(job).trim(), "300000");
 }
 
+/// QG-2: a job with files of its own runs in a folder of its own there.
+#[test]
+fn files_go_to_another_host_and_come_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = fake_ssh(dir.path());
+    // Stands in for xs: -a --from0 --files-from=LIST -e SSH -- FROM/ TO/, one of them on a host.
+    let xs = dir.path().join("fake-xs");
+    std::fs::write(
+        &xs,
+        "#!/bin/sh\n[ \"$1\" = --version ] && exit\nl=${3#--files-from=}\nf=${7#far.example:}; t=${8#far.example:}\n\
+         tar -C \"$f\" --null -T \"$l\" -cf - | tar -C \"$t\" -xpf -\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&xs, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let q = Queue::with(&[
+        ("XCAL_SSH", ssh.to_str().unwrap()),
+        ("XCAL_XQ_XS", xs.to_str().unwrap()),
+    ]);
+    std::fs::write(
+        q.path("hosts.toml"),
+        "[[host]]\nname = \"far\"\nssh = \"far.example\"\nslots = 4\n",
+    )
+    .unwrap();
+    let work = q.path("work");
+    let read = |name: &str| std::fs::read_to_string(work.join(name)).unwrap_or_default();
+    std::fs::write(work.join("in put.txt"), "one\n").unwrap();
+    std::fs::write(work.join("other"), "not sent\n").unwrap();
+    let ends = |job: i64| q.run(&["wait", &job.to_string()]).status.code();
+
+    // The file the command names goes there, and nothing else.
+    let line = "cat \"$1\" > out/a.txt; ls > out/list; pwd";
+    let job = q.add(&[
+        "--on",
+        "far",
+        "--out",
+        "out",
+        "--",
+        "sh",
+        "-c",
+        line,
+        "sh",
+        "in put.txt",
+    ]);
+    assert_eq!(ends(job), Some(1), "out/ is not there: {}", q.log(job));
+    let line = format!("mkdir out; {line}");
+    let job = q.add(&[
+        "--on",
+        "far",
+        "--out",
+        "out",
+        "--",
+        "sh",
+        "-c",
+        &line,
+        "sh",
+        "in put.txt",
+    ]);
+    assert_eq!(ends(job), Some(0), "{}", q.log(job));
+    assert_eq!(read("out/a.txt"), "one\n");
+    assert_eq!(read("out/list"), "in put.txt\nout\n");
+    assert!(
+        !q.log(job).contains(work.to_str().unwrap()),
+        "{}",
+        q.log(job)
+    );
+
+    // All that it changes; what it only reads stays as it is.
+    std::fs::create_dir(work.join("tree")).unwrap();
+    std::fs::write(work.join("tree/read"), "r").unwrap();
+    std::fs::write(work.join("tree/change"), "c").unwrap();
+    let line =
+        "echo more >> tree/change; mkdir -p new; echo n > new/file; touch -t 200001010000 new/file";
+    let job = q.add(&["--on", "far", "--in", "tree", "--changes", "-s", "--", line]);
+    assert_eq!(ends(job), Some(0), "{}", q.log(job));
+    assert!(q.log(job).contains("2 file(s) back"), "{}", q.log(job));
+    assert_eq!(
+        (read("tree/change"), read("new/file")),
+        ("cmore\n".into(), "n\n".into())
+    );
+
+    // A file that changed here since is not replaced.
+    let go = q.path("go");
+    let line = format!(
+        "echo theirs > result; while [ ! -e '{}' ]; do sleep 0.1; done",
+        go.display()
+    );
+    let job = q.add(&["--on", "far", "--out", "result", "-s", "--", &line]);
+    q.until_state(job, "running");
+    std::fs::write(work.join("result"), "mine\n").unwrap();
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(ends(job), Some(1));
+    assert_eq!(read("result"), "mine\n");
+    assert_eq!(read(&format!("result.xq-{job}")), "theirs\n");
+
+    // An output that is missing fails the job; nothing of ours is touched.
+    let job = q.add(&["--on", "far", "--out", "gone", "--", "true"]);
+    assert_eq!(ends(job), Some(1));
+    assert!(
+        q.log(job).contains("did not write ./gone"),
+        "{}",
+        q.log(job)
+    );
+    for wrong in ["../x", "/etc/hosts"] {
+        let out = q.run(&["add", "--on", "far", "--in", wrong, "--", "true"]);
+        assert_eq!(out.status.code(), Some(2), "{wrong}");
+    }
+    let left = std::fs::read_dir(&work).unwrap().flatten();
+    let left: Vec<_> = left.map(|e| e.file_name().into_string().unwrap()).collect();
+    assert!(
+        !left.iter().any(|name| name.ends_with(".incoming")),
+        "{left:?}"
+    );
+}
+
 #[test]
 fn usage_errors_and_the_version() {
     let q = Queue::new();

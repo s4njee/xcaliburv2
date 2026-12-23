@@ -60,6 +60,62 @@ pub struct Spec {
     /// Where its output says how far it is, in percent (QE-2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress_regex: Option<String>,
+    /// The files that go with it to another machine (QG-2).
+    #[serde(skip_serializing_if = "Files::is_empty")]
+    pub files: Files,
+}
+
+/// What a job on another machine reads and writes, in its folder. With any of it, the job has a
+/// folder of its own there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Files {
+    /// Files and folders it reads; none: those its command names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub send: Vec<String>,
+    /// Files and folders it writes, which come back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bring: Vec<String>,
+    /// All that is new or changed there comes back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub changes: bool,
+}
+
+impl Files {
+    pub fn is_empty(&self) -> bool {
+        *self == Files::default()
+    }
+
+    /// `text`, relative to the job's folder: files outside it have no place on the other machine.
+    pub fn relative(folder: &std::path::Path, text: &str) -> Result<String, String> {
+        use std::path::{Component, Path, PathBuf};
+        let path = Path::new(text);
+        let mut out = PathBuf::new();
+        let outside = || format!("{text}: not in the job's folder, {}", folder.display());
+        for part in path.strip_prefix(folder).unwrap_or(path).components() {
+            match part {
+                Component::Normal(name) => out.push(name),
+                Component::CurDir => {}
+                Component::ParentDir if out.pop() => {}
+                _ => return Err(outside()),
+            }
+        }
+        if out.as_os_str().is_empty() {
+            return Ok(".".into());
+        }
+        out.into_os_string().into_string().map_err(|_| outside())
+    }
+
+    fn check(&self) -> Result<(), String> {
+        for (option, paths) in [("in", &self.send), ("out", &self.bring)] {
+            for path in paths {
+                if Files::relative(std::path::Path::new(""), path).as_ref() != Ok(path) {
+                    return Err(format!("{option} {path}: give a path in the job's folder"));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Spec {
@@ -91,6 +147,7 @@ impl Spec {
         if let Some(pattern) = &self.progress_regex {
             crate::progress::pattern(pattern)?;
         }
+        self.files.check()?;
         match &self.service {
             Some(service) => service.check(),
             None => Ok(()),

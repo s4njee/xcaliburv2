@@ -562,6 +562,15 @@ struct AddArgs {
     /// Run on a host from hosts.toml, or `any` for the least loaded one
     #[arg(long, value_name = "HOST")]
     on: Option<String>,
+    /// With --on: send this file or folder there, to a folder of the job's own
+    #[arg(long = "in", value_name = "PATH", requires = "on")]
+    send: Vec<String>,
+    /// With --on: bring this file or folder back when it succeeds
+    #[arg(long = "out", value_name = "PATH", requires = "on")]
+    bring: Vec<String>,
+    /// With --on: bring back every file it makes or changes in its folder
+    #[arg(long, requires = "on")]
+    changes: bool,
     /// Stop it after this long: SIGTERM, then SIGKILL 10s later (timed_out)
     #[arg(long, value_name = "DURATION")]
     timeout: Option<String>,
@@ -1228,6 +1237,20 @@ fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
             .extend(conditions.map_err(|e| (format!("--{e}"), exit::USAGE))?);
     }
     spec.progress_regex = args.progress_regex;
+    let relative = |option: &str, paths: &[String]| -> Result<Vec<String>, (String, i32)> {
+        let one = |path: &String| spec::Files::relative(&folder, path);
+        let all: Result<_, _> = paths.iter().map(one).collect();
+        all.map_err(|e| (format!("{option} {e}"), exit::USAGE))
+    };
+    spec.files = spec::Files {
+        send: relative("--in", &args.send)?,
+        bring: relative("--out", &args.bring)?,
+        changes: args.changes,
+    };
+    if !spec.files.is_empty() && !paths.local() {
+        let text = "--in, --out and --changes: use --on, not --queue-host";
+        return Err((text.into(), exit::USAGE));
+    }
     if let Some(file) = args.stdin.as_ref().filter(|f| *f != "-") {
         let file = folder.join(file);
         if paths.local()
@@ -2098,6 +2121,15 @@ fn show(
     let input = job.spec.input.as_ref().map(|_| "saved with the job");
     if let Some(input) = input.or(job.spec.stdin.as_deref()) {
         lines.push(format!("{}{input}", key("input")));
+    }
+    let files = &job.spec.files;
+    if !files.send.is_empty() {
+        lines.push(format!("{}{}", key("in"), files.send.join(", ")));
+    }
+    if files.changes {
+        lines.push(format!("{}what it changes", key("out")));
+    } else if !files.bring.is_empty() {
+        lines.push(format!("{}{}", key("out"), files.bring.join(", ")));
     }
     if let Some(why) = &job.why {
         lines.push(format!("{}{}", key("waiting"), why_text(why)));

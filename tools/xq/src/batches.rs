@@ -14,6 +14,7 @@ use crate::ledger::{Job, NewJob, State};
 use crate::project;
 use crate::proto::{Request, Response};
 use crate::queue::Queue;
+use crate::spec::Files;
 use crate::{Out, Outcome, ask, unexpected};
 
 /// More than this at once is likely a mistake, or work for xdis.
@@ -281,6 +282,14 @@ pub(crate) fn each(job: &NewJob, items: Vec<Vec<u8>>) -> Vec<NewJob> {
                 job.argv[0].extend(quoted);
             } else if !any {
                 job.argv.push(item.clone());
+            }
+            let folder = PathBuf::from(OsString::from_vec(job.cwd.clone()));
+            let files = &mut job.spec.files;
+            for path in files.send.iter_mut().chain(&mut files.bring) {
+                let filled = fill(path.as_bytes(), &item, false).0;
+                let filled = String::from_utf8_lossy(&filled);
+                // One that is not in the folder is refused with the job.
+                *path = Files::relative(&folder, &filled).unwrap_or_else(|_| filled.into());
             }
             job.spec.task = Some(String::from_utf8_lossy(&item).into_owned());
             job.name = None;

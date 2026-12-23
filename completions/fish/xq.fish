@@ -95,6 +95,8 @@ complete -c xq -n "__fish_xq_using_subcommand add" -l each -d 'A job for each fi
 complete -c xq -n "__fish_xq_using_subcommand add" -l stdin -d 'Its input: a file, or - to save what comes on stdin (a pipe of its own is saved anyway)' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -l progress-regex -d 'Read how far it is from its output: the number in brackets, as \'(\\d+)%\'' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -l on -d 'Run on a host from hosts.toml, or `any` for the least loaded one' -r
+complete -c xq -n "__fish_xq_using_subcommand add" -l in -d 'With --on: send this file or folder there, to a folder of the job\'s own' -r
+complete -c xq -n "__fish_xq_using_subcommand add" -l out -d 'With --on: bring this file or folder back when it succeeds' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -l timeout -d 'Stop it after this long: SIGTERM, then SIGKILL 10s later (timed_out)' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -l retry -d 'Try again up to N times when it fails or times out' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -l retry-delay -d 'Wait this long before each retry' -r
@@ -126,6 +128,7 @@ complete -c xq -n "__fish_xq_using_subcommand add" -l catch-up -d 'Run once, lat
 complete -c xq -n "__fish_xq_using_subcommand add" -l window-stop -d 'Pause it outside the window too'
 complete -c xq -n "__fish_xq_using_subcommand add" -l each-line -d 'A job for each line of stdin'
 complete -c xq -n "__fish_xq_using_subcommand add" -l now -d 'Start at once, past its group\'s slots and pause'
+complete -c xq -n "__fish_xq_using_subcommand add" -l changes -d 'With --on: bring back every file it makes or changes in its folder'
 complete -c xq -n "__fish_xq_using_subcommand add" -l backoff -d 'Double the delay after each failure (from 1s, up to an hour)'
 complete -c xq -n "__fish_xq_using_subcommand add" -l retry-interrupted -d 'Queue it again if it was running when the daemon stopped'
 complete -c xq -n "__fish_xq_using_subcommand add" -l notify -d 'Send a notification when it ends ([notify] in xq.toml says where)'

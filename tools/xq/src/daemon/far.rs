@@ -23,6 +23,8 @@ enum Session {
     Gone,
     /// The connection broke, or never was: ssh's exit code and what it said.
     Lost(Option<i32>, String),
+    /// It succeeded, but its files did not come back.
+    Kept(String),
 }
 
 /// What the job's folder on the other machine is called: no other job of any queue has it.
@@ -117,13 +119,78 @@ fn follow(
     std::thread::Builder::new()
         .name(format!("far-{id}"))
         .spawn(move || {
-            let outcome = attend(&shared, &job, &host, &key, run);
+            let mut outcome = match send(&shared, &job, &host, &key, run.is_some()) {
+                Ok(()) => attend(&shared, &job, &host, &key, run),
+                Err(e) => Session::Lost(None, format!("its files did not get there: {e}")),
+            };
+            if matches!(outcome, Session::Ended(0))
+                && let Err(e) = bring(&shared, &job, &host, &key)
+            {
+                outcome = Session::Kept(e);
+            }
+            // What it wrote stays there when it could not be brought.
+            let kept = matches!(outcome, Session::Kept(_));
             over(&shared, &job, &host, outcome);
-            // The job is over here either way; what it left there goes too, if it can.
-            let _ = quiet(&shared, &host, &remote::forget(&key));
+            if !kept {
+                let _ = quiet(&shared, &host, &remote::forget(&key));
+            }
         })
         .map(drop)
         .map_err(|e| e.to_string())
+}
+
+/// How often its files are tried to be sent or brought.
+const FILE_TRIES: u32 = 4;
+
+fn send(
+    shared: &Shared,
+    job: &Job,
+    host: &x_hosts::Host,
+    key: &str,
+    new: bool,
+) -> Result<(), String> {
+    let files = &job.spec.files;
+    if !new || files.is_empty() {
+        return Ok(());
+    }
+    tried(shared, job.id, || {
+        files::send(shared, job, files, host, key)
+    })
+}
+
+fn bring(shared: &Shared, job: &Job, host: &x_hosts::Host, key: &str) -> Result<(), String> {
+    let files = &job.spec.files;
+    if files.bring.is_empty() && !files.changes {
+        return Ok(());
+    }
+    tried(shared, job.id, || {
+        files::bring(shared, job, files, host, key)
+    })
+}
+
+fn tried(
+    shared: &Shared,
+    id: i64,
+    mut attempt: impl FnMut() -> Result<(), files::Trouble>,
+) -> Result<(), String> {
+    let mut n = 0;
+    loop {
+        let result = attempt();
+        let inner = shared.lock();
+        if inner.shutdown {
+            loop_for_ever(inner);
+        }
+        let ending = inner.running.get(&id).is_none_or(|r| r.ending.is_some());
+        drop(inner);
+        n += 1;
+        match result {
+            Ok(()) => return Ok(()),
+            Err(files::Trouble::Connection(_)) if !ending && n < FILE_TRIES => {
+                std::thread::sleep(Duration::from_secs(1 << n));
+            }
+            Err(files::Trouble::Connection(e) | files::Trouble::Final(e)) => return Err(e),
+        }
+    }
 }
 
 fn quiet(shared: &Shared, host: &x_hosts::Host, script: &str) -> Option<()> {
@@ -391,14 +458,26 @@ fn over(shared: &Arc<Shared>, job: &Job, host: &x_hosts::Host, outcome: Session)
     }
     let running = inner.running.remove(&id);
     let ending = running.as_ref().and_then(|r| r.ending);
-    let (mut state, mut code) = (State::Failed, None);
+    let (mut state, mut code, mut reason) = (State::Failed, None, None);
+    // The last daemon ended before the job was there: it can start as if for the first time.
+    let never_began = matches!(outcome, Session::Gone) && job.pid.is_none();
     match outcome {
         Session::Ended(0) => (state, code) = (State::Succeeded, Some(0)),
         Session::Ended(n) => code = Some(n),
+        Session::Gone if never_began => state = State::Interrupted,
         Session::Gone => {
             state = State::Interrupted;
             let text = format!(
                 "\n[xq: it no longer runs on {}, and left no result]\n",
+                host.name
+            );
+            note(shared, id, &text);
+        }
+        Session::Kept(said) => {
+            reason = Some("its files".to_string());
+            let text = format!(
+                "[xq: it succeeded, but not all of its files are back: {said}]\n[xq: they are kept \
+                 on {} for a week, in ~/.local/state/xcalibur/xq/far]\n",
                 host.name
             );
             note(shared, id, &text);
@@ -422,17 +501,21 @@ fn over(shared: &Arc<Shared>, job: &Job, host: &x_hosts::Host, outcome: Session)
         Some(Ending::Unhealthy) => State::Failed,
         _ => state,
     };
-    let result =
-        if state == State::Interrupted && (job.retry_interrupted || job.spec.service.is_some()) {
-            inner.ledger.requeue(id, false)
-        } else {
-            let end = End {
-                code,
-                reason: (ending == Some(Ending::Unhealthy)).then(|| "unhealthy".into()),
-                ..End::new(state)
-            };
-            attempt_ended(shared, &mut inner, id, end, running.as_ref())
+    let result = if state == State::Interrupted
+        && (job.retry_interrupted || job.spec.service.is_some() || never_began)
+    {
+        inner.ledger.requeue(id, false)
+    } else {
+        let end = End {
+            code,
+            reason: match ending {
+                Some(Ending::Unhealthy) => Some("unhealthy".into()),
+                _ => reason,
+            },
+            ..End::new(state)
         };
+        attempt_ended(shared, &mut inner, id, end, running.as_ref())
+    };
     if let Err(e) = result {
         eprintln!("xq: job {id}: {e}");
     }

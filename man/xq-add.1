@@ -8,7 +8,7 @@ xq\-add \- Queue a command
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq add\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-\-queue\-host\fR] [\fB\-n\fR|\fB\-\-name\fR] [\fB\-l\fR|\fB\-\-label\fR] [\fB\-p\fR|\fB\-\-priority\fR] [\fB\-\-after\fR] [\fB\-\-after\-any\fR] [\fB\-\-at\fR] [\fB\-\-every\fR] [\fB\-\-cron\fR] [\fB\-\-overlap\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-catch\-up\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-\-window\fR] [\fB\-\-window\-stop\fR] [\fB\-\-when\fR] [\fB\-\-each\fR] [\fB\-\-each\-line\fR] [\fB\-\-stdin\fR] [\fB\-\-progress\-regex\fR] [\fB\-\-now\fR] [\fB\-\-on\fR] [\fB\-\-timeout\fR] [\fB\-\-retry\fR] [\fB\-\-retry\-delay\fR] [\fB\-\-backoff\fR] [\fB\-\-retry\-on\fR] [\fB\-\-retry\-interrupted\fR] [\fB\-\-on\-success\fR] [\fB\-\-on\-failure\fR] [\fB\-\-on\-finish\fR] [\fB\-\-notify\fR] [\fB\-w\fR|\fB\-\-wait\fR] [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-e\fR|\fB\-\-env\fR] [\fB\-s\fR|\fB\-\-shell\fR] [\fB\-\-env\-file\fR] [\fB\-\-env\-pass\fR] [\fB\-\-stop\-signal\fR] [\fB\-\-stop\-timeout\fR] [\fB\-\-watch\fR] [\fB\-\-ignore\fR] [\fB\-\-cpus\fR] [\fB\-\-cores\fR] [\fB\-\-nice\fR] [\fB\-\-ionice\fR] [\fB\-\-sched\fR] [\fB\-\-mem\fR] [\fB\-\-cpu\fR] [\fB\-\-io\-weight\fR] [\fB\-\-pids\-max\fR] [\fB\-\-needs\fR] [\fB\-\-gpus\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fICOMMAND\fR> 
+\fBxq add\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-\-queue\-host\fR] [\fB\-n\fR|\fB\-\-name\fR] [\fB\-l\fR|\fB\-\-label\fR] [\fB\-p\fR|\fB\-\-priority\fR] [\fB\-\-after\fR] [\fB\-\-after\-any\fR] [\fB\-\-at\fR] [\fB\-\-every\fR] [\fB\-\-cron\fR] [\fB\-\-overlap\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-catch\-up\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-\-window\fR] [\fB\-\-window\-stop\fR] [\fB\-\-when\fR] [\fB\-\-each\fR] [\fB\-\-each\-line\fR] [\fB\-\-stdin\fR] [\fB\-\-progress\-regex\fR] [\fB\-\-now\fR] [\fB\-\-on\fR] [\fB\-\-in\fR] [\fB\-\-out\fR] [\fB\-\-changes\fR] [\fB\-\-timeout\fR] [\fB\-\-retry\fR] [\fB\-\-retry\-delay\fR] [\fB\-\-backoff\fR] [\fB\-\-retry\-on\fR] [\fB\-\-retry\-interrupted\fR] [\fB\-\-on\-success\fR] [\fB\-\-on\-failure\fR] [\fB\-\-on\-finish\fR] [\fB\-\-notify\fR] [\fB\-w\fR|\fB\-\-wait\fR] [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-e\fR|\fB\-\-env\fR] [\fB\-s\fR|\fB\-\-shell\fR] [\fB\-\-env\-file\fR] [\fB\-\-env\-pass\fR] [\fB\-\-stop\-signal\fR] [\fB\-\-stop\-timeout\fR] [\fB\-\-watch\fR] [\fB\-\-ignore\fR] [\fB\-\-cpus\fR] [\fB\-\-cores\fR] [\fB\-\-nice\fR] [\fB\-\-ionice\fR] [\fB\-\-sched\fR] [\fB\-\-mem\fR] [\fB\-\-cpu\fR] [\fB\-\-io\-weight\fR] [\fB\-\-pids\-max\fR] [\fB\-\-needs\fR] [\fB\-\-gpus\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fICOMMAND\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -100,6 +100,15 @@ Start at once, past its group\*(Aqs slots and pause
 .TP
 \fB\-\-on\fR \fI<HOST>\fR
 Run on a host from hosts.toml, or `any` for the least loaded one
+.TP
+\fB\-\-in\fR \fI<PATH>\fR
+With \-\-on: send this file or folder there, to a folder of the job\*(Aqs own
+.TP
+\fB\-\-out\fR \fI<PATH>\fR
+With \-\-on: bring this file or folder back when it succeeds
+.TP
+\fB\-\-changes\fR
+With \-\-on: bring back every file it makes or changes in its folder
 .TP
 \fB\-\-timeout\fR \fI<DURATION>\fR
 Stop it after this long: SIGTERM, then SIGKILL 10s later (timed_out)

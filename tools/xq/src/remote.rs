@@ -23,7 +23,7 @@ use x_hosts::Host;
 use x_hosts::ssh::{Ssh, sh_quote};
 
 use crate::ledger::Job;
-use crate::spec::Limits;
+use crate::spec::{Files, Limits};
 
 /// The variables `xq add -e` set: kept in the job's environment under this prefix, so a remote job
 /// knows which ones to pass.
@@ -159,7 +159,11 @@ pub fn script(job: &Job, limits: &Limits) -> String {
             exports.push_str(&format!("export {name}={}\n", word(v)));
         }
     }
-    let folder = word(&job.cwd);
+    let folder = if job.spec.files.is_empty() {
+        word(&job.cwd)
+    } else {
+        "\"$d.files\"".into()
+    };
     let wrappers = wrappers(limits);
     format!(
         r#"d=${{0%/run}}
@@ -208,7 +212,7 @@ pub fn follow(errand: &Errand) -> String {
 mkdir -p "$d.new" || exit 1
 echo "$u" > "$d.new/umask"
 {input}printf %s {run} > "$d.new/run" && : > "$d.new/out" && mv "$d.new" "$d" || exit 1
-for o in "$far"/*/exit; do [ -n "$(find "$o" -mtime +7 2>/dev/null)" ] && rm -rf "${{o%/exit}}"; done
+for o in "$far"/*/exit; do [ -n "$(find "$o" -mtime +7 2>/dev/null)" ] && rm -rf "${{o%/exit}}" "${{o%/exit}}.files"; done
 if setsid true 2>/dev/null; then setsid /bin/sh "$d/run" </dev/null >/dev/null 2>&1 &
 else (set -m; /bin/sh "$d/run" </dev/null >/dev/null 2>&1 &); fi"#,
                 run = sh_quote(run),
@@ -241,9 +245,42 @@ done
     )
 }
 
-/// The script that removes what a job that ended left there.
+/// The script that removes what a job that ended, or never started, left there.
 pub fn forget(key: &str) -> String {
-    format!("d={FAR}/{key}; [ -e \"$d/exit\" ] && rm -rf \"$d\"\n")
+    format!(
+        "d={FAR}/{key}; if [ -e \"$d/exit\" ] || [ ! -d \"$d\" ]; then rm -rf \"$d\" \"$d.files\"; fi\n"
+    )
+}
+
+/// The script that makes the job's own folder, empty but for `folders`, and says where it is.
+pub fn make_folder(key: &str, folders: &[&Path]) -> String {
+    let folders: String = folders
+        .iter()
+        .map(|path| format!(" {}", sh_quote(&format!("./{}", path.display()))))
+        .collect();
+    format!(
+        "d={FAR}/{key}; umask 077; rm -rf \"$d.files\"; mkdir -p \"$d.files\" && cd \"$d.files\" \
+         && mkdir -p .{folders} && printf '%s\\0' \"$(pwd -P)\"\n"
+    )
+}
+
+/// The script that says where the job's folder is and which files to bring from it, each with a
+/// NUL after it. Links are brought as links.
+pub fn written(key: &str, files: &Files) -> String {
+    let mut out =
+        format!("d={FAR}/{key}; cd \"$d.files\" && printf '%s\\0' \"$(pwd -P)\" || exit 1\n");
+    for path in &files.bring {
+        let path = sh_quote(&format!("./{path}"));
+        out += &format!(
+            "[ -e {path} ] || [ -L {path} ] || {{ printf 'it did not write %s\\n' {path} >&2; exit 1; }}\n\
+             find {path} \\( -type f -o -type l \\) -print0 || exit 1\n"
+        );
+    }
+    if files.changes {
+        // By the time of the last change to anything about it, which no program can set back.
+        out += "find . \\( -type f -o -type l \\) -cnewer \"$d/run\" -print0 || exit 1\n";
+    }
+    out
 }
 
 /// One thing [`follow`]'s script says, on a line of its own.

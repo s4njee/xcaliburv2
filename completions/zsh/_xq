@@ -67,6 +67,8 @@ _arguments "${_arguments_options[@]}" : \
 '--stdin=[Its input\: a file, or - to save what comes on stdin (a pipe of its own is saved anyway)]:FILE:_default' \
 '--progress-regex=[Read how far it is from its output\: the number in brackets, as '\''(\\d+)%'\'']:REGEX:_default' \
 '--on=[Run on a host from hosts.toml, or \`any\` for the least loaded one]:HOST:_default' \
+'*--in=[With --on\: send this file or folder there, to a folder of the job'\''s own]:PATH:_default' \
+'*--out=[With --on\: bring this file or folder back when it succeeds]:PATH:_default' \
 '--timeout=[Stop it after this long\: SIGTERM, then SIGKILL 10s later (timed_out)]:DURATION:_default' \
 '--retry=[Try again up to N times when it fails or times out]:N:_default' \
 '--retry-delay=[Wait this long before each retry]:DURATION:_default' \
@@ -99,6 +101,7 @@ _arguments "${_arguments_options[@]}" : \
 '--window-stop[Pause it outside the window too]' \
 '--each-line[A job for each line of stdin]' \
 '(--at)--now[Start at once, past its group'\''s slots and pause]' \
+'--changes[With --on\: bring back every file it makes or changes in its folder]' \
 '--backoff[Double the delay after each failure (from 1s, up to an hour)]' \
 '--retry-interrupted[Queue it again if it was running when the daemon stopped]' \
 '--notify[Send a notification when it ends (\[notify\] in xq.toml says where)]' \
