@@ -26,6 +26,10 @@
 //! select_toggles = "single-click" # check marks on icons: single-click (while a single click
 //!                    # opens, on the item under the pointer), always or never (S25)
 //!
+//! [toolbar]
+//! buttons = ["view", "search", "split"] # the header's own buttons, in order: also new-folder
+//!                    # and terminal (UI-24). Search stays on its key when hidden.
+//!
 //! [privacy]
 //! record_recent = true # count the folders visited, and on a Mac tell the system which files were
 //!                    # opened here (S36)
@@ -100,9 +104,15 @@
 //! zfs_datasets = false         # list the ZFS datasets inside a listed pool or dataset too
 //! usage_bars = true            # a bar under each drive, how full it is
 //! system_mounts = false        # Linux: /boot, /home and the other disk mounts left out
+//! search_for = true            # "Search for": Documents, Images, Audio, Videos, Modified today
 //! empty_drives = false         # Linux: card readers and disc drives with nothing in them
 //! computer = true              # Mac, Locations (MAC-D3): the computer, then hard_disks,
 //!                              # external_disks, disk_images and servers, each true or false
+//!
+//! [imager]                     # writing images to USB drives (plan-imager.md §10)
+//! verify = true                # read the drive back and compare
+//! eject_after = false          # eject the drive once it is written
+//! check_sums = true            # check the image against SHA256SUMS and the like beside it
 //!
 //! [archives]                   # plan-extract.md §9
 //! open = "browse"              # browse (the archive browser) or app (the default application)
@@ -130,6 +140,7 @@
 //! streams = 4                  # connections per download, 1–16
 //! at_once = 4                  # downloads running together, 1–16
 //! per_server = 8               # connections to one server over all downloads, 1–64
+//! speed_limit = 0              # KB per second over all downloads; 0 is no limit
 //! folder = "~/Downloads"       # where links go when the folder in view can't take files
 //! clear_finished = "never"     # never, quit (gone at the next start) or day (a day later)
 //! toolbar_button = true        # the button; the panel stays in the menus and on its key
@@ -519,10 +530,14 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("general", "terminal_app"),
             ("general", "middle_click"),
             ("general", "split_close"),
+            ("toolbar", "buttons"),
             ("privacy", "record_recent"),
             ("general", "new_window_size"),
             ("general", "title_full_path"),
             ("general", "location_editable"),
+            ("imager", "verify"),
+            ("imager", "eject_after"),
+            ("imager", "check_sums"),
         ],
     ),
     (
@@ -569,6 +584,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("sidebar", "cloud"),
             ("sidebar", "cloud_apps"),
             ("sidebar", "airdrop"),
+            ("sidebar", "search_for"),
             ("sidebar", "computer"),
             ("sidebar", "hard_disks"),
             ("sidebar", "external_disks"),
@@ -662,6 +678,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("downloads", "streams"),
             ("downloads", "at_once"),
             ("downloads", "per_server"),
+            ("downloads", "speed_limit"),
             ("downloads", "folder"),
             ("downloads", "clear_finished"),
             ("downloads", "toolbar_button"),
@@ -935,6 +952,52 @@ token_enum!(
     }
 );
 token_enum!(
+    /// A button of the header that can be moved or hidden (`[toolbar] buttons`, UI-24). The
+    /// others, Up, Back, Forward, the path and More, are always there.
+    Tool {
+        /// The switch between the view modes.
+        View = "view",
+        Search = "search",
+        Split = "split",
+        NewFolder = "new-folder",
+        Terminal = "terminal",
+    }
+);
+
+impl Tool {
+    /// What the header has until told otherwise.
+    pub const DEFAULT: [Tool; 3] = [Tool::View, Tool::Search, Tool::Split];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::View => "View switcher",
+            Tool::Search => "Search",
+            Tool::Split => "Split view",
+            Tool::NewFolder => "New folder",
+            Tool::Terminal => "Terminal",
+        }
+    }
+
+    /// `tools` with this one shown at the end, or no longer shown.
+    pub fn toggle(self, tools: &mut Vec<Tool>) {
+        match tools.iter().position(|tool| *tool == self) {
+            Some(at) => drop(tools.remove(at)),
+            None => tools.push(self),
+        }
+    }
+
+    /// Move it one place towards the start or the end of `tools`, if it can go there.
+    pub fn shift(self, tools: &mut [Tool], later: bool) {
+        if let Some(at) = tools.iter().position(|tool| *tool == self) {
+            let to = if later { at + 1 } else { at.wrapping_sub(1) };
+            if to < tools.len() {
+                tools.swap(at, to);
+            }
+        }
+    }
+}
+
+token_enum!(
     /// Where a search looks until told otherwise (`[search] scope`, S35).
     SearchIn {
         Here = "here",
@@ -1090,6 +1153,8 @@ pub struct GeneralPrefs {
     pub record_recent: bool,
     pub location_editable: bool,
     /// The search backend (`[search] index`).
+    /// The header's own buttons, in order (UI-24).
+    pub toolbar: Vec<Tool>,
     pub search_index: SearchIndex,
     /// Defaults for a new search (S35), which its menu changes for the pane.
     pub search_in: SearchIn,
@@ -1108,6 +1173,13 @@ pub struct GeneralPrefs {
     pub cloud_apps: bool,
     /// AirDrop in the sidebar (MAC-S5).
     pub airdrop: bool,
+    /// The sidebar's "Search for" group (V13).
+    pub search_for: bool,
+    /// Writing images to drives (`[imager]`, plan-imager.md §10): read the drive back and
+    /// compare, eject it when done, and check the image against a checksum file beside it.
+    pub flash_verify: bool,
+    pub flash_eject: bool,
+    pub flash_check_sums: bool,
     /// What the Mac's Locations section lists (MAC-D3), as Finder's settings choose.
     pub locations_computer: bool,
     pub locations_disks: bool,
@@ -1191,6 +1263,7 @@ impl Default for GeneralPrefs {
             clock: Clock::Locale,
             record_recent: true,
             location_editable: false,
+            toolbar: Tool::DEFAULT.to_vec(),
             search_index: SearchIndex::Auto,
             search_in: SearchIn::Here,
             search_contents: false,
@@ -1202,6 +1275,10 @@ impl Default for GeneralPrefs {
             cloud_section: true,
             cloud_apps: false,
             airdrop: true,
+            search_for: true,
+            flash_verify: true,
+            flash_eject: false,
+            flash_check_sums: true,
             locations_computer: true,
             locations_disks: true,
             locations_external: true,
@@ -1255,7 +1332,7 @@ impl GeneralPrefs {
     }
 
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 34] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 38] {
         [
             ("general", "startup_split", &mut self.startup_split),
             ("files", "natural_sort", &mut self.natural_sort),
@@ -1273,6 +1350,10 @@ impl GeneralPrefs {
             ("sidebar", "cloud", &mut self.cloud_section),
             ("sidebar", "cloud_apps", &mut self.cloud_apps),
             ("sidebar", "airdrop", &mut self.airdrop),
+            ("sidebar", "search_for", &mut self.search_for),
+            ("imager", "verify", &mut self.flash_verify),
+            ("imager", "eject_after", &mut self.flash_eject),
+            ("imager", "check_sums", &mut self.flash_check_sums),
             ("sidebar", "computer", &mut self.locations_computer),
             ("sidebar", "hard_disks", &mut self.locations_disks),
             ("sidebar", "external_disks", &mut self.locations_external),
@@ -1708,6 +1789,8 @@ pub struct DownloadPrefs {
     pub at_once: u32,
     /// Connections to one server over all downloads, 1–64.
     pub per_server: u32,
+    /// KB (1000 bytes) per second over all downloads; 0 is no limit.
+    pub speed_limit: u32,
     /// Where links go when the folder in view can't take files; `None` is the system's
     /// Downloads folder.
     pub folder: Option<std::path::PathBuf>,
@@ -1721,6 +1804,7 @@ impl Default for DownloadPrefs {
             streams: 4,
             at_once: 4,
             per_server: 8,
+            speed_limit: 0,
             folder: None,
             clear_finished: ClearFinished::Never,
             toolbar_button: true,
@@ -2174,6 +2258,7 @@ impl Config {
             ("streams", old.streams, new.streams),
             ("at_once", old.at_once, new.at_once),
             ("per_server", old.per_server, new.per_server),
+            ("speed_limit", old.speed_limit, new.speed_limit),
         ] {
             if old != new {
                 save_value(file, "downloads", key, i64::from(new).into())?;
@@ -2335,6 +2420,10 @@ impl Config {
         if old.default_columns != new.default_columns {
             let words: toml_edit::Array = new.default_columns.iter().map(|c| c.token()).collect();
             save_value(file, "view", "default_columns", words.into())?;
+        }
+        if old.toolbar != new.toolbar {
+            let words: toml_edit::Array = new.toolbar.iter().map(|tool| tool.token()).collect();
+            save_value(file, "toolbar", "buttons", words.into())?;
         }
         if old.search_exclude != new.search_exclude {
             let globs: toml_edit::Array = new.search_exclude.iter().collect();
@@ -2504,15 +2593,16 @@ fn parse_downloads(doc: &DocumentMut, prefs: &mut DownloadPrefs) -> Option<Probl
             "config.toml: downloads.{key} must be {what}"
         )));
     };
-    for (key, most, slot) in [
-        ("streams", 16, &mut prefs.streams),
-        ("at_once", 16, &mut prefs.at_once),
-        ("per_server", 64, &mut prefs.per_server),
+    for (key, least, most, slot) in [
+        ("streams", 1, 16, &mut prefs.streams),
+        ("at_once", 1, 16, &mut prefs.at_once),
+        ("per_server", 1, 64, &mut prefs.per_server),
+        ("speed_limit", 0, 10_000_000, &mut prefs.speed_limit),
     ] {
         if let Some(value) = get(key) {
-            match value.as_integer().filter(|n| (1..=most).contains(n)) {
+            match value.as_integer().filter(|n| (least..=most).contains(n)) {
                 Some(n) => *slot = n as u32,
-                None => bad(key, format!("a number from 1 to {most}")),
+                None => bad(key, format!("a number from {least} to {most}")),
             }
         }
     }
@@ -2754,6 +2844,35 @@ fn parse_general(doc: &DocumentMut, prefs: &mut GeneralPrefs) -> Option<Problem>
                      [\"kind\", \"size\", \"modified\"]"
                         .into(),
                 ))
+            }
+        }
+    }
+    if let Some(value) = get("toolbar", "buttons") {
+        let tools: Option<Vec<Tool>> = value.as_array().and_then(|array| {
+            (array.iter())
+                .map(|word| word.as_str().and_then(Tool::from_token))
+                .collect()
+        });
+        match tools {
+            Some(mut tools) => {
+                let mut seen = Vec::new();
+                tools.retain(|tool| {
+                    !seen.contains(tool) && {
+                        seen.push(*tool);
+                        true
+                    }
+                });
+                prefs.toolbar = tools;
+            }
+            None => {
+                let words: Vec<String> = Tool::ALL
+                    .iter()
+                    .map(|tool| format!("\"{}\"", tool.token()))
+                    .collect();
+                let words = words.join(", ");
+                problem = Some(Problem(format!(
+                    "config.toml: toolbar.buttons must be a list of any of {words}"
+                )))
             }
         }
     }
@@ -3149,6 +3268,7 @@ mod tests {
         std::fs::write(&file, "[downloads]\nstreams = 4 # keep\n").unwrap();
         let new = DownloadPrefs {
             per_server: 16,
+            speed_limit: 2500,
             folder: Some("/data/in".into()),
             clear_finished: ClearFinished::Quit,
             ..DownloadPrefs::default()
@@ -3973,6 +4093,39 @@ mod tests {
             "{text}"
         );
         assert_eq!(Config::parse(&text).0.general, dialog);
+    }
+
+    #[test]
+    fn toolbar_buttons_round_trip() {
+        let (config, problem) =
+            Config::parse("[toolbar]\nbuttons = [\"terminal\", \"view\", \"terminal\"]\n");
+        assert_eq!(problem, None);
+        assert_eq!(config.general.toolbar, [Tool::Terminal, Tool::View]);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        Config::save_general(&file, &GeneralPrefs::default(), &config.general).unwrap();
+        assert_eq!(Config::load(&file).0.general, config.general);
+        assert_eq!(
+            Config::parse("[toolbar]\nbuttons = []\n").0.general.toolbar,
+            []
+        );
+        let (config, problem) = Config::parse("[toolbar]\nbuttons = [\"up\"]\n");
+        assert!(
+            problem
+                .unwrap()
+                .0
+                .contains("toolbar.buttons must be a list")
+        );
+        assert_eq!(config.general.toolbar, Tool::DEFAULT);
+
+        let mut tools = Tool::DEFAULT.to_vec();
+        Tool::View.shift(&mut tools, false);
+        Tool::Split.shift(&mut tools, true);
+        assert_eq!(tools, Tool::DEFAULT);
+        Tool::View.shift(&mut tools, true);
+        Tool::Split.toggle(&mut tools);
+        Tool::NewFolder.toggle(&mut tools);
+        assert_eq!(tools, [Tool::Search, Tool::View, Tool::NewFolder]);
     }
 
     #[test]

@@ -506,6 +506,10 @@ struct GeneralControls {
     empty_drives: Entity<Switch>,
     cloud_section: Entity<Switch>,
     airdrop: Entity<Switch>,
+    search_for: Entity<Switch>,
+    flash_verify: Entity<Switch>,
+    flash_eject: Entity<Switch>,
+    flash_check_sums: Entity<Switch>,
     locations_computer: Entity<Switch>,
     locations_disks: Entity<Switch>,
     locations_external: Entity<Switch>,
@@ -779,6 +783,13 @@ impl GeneralControls {
                 Switch::controlled("Match pictures, music and videos", prefs.match_contents)
             }),
             airdrop: cx.new(|_| Switch::controlled("Show AirDrop", prefs.airdrop)),
+            search_for: cx.new(|_| Switch::controlled("Show Search for", prefs.search_for)),
+            flash_verify: cx
+                .new(|_| Switch::controlled("Verify after writing", prefs.flash_verify)),
+            flash_eject: cx.new(|_| Switch::controlled("Eject when done", prefs.flash_eject)),
+            flash_check_sums: cx.new(|_| {
+                Switch::controlled("Check against a checksum file", prefs.flash_check_sums)
+            }),
             locations_computer: cx
                 .new(|_| Switch::controlled("Computer", prefs.locations_computer)),
             locations_disks: cx.new(|_| Switch::controlled("Hard disks", prefs.locations_disks)),
@@ -997,6 +1008,10 @@ impl GeneralControls {
             switch(&self.match_contents, cx, |p, on| p.match_contents = on),
             switch(&self.cloud_section, cx, |p, on| p.cloud_section = on),
             switch(&self.airdrop, cx, |p, on| p.airdrop = on),
+            switch(&self.search_for, cx, |p, on| p.search_for = on),
+            switch(&self.flash_verify, cx, |p, on| p.flash_verify = on),
+            switch(&self.flash_eject, cx, |p, on| p.flash_eject = on),
+            switch(&self.flash_check_sums, cx, |p, on| p.flash_check_sums = on),
             switch(&self.locations_computer, cx, |p, on| {
                 p.locations_computer = on
             }),
@@ -1309,6 +1324,10 @@ impl GeneralControls {
             (&self.match_contents, prefs.match_contents),
             (&self.cloud_section, prefs.cloud_section),
             (&self.airdrop, prefs.airdrop),
+            (&self.search_for, prefs.search_for),
+            (&self.flash_verify, prefs.flash_verify),
+            (&self.flash_eject, prefs.flash_eject),
+            (&self.flash_check_sums, prefs.flash_check_sums),
             (&self.locations_computer, prefs.locations_computer),
             (&self.locations_disks, prefs.locations_disks),
             (&self.locations_external, prefs.locations_external),
@@ -1507,8 +1526,10 @@ struct DownloadControls {
     streams: Entity<Select>,
     at_once: Entity<Select>,
     per_server: Entity<Select>,
+    speed: Entity<Select>,
     clear: Entity<Select>,
     button: Entity<Switch>,
+    headers: Entity<crate::downloads::headers::HeaderList>,
 }
 
 /// The numbers a select offers, with the one in `config.toml` if it is another.
@@ -1523,6 +1544,29 @@ fn counts(usual: &[u32], now: u32) -> Vec<OptionItem> {
         .collect()
 }
 
+/// The speeds the limit's select offers, in KB per second.
+const SPEEDS: [u32; 8] = [0, 500, 1000, 2000, 5000, 10_000, 25_000, 50_000];
+
+fn speeds(now: u32) -> Vec<OptionItem> {
+    let mut all = SPEEDS.to_vec();
+    if !all.contains(&now) {
+        all.push(now);
+        all.sort_unstable();
+    }
+    all.into_iter()
+        .map(|kb| OptionItem::new(kb.to_string(), speed_text(kb)))
+        .collect()
+}
+
+fn speed_text(kb: u32) -> String {
+    match kb {
+        0 => "No limit".into(),
+        kb if kb % 1000 == 0 => format!("{} MB/s", kb / 1000),
+        kb if kb > 1000 => format!("{} MB/s", f64::from(kb) / 1000.),
+        kb => format!("{kb} KB/s"),
+    }
+}
+
 impl DownloadControls {
     fn new(prefs: &DownloadPrefs, cx: &mut Context<SettingsPane>) -> Self {
         let count =
@@ -1534,6 +1578,13 @@ impl DownloadControls {
             streams: count("Streams", &[1, 2, 4, 8, 16], prefs.streams, cx),
             at_once: count("At once", &[1, 2, 3, 4, 6, 8, 16], prefs.at_once, cx),
             per_server: count("Per server", &[2, 4, 8, 16, 32], prefs.per_server, cx),
+            speed: cx.new(|_| {
+                Select::new(
+                    "Speed limit",
+                    speeds(prefs.speed_limit),
+                    Some(prefs.speed_limit.to_string()),
+                )
+            }),
             clear: cx.new(|_| {
                 Select::new(
                     "Finished downloads",
@@ -1547,6 +1598,7 @@ impl DownloadControls {
             }),
             button: cx
                 .new(|_| Switch::controlled("Show the Downloads button", prefs.toolbar_button)),
+            headers: cx.new(crate::downloads::headers::HeaderList::new),
         }
     }
 
@@ -1569,6 +1621,9 @@ impl DownloadControls {
             }),
             select(&self.per_server, cx, |p, v| {
                 p.per_server = v.parse().unwrap_or(p.per_server)
+            }),
+            select(&self.speed, cx, |p, v| {
+                p.speed_limit = v.parse().unwrap_or(p.speed_limit)
             }),
             select(&self.clear, cx, |p, v| {
                 p.clear_finished = ClearFinished::from_token(v).unwrap_or(p.clear_finished)
@@ -1593,6 +1648,7 @@ impl DownloadControls {
             (&self.streams, prefs.streams.to_string()),
             (&self.at_once, prefs.at_once.to_string()),
             (&self.per_server, prefs.per_server.to_string()),
+            (&self.speed, prefs.speed_limit.to_string()),
             (&self.clear, prefs.clear_finished.token().to_owned()),
         ] {
             select.update(cx, |select, cx| {
@@ -1844,6 +1900,7 @@ type Found = Rc<RefCell<[usize; Section::ALL.len()]>>;
 #[derive(IntoElement)]
 struct Form {
     layout: FormLayout,
+    rows: Vec<Row>,
     section: Section,
     words: Rc<[String]>,
     found: Found,
@@ -1862,18 +1919,35 @@ impl Form {
             return self;
         }
         self.found.borrow_mut()[self.section as usize] += 1;
-        let mut shown = FormRow::new(row.label, row.control);
-        if let Some(description) = row.description {
-            shown = shown.description(description);
-        }
-        self.layout = self.layout.row(shown);
+        self.rows.push(row);
         self
     }
 }
 
 impl RenderOnce for Form {
-    fn render(self, _: &mut Window, _: &mut gpui::App) -> impl IntoElement {
-        self.layout
+    fn render(self, _: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        let t = *cx.global::<mkit::core::theme::Theme>();
+        self.rows.into_iter().fold(self.layout, |layout, row| {
+            // FormLayout's own description never wraps, and is cut off at the pane's edge. This
+            // one asks for no width, so it can't widen the form, and then fills the column.
+            let description = row.description.map(|text| {
+                div()
+                    .w(px(0.))
+                    .min_w_full()
+                    .whitespace_normal()
+                    .text_size(px(t.typography.caption))
+                    .line_height(px(16.))
+                    .text_color(t.colors.text_muted)
+                    .child(text)
+            });
+            let control = div()
+                .flex()
+                .flex_col()
+                .gap(px(t.spacing.small))
+                .child(row.control)
+                .children(description);
+            layout.row(FormRow::new(row.label, control))
+        })
     }
 }
 
@@ -1938,6 +2012,11 @@ const KEYWORDS: &[(&str, &str)] = &[
         "statusbar footer free space zoom slider selection",
     ),
     ("Devices", "plugged usb stick card camera autoplay import"),
+    #[cfg(target_os = "macos")]
+    (
+        "Flash",
+        "write iso image usb stick sd card verify eject checksum sha256 disk imager burn",
+    ),
     ("Tab bar", "tabs"),
     (
         "Terminal application",
@@ -2021,10 +2100,19 @@ const KEYWORDS: &[(&str, &str)] = &[
         "downloads parallel simultaneous queue concurrent",
     ),
     ("Per server", "downloads connections host limit site"),
+    ("Speed limit", "downloads bandwidth throttle slow rate cap"),
     ("Save to", "download folder destination location links"),
     ("Finished downloads", "clear list remove history day quit"),
     ("Toolbar", "downloads button hide show"),
+    (
+        "Sign-in headers",
+        "downloads authorization token password site http keychain keyring",
+    ),
     ("Settings file", "config.toml edit text editor open"),
+    (
+        "Problem report",
+        "diagnostics bug log warnings crash version save",
+    ),
     ("Reset", "defaults restore factory backup"),
     (pick("Dolphin", ""), "import kde dolphinrc migrate settings"),
 ];
@@ -2047,6 +2135,36 @@ fn tilde(path: &std::path::Path) -> String {
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
     }
+}
+
+/// The diagnostics report's text (S41).
+fn report_text(config: Option<&std::path::Path>, theme: String) -> String {
+    let logs = xx_core::logs::folder();
+    let about = [
+        ("Version", format!("{} ({})", crate::VERSION, crate::COMMIT)),
+        (
+            "System",
+            format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        ),
+        ("Theme", theme),
+        (
+            "Crash reports kept",
+            xx_core::logs::crash_reports(&logs).to_string(),
+        ),
+        (
+            "Made",
+            jiff::Zoned::now()
+                .strftime("%Y-%m-%d %H:%M %:z")
+                .to_string(),
+        ),
+    ];
+    let config = config.and_then(|file| std::fs::read_to_string(file).ok());
+    xx_core::diagnostics::report(
+        &about,
+        &config.unwrap_or_default(),
+        &xx_core::logs::read_all(&logs),
+        &xx_core::paths::home(),
+    )
 }
 
 /// The font pickers' option for the theme's own family.
@@ -2168,6 +2286,8 @@ pub struct SettingsPane {
     save_error: Option<String>,
     /// What the last reset did (S40), shown under the section.
     reset_note: Option<String>,
+    /// What became of saving a diagnostics report (S41).
+    report_note: Option<String>,
     /// "Reset All Settings…" was clicked and waits for its confirmation.
     confirm_reset_all: bool,
     /// S15: one view for all folders, as the View menu's "Use these settings for all folders".
@@ -2689,6 +2809,7 @@ impl SettingsPane {
             keyboard: cx.new(crate::keymap_editor::KeymapEditor::new),
             save_error: None,
             reset_note: None,
+            report_note: None,
             confirm_reset_all: false,
             one_view,
             confirm_forget_views: false,
@@ -2843,6 +2964,13 @@ impl SettingsPane {
             )
             .row(
                 Row::new(
+                    "Speed limit",
+                    row("settings-dl-speed", c.speed.clone().into_any_element()),
+                )
+                .description("For all downloads together. A change applies at once."),
+            )
+            .row(
+                Row::new(
                     "Save to",
                     div()
                         .flex()
@@ -2891,6 +3019,10 @@ impl SettingsPane {
                     row("settings-dl-button", c.button.clone().into_any_element()),
                 )
                 .description("The panel stays in the menus when the button is hidden."),
+            )
+            .row(
+                Row::new("Sign-in headers", c.headers.clone())
+                    .description(crate::downloads::headers::description(cx)),
             )
     }
 
@@ -3499,6 +3631,25 @@ impl SettingsPane {
                 Row::new("Devices", self.render_plugged(cx))
                     .description("Chosen in a drive’s sidebar menu, under When Plugged In."),
             )
+            // IMG-I3: the Flash view is on the Mac so far.
+            .when(cfg!(target_os = "macos"), |form| {
+                form.row(
+                    Row::new(
+                        "Flash",
+                        div()
+                            .debug_selector(|| "settings-flash".into())
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(self.general.flash_verify.clone())
+                            .child(self.general.flash_eject.clone())
+                            .child(self.general.flash_check_sums.clone()),
+                    )
+                    .description(
+                        "Writing disk images to USB drives. Verifying reads the drive back.",
+                    ),
+                )
+            })
     }
 
     /// MAC-E8: each device with a choice, and its choices as links; the one in effect in bold.
@@ -4267,6 +4418,11 @@ impl SettingsPane {
                 )
                 .description(status_bar),
             )
+            .row(
+                Row::new("Search for", div().child(self.general.search_for.clone())).description(
+                    "Documents, images, audio, videos and today's files, from anywhere in Home.",
+                ),
+            )
             // The Mac lists what is in /Volumes, where a pool's datasets never are.
             .when(cfg!(target_os = "linux"), |form| {
                 form.row(
@@ -4551,6 +4707,7 @@ impl SettingsPane {
                 .id(section as usize)
                 .label(section.label())
                 .label_width(120.),
+            rows: Vec::new(),
             section,
             words: self.words.clone(),
             found: self.found.clone(),
@@ -4654,6 +4811,39 @@ impl SettingsPane {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Ask where to, and save a diagnostics report there (S41).
+    fn save_report(&mut self, cx: &mut Context<Self>) {
+        self.report_note = None;
+        cx.notify();
+        let pick = cx.prompt_for_new_path(&xx_desktop::xdg::home(), Some("xxplorer-report.txt"));
+        let config = crate::settings::file(cx);
+        let theme = format!("{:?}", crate::theme::choice(cx));
+        cx.spawn(async move |this, cx| {
+            let saved = match pick.await {
+                Ok(Ok(Some(path))) => {
+                    let write = cx.background_spawn(async move {
+                        let text = report_text(config.as_deref(), theme);
+                        xx_core::logs::write_private(&path, &text).map(|()| path)
+                    });
+                    write.await.map_err(anyhow::Error::from)
+                }
+                Ok(Err(error)) => Err(error),
+                _ => return,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.report_note = Some(match saved {
+                    Ok(path) => format!(
+                        "Saved as {}. Read it before you give it to anyone.",
+                        tilde(&path)
+                    ),
+                    Err(error) => format!("Couldn't save the report: {error}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The Dolphin row's control: its button, then what the last import did.
@@ -5118,6 +5308,7 @@ impl SettingsPane {
                 )
                 .into_any_element()
         };
+        let reporter = cx.entity().downgrade();
         self.form(Section::Advanced)
             .row(
                 Row::new(
@@ -5141,6 +5332,40 @@ impl SettingsPane {
                         ),
                 )
                 .description("What the pane saves. Changes made there apply at once."),
+            )
+            .row(
+                Row::new(
+                    "Problem report",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-save-report".into())
+                                .child(
+                                    Button::new("Save a Diagnostics Report\u{2026}")
+                                        .id(86)
+                                        .size(ButtonSize::Small)
+                                        .variant(Variant::Outline)
+                                        .on_activate(move |_, cx| {
+                                            let _ = reporter
+                                                .update(cx, |this, cx| this.save_report(cx));
+                                        }),
+                                ),
+                        )
+                        .children(self.report_note.clone().map(|note| {
+                            div()
+                                .whitespace_normal()
+                                .text_size(px(12.))
+                                .text_color(p.text_muted)
+                                .child(note)
+                        })),
+                )
+                .description(
+                    "The version, changed settings and warnings, without folders or accounts. Not sent.",
+                ),
             )
             .row(
                 Row::new(
@@ -5294,6 +5519,7 @@ impl SettingsPane {
     fn go(&mut self, section: Section, cx: &mut Context<Self>) {
         if section != self.section {
             self.reset_note = None;
+            self.report_note = None;
             self.confirm_reset_all = false;
         }
         self.section = section;
@@ -5414,7 +5640,7 @@ impl SettingsPane {
     }
 
     /// Why a change wasn't saved and what is wrong with `config.toml`, wrapped to the pane's
-    /// width (FormLayout's helper text doesn't wrap and would widen the form).
+    /// width.
     fn render_problems(&self, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let problem = crate::settings::get(cx)
@@ -5438,8 +5664,6 @@ impl SettingsPane {
 impl Render for SettingsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        // As large as the sections need, or as the window has room for; the section scrolls in a
-        // short one.
         let viewport = window.viewport_size();
         let room = |side: gpui::Pixels| crate::scale::units(side) - 2. * MARGIN;
         let width = WIDTH.min(room(viewport.width));
@@ -5487,16 +5711,15 @@ impl Render for SettingsPane {
                             .child(self.render_header(p, cx).rounded_tr(corner))
                             .child(
                                 div()
-                                    .id("settings-body")
+                                    // Each section scrolls on its own.
+                                    .id(("settings-body", self.section as usize))
                                     .flex_1()
                                     .min_h_0()
                                     .p(px(20.))
                                     .flex()
                                     .flex_col()
                                     .gap(px(16.))
-                                    // Only in too short a window, as a scroll area also clips
-                                    // mkit controls wider than it.
-                                    .when(height < HEIGHT, |d| d.overflow_y_scroll())
+                                    .overflow_y_scroll()
                                     .child(body)
                                     .children(reset)
                                     .child(self.render_problems(cx)),
@@ -5517,7 +5740,7 @@ fn external_tools_note(prefs: &ArchivePrefs) -> &'static str {
     }
 }
 
-/// The dialog's size when the window has room: the tallest section fits unscrolled.
+/// The dialog's size when the window has room. Longer sections scroll.
 const WIDTH: f32 = 840.;
 const HEIGHT: f32 = 640.;
 /// The least room left around it.
@@ -5609,6 +5832,13 @@ mod tests {
             );
             let radii = cx.global::<mkit::core::theme::Theme>().radii;
             assert_eq!(radii.large, 0.);
+        });
+        // The section is longer than the pane, which scrolls to the rest of it.
+        let above = visual.debug_bounds("settings-corners").unwrap().center();
+        visual.simulate_event(gpui::ScrollWheelEvent {
+            position: above,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-300.))),
+            ..Default::default()
         });
         pick_second(visual, "settings-accent");
         visual.read(|cx| {

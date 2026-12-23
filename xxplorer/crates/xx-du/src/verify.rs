@@ -2,11 +2,12 @@
 //! cached for days, so nothing is trashed or deleted until a fresh `lstat` agrees with what
 //! the scan saw. Data safety beats speed (AGENTS.md).
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 
 use crate::fs::{Fs, RealFs};
-use crate::tree::{Kind, NodeId, SizeMode, Tree};
+use crate::tree::{Kind, NodeId, SizeMode, Tree, flags};
 
 /// Why a node no longer matches its scan.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,4 +74,44 @@ pub fn check_with(fs: &impl Fs, tree: &Tree, id: NodeId, path: &Path) -> Result<
         return Err(Changed::Device);
     }
     Ok(())
+}
+
+/// Whether folder `id`'s own contents are no longer what the scan saw: an entry came, went,
+/// or became another kind, or a file changed length. What is inside its subfolders isn't looked
+/// at. A new entry for which `skipped` is true is one the scan leaves out on purpose.
+///
+/// The folder's modified time isn't enough: it doesn't change when a file grows, and it does
+/// when the view itself removes something.
+pub fn contents_changed(tree: &Tree, id: NodeId, skipped: impl Fn(&[u8]) -> bool) -> bool {
+    let fs = RealFs;
+    let listed = fs
+        .open_dir(&tree.path(id))
+        .and_then(|mut dir| Ok((fs.read_names(&mut dir)?, dir)));
+    let (names, dir) = match listed {
+        Ok(listed) => listed,
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let mut known: HashMap<&[u8], NodeId> = tree.children(id).map(|c| (tree.name(c), c)).collect();
+    for name in &names {
+        let Some(child) = known.remove(name.as_slice()) else {
+            if skipped(name) {
+                continue;
+            }
+            return true;
+        };
+        // What the scan couldn't read, or didn't enter, has nothing to compare.
+        if tree.flags(child) & (flags::SKIPPED | flags::READ_ERROR) != 0 {
+            continue;
+        }
+        let Ok(stat) = fs.stat_at(&dir, name) else {
+            continue;
+        };
+        if stat.kind != tree.kind(child)
+            || (stat.kind == Kind::File
+                && stat.apparent != tree.own_size(child, SizeMode::Apparent))
+        {
+            return true;
+        }
+    }
+    !known.is_empty()
 }

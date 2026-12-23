@@ -61,6 +61,8 @@ pub struct Part {
     pub fs_type: String,
     pub size: u64,
     pub mounted: bool,
+    /// Where it is mounted, for what the confirmation says is on it.
+    pub mount_point: Option<PathBuf>,
 }
 
 /// What exactly is being written to; checked again before opening (§4.2).
@@ -267,6 +269,7 @@ pub fn sort(
                     fs_type: b.fs_type.clone(),
                     size: b.size,
                     mounted: !b.mount_points.is_empty(),
+                    mount_point: b.mount_points.first().cloned(),
                 })
                 .collect();
             Ok(Target {
@@ -282,6 +285,34 @@ pub fn sort(
     }
     targets.sort_by(|a, b| a.block.device.cmp(&b.block.device));
     (targets, refused)
+}
+
+/// The drive a file is on (§4.1 rule 4), as [`sort`] takes it: the deepest mount point above
+/// `path`, followed through partitions and unlocked volumes to its drive.
+pub fn holding(snapshot: &Snapshot, path: &Path) -> Option<String> {
+    let mut block = snapshot
+        .blocks
+        .iter()
+        .flat_map(|b| b.mount_points.iter().map(move |m| (m, b)))
+        .filter(|(mount, _)| path.starts_with(mount))
+        .max_by_key(|(mount, _)| mount.components().count())?
+        .1;
+    // As deep as a volume in a container in a partition; a loop in bad data ends too.
+    for _ in 0..8 {
+        let Some(up) = block
+            .partition_of
+            .as_ref()
+            .or(block.crypto_backing.as_ref())
+        else {
+            break;
+        };
+        block = snapshot.blocks.iter().find(|b| &b.object == up)?;
+    }
+    // A loop device is its own drive.
+    match &block.loop_file {
+        Some(_) => Some(block.object.clone()),
+        None => block.drive.clone(),
+    }
 }
 
 /// Why a target can't be opened after all.
@@ -537,5 +568,29 @@ mod tests {
             recheck(&id, &mounted, None, None, None),
             Err(Changed::Refused(Refusal::System("mounted at /home".into())))
         );
+    }
+
+    #[test]
+    fn the_drive_an_image_is_on() {
+        let mut system = disk("nvme0n1", "nvme", 500 * GB);
+        system.mount_points = vec!["/".into()];
+        let stick = disk("sda", "stick", 32 * GB);
+        let mut part = disk("sda1", "stick", 32 * GB);
+        part.partition_of = Some(stick.object.clone());
+        let mut open = disk("dm-0", "", 32 * GB);
+        open.drive = None;
+        open.crypto_backing = Some(part.object.clone());
+        open.mount_points = vec!["/media/stick".into()];
+        let snapshot = Snapshot {
+            drives: vec![drive("nvme", "nvme", false), drive("stick", "usb", true)],
+            blocks: vec![system, stick, part, open],
+        };
+        let on = |path: &str| holding(&snapshot, Path::new(path));
+        assert_eq!(on("/media/stick/a.iso").as_deref(), Some("/drives/stick"));
+        assert_eq!(on("/media/sticky/a.iso").as_deref(), Some("/drives/nvme"));
+        // So the image's own stick is refused.
+        let (targets, refused) = sort(&snapshot, on("/media/stick/a.iso").as_deref(), None, None);
+        assert!(targets.is_empty());
+        assert!(refused.iter().any(|(_, why)| *why == Refusal::HoldsImage));
     }
 }

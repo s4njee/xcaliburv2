@@ -69,6 +69,28 @@ impl SavedSearches {
     }
 }
 
+/// The sidebar's "Search for" group (V13): an icon and a search of `folder` for each kind of
+/// file people look for most. Ordinary searches, which `searches.toml` does not hold.
+pub fn search_for(folder: &Path) -> Vec<(&'static str, SavedSearch)> {
+    [
+        ("file-text", "Documents", "kind:document"),
+        ("image", "Images", "kind:image"),
+        ("music", "Audio", "kind:audio"),
+        ("video", "Videos", "kind:video"),
+        ("clock", "Modified today", "kind:file modified:today"),
+    ]
+    .into_iter()
+    .map(|(icon, name, query)| {
+        let search = SavedSearch {
+            name: name.into(),
+            folder: folder.into(),
+            query: query.into(),
+        };
+        (icon, search)
+    })
+    .collect()
+}
+
 /// The default file: `$XDG_DATA_HOME/xxplorer/searches.toml`.
 pub fn default_file() -> PathBuf {
     crate::paths::data_home().join("xxplorer/searches.toml")

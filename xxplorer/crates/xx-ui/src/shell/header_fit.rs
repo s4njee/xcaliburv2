@@ -39,6 +39,18 @@ pub(super) enum Search {
     Narrow,
     /// An icon button; the field takes the breadcrumb's place while it's in use.
     Button,
+    /// Not in the header (UI-24); as with `Button`, the field opens over the breadcrumb.
+    Hidden,
+}
+
+/// What the header is to hold besides what is always there (UI-24).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Tools {
+    pub view: bool,
+    pub search: bool,
+    pub downloads: bool,
+    /// Plain icon buttons. They go first in a narrow window, the last one before the others.
+    pub extra: usize,
 }
 
 impl Search {
@@ -47,6 +59,7 @@ impl Search {
             Self::Full => SEARCH_FULL,
             Self::Narrow => SEARCH_NARROW,
             Self::Button => icon_button_width,
+            Self::Hidden => 0.,
         }
     }
 }
@@ -63,6 +76,8 @@ pub(super) struct Header {
     pub split_width: Option<f32>,
     /// The Downloads button is there. In the narrowest windows it is only in More.
     pub downloads: bool,
+    /// How many of the plain icon buttons are there.
+    pub extra: usize,
 }
 
 impl Header {
@@ -76,24 +91,35 @@ pub(super) fn header(
     width: f32,
     sidebar_button: bool,
     split_button: bool,
+    tools: Tools,
     crumbs: &[f32],
 ) -> Header {
-    let with = ICON_BUTTON + GAP;
-    let fit = fit(width - with, sidebar_button, split_button, crumbs);
-    if fit.breadcrumb >= DRAG + CURRENT_MIN {
-        // What a smaller button or gap leaves over goes to the breadcrumb.
-        let taken = fit.icon_button_width + fit.gap;
-        return Header {
-            downloads: true,
-            breadcrumb: fit.breadcrumb + with - taken,
-            ..fit
-        };
+    let downloads = usize::from(tools.downloads);
+    for buttons in (1..=tools.extra + downloads).rev() {
+        let with = (ICON_BUTTON + GAP) * buttons as f32;
+        let fit = fit(width - with, sidebar_button, split_button, tools, crumbs);
+        if fit.breadcrumb >= DRAG + CURRENT_MIN {
+            // What a smaller button or gap leaves over goes to the breadcrumb.
+            let taken = (fit.icon_button_width + fit.gap) * buttons as f32;
+            return Header {
+                downloads: tools.downloads,
+                extra: buttons - downloads,
+                breadcrumb: fit.breadcrumb + with - taken,
+                ..fit
+            };
+        }
     }
-    self::fit(width, sidebar_button, split_button, crumbs)
+    fit(width, sidebar_button, split_button, tools, crumbs)
 }
 
-/// [`header`] without the Downloads button.
-pub(super) fn fit(width: f32, sidebar_button: bool, split_button: bool, crumbs: &[f32]) -> Header {
+/// [`header`] without the Downloads button and the plain ones.
+fn fit(
+    width: f32,
+    sidebar_button: bool,
+    split_button: bool,
+    tools: Tools,
+    crumbs: &[f32],
+) -> Header {
     let all = row_width(crumbs);
     let current = crumbs.last().copied().unwrap_or_default();
     let wanted = DRAG + all.min(ELLIPSIS + SEPARATOR + current.min(CURRENT_WANTED));
@@ -119,14 +145,15 @@ pub(super) fn fit(width: f32, sidebar_button: bool, split_button: bool, crumbs: 
         (GAP, 28., ICON_BUTTON)
     };
     let base = base(gap, nav_button_width, icon_button_width);
-    let tiers = [
-        (Search::Full, true),
-        (Search::Narrow, true),
-        (Search::Button, true),
-        (Search::Button, false),
-    ];
+    let searches: &[Search] = if tools.search {
+        &[Search::Full, Search::Narrow, Search::Button]
+    } else {
+        &[Search::Hidden]
+    };
+    let last = searches[searches.len() - 1];
+    let tiers = (searches.iter()).map(|search| (*search, tools.view));
     let mut layout = None;
-    for (search, switcher) in tiers {
+    for (search, switcher) in tiers.chain([(last, false)]) {
         for labeled in [true, false] {
             if labeled && !split_button {
                 continue;
@@ -149,6 +176,7 @@ pub(super) fn fit(width: f32, sidebar_button: bool, split_button: bool, crumbs: 
                 gap,
                 split_width,
                 downloads: false,
+                extra: 0,
             };
             if candidate.breadcrumb >= wanted {
                 return candidate;
@@ -244,6 +272,51 @@ mod tests {
         // Too narrow even for "… › Pictures": the current folder alone, truncated.
         let fit = fold(&widths, 40., 6., 10., 40.);
         assert_eq!((fit.first, fit.ellipsis, fit.current_max), (5, false, 40.));
+    }
+
+    const TOOLS: Tools = Tools {
+        view: true,
+        search: true,
+        downloads: true,
+        extra: 0,
+    };
+
+    fn header(width: f32, sidebar: bool, split: bool, crumbs: &[f32]) -> Header {
+        super::header(width, sidebar, split, TOOLS, crumbs)
+    }
+
+    fn fit(width: f32, sidebar: bool, split: bool, crumbs: &[f32]) -> Header {
+        super::fit(width, sidebar, split, TOOLS, crumbs)
+    }
+
+    /// UI-24: hidden tools give their room to the path, and extra ones go before Downloads.
+    #[test]
+    fn tools_come_and_go() {
+        let with = |width, tools| super::header(width, false, true, tools, &PATH);
+        let all = with(1324., TOOLS);
+        let extra = Tools { extra: 2, ..TOOLS };
+        let more = with(1324., extra);
+        assert_eq!((more.extra, more.downloads), (2, true));
+        assert_eq!(more.breadcrumb, all.breadcrumb - 2. * DOWNLOADS);
+        let narrow = with(500., extra);
+        assert!(narrow.extra < 2 && narrow.downloads, "{narrow:?}");
+        assert_eq!(
+            (with(420., extra).extra, with(420., extra).downloads),
+            (0, false)
+        );
+
+        let bare = Tools {
+            view: false,
+            search: false,
+            downloads: false,
+            extra: 0,
+        };
+        let bare = with(1324., bare);
+        assert_eq!((bare.search, bare.switcher), (Search::Hidden, false));
+        assert_eq!(
+            bare.breadcrumb,
+            all.breadcrumb + SEARCH_FULL + SWITCHER + GAP + DOWNLOADS
+        );
     }
 
     const PATH: [f32; 6] = [70., 90., 60., 50., 120., 50.];

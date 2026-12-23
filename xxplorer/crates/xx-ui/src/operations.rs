@@ -431,6 +431,42 @@ pub(crate) fn enqueue_disk_image(request: xx_sys::images::Create, cx: &mut App) 
     }
 }
 
+/// An image to write to a drive (IMG-I3), as the user confirmed it.
+pub(crate) struct FlashRequest {
+    pub job: xx_sys::imager::Job,
+    /// The drive's name, for the card.
+    pub name: String,
+    /// Its whole-disk device: what the card counts as the job's destination, so a second write
+    /// or a format of the same drive can be refused.
+    pub device: PathBuf,
+    /// The same as the system's disk service names it, for ejecting.
+    pub object: String,
+    /// Eject the drive once it is written.
+    pub eject: bool,
+    /// Progress and the result, for the Flash view.
+    pub events: async_channel::Sender<crate::imager::Event>,
+}
+
+/// Write an image to a drive, as a job with its own card. Its id and control, for the view.
+pub(crate) fn enqueue_flash(request: FlashRequest, cx: &mut App) -> Option<(usize, JobControl)> {
+    let ui = view(cx)?;
+    Some(ui.update(cx, |ui, cx| {
+        let control = JobControl::default();
+        let id = ui.insert(Card {
+            operation: CardOperation::Flash,
+            destination: request.device.clone(),
+            sources: vec![request.job.image.path.clone()],
+            journal: None,
+            cleanup: None,
+            merged: 0,
+            dialog: false,
+            state: running(control.clone()),
+        });
+        ui.spawn(id, Work::Flash(Box::new(request)), control.clone(), cx);
+        (id, control)
+    }))
+}
+
 pub(crate) fn templates(cx: &App) -> Vec<PathBuf> {
     view(cx).map_or_else(Vec::new, |ui| ui.read(cx).templates.clone())
 }
@@ -507,6 +543,8 @@ pub(crate) enum CardOperation {
     /// A disk image made from a folder (MAC-D7).
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     DiskImage,
+    /// An image written to a drive (IMG-I3).
+    Flash,
     /// A rename (a same-folder move job). A clean finish removes its card at once, as Dolphin
     /// shows nothing for one; conflicts and errors keep it.
     Rename,
@@ -688,6 +726,7 @@ enum Work {
     },
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     DiskImage(Box<xx_sys::images::Create>),
+    Flash(Box<FlashRequest>),
     Attributes {
         root: PathBuf,
         expected: xx_ops::EntryAttributes,
@@ -743,6 +782,9 @@ enum Message {
     /// How far a disk image is, in percent (MAC-D7).
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     ImageProgress(f32),
+    /// An image being written to a drive: the card's text, and how far it is where that is
+    /// known. The last text stays on the finished card.
+    Flashing(String, Option<f32>),
     XsProgress(xx_sys::network::xs::copy::Progress),
     Converted(Vec<PathBuf>),
     Finished(anyhow::Result<Option<JobOutcome>>),
@@ -992,7 +1034,10 @@ impl Operations {
         let control = JobControl::default();
         card.state = running(control.clone());
         let work = match card.operation {
-            CardOperation::Convert | CardOperation::Cloud(_) | CardOperation::DiskImage => return,
+            CardOperation::Convert
+            | CardOperation::Cloud(_)
+            | CardOperation::DiskImage
+            | CardOperation::Flash => return,
             CardOperation::Attributes => Work::ExistingAttributes {
                 journal,
                 resolution,
@@ -1678,6 +1723,16 @@ impl Operations {
                 progress.convert_fraction = Some(percent / 100.);
                 *status = format!("Making disk image · {percent:.0}%");
             }
+            Message::Flashing(text, fraction) => {
+                let State::Running {
+                    status, progress, ..
+                } = &mut card.state
+                else {
+                    return;
+                };
+                progress.convert_fraction = fraction;
+                *status = text;
+            }
             Message::ConvertProgress(event) => {
                 let State::Running {
                     status, progress, ..
@@ -1755,6 +1810,10 @@ impl Operations {
                 };
             }
             Message::Finished(result) => {
+                let last = match &card.state {
+                    State::Running { status, .. } => status.clone(),
+                    _ => String::new(),
+                };
                 let (tracker, cancelled, outputs) = match &mut card.state {
                     State::Running {
                         tracker,
@@ -1812,6 +1871,9 @@ impl Operations {
                 }
                 card.state = match result {
                     Ok(None) => State::Complete("Partial files discarded".into()),
+                    Ok(Some(_)) if matches!(card.operation, CardOperation::Flash) => {
+                        State::Complete(last)
+                    }
                     Ok(Some(_)) if matches!(card.operation, CardOperation::DiskImage) => {
                         let name = card.destination.file_name().unwrap_or_default();
                         State::Complete(format!("Made “{}”", name.to_string_lossy()))
@@ -1844,7 +1906,8 @@ impl Operations {
                                     CardOperation::Convert => "Converted",
                                     CardOperation::Archive(_)
                                     | CardOperation::Cloud(_)
-                                    | CardOperation::DiskImage => unreachable!(),
+                                    | CardOperation::DiskImage
+                                    | CardOperation::Flash => unreachable!(),
                                 },
                                 if count == 1 { "item" } else { "items" },
                             )
@@ -2154,12 +2217,17 @@ fn written_items(card: &Card) -> Vec<PathBuf> {
                 .filter_map(|source| Some(card.destination.join(source.file_name()?)))
                 .collect()
         }
+        CardOperation::Flash => Vec::new(),
         _ => vec![card.destination.clone()],
     }
 }
 
 fn finished_notice(card: &Card, outcome: &Outcome) -> Notice {
-    let place = card.destination.display().to_string();
+    // A drive's device name says nothing; the card's own text names the drive.
+    let place = match card.operation {
+        CardOperation::Flash => String::new(),
+        _ => card.destination.display().to_string(),
+    };
     match (outcome, &card.state) {
         (Outcome::Failed(status), _) => Notice::new(
             format!("{} needs attention", card.operation.running()),
@@ -2186,6 +2254,7 @@ impl CardOperation {
             Self::Attributes => "Changing permissions",
             Self::Rename => "Renaming",
             Self::DiskImage => "Making disk image",
+            Self::Flash => "Writing to a drive",
         }
     }
 }
@@ -2360,6 +2429,17 @@ fn run(
         }
         Work::Xs(_) => unreachable!("run above"),
         Work::Refused(why) => anyhow::bail!(why),
+        Work::Flash(request) => {
+            return crate::imager::run(*request, control, |text, fraction| {
+                let _ = tx.try_send(Message::Flashing(text, fraction));
+            })
+            .map(|()| {
+                Some(JobOutcome {
+                    completed: 1,
+                    ..JobOutcome::default()
+                })
+            });
+        }
         Work::DiskImage(request) => {
             #[cfg(target_os = "macos")]
             {
@@ -3226,13 +3306,15 @@ impl Render for Operations {
                                     .whitespace_nowrap()
                                     .child(status.clone());
                                 // EXT-JOBS: an extraction's card opens its dialog again.
+                                let show = match card.operation {
+                                    CardOperation::Flash => "Show the Flash tab",
+                                    _ => "Show the Extract dialog",
+                                };
                                 match self.reopen.get(&id).cloned() {
                                     Some(reopen) => tip(
-                                        "Show the Extract dialog",
+                                        show,
                                         text.role(Role::Button)
-                                            .aria_label(format!(
-                                                "{status}. Show the Extract dialog"
-                                            ))
+                                            .aria_label(format!("{status}. {show}"))
                                             .cursor_pointer()
                                             .hover(|s| s.text_color(p.text).underline())
                                             .on_click(move |_, window, cx| reopen(window, cx)),
