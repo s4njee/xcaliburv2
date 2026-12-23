@@ -61,6 +61,7 @@ mod s3;
 mod scan;
 mod remote;
 mod source_guard;
+mod select;
 mod signals;
 mod sparse;
 mod transfer;
@@ -248,7 +249,7 @@ const MAGIC: &[u8; 6] = b"XSYNC\x01";
 /// The `extended` feature bits this build has (`feature::EXTENDED`).
 pub(crate) const EXTENDED_SUPPORTED: u64 =
     extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY | extended::KEEP_LARGE
-        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS | extended::FIT_DISK | extended::TRASH | extended::VERIFY;
+        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS | extended::FIT_DISK | extended::GITIGNORE | extended::AGE | extended::TRASH | extended::VERIFY;
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
@@ -268,6 +269,12 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     }
     if local && push && transfer::suits_local_copy(&cli.options) {
         wanted |= extended::LOCAL_COPY;
+    }
+    if cli.options.filters.has_gitignore() {
+        wanted |= extended::GITIGNORE;
+    }
+    if push && cli.options.age.is_some() {
+        wanted |= extended::AGE;
     }
     if push && cli.options.direct_new {
         wanted |= extended::DIRECT_NEW;
@@ -552,6 +559,9 @@ fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), S
         }
     } else if last != 1 || !objects[0] {
         return Err("copy from one s3:// address at a time: xs s3://BUCKET/PREFIX/ DEST".into());
+    }
+    if cli.options.filters.has_gitignore() && (objects[0] || cli.options.del) {
+        return Err("--gitignore does not work with a copy from s3://, or with --delete there".into());
     }
     if cli.options.relative || cli.options.files_from_set {
         return Err("--relative and --files-from do not work with an s3:// address yet".into());
@@ -1999,6 +2009,8 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         (push && cli.options.trash_request.is_some(), extended::TRASH, "--trash"),
         // Asked before the copy too, which would otherwise be for nothing.
         (cli.moving.is_some(), extended::VERIFY, "xs mv"),
+        (cli.options.filters.has_gitignore(), extended::GITIGNORE, "--gitignore"),
+        (push && cli.options.age.is_some(), extended::AGE, "--newer-than and --older-than"),
     ];
     if let Some((_, _, what)) = needs.iter().find(|(wanted, bit, _)| *wanted && peer.extended & bit == 0) {
         eprintln!("xs: the xs at the other end does not know {what}: install this version there too (xs --install HOST)");
@@ -2031,7 +2043,7 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         // Of --trash and xs mv, the peer has what is asked for: checked above.
         let trash = cli.options.trash_request.as_ref().filter(|_| wanted & extended::TRASH != 0);
         let run = cli.options.verify.as_ref().or(trash).map(|run| run.text().into_bytes());
-        let config = Config::Extended { word: wanted, memory, run }.encode();
+        let config = Config::Extended { word: wanted, memory, age: cli.options.age.filter(|_| wanted & extended::AGE != 0), run }.encode();
         xs_wire::write_frame(output, config.kind, &config.payload)?;
         output.flush()?;
         control.note_write(true);
@@ -2801,6 +2813,14 @@ pub fn main() {
             });
         std::process::exit(code);
     }
+    if cli.skip_list {
+        print!("{}", select::list());
+        return;
+    }
+    if let Err(text) = select::check_only(&cli) {
+        eprintln!("xs: {text}");
+        std::process::exit(1);
+    }
     if let Err(text) = eject::usage(&cli) {
         eprintln!("xs: {text}");
         std::process::exit(1);
@@ -2952,6 +2972,15 @@ usage: xs [options] SRC... DEST
       --apply=FILE          do what the plan in FILE says, unless either side changed since
       --no-mkpath           stop if the destination's parent folder is missing, rather
                             than create it and say so
+      --gitignore           leave out what the source's .gitignore files name, in each
+                            folder as git does
+      --no-git-dir          leave out .git too
+      --skip=SET,...        leave out a named set: junk, caches, build or your own;
+                            --skip=list shows what is in each
+      --only=PATH,...       copy only these paths inside the source, in their places
+      --newer-than=WHEN     copy only files changed since WHEN: an age (90min, 12h, 7d, 2w,
+                            6mo, 1y) or a date (2026-12-01)
+      --older-than=WHEN     copy only files last changed before WHEN
       --eject               unmount the destination's removable disk after a copy
                             without errors
       --no-defaults         ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options
@@ -3050,6 +3079,12 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::value(None, "plan", "FILE", "save what the copy would do in FILE, and change nothing else"),
     x_docs::Opt::value(None, "apply", "FILE", "do what the plan in FILE says, unless either side changed since"),
     x_docs::Opt::flag(None, "no-mkpath", "stop if the destination's parent folder is missing, rather than create it and say so"),
+    x_docs::Opt::flag(None, "gitignore", "leave out what the source's .gitignore files name, in each folder as git does"),
+    x_docs::Opt::flag(None, "no-git-dir", "leave out .git too"),
+    x_docs::Opt::value(None, "skip", "SET,...", "leave out a named set: junk, caches, build or your own; `list` shows them"),
+    x_docs::Opt::value(None, "only", "PATH,...", "copy only these paths inside the source, in their places"),
+    x_docs::Opt::value(None, "newer-than", "WHEN", "copy only files changed since WHEN: an age such as 7d, or a date"),
+    x_docs::Opt::value(None, "older-than", "WHEN", "copy only files last changed before WHEN"),
     x_docs::Opt::flag(None, "eject", "unmount the destination's removable disk after a copy without errors"),
     x_docs::Opt::flag(None, "no-defaults", "ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options go before the command line's"),
     x_docs::Opt::flag(None, "confirm", "say how much would be copied and how much room there is, and ask before starting"),

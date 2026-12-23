@@ -106,11 +106,12 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
     }
     if features & feature::EXTENDED != 0 {
         let frame = config_frame(reader, false)?;
-        let Ok(Config::Extended { word, memory, run }) = Config::decode(frame.kind, &frame.payload, features) else {
+        let Ok(Config::Extended { word, memory, age, run }) = Config::decode(frame.kind, &frame.payload, features) else {
             return Err((2, "protocol error: expected extended features".into()));
         };
         options.extended = word & crate::EXTENDED_SUPPORTED;
         options.memory = memory.unwrap_or(0);
+        options.age = age;
         if let Some(run) = run {
             let run = std::str::from_utf8(&run).ok().and_then(crate::trash::run::Request::parse);
             let run = run.ok_or((2, "protocol error: malformed run".to_string()))?;

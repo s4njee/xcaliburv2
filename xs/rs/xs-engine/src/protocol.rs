@@ -684,6 +684,9 @@ pub struct Options {
     pub no_clone: bool,
     /// `--no-atomic`: the receiver writes a new file under its own name, not a temporary one.
     pub direct_new: bool,
+    /// `--newer-than` and `--older-than`: files changed from the first moment on and before the
+    /// second.
+    pub age: Option<(i64, i64)>,
     /// Keep the start of a large file whose copy stops (UX-U30): what a client asks for when
     /// its options say nothing of such files. `keeps_large` is whether both ends do.
     pub keep_large: bool,
@@ -835,6 +838,7 @@ impl Default for Options {
             refuse_unrelated: false,
             no_clone: false,
             direct_new: false,
+            age: None,
             keep_large: false,
             device_numbers: false,
             make_parents: false,
@@ -912,9 +916,14 @@ impl Options {
         self.times && !(kind == T_DIR && self.omit_dir_times || kind == T_LNK && self.omit_link_times)
     }
 
+    /// `--newer-than` and `--older-than`.
+    pub(crate) fn skips_age(&self, mtime: i64) -> bool {
+        self.age.is_some_and(|(from, before)| mtime < from || mtime >= before)
+    }
+
     /// Transfer rules leave the filename in the directory list, including for `--delete`.
-    pub(crate) fn skips_file_size(&self, size: i64) -> bool {
-        (self.max_size > 0 && size > self.max_size) || (self.min_size > 0 && size < self.min_size)
+    pub(crate) fn skips_file(&self, size: i64, mtime: i64) -> bool {
+        self.skips_age(mtime) || (self.max_size > 0 && size > self.max_size) || (self.min_size > 0 && size < self.min_size)
     }
 
     /// The C++ receiver maps names only for `-o`/`-g` and not `--numeric-ids`.

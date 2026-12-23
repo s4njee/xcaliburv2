@@ -217,6 +217,18 @@ pub fn sync_filesystem(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The time that `[year, month, day, hour, minute, second]` is here, if there is such a one.
+pub fn from_local([year, month, day, hour, minute, second]: [i32; 6]) -> Option<i64> {
+    // SAFETY: zeroed is a valid tm, and mktime changes only it.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    (tm.tm_year, tm.tm_mon, tm.tm_mday) = (year.checked_sub(1900)?, month - 1, day);
+    (tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_isdst) = (hour, minute, second, -1);
+    let time = unsafe { libc::mktime(&mut tm) };
+    // It makes 2 March of 30 February.
+    let same = (tm.tm_mon, tm.tm_mday) == (month - 1, day) && hour < 24 && minute < 60 && second < 60;
+    (same && time != -1).then_some(time)
+}
+
 /// `render`'s `%t`: local time as `%Y/%m/%d %H:%M:%S`, or `?` when it is not representable.
 pub fn local_time(seconds: i64) -> String {
     let mut tm = Tm {

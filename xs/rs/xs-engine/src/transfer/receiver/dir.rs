@@ -1451,7 +1451,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 }
             }
             T_REG => {
-                if opts.skips_file_size(entry.size) {
+                if opts.skips_file(entry.size, entry.attrs.mtime) {
                     existing_entries.push(before);
                     continue;
                 }
@@ -1741,7 +1741,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         }
         let held: HashSet<u32> = placed.iter().copied().collect();
         for (index, entry) in entries.iter().enumerate() {
-            let left_out = is_pruned(index) || skipped[index] || (entry.kind == T_REG && opts.skips_file_size(entry.size));
+            let left_out = is_pruned(index) || skipped[index] || (entry.kind == T_REG && opts.skips_file(entry.size, entry.attrs.mtime));
             if !left_out && !held.contains(&(index as u32)) {
                 moving.missing(r, &dir_path.join(OsStr::from_bytes(rename_to.as_ref().unwrap_or(&entry.name))));
             }

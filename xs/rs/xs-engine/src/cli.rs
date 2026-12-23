@@ -115,6 +115,13 @@ pub struct Cli {
     pub mkpath_given: bool,
     /// `--eject` (`eject`).
     pub eject: bool,
+    /// `--gitignore` and `--no-git-dir`.
+    pub gitignore: bool,
+    pub no_git_dir: bool,
+    /// `--only` (`select`).
+    pub only: Vec<String>,
+    /// `--skip=list`.
+    pub skip_list: bool,
     pub watch_batch: Option<OsString>,
 }
 
@@ -1053,6 +1060,33 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 cli.eject = true;
                 continue;
             }
+            if name == "gitignore" || name == "no-gitignore" {
+                cli.gitignore = name == "gitignore";
+                continue;
+            }
+            if name == "no-git-dir" || name == "git-dir" {
+                cli.no_git_dir = name == "no-git-dir";
+                continue;
+            }
+            if matches!(name, "skip" | "only" | "newer-than" | "older-than") {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                let value = value.to_str().ok_or_else(|| format!("--{name}: {} is not UTF-8", value.to_string_lossy()))?;
+                match name {
+                    "skip" if value == "list" => cli.skip_list = true,
+                    "skip" => crate::select::skip(&mut cli.options.filters, value)?,
+                    "only" => cli.only.extend(crate::select::only(value)?),
+                    _ => {
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_secs() as i64);
+                        let moment = crate::select::moment(name, value, now)?;
+                        let (from, before) = cli.options.age.get_or_insert((i64::MIN, i64::MAX));
+                        *(if name == "newer-than" { from } else { before }) = moment;
+                    }
+                }
+                continue;
+            }
             if name == "no-defaults" {
                 continue;
             }
@@ -1426,6 +1460,23 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     if cli.options.cvs_exclude {
         let _ = cli.options.filters.add_filter(b":C");
         let _ = cli.options.filters.add_filter(b"-C");
+    }
+    // After the rules given, which can keep what these leave out.
+    if cli.no_git_dir {
+        let _ = cli.options.filters.add_old_style(b".git", false);
+    }
+    if cli.gitignore {
+        cli.options.filters.add_gitignore();
+    }
+    if !cli.only.is_empty() {
+        if cli.options.relative || cli.files_from.is_some() || cli.options.delete_excluded {
+            return Err("--only cannot be combined with --relative, --files-from or --delete-excluded".into());
+        }
+        let sources = if cli.paths.len() > 1 { &cli.paths[..cli.paths.len() - 1] } else { &cli.paths[..] };
+        crate::select::only_rules(&mut cli.options.filters, &cli.only, sources)?;
+    }
+    if cli.options.age.is_some_and(|(from, before)| from >= before) {
+        return Err("no file is both newer than --newer-than and older than --older-than".into());
     }
     if cli.options.files_from_set {
         cli.options.recursive = cli.recursive_setting == 1;

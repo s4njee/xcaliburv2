@@ -8,7 +8,7 @@ xs \- copy files like rsync, faster, over ssh
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxs\fR [\fB\-a\fR|\fB\-\-archive\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-safe\-links\fR] [\fB\-\-inplace\fR] [\fB\-\-no\-clone\fR] [\fB\-\-plan\fR] [\fB\-\-apply\fR] [\fB\-\-no\-mkpath\fR] [\fB\-\-eject\fR] [\fB\-\-no\-defaults\fR] [\fB\-\-confirm\fR] [\fB\-\-reconnect\fR] [\fB\-\-memory\fR] [\fB\-\-no\-atomic\fR] [\fB\-\-trash\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-z\fR|\fB\-\-compress\fR] [\fB\-\-no\-auto\-compress\fR] [\fB\-\-direct\fR] [\fB\-e\fR|\fB\-\-rsh\fR] [\fB\-\-rsync\-path\fR] [\fB\-\-progress\fR] [\fB\-\-install\fR] [\fB\-\-upgrade\fR] [\fB\-\-force\fR] [\fB\-\-insecure\-mirror\fR] [\fB\-\-receiver\-sandbox\fR] [\fB\-\-no\-fallback\fR] [\fB\-\-require\-same\-version\fR] [\fB\-\-require\-version\fR] [\fB\-\-require\-pq\fR] [\fB\-\-lanes\fR] [\fB\-\-write\-devices\fR] [\fB\-\-force\-device\fR] [\fB\-\-no\-verify\fR] [\fB\-\-server\fR] [\fB\-\-browse\fR] [\fB\-\-download\fR] [\fB\-s\fR|\fB\-\-split\fR] [\fB\-x\fR|\fB\-\-max\-connection\-per\-server\fR] [\fB\-\-max\-concurrent\-downloads\fR] [\fB\-k\fR|\fB\-\-min\-split\-size\fR] [\fB\-c\fR|\fB\-\-continue\fR] [\fB\-\-allow\-overwrite\fR] [\fB\-d\fR|\fB\-\-dir\fR] [\fB\-o\fR|\fB\-\-out\fR] [\fB\-i\fR|\fB\-\-input\-file\fR] [\fB\-\-checksum\fR] [\fB\-\-max\-tries\fR] [\fB\-\-retry\-wait\fR] [\fB\-\-timeout\fR] [\fB\-\-connect\-timeout\fR] [\fB\-\-header\fR] [\fB\-\-user\-agent\fR] [\fB\-\-referer\fR] [\fISRC... DEST\fR] 
+\fBxs\fR [\fB\-a\fR|\fB\-\-archive\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-safe\-links\fR] [\fB\-\-inplace\fR] [\fB\-\-no\-clone\fR] [\fB\-\-plan\fR] [\fB\-\-apply\fR] [\fB\-\-no\-mkpath\fR] [\fB\-\-gitignore\fR] [\fB\-\-no\-git\-dir\fR] [\fB\-\-skip\fR] [\fB\-\-only\fR] [\fB\-\-newer\-than\fR] [\fB\-\-older\-than\fR] [\fB\-\-eject\fR] [\fB\-\-no\-defaults\fR] [\fB\-\-confirm\fR] [\fB\-\-reconnect\fR] [\fB\-\-memory\fR] [\fB\-\-no\-atomic\fR] [\fB\-\-trash\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-z\fR|\fB\-\-compress\fR] [\fB\-\-no\-auto\-compress\fR] [\fB\-\-direct\fR] [\fB\-e\fR|\fB\-\-rsh\fR] [\fB\-\-rsync\-path\fR] [\fB\-\-progress\fR] [\fB\-\-install\fR] [\fB\-\-upgrade\fR] [\fB\-\-force\fR] [\fB\-\-insecure\-mirror\fR] [\fB\-\-receiver\-sandbox\fR] [\fB\-\-no\-fallback\fR] [\fB\-\-require\-same\-version\fR] [\fB\-\-require\-version\fR] [\fB\-\-require\-pq\fR] [\fB\-\-lanes\fR] [\fB\-\-write\-devices\fR] [\fB\-\-force\-device\fR] [\fB\-\-no\-verify\fR] [\fB\-\-server\fR] [\fB\-\-browse\fR] [\fB\-\-download\fR] [\fB\-s\fR|\fB\-\-split\fR] [\fB\-x\fR|\fB\-\-max\-connection\-per\-server\fR] [\fB\-\-max\-concurrent\-downloads\fR] [\fB\-k\fR|\fB\-\-min\-split\-size\fR] [\fB\-c\fR|\fB\-\-continue\fR] [\fB\-\-allow\-overwrite\fR] [\fB\-d\fR|\fB\-\-dir\fR] [\fB\-o\fR|\fB\-\-out\fR] [\fB\-i\fR|\fB\-\-input\-file\fR] [\fB\-\-checksum\fR] [\fB\-\-max\-tries\fR] [\fB\-\-retry\-wait\fR] [\fB\-\-timeout\fR] [\fB\-\-connect\-timeout\fR] [\fB\-\-header\fR] [\fB\-\-user\-agent\fR] [\fB\-\-referer\fR] [\fISRC... DEST\fR] 
 .SH DESCRIPTION
 .B xs
 copies files and trees like
@@ -54,6 +54,24 @@ do what the plan in FILE says, unless either side changed since
 .TP
 \fB\-\-no\-mkpath\fR
 stop if the destination\*(Aqs parent folder is missing, rather than create it and say so
+.TP
+\fB\-\-gitignore\fR
+leave out what the source\*(Aqs .gitignore files name, in each folder as git does
+.TP
+\fB\-\-no\-git\-dir\fR
+leave out .git too
+.TP
+\fB\-\-skip\fR \fI<SET,...>\fR
+leave out a named set: junk, caches, build or your own; `list` shows them
+.TP
+\fB\-\-only\fR \fI<PATH,...>\fR
+copy only these paths inside the source, in their places
+.TP
+\fB\-\-newer\-than\fR \fI<WHEN>\fR
+copy only files changed since WHEN: an age such as 7d, or a date
+.TP
+\fB\-\-older\-than\fR \fI<WHEN>\fR
+copy only files last changed before WHEN
 .TP
 \fB\-\-eject\fR
 unmount the destination\*(Aqs removable disk after a copy without errors

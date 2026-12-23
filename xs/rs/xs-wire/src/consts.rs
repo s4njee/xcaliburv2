@@ -284,6 +284,11 @@ pub mod extended {
     /// The receiver leaves out what a FAT or exFAT disk cannot keep, and says when a
     /// removable disk has everything (UX-U14, UX-U15).
     pub const FIT_DISK: u64 = 1 << 9;
+    /// The filter rule `:g .gitignore`: each directory's file, read as git reads it (UX-U35).
+    pub const GITIGNORE: u64 = 1 << 10;
+    /// `--newer-than` and `--older-than` (UX-U38). The client's word is followed by the first
+    /// mtime the receiver takes and the first after it that it does not, two svars.
+    pub const AGE: u64 = 1 << 11;
     /// `--trash`: the receiver moves what it replaces or deletes into the destination's trash
     /// folder. The client's word is followed by which run this is, a str (UX-U7).
     pub const TRASH: u64 = 1 << 16;
