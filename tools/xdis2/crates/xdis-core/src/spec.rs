@@ -64,7 +64,11 @@ fn is_default(t: &Tools) -> bool {
 impl Spec {
     /// The per-chunk admission charge before FFmpeg's usage appears in host telemetry.
     pub fn encode_memory_mib(&self) -> u64 {
-        if self.decision.qtgmc { 3500 } else { 1600 }
+        if self.decision.qtgmc || self.decision.script.is_some() {
+            3500
+        } else {
+            1600
+        }
     }
 
     /// The size of the made picture.
@@ -103,6 +107,9 @@ impl Spec {
         }
         if let Some(crop) = &d.crop {
             list.push(serde_json::json!({ "crop": crop }));
+        }
+        if let Some(script) = &d.script {
+            list.push(serde_json::json!({ "script": script }));
         }
         if v.denoise != Denoise::None {
             list.push(serde_json::json!({ "denoise": v.denoise }));

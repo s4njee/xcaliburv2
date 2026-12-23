@@ -235,6 +235,9 @@ pub(crate) fn describe(p: &Planned) -> String {
         let (width, height) = p.spec.picture();
         parts.push(format!("scaled to {width}x{height}"));
     }
+    if let Some(script) = &p.spec.settings.video.script {
+        parts.push(format!("filtered by {script}"));
+    }
     if p.spec.settings.video.denoise != xdis_core::settings::Denoise::None {
         parts.push("denoised".into());
     }

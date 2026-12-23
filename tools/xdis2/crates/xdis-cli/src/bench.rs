@@ -313,6 +313,7 @@ impl<'a> Bench<'a> {
         }
         let layout = Layout::new(self.work.path());
         layout.install_scripts()?;
+        layout.install_picture(&plan.spec.decision)?;
         let ctx = Ctx {
             spec: &plan.spec,
             source: &plan.spec.source,

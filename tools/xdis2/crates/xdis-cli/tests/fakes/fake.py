@@ -140,6 +140,19 @@ def ffprobe(args):
 
 def vspipe(args):
     opts = dict(a.split("=", 1) for a in values(args, "--arg"))
+    script = Path(next(a for a in args if a.endswith(".vpy"))).read_text()
+    # A script of the user's: `clip = clip[::2]` halves the frames, and `invert` changes them.
+    halved = "clip = clip[::2]" in script
+    if "source" not in opts:
+        sizes = {k: int(v) for k, v in re.findall(r"(width|height|length|fpsnum|fpsden)=(\d+)", script)}
+        frames = sizes["length"] // (2 if halved else 1)
+        if "broken" in script:
+            die("Python exception: name 'broken' is not defined")
+        print(f"Width: {sizes['width']}\nHeight: {sizes['height']}\nFrames: {frames}")
+        print(f"FPS: {sizes['fpsnum']}/{sizes['fpsden']} (0 fps)\nFormat Name: YUV420P10")
+        return
+    if "invert" in script and "--info" not in args:
+        log("inverted")
     src = load(opts["source"])
     video = src["streams"][int(opts["track"])]
     frames = video["packets"] // 2 if video.get("test_field_packets") else video["packets"]

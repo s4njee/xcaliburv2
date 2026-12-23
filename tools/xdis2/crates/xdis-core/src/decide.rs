@@ -172,6 +172,9 @@ pub struct Decision {
     pub height: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<Crop>,
+    /// The text of the profile's own script (G21.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
     pub color_args: Vec<String>,
     /// A PQ or HLG source: what the encoder is told and every result is checked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -645,6 +648,7 @@ pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decisi
         width: video.width.unwrap_or(0),
         height: video.height.unwrap_or(0),
         crop: None,
+        script: None,
         color_args,
         hdr,
         dropped,

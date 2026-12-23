@@ -19,6 +19,8 @@ pub enum PlanError {
     Refused(#[from] Refusal),
     #[error("{0}")]
     Name(String),
+    #[error("{0}")]
+    Script(String),
 }
 
 /// What a title gives each of its files.
@@ -126,6 +128,17 @@ pub fn plan_file(
             .map(xdis_core::decide::sub_look)
             .collect();
         note = crate::crop::apply(tools, t.probe_cache, &source, id, &mut decision, &looks)?;
+    }
+    if let Some(path) = &t.settings.video.script {
+        let source = probe
+            .streams
+            .iter()
+            .find(|s| s.index == decision.video_index);
+        let ten_bits =
+            decision.qtgmc || source.is_some_and(|s| s.pix_fmt.as_deref() == Some("yuv420p10le"));
+        let script =
+            crate::script::read(tools, path, &decision, ten_bits).map_err(PlanError::Script)?;
+        decision.script = Some(script);
     }
     let sample = crate::files::source_sample(&source)
         .map_err(|error| PlanError::Io(format!("{}: {error}", source.display())))?;

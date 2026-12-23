@@ -148,7 +148,7 @@ pub fn cut(
 /// source, and FFmpeg, which prints the score.
 pub fn vmaf(ctx: &Ctx, encoded: &Path) -> (Command, Command) {
     let d = &ctx.spec.decision;
-    let frames = commands::frames(ctx, 0, d.frames - 1);
+    let frames = commands::picture(ctx);
     let mut ff = Command::new(&ctx.tools.ffmpeg);
     ff.args(["-nostdin", "-hide_banner", "-v", "info", "-nostats", "-i"]);
     ff.arg(encoded);

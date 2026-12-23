@@ -18,6 +18,7 @@ pub mod plan;
 pub mod probe;
 pub mod readings;
 pub mod samples;
+mod script;
 pub mod sources;
 pub mod tools;
 

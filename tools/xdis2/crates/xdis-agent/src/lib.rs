@@ -164,6 +164,9 @@ impl Agent {
     ) -> Result<Option<Manifest>, TaskError> {
         let log = self.log_path(job, task);
         let ctx = self.ctx(job, spec, source);
+        self.layout
+            .install_picture(&spec.decision)
+            .map_err(process::io_failed)?;
         match task {
             Task::Index => self.index(&ctx, &log, cancel).map(|()| None),
             Task::Encode(c) => self.encode(&ctx, c, &log, cancel, progress).map(Some),

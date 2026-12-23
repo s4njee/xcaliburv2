@@ -115,6 +115,9 @@ pub struct Video {
     /// wide as other 1080p films.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<u16>,
+    /// A VapourSynth script of your own, which changes `clip`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
     pub crf: u8,
     pub preset: i8,
     pub lp: u8,
@@ -139,6 +142,7 @@ impl Default for Video {
             crop: BlackBars::None,
             denoise: Denoise::None,
             height: None,
+            script: None,
             crf: 23,
             preset: 4,
             lp: 3,

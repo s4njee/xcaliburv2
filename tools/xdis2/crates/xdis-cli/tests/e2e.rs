@@ -3993,6 +3993,59 @@ fn a_picture_is_scaled_and_denoised() {
     assert_eq!(made["streams"][0]["height"], 720);
 }
 
+/// G21.5: a profile's own script filters the encoder's frames, and one that changes their number is
+/// refused before the start.
+#[test]
+fn a_script_of_the_users_own_filters_the_picture() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let script = root.join("mine.vpy");
+    let config = root.join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "\n[profile.mine]\nvideo = {{ chunk_seconds = 5, script = {script:?} }}\n"
+    ));
+    std::fs::write(config, text).unwrap();
+    let title = |command: &[&str]| {
+        let mut command = f.command(command);
+        command.args(["-p", "mine", "-o"]).arg(root.join("made"));
+        command.arg(root.join("library")).output().unwrap()
+    };
+    let told = |done: &Output| {
+        let out = String::from_utf8_lossy(&done.stdout);
+        format!("{out}{}", err(done))
+    };
+    for (text, why) in [
+        ("clip = clip[::2]\n", "375 frames of 1920x1080"),
+        ("clip = broken\n", "name 'broken' is not defined"),
+    ] {
+        std::fs::write(&script, text).unwrap();
+        let done = title(&["plan"]);
+        assert_eq!(done.status.code(), Some(1), "{}", told(&done));
+        assert!(told(&done).contains(why), "{}", told(&done));
+    }
+    std::fs::write(&script, "clip = clip.std.Invert()  # invert\n").unwrap();
+    let done = title(&["plan"]);
+    assert!(told(&done).contains("filtered by"), "{}", told(&done));
+
+    let _daemon = f.daemon();
+    let added = title(&["job", "add"]);
+    assert!(added.status.success(), "{}", err(&added));
+    // The job has its own copy of the text.
+    std::fs::remove_file(&script).unwrap();
+    let ran = f.command(&["job", "run", "2"]).output().unwrap();
+    assert_eq!(
+        ran.status.code(),
+        Some(0),
+        "{}{}",
+        err(&ran),
+        f.diagnostics()
+    );
+    let log = f.fixture.log();
+    let count = |word: &str| log.iter().filter(|line| line.contains(word)).count();
+    assert_eq!(count("inverted"), 3, "{log:?}");
+}
+
 /// G25.4: a limit in hosts.toml slows a source on its way to a worker, and lifting it counts for
 /// the copy that runs. At 64 KiB a second this one would need more than a minute.
 #[test]

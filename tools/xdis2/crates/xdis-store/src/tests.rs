@@ -29,6 +29,7 @@ pub(crate) fn spec(output: &str) -> Spec {
             width: 64,
             height: 48,
             crop: None,
+            script: None,
             color_args: vec![],
             hdr: None,
             dropped: Vec::new(),

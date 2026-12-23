@@ -88,6 +88,17 @@ pub fn frames(ctx: &Ctx, first: u64, last: u64) -> Command {
     c
 }
 
+/// The frames as the encoder gets them, all of them, with the profile's script.
+pub fn picture(ctx: &Ctx) -> Command {
+    let d = &ctx.spec.decision;
+    let mut c = vspipe(ctx);
+    c.args(["--start", "0", "--end", &(d.frames - 1).to_string()]);
+    c.args(["-c", "y4m"])
+        .arg(ctx.layout.picture_vpy(d))
+        .arg("-");
+    c
+}
+
 /// The video's keyframes in the intervals, in seconds: `pts_time,flags` lines. Packets only,
 /// with no decoding; FFprobe seeks to each interval.
 pub fn keyframes(tools: &ResolvedTools, source: &Path, intervals: &[(f64, f64)]) -> Command {
@@ -188,7 +199,7 @@ pub fn encode(ctx: &Ctx, chunk: &Chunk, part: &Path) -> (Command, Command) {
         &(chunk.start + chunk.count - 1).to_string(),
     ]);
     src.args(["-r", "8", "-c", "y4m"])
-        .arg(ctx.layout.frames_vpy())
+        .arg(ctx.layout.picture_vpy(&ctx.spec.decision))
         .arg("-");
 
     let d = &ctx.spec.decision;
@@ -758,6 +769,7 @@ mod tests {
                 width: 1920,
                 height: 1080,
                 crop: None,
+                script: None,
                 color_args: vec!["-color_range".into(), "tv".into()],
                 hdr: None,
                 dropped: Vec::new(),

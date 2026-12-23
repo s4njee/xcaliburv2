@@ -581,9 +581,13 @@ would do before.
 **G21.4 DVDs.** P2 · L
 - plan.md's G11.4: inverse telecine and variable frame rates.
 
-**G21.5 A filter script of your own.** P3 · M
+**G21.5 A filter script of your own.** P3 · M · **built** 2026-12-23
 - AC: a profile can name a VapourSynth script. Its text is part of the key. If it changes the number of frames,
   `plan` finds that out, not the first chunk.
+- Built as `video.script`. `plan` runs the script on an empty clip like the source, so it needs no index, and refuses
+  another number, rate or size of frames. The text goes with the job, and its chunks come from whole sources, as a
+  script may look at neighbours. Test: `a_script_of_the_users_own_filters_the_picture`, with a stand-in for `vspipe`.
+  Not tried with a real VapourSynth.
 
 **G21.6 Cut at scene changes.** P3 · M
 - plan.md's G11.3. Only worth it if a comparison on real episodes shows that fixed cuts cost a measurable number of
