@@ -7,9 +7,7 @@ use crate::frame::Frame;
 pub const MAX_FILES_DATA: usize = 65536;
 pub const MAX_FILTER_RULES: u64 = 10_000;
 pub const MAX_LINK_DEST: u64 = 20;
-#[cfg(target_os = "macos")]
-pub const NATIVE_ACL: u64 = feature::ACL_DARWIN;
-#[cfg(not(target_os = "macos"))]
+/// The ACL style an xs of any platform speaks. Darwin ACLs are not carried yet (P2-6).
 pub const NATIVE_ACL: u64 = feature::ACL_POSIX;
 fn bad(why: &str) -> DecodeError {
     DecodeError::Invalid(why.into())

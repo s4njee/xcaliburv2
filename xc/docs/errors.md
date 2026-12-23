@@ -52,21 +52,26 @@ flags or commands that apply to the current operation.
 
 `ErrorKind` is `#[non_exhaustive]`: match it with a fallback arm.
 
-## xc verify exit status
+## Exit status
+
+Every `xc` command uses these. They come from the error's kind, so a script can tell
+"not found" from "damaged" without reading the message. `xct` keeps GNU tar's own statuses.
 
 | Status | Meaning |
 | ---: | --- |
-| 0 | All requested checks passed |
+| 0 | Success |
 | 1 | General failure, such as a read or permission error |
-| 2 | Usage error |
-| 3 | Archive or checksum file was missing |
-| 4 | Archive or manifest format is unsupported |
-| 5 | Corruption, truncation, or a signature, manifest, or checksum mismatch |
-| 6 | Conflict or refused entry |
-| 7 | Completed with warnings under `--strict` |
+| 2 | Usage error, or an invalid configuration |
+| 3 | A file or archive member was not found |
+| 4 | Not an archive, or an unsupported format or method |
+| 5 | Damaged or truncated data, or failed verification |
+| 6 | Conflict with an existing file, or a refused entry or limit |
+| 7 | Stopped by a warning under `--strict` |
 | 8 | The signer is unknown |
 | 9 | The signer is outside its configured archive-name scope |
 | 130 | Interrupted |
+
+`xc grep` also returns 1, without a message, when nothing matched.
 
 With `--progress=json`, the `unknown_signer` and `signer_out_of_scope`
 error events also carry a `fingerprint` field.

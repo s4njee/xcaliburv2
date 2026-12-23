@@ -206,6 +206,11 @@ fn encode(dirs: &BTreeMap<Vec<u8>, Indexed>) -> Vec<u8> {
     e.bytes
 }
 
+#[cfg(fuzzing)]
+pub(in crate::transfer) fn fuzz_decode(body: &[u8]) {
+    let _ = decode(body);
+}
+
 fn decode(body: &[u8]) -> Result<HashMap<Vec<u8>, Indexed>, xs_wire::DecodeError> {
     let bad = |text: &str| xs_wire::DecodeError::Invalid(text.into());
     let (data, sum) = body.split_at(body.len().checked_sub(8).ok_or_else(|| bad("index too short"))?);

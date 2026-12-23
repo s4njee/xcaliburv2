@@ -65,7 +65,7 @@ pub fn run(
             .max_by_key(|(listed_matches, _)| *listed_matches)
             .map(|(_, entry)| entry)
             .ok_or_else(|| {
-                let error = Error::invalid_request(format!(
+                let error = Error::no_such_member(format!(
                     "{}: no member named {}",
                     archive.display(),
                     member.display()

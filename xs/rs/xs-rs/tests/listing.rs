@@ -78,6 +78,9 @@ fn lines(output: &Output) -> Vec<String> {
         .collect()
 }
 
+/// macOS gives a link the mode the umask leaves it.
+const LINK_MODE: &str = if cfg!(target_os = "macos") { "lrwxr-xr-x" } else { "lrwxrwxrwx" };
+
 #[test]
 fn listings_read_alike_here_and_remotely() {
     let root = fixture();
@@ -87,7 +90,7 @@ fn listings_read_alike_here_and_remotely() {
         assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
         let mut text = lines(&output);
         // The link's own time is whenever the fixture made it.
-        assert!(text[2].starts_with("lrwxrwxrwx              4 ") && text[2].ends_with(" link"), "{label}: {text:?}");
+        assert!(text[2].starts_with(&format!("{LINK_MODE}              4 ")) && text[2].ends_with(" link"), "{label}: {text:?}");
         text[2] = "link".into();
         assert_eq!(
             text,

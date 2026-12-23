@@ -9,8 +9,10 @@ description = "The xc archive engine: formats, codecs, walking and extraction, w
 
 [features]
 default = ["libarchive", "rar-create"]
-# ZIP, 7z and RAR through the system libarchive.
-libarchive = []
+# ZIP, 7z and RAR through libarchive. Development builds use the system library.
+libarchive = ["dep:sevenz-rust2"]
+vendored-libarchive = ["libarchive"]
+system-libarchive = ["libarchive"]
 # Create RAR archives through RARLAB's `rar` program. Needs `libarchive` to verify them.
 rar-create = ["libarchive"]
 # The experimental bzip3 codec, linked against a shared libbzip3 >= 1.5.5.
@@ -30,17 +32,21 @@ flate2.workspace = true
 globset.workspace = true
 libc.workspace = true
 rayon.workspace = true
+ring.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 tar = { workspace = true, features = ["default"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+sevenz-rust2 = { package = "xc-sevenz-rust2", version = "0.21.6", path = "../../vendor/sevenz-rust2", optional = true, default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd", "zstd"] }
 sha2.workspace = true
 sha3.workspace = true
+unicode-normalization.workspace = true
 tempfile.workspace = true
 xz2.workspace = true
 lzma-sys.workspace = true
 encoding_rs.workspace = true
 xattr.workspace = true
+zeroize.workspace = true
 zstd = { workspace = true, features = ["default"] }
 
 [dev-dependencies]

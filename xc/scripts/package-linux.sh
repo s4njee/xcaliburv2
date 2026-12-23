@@ -29,7 +29,14 @@ version=$(cargo metadata --locked --no-deps --format-version 1 |
 name="xc-$version-$rust_host"
 target_dir=${CARGO_TARGET_DIR:-"$root/target"}
 
-cargo build --release --locked --target "$rust_host" --target-dir "$target_dir" --bin xc --bin xct
+native=${XC_STATIC_PREFIX:-"$target_dir/xc-static/$rust_host"}
+"$root/scripts/build-static-deps.sh" "$native" >&2
+native=$(CDPATH='' cd -- "$native" && pwd)
+XC_STATIC_PREFIX="$native" PKG_CONFIG_PATH="$native/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+    LIBLZMA_STATIC=1 cargo build --release --locked --target "$rust_host" --target-dir "$target_dir" \
+    -p xc-cli --features vendored-libarchive --bin xc --bin xct
+"$root/scripts/check-release-linking.sh" "$target_dir/$rust_host/release/xc" \
+    "$target_dir/$rust_host/release/xct" >&2
 stage=$(mktemp -d "$out/.xc-package.XXXXXX")
 trap 'rm -r -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -43,7 +50,11 @@ install -m 644 ../man/xc.1 ../man/xc-*.1 ../man/xct.1 "$bundle/share/man/man1/"
 install -m 644 ../completions/bash/xc ../completions/bash/xct "$bundle/share/bash-completion/completions/"
 install -m 644 ../completions/zsh/_xc ../completions/zsh/_xct "$bundle/share/zsh/site-functions/"
 install -m 644 ../completions/fish/xc.fish ../completions/fish/xct.fish "$bundle/share/fish/vendor_completions.d/"
-install -m 644 README.md LICENSE plan.md "$docs/"
+install -m 644 README.md plan.md ../LICENSE-MIT ../LICENSE-APACHE "$docs/"
+install -d "$docs/licenses"
+install -m 644 "$native"/share/xc/licenses/* "$docs/licenses/"
+install -m 644 scripts/static-sources.tsv "$docs/"
+install -m 644 vendor/sevenz-rust2/LICENSE "$docs/licenses/sevenz-rust2"
 install -m 644 docs/*.md docs/*.tsv "$docs/docs/"
 install -m 644 bench/streaming.py bench/xc_progress.py bench/waitrss.c "$docs/bench/"
 install -m 644 crates/xc-cli/tests/fixtures/README.md crates/xc-cli/tests/fixtures/libarchive-COPYING "$docs/tests/fixtures/"
