@@ -33,6 +33,7 @@ mod prompt;
 mod release;
 mod remote;
 mod rewrite;
+mod select;
 mod shards;
 mod signing;
 mod stdout;
@@ -409,8 +410,12 @@ enum Action {
     #[command(visible_aliases = ["l", "ls"], disable_help_flag = true, after_help = help::SEE_ALSO, after_long_help = help::LIST_EXAMPLES)]
     List {
         /// Archive to list. Use - to read a tar stream from stdin.
-        #[arg(required = true, value_name = "ARCHIVE")]
-        archives: Vec<PathBuf>,
+        archive: PathBuf,
+        /// List only these members, with everything below them. With --json, more archives.
+        #[arg(value_name = "MEMBER")]
+        members: Vec<PathBuf>,
+        #[command(flatten)]
+        select: select::Patterns,
         /// Write a JSON array containing one index per archive.
         #[arg(long, conflicts_with_all = ["long", "human_readable", "bytes", "tree", "sort", "reverse"])]
         json: bool,
@@ -546,9 +551,8 @@ enum Action {
         /// Extract only these archive members or directory subtrees.
         #[arg(value_name = "MEMBER")]
         members: Vec<PathBuf>,
-        /// Match a glob against archive paths. May be repeated.
-        #[arg(long = "glob", value_name = "PATTERN")]
-        member_globs: Vec<String>,
+        #[command(flatten)]
+        select: select::Patterns,
         /// Drop the parent of each selected member or subtree.
         #[arg(long)]
         re_root: bool,
@@ -604,9 +608,8 @@ enum Action {
         /// Verify only these archive members or directory subtrees.
         #[arg(value_name = "MEMBER")]
         members: Vec<PathBuf>,
-        /// Match a glob against archive paths. May be repeated.
-        #[arg(long, value_name = "PATTERN")]
-        glob: Vec<String>,
+        #[command(flatten)]
+        select: select::Patterns,
         #[command(flatten)]
         password: passwd::Input,
         #[command(flatten)]
@@ -1295,7 +1298,9 @@ fn run(cli: Cli) -> Result<()> {
             return browser::run(&archive, directory, progress.mode(root));
         }
         Action::List {
-            mut archives,
+            archive,
+            members,
+            select,
             json,
             view,
             no_pager,
@@ -1304,10 +1309,12 @@ fn run(cli: Cli) -> Result<()> {
             progress,
             ..
         } => {
-            let first = archives.first().cloned().unwrap_or_default();
+            let first = archive.clone();
             let _keys = age.install(&password, &first, true)?;
             return password.access_names(&first, || {
                 if json {
+                    let archives: Vec<_> = std::iter::once(archive).chain(members).collect();
+                    let selection = select.resolve(Vec::new())?;
                     let mode = progress.mode(root);
                     let job = Job {
                         doing: "Listing",
@@ -1324,17 +1331,23 @@ fn run(cli: Cli) -> Result<()> {
                         },
                         job,
                     );
-                    let count = listing::write_json(&archives, display.progress())?;
+                    let count =
+                        listing::write_json(&archives, selection.as_ref(), display.progress())?;
                     display.finish(Some(count));
                     return Ok(());
                 }
-                if archives.len() != 1 {
-                    return Err(xc_core::Error::invalid_request(
-                        "use xc list --json to list several archives",
-                    )
-                    .into());
-                }
-                let archive = archives.pop().expect("one archive");
+                let other = members.iter().any(|path| path.is_file());
+                let selection = select.resolve(members)?;
+                // `xc list a.tar b.tar` reads like a listing of two archives.
+                let explain = |error: xc_core::Error| {
+                    if other && error.is::<xc_core::error::NoSuchMember>() {
+                        return diagnostics::Diagnostic::with_hint(
+                            error.in_archive(&first),
+                            "To list several archives, use xc list --json.",
+                        );
+                    }
+                    diagnostics::archive_error(&first, error)
+                };
                 let job = Job {
                     doing: "Listing",
                     done: "Listed",
@@ -1351,31 +1364,25 @@ fn run(cli: Cli) -> Result<()> {
                 if remote::is_url(&archive) {
                     let index = remote::index(&archive, display.progress())
                         .map_err(|error| diagnostics::archive_error(&archive, error))?;
+                    let shown = listing::Shown::new(&index, selection.as_ref()).map_err(explain)?;
                     let view = listing::View::new(view);
-                    pager::automatic(no_pager, |out| {
-                        if let Some(view) = &view {
-                            return view.write(&index, out);
-                        }
-                        for member in index.entries() {
-                            xc_core::check_interrupt()?;
-                            let dir = member.kind == xc_core::browse::EntryKind::Directory;
-                            let path = if index.format() == ArchiveFormat::Zip {
-                                PathBuf::from(member.name)
-                            } else {
-                                use std::os::unix::ffi::OsStringExt;
-                                std::ffi::OsString::from_vec(member.raw_name).into()
-                            };
-                            xc_core::entry::write_name(out, &path, dir)?;
-                        }
-                        Ok(())
+                    pager::automatic(no_pager, |out| match &view {
+                        Some(view) => view.write(&shown, out),
+                        None => shown.write_names(out),
                     })?;
-                    display.finish(Some(index.len() as u64));
+                    display.finish(Some(shown.len()));
                     return Ok(());
                 }
-                if let Some(view) = listing::View::new(view) {
-                    let count = view
-                        .run(&archive, &display, no_pager)
-                        .map_err(|error| diagnostics::archive_error(&archive, error))?;
+                let view = listing::View::new(view);
+                if view.is_some() || selection.is_some() {
+                    let count = listing::run(
+                        view.as_ref(),
+                        selection.as_ref(),
+                        &archive,
+                        &display,
+                        no_pager,
+                    )
+                    .map_err(explain)?;
                     display.finish(Some(count));
                     return Ok(());
                 }
@@ -1411,7 +1418,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Test {
             archive,
             members,
-            glob,
+            select,
             password,
             age,
             progress,
@@ -1424,15 +1431,13 @@ fn run(cli: Cli) -> Result<()> {
                 kind: Kind::Archive,
             };
             let keys = age.install(&password, &archive, true)?;
-            let request = if members.is_empty() && glob.is_empty() {
-                Request::Test(job::Test { archive })
-            } else {
-                let selection = members
-                    .into_iter()
-                    .map(job::MemberSelector::Tree)
-                    .chain(glob.into_iter().map(job::MemberSelector::Glob))
-                    .collect();
-                Request::TestSelected(job::TestSelected { archive, selection })
+            let request = match select.resolve(members)? {
+                None => Request::Test(job::Test { archive }),
+                Some(selection) => Request::TestSelected(job::TestSelected {
+                    archive,
+                    selection: selection.selectors,
+                    matching: selection.matching,
+                }),
             };
             (request, progress.mode(root), job, (password, keys))
         }
@@ -1448,7 +1453,7 @@ fn run(cli: Cli) -> Result<()> {
             no_input,
             strip_components,
             members,
-            member_globs,
+            select,
             re_root,
             bomb_limits,
             password,
@@ -1475,19 +1480,21 @@ fn run(cli: Cli) -> Result<()> {
                     destination: directory.unwrap_or_else(|| PathBuf::from(".")),
                     conflicts: conflict.policy(),
                     strip_components,
-                    members,
+                    members: Vec::new(),
                     keep_going: false,
                     limits: bomb_limits.limits(),
                 };
-                if !request.members.is_empty() || !member_globs.is_empty() || re_root {
+                let selection = select.resolve(members)?;
+                if selection.is_some() || re_root {
+                    let (selection, matching) = selection
+                        .map(|selection| (selection.selectors, selection.matching))
+                        .unwrap_or_default();
                     return extract::run_selection(
                         job::ExtractSelected {
                             extract: request,
-                            selection: member_globs
-                                .into_iter()
-                                .map(job::MemberSelector::Glob)
-                                .collect(),
+                            selection,
                             re_root,
+                            matching,
                         },
                         automatic,
                         progress.mode(root),

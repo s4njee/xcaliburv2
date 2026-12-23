@@ -280,6 +280,7 @@ mod tests {
                 MemberSelector::Tree(raw(b"folder-\xfc")),
             ],
             re_root: false,
+            matching: Default::default(),
         });
         let selected_file = temp.path().join("selected.json");
         JobHistory::write(&selected_file, &selected, &result).unwrap();

@@ -21,7 +21,14 @@ These change what existing commands do.
   system check them before they open.
 - **`xc key` without `--sign`** now means an encryption key; it used to be an error. `xc key list`
   shows every kind of key, and `--sign` only signing keys, as before.
+- **`xc list A B`** without `--json` lists the member `B` of the archive `A`; it used to be an error.
 - A terminal now asks for a new ZIP password twice.
+
+Choosing members:
+
+- `extract`, `list` and `test` take the same names and patterns: members with everything below them,
+  `--glob`, `--exclude`, `--exclude-from`, `-i` to ignore case, and `--allow-empty` to accept a
+  pattern that matches nothing. The error for such a pattern names it.
 
 Encryption, still a preview (see [docs/encryption.md](docs/encryption.md)):
 

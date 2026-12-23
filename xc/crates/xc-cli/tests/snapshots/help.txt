@@ -1406,47 +1406,65 @@ List entries in an archive, detecting the format from its contents.
 
 Progress goes to stderr and is hidden when the listing goes directly to a terminal.
 
-Usage: xc list [OPTIONS] <ARCHIVE>...
+Usage: xc list [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
-  <ARCHIVE>...
+  <ARCHIVE>
           Archive to list. Use - to read a tar stream from stdin
 
+  [MEMBER]...
+          List only these members, with everything below them. With --json, more archives
+
 Options:
-      --json
-          Write a JSON array containing one index per archive
+      --glob <PATTERN>
+          Match a glob against archive paths. May be repeated
 
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-  -l, --long
-          Show permissions, ownership, sizes, and dates
+      --exclude <PATTERN>
+          Leave out members that match this name or glob, and everything below them. May be repeated
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-  -h, --human-readable
-          Show sizes in binary units (the terminal default)
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
 
       --strict
           Fail if the operation encounters any warnings
 
-      --bytes
-          Show exact byte counts even on a terminal
+  -i, --ignore-case
+          Ignore case when matching names and patterns
 
       --warnings-file <FILE>
           Write every warning to a new file
+
+      --allow-empty
+          Do not fail when a name or glob matches nothing
 
       --color <WHEN>
           Control terminal color (default: auto)
 
           [possible values: auto, always, never]
 
-      --tree
-          Show the archive as an indented directory tree
+      --json
+          Write a JSON array containing one index per archive
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+  -l, --long
+          Show permissions, ownership, sizes, and dates
+
+  -h, --human-readable
+          Show sizes in binary units (the terminal default)
+
+      --bytes
+          Show exact byte counts even on a terminal
+
+      --tree
+          Show the archive as an indented directory tree
 
       --sort <SORT>
           Sort by name, size, or modification date
@@ -1486,6 +1504,7 @@ Options:
 
 Examples:
   xc list backup.tar.zst
+  xc list backup.tar.zst project/ --exclude '**/*.rs'
   xc list - < backup.tar.gz
 
 See also: man xc.
@@ -1914,6 +1933,14 @@ Options:
           Drop this many leading path components from each member name [default: 0]
       --glob <PATTERN>
           Match a glob against archive paths. May be repeated
+      --exclude <PATTERN>
+          Leave out members that match this name or glob, and everything below them. May be repeated
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
+  -i, --ignore-case
+          Ignore case when matching names and patterns
+      --allow-empty
+          Do not fail when a name or glob matches nothing
       --re-root
           Drop the parent of each selected member or subtree
       --max-ratio <N>
@@ -2031,6 +2058,18 @@ Options:
       --glob <PATTERN>
           Match a glob against archive paths. May be repeated
 
+      --exclude <PATTERN>
+          Leave out members that match this name or glob, and everything below them. May be repeated
+
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
+
+  -i, --ignore-case
+          Ignore case when matching names and patterns
+
+      --allow-empty
+          Do not fail when a name or glob matches nothing
+
       --re-root
           Drop the parent of each selected member or subtree
 
@@ -2078,6 +2117,7 @@ Examples:
   xc extract backup.tar.zst -C restored/
   xc extract backup.tar.gz --here --skip-existing
   xc extract backup.tar.gz --strip-components 1 -C contents/
+  xc extract backup.tar.zst project/src --glob '**/*.md' -C selected/
 
 See also: man xc.
 
@@ -2307,15 +2347,19 @@ Arguments:
 Options:
       --glob <PATTERN>        Match a glob against archive paths. May be repeated
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --password-file <FILE>  Read one password from a file. A final newline is optional
+      --exclude <PATTERN>     Leave out members that match this name or glob, and everything below them. May be repeated
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --password-fd <FD>      Read the password from an already-open descriptor
+      --exclude-from <FILE>   Read exclusions from a file, one on each line
       --strict                Fail if the operation encounters any warnings
-      --identity <NAME|FILE>  Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+  -i, --ignore-case           Ignore case when matching names and patterns
       --warnings-file <FILE>  Write every warning to a new file
+      --allow-empty           Do not fail when a name or glob matches nothing
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --identity-fd <FD>      Read age identities from an already-open descriptor
       --no-config             Ignore the configuration file. XC_* variables still apply
+      --password-file <FILE>  Read one password from a file. A final newline is optional
+      --password-fd <FD>      Read the password from an already-open descriptor
+      --identity <NAME|FILE>  Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>      Read age identities from an already-open descriptor
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
@@ -2340,34 +2384,46 @@ Options:
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-      --password-file <FILE>
-          Read one password from a file. A final newline is optional
+      --exclude <PATTERN>
+          Leave out members that match this name or glob, and everything below them. May be repeated
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --password-fd <FD>
-          Read the password from an already-open descriptor
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
 
       --strict
           Fail if the operation encounters any warnings
 
-      --identity <NAME|FILE>
-          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+  -i, --ignore-case
+          Ignore case when matching names and patterns
 
       --warnings-file <FILE>
           Write every warning to a new file
+
+      --allow-empty
+          Do not fail when a name or glob matches nothing
 
       --color <WHEN>
           Control terminal color (default: auto)
 
           [possible values: auto, always, never]
 
-      --identity-fd <FD>
-          Read age identities from an already-open descriptor
-
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
 
       --progress <MODE>
           Control progress on stderr (default: auto)

@@ -21,7 +21,7 @@ so a GUI can persist its queue or hand a job to a worker process:
 | `Create { archive, sources, format, level, overwrite }` | Creates an archive; `format` defaults to the one the name implies. | `Created { format }` |
 | `CreateMapped` | Creates an archive from disk paths with their own member names, exclusions, traversal rules, and encoding options. | `Created { format }` |
 | `Test { archive }` | Reads every member and checks every checksum, writing nothing. | `Tested { entries }` |
-| `TestSelected { archive, selection }` | Checks exact names, subtrees, globs, or entry IDs without extracting them. | `Tested { entries }` |
+| `TestSelected { archive, selection, matching }` | Checks exact names, subtrees, globs, or entry IDs without extracting them. | `Tested { entries }` |
 | `Convert { archive, output, format, level, overwrite }` | Rewrites an archive in another format. | `Converted { format, entries }` |
 | `Compress { input, output, format, level, overwrite }` | Compresses one stream. | `Compressed { format }` |
 | `Decompress { input, output, overwrite }` | Decompresses one stream, detecting the codec. | `Decompressed { format }` |
@@ -163,6 +163,9 @@ job handle. The completed archive is published atomically.
 
 `Test` reads each member's payload and verifies the checksums available in
 the format. `TestSelected` checks the members matched by its selectors.
+`matching`, here and in `ExtractSelected`, holds exclusions and whether to ignore case or accept a
+selector that matches nothing. `ArchiveIndex::select` gives the same selection as entry IDs.
+
 Compressed tar and solid containers may decode shared data to reach a
 selected member. A member failure appears in the job's failed entries with
 its path. A checksum failure in a shared codec stream can refer to the

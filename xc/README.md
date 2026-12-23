@@ -248,9 +248,10 @@ it: `--max-ratio`, `--max-entries`, `--max-depth`, `--max-size` (0 turns one off
 `--no-limits` for archives you trust. `xc info` shows the limits and the first one an archive
 would pass.
 
-Pass archive member names after the archive to extract files or subtrees. Repeat `--glob` to
-combine path patterns, and use `--re-root` to drop the parent of each named selection.
-Selections from stdin are buffered so the extractor can resolve names and hard-link targets.
+Pass archive member names after the archive to extract, list or test files or subtrees. Repeat
+`--glob` to combine path patterns, leave members out with `--exclude`, and use `-i` to ignore case.
+`xc extract --re-root` drops the parent of each named selection. Selections from stdin are buffered
+so the extractor can resolve names and hard-link targets.
 
 When both stdin and stderr are terminals, conflicts prompt for overwrite, skip, rename, or quit.
 Press `a` to overwrite all later conflicts of the same kind, `n` to skip them, or `d` for a

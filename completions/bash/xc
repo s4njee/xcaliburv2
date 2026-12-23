@@ -620,7 +620,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__extract)
-            opts="-C -q -v -h --directory --here --overwrite --skip-existing --keep-newer --rename --backup --on-conflict --skip-identical --no-verify --keep-mac-metadata --size-hint --no-input --strip-components --glob --re-root --max-ratio --max-entries --max-size --max-depth --no-limits --password-file --password-fd --identity --identity-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
+            opts="-C -i -q -v -h --directory --here --overwrite --skip-existing --keep-newer --rename --backup --on-conflict --skip-identical --no-verify --keep-mac-metadata --size-hint --no-input --strip-components --glob --exclude --exclude-from --ignore-case --allow-empty --re-root --max-ratio --max-entries --max-size --max-depth --no-limits --password-file --password-fd --identity --identity-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -647,6 +647,14 @@ _xc() {
                     return 0
                     ;;
                 --glob)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --exclude)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --exclude-from)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1068,12 +1076,24 @@ _xc() {
             return 0
             ;;
         xc__subcmd__list)
-            opts="-l -h -r -q -v --json --long --human-readable --bytes --tree --sort --reverse --no-pager --password-file --password-fd --identity --identity-fd --help --progress --quiet --verbose --strict --warnings-file --color --no-config"
+            opts="-i -l -h -r -q -v --glob --exclude --exclude-from --ignore-case --allow-empty --json --long --human-readable --bytes --tree --sort --reverse --no-pager --password-file --password-fd --identity --identity-fd --help --progress --quiet --verbose --strict --warnings-file --color --no-config"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --glob)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --exclude)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --exclude-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --sort)
                     COMPREPLY=($(compgen -W "name size date" -- "${cur}"))
                     return 0
@@ -1352,13 +1372,21 @@ _xc() {
             return 0
             ;;
         xc__subcmd__test)
-            opts="-q -v -h --glob --password-file --password-fd --identity --identity-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
+            opts="-i -q -v -h --glob --exclude --exclude-from --ignore-case --allow-empty --password-file --password-fd --identity --identity-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --glob)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --exclude)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --exclude-from)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

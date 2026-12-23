@@ -12,6 +12,7 @@ use crate::{Error, Result};
 use filetime::FileTime;
 use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -33,6 +34,24 @@ pub struct ExtractSelected {
     /// `strip_components`. Glob matches retain their full archive paths.
     #[serde(default)]
     pub re_root: bool,
+    /// How names are compared, and what to leave out.
+    #[serde(default)]
+    pub matching: Matching,
+}
+
+/// How a selection compares names, and what it leaves out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Matching {
+    /// Names and globs to leave out, each with everything below it. One that matches nothing is
+    /// not an error. With these and no selector, everything else is selected.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    /// Compare names and globs without regard to case.
+    #[serde(default)]
+    pub ignore_case: bool,
+    /// Accept a selector that matches nothing.
+    #[serde(default)]
+    pub allow_empty: bool,
 }
 
 /// How to match members. IDs come from an index of the same archive.
@@ -54,38 +73,157 @@ impl ExtractSelected {
         self.selectors().map(drop)
     }
 
-    fn selectors(&self) -> Result<Vec<Selector>> {
-        selectors(&self.extract.members, &self.selection)
+    fn selectors(&self) -> Result<Selectors> {
+        Selectors::new(&self.extract.members, &self.selection, &self.matching)
     }
 }
 
-pub(super) fn selectors(paths: &[PathBuf], selection: &[MemberSelector]) -> Result<Vec<Selector>> {
-    if selection.is_empty() && paths.is_empty() {
-        return Err(Error::invalid_request(
-            "at least one archive member selector is required",
-        ));
-    }
-    paths
-        .iter()
-        .map(|path| literal(path, true))
-        .chain(selection.iter().map(|selector| {
-            match selector {
+/// The members that a request selects.
+pub(crate) struct Selectors {
+    include: Vec<Selector>,
+    exclude: Vec<Selector>,
+    ignore_case: bool,
+    /// An unmatched selector is no error.
+    allow_empty: bool,
+}
+
+impl Selectors {
+    /// Every member, without looking at names.
+    pub(super) const ALL: Self = Self {
+        include: Vec::new(),
+        exclude: Vec::new(),
+        ignore_case: false,
+        allow_empty: true,
+    };
+
+    pub(crate) fn new(
+        paths: &[PathBuf],
+        selection: &[MemberSelector],
+        matching: &Matching,
+    ) -> Result<Self> {
+        let everything = selection.is_empty() && paths.is_empty();
+        if everything && matching.exclude.is_empty() {
+            return Err(Error::invalid_request(
+                "at least one archive member selector is required",
+            ));
+        }
+        let ignore_case = matching.ignore_case;
+        let glob = |pattern: &str| {
+            GlobBuilder::new(pattern)
+                .literal_separator(true)
+                .case_insensitive(ignore_case)
+                .build()
+                .map(|glob| Selector::Glob(glob.compile_matcher()))
+                .map_err(|error| Error::invalid_request(error.to_string()))
+        };
+        let literal = |path: &Path, subtree| literal(path, subtree, ignore_case);
+        let mut include = paths
+            .iter()
+            .map(|path| literal(path, true))
+            .chain(selection.iter().map(|selector| match selector {
                 MemberSelector::Path(path) => literal(path, false),
                 MemberSelector::Tree(path) => literal(path, true),
-                MemberSelector::Glob(pattern) => GlobBuilder::new(pattern)
-                    .literal_separator(true)
-                    .build()
-                    .map(|glob| Selector::Glob(glob.compile_matcher()))
-                    .map_err(|error| Error::invalid_request(error.to_string())),
+                MemberSelector::Glob(pattern) => glob(pattern),
                 MemberSelector::Id(id) => Ok(Selector::Id(*id)),
+            }))
+            .collect::<Result<Vec<_>>>()?;
+        if everything {
+            include.push(literal(Path::new(""), true)?);
+        }
+        let exclude = matching
+            .exclude
+            .iter()
+            .map(|pattern| {
+                if pattern.bytes().any(|byte| b"*?[]{}\\".contains(&byte)) {
+                    return glob(pattern.trim_start_matches("./").trim_end_matches('/'));
+                }
+                match literal(Path::new(pattern), true)? {
+                    Selector::Literal { path, .. } if path.as_os_str().is_empty() => Err(
+                        Error::invalid_request("an exclusion that names the whole archive"),
+                    ),
+                    selector => Ok(selector),
+                }
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            include,
+            exclude,
+            ignore_case,
+            allow_empty: everything || matching.allow_empty,
+        })
+    }
+
+    /// Whether this is [`Self::ALL`].
+    pub(super) fn is_all(&self) -> bool {
+        self.include.is_empty()
+    }
+
+    /// Whether some selector goes by position in the archive.
+    pub(super) fn by_id(&self) -> bool {
+        self.include
+            .iter()
+            .any(|selector| matches!(selector, Selector::Id(_)))
+    }
+
+    /// A record of which selectors matched something, for [`Self::check`].
+    pub(super) fn unmatched(&self) -> Vec<bool> {
+        vec![false; self.include.len()]
+    }
+
+    /// Whether the member is selected, noting which selectors matched it.
+    pub(super) fn matches(&self, id: EntryId, name: &Path, matched: &mut [bool]) -> bool {
+        let name = &*folded(name, self.ignore_case);
+        let mut include = false;
+        for (selector, matched) in self.include.iter().zip(matched) {
+            if selector.matches(id, name) {
+                *matched = true;
+                include = true;
             }
+        }
+        include && !self.excludes(name)
+    }
+
+    /// Whether `name`, already folded, or a folder it is in is left out.
+    fn excludes(&self, name: &Path) -> bool {
+        self.exclude.iter().any(|selector| match selector {
+            Selector::Glob(glob) => name.ancestors().any(|path| glob.is_match(path)),
+            selector => selector.matches(EntryId(0), name),
+        })
+    }
+
+    /// Refuse a selection of which a part matched nothing.
+    pub(super) fn check(&self, matched: &[bool]) -> Result<()> {
+        if self.allow_empty {
+            return Ok(());
+        }
+        let Some(position) = matched.iter().position(|matched| !matched) else {
+            return Ok(());
+        };
+        Err(Error::no_such_member(match &self.include[position] {
+            Selector::Literal { path, .. } => format!("no member named {}", path.display()),
+            Selector::Glob(glob) => format!("no member matches {}", glob.glob()),
+            Selector::Id(id) => format!("there is no entry {}", id.0),
         }))
-        .collect()
+    }
 }
 
-fn literal(path: &Path, subtree: bool) -> Result<Selector> {
+fn literal(path: &Path, subtree: bool, ignore_case: bool) -> Result<Selector> {
     let path = entry::stripped(path, 0)?.unwrap_or_default();
-    Ok(Selector::Literal { path, subtree })
+    Ok(Selector::Literal {
+        path: folded(&path, ignore_case).into_owned(),
+        subtree,
+    })
+}
+
+/// `path` in the form in which names are compared.
+fn folded(path: &Path, ignore_case: bool) -> Cow<'_, Path> {
+    if !ignore_case {
+        return Cow::Borrowed(path);
+    }
+    Cow::Owned(match path.to_str() {
+        Some(text) => text.to_lowercase().into(),
+        None => path.as_os_str().to_ascii_lowercase().into(),
+    })
 }
 
 pub(super) enum Selector {
@@ -95,7 +233,8 @@ pub(super) enum Selector {
 }
 
 impl Selector {
-    pub(super) fn matches(&self, id: EntryId, name: &Path) -> bool {
+    /// `name` is folded as the selector was.
+    fn matches(&self, id: EntryId, name: &Path) -> bool {
         match self {
             Self::Literal { path, subtree } => {
                 if *subtree {
@@ -109,9 +248,17 @@ impl Selector {
         }
     }
 
-    fn parent<'a>(&'a self, name: &'a Path) -> Option<&'a Path> {
+    /// The folder of `name` that re-rooting drops.
+    fn parent<'a>(&self, name: &'a Path) -> Option<&'a Path> {
         match self {
-            Self::Literal { path, .. } => path.parent(),
+            // By depth: `name` can differ from the selector in case.
+            Self::Literal { path, .. } => {
+                let below = name
+                    .components()
+                    .count()
+                    .checked_sub(path.components().count())?;
+                name.ancestors().nth(below)?.parent()
+            }
             Self::Id(_) => name.parent(),
             Self::Glob(_) => None,
         }
@@ -249,7 +396,7 @@ impl Selected {
         file: File,
         progress: &Progress,
         omitted: Option<&mut super::preflight::Omissions>,
-        selectors: &[Selector],
+        selectors: &Selectors,
     ) -> Result<Self> {
         // Extraction owns the final progress event.
         progress.phase(Phase::Scanning);
@@ -268,12 +415,12 @@ impl Selected {
     fn resolve(
         index: Arc<ArchiveIndex>,
         request: &ExtractSelected,
-        selectors: &[Selector],
+        selectors: &Selectors,
         mut omitted: Option<&mut super::preflight::Omissions>,
     ) -> Result<Self> {
-        let lookup = SelectorIndex::new(selectors)?;
+        let lookup = SelectorIndex::new(&selectors.include)?;
         let mut selected = Vec::new();
-        let mut matched = vec![false; selectors.len()];
+        let mut matched = selectors.unmatched();
         for info in index.entries() {
             crate::check_interrupt()?;
             let member = index.extraction_entry(&info);
@@ -283,8 +430,11 @@ impl Selected {
                 .ok()
                 .and_then(Option::as_deref)
                 .unwrap_or(&member.path);
-            if let Some(selector) = lookup.find(info.id, name, &mut matched) {
-                let selector = &selectors[selector];
+            let folded = folded(name, selectors.ignore_case);
+            if let Some(selector) = lookup.find(info.id, &folded, &mut matched)
+                && !selectors.excludes(&folded)
+            {
+                let selector = &selectors.include[selector];
                 let normalized = match normalized {
                     Ok(path) => path.unwrap_or_default(),
                     Err(error) => match &mut omitted {
@@ -322,12 +472,7 @@ impl Selected {
                 }
             }
         }
-        if let Some(position) = matched.iter().position(|matched| !matched) {
-            return Err(Error::no_such_member(format!(
-                "member selector {} matched nothing",
-                position + 1
-            )));
-        }
+        selectors.check(&matched)?;
 
         Self::resolve_hardlinks(&index, &mut selected, request.extract.conflicts)?;
         Ok(Self {
@@ -642,4 +787,32 @@ pub(crate) fn indexed_entry(
 
 pub(crate) fn raw_path(bytes: &[u8]) -> PathBuf {
     OsString::from(OsStr::from_bytes(bytes)).into()
+}
+
+impl ArchiveIndex {
+    /// The entries that a selection matches, in archive order. A selector that matches nothing
+    /// is an error unless `matching` allows it.
+    pub fn select(
+        &self,
+        selection: &[MemberSelector],
+        matching: &Matching,
+    ) -> Result<Vec<EntryId>> {
+        let selectors = Selectors::new(&[], selection, matching)?;
+        let mut matched = selectors.unmatched();
+        let mut selected = Vec::new();
+        for info in self.entries() {
+            crate::check_interrupt()?;
+            let path = self.extraction_entry(&info).path;
+            let normalized = entry::stripped(&path, 0).ok().flatten();
+            if selectors.matches(
+                info.id,
+                normalized.as_deref().unwrap_or(&path),
+                &mut matched,
+            ) {
+                selected.push(info.id);
+            }
+        }
+        selectors.check(&matched)?;
+        Ok(selected)
+    }
 }

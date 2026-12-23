@@ -8,7 +8,7 @@ xc\-test \- Read every archive member and check its integrity without extracting
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc test\fR [\fB\-\-glob\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-password\-file\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-password\-fd\fR] [\fB\-\-strict\fR] [\fB\-\-identity\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
+\fBxc test\fR [\fB\-\-glob\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-exclude\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-exclude\-from\fR] [\fB\-\-strict\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-allow\-empty\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -23,23 +23,26 @@ Match a glob against archive paths. May be repeated
 \fB\-q\fR, \fB\-\-quiet\fR
 Hide progress and routine messages. Errors and warning summaries still print
 .TP
-\fB\-\-password\-file\fR \fI<FILE>\fR
-Read one password from a file. A final newline is optional
+\fB\-\-exclude\fR \fI<PATTERN>\fR
+Leave out members that match this name or glob, and everything below them. May be repeated
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Print processed entries to stderr. Repeat to explain decisions
 .TP
-\fB\-\-password\-fd\fR \fI<FD>\fR
-Read the password from an already\-open descriptor
+\fB\-\-exclude\-from\fR \fI<FILE>\fR
+Read exclusions from a file, one on each line
 .TP
 \fB\-\-strict\fR
 Fail if the operation encounters any warnings
 .TP
-\fB\-\-identity\fR \fI<NAME|FILE>\fR
-Open an age\-encrypted archive with this key: a name from xc key list, or a file of age identities as age\-keygen writes it. Repeat for more. By default xc tries its own keys
+\fB\-i\fR, \fB\-\-ignore\-case\fR
+Ignore case when matching names and patterns
 .TP
 \fB\-\-warnings\-file\fR \fI<FILE>\fR
 Write every warning to a new file
+.TP
+\fB\-\-allow\-empty\fR
+Do not fail when a name or glob matches nothing
 .TP
 \fB\-\-color\fR \fI<WHEN>\fR
 Control terminal color (default: auto)
@@ -56,11 +59,20 @@ always
 never
 .RE
 .TP
-\fB\-\-identity\-fd\fR \fI<FD>\fR
-Read age identities from an already\-open descriptor
-.TP
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read one password from a file. A final newline is optional
+.TP
+\fB\-\-password\-fd\fR \fI<FD>\fR
+Read the password from an already\-open descriptor
+.TP
+\fB\-\-identity\fR \fI<NAME|FILE>\fR
+Open an age\-encrypted archive with this key: a name from xc key list, or a file of age identities as age\-keygen writes it. Repeat for more. By default xc tries its own keys
+.TP
+\fB\-\-identity\-fd\fR \fI<FD>\fR
+Read age identities from an already\-open descriptor
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)

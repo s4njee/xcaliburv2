@@ -703,6 +703,9 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 ;;
 (list)
 _arguments "${_arguments_options[@]}" : \
+'*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out members that match this name or glob, and everything below them. May be repeated]:PATTERN:_default' \
+'*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
@@ -715,6 +718,9 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'-i[Ignore case when matching names and patterns]' \
+'--ignore-case[Ignore case when matching names and patterns]' \
+'--allow-empty[Do not fail when a name or glob matches nothing]' \
 '(-l --long -h --human-readable --bytes --tree --sort -r --reverse)--json[Write a JSON array containing one index per archive]' \
 '-l[Show permissions, ownership, sizes, and dates]' \
 '--long[Show permissions, ownership, sizes, and dates]' \
@@ -732,11 +738,15 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
 '--strict[Fail if the operation encounters any warnings]' \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
-'*::archives -- Archive to list. Use - to read a tar stream from stdin:_files' \
+':archive -- Archive to list. Use - to read a tar stream from stdin:_files' \
+'*::members -- List only these members, with everything below them. With --json, more archives:_files' \
 && ret=0
 ;;
 (l)
 _arguments "${_arguments_options[@]}" : \
+'*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out members that match this name or glob, and everything below them. May be repeated]:PATTERN:_default' \
+'*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
@@ -749,6 +759,9 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'-i[Ignore case when matching names and patterns]' \
+'--ignore-case[Ignore case when matching names and patterns]' \
+'--allow-empty[Do not fail when a name or glob matches nothing]' \
 '(-l --long -h --human-readable --bytes --tree --sort -r --reverse)--json[Write a JSON array containing one index per archive]' \
 '-l[Show permissions, ownership, sizes, and dates]' \
 '--long[Show permissions, ownership, sizes, and dates]' \
@@ -766,11 +779,15 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
 '--strict[Fail if the operation encounters any warnings]' \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
-'*::archives -- Archive to list. Use - to read a tar stream from stdin:_files' \
+':archive -- Archive to list. Use - to read a tar stream from stdin:_files' \
+'*::members -- List only these members, with everything below them. With --json, more archives:_files' \
 && ret=0
 ;;
 (ls)
 _arguments "${_arguments_options[@]}" : \
+'*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out members that match this name or glob, and everything below them. May be repeated]:PATTERN:_default' \
+'*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
@@ -783,6 +800,9 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'-i[Ignore case when matching names and patterns]' \
+'--ignore-case[Ignore case when matching names and patterns]' \
+'--allow-empty[Do not fail when a name or glob matches nothing]' \
 '(-l --long -h --human-readable --bytes --tree --sort -r --reverse)--json[Write a JSON array containing one index per archive]' \
 '-l[Show permissions, ownership, sizes, and dates]' \
 '--long[Show permissions, ownership, sizes, and dates]' \
@@ -800,7 +820,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
 '--strict[Fail if the operation encounters any warnings]' \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
-'*::archives -- Archive to list. Use - to read a tar stream from stdin:_files' \
+':archive -- Archive to list. Use - to read a tar stream from stdin:_files' \
+'*::members -- List only these members, with everything below them. With --json, more archives:_files' \
 && ret=0
 ;;
 (info)
@@ -946,6 +967,8 @@ backup\:""))' \
 '--size-hint=[Expected number of archive bytes when reading a pipe]:BYTES:_default' \
 '--strip-components=[Drop this many leading path components from each member name]:STRIP_COMPONENTS:_default' \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out members that match this name or glob, and everything below them. May be repeated]:PATTERN:_default' \
+'*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '--max-ratio=[Stop if the files would be more than N times the archive'\''s size, once past 1 GiB (default 1000; 0 turns it off)]:N:_default' \
 '--max-entries=[Stop past N members (default 1000000; 0 turns it off)]:N:_default' \
 '--max-size=[Stop if the files would pass SIZE, such as 500G (default\: the destination'\''s free space; 0 turns it off)]:SIZE:_default' \
@@ -971,6 +994,9 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--no-verify[Skip digest checks against a detached or embedded manifest]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
+'-i[Ignore case when matching names and patterns]' \
+'--ignore-case[Ignore case when matching names and patterns]' \
+'--allow-empty[Do not fail when a name or glob matches nothing]' \
 '--re-root[Drop the parent of each selected member or subtree]' \
 '(--max-ratio --max-entries --max-size --max-depth)--no-limits[Turn off every limit against archive bombs. Only for archives you trust]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -998,6 +1024,8 @@ backup\:""))' \
 '--size-hint=[Expected number of archive bytes when reading a pipe]:BYTES:_default' \
 '--strip-components=[Drop this many leading path components from each member name]:STRIP_COMPONENTS:_default' \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out members that match this name or glob, and everything below them. May be repeated]:PATTERN:_default' \
+'*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '--max-ratio=[Stop if the files would be more than N times the archive'\''s size, once past 1 GiB (default 1000; 0 turns it off)]:N:_default' \
 '--max-entries=[Stop past N members (default 1000000; 0 turns it off)]:N:_default' \
 '--max-size=[Stop if the files would pass SIZE, such as 500G (default\: the destination'\''s free space; 0 turns it off)]:SIZE:_default' \
@@ -1023,6 +1051,9 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--no-verify[Skip digest checks against a detached or embedded manifest]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
+'-i[Ignore case when matching names and patterns]' \
+'--ignore-case[Ignore case when matching names and patterns]' \
+'--allow-empty[Do not fail when a name or glob matches nothing]' \
 '--re-root[Drop the parent of each selected member or subtree]' \
 '(--max-ratio --max-entries --max-size --max-depth)--no-limits[Turn off every limit against archive bombs. Only for archives you trust]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -1110,6 +1141,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (test)
 _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out members that match this name or glob, and everything below them. May be repeated]:PATTERN:_default' \
+'*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
@@ -1121,6 +1154,9 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'-i[Ignore case when matching names and patterns]' \
+'--ignore-case[Ignore case when matching names and patterns]' \
+'--allow-empty[Do not fail when a name or glob matches nothing]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -1136,6 +1172,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (t)
 _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out members that match this name or glob, and everything below them. May be repeated]:PATTERN:_default' \
+'*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
@@ -1147,6 +1185,9 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'-i[Ignore case when matching names and patterns]' \
+'--ignore-case[Ignore case when matching names and patterns]' \
+'--allow-empty[Do not fail when a name or glob matches nothing]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \

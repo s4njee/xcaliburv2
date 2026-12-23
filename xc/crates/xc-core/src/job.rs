@@ -99,7 +99,7 @@ pub use preflight::{
 };
 #[doc(hidden)]
 pub use selection::Selected;
-pub use selection::{ExtractSelected, MemberSelector};
+pub use selection::{ExtractSelected, Matching, MemberSelector};
 
 /// Synchronous frontend for the same conflict questions used by a worker.
 #[doc(hidden)]
@@ -250,7 +250,17 @@ pub struct TestSelected {
     /// The archive to read. Tar supports standard input at `-`.
     pub archive: PathBuf,
     /// Members to verify. IDs refer to positions in archive order.
+    #[serde(default)]
     pub selection: Vec<MemberSelector>,
+    /// How names are compared, and what to leave out.
+    #[serde(default)]
+    pub matching: Matching,
+}
+
+impl TestSelected {
+    fn selectors(&self) -> Result<selection::Selectors> {
+        selection::Selectors::new(&[], &self.selection, &self.matching)
+    }
 }
 
 /// Add members to an archive or remove them. Not implemented yet (backlog
@@ -443,7 +453,7 @@ impl Request {
                 filter.check_level(compress.level)
             }
             Self::ExtractSelected(request) => request.validate(),
-            Self::TestSelected(request) => selection::selectors(&[], &request.selection).map(drop),
+            Self::TestSelected(request) => request.selectors().map(drop),
             Self::Edit(_) => Err(Error::unsupported_format(
                 "editing archives is not implemented yet",
             )),
@@ -642,6 +652,7 @@ pub fn stage_selection(
         },
         selection: members.into_iter().map(MemberSelector::Id).collect(),
         re_root: false,
+        matching: Matching::default(),
     };
     let selected = Selected::for_members(index, &request)?;
     selected.check_limits(max_entries, max_bytes)?;
@@ -1000,11 +1011,12 @@ fn run_recording(
             Ok(Outcome::Extracted { entries })
         }
         Request::Test(test) => {
-            let entries = test_members(&test.archive, &[], progress, ledger)?;
+            let entries =
+                test_members(&test.archive, &selection::Selectors::ALL, progress, ledger)?;
             Ok(Outcome::Tested { entries })
         }
         Request::TestSelected(test) => {
-            let selectors = selection::selectors(&[], &test.selection)?;
+            let selectors = test.selectors()?;
             let entries = test_members(&test.archive, &selectors, progress, ledger)?;
             Ok(Outcome::Tested { entries })
         }
@@ -1086,37 +1098,28 @@ fn run_recording(
 /// `ledger.failed` and the check goes on; the error is the first one's.
 fn test_members(
     archive: &Path,
-    selectors: &[selection::Selector],
+    selectors: &selection::Selectors,
     progress: &Progress,
     ledger: &mut Ledger,
 ) -> Result<u64> {
     let mut position = 0;
     let mut checked = 0;
     let mut first_error = None;
-    let mut matched = vec![false; selectors.len()];
+    let mut matched = selectors.unmatched();
     // The members the reader reached, in case it stops at a damaged one. Paths can repeat.
     let mut reached = std::collections::HashMap::<PathBuf, u32>::new();
-    let indexed_zip = selectors
-        .iter()
-        .any(|selector| matches!(selector, selection::Selector::Id(_)))
-        && zip_file(archive).map_err(|error| error.in_archive(archive))?;
+    let indexed_zip =
+        selectors.by_id() && zip_file(archive).map_err(|error| error.in_archive(archive))?;
     let resumable = !indexed_zip && zip_file(archive).unwrap_or(false);
     let mut include = |entry: &entry::Entry| {
-        if selectors.is_empty() {
+        if selectors.is_all() {
             return true;
         }
         let id = crate::browse::EntryId(position);
         position += 1;
         let normalized = entry::stripped(&entry.path, 0).ok().flatten();
         let path = normalized.as_deref().unwrap_or(&entry.path);
-        let mut include = false;
-        for (selector, matched) in selectors.iter().zip(&mut matched) {
-            if selector.matches(id, path) {
-                *matched = true;
-                include = true;
-            }
-        }
-        include
+        selectors.matches(id, path, &mut matched)
     };
     let failed = &mut ledger.failed;
     let mut check = |entry: &entry::Entry, data: &mut dyn Read| {
@@ -1219,13 +1222,9 @@ fn test_members(
     if let Some(error) = first_error {
         return Err(error);
     }
-    if let Some(position) = matched.iter().position(|matched| !matched) {
-        return Err(Error::no_such_member(format!(
-            "member selector {} matched nothing",
-            position + 1
-        ))
-        .in_archive(archive));
-    }
+    selectors
+        .check(&matched)
+        .map_err(|error| error.in_archive(archive))?;
     progress.finish();
     Ok(checked)
 }

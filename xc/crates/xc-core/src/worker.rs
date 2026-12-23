@@ -63,6 +63,8 @@ pub const MAX_FRAME: usize = 16 << 20;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
+// A worker gets one request in its life, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum ToWorker {
     /// The first message: the client's protocol version.
     Hello {
