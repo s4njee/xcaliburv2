@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use nessie_nfsserve::nfs::nfsstat3;
@@ -17,8 +18,86 @@ use crate::network::nfs_bridge::{Attr, Change, Kind, Remote};
 /// Files kept open between NFS calls, which name a file afresh each time.
 const OPEN_FILES: usize = 8;
 
+/// How much a file read in order is read at a time, and how many such pieces are kept. The Mac
+/// asks for 32 KiB, several at once, and not always in order.
+const PIECE: u64 = 1 << 20;
+const PIECES: usize = 4;
+/// How long a piece answers for the file, as attributes do.
+const FRESH: Duration = Duration::from_secs(1);
+
 /// A file kept open: its path, whether it was opened for writing, and the file.
-type OpenFile = (Vec<u8>, bool, Arc<Mutex<File>>);
+type OpenFile = (Vec<u8>, bool, Arc<Mutex<Stream>>);
+
+/// An open file and what was just read from it. Reading on from where the last read ended keeps
+/// the requests russh-sftp has already sent ahead; every seek throws them away.
+struct Stream {
+    file: File,
+    /// Where the next read continues, and since when; `None` after anything but a read.
+    next: Option<(u64, Instant)>,
+    /// Where each piece starts and when it was read, newest last.
+    pieces: VecDeque<(u64, Instant, Vec<u8>)>,
+}
+
+impl Stream {
+    /// The file has changed, or its position has.
+    fn changed(&mut self) {
+        self.next = None;
+        self.pieces.clear();
+    }
+
+    /// Up to `count` bytes from `offset`; fewer only at the end of the file.
+    async fn read(&mut self, offset: u64, count: usize) -> std::io::Result<Vec<u8>> {
+        let mut data = Vec::with_capacity(count);
+        self.pieces.retain(|(_, read, _)| read.elapsed() < FRESH);
+        while data.len() < count {
+            let at = offset + data.len() as u64;
+            let piece = self
+                .pieces
+                .iter()
+                .rev()
+                .find(|(start, _, bytes)| (*start..start + bytes.len() as u64).contains(&at));
+            if let Some((start, _, bytes)) = piece {
+                let bytes = &bytes[(at - start) as usize..];
+                data.extend_from_slice(&bytes[..bytes.len().min(count - data.len())]);
+            } else if !self.fetch(at, (count - data.len()) as u64).await? {
+                break;
+            }
+        }
+        Ok(data)
+    }
+
+    /// Read a piece with the byte at `at` in it: a large one if that is where reading continues,
+    /// else `count` bytes. `false` if the file ends before `at`.
+    async fn fetch(&mut self, at: u64, count: u64) -> std::io::Result<bool> {
+        let next = self.next.take();
+        let (start, length) = match next {
+            Some((next, since))
+                if since.elapsed() < FRESH && (next..next + PIECE).contains(&at) =>
+            {
+                (next, PIECE)
+            }
+            _ => {
+                self.file.seek(std::io::SeekFrom::Start(at)).await?;
+                (at, count)
+            }
+        };
+        let mut bytes = Vec::with_capacity(length as usize);
+        (&mut self.file)
+            .take(length)
+            .read_to_end(&mut bytes)
+            .await?;
+        let end = start + bytes.len() as u64;
+        // After the end of the file russh-sftp reads no more, even if the file has grown.
+        if bytes.len() as u64 == length {
+            self.next = Some((end, Instant::now()));
+        }
+        while self.pieces.len() >= PIECES {
+            self.pieces.pop_front();
+        }
+        self.pieces.push_back((start, Instant::now(), bytes));
+        Ok(at < end)
+    }
+}
 
 pub(super) struct SftpRemote {
     sftp: SftpSession,
@@ -82,7 +161,7 @@ impl SftpRemote {
     }
 
     /// An open file for `path`; a writable one serves reads too.
-    async fn file(&self, path: &[u8], write: bool) -> Result<Arc<Mutex<File>>, nfsstat3> {
+    async fn file(&self, path: &[u8], write: bool) -> Result<Arc<Mutex<Stream>>, nfsstat3> {
         {
             let mut open = self.open.lock().unwrap();
             if let Some(at) = open
@@ -100,12 +179,16 @@ impl SftpRemote {
         } else {
             OpenFlags::READ
         };
-        let file = Arc::new(Mutex::new(
-            self.sftp
-                .open_with_flags(path.to_vec(), flags)
-                .await
-                .map_err(status)?,
-        ));
+        let file = self
+            .sftp
+            .open_with_flags(path.to_vec(), flags)
+            .await
+            .map_err(status)?;
+        let file = Arc::new(Mutex::new(Stream {
+            file,
+            next: None,
+            pieces: VecDeque::new(),
+        }));
         let mut open = self.open.lock().unwrap();
         open.push_back((path.to_vec(), write, file.clone()));
         while open.len() > OPEN_FILES {
@@ -119,6 +202,20 @@ impl SftpRemote {
         self.open.lock().unwrap().retain(|(p, _, _)| {
             !(p[..] == path[..] || (p.starts_with(path) && p.get(path.len()) == Some(&b'/')))
         });
+    }
+
+    /// `path` changed: what was read from it no longer holds. A file open for writing stays open,
+    /// for `sync`.
+    async fn stale(&self, path: &[u8]) {
+        let writable: Vec<_> = {
+            let mut open = self.open.lock().unwrap();
+            open.retain(|(p, write, _)| *write || p[..] != path[..]);
+            let same = open.iter().filter(|(p, _, _)| p[..] == path[..]);
+            same.map(|(_, _, file)| file.clone()).collect()
+        };
+        for file in writable {
+            file.lock().await.changed();
+        }
     }
 
     async fn exists(&self, path: &[u8]) -> Result<bool, nfsstat3> {
@@ -156,16 +253,7 @@ impl Remote for SftpRemote {
     async fn read(&self, path: &[u8], offset: u64, count: u32) -> Result<Vec<u8>, nfsstat3> {
         let file = self.file(path, false).await?;
         let mut file = file.lock().await;
-        file.seek(std::io::SeekFrom::Start(offset))
-            .await
-            .map_err(io_status)?;
-        let mut data = Vec::with_capacity(count as usize);
-        (&mut *file)
-            .take(u64::from(count))
-            .read_to_end(&mut data)
-            .await
-            .map_err(io_status)?;
-        Ok(data)
+        file.read(offset, count as usize).await.map_err(io_status)
     }
 
     async fn resolve(&self, path: &[u8]) -> Result<Vec<u8>, nfsstat3> {
@@ -179,7 +267,11 @@ impl Remote for SftpRemote {
 
     async fn write(&self, path: &[u8], offset: u64, data: &[u8]) -> Result<(), nfsstat3> {
         let file = self.file(path, true).await?;
-        let mut file = file.lock().await;
+        self.stale(path).await;
+        let mut stream = file.lock().await;
+        // Again, in case it was read meanwhile.
+        stream.changed();
+        let file = &mut stream.file;
         file.seek(std::io::SeekFrom::Start(offset))
             .await
             .map_err(io_status)?;
@@ -210,6 +302,7 @@ impl Remote for SftpRemote {
             .sftp
             .open_with_flags_and_attributes(path.to_vec(), flags, attributes)
             .await;
+        self.stale(path).await;
         match opened {
             Ok(file) => file.close().await.map_err(io_status),
             // SFTP reports an existing file as a plain failure.
@@ -310,7 +403,11 @@ impl Remote for SftpRemote {
         self.sftp
             .set_metadata(path.to_vec(), attributes)
             .await
-            .map_err(status)
+            .map_err(status)?;
+        if change.size.is_some() {
+            self.stale(path).await;
+        }
+        Ok(())
     }
 
     /// `fsync@openssh.com`; without it the data is as safe as the server's own write-back.
@@ -325,7 +422,7 @@ impl Remote for SftpRemote {
         let Some(file) = file else {
             return Ok(());
         };
-        match file.lock().await.sync_all().await {
+        match file.lock().await.file.sync_all().await {
             Ok(()) => Ok(()),
             Err(Error::Status(s)) if s.status_code == StatusCode::OpUnsupported => Ok(()),
             Err(error) => Err(status(error)),
@@ -513,6 +610,75 @@ mod tests {
 
     /// The server goes away under a mounted folder (a dropped connection, a sleeping
     /// server): every call answers with an error at once, and none waits for it.
+    /// Reads in and out of order, across pieces and past the end, always see the file as it is.
+    #[test]
+    fn reads_match_the_file_in_any_order_and_after_changes() {
+        let Some(server) = sftp_server() else {
+            eprintln!("skipped: no OpenSSH sftp-server here");
+            return;
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        let file = scratch.path().join("data");
+        let path = file.as_os_str().as_bytes();
+        let mut data: Vec<u8> = (0..5_300_000_u32)
+            .flat_map(|i| (i.wrapping_mul(2_654_435_761) >> 24).to_le_bytes()[..1].to_vec())
+            .collect();
+        std::fs::write(&file, &data).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let mut child = tokio::process::Command::new(server)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let stream = tokio::io::join(child.stdout.take().unwrap(), child.stdin.take().unwrap());
+            let sftp = SftpSession::new(stream).await.unwrap();
+            let far = SftpRemote::new(sftp, SymlinkOrder::OpenSsh, Box::new(child));
+            const ASK: usize = 32 << 10;
+            let slice = |data: &[u8], at: usize| {
+                data[at.min(data.len())..(at + ASK).min(data.len())].to_vec()
+            };
+            let last = data.len() / ASK;
+            // In order, with neighbours swapped, backwards, and jumping about.
+            let mut orders = vec![(0..=last + 1).collect::<Vec<_>>()];
+            orders.push((0..=last).map(|i| (i ^ 1).min(last)).collect());
+            orders.push((0..=last).rev().collect());
+            orders.push((0..=last).map(|i| i * 37 % (last + 1)).collect());
+            for order in orders {
+                for i in order {
+                    let read = far.read(path, (i * ASK) as u64, ASK as u32).await.unwrap();
+                    assert!(read == slice(&data, i * ASK), "piece {i}");
+                }
+            }
+
+            // A write through the mount is seen at once, whatever was read ahead.
+            far.read(path, 0, ASK as u32).await.unwrap();
+            far.read(path, ASK as u64, ASK as u32).await.unwrap();
+            far.write(path, 2 * ASK as u64, &[7; 100]).await.unwrap();
+            data[2 * ASK..2 * ASK + 100].fill(7);
+            for i in 0..4 {
+                let read = far.read(path, (i * ASK) as u64, ASK as u32).await.unwrap();
+                assert!(read == slice(&data, i * ASK), "piece {i} after the write");
+            }
+            // So are a file that grew after its end was read, and one that shrank.
+            let end = data.len() as u64;
+            assert!(far.read(path, end, 10).await.unwrap().is_empty());
+            far.write(path, end, b"more").await.unwrap();
+            assert_eq!(far.read(path, end, 10).await.unwrap(), b"more");
+            let shorter = Change {
+                size: Some(10),
+                ..Change::default()
+            };
+            far.set(path, &shorter).await.unwrap();
+            assert_eq!(far.read(path, 0, 100).await.unwrap(), data[..10]);
+            // A change made on the server itself is seen once what was read is a second old.
+            std::fs::write(&file, "changed there").unwrap();
+            tokio::time::sleep(FRESH + Duration::from_millis(50)).await;
+            assert_eq!(far.read(path, 0, 100).await.unwrap(), b"changed there");
+        });
+    }
+
     #[test]
     fn a_server_that_goes_away_fails_calls_instead_of_hanging() {
         let Some(server) = sftp_server() else {
