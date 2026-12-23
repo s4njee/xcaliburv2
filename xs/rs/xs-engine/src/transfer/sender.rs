@@ -22,6 +22,7 @@ use crate::compression::CompressionLink;
 use crate::delta::{DeltaSignature, DELTA_THRESHOLD};
 use crate::ffi;
 use crate::idmap;
+use crate::memory::Sizes;
 use crate::output::Output;
 use crate::protocol::{self, bad, decode_err, feature, frame_type, msg_kind, rec, Attrs, Options, T_DIR, T_REG};
 use crate::scan::{self, SourceEntry};
@@ -73,20 +74,8 @@ const BLOCK_SLACK: usize = 64 << 10;
 const CHUNK_HEAD_MAX: usize = 128;
 /// A chunk that shares its block with other records covers a multiple of this much.
 const CHUNK_STEP: usize = 128 << 10;
-/// What the data streams' queues hold together. Each has a writer of its own, and a queue
-/// only has to cover the time its reader takes to come back with more.
-const DATA_QUEUES: usize = 24 << 20;
-/// But each at least this much: two full blocks.
+/// Each data stream's queue holds at least this much: two full blocks.
 const DATA_QUEUE_MIN: usize = 2 * (protocol::BLOCK_TARGET + BLOCK_SLACK);
-/// Leave work available for a new lane during the trial. On a slower link a
-/// full 48 MiB queue can keep the first lane busy for the rest of the file.
-const ADAPTIVE_QUEUE_BYTES: usize = 8 << 20;
-/// The walk lists no further while the listings sent and not yet finished hold this many
-/// entries. A listing is finished once its NEED has come back and every file it asked for
-/// has been read, which is when both ends free it: without a bound the walk runs a whole
-/// tree ahead of a slow link or disk, and both ends hold every listing at once. With
-/// nothing listed, one listing goes out whatever its size.
-const WALK_WINDOW: usize = 32 << 10;
 
 struct SentDir {
     dest_entries: Vec<SourceEntry>,
@@ -132,8 +121,9 @@ struct WorkState {
     walks: Vec<QueuedWalk>,
     walking: usize,
     tasks: VecDeque<ReadTask>,
-    /// Entries in the listings sent and not yet finished (`WALK_WINDOW`).
+    /// Entries in the listings sent and not yet finished (`Sizes::walk_window`).
     listed: usize,
+    walk_window: usize,
     /// The peer needs the complete listing before it can prune and start sending NEEDs.
     prune_empty: bool,
     /// Tasks a worker has taken and not finished.
@@ -177,7 +167,7 @@ impl WorkState {
 
     /// Whether the walk may send another listing.
     fn walk_open(&self) -> bool {
-        self.prune_empty || self.listed < WALK_WINDOW
+        self.prune_empty || self.listed < self.walk_window
     }
 
     /// DATA_END is due once the walk is over, every listing has had its NEED, and every read is done.
@@ -281,7 +271,7 @@ struct ChildWalks {
 
 /// Entries in each DIR frame of a directory listed in parts (`feature::DIR_PARTS`). A
 /// larger directory is read and sent a part at a time, each part a listing with its own
-/// NEED, so `WALK_WINDOW` bounds it as it bounds any other and both ends free each part
+/// NEED, so `Sizes::walk_window` bounds it as it bounds any other and both ends free each part
 /// once its files are sent (OPT-M10). Without parts, one listing goes out whatever its size.
 const PART_ENTRIES: usize = 8 << 10;
 
@@ -1450,15 +1440,16 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
 ) -> io::Result<i32> {
     crate::context::with(|ctx| ctx.open_noatime.store(opts.open_noatime, std::sync::atomic::Ordering::Relaxed));
     let link = Arc::new(CompressionLink::new());
-    let output = FrameOut::new(output, Some(link.clone()), control.clone());
+    let sizes = Sizes::of(opts.memory);
+    let output = FrameOut::with_budget(output, Some(link.clone()), control.clone(), sizes.outbox);
     output.route_diagnostics();
     output.route_records(opts);
     // Data streams have independent writer activity and one shared rate limit.
     // Keep-alives belong to the control stream.
     let queue_bytes = if data_out.limit.is_some() {
-        ADAPTIVE_QUEUE_BYTES
+        sizes.adaptive_queue.max(DATA_QUEUE_MIN)
     } else {
-        (DATA_QUEUES / data_out.writers.len().max(1)).max(DATA_QUEUE_MIN)
+        (sizes.data_queues / data_out.writers.len().max(1)).max(DATA_QUEUE_MIN)
     };
     let data_outs: Vec<FrameOut<DataOut>> = if features & (feature::DATA_STREAMS | feature::DIRECT_TCP) != 0 {
         data_out.writers.into_iter().map(|file| {
@@ -1547,7 +1538,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         streams: SharedStreams(Mutex::new(xattr::Streams::new())),
         dirs: Mutex::new(Vec::new()),
         prune_budget: prune_empty.then(Arc::default),
-        work: Mutex::new(WorkState { prune_empty, ..WorkState::default() }),
+        work: Mutex::new(WorkState { prune_empty, walk_window: sizes.walk_window, ..WorkState::default() }),
         work_changed: Condvar::new(),
         replies: Mutex::new(HashMap::new()),
         failed: Mutex::new(false),

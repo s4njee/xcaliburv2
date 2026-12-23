@@ -20,6 +20,7 @@ const LONG_WITH_VALUE: &[&str] = &[
     "rsync-path",
     "chown",
     "bwlimit",
+    "memory",
     "timeout",
     "compress-level",
     "zl",

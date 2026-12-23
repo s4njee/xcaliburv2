@@ -1,3 +1,4 @@
+complete -c xs -l memory -d 'keep each end\'s buffers within SIZE, at least 32M (default: up to 128M, less when memory is short)' -r
 complete -c xs -s j -l jobs -d 'worker threads or connections per download (default 4)' -r
 complete -c xs -s e -l rsh -d 'remote shell (or $XSYNC_RSH, $RSYNC_RSH)' -r
 complete -c xs -l rsync-path -d 'remote program (default: xs-rs, then $XSYNC_REMOTE_PATH, then xs, each on the PATH or in ~/.local/bin)' -r

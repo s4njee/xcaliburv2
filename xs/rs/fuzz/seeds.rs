@@ -60,7 +60,8 @@ fn main() {
 
     let configs = [
         Config::DeltaSeed(std::num::NonZeroU64::new(7).unwrap()),
-        Config::Extended(3),
+        Config::Extended { word: 3, memory: None },
+        Config::Extended { word: 16, memory: Some(64 << 20) },
         Config::Io { bwlimit: 1 << 20, timeout: 60 },
         Config::Compress { explicit_level: true, skip_compress: b"gz/zip/mp[34]".to_vec() },
         Config::Xattr(2),

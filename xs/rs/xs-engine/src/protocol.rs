@@ -677,6 +677,8 @@ pub struct Options {
     pub no_clone: bool,
     /// `--no-atomic`: the receiver writes a new file under its own name, not a temporary one.
     pub direct_new: bool,
+    /// `--memory`: what this end's buffers may take, in bytes (`memory`). 0 is for it to choose.
+    pub memory: u64,
     /// The `extended` feature bits both ends have (`feature::EXTENDED`).
     pub extended: u64,
     /// `--ignore-errors`: delete even after the sender reported an I/O error.
@@ -803,6 +805,7 @@ impl Default for Options {
             refuse_unrelated: false,
             no_clone: false,
             direct_new: false,
+            memory: 0,
             extended: 0,
             ignore_errors: false,
             journal: false,

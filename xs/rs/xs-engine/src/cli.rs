@@ -754,7 +754,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 }
                 continue;
             }
-            if matches!(name, "bwlimit" | "timeout" | "max-size" | "min-size") {
+            if matches!(name, "bwlimit" | "timeout" | "max-size" | "min-size" | "memory") {
                 let value = match inline {
                     Some(value) => value,
                     None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
@@ -763,6 +763,13 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 match name {
                     "bwlimit" => cli.options.bwlimit = xs_wire::io_control::parse_rate(&value)?,
                     "timeout" => cli.options.timeout = xs_wire::io_control::parse_timeout(&value)?,
+                    "memory" => {
+                        let bytes = xs_wire::io_control::parse_size(&value, name)?;
+                        cli.options.memory = u64::try_from(bytes)
+                            .ok()
+                            .filter(|&bytes| bytes >= crate::memory::MIN)
+                            .ok_or_else(|| format!("--memory must be at least 32M: {value}"))?;
+                    }
                     "max-size" => cli.options.max_size = xs_wire::io_control::parse_size(&value, name)?,
                     _ => cli.options.min_size = xs_wire::io_control::parse_size(&value, name)?,
                 }

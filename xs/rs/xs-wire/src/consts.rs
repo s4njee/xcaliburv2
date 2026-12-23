@@ -262,6 +262,9 @@ pub mod extended {
     pub const LOCAL_COPY: u64 = 1 << 2;
     /// `--no-atomic`: a receiving far end writes a new file under its own name.
     pub const DIRECT_NEW: u64 = 1 << 3;
+    /// `--memory`: the client's word is followed by the bytes the far end may use, a var
+    /// (HW-H9.1).
+    pub const MEMORY: u64 = 1 << 4;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.
