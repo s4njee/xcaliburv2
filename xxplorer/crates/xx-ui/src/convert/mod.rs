@@ -133,6 +133,10 @@ pub(crate) struct Convert {
     preset_sub: Option<Subscription>,
     preset_entries: Vec<presets::Entry>,
     base: Option<Job>,
+    /// The settings as the preset set them, read back from the form: what an edit is measured by.
+    opened: Option<Job>,
+    /// The footer is asking whether to discard the edits.
+    asking: bool,
     preset_name: Entity<TextField>,
     preset_edit: Option<EditPreset>,
     saving_preset: bool,
@@ -255,6 +259,8 @@ impl Convert {
             preset_sub: None,
             preset_entries: Vec::new(),
             base: None,
+            opened: None,
+            asking: false,
             preset_name,
             preset_edit: None,
             saving_preset: false,
@@ -369,6 +375,10 @@ impl Convert {
         }
         let text = self.preset_name.read(cx).text().trim().to_string();
         let deleting = matches!(edit, EditPreset::Delete(_));
+        let saved = match &edit {
+            EditPreset::Save(settings) => Some(settings.as_ref().clone()),
+            _ => None,
+        };
         self.saving_preset = true;
         cx.notify();
         let save = cx.background_spawn(async move {
@@ -399,6 +409,9 @@ impl Convert {
                         } else {
                             this.base = this.selected_preset(cx).map(|entry| entry.job.clone());
                         }
+                        if saved.is_some() {
+                            this.opened = saved;
+                        }
                         this.preset_edit = None;
                         this.preset_error = None;
                     }
@@ -413,6 +426,8 @@ impl Convert {
     fn configure(&mut self, job: Job, cx: &mut Context<Self>) {
         self.fields = Fields::default();
         self.base = Some(job.clone());
+        self.opened = None;
+        self.asking = false;
         let Some(tools) = self.tools else {
             return;
         };
@@ -1162,6 +1177,45 @@ impl Convert {
         }.into_any_element()
     }
 
+    /// Makes the form differ from what it opened with, whichever tools are installed.
+    #[cfg(test)]
+    pub(crate) fn pretend_edited(&mut self, cx: &mut Context<Self>) {
+        let mut job = xx_convert::image_preset(0);
+        job.output.pattern = "as it was opened".into();
+        self.opened = Some(Job::Image(job));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_asking(&self) -> bool {
+        self.asking
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_ready(&self) -> bool {
+        self.tools.is_some()
+    }
+
+    /// Whether closing now would lose something the user set: a change to the preset's settings,
+    /// or a preset name being typed.
+    fn has_unsaved_edits(&self, cx: &gpui::App) -> bool {
+        let naming = !self.saving_preset
+            && match &self.preset_edit {
+                Some(EditPreset::Save(_)) => !self.preset_name.read(cx).text().trim().is_empty(),
+                Some(EditPreset::Rename(name)) => self.preset_name.read(cx).text().trim() != name,
+                Some(EditPreset::Delete(_)) | None => false,
+            };
+        naming || settings_changed(self.opened.as_ref(), self.job(cx).ok().as_ref())
+    }
+
+    /// Esc, or a click outside the dialog (CV-301). Returns whether it may close. With unsaved
+    /// edits the footer asks instead, and doing the same again goes back to editing.
+    pub(crate) fn may_dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        self.asking = !self.asking && self.has_unsaved_edits(cx);
+        cx.notify();
+        !self.asking && !self.has_unsaved_edits(cx)
+    }
+
     fn accept(&mut self, cx: &mut Context<Self>) {
         if let Ok(job) = self.job(cx)
             && self.extra_options_ready(&job)
@@ -1235,6 +1289,9 @@ impl Render for Convert {
             window.scale_factor(),
             cx,
         );
+        if self.opened.is_none() {
+            self.opened = job.as_ref().ok().cloned();
+        }
         let ready = self.tools.is_some();
         let accept = Button::new(if self.kind == Kind::Images {
             format!(
@@ -1567,28 +1624,55 @@ impl Render for Convert {
                         div()
                             .flex_1()
                             .min_w(px(160.))
-                            .text_color(if ready && (job.is_err() || name_error.is_some()) {
-                                p.warning
+                            .text_color(
+                                if self.asking || ready && (job.is_err() || name_error.is_some()) {
+                                    p.warning
+                                } else {
+                                    p.text_muted
+                                },
+                            )
+                            .child(if self.asking {
+                                "Close and lose your changes to these settings?".into()
                             } else {
-                                p.text_muted
-                            })
-                            .child(summary),
+                                summary
+                            }),
                     )
-                    .child(
-                        Button::new("Cancel")
-                            .id(85104)
-                            .variant(Variant::Ghost)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
-                    )
-                    .child(
-                        Button::new("Add to queue")
-                            .id(85105)
-                            .disabled(!can_queue)
-                            .on_click(cx.listener(|this, _, _, cx| this.accept(cx))),
-                    )
-                    .child(accept),
+                    .when(self.asking, |d| {
+                        d.child(Button::new("Keep editing").id(85113).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.asking = false;
+                                cx.notify();
+                            },
+                        )))
+                        .child(
+                            Button::new("Discard changes")
+                                .id(85114)
+                                .variant(Variant::Destructive)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
+                        )
+                    })
+                    .when(!self.asking, |d| {
+                        d.child(
+                            Button::new("Cancel")
+                                .id(85104)
+                                .variant(Variant::Ghost)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
+                        )
+                        .child(
+                            Button::new("Add to queue")
+                                .id(85105)
+                                .disabled(!can_queue)
+                                .on_click(cx.listener(|this, _, _, cx| this.accept(cx))),
+                        )
+                        .child(accept)
+                    }),
             )
     }
+}
+
+/// Settings that can't be read (a field with a typo in it) were changed: the preset's could be.
+fn settings_changed(opened: Option<&Job>, now: Option<&Job>) -> bool {
+    opened.is_some() && opened != now
 }
 
 fn index_of<T: PartialEq, const N: usize>(items: [T; N], selected: T) -> usize {
@@ -1655,6 +1739,18 @@ fn parse_time(input: &str) -> Option<Option<u64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_change_from_the_preset_is_an_edit() {
+        let preset = Kind::Images.default_job();
+        let other = Job::Image(xx_convert::image_preset(1));
+        assert!(!settings_changed(Some(&preset), Some(&preset)));
+        assert!(settings_changed(Some(&preset), Some(&other)));
+        assert!(settings_changed(Some(&preset), None), "a typo");
+        assert!(!settings_changed(None, None), "still opening");
+        assert!(!settings_changed(None, Some(&preset)));
+    }
+
     #[test]
     fn video_times_are_checked_and_round_trip() {
         assert_eq!(parse_time(""), Some(None));
