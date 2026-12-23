@@ -153,6 +153,21 @@ mod limit_tests {
     use super::*;
 
     #[test]
+    fn a_link_takes_a_new_name_and_replaces_an_old_one() {
+        let root = tempfile::tempdir().unwrap();
+        let [source, new, old] = ["source", "new", "old"].map(|name| root.path().join(name));
+        fs::write(&source, "data").unwrap();
+        fs::write(&old, "other").unwrap();
+        for target in [&new, &old, &old] {
+            publish_hardlink(&source, target).unwrap();
+            assert!(same_inode(&source, target), "{}", target.display());
+        }
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3, "no temporary name is left");
+        assert!(publish_hardlink(&root.path().join("missing"), &new).is_err());
+        assert_eq!(fs::read(&new).unwrap(), b"data");
+    }
+
+    #[test]
     fn a_full_table_rejects_new_members_without_changing_state() {
         let mut links = HardLinks::new(true, Path::new("dest"));
         links.bytes = MAX_HARDLINK_BYTES;
@@ -274,7 +289,13 @@ pub(super) fn same_inode(left: &Path, right: &Path) -> bool {
     }
 }
 
+/// Make `target` a link to `source`, replacing what is there. A new name is linked directly,
+/// which leaves nothing half made and takes half as long as a temporary name and a rename.
 pub(super) fn publish_hardlink(source: &Path, target: &Path) -> io::Result<()> {
+    match fs::hard_link(source, target) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        result => return result,
+    }
     if same_inode(source, target) {
         return Ok(());
     }
