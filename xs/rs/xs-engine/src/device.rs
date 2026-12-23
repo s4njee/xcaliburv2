@@ -164,7 +164,10 @@ fn block_is_removable(node: &Path) -> bool {
 
 /// A handle on the destination's filesystem, opened before anything is written, so that
 /// `check` sees every write error since.
-pub struct Filesystem(#[cfg_attr(target_os = "macos", allow(dead_code))] File, PathBuf);
+pub struct Filesystem(
+    #[cfg_attr(target_os = "macos", allow(dead_code))] File,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] PathBuf,
+);
 
 impl Filesystem {
     pub fn open(path: &Path) -> Option<Filesystem> {
