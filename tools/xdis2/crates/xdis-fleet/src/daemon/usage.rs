@@ -16,7 +16,7 @@ pub(super) struct Meter {
 
 /// What the machine draws now. A sensor of your own in watts is taken as the whole machine;
 /// without one it is the processor and the graphics cards.
-fn watts(stats: &AgentStats) -> Option<f64> {
+pub(super) fn watts(stats: &AgentStats) -> Option<f64> {
     let sensors = stats.sensors.iter();
     let whole = sensors
         .filter(|sensor| sensor.unit == "W" && sensor.value.is_finite() && sensor.value > 0.0)

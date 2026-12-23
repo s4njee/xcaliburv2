@@ -37,6 +37,7 @@ use crate::{
 pub mod backup;
 mod collect;
 mod concerns;
+mod heat;
 pub use concerns::alike;
 mod controls;
 mod indexes;
@@ -2674,7 +2675,8 @@ impl Coordinator {
                     .yields
                     .filter(|yields| *yields != session.target.yields)
                     .map(|_| session.target.yields),
-                cpu: settings.cpu.or(session.target.cpu).filter(|cpu| *cpu < 100),
+                cpu: session.target.cpu(settings),
+                held: session.target.heat.why().map(str::to_owned),
                 normal_cpu: settings
                     .cpu
                     .filter(|cpu| *cpu != session.target.cpu.unwrap_or(100))

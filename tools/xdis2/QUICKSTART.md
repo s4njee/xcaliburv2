@@ -369,6 +369,20 @@ quiet = "10m"             # back to normal after this time without them
   anyway, until it has been quiet for a while.
 - In WSL only Linux programs are seen, not those of Windows.
 
+## Keep a machine cool
+
+In the machine's entry in `hosts.toml`:
+
+```toml
+[host.xdis]
+max_temp = 85      # °C
+max_watts = 300    # what the machine may draw
+```
+
+xdis2 gives the machine less of its processor while it is over, and more again slowly. For all machines together, put
+`max_watts = 900` under `[fleet]` in `xdis2.toml`: the power goes where it makes the most frames. `xdis2 fleet` says
+when a machine has no sensor for a limit. This works best with the control group that `cpu=50%` uses (see below).
+
 ## Queue new files by themselves
 
 Name the folder in `xdis2.toml`, and where its files go:

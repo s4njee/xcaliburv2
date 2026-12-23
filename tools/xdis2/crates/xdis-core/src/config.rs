@@ -90,6 +90,8 @@ pub struct Fleet {
     pub mux_host: Option<String>,
     /// The folder for copies of the ledger, such as one on another disk.
     pub backup: Option<PathBuf>,
+    /// The most that all machines together may draw.
+    pub max_watts: Option<u32>,
 }
 
 /// A folder whose new files are queued by `xdis2 watch`: a recipe, or a folder and where its files

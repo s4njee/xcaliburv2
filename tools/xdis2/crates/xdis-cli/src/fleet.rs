@@ -822,6 +822,8 @@ fn host_line(host: &HostView) -> String {
     }
     let busy = host.busy.as_ref();
     parts.extend(busy.map(|why| format!("stepped back: {why}")));
+    let held = host.held.as_ref();
+    parts.extend(held.map(|why| format!("held back: it had {why}")));
     parts.extend(host.next.as_ref().map(|next| next.text.clone()));
     parts.extend(host.blocked.clone());
     // The state says these already.

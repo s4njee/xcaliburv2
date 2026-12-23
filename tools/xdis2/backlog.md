@@ -407,10 +407,17 @@ yield = true
   the names in `programs`; the display is not asked. `resume` overrules it until the machine has been quiet. In WSL
   it sees Linux programs only. Test: `a_machine_steps_back_for_other_programs`, with a stand-in for `/proc`.
 
-**G17.3 When it gets too hot, or uses too much.** P2 · M
+**G17.3 When it gets too hot, or uses too much.** P2 · M · **built** 2026-12-23, not measured
 - AC: `max-temp=85` and `max-watts=300` lower the percentage in small steps, and raise it again slowly.
 - AC: without a working sensor the rule does nothing and says so. A missing reading is not 0 °C.
 - AC: a limit on the whole fleet's power is shared between the machines by the frames each one makes per watt.
+- Built as `max_temp` and `max_watts` in a machine's hosts.toml entry, and `max_watts` under `[fleet]` in xdis2.toml.
+  The share of the processor goes down by 5 to 20 points every 20 seconds, never below 10%, and up by 5 after two
+  minutes; each time that this was too much, the next wait is twice as long, up to half an hour. The temperature is the
+  processor's or a sensor's of your own in °C, the power as in the report. A limit without a reading does nothing, and
+  `xdis2 fleet` says so. It counts on top of a change by hand.
+- Tests: a simulated processor and shared power in `heat.rs`, and `a_machine_is_held_to_a_share_of_its_processor`.
+  To do: a real hot machine, and real meters.
 
 ---
 

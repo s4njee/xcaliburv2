@@ -4562,6 +4562,18 @@ esac
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         await_executable(&program);
     }
+    // G17.3: `south` says how hot it is, and `north` does not.
+    let heat = root.join("heat");
+    std::fs::write(&heat, r#"{"label":"air","value":70,"unit":"°C"}"#).unwrap();
+    let config = root.join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "\n[[sensor]]\nhost = \"south\"\ncommand = [\"cat\", {heat:?}]\n"
+    ));
+    std::fs::write(&config, text).unwrap();
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    let hosts = hosts.replace("slots = 1\n", "slots = 1\nmax_temp = 80\n");
+    std::fs::write(&f.hosts, hosts).unwrap();
     let path = std::env::var("PATH").unwrap();
     let _coordinator = f.daemon_with(|daemon| {
         daemon
@@ -4616,6 +4628,34 @@ esac
         "{shown}"
     );
     wait(&|_| held() > before);
+
+    let fleet = fleet_json(&f, &["fleet", "--json"]);
+    let notes = fleet["notes"].to_string();
+    assert!(
+        notes.contains("north reports no temperature") && !notes.contains("south reports"),
+        "{notes}"
+    );
+    std::fs::write(&heat, r#"{"label":"air","value":99,"unit":"°C"}"#).unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    let south = loop {
+        let south = fleet_host(&f, "south");
+        if south["cpu"].is_number() {
+            break south;
+        }
+        assert!(Instant::now() < deadline, "{south}\n{}", f.diagnostics());
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(south["cpu"].as_u64() < Some(100), "{south}");
+    assert_eq!(south["rules"]["cpu"], "heat and power");
+    let held = south["held"].as_str().unwrap();
+    assert!(held.contains("80 °C is the most"), "{held}");
+    // Nobody measures it any more.
+    std::fs::remove_file(&heat).unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while fleet_host(&f, "south")["cpu"].is_number() {
+        assert!(Instant::now() < deadline, "{}", f.diagnostics());
+        std::thread::sleep(Duration::from_millis(500));
+    }
 
     fleet_json(&f, &["fleet", "reset", "north", "--json"]);
     wait(&|north| north.get("share").is_none() && north.get("cpu").is_none());

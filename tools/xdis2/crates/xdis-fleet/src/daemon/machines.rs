@@ -124,6 +124,7 @@ impl Coordinator {
                 ));
             }
         }
+        notes.extend(self.missing_readings());
         let others = self.other_builds();
         if !others.is_empty() {
             notes.push(format!(
@@ -277,6 +278,9 @@ impl Coordinator {
                 && let Some(index) = self.position(&name)
             {
                 target.others = self.hosts[index].target.others.clone();
+            }
+            if let Some(index) = self.position(&name) {
+                target.heat = self.hosts[index].target.heat.clone();
             }
             target.follow_clock(&target.time(zone));
             self.store.ensure_host(&target.defaults)?;

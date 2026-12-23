@@ -233,10 +233,7 @@ impl Coordinator {
             let excused = self.hosts[index].paused
                 || self.hosts[index].target.others.away().is_some()
                 || row.yields.unwrap_or(self.hosts[index].target.yields)
-                || row
-                    .cpu
-                    .or(self.hosts[index].target.cpu)
-                    .is_some_and(|cpu| cpu < 100)
+                || self.hosts[index].target.cpu(row).is_some()
                 || self.hosts[index].facts.is_none();
             let mut shares = Vec::new();
             if !excused {

@@ -77,7 +77,7 @@ impl Coordinator {
             staging: self.wants_pieces(index, row.pieces).map(staging_name),
             cores: row.cores.clone().unwrap_or_else(|| target.file_cores()),
             yields: row.yields.unwrap_or(target.yields),
-            cpu: row.cpu.or(target.cpu).filter(|cpu| *cpu < 100),
+            cpu: target.cpu(row),
             bandwidth: limit_name(self.bandwidth(index, row)),
             paused: row.paused_ms.or(target.paused_since).is_some(),
             draining: row.draining,
@@ -293,7 +293,7 @@ impl Coordinator {
         })
     }
 
-    fn changing(
+    pub(super) fn changing(
         &mut self,
         indexes: &BTreeSet<usize>,
         source: &str,
@@ -463,8 +463,12 @@ impl Coordinator {
 
     pub(super) fn rules(&self, index: usize, row: &HostRow) -> BTreeMap<String, String> {
         let by_hand = Self::by_hand(row);
-        let mut rules = self.hosts[index].target.rules.clone();
+        let target = &self.hosts[index].target;
+        let mut rules = target.rules.clone();
         rules.retain(|name, _| !by_hand.contains(name));
+        if target.heat.percent().is_some() && target.heat.percent() == target.cpu(row) {
+            rules.insert("cpu", "heat and power");
+        }
         rules
             .into_iter()
             .map(|(name, rule)| (name.to_owned(), rule.to_owned()))
@@ -567,6 +571,7 @@ impl Coordinator {
         for index in self.order.clone() {
             self.follow_clock(index)?;
         }
+        self.follow_heat()?;
         let now = now_ms();
         let expired = self.store.expired_timers(now)?;
         if !expired.is_empty() {

@@ -654,6 +654,9 @@ pub struct HostView {
     pub normal_cpu: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<Share>,
+    /// Why its tasks may use less of the processor than asked: heat or power (G17.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
     /// The limit of copies to and from the host, such as `50M`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bandwidth: Option<String>,

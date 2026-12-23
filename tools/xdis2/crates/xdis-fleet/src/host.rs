@@ -17,7 +17,7 @@ use xdis_store::HostRow;
 use xdis_wire::{AgentFacts, AgentReply, AgentRequest, AgentStats, Limits, VERSION};
 
 use crate::{
-    busy, deploy,
+    busy, deploy, heat,
     schedule::{self, Levels, Window},
     transfer::Remote,
 };
@@ -48,6 +48,9 @@ pub(crate) struct Options {
     yields: bool,
     /// The most that tasks may use of the processor, such as `50` or `"50%"`.
     cpu: Option<Percent>,
+    /// In °C and watts: the share of the processor goes down where there is more (G17.3).
+    max_temp: Option<u16>,
+    max_watts: Option<u32>,
     /// `"pieces"`, the default for a machine without `library`: chunks come as pieces of their
     /// source (backlog.md G27). `"whole"`: the whole source is staged.
     staging: Option<String>,
@@ -129,6 +132,9 @@ pub(crate) struct Target {
     pub rules: std::collections::BTreeMap<&'static str, &'static str>,
     pub busy: Option<busy::Rule>,
     pub others: busy::State,
+    /// The limits of heat and power.
+    pub most: heat::Limits,
+    pub heat: heat::State,
     /// Since when the rule for other programs has paused it.
     pub paused_since: Option<i64>,
     zone: Option<TimeZone>,
@@ -231,7 +237,7 @@ impl Target {
         };
         if live {
             limits.yields = row.yields.unwrap_or(self.yields);
-            limits.cpu = row.cpu.or(self.cpu).filter(|cpu| *cpu < 100);
+            limits.cpu = self.cpu(row);
             limits.others = self.busy.as_ref().map(|rule| rule.programs.clone());
             limits.choice = self.cores.map(|choice| choice.to_string());
             if let Some(cores) = &row.cores {
@@ -242,6 +248,13 @@ impl Target {
             limits.cores = Some(count);
         }
         limits
+    }
+
+    /// The most that tasks may use of the processor now, in percent: a change by hand, a rule or
+    /// hosts.toml, and never more than heat and power allow.
+    pub(crate) fn cpu(&self, row: &HostRow) -> Option<u8> {
+        let asked = row.cpu.or(self.cpu).filter(|cpu| *cpu < 100);
+        [asked, self.heat.percent()].into_iter().flatten().min()
     }
 
     pub(crate) fn remote(&self) -> Option<Remote> {
@@ -495,6 +508,14 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
                 host.name
             )
         })?;
+    ensure!(
+        options
+            .max_temp
+            .is_none_or(|most| (30..=120).contains(&most))
+            && options.max_watts.is_none_or(|most| most > 0),
+        "{}: max_temp is 30 to 120 °C, and max_watts more than 0",
+        host.name
+    );
     let cpu = options
         .cpu
         .map(Percent::number)
@@ -531,6 +552,11 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
         rules: Default::default(),
         busy,
         others: Default::default(),
+        most: heat::Limits {
+            max_temp: options.max_temp.map(f64::from),
+            max_watts: options.max_watts.map(f64::from),
+        },
+        heat: Default::default(),
         paused_since: None,
         zone,
         optional: options.optional,
