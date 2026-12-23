@@ -1,6 +1,9 @@
 //! Extraction with frontend-selected restore policies and a confined default.
 
-use super::{Entry, EntryContent, Kind, backup, selinux, stripped};
+#[cfg(target_os = "linux")]
+use super::selinux;
+use super::transaction::Transaction;
+use super::{Entry, EntryContent, Kind, backup, stripped};
 use crate::Error;
 use crate::ErrorKind;
 use crate::error::{Context, Result, fail, require};
@@ -18,6 +21,16 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use xattr::FileExt;
+
+#[cfg(target_os = "macos")]
+fn no_xattr_error() -> i32 {
+    libc::ENOATTR
+}
+
+#[cfg(not(target_os = "macos"))]
+fn no_xattr_error() -> i32 {
+    libc::ENODATA
+}
 
 #[doc(hidden)]
 pub fn check_symlink(path: &Path, target: &Path) -> Result<()> {
@@ -51,6 +64,7 @@ pub struct Extractor {
     published_files: Option<HashSet<PathBuf>>,
     links: Vec<DeferredLink>,
     checked_links: Vec<CheckedLink>,
+    transaction: Option<Transaction>,
 }
 
 struct DeferredLink {
@@ -501,10 +515,48 @@ pub struct Restore {
     pub owner: Option<(u32, u32)>,
     pub xattrs: Vec<(OsString, Vec<u8>)>,
     pub clear_xattrs: Vec<OsString>,
+    #[cfg(target_os = "linux")]
     pub(crate) selinux: Option<Vec<u8>>,
+    #[cfg(all(target_os = "macos", feature = "libarchive"))]
+    pub(crate) macos_metadata: Option<Vec<u8>>,
+    #[cfg(target_os = "macos")]
+    pub(crate) bsd_flags: Option<u32>,
 }
 
 impl Extractor {
+    pub(crate) fn recover(root: &Path) -> Result<()> {
+        Transaction::recover(root)
+    }
+
+    pub(crate) fn transactional(root: &Path, overwrite: bool, strip: usize) -> Result<Self> {
+        let mut transaction = Transaction::begin(root)?;
+        transaction.create_destination()?;
+        let mut extractor = Self::new(root, overwrite, false, strip)?;
+        extractor.transaction = Some(transaction);
+        Ok(extractor)
+    }
+
+    pub(crate) fn rollback(&mut self) -> Result<()> {
+        if let Some(transaction) = self.transaction.take() {
+            transaction.abort()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn commit_member(&mut self) -> Result<()> {
+        if let Some(transaction) = &mut self.transaction {
+            transaction.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rollback_member(&mut self) -> Result<()> {
+        if let Some(transaction) = &mut self.transaction {
+            transaction.rollback_member()?;
+        }
+        Ok(())
+    }
+
     pub fn destination(&self) -> (&Destination, usize) {
         (&self.root, self.policy.strip)
     }
@@ -604,6 +656,7 @@ impl Extractor {
             published_files,
             links: Vec::new(),
             checked_links: Vec::new(),
+            transaction: None,
         })
     }
 
@@ -662,8 +715,17 @@ impl Extractor {
         Ok(())
     }
 
+    fn place_parents(&mut self, path: &Path) -> io::Result<()> {
+        match &mut self.transaction {
+            Some(transaction) => transaction.create_parents(path).map_err(transaction_io),
+            None => self.create_parents(path),
+        }
+    }
+
     fn unlink(&mut self, path: &Path, directory: bool, recursive: bool) -> io::Result<()> {
-        let result = if directory && recursive {
+        let result = if let Some(transaction) = &mut self.transaction {
+            transaction.save(path, directory).map_err(transaction_io)
+        } else if directory && recursive {
             self.root.remove_dir_all(path)
         } else if directory {
             self.root.remove_dir(path)
@@ -742,6 +804,14 @@ impl Extractor {
         }
         let path = if empty { PathBuf::from(".") } else { path };
         let visible = self.display_path(&path);
+        #[cfg(all(target_os = "macos", feature = "libarchive"))]
+        let restore = {
+            let mut restore = restore;
+            if matches!(entry.kind, Kind::File | Kind::Directory) {
+                restore.macos_metadata = data.take_macos_metadata();
+            }
+            restore
+        };
         if empty && !matches!(entry.kind, Kind::Directory) {
             if !self.policy.delay_directories {
                 self.restore_directories(Some(&path))?;
@@ -808,12 +878,17 @@ impl Extractor {
                     .symlink_metadata(&path)
                     .is_ok_and(|meta| meta.is_dir()))
         }) {
-            let before = self.root.backup(backup, &path).map_err(|error| {
-                error
-                    .into_anyhow()
-                    .downcast::<io::Error>()
-                    .unwrap_or_else(io::Error::other)
-            });
+            let before = if let Some(transaction) = &mut self.transaction {
+                let Destination::Confined(root) = &self.root else {
+                    unreachable!("transactional extraction is confined");
+                };
+                backup.make_checked(root, &path, false, |backup, _| {
+                    transaction.record_backup(&path, backup)
+                })
+            } else {
+                self.root.backup(backup, &path)
+            }
+            .map_err(transaction_io);
             at_destination(before, &visible, "Was unable to backup this file")?
         } else {
             None
@@ -829,7 +904,9 @@ impl Extractor {
                 Ok(outcome)
             }
             Err(error) => {
-                if let Some(saved) = saved {
+                if let Some(saved) = saved
+                    && self.transaction.is_none()
+                {
                     saved.restore().context(error.to_string())?;
                 }
                 Err(error)
@@ -873,11 +950,8 @@ impl Extractor {
             // The destination can still contain the target from an earlier extraction.
             let target_is_ready = files.contains(target);
             self.forget_links(path);
-            at_destination(
-                self.create_parents(crate::parent_of(path)),
-                visible,
-                operation,
-            )?;
+            let parents = self.place_parents(crate::parent_of(path));
+            at_destination(parents, visible, operation)?;
             if target_is_ready && self.try_hardlink(path, target, existing.as_ref())? {
                 self.record_published_file(path);
             } else {
@@ -896,7 +970,9 @@ impl Extractor {
         let replace_file = self.policy.existing == Existing::Replace
             && matches!(entry.kind, Kind::File)
             && existing.as_ref().is_some_and(Metadata::is_file);
-        if !self.policy.gnu
+        // A transaction stages every member itself, and can undo it.
+        if self.transaction.is_none()
+            && !self.policy.gnu
             && matches!(self.root, Destination::Confined(_))
             && (checked || replace_file)
         {
@@ -1067,8 +1143,9 @@ impl Extractor {
             }
         }
         if path != Path::new(".") {
-            let parent = self.create_parents(crate::parent_of(path));
-            at_destination(parent, visible, operation)?;
+            let parent = crate::parent_of(path);
+            let parents = self.place_parents(parent);
+            at_destination(parents, visible, operation)?;
         }
         match &entry.kind {
             Kind::Directory => {
@@ -1077,11 +1154,19 @@ impl Extractor {
             }
             Kind::File => {
                 self.forget_links(path);
-                let file = at_destination(
-                    self.root.open_file(path, in_place, entry.mode & 0o777),
-                    visible,
-                    operation,
-                )?;
+                let (slot, file) = if let Some(transaction) = &mut self.transaction {
+                    let (slot, file) = transaction.stage_file(entry.mode & 0o777)?;
+                    (Some(slot), file)
+                } else {
+                    (
+                        None,
+                        at_destination(
+                            self.root.open_file(path, in_place, entry.mode & 0o777),
+                            visible,
+                            operation,
+                        )?,
+                    )
+                };
                 if in_place {
                     let meta = file.metadata()?;
                     if !meta.is_file() {
@@ -1094,17 +1179,27 @@ impl Extractor {
                     at_destination(file.set_len(0), visible, "Cannot truncate")?;
                 }
                 let result = self.write_file_contents(file, entry, data, restore, visible);
-                if result.is_err() && !in_place {
+                if result.is_err() && !in_place && slot.is_none() {
                     let _ = self.root.remove_file(path);
                 }
                 result?;
+                if let (Some(transaction), Some(slot)) = (&mut self.transaction, slot) {
+                    crate::check_interrupt()?;
+                    transaction.publish_file(&slot, path)?;
+                }
                 self.record_published_file(path);
             }
             Kind::Symlink(target) => {
                 self.forget_links(path);
-                at_destination(self.root.symlink_contents(target, path), visible, operation)?;
+                if let Some(transaction) = &mut self.transaction {
+                    transaction.publish_symlink(target, path)?;
+                } else {
+                    at_destination(self.root.symlink_contents(target, path), visible, operation)?;
+                }
                 if let Err(error) = self.symlink_metadata(path, entry, &restore) {
-                    let _ = self.root.remove_file(path);
+                    if self.transaction.is_none() {
+                        let _ = self.root.remove_file(path);
+                    }
                     return Err(error);
                 }
             }
@@ -1160,15 +1255,19 @@ impl Extractor {
         entry: &Entry,
         restore: Restore,
     ) -> Result<()> {
-        let existing = match self.root.create_dir(path) {
-            Ok(()) => false,
-            Err(error)
-                if error.kind() == io::ErrorKind::AlreadyExists
-                    && self.root.symlink_metadata(path)?.is_dir() =>
-            {
-                true
+        let existing = if let Some(transaction) = &mut self.transaction {
+            transaction.create_directory(path)?
+        } else {
+            match self.root.create_dir(path) {
+                Ok(()) => false,
+                Err(error)
+                    if error.kind() == io::ErrorKind::AlreadyExists
+                        && self.root.symlink_metadata(path)?.is_dir() =>
+                {
+                    true
+                }
+                Err(error) => return at_destination(Err(error), visible, "Cannot mkdir"),
             }
-            Err(error) => return at_destination(Err(error), visible, "Cannot mkdir"),
         };
         if existing
             && self.policy.existing == Existing::NoOverwriteDir
@@ -1240,6 +1339,9 @@ impl Extractor {
                 "directory {} changed before restoring its metadata",
                 self.display_path(&queued.path).display()
             );
+            if let Some(transaction) = &mut self.transaction {
+                transaction.record_directory(&queued.path)?;
+            }
             self.metadata(
                 file,
                 &queued.entry,
@@ -1251,7 +1353,7 @@ impl Extractor {
     }
 
     fn try_hardlink(
-        &self,
+        &mut self,
         path: &Path,
         target: &Path,
         original: Option<&Metadata>,
@@ -1269,7 +1371,13 @@ impl Extractor {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.into()),
         }
-        if let (Some(original), Destination::Confined(root)) = (original, &self.root) {
+        if let Some(transaction) = &mut self.transaction {
+            // The replaced entry stays in the transaction until it commits.
+            if let Some(original) = original {
+                transaction.save(path, original.is_dir())?;
+            }
+            transaction.publish_hardlink(target, path)?;
+        } else if let (Some(original), Destination::Confined(root)) = (original, &self.root) {
             let parent = self.root.open_dir(crate::parent_of(path))?;
             let workspace = Replacement::new(parent)?;
             root.hard_link(target, &workspace.staging, "member")?;
@@ -1297,6 +1405,11 @@ impl Extractor {
     }
 
     fn metadata(&self, file: File, entry: &Entry, restore: Restore, visible: &Path) -> Result<()> {
+        #[cfg(all(target_os = "macos", feature = "libarchive"))]
+        if let Some(metadata) = restore.macos_metadata {
+            crate::macos_metadata::unpack(&metadata, &file)
+                .context("restoring AppleDouble metadata")?;
+        }
         if let Some((uid, gid)) = restore.owner {
             let current = file.metadata()?;
             if (current.uid(), current.gid()) != (uid, gid) {
@@ -1322,7 +1435,7 @@ impl Extractor {
         }
         for name in restore.clear_xattrs {
             if let Err(error) = file.remove_xattr(&name)
-                && error.raw_os_error() != Some(libc::ENODATA)
+                && error.raw_os_error() != Some(no_xattr_error())
                 && error.kind() != io::ErrorKind::Unsupported
             {
                 return Err(error)
@@ -1341,6 +1454,11 @@ impl Extractor {
                 report(visible, mtime);
             }
         }
+        #[cfg(target_os = "macos")]
+        if let Some(flags) = restore.bsd_flags {
+            crate::macos_metadata::restore_flags(&file, flags)?;
+        }
+        #[cfg(target_os = "linux")]
         if let Some(label) = restore.selinux {
             self.set_selinux(visible, false, || {
                 file.set_xattr(selinux::XATTR_NAME, &label)
@@ -1350,10 +1468,14 @@ impl Extractor {
     }
 
     fn symlink_metadata(&self, path: &Path, entry: &Entry, restore: &Restore) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        let has_security_label = restore.selinux.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let has_security_label = false;
         // Resolve only the parent directory. Act on the directory entry itself.
         if restore.owner.is_none()
             && (!self.policy.restore_times || entry.mtime.is_none())
-            && restore.selinux.is_none()
+            && !has_security_label
         {
             return Ok(());
         }
@@ -1403,6 +1525,7 @@ impl Extractor {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
         if let Some(label) = &restore.selinux {
             // Linux lsetxattr has no parent-fd argument. Anchor its path at
             // the already resolved parent, and do not follow the final link.
@@ -1415,6 +1538,7 @@ impl Extractor {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     fn set_selinux(&self, path: &Path, is_link: bool, set: impl FnOnce() -> io::Result<()>) {
         if let Err(error) = set()
             && self.policy.report_xattr_write
@@ -1430,6 +1554,23 @@ impl Extractor {
     }
 
     pub fn finish(mut self) -> Result<()> {
+        if let Err(error) = self.finish_entries() {
+            self.rollback()
+                .with_context(|| format!("rolling back extraction after {error}"))?;
+            return Err(error);
+        }
+        if let Some(mut transaction) = self.transaction.take()
+            && let Err(error) = transaction.commit()
+        {
+            transaction
+                .abort()
+                .with_context(|| format!("rolling back extraction after {error}"))?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn finish_entries(&mut self) -> Result<()> {
         self.finish_checked_links(true)?;
         let mut unresolved = HashSet::with_capacity(self.links.len());
         for link in &self.links {
@@ -1487,6 +1628,13 @@ impl Extractor {
         }
         Ok(())
     }
+}
+
+fn transaction_io(error: Error) -> io::Error {
+    error
+        .into_anyhow()
+        .downcast::<io::Error>()
+        .unwrap_or_else(io::Error::other)
 }
 
 pub(crate) fn open_comparison_file(root: &Dir, path: &Path) -> io::Result<File> {
@@ -1570,6 +1718,100 @@ mod tests {
         extractor.finish().unwrap();
         assert_eq!(fs::read(root.path().join("target")).unwrap(), b"new");
         assert_eq!(fs::read(root.path().join("alias")).unwrap(), b"old");
+    }
+
+    #[test]
+    fn a_transaction_replaces_files_with_hardlinks_and_can_undo_it() {
+        for (forward, commit) in [(false, true), (false, false), (true, true), (true, false)] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("out");
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join("target"), b"old target").unwrap();
+            fs::write(root.join("alias"), b"old alias").unwrap();
+            let file = Entry {
+                path: "target".into(),
+                kind: Kind::File,
+                size: 3,
+                mode: 0o644,
+                mtime: None,
+            };
+            let link = Entry {
+                path: "alias".into(),
+                kind: Kind::Hardlink(file.path.clone()),
+                size: 0,
+                mode: 0o644,
+                mtime: None,
+            };
+            let mut extractor = Extractor::transactional(&root, true, 0).unwrap();
+            if forward {
+                extractor.entry(&link, &mut io::empty()).unwrap();
+            }
+            extractor.entry(&file, &mut &b"new"[..]).unwrap();
+            if !forward {
+                extractor.entry(&link, &mut io::empty()).unwrap();
+            }
+            if commit {
+                extractor.finish().unwrap();
+                assert_eq!(fs::read(root.join("target")).unwrap(), b"new");
+                assert_eq!(fs::read(root.join("alias")).unwrap(), b"new");
+                assert_eq!(
+                    fs::metadata(root.join("target")).unwrap().ino(),
+                    fs::metadata(root.join("alias")).unwrap().ino()
+                );
+            } else {
+                extractor.rollback().unwrap();
+                assert_eq!(fs::read(root.join("target")).unwrap(), b"old target");
+                assert_eq!(fs::read(root.join("alias")).unwrap(), b"old alias");
+            }
+            assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn transactional_write_errors_restore_the_replaced_file() {
+        struct InterruptedWrite(i32);
+
+        impl Read for InterruptedWrite {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::from_raw_os_error(self.0))
+            }
+        }
+
+        impl EntryContent for InterruptedWrite {
+            fn write_to(&mut self, output: &mut crate::entry::FileOutput<'_>) -> io::Result<u64> {
+                use std::io::Write;
+                output.write_all(b"ne")?;
+                Err(io::Error::from_raw_os_error(self.0))
+            }
+        }
+
+        for errno in [libc::ENOSPC, libc::EIO] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("out");
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join("second"), b"old").unwrap();
+            let mut extractor = Extractor::transactional(&root, true, 0).unwrap();
+            let mut member = Entry {
+                path: "first".into(),
+                kind: Kind::File,
+                size: 3,
+                mode: 0o644,
+                mtime: None,
+            };
+            extractor.entry(&member, &mut b"new".as_slice()).unwrap();
+            member.path = "second".into();
+            let error = extractor
+                .restore_entry(&member, &mut InterruptedWrite(errno), Restore::default())
+                .err()
+                .expect("fault was injected");
+            if errno == libc::ENOSPC {
+                assert_eq!(error.kind(), &ErrorKind::NoSpace);
+            }
+            extractor.rollback().unwrap();
+            assert!(!root.join("first").exists());
+            assert_eq!(fs::read(root.join("second")).unwrap(), b"old");
+            assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+        }
     }
 
     fn directory(path: &str, inode: u64) -> DirectoryRestore {

@@ -56,6 +56,8 @@ pub const ERROR: u8 = 0x95;
 pub const MAX_READ: u64 = 4 << 20;
 /// The most a request frame may hold (a path is at most 4 KiB).
 pub const MAX_REQUEST: u32 = 64 << 10;
+/// The most a reply frame may hold: well over [`BATCH_BYTES`] and an entry, or [`DATA_CHUNK`].
+pub const MAX_REPLY: u32 = 8 << 20;
 /// Entries per [`ENTRIES`] frame, and the bytes after which a frame is sent early.
 pub const BATCH: usize = 512;
 pub const BATCH_BYTES: usize = 256 << 10;

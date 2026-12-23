@@ -189,6 +189,20 @@ fn remove(path: &Path, name: &[u8]) -> io::Result<()> {
     }
 }
 
+/// Take every extended attribute off a cloned file. One that the system keeps for itself
+/// (`com.apple.provenance`) stays, as on any new file.
+#[cfg(target_os = "macos")]
+pub(crate) fn clear(path: &Path) -> io::Result<()> {
+    for name in list(path)? {
+        if let Err(error) = remove(path, &name) {
+            if name != b"com.apple.provenance" {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn am_root() -> bool {
     unsafe { geteuid() == 0 }
 }
