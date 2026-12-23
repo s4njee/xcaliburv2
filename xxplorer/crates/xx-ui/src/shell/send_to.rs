@@ -190,6 +190,7 @@ mod tests {
             image: false,
             media: xx_sys::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: None,
         };
         let desktop = home.join("Desktop");
@@ -200,7 +201,10 @@ mod tests {
                 cx,
             );
             cx.set_global(crate::Views(xx_core::ViewStore::default()));
-            cx.set_global(crate::volumes::Volumes { list: vec![volume] });
+            cx.set_global(crate::volumes::Volumes {
+                list: vec![volume],
+                ..Default::default()
+            });
             cx.set_global(crate::send_to::SendTo {
                 devices: vec![Device {
                     id: "phone_1".into(),

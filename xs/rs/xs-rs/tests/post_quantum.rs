@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    PathBuf::from(env!("CARGO_BIN_EXE_xs"))
 }
 
 fn fakessh() -> PathBuf {
@@ -26,7 +26,7 @@ struct Lab {
 impl Lab {
     fn new(tag: &str) -> Lab {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("xs-rs-pq-{tag}-{}-{nanos}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("xs-pq-{tag}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(root.join("src/d")).unwrap();
         fs::create_dir_all(root.join("bin")).unwrap();
         fs::write(root.join("src/d/file"), "contents").unwrap();

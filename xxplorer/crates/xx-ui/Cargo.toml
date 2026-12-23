@@ -30,7 +30,7 @@ image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi
 async-channel.workspace = true
 tracing.workspace = true
 gpui.workspace = true
-mkit = { workspace = true, features = ["segmented-control", "search-field", "breadcrumbs", "context-menu", "data-table", "sidebar", "tooltip", "key-hint", "text-field", "split-pane", "button", "progress", "dialog", "checkbox", "select", "inline-alert", "tabs", "form-layout", "switch", "slider"] }
+mkit = { workspace = true, features = ["segmented-control", "search-field", "breadcrumbs", "context-menu", "data-table", "sidebar", "tooltip", "key-hint", "text-field", "split-pane", "button", "progress", "dialog", "checkbox", "select", "inline-alert", "tabs", "form-layout", "switch", "slider", "combobox", "link"] }
 anyhow.workspace = true
 url.workspace = true
 unicode-segmentation.workspace = true

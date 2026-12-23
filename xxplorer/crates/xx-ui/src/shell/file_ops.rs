@@ -272,6 +272,7 @@ impl Shell {
                 Ok(Ok(selection)) if selection.cut || move_items => {
                     this.move_files(selection.paths, destination, window, cx)
                 }
+                Ok(Ok(_)) if this.held_by_draft("Pasting a copy", cx) => {}
                 Ok(Ok(selection)) => {
                     crate::operations::enqueue(selection.paths, destination, Transfer::Copy, cx)
                 }
@@ -315,7 +316,7 @@ impl Shell {
             let _ = this.update_in(cx, |this, window, cx| match made {
                 Ok(file) if this.location == here => {
                     this.load(here, vec![file.clone()], cx);
-                    this.rename_when_listed(file, window, cx);
+                    this.rename_when_listed(file, Vec::new(), window, cx);
                 }
                 Ok(_) => {}
                 Err(error) => this.status_notice(format!("Couldn't paste · {error:#}"), cx),
@@ -324,9 +325,15 @@ impl Shell {
         .detach();
     }
 
-    /// Start renaming `file` once the folder's listing shows it (UI-30); give up after a few
-    /// seconds, or if you went elsewhere meanwhile.
-    fn rename_when_listed(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// Start renaming `file` once the folder's listing shows it (UI-30), and no longer shows
+    /// `gone` (moved into it); give up after a few seconds, or if you went elsewhere meanwhile.
+    pub(super) fn rename_when_listed(
+        &mut self,
+        file: PathBuf,
+        gone: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let here = self.location.clone();
         cx.spawn_in(window, async move |this, cx| {
             for _ in 0..100 {
@@ -334,10 +341,15 @@ impl Shell {
                     if this.location != here || this.renaming.is_some() {
                         return true;
                     }
-                    if this.listing.loading || this.listing.index_of(&file).is_none() {
+                    if this.listing.loading
+                        || this.listing.index_of(&file).is_none()
+                        || gone
+                            .iter()
+                            .any(|path| this.listing.index_of(path).is_some())
+                    {
                         return false;
                     }
-                    this.begin_inline_rename(file.clone(), window, cx);
+                    this.start_rename(file.clone(), window, cx);
                     true
                 });
                 if done.unwrap_or(true) {
@@ -591,7 +603,19 @@ impl Shell {
         }
         let keys = window.modifiers();
         if makes_alias(keys) {
-            self.make_aliases(paths, destination, cx);
+            if !self.held_by_draft("Making an alias", cx) {
+                self.make_aliases(paths, destination, cx);
+            }
+            return;
+        }
+        // As the drop hint says: a folder can't go into itself, and items dropped where they
+        // already are stay (a crumb of their own folder, or the view they came from), unless
+        // copied or linked there.
+        if paths.iter().any(|p| destination.starts_with(p)) {
+            self.status_notice("Can't move a folder into itself".into(), cx);
+            return;
+        }
+        if !external && !keys.control && paths.iter().all(|p| p.parent() == Some(&destination)) {
             return;
         }
         let operation = match (keys.control, keys.shift) {
@@ -606,7 +630,7 @@ impl Shell {
         if let Some(operation) = operation {
             if operation == Transfer::Move {
                 self.move_files(paths, destination, window, cx);
-            } else {
+            } else if !self.held_by_draft("Copying and linking", cx) {
                 crate::operations::enqueue(paths, destination, operation, cx);
             }
             return;

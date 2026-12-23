@@ -913,6 +913,32 @@ permissions again.
   filters, subtitles, frame-rate change, audio choices or exact sizes; H.265 no smaller than 1080
   lines, H.264 no smaller than 480; ProRes at the source's size.
 
+**MAC-H as built (2026-12-16)**: H2 to H5 and H9 built, H7 as a Service; H1, H8 and H10 not started.
+- H4 and H3: `xx-sys/src/activity.rs`; `xx-ui/src/operations/system.rs` follows the job cards.
+  Check with `cargo test -p xx-sys --lib activity` (reads `pmset -g assertions`) and
+  `cargo run -p xx-sys --example file_progress` (another process's download seen in a folder).
+  Foundation hands a subscriber a stand-in whose `fileURL` is empty: the URL is in `userInfo`,
+  and a folder must be subscribed with a directory URL. Its paths may say `/var` for
+  `/private/var`, so rows match by name inside the folder shown. Foundation has no "moving" kind:
+  moves report as copies, as Finder's do.
+- H5: `xx-sys/src/quit.rs` adds `applicationShouldTerminate:` to GPUI's app delegate, which has
+  none; `xx-ui/src/quit.rs` asks. Paused jobs don't hold up quitting.
+- H2: `xx-sys/src/user_notifications.rs` and `xx-ui/src/notices.rs`. Notices with the same
+  buttons share a category. Undo after the card is gone makes a new card from the journal.
+- H9: `xx-sys/src/cli_tools.rs`, `xx-ui/src/cli_tools.rs`; `cargo test -p xx-sys --lib cli_tools`.
+- H7: `xx-sys/src/open_service.rs` and `NSServices` in `bundle-macos.sh`.
+- Not tried: a notice on screen (the first asks permission), the Dock drawing, logging out
+  during a copy, the menu items and the Service from Finder.
+- H1 needs `NSFileViewer` set for the whole account to try, which changes the default app.
+
+**MAC-P2, P3 and P7 as built (2026-12-16)**: P7 is `scripts/install-macos.sh`; P3 is the
+Info.plist in `bundle-macos.sh`; P2 is `Kind::Protected` in `xx-core/src/problem.rs`, the retry in
+`xx-ui/src/shell/problems.rs` and the card in `xx-ui/src/welcome.rs`. Check with
+`cargo test -p xx-core --lib problem` on a Mac, which compares the access check with listing
+`~/.Trash` and classifies the real refusal of `~/Library/Mail`.
+- Not tried: the prompts themselves (that would mean resetting the account's permissions), the
+  bar and card on screen, and a folder opening once access is turned on.
+
 ### T — Tests, CI and speed
 
 | ID | Pri | Size | Story | Done when |

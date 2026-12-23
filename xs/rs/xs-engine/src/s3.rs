@@ -123,7 +123,7 @@ impl Client {
             .timeout_per_read(Some(Duration::from_secs(30)))
             .timeout_per_write(Some(Duration::from_secs(30)))
             .max_idle_connections_per_host(64)
-            .user_agent("xs-rs")
+            .user_agent("xs")
             .build();
         let agent: ureq::Agent = config.into();
         let mut client = match endpoint {

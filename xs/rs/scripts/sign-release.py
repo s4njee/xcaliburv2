@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create the xs-rs manifest and detached release signatures on the signing machine."""
+"""Create the xs manifest and detached release signatures on the signing machine."""
 
 import argparse
 import hashlib
@@ -42,7 +42,7 @@ def sign(directory, version, public_keys, private_keys):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path, help='directory with the three release binaries')
-    parser.add_argument('--version', required=True, help='xs-rs version printed by those builds')
+    parser.add_argument('--version', required=True, help='xs version printed by those builds')
     parser.add_argument('--public-keys', required=True, type=Path, help='directory embedded when building the binaries')
     parser.add_argument('--ed25519-key', required=True, type=Path, help='private signing key readable by OpenSSL')
     parser.add_argument('--ml-dsa-65-key', required=True, type=Path, help='private signing key readable by OpenSSL')

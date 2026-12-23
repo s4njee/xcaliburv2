@@ -11,7 +11,7 @@ fn xs_bin() -> Option<PathBuf> {
 }
 
 fn xs_rs() -> &'static str {
-    env!("CARGO_BIN_EXE_xs-rs")
+    env!("CARGO_BIN_EXE_xs")
 }
 
 fn fakessh() -> PathBuf {
@@ -21,7 +21,7 @@ fn fakessh() -> PathBuf {
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
     let unique = format!(
-        "xs-rs-filter-{tag}-{}-{}",
+        "xs-filter-{tag}-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
     );

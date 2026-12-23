@@ -27,6 +27,11 @@ struct Args {
     service: bool,
 }
 
+/// Kept whole in the binary, where another computer's `xxplorer --copied` script looks for it
+/// before running this (LAB-12): code may build a short string from instructions instead.
+#[used]
+static COPIED_MARKER: &[u8] = xx_core::copied::MARKER.as_bytes();
+
 fn parse_args() -> Args {
     let mut a = Args {
         paths: Vec::new(),
@@ -83,9 +88,19 @@ fn main() {
                 .unwrap_or_else(|_| "warn".into()),
         )
         .init();
-    // At login, from the LaunchAgent: connect the chosen servers and end, with no window
-    // (MAC-N7).
-    #[cfg(target_os = "macos")]
+    // Another computer asking, over ssh, what is copied here (LAB-12): say it and end.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--copied")) {
+        match xx_sys::copied::here() {
+            Ok(copied) => println!("{}", copied.to_json()),
+            Err(error) => {
+                eprintln!("xxplorer: {error:#}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    // At login, from the LaunchAgent or the autostart entry: connect the chosen servers and
+    // end, with no window (MAC-N7, N15).
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(xx_sys::login_servers::ARGUMENT))
     {

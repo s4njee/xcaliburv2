@@ -4,8 +4,10 @@ mod cloud_fetch;
 mod conversion_notice;
 mod conversion_queue;
 mod conversion_sleep;
+mod speed;
+mod system;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -30,7 +32,8 @@ use xx_ops::{
 use xx_sys::jobview::{self, JobState, Outcome, Report, Request, Tracker};
 use xx_sys::notifications::Notice;
 
-use crate::theme::palette;
+use crate::theme::{Palette, palette};
+use crate::widgets::{icon, tip};
 
 pub(crate) use cloud_fetch::CloudAction;
 
@@ -78,6 +81,10 @@ pub(crate) fn init(cx: &mut App) {
             templates: Vec::new(),
             conflict: None,
             conversions: conversion_queue::Scheduler::default(),
+            system: system::System::default(),
+            expanded: BTreeSet::new(),
+            expand_new: false,
+            reopen: BTreeMap::new(),
         };
         operations.open_conversion_queue(cx);
         operations
@@ -90,6 +97,25 @@ const FINISHED_CARD: std::time::Duration = std::time::Duration::from_secs(8);
 
 pub(crate) fn view(cx: &App) -> Option<Entity<Operations>> {
     cx.try_global::<JobUi>().map(|ui| ui.0.clone())
+}
+
+/// Undo the job a notice was about (MAC-H2).
+#[cfg(target_os = "macos")]
+pub(crate) fn undo_from_notice(undo: crate::notices::Undo, cx: &mut App) {
+    if let Some(ui) = view(cx) {
+        ui.update(cx, |ui, cx| ui.undo_noticed(undo, cx));
+    }
+}
+
+/// How many jobs are running or paused (MAC-H5).
+pub(crate) fn running_jobs(cx: &App) -> usize {
+    view(cx).map_or(0, |ui| {
+        ui.read(cx)
+            .jobs
+            .values()
+            .filter(|card| matches!(card.state, State::Running { .. }))
+            .count()
+    })
 }
 
 /// How many running jobs read from or write to something inside `root` (a share about to be
@@ -239,7 +265,23 @@ pub(crate) struct ExtractRequest {
 
 /// Start an extraction as a journaled job with an operations card; returns its control, so
 /// a dialog can pause or cancel it.
-pub(crate) fn enqueue_extract(request: ExtractRequest, cx: &mut App) -> Option<JobControl> {
+/// EXT-JOBS: clicking job `id`'s card calls `reopen`.
+pub(crate) fn set_reopen(id: usize, reopen: Reopen, cx: &mut App) {
+    if let Some(ui) = view(cx) {
+        ui.update(cx, |ui, cx| {
+            if ui.jobs.contains_key(&id) {
+                ui.reopen.insert(id, reopen);
+                cx.notify();
+            }
+        });
+    }
+}
+
+/// Queue an extraction; its card's id and its control, for the Extract dialog.
+pub(crate) fn enqueue_extract(
+    request: ExtractRequest,
+    cx: &mut App,
+) -> Option<(usize, JobControl)> {
     let ui = view(cx)?;
     Some(ui.update(cx, |ui, cx| {
         let control = JobControl::default();
@@ -274,7 +316,7 @@ pub(crate) fn enqueue_extract(request: ExtractRequest, cx: &mut App) -> Option<J
             control.clone(),
             cx,
         );
-        control
+        (id, control)
     }))
 }
 
@@ -424,7 +466,7 @@ impl Card {
 }
 
 #[derive(Clone, Copy)]
-enum CardOperation {
+pub(crate) enum CardOperation {
     Transfer(Transfer),
     Archive(&'static str),
     Convert,
@@ -445,7 +487,8 @@ enum State {
         control: JobControl,
         paused: bool,
         status: String,
-        progress: TransferProgress,
+        /// Boxed: with its speed history (V22) it is most of the card.
+        progress: Box<TransferProgress>,
         /// Plasma's tray entry for the job (B5); set once the worker thread is up.
         tracker: Option<Tracker>,
         /// Published outputs from a successful conversion, in source selection order.
@@ -469,6 +512,14 @@ struct TransferProgress {
     samples: VecDeque<(Instant, u64)>,
     /// Bytes per second over the last few seconds, once there is enough to measure.
     speed: Option<u64>,
+    /// The speed over the job's whole life, for the details' graph (V22).
+    history: speed::History,
+    /// The file being worked on, where the job says: from the copied item's name down.
+    current: Option<String>,
+    /// Every file and folder inside the items, as the job's plan counted them, and how many
+    /// the copy has reached. Zero when the job never said (a job picked up again).
+    planned_entries: u64,
+    entered: u64,
 }
 
 impl TransferProgress {
@@ -476,6 +527,7 @@ impl TransferProgress {
         self.current_bytes = bytes;
         let done = self.finished_bytes.saturating_add(bytes);
         self.planned_bytes = self.planned_bytes.max(done);
+        self.history.record(now, done);
         if self
             .samples
             .back()
@@ -516,6 +568,30 @@ impl TransferProgress {
             .saturating_add(bytes.max(self.current_bytes));
         self.current_bytes = 0;
         self.resolved = resolved;
+    }
+
+    /// What is left, for a card's details (V22): "1,204 items and 3.2 GB left", with whichever
+    /// of the two the job counts.
+    fn left(&self) -> Option<String> {
+        // What is inside the items where the plan counted it, else the items themselves.
+        let items = if self.planned_entries > 0 {
+            Some(self.planned_entries.saturating_sub(self.entered) as usize)
+        } else {
+            (self.items > 0).then(|| self.items.saturating_sub(self.resolved))
+        };
+        let bytes = self.bytes().map(|(done, planned)| planned - done);
+        let count = |n: usize| match n {
+            1 => "1 item".to_owned(),
+            n => format!("{} items", xx_core::entry::format_count(n as u64)),
+        };
+        match (items, bytes) {
+            (Some(items), Some(bytes)) => {
+                Some(format!("{} and {} left", count(items), format_size(bytes)))
+            }
+            (Some(items), None) => Some(format!("{} left", count(items))),
+            (None, Some(bytes)) => Some(format!("{} left", format_size(bytes))),
+            (None, None) => None,
+        }
     }
 
     fn bytes(&self) -> Option<(u64, u64)> {
@@ -622,6 +698,15 @@ enum Message {
     Opened(PathBuf),
     Merge(MergeRequest),
     Progress(JobProgress),
+    /// Where a transfer's walk is (V22), as running totals: the worker counts every entry,
+    /// while only some of its progress events are passed on.
+    Walked {
+        /// Entries the plan counted, and how many the copy has reached.
+        planned: u64,
+        entered: u64,
+        /// The file reached last, from the copied item's name down.
+        current: Option<String>,
+    },
     /// Downloading before the job itself. None: everything is here.
     Cloud(Option<xx_sys::downloads::Progress>),
     ArchiveProgress(archive::Progress),
@@ -644,7 +729,19 @@ pub(crate) struct Operations {
     templates: Vec<PathBuf>,
     conflict: Option<ConflictPrompt>,
     conversions: conversion_queue::Scheduler,
+    /// The Mac's Dock, sleep and Finder progress for running jobs (MAC-H3, H4).
+    system: system::System,
+    /// The cards showing their details (V22), and whether a new job's card starts that way:
+    /// as the user last left one, until xxplorer quits.
+    expanded: BTreeSet<usize>,
+    expand_new: bool,
+    /// EXT-JOBS: what clicking a card does to show its job's dialog again; it holds the dialog,
+    /// so the dialog's console keeps up while it is closed. Dropped with the card.
+    reopen: BTreeMap<usize, Reopen>,
 }
+
+/// Shows a job's dialog again, in the window the card was clicked in.
+pub(crate) type Reopen = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub(crate) struct ConflictDialogChanged(pub WindowId);
 impl EventEmitter<ConflictDialogChanged> for Operations {}
@@ -661,7 +758,19 @@ impl Operations {
         let id = self.next_id;
         self.next_id += 1;
         self.jobs.insert(id, card);
+        if self.expand_new {
+            self.expanded.insert(id);
+        }
         id
+    }
+
+    /// Show or hide a card's details (V22); the next job's card starts the same way.
+    fn toggle_details(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.expand_new = !self.expanded.remove(&id);
+        if self.expand_new {
+            self.expanded.insert(id);
+        }
+        cx.notify();
     }
 
     fn recover(&mut self, job: PendingJob) {
@@ -1303,6 +1412,8 @@ impl Operations {
         // A transfer that finished cleanly: its card offers Undo and goes away by itself.
         let mut finished_cleanly = false;
         let mut leaves = false;
+        #[cfg(target_os = "macos")]
+        let mut mac_notice = None;
         let Some(card) = self.jobs.get_mut(&id) else {
             return;
         };
@@ -1351,6 +1462,8 @@ impl Operations {
                         meter.resolved = resolved;
                         "Starting transfer".into()
                     }
+                    // The worker counts these and sends `Walked`.
+                    JobProgress::Entering { .. } => return,
                     JobProgress::Copying { index, bytes } => {
                         let label = format!("Transferring item {} of {}", index + 1, meter.items);
                         if meter.planned_bytes > 0 {
@@ -1371,6 +1484,20 @@ impl Operations {
                     }
                 };
             }
+            Message::Walked {
+                planned,
+                entered,
+                current,
+            } => {
+                let State::Running { progress, .. } = &mut card.state else {
+                    return;
+                };
+                progress.planned_entries = planned;
+                progress.entered = entered;
+                if current.is_some() {
+                    progress.current = current;
+                }
+            }
             Message::Cloud(progress) => {
                 let State::Running {
                     status,
@@ -1383,7 +1510,7 @@ impl Operations {
                 *status = match &progress {
                     Some(progress) => cloud_fetch::text(progress, meter),
                     None => {
-                        *meter = TransferProgress::default();
+                        **meter = TransferProgress::default();
                         "Everything is downloaded".into()
                     }
                 };
@@ -1419,10 +1546,14 @@ impl Operations {
                             progress.copying(packed, Instant::now())
                         )
                     }
-                    // Per-member lines and notes are for the Extract dialog's console.
-                    archive::Progress::Member { .. }
-                    | archive::Progress::Note(_)
-                    | archive::Progress::NeedsPassword { .. } => return,
+                    // Per-member lines are for the Extract dialog's console and the details.
+                    archive::Progress::Member { path, .. } => {
+                        let name = path.to_string_lossy().replace(['\n', '\r'], " ");
+                        progress.current = Some(name);
+                        return;
+                    }
+                    // Notes are for the Extract dialog's console.
+                    archive::Progress::Note(_) | archive::Progress::NeedsPassword { .. } => return,
                     archive::Progress::Published { name } => {
                         format!("Published as {}", name.to_string_lossy())
                     }
@@ -1709,6 +1840,21 @@ impl Operations {
                     };
                     conversion_notice::finish(&outcome, status, &card.destination, outputs, cx);
                 }
+                // A Mac has no Plasma tray: the notification centre says it (MAC-H2).
+                #[cfg(target_os = "macos")]
+                if !is_conversion && outcome != Outcome::Cancelled && cx.active_window().is_none() {
+                    mac_notice = Some((
+                        finished_notice(card, &outcome),
+                        written_items(card),
+                        (outcome == Outcome::Done && card.journal.is_some()).then(|| {
+                            (
+                                card.journal.clone(),
+                                card.operation,
+                                card.destination.clone(),
+                            )
+                        }),
+                    ));
+                }
                 if let Some(tracker) = tracker {
                     // Conversion notices have actions, even when Plasma also has a progress view.
                     // Other file operations keep the existing unfocused fallback.
@@ -1722,6 +1868,20 @@ impl Operations {
         }
         if finished_cleanly {
             self.undoable = Some(id);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some((notice, reveal, undo)) = mac_notice {
+            let undo =
+                undo.filter(|_| finished_cleanly)
+                    .and_then(|(journal, operation, destination)| {
+                        Some(crate::notices::Undo {
+                            job: id,
+                            journal: journal?,
+                            operation,
+                            destination,
+                        })
+                    });
+            crate::notices::post(notice, reveal, undo, cx);
         }
         if finished_cleanly || leaves {
             self.dismiss_later(id, cx);
@@ -1758,6 +1918,30 @@ impl Operations {
         .detach();
     }
 
+    /// Undo from a notice (MAC-H2): the job's card, or a new one if it was cleared meanwhile.
+    #[cfg(target_os = "macos")]
+    fn undo_noticed(&mut self, undo: crate::notices::Undo, cx: &mut Context<Self>) {
+        let id = if self
+            .jobs
+            .get(&undo.job)
+            .is_some_and(|c| c.journal.as_ref() == Some(&undo.journal))
+        {
+            undo.job
+        } else {
+            self.insert(Card {
+                operation: undo.operation,
+                destination: undo.destination,
+                sources: Vec::new(),
+                journal: Some(undo.journal),
+                state: State::Complete(String::new()),
+                cleanup: None,
+                merged: 0,
+                dialog: false,
+            })
+        };
+        self.undo_card(id, cx);
+    }
+
     /// The finished card's Undo: undo that job, only if nothing newer was done since.
     fn undo_card(&mut self, id: usize, cx: &mut Context<Self>) {
         let Some(journal) = self.jobs.get(&id).and_then(|c| c.journal.clone()) else {
@@ -1789,7 +1973,8 @@ impl Operations {
     }
 
     /// Send the job's state to its tray entry.
-    fn report(&self, id: usize) {
+    fn report(&mut self, id: usize) {
+        self.system.sync(&self.jobs);
         if let Some(card) = self.jobs.get(&id)
             && let State::Running {
                 tracker: Some(tracker),
@@ -1889,6 +2074,20 @@ fn job_state(card: &Card) -> Option<JobState> {
     })
 }
 
+/// The items a finished copy or move wrote, to select in Show; the destination otherwise.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn written_items(card: &Card) -> Vec<PathBuf> {
+    match card.operation {
+        CardOperation::Transfer(Transfer::Copy | Transfer::Move) if !card.sources.is_empty() => {
+            card.sources
+                .iter()
+                .filter_map(|source| Some(card.destination.join(source.file_name()?)))
+                .collect()
+        }
+        _ => vec![card.destination.clone()],
+    }
+}
+
 fn finished_notice(card: &Card, outcome: &Outcome) -> Notice {
     let place = card.destination.display().to_string();
     match (outcome, &card.state) {
@@ -1926,7 +2125,7 @@ fn running(control: JobControl) -> State {
         control,
         paused: false,
         status: "Preparing…".into(),
-        progress: TransferProgress::default(),
+        progress: Box::default(),
         tracker: None,
         converted: Vec::new(),
     }
@@ -2026,14 +2225,38 @@ fn run(
     tx: &async_channel::Sender<Message>,
 ) -> anyhow::Result<Option<JobOutcome>> {
     let mut last = None::<Instant>;
+    // V22: every entry the plan counts and the copy reaches is counted here, since most
+    // events are not passed on; the totals go with the events that are.
+    let (mut planned, mut entered, mut current) = (0_u64, 0_u64, None::<PathBuf>);
     let mut report = |event: JobProgress| {
         control.check()?;
+        match event {
+            JobProgress::Entering { path, file, .. } => {
+                entered += 1;
+                if file {
+                    current = Some(path);
+                }
+                return Ok(());
+            }
+            JobProgress::Planning { entries, .. } => planned = entries,
+            _ => {}
+        }
         let now = Instant::now();
         let force = matches!(
             event,
             JobProgress::Started { .. } | JobProgress::FinishedItem { .. }
         );
         if force || last.is_none_or(|last| now.duration_since(last) >= Duration::from_millis(75)) {
+            if planned > 0 || entered > 0 {
+                let _ = tx.try_send(Message::Walked {
+                    planned,
+                    entered,
+                    // Shown text only; a line break in a name would break the line.
+                    current: current
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().replace(['\n', '\r'], " ")),
+                });
+            }
             let _ = tx.try_send(Message::Progress(event));
             last = Some(now);
         }
@@ -2052,7 +2275,7 @@ fn run(
         Work::Xs(plan) => {
             use xx_sys::network::xs::copy;
             let program =
-                copy::program().ok_or_else(|| anyhow::anyhow!("xs-rs isn't installed here"))?;
+                copy::program().ok_or_else(|| anyhow::anyhow!("xs isn't installed here"))?;
             let copied = copy::run(&plan, &program, &|| control.is_cancelled(), &mut |now| {
                 let _ = tx.try_send(Message::XsProgress(now));
             })?;
@@ -2470,6 +2693,92 @@ fn button(
         .on_click(action)
 }
 
+/// A running card's details (V22): the speed over the job's life as a graph in the theme's
+/// accent, then the speeds, the file being worked on, and what is left.
+fn details_panel(id: usize, progress: &TransferProgress, paused: bool, p: Palette) -> gpui::Div {
+    const WIDTH: f32 = 240.;
+    const HEIGHT: f32 = 36.;
+    let speeds = progress.history.speeds();
+    let top = speeds.iter().copied().fold(0., f64::max);
+    let per_second = |speed: u64| format!("{}/s", format_size(speed));
+    let mut rates = Vec::new();
+    if let Some(now) = progress.speed.filter(|_| !paused) {
+        rates.push(format!("{} now", per_second(now)));
+    }
+    if let Some(peak) = progress.history.peak() {
+        rates.push(format!("peak {}", per_second(peak)));
+    }
+    if let Some(average) = progress.history.average() {
+        rates.push(format!("average {}", per_second(average)));
+    }
+    let line = |text: String| {
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .child(text)
+    };
+    let lines: Vec<gpui::Div> = [
+        (!rates.is_empty()).then(|| rates.join(" · ")),
+        progress.current.clone(),
+        progress.left(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(line)
+    .collect();
+    let graph = div()
+        .id(("operation-speed", id))
+        .role(Role::Image)
+        .aria_label(match progress.history.peak() {
+            Some(peak) => format!("Speed over the job so far, peak {}", per_second(peak)),
+            None => "Speed over the job so far".to_owned(),
+        })
+        .flex_none()
+        .w(px(WIDTH))
+        .h(px(HEIGHT))
+        .rounded(p.corner(4.))
+        .bg(p.background)
+        .border_1()
+        .border_color(p.subtle_border)
+        .overflow_hidden()
+        .flex()
+        .items_end()
+        .children(speeds.iter().map(|&speed| {
+            // A bar for anything moved at all, so a slow stretch isn't drawn as a stall.
+            let height = if speed > 0. && top > 0. {
+                ((speed / top) as f32 * (HEIGHT - 4.)).max(1.)
+            } else {
+                0.
+            };
+            // The bars share the width: the graph is the job so far, however young it is.
+            div().flex_1().h(px(height)).bg(p.accent)
+        }));
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .pl(px(36.))
+        .pr(px(12.))
+        .pb(px(6.))
+        .text_size(px(12.))
+        .text_color(p.text_muted)
+        .when(!progress.history.is_empty(), |d| d.child(graph))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .when(lines.is_empty(), |d| {
+                    d.child("Nothing to show for this job yet")
+                })
+                .children(lines),
+        )
+}
+
 fn conflict_entry(
     label: &str,
     path: &std::path::Path,
@@ -2520,6 +2829,9 @@ fn conflict_entry(
 impl Render for Operations {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        // A card that went takes its dialog with it.
+        let jobs = &self.jobs;
+        self.reopen.retain(|id, _| jobs.contains_key(id));
         div()
             .id("file-operations")
             .max_h(px(244.))
@@ -2754,21 +3066,63 @@ impl Render for Operations {
                                     )),
                             ),
                         };
-                        div()
-                            .id(("operation", id))
-                            .role(Role::Status)
-                            .aria_label(format!("{} · {}", card.destination.display(), status))
+                        // V22: a running job's card opens to its details.
+                        let expanded = self.expanded.contains(&id);
+                        let running = match &card.state {
+                            State::Running {
+                                progress, paused, ..
+                            } => Some((progress, *paused)),
+                            _ => None,
+                        };
+                        let toggle = running.is_some().then(|| {
+                            let label = if expanded {
+                                "Hide details"
+                            } else {
+                                "Show details"
+                            };
+                            tip(
+                                label,
+                                div()
+                                    .id(("operation-details", id))
+                                    .role(Role::Button)
+                                    .aria_label(label)
+                                    .flex_none()
+                                    .size(px(20.))
+                                    .rounded(p.corner(4.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_details(id, cx)
+                                    }))
+                                    .child(icon(
+                                        if expanded {
+                                            "chevron-down"
+                                        } else {
+                                            "chevron-right"
+                                        },
+                                        14.,
+                                        p.text_muted,
+                                    )),
+                            )
+                        });
+                        let details = running
+                            .filter(|_| expanded)
+                            .map(|(progress, paused)| details_panel(id, progress, paused, p));
+                        let row = div()
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap(px(8.))
-                            .px(px(12.))
+                            .pl(px(if toggle.is_some() { 8. } else { 12. }))
+                            .pr(px(12.))
                             .py(px(4.))
-                            .bg(p.pane)
-                            .border_t_1()
-                            .border_color(p.border)
-                            .child(
-                                div()
+                            .children(toggle)
+                            .child({
+                                let text = div()
+                                    .id(("operation-status", id))
                                     .flex_1()
                                     .min_w_0()
                                     .text_size(px(12.))
@@ -2776,9 +3130,33 @@ impl Render for Operations {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .child(status),
-                            )
-                            .child(controls.flex_none())
+                                    .child(status.clone());
+                                // EXT-JOBS: an extraction's card opens its dialog again.
+                                match self.reopen.get(&id).cloned() {
+                                    Some(reopen) => tip(
+                                        "Show the Extract dialog",
+                                        text.role(Role::Button)
+                                            .aria_label(format!(
+                                                "{status}. Show the Extract dialog"
+                                            ))
+                                            .cursor_pointer()
+                                            .hover(|s| s.text_color(p.text).underline())
+                                            .on_click(move |_, window, cx| reopen(window, cx)),
+                                    )
+                                    .into_any_element(),
+                                    None => text.into_any_element(),
+                                }
+                            })
+                            .child(controls.flex_none());
+                        div()
+                            .id(("operation", id))
+                            .role(Role::Status)
+                            .aria_label(format!("{} · {}", card.destination.display(), status))
+                            .bg(p.pane)
+                            .border_t_1()
+                            .border_color(p.border)
+                            .child(row)
+                            .children(details)
                     })
                     .collect::<Vec<_>>(),
             )
@@ -2828,6 +3206,10 @@ mod tests {
                 templates: Vec::new(),
                 conflict: None,
                 conversions: conversion_queue::Scheduler::default(),
+                system: system::System::default(),
+                expanded: BTreeSet::new(),
+                expand_new: false,
+                reopen: BTreeMap::new(),
             });
             cx.set_global(JobUi(operations));
         });
@@ -2878,5 +3260,56 @@ mod tests {
             vec![renamed.clone()]
         );
         flag("nouchg", &renamed);
+    }
+}
+
+#[cfg(test)]
+mod details_tests {
+    use super::*;
+
+    /// V22: what a card's details say is left, with whichever counts the job has.
+    #[test]
+    fn what_is_left_names_items_and_bytes() {
+        let mut progress = TransferProgress::default();
+        assert_eq!(progress.left(), None, "nothing is counted yet");
+        progress.items = 1500;
+        progress.resolved = 296;
+        assert_eq!(progress.left().as_deref(), Some("1,204 items left"));
+        // What is inside counts, where the job's plan said how much that is.
+        progress.planned_entries = 90_000;
+        progress.entered = 12_345;
+        assert_eq!(progress.left().as_deref(), Some("77,655 items left"));
+        progress.planned_entries = 0;
+        progress.planned_bytes = 5_000_000_000;
+        progress.finished_bytes = 1_500_000_000;
+        progress.current_bytes = 300_000_000;
+        if cfg!(not(target_os = "macos")) {
+            assert_eq!(
+                progress.left().as_deref(),
+                Some("1,204 items and 3.2 GB left")
+            );
+        }
+        progress.resolved = 1499;
+        assert!(progress.left().unwrap().starts_with("1 item and "));
+        // An extraction counts bytes only.
+        progress.items = 0;
+        assert!(progress.left().unwrap().ends_with(" left"));
+        assert!(!progress.left().unwrap().contains("item"));
+    }
+
+    /// The graph fills from the job's progress reports, and a new phase keeps it.
+    #[test]
+    fn progress_reports_fill_the_speed_history() {
+        let start = Instant::now();
+        let mut progress = TransferProgress {
+            planned_bytes: 100_000_000,
+            ..Default::default()
+        };
+        for step in 0..=20_u64 {
+            progress.copying(step * 1_000_000, start + Duration::from_millis(step * 100));
+        }
+        assert_eq!(progress.history.peak(), Some(10_000_000));
+        assert_eq!(progress.history.average(), Some(10_000_000));
+        assert_eq!(progress.speed, Some(10_000_000));
     }
 }

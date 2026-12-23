@@ -108,7 +108,13 @@ struct Info {
     attributes: EntryAttributes,
     owner: String,
     group: String,
+    /// A server's share, when this is its root (N12), with its size and free space.
+    share: Option<(xx_sys::share_info::ShareInfo, Option<(u64, u64)>)>,
 }
+
+/// DU-LINKS: a folder's size row asked for a disk usage scan of it.
+pub(crate) struct AnalyzeRequested(pub PathBuf);
+impl gpui::EventEmitter<AnalyzeRequested> for PropertiesView {}
 
 pub(crate) struct PropertiesView {
     path: PathBuf,
@@ -387,6 +393,7 @@ impl PropertiesView {
     fn load(&mut self, cx: &mut Context<Self>) {
         let path = self.path.clone();
         let mime = cx.try_global::<crate::Desktop>().map(|d| d.mime.clone());
+        let own = super::network::own_mounts(cx);
         let task = cx.background_spawn(async move {
             let meta = std::fs::symlink_metadata(&path).map_err(|_| "Can't read the item")?;
             let attributes = EntryAttributes::from(&meta);
@@ -406,6 +413,16 @@ impl PropertiesView {
                 ));
             }
             entry.mode = attributes.mode;
+            let share = (entry.is_dir && !entry.is_symlink)
+                .then(|| {
+                    xx_sys::share_info::lookup(&path, &|at| {
+                        own.iter()
+                            .find(|(mount, _)| mount == at)
+                            .map(|(_, address)| address.clone())
+                    })
+                })
+                .flatten()
+                .map(|share| (share, xx_sys::share_info::space(&path)));
             let link_target = entry
                 .is_symlink
                 .then(|| std::fs::read_link(&path).ok())
@@ -432,6 +449,7 @@ impl PropertiesView {
                     .unwrap_or_else(|| attributes.gid.to_string()),
                 attributes,
                 entry,
+                share,
             })
         });
         cx.spawn(async move |this, cx| {
@@ -1000,6 +1018,43 @@ fn checksum_row(id: usize, label: &'static str, value: &str, p: Palette) -> impl
         )
 }
 
+/// A share's address with a button that copies it (N12). The address never has a password.
+fn address_row(address: &str, p: Palette) -> impl IntoElement {
+    let copy = address.to_owned();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(
+            div()
+                .w(px(96.))
+                .flex_none()
+                .text_size(px(13.))
+                .text_color(p.text_muted)
+                .child("Address"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_size(px(12.))
+                .font_family(crate::theme::mono())
+                .child(address.to_owned()),
+        )
+        .child(
+            Button::new("Copy")
+                .id(20)
+                .size(Size::Small)
+                .variant(Variant::Outline)
+                .aria_label(pick("Copy address", "Copy Address"))
+                .on_activate(move |_, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()))
+                }),
+        )
+}
+
 fn section(title: &'static str, p: Palette) -> impl IntoElement {
     div()
         .pt(px(8.))
@@ -1072,7 +1127,12 @@ fn ago(d: Duration) -> String {
     }
 }
 
-fn size_row(main: String, detail: Option<String>, p: Palette) -> impl IntoElement {
+fn size_row(
+    main: String,
+    detail: Option<String>,
+    analyze: Option<mkit::link::Link>,
+    p: Palette,
+) -> impl IntoElement {
     div()
         .flex()
         .gap(px(12.))
@@ -1091,7 +1151,14 @@ fn size_row(main: String, detail: Option<String>, p: Palette) -> impl IntoElemen
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(main)
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(10.))
+                        .child(main)
+                        .children(analyze),
+                )
                 .when_some(detail, |d, text| {
                     d.child(
                         div()
@@ -1104,6 +1171,24 @@ fn size_row(main: String, detail: Option<String>, p: Palette) -> impl IntoElemen
 }
 
 impl PropertiesView {
+    /// DU-LINKS: "Analyze…" beside a folder's size, for a disk usage scan of it.
+    fn analyze_link(&self, e: &Entry, cx: &Context<Self>) -> Option<mkit::link::Link> {
+        if !e.is_dir || e.is_symlink || self.paths.len() != 1 {
+            return None;
+        }
+        let this = cx.weak_entity();
+        let path = e.path.clone();
+        Some(
+            mkit::link::Link::new("Analyze…")
+                .id(7301)
+                .aria_label("Analyze disk usage")
+                .on_activate(move |_, cx| {
+                    let path = path.clone();
+                    let _ = this.update(cx, |_, cx| cx.emit(AnalyzeRequested(path)));
+                }),
+        )
+    }
+
     fn general(&self, info: &Info, p: Palette, cx: &Context<Self>) -> gpui::Div {
         let e = &info.entry;
         let kind = e
@@ -1133,7 +1218,7 @@ impl PropertiesView {
             .when_some(info.link_target.as_ref(), |d, t| {
                 d.child(row("Points to", t.display().to_string(), true, p))
             })
-            .child(size_row(size, detail, p))
+            .child(size_row(size, detail, self.analyze_link(e, cx), p))
             .when_some(info.created, |d, t| {
                 d.child(row("Created", format_modified(Some(t)), false, p))
             })
@@ -1145,6 +1230,22 @@ impl PropertiesView {
             .when_some(info.cloud.as_ref(), |d, status| {
                 d.child(row("Cloud", status.text(), false, p))
             });
+        if let Some((share, space)) = &info.share {
+            body = body.child(section("Server", p));
+            if let Some(address) = &share.address {
+                body = body.child(address_row(address, p));
+            }
+            body = body
+                .child(row("Protocol", share.protocol_text(), false, p))
+                .when_some(share.user.clone(), |d, user| {
+                    d.child(row("Connected as", user, false, p))
+                })
+                .child(row("Mounted by", share.backend.text(), false, p))
+                .when_some(*space, |d, (size, free)| {
+                    d.child(row("Capacity", format_size(size), false, p))
+                        .child(row("Available", format_size(free), false, p))
+                });
+        }
         for (label, text) in info.sharing.iter().flat_map(|sharing| sharing.rows()) {
             body = body.child(row(label, text, false, p));
         }
@@ -1409,7 +1510,7 @@ impl PropertiesView {
             .when_some(selection.location.as_ref(), |d, l| {
                 d.child(row("Location", l.display().to_string(), true, p))
             })
-            .child(size_row(size, detail, p))
+            .child(size_row(size, detail, None, p))
             .children(self.get_info_panel(p, cx))
     }
 
@@ -1783,6 +1884,7 @@ pub(super) struct PropertiesPrompt {
     pub dialog: Entity<Dialog>,
     view: Entity<PropertiesView>,
     _dismissed: Subscription,
+    _analyze: Subscription,
 }
 
 impl Shell {
@@ -1856,10 +1958,20 @@ impl Shell {
                     shell.close_properties(window, cx);
                 }
             });
+        // DU-LINKS: Analyze… closes Properties and opens the scan in a tab.
+        let analyze = cx.subscribe_in(
+            &view,
+            window,
+            |shell, _, ev: &AnalyzeRequested, window, cx| {
+                shell.close_properties(window, cx);
+                cx.emit(super::PaneEvent::AnalyzeDiskUsage(ev.0.clone()));
+            },
+        );
         self.properties = Some(PropertiesPrompt {
             dialog,
             view,
             _dismissed: dismissed,
+            _analyze: analyze,
         });
         cx.notify();
     }
@@ -1887,6 +1999,20 @@ pub(crate) fn overlay(dialog: Entity<Dialog>) -> impl IntoElement {
     div()
         .absolute()
         .inset_0()
+        .child(div().size_full().child(dialog))
+}
+
+/// The `step`th of several dialogs open at once, moved down and right of the one before so
+/// that they show as a stack, each one's title showing above the next (EXT-JOBS).
+pub(crate) fn overlay_at(dialog: Entity<Dialog>, step: usize) -> impl IntoElement {
+    let step = step.min(5) as f32;
+    let (down, right) = (px(56. * step), px(28. * step));
+    div()
+        .absolute()
+        .top(down)
+        .left(right)
+        .right(-right)
+        .bottom(-down)
         .child(div().size_full().child(dialog))
 }
 

@@ -38,6 +38,11 @@ pub enum Config {
     Delete,
     Prune,
     Output { attrs: bool, unchanged: bool, mkpath: bool, delete_before: bool },
+    /// `--max-delete=N%`, in hundredths of a percent, and whether to refuse a destination
+    /// unrelated to the source (`xs mirror`).
+    DeleteGuard { share: Option<u32>, unrelated: bool },
+    /// The client's word of `extended` feature bits.
+    Extended(u64),
 }
 
 impl Config {
@@ -57,6 +62,8 @@ impl Config {
             Self::Delete => (frame_type::DELETE_CONFIG, feature::DELETE_AFTER),
             Self::Prune => (frame_type::PRUNE_CONFIG, feature::PRUNE_EMPTY),
             Self::Output { .. } => (frame_type::OUTPUT_CONFIG, feature::DIR_OUTPUT),
+            Self::DeleteGuard { .. } => (frame_type::DELETE_GUARD_CONFIG, feature::DELETE_GUARD),
+            Self::Extended(_) => (frame_type::EXTENDED_CONFIG, feature::EXTENDED),
         }
     }
 
@@ -90,6 +97,8 @@ impl Config {
             Self::Output { attrs, unchanged, mkpath, delete_before } => {
                 e.byte(*attrs as u8).byte(*unchanged as u8).byte(*mkpath as u8).byte(*delete_before as u8)
             }
+            Self::DeleteGuard { share, unrelated } => e.var(share.map_or(0, |share| u64::from(share) + 1)).byte(*unrelated as u8),
+            Self::Extended(word) => e.var(*word),
         };
         Frame::new(self.meta().0, e.into_bytes())
     }
@@ -121,6 +130,22 @@ impl Config {
             frame_type::DELETE_CONFIG => one(payload).map(|_| Self::Delete)?,
             frame_type::PRUNE_CONFIG => one(payload).map(|_| Self::Prune)?,
             frame_type::OUTPUT_CONFIG => output(payload)?,
+            frame_type::EXTENDED_CONFIG => {
+                let mut d = Decoder::new(payload);
+                let word = d.var()?;
+                if !d.is_empty() {
+                    return Err(bad("malformed extended features"));
+                }
+                Self::Extended(word)
+            }
+            frame_type::DELETE_GUARD_CONFIG => {
+                let mut d = Decoder::new(payload);
+                let (share, flags) = (d.var()?, d.byte()?);
+                if !d.is_empty() || share > 10_001 || flags > 1 {
+                    return Err(bad("malformed deletion guard"));
+                }
+                Self::DeleteGuard { share: share.checked_sub(1).map(|share| share as u32), unrelated: flags == 1 }
+            }
             _ => return Err(bad("frame is not a configuration frame")),
         };
         if features & config.meta().1 == 0 {
@@ -311,6 +336,9 @@ mod tests {
         );
         case!(Config::Delete, 20, [1]);
         case!(Config::Prune, 21, [1]);
+        case!(Config::DeleteGuard { share: Some(1000), unrelated: false }, 73, [0xe9, 0x07, 0]);
+        case!(Config::DeleteGuard { share: None, unrelated: true }, 73, [0, 1]);
+        case!(Config::Extended(3), 74, [3]);
         case!(Config::Output { attrs: true, unchanged: false, mkpath: true, delete_before: false }, 12, [1, 0, 1, 0]);
     }
 

@@ -1058,8 +1058,8 @@ pub(crate) mod tests {
 
     #[test]
     fn blackbird_dark_matches_the_design_in_every_accent() {
-        let red = include_str!("../../../../xxtract/design/theme/blackbird-red.css");
-        let amber = include_str!("../../../../xxtract/design/theme/blackbird-amber.css");
+        let red = include_str!("../../../../apps/xxtract/design/theme/blackbird-red.css");
+        let amber = include_str!("../../../../apps/xxtract/design/theme/blackbird-amber.css");
         assert_eq!(
             Palette::new(Scheme::BlackbirdDark, Accent::Red).css_tokens(),
             design(red)
@@ -1071,7 +1071,7 @@ pub(crate) mod tests {
         // xxbackup's indigo file adds tokens of its own and a plain Plex font stack; every
         // token the others have, it has the same, but for the accent.
         let indigo = design(include_str!(
-            "../../../../xxbackup/design/theme/blackbird-indigo.css"
+            "../../../../apps/xxbackup/design/theme/blackbird-indigo.css"
         ));
         for (name, value) in Palette::new(Scheme::BlackbirdDark, Accent::Indigo).css_tokens() {
             if name != "font-native" {

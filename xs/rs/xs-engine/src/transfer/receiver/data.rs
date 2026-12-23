@@ -4,7 +4,6 @@
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::{fs::FileExt, io::AsRawFd};
@@ -27,7 +26,7 @@ use crate::xattr;
 use crate::parallel::{WriteDone, WritePool};
 
 use crate::transfer::file::{
-    add_range, contiguous, covered_from, create_temp, file_mode, is_device, finish_infile, reserve_chunk, write_error, write_whole, DestDir, InFile,
+    add_range, contiguous, covered_from, create_temp, file_mode, is_device, finish_infile, keep_partial, partial_path, reserve_chunk, write_error, write_whole, DestDir, InFile,
     Stat, TempGuard,
 };
 use crate::transfer::hardlink::HardLinks;
@@ -62,11 +61,13 @@ pub(super) fn data_job(r: &Receiving, frame: QueuedData) -> io::Result<()> {
     let data = &mut *data;
     let mut table = r.table.lock().unwrap();
     let table = &mut *table;
+    let mut writes = Vec::new();
     let bytes = {
         let mut streams = r.streams.lock().unwrap();
         let ids = r.ids.lock().unwrap();
-        process_data(&records, base, r.opts, r.features, &mut streams, &ids, &mut table.dirs, &mut data.infiles, &mut data.pool, r)?
+        process_data(&records, base, r.opts, r.features, &mut streams, &ids, &mut table.dirs, &mut data.infiles, &mut data.pool, &mut writes, r)?
     };
+    r.queue_writes(writes);
     r.progress_bytes.fetch_add(bytes, Ordering::Relaxed);
     crate::progress::stats().done_bytes.fetch_add(bytes, Ordering::Relaxed);
     let finished = drain_writes(r, &mut table.dirs, &mut data.infiles, &data.pool)?;
@@ -84,7 +85,11 @@ pub(in crate::transfer) fn decode_data(payload: Vec<u8>, features: u64) -> io::R
     let compressed = payload[0] & 1 != 0;
     let want = u64::from_le_bytes(payload[1..9].try_into().unwrap());
     let (records, base) = if compressed {
-        (protocol::unpack_body(&payload[9..], compressed, features, protocol::MAX_DATA_BODY)?.into_owned(), 0)
+        // OPT-C4: into a kept buffer, and the compressed one is kept for the next read.
+        let mut records = crate::buffers::take(data_charge(&payload));
+        protocol::unpack_into(&payload[9..], features, protocol::MAX_DATA_BODY, &mut records)?;
+        crate::buffers::give(payload);
+        (records, 0)
     } else {
         if payload.len() - 9 > protocol::MAX_DATA_BODY {
             return bad("protocol error: oversized DATA frame body");
@@ -101,6 +106,7 @@ pub(in crate::transfer) fn decode_data(payload: Vec<u8>, features: u64) -> io::R
 pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
     let bytes = &job.records[job.bytes.clone()];
     write_whole(&job.dir, &job.name, &job.final_path, &job.attrs, bytes, r.opts, job.before.as_ref())?;
+    r.confirm(&[job.removal])?;
     r.created_files.fetch_add(1, Ordering::Relaxed);
     crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
     crate::progress::small_file_done();
@@ -141,18 +147,22 @@ pub(super) fn open_infile(
             fallback = DestDir::by_path(&dir.dest);
             &fallback
         };
+        crate::transfer::file::backup(opts, &final_path, true)?;
         (final_path.clone(), out.open_inplace(&name, &final_path, before, delta)?)
     } else {
-        create_temp(&dir.dest, &name)?
+        create_temp(opts.temp_dir.as_deref().unwrap_or(&dir.dest), &name)?
     };
+    // --partial-dir: what an earlier run kept there is the prefix NEED offered.
+    let kept_at = partial_path(opts, &final_path);
+    let basis = kept_at.as_deref().filter(|path| !prefix.is_empty() && !inplace && path.is_file()).unwrap_or(&final_path);
     let prefix_ok = prefix.is_empty()
-        || (!device && resume::restore_prefix(&file, &final_path, &prefix, resume_digest, inplace).is_ok());
+        || (!device && resume::restore_prefix(&file, basis, &prefix, resume_digest, inplace).is_ok());
     if opts.preallocate && !device && prefix_ok {
         crate::sparse::preallocate(&file, u64::try_from(total).unwrap_or(0));
     }
     let temporary = !device && !inplace;
     let kept = (partial && prefix_ok && temporary).then(|| Arc::new(AtomicI64::new(prefix.size.max(0))));
-    let guard = temporary.then(|| TempGuard::new(&temp, &final_path, kept.clone()));
+    let guard = temporary.then(|| TempGuard::new(&temp, kept_at.as_deref().unwrap_or(&final_path), kept.clone()));
     Ok(InFile {
         temp,
         _guard: guard,
@@ -243,11 +253,12 @@ pub(super) fn process_data(
     dirs: &mut [Option<Box<RecvDir>>],
     infiles: &mut HashMap<(u32, u32, u32), InFile>,
     pool: &mut WritePool,
+    writes: &mut Vec<WholeJob>,
     r: &Receiving,
 ) -> io::Result<u64> {
     let mut added_bytes = 0u64;
     let raw = &records[base..];
-    let resume_enabled = opts.partial && features & feature::RESUME != 0;
+    let resume_enabled = (opts.partial || opts.append != 0) && features & feature::RESUME != 0;
     let resume_digest = ChecksumSuite::from_features(features).resume_prefix;
     let mut d = Decoder::new(raw);
     while !d.is_empty() {
@@ -288,13 +299,13 @@ pub(super) fn process_data(
             rec::WHOLE => {
                 let mut attrs = protocol::get_file_attrs(&mut d, features)?;
                 if features & feature::XATTRS != 0 {
-                    attrs.xattrs = xattr::get_xattrs(&mut d, features, streams)?;
+                    attrs.xattrs = xattr::get_xattrs(&mut d, features, streams)?.into();
                     if !attrs.xattrs.complete {
                         return bad("protocol error: truncated DATA record or incomplete file xattrs");
                     }
                 }
                 if features & acls::NATIVE_ACL != 0 {
-                    attrs.acls = acls::get_acls(&mut d, T_REG, opts)?;
+                    attrs.acls = acls::get_acls(&mut d, T_REG, opts)?.into();
                     if !attrs.acls.complete {
                         return bad("protocol error: truncated DATA record or incomplete file xattrs");
                     }
@@ -310,8 +321,11 @@ pub(super) fn process_data(
                 let target = dir.out.clone().unwrap_or_else(|| Arc::new(DestDir::by_path(&dir.dest)));
                 dir.received(idx);
                 let code = transferred_code(opts, before.as_ref(), &entry);
-                let event = taken_event(&code, &event_path, &event_source, T_REG, bytes.len() as i64, bytes.len() as i64);
-                r.queue_write(WholeJob {
+                let mut event = taken_event(&code, &event_path, &event_source, T_REG, bytes.len() as i64, bytes.len() as i64);
+                if r.digests {
+                    event.digest = delta::bytes_digest(bytes).ok();
+                }
+                writes.push(WholeJob {
                     dir: target,
                     before,
                     name,
@@ -322,6 +336,7 @@ pub(super) fn process_data(
                     event,
                     event_path,
                     link_key,
+                    removal: (id, idx),
                 });
             }
             rec::CHUNK | rec::LITERAL | rec::COPY => {
@@ -448,13 +463,13 @@ pub(super) fn process_data(
                 let status = d.byte().map_err(decode_err)?;
                 let mut attrs = protocol::get_file_attrs(&mut d, features)?;
                 if features & feature::XATTRS != 0 {
-                    attrs.xattrs = xattr::get_xattrs(&mut d, features, streams)?;
+                    attrs.xattrs = xattr::get_xattrs(&mut d, features, streams)?.into();
                     if !attrs.xattrs.complete {
                         return bad("protocol error: truncated DATA record or incomplete file xattrs");
                     }
                 }
                 if features & acls::NATIVE_ACL != 0 {
-                    attrs.acls = acls::get_acls(&mut d, T_REG, opts)?;
+                    attrs.acls = acls::get_acls(&mut d, T_REG, opts)?.into();
                     if status == 0 && !attrs.acls.complete {
                         return bad("protocol error: bad file completion");
                     }
@@ -563,7 +578,8 @@ pub(super) fn cleanup_partial(infiles: &mut HashMap<(u32, u32, u32), InFile>, op
         if opts.partial && infile.prefix_ok && infile.status != Some(1) && infile.is_temporary() {
             let total = infile.total.unwrap_or(0);
             let keep = contiguous(&infile.ranges, total);
-            if infile.file.set_len(keep as u64).is_ok() && fs::rename(&infile.temp, &infile.final_path).is_ok() {
+            let keep_at = partial_path(opts, &infile.final_path).unwrap_or_else(|| infile.final_path.clone());
+            if infile.file.set_len(keep as u64).is_ok() && keep_partial(&infile.temp, &keep_at) {
                 continue;
             }
         }
@@ -633,7 +649,8 @@ pub(super) fn finish_ready(
         r.partial_failure.store(true, Ordering::Relaxed);
         let kept = opts.partial && prefix_ok && status == 2 && infile.is_temporary() && {
             let keep = contiguous(&infile.ranges, total);
-            infile.file.set_len(keep as u64).is_ok() && fs::rename(&infile.temp, &infile.final_path).is_ok()
+            let keep_at = partial_path(opts, &infile.final_path).unwrap_or_else(|| infile.final_path.clone());
+            infile.file.set_len(keep as u64).is_ok() && keep_partial(&infile.temp, &keep_at)
         };
         if !kept {
             infile.discard();
@@ -650,6 +667,8 @@ pub(super) fn finish_ready(
     if !finish_infile(infile, opts)? {
         return Ok(0);
     }
+    // XDO-05.1: what is now on disk, whichever workers wrote its ranges.
+    let digest = if r.digests && !infile.device { delta::file_digest(&infile.file, total).ok().flatten() } else { None };
     let entry = infile.entry.clone();
     let before = infile.before;
     let event_path = infile.event_path.clone();
@@ -660,8 +679,10 @@ pub(super) fn finish_ready(
         dir.bases.remove(&key.1);
     }
     release_finished(dirs, key.0, &r.held);
+    r.confirm(&[(key.0, key.1)])?;
     let code = transferred_code(opts, before.as_ref(), &entry);
-    let event = taken_event(&code, &event_path, &entry.output_source, T_REG, total, total);
+    let mut event = taken_event(&code, &event_path, &entry.output_source, T_REG, total, total);
+    event.digest = digest;
     r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
     Ok(1)
 }

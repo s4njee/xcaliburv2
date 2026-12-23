@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build a locally runnable XXplorer.app. Run from any directory on a Mac.
+# Build a locally runnable XXplorer.app. Run from any directory on a Mac. To install it into
+# ~/Applications, replacing the one there, use install-macos.sh.
 set -euo pipefail
 
 if [[ $(uname -s) != Darwin ]]; then
@@ -24,10 +25,6 @@ destination="${1:-$target/macos}"
 mkdir -p "$destination"
 destination="$(cd "$destination" && pwd)"
 app="$destination/XXplorer.app"
-if [[ -e "$app" ]]; then
-    echo "Bundle already exists: $app. Choose a new output directory." >&2
-    exit 1
-fi
 
 # libarchive 3.8 is built into the app (MAC-Z1): macOS's 3.7.4 can't read RAR5.
 "$root/xxplorer/scripts/fetch-libarchive.sh"
@@ -66,6 +63,13 @@ cat > "$contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$version</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAppleEventsUsageDescription</key><string>Comments you write in Get Info are handed to Finder, so that it shows them too.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>xxplorer shows what is on your Desktop when you open it.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>xxplorer shows your Documents folder when you open it.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>xxplorer shows your Downloads folder when you open it.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>xxplorer shows, copies and ejects the files on drives you plug in.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>xxplorer shows and copies the files on servers you connect to.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>xxplorer finds and connects to file servers on your network.</string>
+  <key>NSFileProviderDomainUsageDescription</key><string>xxplorer shows the files in iCloud Drive and other cloud folders, and their sync status.</string>
   <key>NSAppleScriptEnabled</key><true/>
   <key>OSAScriptingDefinition</key><string>xxplorer.sdef</string>
   <key>LSEnvironment</key>
@@ -78,6 +82,14 @@ cat > "$contents/Info.plist" <<PLIST
     <key>CFBundleTypeRole</key><string>Viewer</string>
     <key>LSItemContentTypes</key><array><string>public.folder</string></array>
     <key>LSHandlerRank</key><string>Alternate</string>
+  </dict></array>
+  <key>NSServices</key>
+  <array><dict>
+    <key>NSMenuItem</key><dict><key>default</key><string>Open in xxplorer</string></dict>
+    <key>NSMessage</key><string>openInXxplorer</string>
+    <key>NSPortName</key><string>xxplorer</string>
+    <key>NSRequiredContext</key><dict/>
+    <key>NSSendFileTypes</key><array><string>public.item</string></array>
   </dict></array>
 </dict>
 </plist>
@@ -96,5 +108,9 @@ for program in xxdu xxplorer-thumbnailer xx-imageio; do
 done
 codesign --force --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"
+# A bundle from an earlier run is replaced; it leaves with the staging folder (MAC-P7).
+if [[ -e "$app" ]]; then
+    mv "$app" "$staging/previous.app"
+fi
 mv "$bundle" "$app"
 printf '%s\n' "$app"

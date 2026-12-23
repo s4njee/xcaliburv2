@@ -1,5 +1,5 @@
 //! `-j/--jobs` crosses the wire and splits one large file the way the C++
-//! engine does. Run with `XS_BIN=.../parent/build/xs`; skip when it is unset.
+//! engine does. Run with `XS_BIN` set to a C++ xs built from legacy/xs-cpp; skip when it is unset.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -14,7 +14,7 @@ fn xs_bin() -> Option<PathBuf> {
 }
 
 fn xs_rs() -> &'static str {
-    env!("CARGO_BIN_EXE_xs-rs")
+    env!("CARGO_BIN_EXE_xs")
 }
 
 fn fakessh() -> PathBuf {
@@ -24,7 +24,7 @@ fn fakessh() -> PathBuf {
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
     let unique = format!(
-        "xs-rs-workers-{tag}-{}-{}",
+        "xs-workers-{tag}-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
     );
@@ -176,7 +176,7 @@ fn a_listing_that_comes_after_its_parent_has_finished_is_still_compared() {
     let _ = fs::remove_dir_all(root);
 }
 
-/// Run `xs-rs -a`, failing the test if it has not finished within `limit`.
+/// Run `xs -a`, failing the test if it has not finished within `limit`.
 fn copy_within(args: &[&str], source: &Path, dest: &Path, limit: Duration) {
     let mut child = Command::new(xs_rs())
         .env("XSYNC_CONFIG", "")
@@ -238,7 +238,7 @@ fn an_unknown_option_is_refused_before_the_destination_exists() {
     let source = root.join("source");
     let dest = root.join("dest");
     fs::write(&source, b"untouched").unwrap();
-    for option in ["--bogus", "--backup", "-Z"] {
+    for option in ["--bogus", "--fuzzy", "-Z"] {
         let output = Command::new(xs_rs()).arg(option).arg(&source).arg(&dest).output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{option}");
         assert!(!dest.exists(), "{option}");

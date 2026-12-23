@@ -50,10 +50,12 @@ impl Shell {
             let active = here.as_deref() == Some(v.id.as_str())
                 && v.mount_point.as_deref() == Some(self.location.as_path());
             let row = seen.style(self.volume_row(i, v.clone(), active, p, cx));
-            // UI-26: the bar's numbers, and the filesystem, on hover.
+            // UI-26: the bar's numbers, and the filesystem, on hover. Not while a menu is open:
+            // the pointer is still on the row, and the tip would cover the menu's first item.
             let row = match volume_tip(&v) {
                 Some(text) => crate::widgets::tip(text, row)
                     .id(("volume-tip", i))
+                    .disabled(self.menu.is_some())
                     .into_any_element(),
                 None => row.into_any_element(),
             };
@@ -99,6 +101,7 @@ impl Shell {
         let can_remove = removal.is_some();
         let label = SharedString::from(v.label.clone());
         let usage = v.usage;
+        let bars = crate::settings::general(cx).usage_bars;
         let mounted = v.mount_point.is_some();
         let open = v.clone();
         let eject = v.clone();
@@ -213,7 +216,7 @@ impl Shell {
                                 )
                             }),
                     )
-                    .when_some(usage, |d, (avail, total)| {
+                    .when_some(usage.filter(|_| bars), |d, (avail, total)| {
                         let used = 1.0 - avail as f32 / total.max(1) as f32;
                         d.child(
                             div().h(px(4.)).rounded(p.corner(2.)).bg(p.muted).child(
@@ -236,6 +239,17 @@ impl Shell {
         }
         if let Some(pool) = v.pool.clone() {
             self.import_pool(pool, cx);
+            return;
+        }
+        // S32: an empty card reader or disc drive has nothing to open.
+        #[cfg(target_os = "linux")]
+        if xx_sys::udisks::is_empty_drive(&v) {
+            let what = match v.media {
+                xx_sys::mounts::Media::Disc => "No disc",
+                xx_sys::mounts::Media::Card => "No card",
+                _ => "Nothing",
+            };
+            self.status_notice(format!("{what} in {}", v.label), cx);
             return;
         }
         if let Some(why) = xx_sys::drives::unreadable(&v) {
@@ -597,13 +611,26 @@ impl Shell {
         .detach();
     }
 
-    /// Disconnect a GVfs share or unmount an fstab `user` share (N8), off the UI thread.
+    /// Disconnect a GVfs share, unmount an fstab `user` share (N8) or one the mount helper
+    /// mounted (N16), off the UI thread.
     fn unmount_share(&mut self, label: String, mount: PathBuf, gvfs: bool, cx: &mut Context<Self>) {
         self.status_notice(format!("Disconnecting {label}…"), cx);
         let at = mount.clone();
         let task = cx.background_spawn(async move {
+            #[cfg(target_os = "linux")]
+            let helper = xx_sys::kernel_mount::is_helper_mount(
+                &at,
+                &std::env::var("USER").unwrap_or_default(),
+            );
+            #[cfg(not(target_os = "linux"))]
+            let helper = false;
             if gvfs {
                 xx_sys::network::unmount_gvfs(&at)
+            } else if helper {
+                #[cfg(target_os = "linux")]
+                return xx_sys::kernel_mount::unmount(&at);
+                #[cfg(not(target_os = "linux"))]
+                unreachable!()
             } else {
                 xx_sys::mounts::unmount_as_user(&at)
             }
@@ -1089,6 +1116,7 @@ mod tests {
             image: false,
             media: xx_sys::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: Some(xx_sys::zfs::Pool {
                 name: "usb".into(),
                 guid: "7401".into(),
@@ -1114,6 +1142,7 @@ mod tests {
             image: false,
             media: xx_sys::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: None,
             ..pool_row(false)
         };
@@ -1121,6 +1150,7 @@ mod tests {
         cx.update(|cx| {
             cx.set_global(crate::volumes::Volumes {
                 list: vec![stick.clone(), volume(1, "usb1"), volume(2, "usb2")],
+                ..Default::default()
             });
             assert_eq!(going_with(&stick, cx), mounts[..2]);
             let unmount = Volume {
@@ -1145,6 +1175,7 @@ mod tests {
             cx.set_global(crate::Views(xx_core::ViewStore::default()));
             cx.set_global(crate::volumes::Volumes {
                 list: vec![pool_row(true)],
+                ..Default::default()
             });
         });
         let path = dir.path().to_path_buf();
@@ -1197,6 +1228,7 @@ mod tests {
             image: false,
             media: xx_sys::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: None,
         };
         let path = dir.path().to_path_buf();
@@ -1231,6 +1263,7 @@ mod tests {
             image: false,
             media: xx_sys::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: None,
             ..pool_row(false)
         };
@@ -1265,6 +1298,7 @@ mod tests {
             image,
             media: xx_sys::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: None,
             ..pool_row(false)
         };

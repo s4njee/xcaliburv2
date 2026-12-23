@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    PathBuf::from(env!("CARGO_BIN_EXE_xs"))
 }
 
 fn fakessh() -> PathBuf {
@@ -27,7 +27,7 @@ struct Lab {
 impl Lab {
     fn new(tag: &str) -> Lab {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("xs-rs-write-errors-{tag}-{}-{nanos}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("xs-write-errors-{tag}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(root.join("src")).unwrap();
         // Large enough to go out in ranges, written through the receiver's write pool.
         let mut big = Vec::with_capacity(40 << 20);
@@ -42,7 +42,7 @@ impl Lab {
         for i in 0..20 {
             fs::write(root.join(format!("src/f{i}")), format!("{i}\n")).unwrap();
         }
-        // The "remote" xs-rs, with the limit.
+        // The "remote" xs, with the limit.
         let limited = root.join("limited");
         fs::write(&limited, format!("#!/bin/sh\nulimit -f {LIMIT}\ntrap '' XFSZ\nexec '{}' \"$@\"\n", xs_rs().display()))
             .unwrap();
@@ -117,7 +117,7 @@ impl Lab {
     fn check(&self, (code, stderr): (Option<i32>, String)) {
         assert_eq!(code, Some(11), "{stderr}");
         let lines: Vec<&str> = stderr.lines().collect();
-        let expected = format!("xs-rs: write failed on \"{}\": File too large (27)", self.root.join("dst/big").display());
+        let expected = format!("xs: write failed on \"{}\": File too large (27)", self.root.join("dst/big").display());
         assert_eq!(lines, [expected.as_str()], "one message, naming the file");
         let left: Vec<String> = fs::read_dir(self.root.join("dst"))
             .unwrap()

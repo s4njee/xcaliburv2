@@ -131,37 +131,41 @@ Arguments:
   [PATHS]...  Files or directories to add to the archive
 
 Options:
-  -f, --format <FORMAT>       Choose a format instead of inferring it from the archive suffix [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, zip, 7z, rar]
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --level <LEVEL>         Override the format's default compression level. See xc help levels
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --overwrite             Replace an existing archive after creation succeeds
-      --strict                Fail if the operation encounters any warnings
-      --verify                Read back and verify every member before publishing the new archive
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --no-verify             Don't verify, even when create.verify is set
-      --checksum              Write a SHA-256 checksum to ARCHIVE.sha256
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --manifest              Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3
-      --no-manifest           Skip manifest creation, even when create.manifest is set
-      --sign <KEY>            Sign the manifest with a managed key name or key file prefix. Implies --manifest
-      --hash <ALGORITHM>      Select manifest hashes. Repeat this option or separate values with commas [possible values: blake3, sha256, sha3-256, sha512]
-      --outboard              Record BLAKE3 range proofs for members larger than 64 MiB
-      --for <PLATFORM>        Use desktop-compatible ZIP names and metadata [possible values: windows, mac, portable]
-      --keep-mac-metadata     Include .DS_Store when creating a ZIP
-      --print-size-hint       Print the exact encoded byte count for the receiver of a pipe
-      --reproducible          Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS
-      --prefix <PATH>         Prepend this relative path to member names
-      --git                   Archive tracked working-tree files, ignoring untracked files
-      --split-size <SIZE>     Write independent tar shards of at most this size (for example 1G)
-      --encrypt <ENCRYPT>     Encrypt a ZIP with AES or the legacy ZipCrypto method [possible values: aes, zipcrypto]
-      --password-file <FILE>  Read one password from a file. A final newline is optional
-      --password-fd <FD>      Read the password from an already-open descriptor
-  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
-      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+  -f, --format <FORMAT>         Choose a format instead of inferring it from the archive suffix [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, zip, 7z, rar]
+  -q, --quiet                   Hide progress and routine messages. Errors and warning summaries still print
+      --level <LEVEL>           Override the format's default compression level. See xc help levels
+  -v, --verbose...              Print processed entries to stderr. Repeat to explain decisions
+      --overwrite               Replace an existing archive after creation succeeds
+      --strict                  Fail if the operation encounters any warnings
+      --verify                  Read back and verify every member before publishing the new archive
+      --warnings-file <FILE>    Write every warning to a new file
+      --color <WHEN>            Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-verify               Don't verify, even when create.verify is set
+      --checksum                Write a SHA-256 checksum to ARCHIVE.sha256
+      --no-config               Ignore the configuration file. XC_* variables still apply
+      --manifest                Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3
+      --no-manifest             Skip manifest creation, even when create.manifest is set
+      --sign <KEY>              Sign the manifest with a managed key name or key file prefix. Implies --manifest
+      --sign-also <ALGORITHM>   Also sign with the selected algorithm [possible values: slh-dsa]
+      --hash <ALGORITHM>        Select manifest hashes. Repeat this option or separate values with commas [possible values: blake3, sha256, sha3-256, sha512]
+      --outboard                Record BLAKE3 range proofs for members larger than 64 MiB
+      --for <PLATFORM>          Use desktop-compatible ZIP names and metadata [possible values: windows, mac, portable]
+      --keep-mac-metadata       Include .DS_Store when creating a ZIP
+      --print-size-hint         Print the exact encoded byte count for the receiver of a pipe
+      --reproducible            Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS
+      --prefix <PATH>           Prepend this relative path to member names
+      --git                     Archive tracked working-tree files, ignoring untracked files
+      --split-size <SIZE>       Write independent tar shards of at most this size (for example 1G)
+      --encrypt <ENCRYPT>       Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does [possible values: aes, zipcrypto, age]
+      --password-file <FILE>    Read one password from a file. A final newline is optional
+      --password-fd <FD>        Read the password from an already-open descriptor
+  -r, --recipient <RECIPIENT>   Encrypt to RECIPIENT: age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age
+  -R, --recipients-file <FILE>  Encrypt to every recipient in FILE, one a line, as age -R reads it
+      --work-factor <N>         For a passphrase, scrypt's work factor: log2 of N, 10 to 30. By default age picks one that takes about a second on this machine
+  -T, --threads <N>             Use at most N compression and hashing workers (default: one per processor)
+      --memory-limit <SIZE>     Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --progress <MODE>         Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                    Print help (see more with '--help')
 
 See also: man xc.
 
@@ -249,6 +253,11 @@ Options:
       --sign <KEY>
           Sign the manifest with a managed key name or key file prefix. Implies --manifest
 
+      --sign-also <ALGORITHM>
+          Also sign with the selected algorithm
+
+          [possible values: slh-dsa]
+
       --hash <ALGORITHM>
           Select manifest hashes. Repeat this option or separate values with commas
 
@@ -281,15 +290,27 @@ Options:
           Write independent tar shards of at most this size (for example 1G)
 
       --encrypt <ENCRYPT>
-          Encrypt a ZIP with AES or the legacy ZipCrypto method
+          Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does
 
-          [possible values: aes, zipcrypto]
+          Possible values:
+          - aes
+          - zipcrypto
+          - age:       The whole archive inside an age file, as a name ending in .age chooses
 
       --password-file <FILE>
           Read one password from a file. A final newline is optional
 
       --password-fd <FD>
           Read the password from an already-open descriptor
+
+  -r, --recipient <RECIPIENT>
+          Encrypt to RECIPIENT: age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age
+
+  -R, --recipients-file <FILE>
+          Encrypt to every recipient in FILE, one a line, as age -R reads it
+
+      --work-factor <N>
+          For a passphrase, scrypt's work factor: log2 of N, 10 to 30. By default age picks one that takes about a second on this machine
 
   -T, --threads <N>
           Use at most N compression and hashing workers (default: one per processor)
@@ -336,7 +357,7 @@ Options:
       --json                  Write one versioned verification report on stdout
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --key <KEY>             Require both signatures using a trusted key name, public key file, or key prefix
+      --key <KEY>             Require the manifest signatures using a trusted key name, public key file, or key prefix
       --no-config             Ignore the configuration file. XC_* variables still apply
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
@@ -383,7 +404,7 @@ Options:
           [possible values: auto, always, never]
 
       --key <KEY>
-          Require both signatures using a trusted key name, public key file, or key prefix
+          Require the manifest signatures using a trusted key name, public key file, or key prefix
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
@@ -416,17 +437,18 @@ Arguments:
   <ARCHIVE>  Archive whose manifest to sign
 
 Options:
-      --key <KEY>             Managed signing key name or prefix of the signing key files
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --password-file <FILE>  Read one password from a file. A final newline is optional
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --password-fd <FD>      Read the password from an already-open descriptor
-      --strict                Fail if the operation encounters any warnings
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --no-config             Ignore the configuration file. XC_* variables still apply
-  -h, --help                  Print help (see more with '--help')
+      --key <KEY>              Managed signing key name or prefix of the signing key files
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --sign-also <ALGORITHM>  Also sign with the selected algorithm [possible values: slh-dsa]
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --password-file <FILE>   Read one password from a file. A final newline is optional
+      --strict                 Fail if the operation encounters any warnings
+      --password-fd <FD>       Read the password from an already-open descriptor
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -446,17 +468,30 @@ Options:
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-      --password-file <FILE>
-          Read one password from a file. A final newline is optional
+      --sign-also <ALGORITHM>
+          Also sign with the selected algorithm
+
+          [possible values: slh-dsa]
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --password-fd <FD>
-          Read the password from an already-open descriptor
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
 
       --strict
           Fail if the operation encounters any warnings
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -467,14 +502,6 @@ Options:
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
-
-      --warnings-file <FILE>
-          Write every warning to a new file
-
-      --color <WHEN>
-          Control terminal color (default: auto)
-
-          [possible values: auto, always, never]
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
@@ -569,13 +596,14 @@ Arguments:
 Options:
       --export <FORMAT>       Export a verification file for a restored directory [possible values: b3sum, sha256sum, mtree]
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --hash <ALGORITHM>      Select manifest hashes. Repeat this option or separate values with commas [possible values: blake3, sha256, sha3-256, sha512]
+      --dupes                 List members with the same contents and the space they waste. Reads the archive's manifest when it has one (a .manifest file, a sidecar or the embedded copy)
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --outboard              Record BLAKE3 range proofs for members larger than 64 MiB
+      --hash <ALGORITHM>      Select manifest hashes. Repeat this option or separate values with commas [possible values: blake3, sha256, sha3-256, sha512]
       --strict                Fail if the operation encounters any warnings
-  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
+      --outboard              Record BLAKE3 range proofs for members larger than 64 MiB
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --no-config             Ignore the configuration file. XC_* variables still apply
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
@@ -601,22 +629,22 @@ Options:
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
+      --dupes
+          List members with the same contents and the space they waste. Reads the archive's manifest when it has one (a .manifest file, a sidecar or the embedded copy)
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
       --hash <ALGORITHM>
           Select manifest hashes. Repeat this option or separate values with commas
 
           [possible values: blake3, sha256, sha3-256, sha512]
 
-  -v, --verbose...
-          Print processed entries to stderr. Repeat to explain decisions
-
-      --outboard
-          Record BLAKE3 range proofs for members larger than 64 MiB
-
       --strict
           Fail if the operation encounters any warnings
 
-  -T, --threads <N>
-          Use at most N compression and hashing workers (default: one per processor)
+      --outboard
+          Record BLAKE3 range proofs for members larger than 64 MiB
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -625,6 +653,9 @@ Options:
           Control terminal color (default: auto)
 
           [possible values: auto, always, never]
+
+  -T, --threads <N>
+          Use at most N compression and hashing workers (default: one per processor)
 
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
@@ -649,6 +680,7 @@ Examples:
   xc manifest backup.tar.gz --hash blake3,sha256 > backup.tar.gz.manifest
   xc manifest backup.tar.zst --export sha256sum > restored.sha256
   xc manifest - < backup.tar.zst
+  xc manifest --dupes backup.tar.zst
 
 See also: man xc.
 
@@ -1399,6 +1431,15 @@ Options:
       --no-pager
           Do not page long terminal output
 
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <FILE>
+          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+
       --help
           Print help
 
@@ -1431,11 +1472,14 @@ Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
       --no-pager              Do not page long terminal output
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --password-file <FILE>  Read one password from a file. A final newline is optional
       --strict                Fail if the operation encounters any warnings
+      --password-fd <FD>      Read the password from an already-open descriptor
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --identity <FILE>       Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
       --no-config             Ignore the configuration file. XC_* variables still apply
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
@@ -1462,18 +1506,14 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --progress <MODE>
-          Control progress on stderr (default: auto)
-
-          Possible values:
-          - auto:   Show a live display when stderr is a terminal
-          - always: Also log progress when stderr is redirected
-          - plain:  Print periodic, screen-reader-friendly sentences without redraws
-          - never:  Do not show progress
-          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
 
       --strict
           Fail if the operation encounters any warnings
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1483,8 +1523,21 @@ Options:
 
           [possible values: auto, always, never]
 
+      --identity <FILE>
+          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1518,6 +1571,7 @@ Options:
       --no-config             Ignore the configuration file. XC_* variables still apply
       --password-file <FILE>  Read one password from a file. A final newline is optional
       --password-fd <FD>      Read the password from an already-open descriptor
+      --identity <FILE>       Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
@@ -1579,6 +1633,9 @@ Options:
       --password-fd <FD>
           Read the password from an already-open descriptor
 
+      --identity <FILE>
+          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+
       --progress <MODE>
           Control progress on stderr (default: auto)
 
@@ -1614,9 +1671,10 @@ Options:
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
       --password-fd <FD>      Read the password from an already-open descriptor
       --strict                Fail if the operation encounters any warnings
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --identity <FILE>       Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
       --no-config             Ignore the configuration file. XC_* variables still apply
   -h, --help                  Print help (see more with '--help')
 
@@ -1653,6 +1711,17 @@ Options:
       --strict
           Fail if the operation encounters any warnings
 
+      --identity <FILE>
+          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
       --progress <MODE>
           Control progress on stderr (default: auto)
 
@@ -1662,14 +1731,6 @@ Options:
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
-
-      --warnings-file <FILE>
-          Write every warning to a new file
-
-      --color <WHEN>
-          Control terminal color (default: auto)
-
-          [possible values: auto, always, never]
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
@@ -1812,10 +1873,22 @@ Options:
           Match a glob against archive paths. May be repeated
       --re-root
           Drop the parent of each selected member or subtree
+      --max-ratio <N>
+          Stop if the files would be more than N times the archive's size, once past 1 GiB (default 1000; 0 turns it off)
+      --max-entries <N>
+          Stop past N members (default 1000000; 0 turns it off)
+      --max-size <SIZE>
+          Stop if the files would pass SIZE, such as 500G (default: the destination's free space; 0 turns it off)
+      --max-depth <N>
+          Stop at a member more than N levels deep (default 256; 0 turns it off)
+      --no-limits
+          Turn off every limit against archive bombs. Only for archives you trust
       --password-file <FILE>
           Read one password from a file. A final newline is optional
       --password-fd <FD>
           Read the password from an already-open descriptor
+      --identity <FILE>
+          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
       --progress <MODE>
           Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help
@@ -1916,11 +1989,29 @@ Options:
       --re-root
           Drop the parent of each selected member or subtree
 
+      --max-ratio <N>
+          Stop if the files would be more than N times the archive's size, once past 1 GiB (default 1000; 0 turns it off)
+
+      --max-entries <N>
+          Stop past N members (default 1000000; 0 turns it off)
+
+      --max-size <SIZE>
+          Stop if the files would pass SIZE, such as 500G (default: the destination's free space; 0 turns it off)
+
+      --max-depth <N>
+          Stop at a member more than N levels deep (default 256; 0 turns it off)
+
+      --no-limits
+          Turn off every limit against archive bombs. Only for archives you trust
+
       --password-file <FILE>
           Read one password from a file. A final newline is optional
 
       --password-fd <FD>
           Read the password from an already-open descriptor
+
+      --identity <FILE>
+          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -2169,8 +2260,9 @@ Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
       --password-fd <FD>      Read the password from an already-open descriptor
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --identity <FILE>       Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
       --strict                Fail if the operation encounters any warnings
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
       --no-config             Ignore the configuration file. XC_* variables still apply
@@ -2200,6 +2292,12 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
+      --identity <FILE>
+          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+
+      --strict
+          Fail if the operation encounters any warnings
+
       --progress <MODE>
           Control progress on stderr (default: auto)
 
@@ -2209,9 +2307,6 @@ Options:
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
-
-      --strict
-          Fail if the operation encounters any warnings
 
       --warnings-file <FILE>
           Write every warning to a new file

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xxbackup.invalid/v1/part.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "members"],
+  "properties": {
+    "format": {"const": 1},
+    "members": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["member", "header_offset", "data_offset", "length", "b3", "id"],
+        "properties": {
+          "member": {"$ref": "common.schema.json#/$defs/path"},
+          "header_offset": {"$ref": "common.schema.json#/$defs/uint"},
+          "data_offset": {"$ref": "common.schema.json#/$defs/uint"},
+          "length": {"$ref": "common.schema.json#/$defs/uint"},
+          "b3": {"$ref": "common.schema.json#/$defs/hash"},
+          "id": {"$ref": "common.schema.json#/$defs/hash"}
+        }
+      },
+      "minItems": 1
+    }
+  }
+}

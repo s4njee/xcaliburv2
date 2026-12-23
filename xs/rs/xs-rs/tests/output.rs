@@ -14,7 +14,7 @@ fn xs_bin() -> Option<PathBuf> {
 }
 
 fn xs_rs() -> &'static str {
-    env!("CARGO_BIN_EXE_xs-rs")
+    env!("CARGO_BIN_EXE_xs")
 }
 
 fn fakessh() -> PathBuf {
@@ -24,7 +24,7 @@ fn fakessh() -> PathBuf {
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
     let unique =
-        format!("xs-rs-output-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+        format!("xs-output-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     path.push(unique);
     fs::create_dir_all(&path).unwrap();
     path
@@ -221,7 +221,7 @@ fn open_server(features: u64, dir: &Path) -> Server {
 }
 
 fn next(server: &mut Server) -> xs_wire::Frame {
-    read_frame(&mut server.output).unwrap().expect("a frame from xs-rs")
+    read_frame(&mut server.output).unwrap().expect("a frame from xs")
 }
 
 #[test]

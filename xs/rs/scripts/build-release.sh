@@ -10,7 +10,7 @@ XS_RS_RELEASE_KEY_DIR=$(cd -- "$XS_RS_RELEASE_KEY_DIR" && pwd)
 export XS_RS_RELEASE_KEY_DIR
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 workspace=$(cd -- "$repo/.." && pwd)
-work=$(mktemp -d "${TMPDIR:-/tmp}/xs-rs-native.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/xs-native.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/lib"
 cd "$repo"
@@ -27,10 +27,10 @@ target_dir=${CARGO_TARGET_DIR:-"$repo/rs/target"}
 mkdir -p "$target_dir"
 export CARGO_TARGET_DIR=$(cd -- "$target_dir" && pwd)
 cargo_home=${CARGO_HOME:-"$HOME/.cargo"}
-remap=("--remap-path-prefix=$workspace=/src/xcalibur" "--remap-path-prefix=$work=/build/xs-rs"
+remap=("--remap-path-prefix=$workspace=/src/xcalibur" "--remap-path-prefix=$work=/build/xs"
        "--remap-path-prefix=$cargo_home=/cargo" "--remap-path-prefix=$CARGO_TARGET_DIR=/target")
 export CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f'; printf '%s' "${remap[*]}")
-cflags_map="-ffile-prefix-map=$workspace=/src/xcalibur -ffile-prefix-map=$work=/build/xs-rs -ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$CARGO_TARGET_DIR=/target"
+cflags_map="-ffile-prefix-map=$workspace=/src/xcalibur -ffile-prefix-map=$work=/build/xs -ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$CARGO_TARGET_DIR=/target"
 export "CFLAGS_${target//-/_}=$cflags_map"
 
 cflags=(-O2)
@@ -43,7 +43,7 @@ case "$target" in
     arch=${target%%-*}
     export XS_ZIG_TARGET="$arch-linux-musl"
     zig_version=$(zig version)
-    [[ "$zig_version" == 0.17.1 ]] || { echo "xs-rs releases require Zig 0.17.1, found $zig_version" >&2; exit 2; }
+    [[ "$zig_version" == 0.17.1 ]] || { echo "xs releases require Zig 0.17.1, found $zig_version" >&2; exit 2; }
     c_compiler="$work/zig-cc"
     printf '%s\n' '#!/bin/sh' 'exec zig cc -target "$XS_ZIG_TARGET" -mcpu=baseline "$@"' > "$c_compiler"
     printf '%s\n' '#!/bin/sh' 'exec zig ar "$@"' > "$work/zig-ar"
@@ -93,10 +93,10 @@ cmake -S "$work/zstd-1.5.7/build/cmake" -B "$work/zstd-build" \
 cmake --build "$work/zstd-build" --target libzstd_static --parallel 4
 cp "$work/zstd-build/lib/libzstd.a" "$work/lib/"
 
-"$c_compiler" "${cflags[@]}" "-ffile-prefix-map=$work=/build/xs-rs" -c "$work/xxHash-0.8.3/xxhash.c" -o "$work/xxhash.o"
+"$c_compiler" "${cflags[@]}" "-ffile-prefix-map=$work=/build/xs" -c "$work/xxHash-0.8.3/xxhash.c" -o "$work/xxhash.o"
 "${archiver[@]}" rcs "$work/lib/libxxhash.a" "$work/xxhash.o"
 
 export XS_RS_STATIC_LIB_DIR="$work/lib"
-cargo "$cargo_action" --release --locked --manifest-path "$workspace/Cargo.toml" -p xs-rs --target "$target"
-install -m 755 "$CARGO_TARGET_DIR/$target/release/xs-rs" "$output"
+cargo "$cargo_action" --release --locked --manifest-path "$workspace/Cargo.toml" -p xs --target "$target"
+install -m 755 "$CARGO_TARGET_DIR/$target/release/xs" "$output"
 python3 "$repo/rs/scripts/release-build-record.py" "$workspace" "$output" "$target" "$revision" "$source_state" "$sdk"

@@ -7,7 +7,7 @@
 //! the directories that changed are listed in full and new directories are walked whole,
 //! through the same partial listing `--journal` uses (`scan::build_partial`).
 //!
-//! Every run is a child xs-rs with the user's own arguments and `--watch-child`: it starts
+//! Every run is a child xs with the user's own arguments and `--watch-child`: it starts
 //! with fresh counters, error codes and temporary-file registry, makes its own connection,
 //! and keeps the destination's records (`--dest-index`, journal marks) as any run does. A
 //! run that fails for a reason that may pass (a dropped connection, a timeout, a full
@@ -93,7 +93,7 @@ pub fn usage(cli: &Cli) -> Result<(), String> {
         return Err("--watch does not work with --list-only".into());
     }
     if cli.paths.len() < 2 {
-        return Err("usage: xs-rs --watch [options] SRC/ DEST".into());
+        return Err("usage: xs --watch [options] SRC/ DEST".into());
     }
     let sources = &cli.paths[..cli.paths.len() - 1];
     if sources.iter().any(|source| crate::cli::parse_remote(source).remote) {
@@ -197,7 +197,7 @@ fn note(verbose: i64, text: &str) {
 /// Say on stderr, unless `-q`.
 fn warn(verbose: i64, text: &str) {
     if verbose >= 0 {
-        eprintln!("xs-rs: watch: {text}");
+        eprintln!("xs: watch: {text}");
     }
 }
 
@@ -213,7 +213,7 @@ struct Runner<'a> {
 impl<'a> Runner<'a> {
     fn new(filter_stdin: Option<&'a [u8]>) -> Self {
         let mut args = std::env::args_os();
-        let arg0 = args.next().unwrap_or_else(|| OsString::from("xs-rs"));
+        let arg0 = args.next().unwrap_or_else(|| OsString::from("xs"));
         // The running program, even if a newer one has been installed over it since.
         let program = if cfg!(target_os = "linux") {
             PathBuf::from("/proc/self/exe")
@@ -283,7 +283,7 @@ impl<'a> Runner<'a> {
 
     fn write_batch(&mut self, batch: &Batch) -> io::Result<PathBuf> {
         self.batches += 1;
-        let path = std::env::temp_dir().join(format!("xs-rs-watch-{}-{}", std::process::id(), self.batches));
+        let path = std::env::temp_dir().join(format!("xs-watch-{}-{}", std::process::id(), self.batches));
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
         file.write_all(&batch.encode())?;
         Ok(path)
@@ -354,7 +354,7 @@ fn hard_linked(source: &Path, files: &BTreeSet<Vec<u8>>) -> Option<PathBuf> {
 /// stops it (exit 0 between runs) or a run fails in a way that would only fail again.
 pub fn run(cli: &Cli) -> io::Result<i32> {
     if let Err(text) = usage(cli) {
-        eprintln!("xs-rs: {text}");
+        eprintln!("xs: {text}");
         return Ok(1);
     }
     let verbose = cli.verbose;
@@ -373,7 +373,7 @@ pub fn run(cli: &Cli) -> io::Result<i32> {
         return Ok(code);
     }
     if verbose >= 0 {
-        eprintln!("xs-rs: watching {} for changes (Ctrl-C stops)", source.display());
+        eprintln!("xs: watching {} for changes (Ctrl-C stops)", source.display());
     }
     let mut failures: u32 = 0;
     let mut retry_at: Option<Instant> = None;
@@ -768,7 +768,7 @@ mod inotify {
 
         #[test]
         fn an_overflow_asks_for_everything_and_a_directory_moved_away_is_forgotten() {
-            let root = std::env::temp_dir().join(format!("xs-rs-watch-unit-{}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("xs-watch-unit-{}", std::process::id()));
             std::fs::create_dir_all(root.join("a/b")).unwrap();
             std::fs::create_dir_all(root.join("c")).unwrap();
             let mut watcher = Watcher::new(&root, &crate::protocol::Options::default(), 0).unwrap();

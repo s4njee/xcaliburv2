@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::scale::px;
 use gpui::{
     AnyElement, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Subscription,
-    Window, div,
+    Task, Window, div,
 };
 use mkit::inline_alert::{ActionInvoked, DismissRequested, InlineAlert, Severity};
 use xx_core::problem::{self, Kind, Problem, Remedy};
@@ -25,7 +25,12 @@ pub(super) struct FolderProblem {
     /// Built on the next render, where the window is at hand for the action.
     alert: Option<Entity<InlineAlert>>,
     _events: Vec<Subscription>,
+    /// Trying a protected folder again until it opens; dropped with the bar.
+    retry: Option<Task<()>>,
 }
+
+/// How often a folder macOS refused is tried again.
+const RETRY_PROTECTED: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl FolderProblem {
     fn new(problem: Problem) -> Self {
@@ -34,6 +39,7 @@ impl FolderProblem {
             diagnosis: None,
             alert: None,
             _events: Vec::new(),
+            retry: None,
         }
     }
 }
@@ -78,13 +84,21 @@ impl Shell {
 
     /// Listing the folder failed: explain why.
     pub(super) fn listing_failed(&mut self, error: &std::io::Error, cx: &mut Context<Self>) {
+        // A restored tab or a path given at launch, on a share that isn't mounted: mount it
+        // and list it again (N15). The problem shows meanwhile, and stays if that fails.
+        if error.kind() == std::io::ErrorKind::NotFound
+            && let Some((server, inside)) = super::network::unmounted_share(&self.location)
+        {
+            self.remount_first = Some((server, inside, false));
+        }
         let volumes = crate::volumes::list(cx);
         let path = self.location.clone();
         let on = crate::volumes::containing(&volumes, &path)
             .filter(|v| v.kind != VolumeKind::Root)
             .cloned();
         let network = on.as_ref().is_some_and(|v| v.kind == VolumeKind::Network);
-        let kind = match problem::classify(error, network) {
+        let home = xx_desktop::xdg::home();
+        let kind = match problem::classify_at(error, network, &path, &home) {
             Kind::Disconnected { .. } => Kind::Disconnected {
                 server: on.map(|v| v.label).unwrap_or_default(),
             },
@@ -98,9 +112,46 @@ impl Shell {
             kind => kind,
         };
         let denied = kind == Kind::Denied;
+        let protected = matches!(kind, Kind::Protected { .. });
         self.set_problem(Problem::new(kind, path.clone()), cx);
         if denied {
             self.diagnose_problem(path, cx);
+        } else if protected {
+            self.open_when_allowed(path, cx);
+        }
+    }
+
+    /// While macOS refuses the folder, try it again now and then: it opens by itself once the
+    /// user turns access on in System Settings (MAC-P2). Stops when the bar goes.
+    fn open_when_allowed(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(RETRY_PROTECTED).await;
+                let still = this.update(cx, |this, _| {
+                    this.problem.as_ref().is_some_and(|current| {
+                        matches!(current.problem.kind, Kind::Protected { .. })
+                            && current.problem.path == path
+                    })
+                });
+                if !still.unwrap_or(false) {
+                    return;
+                }
+                let folder = path.clone();
+                let allowed = cx
+                    .background_spawn(async move { std::fs::read_dir(&folder).is_ok() })
+                    .await;
+                if allowed {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.location == path {
+                            this.load(path.clone(), Vec::new(), cx);
+                        }
+                    });
+                    return;
+                }
+            }
+        });
+        if let Some(current) = self.problem.as_mut() {
+            current.retry = Some(task);
         }
     }
 
@@ -242,7 +293,7 @@ impl Shell {
         let diagnosis = current.diagnosis.clone();
         let ic = match &problem.kind {
             Kind::Moved | Kind::Missing | Kind::StartupGone => "folder",
-            Kind::Denied | Kind::TrashHidden => "lock",
+            Kind::Denied | Kind::TrashHidden | Kind::Protected { .. } => "lock",
             Kind::Unmounted { .. } => "drive",
             Kind::Disconnected { .. } | Kind::NotResponding { .. } => "globe",
             Kind::Failed(_) => "close",
@@ -384,9 +435,11 @@ impl Shell {
             }
             Remedy::Mount => self.mount_and_return(path, window, cx),
             Remedy::Disconnect => self.disconnect_current(window, cx),
-            Remedy::AllowFullDiskAccess => cx.open_url(
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
-            ),
+            Remedy::AllowFullDiskAccess | Remedy::AllowFolderAccess => {
+                if let Some(page) = remedy.settings_page() {
+                    cx.open_url(page);
+                }
+            }
         }
     }
 
@@ -475,6 +528,7 @@ mod tests {
             image: false,
             media: xx_sys::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: None,
         }
     }
@@ -491,7 +545,10 @@ mod tests {
                 cx,
             );
             cx.set_global(crate::Views(xx_core::ViewStore::default()));
-            cx.set_global(Volumes { list: volumes });
+            cx.set_global(Volumes {
+                list: volumes,
+                ..Default::default()
+            });
         });
         let path = dir.to_path_buf();
         cx.add_window_view(|_, cx| Shell::new(path, cx))
@@ -581,7 +638,7 @@ mod tests {
         let share = volume(VolumeKind::Network, "media on nas", Some(dir.path()), None);
         let (shell, visual) = shell_on(dir.path(), vec![share], cx);
         shell.update(visual, |s, cx| s.note_volume(cx));
-        visual.update(|_, cx| cx.set_global(Volumes { list: Vec::new() }));
+        visual.update(|_, cx| cx.set_global(Volumes::default()));
         shell.update(visual, |s, cx| s.volumes_changed(cx));
         assert_eq!(
             kind(&shell, visual),
@@ -603,6 +660,7 @@ mod tests {
         visual.update(|_, cx| {
             cx.set_global(Volumes {
                 list: vec![attached],
+                ..Default::default()
             })
         });
         shell.update(visual, |s, cx| s.volumes_changed(cx));
@@ -614,7 +672,7 @@ mod tests {
             })
         );
         // Unplugged: nothing to mount, so Go up.
-        visual.update(|_, cx| cx.set_global(Volumes { list: Vec::new() }));
+        visual.update(|_, cx| cx.set_global(Volumes::default()));
         shell.update(visual, |s, cx| {
             s.problem = None;
             s.home_volume = Some(Home {

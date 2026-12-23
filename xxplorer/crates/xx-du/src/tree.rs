@@ -191,6 +191,17 @@ impl Tree {
         t
     }
 
+    /// The same scan at another path: a share mounted somewhere new (N19). Only the root's
+    /// name changes; the names below it are the tree's own.
+    pub fn reroot(&mut self, path: &Path) {
+        let bytes = path.as_os_str().as_bytes();
+        let name_off = self.names.push(bytes);
+        let root = self.nodes.get_mut(ROOT);
+        root.name_off = name_off;
+        root.name_len = bytes.len().min(u16::MAX as usize) as u16;
+        self.info.root = path.to_path_buf();
+    }
+
     /// Reserve the next node index.
     pub(crate) fn alloc(&mut self) -> NodeId {
         self.nodes.push(Node::default())

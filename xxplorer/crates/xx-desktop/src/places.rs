@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
+use xx_core::servers::ServerOptions;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaceTarget {
@@ -93,9 +94,20 @@ pub struct Places {
     pub hidden_groups: BTreeSet<Group>,
     /// Devices hidden in Dolphin, by UDI (the udisks2 object path for block devices).
     pub hidden_devices: BTreeSet<String>,
+    /// Favourite servers' own options (N17), by the bookmark's address; only those set.
+    pub server_options: Vec<(String, ServerOptions)>,
 }
 
 impl Places {
+    /// The options kept with the favourite at `address` (exactly as stored).
+    pub fn options_for(&self, address: &str) -> ServerOptions {
+        self.server_options
+            .iter()
+            .find(|(href, _)| href == address)
+            .map(|(_, options)| options.clone())
+            .unwrap_or_default()
+    }
+
     /// Whether anything is hidden, so "Show All Entries" has something to show.
     pub fn any_hidden(&self) -> bool {
         !self.hidden_groups.is_empty()
@@ -140,6 +152,7 @@ struct Item {
     icon: String,
     hidden: String,
     udi: String,
+    options: ServerOptions,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -157,8 +170,35 @@ pub fn parse_all(xml: &str) -> Places {
     let mut cur: Option<Item> = None;
     let mut field = Field::None;
     let mut text = String::new();
+    // Inside xxplorer's own metadata (N17), and the element being read there.
+    let mut in_ours = false;
+    let mut ours: Option<String> = None;
     loop {
         match r.read_event() {
+            Ok(Event::Start(e)) if in_ours => {
+                text.clear();
+                field = Field::None;
+                ours = Some(e.name().as_ref().to_owned());
+            }
+            Ok(Event::Text(t)) if ours.is_some() => text.push_str(&t.xml10_content()),
+            Ok(Event::End(e)) if in_ours => {
+                if e.name().as_ref() == "metadata" {
+                    in_ours = false;
+                } else if let (Some(name), Some(c)) = (ours.take(), cur.as_mut()) {
+                    c.options.set_field(&name, &text);
+                }
+                text.clear();
+            }
+            Ok(Event::Start(e))
+                if e.name().as_ref() == "metadata"
+                    && e.attributes().flatten().any(|a| {
+                        a.key.as_ref() == "owner"
+                            && a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                .is_ok_and(|v| v == XX_OWNER)
+                    }) =>
+            {
+                in_ours = true;
+            }
             Ok(Event::Start(e)) => {
                 text.clear();
                 field = Field::None;
@@ -233,6 +273,10 @@ pub fn parse_all(xml: &str) -> Places {
                             out.hidden_devices.insert(udi.to_owned());
                         }
                         continue;
+                    }
+                    if !item.options.is_default() {
+                        out.server_options
+                            .push((item.href.clone(), item.options.clone()));
                     }
                     let target = target_for(&item.href);
                     let title = if item.title.is_empty() {
@@ -675,6 +719,57 @@ fn set_kde_meta(chunk: &str, key: &str, value: &str, close: &str) -> String {
         at..at,
         &format!("<info>{KDE_METADATA}{open}{value}{end}</metadata></info>"),
     )
+}
+
+/// Who xxplorer's own metadata in a bookmark belongs to (N17). Dolphin keeps blocks it doesn't
+/// know (`spikes/places-metadata/RESULTS.md`).
+const XX_OWNER: &str = "https://xxplorer.dev";
+
+/// Keep `options` with the favourite for `target` (N17), in its xxplorer metadata block,
+/// replacing what was there; the defaults remove the block. Returns false if no bookmark
+/// matched.
+pub fn set_server_options(
+    file: &Path,
+    target: &PlaceTarget,
+    options: &ServerOptions,
+) -> std::io::Result<bool> {
+    edit_file(file, |text| {
+        let Some(range) = find_bookmark(text, target) else {
+            return Ok(None);
+        };
+        let mut chunk = text[range.clone()].to_owned();
+        let open = format!("<metadata owner=\"{XX_OWNER}\">");
+        if let Some(start) = chunk.find(&open)
+            && let Some(len) = chunk[start..].find("</metadata>")
+        {
+            let block = whole_lines(&chunk, start..start + len + "</metadata>".len());
+            chunk = splice(&chunk, block, "");
+        }
+        if !options.is_default() {
+            let at = match chunk.rfind("</info>") {
+                Some(at) => at,
+                None => {
+                    let close = chunk.rfind("</bookmark>").unwrap_or(chunk.len());
+                    chunk = splice(&chunk, close..close, "<info></info>");
+                    close + "<info>".len()
+                }
+            };
+            let line = chunk[..at].rfind('\n').map_or(0, |i| i + 1);
+            let pad = if chunk[line..at].trim().is_empty() {
+                chunk[line..at].to_owned()
+            } else {
+                String::new()
+            };
+            let fields: String = options
+                .to_fields()
+                .iter()
+                .map(|(name, value)| format!("{pad}  <{name}>{value}</{name}>\n"))
+                .collect();
+            let block = format!(" {open}\n{fields}{pad} </metadata>\n{pad}");
+            chunk = splice(&chunk, at..at, &block);
+        }
+        Ok(Some(splice(text, range, &chunk)))
+    })
 }
 
 /// Remove the bookmark pointing at `path`. Returns false if none matched.
@@ -1135,5 +1230,96 @@ mod tests {
     #[test]
     fn garbage_is_empty_not_a_panic() {
         assert!(parse("<<<not xml").is_empty());
+    }
+
+    /// N17: a favourite's options go in xxplorer's own block in its bookmark, are read back,
+    /// replaced whole, and removed with the defaults; Dolphin's edits (title, hiding) keep
+    /// them, and the block is never written into another bookmark.
+    #[test]
+    fn a_favourites_options_are_kept_in_its_bookmark() {
+        use xx_core::servers::NfsVersion;
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("user-places.xbel");
+        std::fs::write(&f, XBEL).unwrap();
+        let options = ServerOptions {
+            read_only: true,
+            nfs_version: Some(NfsVersion::V4_2),
+            ..ServerOptions::default()
+        };
+        // A bookmark with no <info> at all gets one.
+        let mars = PlaceTarget::Other("sftp://mars/".into());
+        assert!(set_server_options(&f, &mars, &options).unwrap());
+        assert_eq!(read_from(&f).options_for("sftp://mars/"), options);
+        assert!(set_server_options(&f, &mars, &ServerOptions::default()).unwrap());
+        // A favourite as xxplorer adds them: the block sits with the others.
+        let address = url::Url::parse("sftp://mars/home").unwrap();
+        assert!(add_server_to_file(&f, "home on mars", &address).unwrap());
+        let mars = PlaceTarget::Other("sftp://mars/home".into());
+        assert!(set_server_options(&f, &mars, &options).unwrap());
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(
+            text.contains(
+                "   <metadata owner=\"https://xxplorer.dev\">\n    <ReadOnly>true</ReadOnly>\n"
+            ),
+            "{text}"
+        );
+        let read = read_from(&f);
+        assert_eq!(read.options_for("sftp://mars/home"), options);
+        assert_eq!(read.server_options.len(), 1);
+        assert_eq!(read.places.len(), parse(XBEL).len() + 1);
+
+        // Dolphin-style edits keep them.
+        assert!(set_place_hidden(&f, &mars, true).unwrap());
+        assert!(edit_place(&f, &mars, "Mars", "sftp://mars/home").unwrap());
+        assert_eq!(read_from(&f).options_for("sftp://mars/home"), options);
+
+        // Replaced whole, then gone with the defaults.
+        let other = ServerOptions {
+            smb_encrypt: true,
+            ..ServerOptions::default()
+        };
+        assert!(set_server_options(&f, &mars, &other).unwrap());
+        assert_eq!(read_from(&f).options_for("sftp://mars/home"), other);
+        assert_eq!(
+            std::fs::read_to_string(&f)
+                .unwrap()
+                .matches(XX_OWNER)
+                .count(),
+            1
+        );
+        assert!(set_server_options(&f, &mars, &ServerOptions::default()).unwrap());
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(!text.contains(XX_OWNER), "{text}");
+        assert!(read_from(&f).server_options.is_empty());
+        assert!(
+            !set_server_options(&f, &PlaceTarget::Other("smb://none/x".into()), &options).unwrap()
+        );
+    }
+
+    /// The block as Dolphin leaves it after its own rewrite (the spike's output): read as
+    /// written, and other owners' elements of the same names are not taken for ours.
+    #[test]
+    fn options_are_read_from_xxplorers_block_only() {
+        let xml = r#"<xbel>
+ <bookmark href="smb://nas/media"><title>media</title><info>
+  <metadata owner="http://www.kde.org"><ID>1/2</ID><IsHidden>false</IsHidden></metadata>
+  <metadata owner="https://xxplorer.dev">
+   <ReadOnly>true</ReadOnly>
+   <SmbMinVersion>3.0</SmbMinVersion>
+   <SmbEncrypt>true</SmbEncrypt>
+  </metadata>
+ </info></bookmark>
+ <bookmark href="smb://nas/other"><title>other</title><info>
+  <metadata owner="http://example.org"><ReadOnly>true</ReadOnly></metadata>
+ </info></bookmark>
+</xbel>"#;
+        let all = parse_all(xml);
+        assert_eq!(all.places.len(), 2);
+        assert_eq!(all.places[0].title, "media");
+        assert!(!all.places[0].hidden);
+        let media = all.options_for("smb://nas/media");
+        assert!(media.read_only && media.smb_encrypt);
+        assert_eq!(media.smb_min, Some(xx_core::servers::SmbMin::Smb3));
+        assert!(all.options_for("smb://nas/other").is_default());
     }
 }

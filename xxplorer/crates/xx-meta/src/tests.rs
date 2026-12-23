@@ -143,6 +143,26 @@ fn audio_length_and_bit_rate() {
     assert_eq!(m.artist, None);
 }
 
+/// V21: Music folders sort by track number.
+#[test]
+fn audio_tags_with_a_track_number() {
+    use lofty::config::WriteOptions;
+    use lofty::prelude::*;
+    use lofty::tag::{Tag, TagType};
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("song.wav");
+    wav(&p);
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.set_artist("Band".into());
+    tag.set_album("Record".into());
+    tag.set_track(7);
+    tag.save_to_path(&p, WriteOptions::default()).unwrap();
+    let m = read(&p, Format::Audio);
+    assert_eq!(m.artist.as_deref(), Some("Band"));
+    assert_eq!(m.album.as_deref(), Some("Record"));
+    assert_eq!(m.track, Some(7));
+}
+
 #[test]
 fn video_dates_survive_mp4_metadata_tag_duplicates() {
     let media =

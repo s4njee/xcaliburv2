@@ -13,7 +13,7 @@ use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    PathBuf::from(env!("CARGO_BIN_EXE_xs"))
 }
 
 fn fakessh() -> PathBuf {
@@ -37,7 +37,7 @@ enum Way {
 impl Lab {
     fn new(tag: &str) -> Lab {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("xs-rs-dest-index-{tag}-{}-{nanos}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("xs-dest-index-{tag}-{}-{nanos}", std::process::id()));
         let lab = Lab { src: root.join("src"), dst: root.join("dst"), cache: root.join("cache"), root };
         fs::create_dir_all(&lab.src).unwrap();
         for (path, text) in [("a/one", "one"), ("a/two", "two"), ("b/c/three", "three"), ("keep/x", "x"), ("top", "top")] {
@@ -138,6 +138,41 @@ fn a_second_run_lists_unchanged_directories_from_the_index() {
         ok(&lab.run_way(way, &["-a", "--delete"]));
         assert!(lab.same("keep/x"));
         assert!(lab.indexes().is_empty(), "a run without --dest-index takes the index away");
+    }
+}
+
+/// XS-N6: a read-only directory is opened up to work in by its own pass, after its index
+/// is checked, so an unchanged run reports nothing, the directories keep their modes, and
+/// the index stands for them.
+#[test]
+fn read_only_directories_are_unchanged_on_a_second_run() {
+    for way in [Way::Local, Way::Push, Way::Pull] {
+        let lab = Lab::new("read-only");
+        for (dir, mode) in [("b/c", 0o555), ("b", 0o500), ("a", 0o555)] {
+            fs::set_permissions(lab.src.join(dir), fs::Permissions::from_mode(mode)).unwrap();
+        }
+        ok(&lab.run_way(way, &["-a", "--dest-index"]));
+        for _ in 0..2 {
+            let again = lab.run_way(way, &["-ai", "--dest-index"]);
+            ok(&again);
+            assert_eq!(items(&again), Vec::<String>::new(), "{}", text(&again));
+        }
+        for (dir, mode) in [("b/c", 0o555), ("b", 0o500), ("a", 0o555)] {
+            assert_eq!(fs::metadata(lab.dst.join(dir)).unwrap().permissions().mode() & 0o7777, mode, "{dir}");
+        }
+        // Their parents leave them alone, so the index stands for them too.
+        lab.change_in_place("b/c/three");
+        ok(&lab.run_way(way, &["-a", "--dest-index"]));
+        assert!(!lab.same("b/c/three"), "the index stands for read-only b/c");
+        // And a file that changed is still written into one.
+        fs::set_permissions(lab.src.join("a"), fs::Permissions::from_mode(0o755)).unwrap();
+        lab.write("a/one", "one, changed and longer");
+        fs::set_permissions(lab.src.join("a"), fs::Permissions::from_mode(0o555)).unwrap();
+        ok(&lab.run_way(way, &["-a", "--dest-index"]));
+        assert!(lab.same("a/one"));
+        assert_eq!(fs::metadata(lab.dst.join("a")).unwrap().permissions().mode() & 0o7777, 0o555);
+        let again = lab.run_way(way, &["-ai", "--dest-index"]);
+        assert_eq!(items(&again), Vec::<String>::new(), "{}", text(&again));
     }
 }
 

@@ -156,9 +156,19 @@ pub fn all(data_home: &Path) -> Vec<Recent> {
 
 /// Recent files that still exist, newest first, at most `limit`.
 pub fn files(recents: &[Recent], limit: usize) -> Vec<Recent> {
+    files_or(recents, limit, |_| false)
+}
+
+/// [`files`], also keeping those `unreachable` says are where they can't be looked at now: on
+/// a share that isn't mounted (share backlog N15). Those are left unread.
+pub fn files_or(
+    recents: &[Recent],
+    limit: usize,
+    unreachable: impl Fn(&Path) -> bool,
+) -> Vec<Recent> {
     recents
         .iter()
-        .filter(|r| std::fs::metadata(&r.path).is_ok_and(|m| m.is_file()))
+        .filter(|r| unreachable(&r.path) || std::fs::metadata(&r.path).is_ok_and(|m| m.is_file()))
         .take(limit)
         .cloned()
         .collect()

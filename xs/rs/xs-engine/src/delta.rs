@@ -467,6 +467,42 @@ pub fn match_file(
 }
 
 /// `delta_verify_fd`: the reconstructed file must hash to the sender's digest.
+/// XXH3-128's canonical form, as `xxh128sum` prints it: the high half first, big-endian.
+pub fn canonical(digest: [u64; 2]) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    out[..8].copy_from_slice(&digest[1].to_be_bytes());
+    out[8..].copy_from_slice(&digest[0].to_be_bytes());
+    out
+}
+
+/// The unseeded XXH3-128 of `bytes`, canonical (XDO-05.1).
+pub fn bytes_digest(bytes: &[u8]) -> io::Result<[u8; 16]> {
+    let mut hash = ffi::Xxh3_128::new()?;
+    hash.update(bytes)?;
+    Ok(canonical(hash.digest()))
+}
+
+/// The unseeded XXH3-128 of `file`'s first `size` bytes, canonical; `None` when it is shorter.
+pub fn file_digest(file: &File, size: i64) -> io::Result<Option<[u8; 16]>> {
+    let mut hash = ffi::Xxh3_128::new()?;
+    let mut buffer = vec![0u8; READ_BUFFER];
+    let mut offset = 0i64;
+    while offset < size {
+        let want = (buffer.len() as i64).min(size - offset) as usize;
+        let slice = &mut buffer[..want];
+        match file.read_at(slice, offset as u64) {
+            Ok(0) => return Ok(None),
+            Ok(count) => {
+                hash.update(&slice[..count])?;
+                offset += count as i64;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Some(canonical(hash.digest())))
+}
+
 pub fn verify_file(file: &File, size: i64, sum: [u64; 2], digest: FileDigest, seed: u64) -> io::Result<bool> {
     if size < 0 {
         return Ok(false);

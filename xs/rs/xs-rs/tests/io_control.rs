@@ -17,7 +17,7 @@ fn xs_bin() -> Option<PathBuf> {
 }
 
 fn xs_rs() -> &'static str {
-    env!("CARGO_BIN_EXE_xs-rs")
+    env!("CARGO_BIN_EXE_xs")
 }
 
 fn fakessh() -> PathBuf {
@@ -27,7 +27,7 @@ fn fakessh() -> PathBuf {
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
     let unique =
-        format!("xs-rs-io-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+        format!("xs-io-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     path.push(unique);
     fs::create_dir_all(&path).unwrap();
     path
@@ -168,7 +168,7 @@ fn open_server(features: u64, dir: &Path) -> Server {
 }
 
 fn next(server: &mut Server) -> xs_wire::Frame {
-    read_frame(&mut server.output).unwrap().expect("a frame from xs-rs")
+    read_frame(&mut server.output).unwrap().expect("a frame from xs")
 }
 
 fn send_io(server: &mut Server) {
@@ -193,7 +193,7 @@ fn the_rust_server_refuses_invalid_and_unnegotiated_keepalives() {
                 break;
             }
         }
-        let frame = fatal.expect("xs-rs refused the nonempty keep-alive");
+        let frame = fatal.expect("xs refused the nonempty keep-alive");
         let message = Message::decode(&frame.payload).unwrap();
         assert_eq!(message.kind, msg_kind::FATAL);
         assert!(message.text.contains("keep-alive"), "{}", message.text);
@@ -212,7 +212,7 @@ fn the_rust_server_refuses_invalid_and_unnegotiated_keepalives() {
                 break;
             }
         }
-        let frame = fatal.expect("xs-rs refused the unnegotiated keep-alive");
+        let frame = fatal.expect("xs refused the unnegotiated keep-alive");
         assert!(Message::decode(&frame.payload).unwrap().text.contains("keep-alive"));
         assert_eq!(server.child.wait().unwrap().code(), Some(2));
     }

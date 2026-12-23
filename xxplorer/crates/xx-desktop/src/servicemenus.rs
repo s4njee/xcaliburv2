@@ -16,6 +16,8 @@ pub enum Priority {
 }
 
 pub struct ServiceMenu {
+    /// The file's name, `openTerminalHere.desktop`.
+    pub id: String,
     pub submenu: Option<String>,
     pub priority: Priority,
     pub actions: Vec<DesktopEntry>,
@@ -27,6 +29,14 @@ pub struct ServiceMenu {
 }
 
 impl ServiceMenu {
+    /// An action's name in its file (`[Desktop Action NAME]`): what Dolphin's
+    /// `kservicemenurc` and xxplorer's `[menu] servicemenus_disabled` name it by.
+    pub fn action_name<'a>(&self, action: &'a DesktopEntry) -> &'a str {
+        (action.id.strip_prefix(self.id.as_str()))
+            .and_then(|rest| rest.strip_prefix('-'))
+            .unwrap_or(&action.id)
+    }
+
     pub fn matches(&self, db: &MimeDb, mimes: &[String], scheme: &str) -> bool {
         let count = mimes.len();
         count >= self.minimum
@@ -51,6 +61,24 @@ impl ServiceMenu {
                 })
             })
     }
+}
+
+/// What Dolphin's Configure ▸ Context Menu turned off (S34): `[Show] NAME=false` in
+/// `kservicemenurc`, for service menu actions and Dolphin's plugins alike.
+pub fn hidden_in(kservicemenurc: &str) -> HashSet<String> {
+    let rc = crate::kde::KdeGlobals::parse(kservicemenurc);
+    (rc.entries("Show").into_iter())
+        .filter(|(_, value)| matches!(value.trim(), "false" | "0"))
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
+/// [`hidden_in`] the user's `kservicemenurc`; empty when there's none.
+pub fn hidden_by_dolphin() -> HashSet<String> {
+    let file = crate::xdg::config_home().join("kservicemenurc");
+    std::fs::read_to_string(file)
+        .map(|text| hidden_in(&text))
+        .unwrap_or_default()
 }
 
 pub fn load() -> Vec<ServiceMenu> {
@@ -186,6 +214,7 @@ fn parse(id: &str, path: &Path, text: &str, locale: &str) -> Option<ServiceMenu>
             .unwrap_or(Some(0))
     };
     Some(ServiceMenu {
+        id: id.to_owned(),
         submenu: localized(root, "X-KDE-Submenu"),
         priority: match value("X-KDE-Priority") {
             "TopLevel" => Priority::TopLevel,
@@ -236,6 +265,27 @@ mod tests {
         assert!(!menu.matches(&db, &texts[..1], "file"));
         assert!(!menu.matches(&db, &["text/plain".into(), "image/png".into()], "file"));
         assert!(!menu.matches(&db, &[], "file"));
+    }
+
+    #[test]
+    fn actions_go_by_their_names_and_dolphin_can_hide_them() {
+        let menu = parse(
+            "inspect.desktop",
+            Path::new("/inspect.desktop"),
+            SERVICE,
+            "C",
+        )
+        .unwrap();
+        assert_eq!(menu.id, "inspect.desktop");
+        assert_eq!(menu.action_name(&menu.actions[0]), "inspect");
+        let hidden = hidden_in(
+            "[Show]\ninspect=false\nopenTerminalHere=true\ncompressfileitemaction=0\n\
+             [Other]\nx=false\n",
+        );
+        let mut hidden: Vec<_> = hidden.into_iter().collect();
+        hidden.sort();
+        assert_eq!(hidden, ["compressfileitemaction", "inspect"]);
+        assert!(hidden_in("").is_empty());
     }
 
     /// V16: our Set as Wallpaper stands aside for a service menu that does the same.

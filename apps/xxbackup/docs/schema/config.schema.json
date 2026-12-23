@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xxbackup.invalid/v1/config.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "repo_id",
+    "created",
+    "compression",
+    "encryption",
+    "chunking",
+    "part_target_size",
+    "id_hash"
+  ],
+  "properties": {
+    "format": {"const": 1},
+    "repo_id": {"$ref": "common.schema.json#/$defs/id"},
+    "created": {"$ref": "common.schema.json#/$defs/time"},
+    "compression": {"enum": ["off", "zstd", "auto"]},
+    "encryption": {"enum": ["off", "age"]},
+    "chunking": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algo", "min", "avg", "max", "threshold"],
+      "properties": {
+        "algo": {"const": "fastcdc-2020"},
+        "min": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615},
+        "avg": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615},
+        "max": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615},
+        "threshold": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615}
+      }
+    },
+    "part_target_size": {"type": "integer", "minimum": 16777216, "maximum": 4294967296},
+    "id_hash": {"enum": ["blake3", "blake3-keyed"]}
+  },
+  "if": {"properties": {"encryption": {"const": "age"}}},
+  "then": {"properties": {"id_hash": {"const": "blake3-keyed"}}},
+  "else": {"properties": {"id_hash": {"const": "blake3"}}}
+}

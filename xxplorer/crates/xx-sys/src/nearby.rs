@@ -4,8 +4,10 @@
 //! `_device-info._tcp` record gives (a Mac laptop, another Mac, or a server).
 //!
 //! [`Neighbourhood`] keeps what Bonjour said and is the same everywhere; on a Mac, [`watch`]
-//! feeds it from `dns_sd` (mDNSResponder) on a thread of its own. Linux has no network browser
-//! yet (share backlog N13), so there it is only the model.
+//! feeds it from `dns_sd` (mDNSResponder) on a thread of its own. On Linux (share backlog N13)
+//! it is fed from Avahi (SMB and NFS, `_nfs._tcp`) and from WS-Discovery, which is how Windows
+//! machines announce themselves; there a machine is listed once its address is resolved, as
+//! Linux can't open a Bonjour service name as a host.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -24,10 +26,14 @@ pub enum Service {
     Afp,
     /// Screen Sharing (VNC).
     Screen,
+    /// NFS exports (Linux).
+    Nfs,
 }
 
 impl Service {
     pub const ALL: [Service; 3] = [Service::Smb, Service::Afp, Service::Screen];
+    /// The ones that share files, in the order Connect to Server prefers them.
+    pub const ALL_FILES: [Service; 3] = [Service::Smb, Service::Afp, Service::Nfs];
 
     /// Its Bonjour service type.
     pub fn kind(self) -> &'static str {
@@ -35,6 +41,7 @@ impl Service {
             Service::Smb => "_smb._tcp",
             Service::Afp => "_afpovertcp._tcp",
             Service::Screen => "_rfb._tcp",
+            Service::Nfs => "_nfs._tcp",
         }
     }
 
@@ -43,6 +50,17 @@ impl Service {
             Service::Smb => "smb",
             Service::Afp => "afp",
             Service::Screen => "vnc",
+            Service::Nfs => "nfs",
+        }
+    }
+
+    /// The port a server uses unless it says otherwise.
+    pub fn default_port(self) -> u16 {
+        match self {
+            Service::Smb => 445,
+            Service::Afp => 548,
+            Service::Screen => 5900,
+            Service::Nfs => 2049,
         }
     }
 }
@@ -68,6 +86,11 @@ pub struct Computer {
 pub struct Neighbourhood {
     seen: BTreeMap<String, BTreeSet<(Service, u32)>>,
     models: HashMap<String, String>,
+    /// Where each service of each machine is, once resolved: `smb://freya.local`.
+    addresses: HashMap<(String, Service), String>,
+    /// List a machine only once a service of it is resolved (Linux): its Bonjour name isn't a
+    /// host there.
+    resolving: bool,
     /// This computer's own name: it is under Locations already, not under Network.
     own: Option<String>,
 }
@@ -78,6 +101,45 @@ impl Neighbourhood {
             own,
             ..Self::default()
         }
+    }
+
+    /// As [`Neighbourhood::new`], listing machines only once resolved (Linux).
+    pub fn resolving(own: Option<String>) -> Self {
+        Self {
+            own,
+            resolving: true,
+            ..Self::default()
+        }
+    }
+
+    /// `name`'s `service` is at `address` (`smb://freya.local`). Ignored if the name has gone
+    /// meanwhile. True when that changes what is listed.
+    pub fn resolved(&mut self, name: &str, service: Service, address: String) -> bool {
+        if !self.seen.contains_key(name) {
+            return false;
+        }
+        self.addresses
+            .insert((name.to_owned(), service), address.clone())
+            != Some(address)
+    }
+
+    /// Every (name, service, interface) seen on an interface `which` picks.
+    pub fn found_on(&self, which: &dyn Fn(u32) -> bool) -> Vec<(String, Service, u32)> {
+        self.seen
+            .iter()
+            .flat_map(|(name, seen)| {
+                seen.iter()
+                    .filter(|(_, interface)| which(*interface))
+                    .map(|(service, interface)| (name.clone(), *service, *interface))
+            })
+            .collect()
+    }
+
+    /// Whether `name` offers `service` anywhere.
+    pub fn offers(&self, name: &str, service: Service) -> bool {
+        self.seen
+            .get(name)
+            .is_some_and(|seen| seen.iter().any(|(s, _)| *s == service))
     }
 
     /// `name` offers `service` on `interface`. True when the name is new.
@@ -95,6 +157,9 @@ impl Neighbourhood {
             return false;
         };
         seen.remove(&(service, interface));
+        if !seen.iter().any(|(s, _)| *s == service) {
+            self.addresses.remove(&(name.to_owned(), service));
+        }
         if !seen.is_empty() {
             return false;
         }
@@ -115,18 +180,35 @@ impl Neighbourhood {
         let mut computers: Vec<_> = self
             .seen
             .iter()
-            .filter(|(name, _)| self.own.as_deref() != Some(name.as_str()))
-            .map(|(name, seen)| {
+            .filter(|(name, _)| {
+                !self
+                    .own
+                    .as_deref()
+                    .is_some_and(|own| own.eq_ignore_ascii_case(name))
+            })
+            .filter_map(|(name, seen)| {
                 let offers = |service| seen.iter().any(|(s, _)| *s == service);
-                let files = [Service::Smb, Service::Afp]
+                let at = |service| {
+                    let resolved = self.addresses.get(&(name.clone(), service)).cloned();
+                    match self.resolving {
+                        true => resolved,
+                        false => resolved.or_else(|| Some(address(name, service))),
+                    }
+                };
+                let files = Service::ALL_FILES
                     .into_iter()
-                    .find(|s| offers(*s));
-                Computer {
+                    .filter(|s| offers(*s))
+                    .find_map(at);
+                let screen = offers(Service::Screen);
+                if self.resolving && files.is_none() && !screen {
+                    return None;
+                }
+                Some(Computer {
                     name: name.clone(),
                     kind: kind(self.models.get(name).map(String::as_str)),
-                    address: files.map(|service| address(name, service)),
-                    screen: offers(Service::Screen),
-                }
+                    address: files,
+                    screen,
+                })
             })
             .collect();
         computers.sort_by_cached_key(|computer| computer.name.to_lowercase());
@@ -168,6 +250,27 @@ pub fn address(name: &str, service: Service) -> String {
     format!("{}://{host}.{}.local", service.scheme(), service.kind())
 }
 
+/// Where a resolved service is, as Connect to Server opens it: `smb://freya.local`,
+/// `smb://[fe80::1]:4455`, `nfs://nas.local/export` (an NFS server's TXT record names its
+/// export with `path=`).
+pub fn resolved_address(service: Service, host: &str, port: u16, path: Option<&str>) -> String {
+    let host = host.trim_end_matches('.');
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    let port = match port {
+        0 => String::new(),
+        p if p == service.default_port() => String::new(),
+        p => format!(":{p}"),
+    };
+    let path = path
+        .filter(|p| p.starts_with('/') && *p != "/")
+        .unwrap_or("");
+    format!("{}://{host}{port}{path}", service.scheme())
+}
+
 /// The value of `key` in a DNS TXT record: strings of `key=value`, each after its length byte.
 pub fn txt_value(txt: &[u8], key: &str) -> Option<String> {
     let mut rest = txt;
@@ -187,6 +290,13 @@ pub fn txt_value(txt: &[u8], key: &str) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 pub use macos::{resolve, screen_address, watch};
+
+#[cfg(target_os = "linux")]
+mod avahi;
+#[cfg(target_os = "linux")]
+pub mod wsd;
+#[cfg(target_os = "linux")]
+pub use avahi::watch;
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -760,6 +870,64 @@ mod tests {
         // Its model went with it.
         place.found("FREYA", Smb, 11);
         assert_eq!(place.computers()[1].kind, Kind::Server);
+    }
+
+    /// N13: on Linux a machine is listed once resolved, at its resolved address; SMB before
+    /// NFS; this machine is left out whatever the case of its name.
+    #[test]
+    fn linux_lists_machines_once_resolved() {
+        use Service::{Nfs, Smb};
+        let mut place = Neighbourhood::resolving(Some("freya".into()));
+        assert!(place.found("NAS", Nfs, 4));
+        assert!(place.computers().is_empty(), "not resolved yet");
+        assert!(place.resolved("NAS", Nfs, "nfs://nas.local/export".into()));
+        assert!(
+            !place.resolved("NAS", Nfs, "nfs://nas.local/export".into()),
+            "no change"
+        );
+        assert_eq!(
+            place.computers()[0].address.as_deref(),
+            Some("nfs://nas.local/export")
+        );
+        place.found("NAS", Smb, 4);
+        place.resolved("NAS", Smb, "smb://nas.local".into());
+        assert_eq!(
+            place.computers()[0].address.as_deref(),
+            Some("smb://nas.local")
+        );
+        // SMB gone: NFS again.
+        place.lost("NAS", Smb, 4);
+        assert_eq!(
+            place.computers()[0].address.as_deref(),
+            Some("nfs://nas.local/export")
+        );
+        // Resolved after it went: ignored.
+        assert!(!place.resolved("Gone", Smb, "smb://gone".into()));
+        place.found("FREYA", Smb, 5);
+        place.resolved("FREYA", Smb, "smb://freya.local".into());
+        assert_eq!(place.computers().len(), 1, "this machine, by any case");
+        let wsd = place.found_on(&|interface| interface == 4);
+        assert_eq!(wsd, [("NAS".into(), Nfs, 4)]);
+    }
+
+    #[test]
+    fn resolved_addresses_read_as_typed() {
+        assert_eq!(
+            resolved_address(Service::Smb, "freya.local.", 445, None),
+            "smb://freya.local"
+        );
+        assert_eq!(
+            resolved_address(Service::Smb, "fe80::1", 4455, None),
+            "smb://[fe80::1]:4455"
+        );
+        assert_eq!(
+            resolved_address(Service::Nfs, "nas.local", 2049, Some("/srv/media")),
+            "nfs://nas.local/srv/media"
+        );
+        assert_eq!(
+            resolved_address(Service::Nfs, "nas.local", 2049, Some("/")),
+            "nfs://nas.local"
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# xs-rs: a Rust implementation of xs that interoperates with the C++ xs on the wire
+# xs: a Rust implementation of xs that interoperates with the C++ xs on the wire
 # (backlog-vps-lab.md, P5). Grown by the VPS lab's engineer from this seed.
 [package]
 name = "xs-rs-workspace"

@@ -1,0 +1,28 @@
+[package]
+name = "xxbackup"
+description = "Backup and restore command-line client"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+fuse = ["dep:xb-fuse"]
+
+[dependencies]
+clap = { workspace = true, features = ["derive", "string"] }
+serde_json.workspace = true
+xb-core.workspace = true
+xb-fuse = { workspace = true, optional = true }
+
+[dev-dependencies]
+x-docs.workspace = true
+tempfile.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

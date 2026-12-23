@@ -1,9 +1,9 @@
 # Build settings for the whole workspace. Keep your own overrides, such as a local Streetlight checkout
-# (xv/docs/DEVELOPMENT.md), in .cargo/local.toml, which git ignores.
+# (tools/xv/docs/DEVELOPMENT.md), in .cargo/local.toml, which git ignores.
 include = [{ path = "local.toml", optional = true }]
 
 [env]
 # AWS-LC takes the seed for its random numbers from the operating system, as OpenSSH does. By default it
-# times the processor to make one, which costs every process about 35 ms of CPU (xsh/README.md,
+# times the processor to make one, which costs every process about 35 ms of CPU (tools/xsh/README.md,
 # "Random numbers").
 AWS_LC_SYS_NO_JITTER_ENTROPY = "1"

@@ -26,7 +26,7 @@ fn fakessh() -> PathBuf {
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
     let unique =
-        format!("xs-rs-type-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+        format!("xs-type-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     path.push(unique);
     fs::create_dir_all(&path).unwrap();
     path
@@ -152,7 +152,7 @@ fn directory_replacement_matches_the_cpp_engine() {
         assert_eq!(listing(&dest), expected_tree, "{extra:?}");
         assert_eq!(itemized(&actual), itemized(&expected), "{extra:?}");
     }
-    // A C++ client pushing to an xs-rs server, and xs-rs pulling from a C++ one.
+    // A C++ client pushing to an xs server, and xs pulling from a C++ one.
     let (source, dest) = setup(&root);
     assert_kept(&run(&cpp, Some((xs_rs(), false)), &source, &dest, &[]), &dest, "cpp push");
     let (source, dest) = setup(&root);

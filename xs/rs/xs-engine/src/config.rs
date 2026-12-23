@@ -48,6 +48,9 @@ fn read_config_frame<R: Read>(reader: &mut R, allow_keepalive: bool) -> io::Resu
         if kind == frame_type::ACL_CONFIG && len != 1 {
             return protocol::bad("protocol error: malformed or unnegotiated ACL configuration");
         }
+        if kind == frame_type::LINKDEST_CONFIG && len > 1024 * 1024 {
+            return protocol::bad("protocol error: oversized link-dest configuration");
+        }
         if kind == frame_type::SPARSE_CONFIG && len != 1 {
             return protocol::bad("protocol error: malformed or unnegotiated sparse configuration");
         }
@@ -99,6 +102,13 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
             return Err((2, "protocol error: expected delta checksum seed".into()));
         };
         options.delta_seed = seed.get();
+    }
+    if features & feature::EXTENDED != 0 {
+        let frame = config_frame(reader, false)?;
+        let Ok(Config::Extended(word)) = Config::decode(frame.kind, &frame.payload, features) else {
+            return Err((2, "protocol error: expected extended features".into()));
+        };
+        options.extended = word & crate::EXTENDED_SUPPORTED;
     }
     if features & feature::IO_CONTROL != 0 {
         let frame = config_frame(reader, false)?;
@@ -193,6 +203,21 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         }
         // Only a receiving server writes; a sender has nothing to lay out.
         options.sparse = role == b'R';
+    }
+    if features & feature::LINK_DEST != 0 {
+        let frame = config_frame(reader, control.keepalive_enabled())?;
+        let config = Config::decode(frame.kind, &frame.payload, features)
+            .map_err(|error| (2, format!("protocol error: {error}")))?;
+        let (frame_type::LINKDEST_CONFIG, Config::LinkDest { dirs }) = (frame.kind, config) else {
+            return Err((2, "protocol error: malformed link-dest configuration".into()));
+        };
+        // A pulling C++ client sends none: its own receiver looks.
+        if role == b'R' && !dirs.is_empty() {
+            options.alt_dirs = dirs.into_iter().map(|dir| PathBuf::from(OsString::from_vec(dir))).collect();
+            if options.alt_dest == 0 {
+                options.alt_dest = 1;
+            }
+        }
     }
     if features & feature::RELATIVE != 0 {
         let frame = config_frame(reader, control.keepalive_enabled())?;
@@ -302,6 +327,16 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         options.output_unchanged = unchanged;
         options.mkpath = mkpath;
         options.delete_before = delete_before;
+    }
+    if features & feature::DELETE_GUARD != 0 {
+        let frame = config_frame(reader, control.keepalive_enabled())?;
+        let config = Config::decode(frame.kind, &frame.payload, features).ok();
+        let wanted = frame.kind == frame_type::DELETE_GUARD_CONFIG && options.del;
+        let Some(Config::DeleteGuard { share, unrelated }) = config.filter(|_| wanted) else {
+            return Err((2, "protocol error: malformed deletion guard".into()));
+        };
+        options.max_delete_share = share;
+        options.refuse_unrelated = unrelated;
     }
     Ok(())
 }

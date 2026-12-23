@@ -21,7 +21,7 @@ fn fakessh() -> PathBuf {
 /// file that is one hole.
 fn fixture(tag: &str) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("xs-rs-layout-{tag}-{}-{nanos}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("xs-layout-{tag}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(root.join("src")).unwrap();
     let mut big = vec![0u8; 4 << 20];
     for (index, byte) in big[..65536].iter_mut().enumerate() {

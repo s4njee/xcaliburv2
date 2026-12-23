@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn compact_leaves_the_contents_and_frees_zero_blocks() {
-        let dir = std::env::temp_dir().join(format!("xs-rs-sparse-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("xs-sparse-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("f");
         let mut bytes = vec![0u8; 64 * 4096];

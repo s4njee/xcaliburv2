@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xxbackup.invalid/v1/snapshot.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "repo_id",
+    "snapshot_id",
+    "time",
+    "host",
+    "user",
+    "paths",
+    "tags",
+    "description",
+    "parent",
+    "program",
+    "standalone",
+    "stats",
+    "parts",
+    "hashes",
+    "signed"
+  ],
+  "properties": {
+    "format": {"const": 1},
+    "repo_id": {"$ref": "common.schema.json#/$defs/id"},
+    "snapshot_id": {"$ref": "common.schema.json#/$defs/snapshotId"},
+    "time": {"$ref": "common.schema.json#/$defs/time"},
+    "host": {"type": "string", "minLength": 1},
+    "user": {"type": "string", "minLength": 1},
+    "paths": {
+      "type": "array",
+      "items": {"$ref": "common.schema.json#/$defs/bytes"},
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "tags": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "description": {"type": "string"},
+    "parent": {"oneOf": [{"type": "null"}, {"$ref": "common.schema.json#/$defs/snapshotId"}]},
+    "program": {"type": "string", "minLength": 1},
+    "standalone": {"type": "boolean"},
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entries", "files", "bytes"],
+      "properties": {
+        "entries": {"$ref": "common.schema.json#/$defs/uint"},
+        "files": {"$ref": "common.schema.json#/$defs/uint"},
+        "bytes": {"$ref": "common.schema.json#/$defs/uint"}
+      }
+    },
+    "parts": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/part"}, "uniqueItems": true},
+    "hashes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["manifest", "files", "parts", "restore_kit"],
+      "properties": {
+        "manifest": {"$ref": "common.schema.json#/$defs/hash"},
+        "files": {"$ref": "common.schema.json#/$defs/hash"},
+        "parts": {"$ref": "common.schema.json#/$defs/hash"},
+        "restore_kit": {"$ref": "common.schema.json#/$defs/hash"}
+      }
+    },
+    "signed": {"type": "boolean"}
+  }
+}

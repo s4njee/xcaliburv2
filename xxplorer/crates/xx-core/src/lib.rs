@@ -4,7 +4,9 @@ pub mod access;
 pub mod alias;
 pub mod cloud;
 pub mod config;
+pub mod copied;
 pub mod dates;
+pub mod draft;
 pub mod entry;
 pub mod folder_size;
 pub mod folder_tree;
@@ -24,6 +26,7 @@ pub mod names;
 pub mod pairs;
 pub mod paths;
 pub mod pinned;
+pub mod plugged;
 pub mod problem;
 pub mod rename;
 pub mod searches;
@@ -42,4 +45,6 @@ pub use entry::{Entry, EntryKind, format_count, format_count_short, format_size}
 pub use listing::{BandMode, Listing};
 pub use media::Media;
 pub use sort::natural_cmp;
-pub use view::{Column, IconStyle, Rows, SortKey, SortSpec, ViewMode, ViewSettings, ViewStore};
+pub use view::{
+    Column, FolderType, IconStyle, Rows, SortKey, SortSpec, ViewMode, ViewSettings, ViewStore,
+};

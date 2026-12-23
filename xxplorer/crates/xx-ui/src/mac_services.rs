@@ -31,6 +31,23 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
+    // "Open in xxplorer" from Finder (MAC-H7): folders open, other items are shown selected.
+    if let Some(opened) = xx_sys::open_service::install() {
+        cx.spawn(async move |cx| {
+            while let Ok(paths) = opened.recv().await {
+                cx.update(|cx| {
+                    let request = xx_sys::dbus::Request::Open {
+                        select: !paths.iter().all(|path| path.is_dir()),
+                        paths,
+                        target: xx_sys::dbus::OpenTarget::Current,
+                        activation_token: None,
+                    };
+                    crate::handle_request(request, cx);
+                });
+            }
+        })
+        .detach();
+    }
     refresh(cx);
 }
 

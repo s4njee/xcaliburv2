@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    PathBuf::from(env!("CARGO_BIN_EXE_xs"))
 }
 
 fn fakessh() -> PathBuf {
@@ -20,7 +20,7 @@ fn fakessh() -> PathBuf {
 fn fixture(tag: &str) -> PathBuf {
     let mut root = std::env::temp_dir();
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    root.push(format!("xs-rs-progress-{tag}-{}-{nanos}", std::process::id()));
+    root.push(format!("xs-progress-{tag}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(root.join("src/sub")).unwrap();
     fs::write(root.join("src/big"), vec![7u8; 1_000_000]).unwrap();
     fs::write(root.join("src/a"), b"abc").unwrap();
@@ -110,7 +110,7 @@ fn reports_ssh_negotiation_in_progress_and_the_library() {
     assert_eq!(report.transport, Some(info));
 }
 
-/// Local, pulling from xs-rs, and pulling from the C++ xs when XS_BIN is set.
+/// Local, pulling from xs, and pulling from the C++ xs when XS_BIN is set.
 fn peers() -> Vec<Option<PathBuf>> {
     let mut peers = vec![None, Some(xs_rs())];
     peers.extend(std::env::var_os("XS_BIN").map(|path| Some(PathBuf::from(path))));
@@ -185,7 +185,7 @@ fn progress_modes_on_a_pipe() {
         let stderr = text(&run(&root, &["-a", "--progress=json"], peer.as_deref()).stderr);
         assert!(stderr.lines().all(|line| line.starts_with('{') && line.ends_with('}')), "{stderr}");
         let first = stderr.lines().next().unwrap_or_default();
-        assert!(first.starts_with("{\"type\":\"start\",\"tool\":\"xs-rs\",\"version\":"), "{first}");
+        assert!(first.starts_with("{\"type\":\"start\",\"tool\":\"xs\",\"version\":"), "{first}");
         let job = &first[first.find("\"job\":").unwrap()..];
         let job = &job[..job.find(',').unwrap()];
         assert!(stderr.lines().all(|line| line.contains(job) && line.contains("\"ts\":\"")), "{stderr}");

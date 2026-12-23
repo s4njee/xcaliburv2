@@ -27,7 +27,7 @@ use crate::scale::px;
 use crate::theme::palette;
 
 /// Whether `v` is a card a camera wrote: mounted here, with a `DCIM` folder.
-pub(super) fn has_photos(v: &Volume) -> bool {
+pub(crate) fn has_photos(v: &Volume) -> bool {
     v.kind == VolumeKind::Local
         && v.mount_point
             .as_ref()
@@ -68,6 +68,7 @@ pub(super) fn folder_volume(card: PathBuf) -> Volume {
         image: false,
         media: xx_sys::mounts::Media::Disk,
         read_only: false,
+        uuid: None,
         pool: None,
     }
 }
@@ -494,6 +495,16 @@ pub(super) struct ImportPrompt {
 impl Shell {
     pub(crate) fn photo_import_dialog(&self) -> Option<Entity<Dialog>> {
         self.photo_import.as_ref().map(|p| p.dialog.clone())
+    }
+
+    /// Import Photos… on a card just plugged in (MAC-E8).
+    pub(crate) fn import_plugged(
+        &mut self,
+        volume: Volume,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt_photo_import(volume, window, cx);
     }
 
     pub(super) fn prompt_photo_import(

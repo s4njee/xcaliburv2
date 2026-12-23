@@ -36,6 +36,7 @@ impl Shell {
             tile_h,
             row_h: tile_h + 2.,
             icon,
+            pad: TILE_PAD,
         }
     }
 

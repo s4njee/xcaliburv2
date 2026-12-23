@@ -54,31 +54,41 @@ pub mod frame_type {
     pub const APP_EVENT: u8 = 38;
     pub const APP_CONTROL: u8 = 39;
     pub const APP_END: u8 = 40;
-    /// xs-rs only (`feature::JOURNAL`): the receiver's journal mark, sent just before
+    /// xs only (`feature::JOURNAL`): the receiver's journal mark, sent just before
     /// F_DEST. Empty when the destination has none.
     pub const JOURNAL: u8 = 64;
-    /// xs-rs only (`feature::JOURNAL`): the mark the receiver stores once the run ends
+    /// xs only (`feature::JOURNAL`): the mark the receiver stores once the run ends
     /// cleanly, sent by the sender before its first DIR.
     pub const JOURNAL_BEGIN: u8 = 65;
-    /// xs-rs only (`feature::DIRECT_TCP`): the client asks for direct data connections
+    /// xs only (`feature::DIRECT_TCP`): the client asks for direct data connections
     /// (how many, and a port or 0), after the configuration frames.
     pub const DIRECT_REQUEST: u8 = 66;
-    /// xs-rs only (`feature::DIRECT_TCP`): the server's answer, inside ssh: its address, the
+    /// xs only (`feature::DIRECT_TCP`): the server's answer, inside ssh: its address, the
     /// port it listens on (0 when it declines) and the transfer's 256-bit key.
     pub const DIRECT_OFFER: u8 = 67;
-    /// xs-rs only (`feature::DIRECT_TCP`): the client's verdict, one byte: 1 when every
+    /// xs only (`feature::DIRECT_TCP`): the client's verdict, one byte: 1 when every
     /// connection proved the key, 0 when the data stays on ssh.
     pub const DIRECT_DONE: u8 = 68;
-    /// xs-rs only (`feature::DIRECT_RELAY`): a copy between two hosts (F11). The client
+    /// xs only (`feature::DIRECT_RELAY`): a copy between two hosts (F11). The client
     /// passes the sending server's DIRECT_OFFER to the receiving server, then the number of
     /// connections; the receiving server connects and answers with DIRECT_DONE.
     pub const DIRECT_CONNECT: u8 = 69;
-    /// xs-rs only (`feature::TOTALS`): the receiving server's counts for `--stats`, just
+    /// xs only (`feature::TOTALS`): the receiving server's counts for `--stats`, just
     /// before its DONE, for a client that is neither end (F11): entries seen (regular,
     /// directories, links, specials), their bytes, files and bytes written, bytes matched.
     pub const TOTALS: u8 = 70;
     /// Completes HELLO for peers with `feature::DELTA_SEED`, before other configuration.
     pub const DELTA_SEED: u8 = 71;
+    /// xs only (`feature::REMOVE_SOURCE`): entries now in place at the destination, which
+    /// the sender may remove: a var count, then a listing id and an index for each.
+    pub const REMOVE: u8 = 72;
+    /// xs only (`feature::DELETE_GUARD`), after OUTPUT_CONFIG: a var, `--max-delete=N%`'s
+    /// share of the destination in hundredths of a percent plus one (0 for none, so 1 to
+    /// 10,001), then a flags byte: 1 refuses a destination unrelated to the source.
+    pub const DELETE_GUARD_CONFIG: u8 = 73;
+    /// xs only (`feature::EXTENDED`), right after DELTA_SEED: the client's word of
+    /// `extended` bits, a var.
+    pub const EXTENDED_CONFIG: u8 = 74;
 }
 
 /// Directory frame flags (`DF_*`).
@@ -88,6 +98,12 @@ pub mod dir_flag {
     pub const NODELETE: u8 = 4;
     pub const ZSTD: u8 = 8;
     pub const APP_SCAN_FAILED: u8 = 16;
+    /// xs only, with `feature::DIR_PARTS`: the listing goes on in another DIR frame, whose
+    /// parent is this one.
+    pub const MORE: u8 = 32;
+    /// xs only, with `feature::DIR_PARTS`: this frame goes on with the listing of its
+    /// parent frame's directory, rather than a subdirectory of it.
+    pub const PART: u8 = 64;
 }
 
 /// Record kinds inside a DATA frame (`R_*`).
@@ -106,6 +122,9 @@ pub mod msg_kind {
     pub const OUT: u8 = 0;
     pub const ERROR: u8 = 1;
     pub const FATAL: u8 = 2;
+    /// xs only, with `extended::ERROR_RECORDS`: one failure, with the side, the file and
+    /// its errno (`ErrorRecord`), for the client's `error` event. Not printed by the server.
+    pub const RECORD: u8 = 3;
 }
 
 /// Feature bits (`PF_*`). The negotiated set is what both sides advertise.
@@ -150,55 +169,92 @@ pub mod feature {
     pub const APP_CONTROLS: u64 = 1 << 37;
     pub const APP_LEASE: u64 = 1 << 38;
     pub const APP_PARTIALS: u64 = 1 << 39;
-    /// xs-rs only, outside the C++ range (which ignores unknown bits): a receiver that
-    /// honours HELLO's `dry_run` option. xs-rs 0.1.0 ignored that option and wrote, so a
+    /// xs only, outside the C++ range (which ignores unknown bits): a receiver that
+    /// honours HELLO's `dry_run` option. xs 0.1.0 ignored that option and wrote, so a
     /// pushing dry run requires this bit before anything is sent.
     pub const DRY_RUN: u64 = 1 << 40;
-    /// xs-rs only: the receiver fsyncs each file before publishing it (`--fsync`).
+    /// xs only: the receiver fsyncs each file before publishing it (`--fsync`).
     pub const FSYNC: u64 = 1 << 41;
-    /// xs-rs only: the receiver reserves each file's space before writing it (`--preallocate`).
+    /// xs only: the receiver reserves each file's space before writing it (`--preallocate`).
     pub const PREALLOCATE: u64 = 1 << 42;
-    /// xs-rs only: the sender lists every file type, as rsync's does, and the receiver skips
+    /// xs only: the sender lists every file type, as rsync's does, and the receiver skips
     /// what its options leave out with rsync's `skipping non-regular file "NAME"`; the names
     /// skipped still keep `--delete` from their destinations. Without it the sender leaves
     /// them out itself, as the C++ one expects.
     pub const ALL_TYPES: u64 = 1 << 43;
-    /// xs-rs only: the sender sends a device's contents as a regular file (`--copy-devices`).
+    /// xs only: the sender sends a device's contents as a regular file (`--copy-devices`).
     pub const COPY_DEVICES: u64 = 1 << 44;
-    /// xs-rs only: the receiver writes a file into an existing device at its name rather
+    /// xs only: the receiver writes a file into an existing device at its name rather
     /// than replacing the device (`--write-devices`).
     pub const WRITE_DEVICES: u64 = 1 << 45;
-    /// xs-rs only: the receiver keeps a journal mark on the destination root and trades it
+    /// xs only: the receiver keeps a journal mark on the destination root and trades it
     /// with the sender (`--journal`), so the sender can list only what changed since then.
     pub const JOURNAL: u64 = 1 << 46;
-    /// xs-rs only: the receiver keeps an index of the destination between runs and lists a
+    /// xs only: the receiver keeps an index of the destination between runs and lists a
     /// directory from it while the directory is unchanged (`--dest-index`).
     pub const DEST_INDEX: u64 = 1 << 47;
-    /// xs-rs only: DATA travels on extra one-way streams beside the control stream, one per
+    /// xs only: DATA travels on extra one-way streams beside the control stream, one per
     /// sending worker, when the transport offers them (xs-helper over iroh). Never advertised
     /// over ssh; the C++ xs does not have it, so negotiation leaves it off against a C++ peer.
     /// (Bit 40 on the iroh branch, where it was written; moved here when DRY_RUN took 40.)
     pub const DATA_STREAMS: u64 = 1 << 48;
-    /// xs-rs only: file data on direct TCP connections beside the ssh session, sealed with
+    /// xs only: file data on direct TCP connections beside the ssh session, sealed with
     /// AES-256-GCM under a key agreed inside ssh (`--direct`, direct.rs). Offered by a client
     /// that asks for it and by a server that sshd started, so it knows where it was reached.
     pub const DIRECT_TCP: u64 = 1 << 49;
-    /// xs-rs only: in a copy between two hosts (F11), the receiving server can connect to
+    /// xs only: in a copy between two hosts (F11), the receiving server can connect to
     /// the sending server's direct offer itself (DIRECT_CONNECT), so the file data does not
     /// pass through the client.
     pub const DIRECT_RELAY: u64 = 1 << 50;
-    /// xs-rs only: the receiving server sends its counts in a TOTALS frame before DONE, for a
+    /// xs only: the receiving server sends its counts in a TOTALS frame before DONE, for a
     /// client copying between two hosts (F11), which sees neither end's files.
     pub const TOTALS: u64 = 1 << 51;
-    /// xs-rs only: this end has AES instructions. A server keeps the client's bit only when
+    /// xs only: this end has AES instructions. A server keeps the client's bit only when
     /// it has them too, so the negotiated bit means both ends do; the client then puts
     /// AES-GCM ahead of ChaCha20 in ssh's cipher list on later runs to that host.
     pub const AES_HARDWARE: u64 = 1 << 52;
-    /// xs-rs only: direct TCP uses transcript-bound, rotating keys per stream and direction.
+    /// xs only: direct TCP uses transcript-bound, rotating keys per stream and direction.
     /// The endpoints use AES-256-GCM with AES_HARDWARE, or ChaCha20-Poly1305 otherwise.
     pub const DIRECT_KEYS_V2: u64 = 1 << 53;
     /// Delta block checks and DELTA_END use the session seed confirmed after HELLO.
     pub const DELTA_SEED: u64 = 1 << 54;
+    /// xs only: the sender sends a symlink to a directory as the directory (`-k`).
+    pub const COPY_DIRLINKS: u64 = 1 << 55;
+    /// xs only: the sender sends what an unsafe symlink refers to (`--copy-unsafe-links`).
+    pub const COPY_UNSAFE_LINKS: u64 = 1 << 56;
+    /// xs only: the receiver keeps a symlink to a directory where a directory is sent (`-K`).
+    pub const KEEP_DIRLINKS: u64 = 1 << 57;
+    /// xs only: the client HELLO ends with the destination layout options, `-T`'s and
+    /// `--partial-dir`'s paths and a flags var (1 `--delay-updates`, 2 `--append`,
+    /// 4 `--append-verify`, 8 `--compare-dest`, 16 `--copy-dest`, 32 `-b`, which its
+    /// directory and suffix follow).
+    pub const LAYOUT: u64 = 1 << 58;
+    /// xs only: `--remove-source-files`. The receiver says in REMOVE frames which entries
+    /// are in place, and the sender removes their sources.
+    pub const REMOVE_SOURCE: u64 = 1 << 59;
+    /// xs only: a directory with more entries than one part is listed in several DIR
+    /// frames (`dir_flag::MORE`, `dir_flag::PART`), each with its own id, NEED and child
+    /// count, so neither end holds the whole listing at once (OPT-M10).
+    pub const DIR_PARTS: u64 = 1 << 60;
+    /// xs only: `--delete`'s guards, in DELETE_GUARD_CONFIG. With `--max-delete=N%` the
+    /// receiver removes nothing when `--delete` would remove more than that share of the
+    /// destination (UX-U6); `xs mirror` also has it refuse, before writing, a non-empty
+    /// destination whose top level shares no name with the source's (UX-U5).
+    pub const DELETE_GUARD: u64 = 1 << 61;
+    /// xs only: a second word of feature bits (`extended`), as this word has run out. The
+    /// server's HELLO answer ends with its word (a var) and its `--version` line (a str); the
+    /// client sends its word in EXTENDED_CONFIG. Each side uses the bits both words have.
+    pub const EXTENDED: u64 = 1 << 62;
+}
+
+/// The second word of feature bits (`feature::EXTENDED`).
+pub mod extended {
+    /// The far end sends each failure, with the file it was about, as a RECORD message
+    /// (XDO-02). Asked for by a `--progress=json` client.
+    pub const ERROR_RECORDS: u64 = 1;
+    /// A receiving far end puts each written file's XXH3-128 in its OUTPUT events
+    /// (XDO-05.1). Asked for by a `--progress=json` client.
+    pub const FILE_DIGESTS: u64 = 1 << 1;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

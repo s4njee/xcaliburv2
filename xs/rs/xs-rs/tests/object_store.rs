@@ -1,4 +1,4 @@
-//! F12: object storage as an endpoint, `xs-rs SRC/ s3://BUCKET/PREFIX/` and back.
+//! F12: object storage as an endpoint, `xs SRC/ s3://BUCKET/PREFIX/` and back.
 //!
 //! The tests run against a small S3 stand-in in this process (plain HTTP, path-style, one
 //! bucket), reached through `AWS_ENDPOINT_URL_S3`. It checks that requests are signed but not
@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const BUCKET: &str = "test-bucket";
 
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    PathBuf::from(env!("CARGO_BIN_EXE_xs"))
 }
 
 #[derive(Clone, Default)]
@@ -358,7 +358,7 @@ fn run(endpoint: Option<&str>, args: &[&str]) -> Run {
 
 fn scratch(tag: &str) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("xs-rs-objstore-{tag}-{}-{nanos}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("xs-objstore-{tag}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     root
 }
@@ -446,7 +446,7 @@ fn a_tree_goes_up_and_comes_back_the_same() {
     assert_eq!(
         store.keys(),
         [
-            "backups/t1/.xs-rs-index",
+            "backups/t1/.xs-index",
             "backups/t1/a.txt",
             "backups/t1/empty.txt",
             "backups/t1/link",
@@ -480,6 +480,49 @@ fn a_tree_goes_up_and_comes_back_the_same() {
         let allowed = if kind == "HEAD" { 1 } else { 0 };
         assert!(a - b <= allowed, "{kind}: {b} -> {a}");
     }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// `xs mirror` (UX-U5) to a bucket: without hard links, ACLs or xattrs, which a bucket
+/// cannot keep, and refusing a prefix that has nothing the source has.
+#[test]
+fn mirror_to_a_bucket() {
+    let (store, endpoint) = stand_in();
+    let root = scratch("mirror");
+    let (src, other) = (root.join("src"), root.join("other"));
+    make_tree(&src);
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("unrelated.txt"), "x\n").unwrap();
+    let url = format!("s3://{BUCKET}/mirror/");
+    let first = run(Some(&endpoint), &["mirror", &slash(&src), &url]);
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    let keys = store.keys();
+    let refused = run(Some(&endpoint), &["mirror", &slash(&other), &url]);
+    assert_eq!(refused.code, Some(25), "{}", refused.stderr);
+    assert!(refused.stderr.contains(&format!("refusing to mirror into {url}")), "{}", refused.stderr);
+    assert_eq!(store.keys(), keys);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// --max-delete=N% (UX-U6) against a bucket: an empty source deletes nothing, and says why.
+#[test]
+fn a_deletion_share_guards_the_bucket() {
+    let (store, endpoint) = stand_in();
+    let root = scratch("share");
+    let (src, empty) = (root.join("src"), root.join("empty"));
+    make_tree(&src);
+    fs::create_dir_all(&empty).unwrap();
+    let url = format!("s3://{BUCKET}/share/");
+    assert_eq!(run(Some(&endpoint), &["-a", &slash(&src), &url]).code, Some(0));
+    let keys = store.keys();
+    let refused = run(Some(&endpoint), &["-a", "--delete", "--max-delete=50%", &slash(&empty), &url]);
+    assert_eq!(refused.code, Some(25), "{}", refused.stderr);
+    assert!(refused.stderr.contains("the source has no files (is it mounted?); refusing to delete"), "{}", refused.stderr);
+    assert!(refused.stderr.contains("(100%), more than --max-delete=50%"), "{}", refused.stderr);
+    assert_eq!(store.keys(), keys);
+    let allowed = run(Some(&endpoint), &["-a", "--delete", "--max-delete=100%", &slash(&empty), &url]);
+    assert_eq!(allowed.code, Some(0), "{}", allowed.stderr);
+    assert!(!store.keys().iter().any(|key| key.contains("/share/") && !key.ends_with("/share/")), "{:?}", store.keys());
     let _ = fs::remove_dir_all(&root);
 }
 

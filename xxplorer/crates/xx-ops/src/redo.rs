@@ -224,6 +224,14 @@ fn check(pending: &Pending, trash: &Trash) -> anyhow::Result<()> {
     if let Some((parent, name)) = &pending.folder {
         free(parent, name)?;
     }
+    // Names the Redo itself frees first, by putting what has them in the Trash (a repointed
+    // link: the old link goes, then the new one comes back under its name).
+    let freed: Vec<(&Path, &Path)> = (pending.steps.iter())
+        .filter_map(|step| match step {
+            Step::Trash { entry } => Some((entry.parent.path.0.as_path(), entry.name.0.as_path())),
+            _ => None,
+        })
+        .collect();
     for step in &pending.steps {
         match step {
             Step::Restore {
@@ -237,7 +245,9 @@ fn check(pending: &Pending, trash: &Trash) -> anyhow::Result<()> {
                     "“{}” is no longer in the Trash",
                     name.0.display()
                 );
-                free(to, name)?;
+                if !freed.contains(&(to.path.0.as_path(), name.0.as_path())) {
+                    free(to, name)?;
+                }
             }
             Step::Trash { entry } => entry.require_current().map_err(|_| {
                 anyhow::anyhow!(
@@ -338,7 +348,7 @@ fn redo(
     }
     let mut count = inverses.len();
     history
-        .record_inverses(inverses)
+        .record_inverses(inverses, pending.kind)
         .context("Redone, but recording Undo failed")?;
     if let Some(error) = failure {
         return Err(error).context(format!("{count} items redone before an error"));

@@ -54,9 +54,9 @@ impl Target {
         }
     }
 
-    /// The ssh command that starts `xs-rs --browse` there. ssh's private config for it goes in
-    /// `config_dir`; `program` names the remote xs-rs when it is not on the usual paths, else
-    /// this machine's `$XSYNC_REMOTE_PATH` does (as for xs-rs transfers), else the remote's.
+    /// The ssh command that starts `xs --browse` there. ssh's private config for it goes in
+    /// `config_dir`; `program` names the remote xs when it is not on the usual paths, else
+    /// this machine's `$XSYNC_REMOTE_PATH` does (as for xs transfers), else the remote's.
     pub fn command(&self, config_dir: &Path, program: Option<&OsStr>) -> io::Result<Command> {
         let local = std::env::var_os("XSYNC_REMOTE_PATH");
         let program = program.or(local.as_deref());
@@ -80,9 +80,10 @@ fn config_name(destination: &str) -> String {
     format!("browse-{clean}")
 }
 
-/// The remote script: `program` if given, then `xs-rs` on the PATH, `~/.local/bin/xs-rs`
-/// (where `xs-rs --install` puts it), `$XSYNC_REMOTE_PATH`; exit 127 when none is there. The C++
-/// xs is not tried: it has no browse session.
+/// The remote script: `program` if given, then `xs-rs` on the PATH and `~/.local/bin/xs-rs`
+/// (the name before MONO-7, which `xs --install` now links to `xs`), `$XSYNC_REMOTE_PATH`, then
+/// `xs` the same two ways; exit 127 when none is there. An `xs` that is the retired C++ engine
+/// refuses `--browse`, which the session reports.
 pub fn lookup_script(program: Option<&OsStr>) -> OsString {
     let mut script = OsString::from("set -- --browse; ");
     if let Some(program) = program.filter(|p| !p.is_empty()) {
@@ -97,7 +98,9 @@ pub fn lookup_script(program: Option<&OsStr>) -> OsString {
         "if command -v xs-rs >/dev/null 2>&1; then exec xs-rs \"$@\"; fi; \
          if [ -x \"$HOME/.local/bin/xs-rs\" ]; then exec \"$HOME/.local/bin/xs-rs\" \"$@\"; fi; \
          p=${XSYNC_REMOTE_PATH:-}; case \"$p\" in '~/'*) p=\"$HOME/${p#??}\";; esac; \
-         if [ -n \"$p\" ] && [ -x \"$p\" ]; then exec \"$p\" \"$@\"; fi; exit 127",
+         if [ -n \"$p\" ] && [ -x \"$p\" ]; then exec \"$p\" \"$@\"; fi; \
+         if command -v xs >/dev/null 2>&1; then exec xs \"$@\"; fi; \
+         if [ -x \"$HOME/.local/bin/xs\" ]; then exec \"$HOME/.local/bin/xs\" \"$@\"; fi; exit 127",
     );
     script
 }
@@ -164,7 +167,7 @@ impl Client {
         Client::spawn(target.command(config_dir, program)?, target.label())
     }
 
-    /// Open a session by running `command`, whose stdin and stdout reach `xs-rs --browse`.
+    /// Open a session by running `command`, whose stdin and stdout reach `xs --browse`.
     pub fn spawn(mut command: Command, label: &str) -> io::Result<Client> {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = command.spawn()?;
@@ -263,7 +266,7 @@ impl Client {
         &self.home
     }
 
-    /// The remote xs-rs's version.
+    /// The remote xs's version.
     pub fn server_version(&self) -> &str {
         &self.server_version
     }
@@ -492,10 +495,10 @@ fn read_replies(mut input: impl Read, shared: &Shared) {
 fn explain(error: io::Error, status: Option<std::process::ExitStatus>, stderr: &[u8], label: &str) -> io::Error {
     let said = tail_text(stderr);
     if status.and_then(|s| s.code()) == Some(127) && said.is_empty() {
-        return io::Error::new(io::ErrorKind::NotFound, format!("xs-rs isn't installed on {label}"));
+        return io::Error::new(io::ErrorKind::NotFound, format!("xs isn't installed on {label}"));
     }
     if said.contains("--browse") && (said.contains("unknown option") || said.contains("unrecognized")) {
-        return io::Error::new(io::ErrorKind::Unsupported, format!("the xs-rs on {label} is too old to browse; update it there"));
+        return io::Error::new(io::ErrorKind::Unsupported, format!("the xs on {label} is too old to browse; update it there"));
     }
     if said.is_empty() {
         error

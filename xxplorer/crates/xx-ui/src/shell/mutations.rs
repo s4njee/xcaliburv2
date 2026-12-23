@@ -45,6 +45,8 @@ pub(super) struct Prompt {
 #[derive(Clone)]
 enum Intent {
     Folder(PathBuf),
+    /// Paste from another computer into this folder (LAB-12).
+    PasteFrom(PathBuf),
     ServerTrust {
         server: xx_sys::network::Server,
         key: Box<xx_sys::network::sftp::HostKey>,
@@ -64,6 +66,8 @@ enum Intent {
         directory: PathBuf,
         path: PathBuf,
     },
+    /// Point a symbolic link elsewhere (V4).
+    Repoint(PathBuf),
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     BatchRename {
         directory: PathBuf,
@@ -282,6 +286,10 @@ impl Shell {
         mappings: Vec<(PathBuf, OsString)>,
         cx: &mut Context<Self>,
     ) {
+        if self.drafting(cx) {
+            self.draft_rename(mappings, cx);
+            return;
+        }
         self.rename_note = Some((directory.clone(), renamed_words(&mappings)));
         crate::operations::rename(directory, mappings, cx);
     }
@@ -549,7 +557,10 @@ impl Shell {
     }
 
     pub(super) fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_trash() && !self.refused(&self.location.clone(), Need::Create, cx) {
+        // A drafted folder may be one only the draft has: the draft checks it.
+        if !self.is_trash()
+            && (self.drafting(cx) || !self.refused(&self.location.clone(), Need::Create, cx))
+        {
             self.prompt(Intent::Folder(self.location.clone()), window, cx);
         }
     }
@@ -559,6 +570,10 @@ impl Shell {
     pub(super) fn folder_with_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.selected_paths();
         let here = self.location.clone();
+        if !items.is_empty() && !self.is_trash() && self.drafting(cx) {
+            self.draft_folder_with_selection(items, cx);
+            return;
+        }
         if items.is_empty()
             || self.is_trash()
             || self.is_searching()
@@ -582,10 +597,13 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |shell, window, cx| match result {
+                // V3: then rename it, once what was selected has moved in. A move that waits
+                // behind other jobs for more than a few seconds leaves the name as it is.
                 Ok(folder) => {
-                    shell.move_files(items, folder.clone(), window, cx);
+                    shell.move_files(items.clone(), folder.clone(), window, cx);
                     if shell.location == here {
-                        shell.load(here, vec![folder], cx);
+                        shell.load(here, vec![folder.clone()], cx);
+                        shell.rename_when_listed(folder, items, window, cx);
                     }
                 }
                 Err(error) => {
@@ -620,20 +638,15 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_trash() || (paths.iter()).any(|path| self.refused(path, Need::Remove, cx)) {
+        if self.is_trash()
+            || (!self.drafting(cx)
+                && (paths.iter()).any(|path| self.refused(path, Need::Remove, cx)))
+        {
             return;
         }
         match paths.as_slice() {
             [] => {}
-            [path] if self.begin_inline_rename(path.clone(), window, cx) => {}
-            [path] => self.prompt(
-                Intent::Rename {
-                    directory: self.location.clone(),
-                    path: path.clone(),
-                },
-                window,
-                cx,
-            ),
+            [path] => self.start_rename(path.clone(), window, cx),
             #[cfg(target_os = "macos")]
             _ => self.prompt_batch_rename(paths, window, cx),
             #[cfg(target_os = "linux")]
@@ -648,12 +661,37 @@ impl Shell {
         }
     }
 
+    /// Rename one item as Settings says (S21): in the view, or in the dialog, which is also
+    /// what an item that can't be edited in the view gets.
+    pub(super) fn start_rename(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let inline = crate::settings::general(cx).rename == xx_core::config::RenameStyle::Inline;
+        if inline && self.begin_inline_rename(path.clone(), window, cx) {
+            return;
+        }
+        self.prompt(
+            Intent::Rename {
+                directory: self.location.clone(),
+                path,
+            },
+            window,
+            cx,
+        );
+    }
+
     pub(super) fn confirm_delete(
         &mut self,
         paths: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.is_trash() && self.held_by_draft("Deleting for good", cx) {
+            return;
+        }
         if !paths.is_empty()
             && !paths
                 .iter()
@@ -734,6 +772,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !paths.is_empty() && self.drafting(cx) {
+            self.draft_trash(paths, cx);
+            return;
+        }
         if paths.is_empty()
             || paths
                 .iter()
@@ -873,6 +915,22 @@ impl Shell {
                 ),
             },
             Intent::Folder(_) => ("New folder", None, "Create", vec![("Name", String::new())]),
+            Intent::PasteFrom(_) => {
+                let (first, known) = super::paste_from::suggestion(cx);
+                let known = match known.as_slice() {
+                    [] => String::new(),
+                    names => format!("\n\nComputers you can name: {}.", names.join(", ")),
+                };
+                (
+                    "Paste from another computer",
+                    Some(format!(
+                        "Asks that computer's xxplorer what is copied there, and copies it here \
+                         over SFTP. Nothing is moved or deleted on it.{known}"
+                    )),
+                    "Paste",
+                    vec![("Computer", first)],
+                )
+            }
             Intent::File { template, .. } => {
                 let initial = template
                     .as_ref()
@@ -929,6 +987,21 @@ impl Shell {
                 "Create",
                 vec![("Name", String::new()), ("Address", "https://".into())],
             ),
+            Intent::Repoint(link) => {
+                let now = std::fs::read_link(link).unwrap_or_default();
+                let gone = std::fs::metadata(link).is_err();
+                (
+                    "Repoint link",
+                    Some(format!(
+                        "“{}” points to {}{}. Undo puts the link back as it was.",
+                        link.file_name().unwrap_or_default().to_string_lossy(),
+                        now.display(),
+                        if gone { ", which is gone" } else { "" },
+                    )),
+                    "Repoint",
+                    vec![("Points to", editable_name(now.as_os_str()))],
+                )
+            }
             Intent::GalleryFolder => (
                 "Add to the Gallery",
                 Some(
@@ -1116,9 +1189,12 @@ impl Shell {
             Vec::new()
         };
         let muted = crate::theme::palette(cx).text_muted;
-        // Rename selects the name without its extension, as renaming in place does (UI-31).
+        // Rename selects the name without its extension, as renaming in place does (UI-31),
+        // or all of it (S21).
+        let whole =
+            crate::settings::general(cx).rename_select == xx_core::config::RenameSelect::All;
         let stem_of = |value: &str| match &intent {
-            Intent::Rename { path, .. } => Some(xx_core::rename::stem_end_utf16(
+            Intent::Rename { path, .. } if !whole => Some(xx_core::rename::stem_end_utf16(
                 value,
                 std::fs::metadata(path).is_ok_and(|m| m.is_dir()),
             )),
@@ -1265,6 +1341,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A drafted item opens from where it really is.
+        let Some(path) = crate::drafts::real_path(&path, cx) else {
+            return;
+        };
         let setting = crate::settings::general(cx).run_executables;
         let volumes = crate::volumes::list(cx);
         let untrusted = crate::volumes::containing(&volumes, &path)
@@ -1618,6 +1698,62 @@ impl Shell {
         let _ = (app, files, cx);
     }
 
+    pub(super) fn prompt_paste_from(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_trash() && !self.held_by_draft("Pasting from another computer", cx) {
+            self.prompt(Intent::PasteFrom(self.location.clone()), window, cx);
+        }
+    }
+
+    /// V4: point a link elsewhere, a broken one above all.
+    pub(super) fn prompt_repoint(
+        &mut self,
+        link: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_trash()
+            && !self.held_by_draft("Repointing a link", cx)
+            && !self.refused(&link, Need::Remove, cx)
+        {
+            self.prompt(Intent::Repoint(link), window, cx);
+        }
+    }
+
+    /// The old link goes to the Trash and a new one takes its name, as one Undo step.
+    fn repoint(&mut self, link: PathBuf, target: PathBuf, cx: &mut Context<Self>) {
+        let job = link.clone();
+        let task = cx.background_spawn(async move {
+            let trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
+            let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
+            history.repoint_link(&trash, &job, &target)?;
+            history.last_operation()
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let name = link.file_name().unwrap_or_default().to_string_lossy();
+                match result {
+                    Ok(last) => {
+                        if let Some(folder) = link.parent()
+                            && this.location == folder
+                        {
+                            this.load(folder.to_path_buf(), vec![link.clone()], cx);
+                        }
+                        let text = format!("Repointed “{name}”");
+                        match last {
+                            Some(last) => this.status_undoable(text, last, cx),
+                            None => this.status_confirm(text, cx),
+                        }
+                    }
+                    Err(error) => {
+                        this.status_notice(format!("Couldn't repoint “{name}” · {error:#}"), cx)
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn prompt_gallery_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt(Intent::GalleryFolder, window, cx);
     }
@@ -1851,6 +1987,19 @@ impl Shell {
                 })
                 .detach();
             }
+            Intent::Repoint(link) => {
+                let text = first.trim();
+                let target = if text.starts_with('~') {
+                    super::expand_user_path(text, &self.location).into_os_string()
+                } else {
+                    parse_name(text)
+                };
+                if !target.is_empty()
+                    && std::fs::read_link(link).ok().as_deref() != Some(Path::new(&target))
+                {
+                    self.repoint(link.clone(), PathBuf::from(target), cx);
+                }
+            }
             Intent::GalleryFolder => {
                 let folder = super::expand_user_path(first.trim(), &self.location);
                 self.add_gallery_folder(folder, cx);
@@ -1925,6 +2074,9 @@ impl Shell {
             Intent::Folder(directory) => {
                 self.create_entry(directory.clone(), parse_name(first), None, true, cx);
             }
+            Intent::PasteFrom(directory) => {
+                self.paste_from(first.to_owned(), directory.clone(), window, cx);
+            }
             Intent::File {
                 directory,
                 template,
@@ -1940,6 +2092,10 @@ impl Shell {
             Intent::Rename { directory, path } => {
                 let name = parse_name(first);
                 if path.file_name() != Some(&name) {
+                    // Reselect it under its new name, as renaming in the view does (S21).
+                    if self.location == *directory {
+                        self.pending_select = vec![directory.join(&name)];
+                    }
                     self.rename_with_undo(directory.clone(), vec![(path.clone(), name)], cx);
                 }
             }
@@ -2004,6 +2160,13 @@ impl Shell {
         folder: bool,
         cx: &mut Context<Self>,
     ) {
+        if folder && self.drafting(cx) {
+            self.draft_new_folder(directory, name, cx);
+            return;
+        }
+        if self.held_by_draft("A new file", cx) {
+            return;
+        }
         let source = directory.clone();
         let task = cx.background_spawn(async move {
             let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
@@ -2050,6 +2213,10 @@ impl Shell {
     }
 
     pub(super) fn undo_file_operation(&mut self, cx: &mut Context<Self>) {
+        if self.drafting(cx) {
+            self.draft_undo(cx);
+            return;
+        }
         self.status_notice("Undoing last file operation…".into(), cx);
         let task = cx.background_spawn(async move {
             let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
@@ -2069,6 +2236,9 @@ impl Shell {
     /// Ctrl+Shift+Z (V15): do again what the last Undo took back, if nothing it touches has
     /// changed; otherwise the notice says what did, and nothing is changed.
     pub(super) fn redo_file_operation(&mut self, cx: &mut Context<Self>) {
+        if self.held_by_draft("Redo", cx) {
+            return;
+        }
         self.status_notice("Redoing…".into(), cx);
         let task = cx.background_spawn(async move {
             let history = xx_ops::UndoHistory::new(crate::operations::job_directory());

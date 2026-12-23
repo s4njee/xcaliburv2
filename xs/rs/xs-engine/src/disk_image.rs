@@ -46,17 +46,17 @@ pub(super) fn run(cli: &Cli) -> Option<i32> {
     };
     let Some(writing) = imaging() else {
         if cli.force_device || cli.no_verify {
-            eprintln!("xs-rs: --force-device and --no-verify need a local block-device target with --write-devices");
+            eprintln!("xs: --force-device and --no-verify need a local block-device target with --write-devices");
             return Some(2);
         }
         return None;
     };
     if !writing && (cli.force_device || cli.no_verify) {
-        eprintln!("xs-rs: --force-device and --no-verify are only for writing an image to a block device");
+        eprintln!("xs: --force-device and --no-verify are only for writing an image to a block device");
         return Some(2);
     }
     if cli.options.del || cli.options.files_from_set || cli.options.object_store {
-        eprintln!("xs-rs: --delete, --files-from and object storage cannot be combined with device imaging");
+        eprintln!("xs: --delete, --files-from and object storage cannot be combined with device imaging");
         return Some(2);
     }
     #[cfg(target_os = "linux")]
@@ -73,7 +73,7 @@ pub(super) fn run(cli: &Cli) -> Option<i32> {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = Mode::Auto;
-        eprintln!("xs-rs: whole-device imaging is supported on Linux");
+        eprintln!("xs: whole-device imaging is supported on Linux");
         Some(3)
     }
 }

@@ -1,5 +1,5 @@
-//! Falling back to rsync when the remote has no xs-rs (or xs) to talk to: the same command
-//! line runs under the local rsync, less the options only xs-rs knows. This is the C++
+//! Falling back to rsync when the remote has no xs to talk to: the same command
+//! line runs under the local rsync, less the options only xs knows. This is the C++
 //! `fallback_to_rsync` (`src/fallback.cpp`), limited to a missing remote program: a remote
 //! that runs and refuses the protocol is an error, not a reason to fall back.
 
@@ -14,7 +14,7 @@ use std::process::Command;
 
 use crate::cli::Cli;
 
-/// Long options of xs-rs that take a value as the next argument when not given `=VALUE`.
+/// Long options of xs that take a value as the next argument when not given `=VALUE`.
 const LONG_WITH_VALUE: &[&str] = &[
     "rsh",
     "rsync-path",
@@ -58,7 +58,7 @@ const XS_ONLY: &[&str] = &[
     "require-pq",
 ];
 
-/// The arguments to give rsync: `args` without xs-rs's own options, `--progress=json` as
+/// The arguments to give rsync: `args` without xs's own options, `--progress=json` as
 /// plain `--progress` (refused separately), and `-j` taken out of short-option bundles.
 pub fn rsync_arguments(args: &[OsString]) -> Vec<OsString> {
     let mut kept = Vec::new();
@@ -155,19 +155,19 @@ fn find_rsync() -> Option<PathBuf> {
 /// Replay stdin when a filter or `--files-from=-` has already consumed it.
 pub fn run_rsync(cli: &Cli, reason: &str, strict_code: i32, stdin: Option<&[u8]>) -> i32 {
     if !enabled(cli) {
-        eprintln!("xs-rs: {reason}");
+        eprintln!("xs: {reason}");
         return strict_code;
     }
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args.iter().any(|arg| arg == "--progress=json") {
-        eprintln!("xs-rs: {reason}; JSON progress needs a native transfer");
+        eprintln!("xs: {reason}; JSON progress needs a native transfer");
         return strict_code;
     }
     let Some(rsync) = find_rsync() else {
-        eprintln!("xs-rs: {reason}; no rsync to fall back to in PATH");
+        eprintln!("xs: {reason}; no rsync to fall back to in PATH");
         return crate::remote::NOT_FOUND;
     };
-    eprintln!("xs-rs: falling back to rsync: {reason}");
+    eprintln!("xs: falling back to rsync: {reason}");
     let mut command = Command::new(&rsync);
     command.args(rsync_arguments(&args));
     if let Some(content) = cli.filter_stdin.as_deref().or(stdin) {
@@ -176,7 +176,7 @@ pub fn run_rsync(cli: &Cli, reason: &str, strict_code: i32, stdin: Option<&[u8]>
                 command.stdin(file);
             }
             Err(error) => {
-                eprintln!("xs-rs: cannot keep stdin for rsync: {error}");
+                eprintln!("xs: cannot keep stdin for rsync: {error}");
                 return 11;
             }
         }
@@ -184,7 +184,7 @@ pub fn run_rsync(cli: &Cli, reason: &str, strict_code: i32, stdin: Option<&[u8]>
     let _ = io::stdout().flush();
     // exec resets the signal mask that `signals::install` set, so rsync handles ^C itself.
     let error = command.exec();
-    eprintln!("xs-rs: cannot execute {}: {error}", rsync.display());
+    eprintln!("xs: cannot execute {}: {error}", rsync.display());
     crate::remote::NOT_FOUND
 }
 

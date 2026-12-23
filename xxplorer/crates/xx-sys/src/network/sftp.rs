@@ -2,8 +2,9 @@
 
 use std::fs::File;
 use std::io::{self, BufReader};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -110,7 +111,11 @@ impl Connection {
         let config_path = directories.home.join(".ssh/config");
         let config = match File::open(config_path) {
             Ok(config) => SshConfig::default()
-                .parse(&mut BufReader::new(config), ParseRule::ALLOW_UNKNOWN_FIELDS)
+                .parse(
+                    &mut BufReader::new(config),
+                    // Unsupported fields are kept, so `answers` can see a ProxyCommand.
+                    ParseRule::ALLOW_UNKNOWN_FIELDS | ParseRule::ALLOW_UNSUPPORTED_FIELDS,
+                )
                 .context("Reading SSH configuration")?
                 .query(&alias),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -277,6 +282,35 @@ async fn authenticate(
     Ok(false)
 }
 
+/// Whether `server`'s SSH port answers within `within` (for each of its addresses), after the
+/// SSH config in `home` (`HostName`, `Port`). A host reached through `ProxyJump` or
+/// `ProxyCommand` counts as answering: the real connection finds out. Connect to Server asks
+/// this before trying SSH rather than SMB for a host typed alone.
+pub fn answers(server: &Server, home: &Path, within: Duration) -> bool {
+    let directories = Directories {
+        home: home.to_owned(),
+        data: home.to_owned(),
+        runtime: home.to_owned(),
+    };
+    let Ok(connection) = Connection::from_server(server, &directories, None) else {
+        // ProxyJump, which `from_server` refuses, or no user name: let the connection say.
+        return true;
+    };
+    let config = &connection.config;
+    let proxied = (config.unsupported_fields.keys())
+        .chain(config.ignored_fields.keys())
+        .any(|field| field.eq_ignore_ascii_case("proxycommand"));
+    if proxied {
+        return true;
+    }
+    let Ok(addresses) = (connection.host.as_str(), connection.port).to_socket_addrs() else {
+        return false;
+    };
+    addresses
+        .into_iter()
+        .any(|address| TcpStream::connect_timeout(&address, within).is_ok())
+}
+
 pub fn connect(
     server: &Server,
     directories: Directories,
@@ -413,4 +447,52 @@ fn mount_nfs(
     let far = nfs::SftpRemote::new(sftp, symlinks, Box::new(ssh));
     let export = Export::new(far, root, owner, secret()?);
     mount(runtime, export, label, mount_root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ssh_port_answers_by_address_or_by_alias() {
+        let home = tempfile::tempdir().unwrap();
+        // Kept open for the whole test: a port closed again could be handed to another test.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let within = Duration::from_millis(300);
+        let open = Server::parse(&format!("sftp://127.0.0.1:{port}")).unwrap();
+        assert!(answers(&open, home.path(), within));
+        // TEST-NET-1 (RFC 5737): nothing ever answers there.
+        let silent = Server::parse("sftp://192.0.2.1").unwrap();
+        assert!(!answers(&silent, home.path(), within));
+        std::fs::create_dir(home.path().join(".ssh")).unwrap();
+        std::fs::write(
+            home.path().join(".ssh/config"),
+            format!(
+                "Host box\n  HostName 127.0.0.1\n  Port {port}\n\
+                 Host gone\n  HostName 192.0.2.1\n\
+                 Host hop\n  HostName 192.0.2.1\n  ProxyCommand nc %h %p\n"
+            ),
+        )
+        .unwrap();
+        let alias = Server::parse("sftp://box").unwrap();
+        assert!(
+            answers(&alias, home.path(), within),
+            "HostName and Port come from the config"
+        );
+        let gone = Server::parse("sftp://gone").unwrap();
+        assert!(!answers(&gone, home.path(), within));
+        assert!(
+            !answers(&silent, home.path(), within),
+            "another host's ProxyCommand isn't this one's"
+        );
+        let unknown = Server::parse("sftp://no-such-host.invalid").unwrap();
+        assert!(!answers(&unknown, home.path(), within));
+        let proxied = Server::parse("sftp://hop").unwrap();
+        assert!(
+            answers(&proxied, home.path(), within),
+            "ProxyCommand: the connection finds out"
+        );
+        drop(listener);
+    }
 }

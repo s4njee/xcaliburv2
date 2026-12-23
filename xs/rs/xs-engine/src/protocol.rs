@@ -26,6 +26,8 @@ pub const DF_ATTRS: u8 = dir_flag::ATTRS;
 pub const DF_SINGLE: u8 = dir_flag::SINGLE;
 pub const DF_NODELETE: u8 = dir_flag::NODELETE;
 pub const DF_ZSTD: u8 = dir_flag::ZSTD;
+pub const DF_MORE: u8 = dir_flag::MORE;
+pub const DF_PART: u8 = dir_flag::PART;
 
 pub const SMALL_MAX: u64 = 512 << 10;
 pub const BLOCK_TARGET: usize = 1 << 20;
@@ -99,7 +101,13 @@ pub(crate) fn read_checked_with<R: io::Read, P: AsRef<[u8]> + AsMut<[u8]>>(
                 (frame_type::XATTR_START..=frame_type::XATTR_END, xs_wire::FrameError::Oversized(_)) => "protocol error: oversized xattr value frame".into(),
                 _ => error.to_string(),
             };
-            io::Error::new(io::ErrorKind::InvalidData, text)
+            // A connection that went away is not bad data: callers tell the two apart.
+            let kind = match &error {
+                xs_wire::FrameError::Truncated => io::ErrorKind::UnexpectedEof,
+                xs_wire::FrameError::Io(error) => error.kind(),
+                xs_wire::FrameError::Oversized(_) => io::ErrorKind::InvalidData,
+            };
+            io::Error::new(kind, text)
         })?
         else {
             return Ok(None);
@@ -159,9 +167,56 @@ pub struct Attrs {
     pub ctime: i64,
     pub ctime_ns: u32,
     /// Extended attributes in protocol order, sent with `PF_XATTRS`.
-    pub xattrs: crate::xattr::XattrSet,
+    pub xattrs: Sparse<crate::xattr::XattrSet>,
     /// POSIX ACL values, sent with `PF_ACL_POSIX`.
-    pub acls: crate::acls::AclSet,
+    pub acls: Sparse<crate::acls::AclSet>,
+}
+
+/// A part of [`Attrs`] that most entries leave empty, boxed only when it is not: every
+/// listed entry on both ends carries an `Attrs`, and an empty set reads as the shared
+/// [`EmptySet::empty`] (M4). Writing through it makes the box.
+#[derive(Clone, Default)]
+pub struct Sparse<T>(Option<Box<T>>);
+
+/// A set with a shared empty value, for [`Sparse`].
+pub trait EmptySet: Default + PartialEq + 'static {
+    fn empty() -> &'static Self;
+}
+
+impl<T: EmptySet> std::ops::Deref for Sparse<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        match self.0.as_deref() {
+            Some(set) => set,
+            None => T::empty(),
+        }
+    }
+}
+
+impl<T: EmptySet> std::ops::DerefMut for Sparse<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.0.get_or_insert_with(Default::default)
+    }
+}
+
+impl<T: EmptySet> From<T> for Sparse<T> {
+    fn from(set: T) -> Self {
+        Self((set != *T::empty()).then(|| Box::new(set)))
+    }
+}
+
+impl<T: EmptySet> PartialEq for Sparse<T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl<T: EmptySet + Eq> Eq for Sparse<T> {}
+
+impl<T: EmptySet + std::fmt::Debug> std::fmt::Debug for Sparse<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
 }
 
 /// What the C++ calls an entry's identity for hard-link grouping. Directories
@@ -415,13 +470,13 @@ impl Ownership {
         if self.user_set {
             self.uid = resolve(&self.user, crate::ffi::user_id)?;
             if self.uid.is_none() {
-                eprintln!("xs-rs: Unknown --usermap name on receiver: {}", String::from_utf8_lossy(&self.user));
+                eprintln!("xs: Unknown --usermap name on receiver: {}", String::from_utf8_lossy(&self.user));
             }
         }
         if self.group_set {
             self.gid = resolve(&self.group, crate::ffi::group_id)?;
             if self.gid.is_none() {
-                eprintln!("xs-rs: Unknown --groupmap name on receiver: {}", String::from_utf8_lossy(&self.group));
+                eprintln!("xs: Unknown --groupmap name on receiver: {}", String::from_utf8_lossy(&self.group));
             }
         }
         Ok(())
@@ -477,6 +532,42 @@ pub struct Options {
     pub copy_links: bool,
     /// Leave destination names alone when a preserved symlink points outside the transfer root.
     pub safe_links: bool,
+    /// The sender sends what a symlink pointing outside the transfer refers to (`--copy-unsafe-links`).
+    pub copy_unsafe_links: bool,
+    /// The sender sends a symlink to a directory as the directory (`-k`, `--copy-dirlinks`).
+    pub copy_dirlinks: bool,
+    /// The receiver keeps a symlink to a directory where the sender has a directory, and
+    /// writes into what it points to (`-K`, `--keep-dirlinks`).
+    pub keep_dirlinks: bool,
+    /// This side munges symlinks it receives and unmunges those it sends (`--munge-links`);
+    /// never asked of the peer.
+    pub munge_links: bool,
+    /// The receiver writes its temporary files here (`-T`), relative to the destination;
+    /// `run_receiver` makes it absolute.
+    pub temp_dir: Option<std::path::PathBuf>,
+    /// The receiver keeps an interrupted file here (`--partial-dir`), relative to the file's
+    /// directory unless absolute, and resumes from it.
+    pub partial_dir: Option<Vec<u8>>,
+    /// The receiver puts every updated file in place at the end (`--delay-updates`).
+    pub delay_updates: bool,
+    /// 1: `--append`, the receiver sends what a shorter destination file lacks and skips
+    /// one as long; 2: `--append-verify`, which the sender checks first.
+    pub append: u8,
+    /// `--link-dest` (1), `--compare-dest` (2) or `--copy-dest` (3): the receiver looks for a
+    /// file it needs in `alt_dirs`, relative to the destination unless absolute, and links it,
+    /// leaves it out, or copies it from there when it matches.
+    pub alt_dest: u8,
+    pub alt_dirs: Vec<std::path::PathBuf>,
+    /// `-b`: the receiver keeps what it replaces or deletes, as name + `backup_suffix`, or in
+    /// `backup_dir` (relative to the destination unless absolute) under its own path.
+    pub backup: bool,
+    /// `--remove-source-files`: the sender removes each non-directory the receiver has in
+    /// place, sent or already up to date.
+    pub remove_source: bool,
+    pub backup_dir: Option<std::path::PathBuf>,
+    pub backup_suffix: Vec<u8>,
+    /// Set by the receiver: the directory `backup_dir` mirrors.
+    pub backup_base: std::path::PathBuf,
     pub perms: bool,
     pub times: bool,
     pub omit_dir_times: bool,
@@ -538,7 +629,7 @@ pub struct Options {
     pub open_noatime: bool,
     /// `-S`: the receiver leaves runs of zeros as holes (`PF_SPARSE`, then `F_SPARSE_CONFIG`).
     pub sparse: bool,
-    /// `--fsync` and `--preallocate`, on the receiver (xs-rs-only feature bits).
+    /// `--fsync` and `--preallocate`, on the receiver (xs-only feature bits).
     pub fsync: bool,
     pub preallocate: bool,
     pub am_server: bool,
@@ -576,6 +667,14 @@ pub struct Options {
     pub force: bool,
     /// `--max-delete=N`, or -1 for no limit.
     pub max_delete: i64,
+    /// `--max-delete=N%`: the share of the destination, in hundredths of a percent, above
+    /// which `--delete` removes nothing at all (UX-U6).
+    pub max_delete_share: Option<u32>,
+    /// `xs mirror`: refuse, before writing anything, a non-empty destination whose top level
+    /// shares no name with the source's (a wrong path or direction; UX-U5).
+    pub refuse_unrelated: bool,
+    /// The `extended` feature bits both ends have (`feature::EXTENDED`).
+    pub extended: u64,
     /// `--ignore-errors`: delete even after the sender reported an I/O error.
     pub ignore_errors: bool,
     /// `--journal`: on a local copy or a push, ask the source's filesystem what changed
@@ -614,6 +713,21 @@ impl Default for Options {
             links: false,
             copy_links: false,
             safe_links: false,
+            copy_unsafe_links: false,
+            copy_dirlinks: false,
+            keep_dirlinks: false,
+            munge_links: false,
+            temp_dir: None,
+            partial_dir: None,
+            delay_updates: false,
+            append: 0,
+            alt_dest: 0,
+            alt_dirs: Vec::new(),
+            backup: false,
+            remove_source: false,
+            backup_dir: None,
+            backup_suffix: b"~".to_vec(),
+            backup_base: std::path::PathBuf::new(),
             perms: false,
             times: false,
             omit_dir_times: false,
@@ -681,6 +795,9 @@ impl Default for Options {
             delete_excluded: false,
             force: false,
             max_delete: -1,
+            max_delete_share: None,
+            refuse_unrelated: false,
+            extended: 0,
             ignore_errors: false,
             journal: false,
             journal_dest: Vec::new(),
@@ -776,6 +893,14 @@ pub fn unpack_body(input: &[u8], compressed: bool, features: u64, limit: usize) 
         }
         return Ok(std::borrow::Cow::Borrowed(input));
     }
+    let mut out = Vec::new();
+    unpack_into(input, features, limit, &mut out)?;
+    Ok(std::borrow::Cow::Owned(out))
+}
+
+/// A compressed body (its raw size, then one zstd frame) decompressed into `out`, which is
+/// reused: a buffer from [`crate::buffers`] costs no new pages.
+pub fn unpack_into(input: &[u8], features: u64, limit: usize, out: &mut Vec<u8>) -> Res<()> {
     if features & feature::ZSTD == 0 {
         return bad("protocol error: compressed data without negotiated zstd support");
     }
@@ -784,12 +909,29 @@ pub fn unpack_body(input: &[u8], compressed: bool, features: u64, limit: usize) 
     if raw > limit {
         return bad("protocol error: oversized decompressed frame body");
     }
-    crate::ffi::zstd_decompress_bounded(d.rest(), raw, limit).map(std::borrow::Cow::Owned)
+    crate::ffi::zstd_decompress_into(d.rest(), raw, limit, out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_xattrs_and_acls_take_no_allocation() {
+        let mut attrs = Attrs::default();
+        assert!(attrs.xattrs.0.is_none() && attrs.acls.0.is_none());
+        assert!(attrs.xattrs.complete && attrs.xattrs.values.is_empty());
+        attrs.xattrs = crate::xattr::XattrSet::default().into();
+        assert!(attrs.xattrs.0.is_none(), "an empty set is not boxed");
+        attrs.acls.access = vec![1, 2];
+        assert!(attrs.acls.0.is_some(), "writing makes the box");
+        let mut empty = Attrs::default();
+        empty.acls.access = vec![1, 2];
+        assert_eq!(attrs.acls, empty.acls);
+        empty.xattrs.complete = true;
+        assert_eq!(empty.xattrs, Attrs::default().xattrs, "a boxed empty set equals none");
+        assert!(std::mem::size_of::<Attrs>() <= 104, "{}", std::mem::size_of::<Attrs>());
+    }
 
     #[test]
     fn path_fields_accept_the_boundary_without_copying() {

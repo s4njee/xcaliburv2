@@ -9,6 +9,7 @@
 
 use std::path::PathBuf;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FontWeight, Global, InteractiveElement,
     IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window,
@@ -59,7 +60,13 @@ impl EventEmitter<WelcomeEvent> for Welcome {}
 pub(crate) struct Welcome {
     hidden: Entity<Switch>,
     _hidden: Subscription,
+    /// On a Mac: whether xxplorer has Full Disk Access, checked again while the card is open.
+    full_disk: bool,
+    _full_disk: Option<gpui::Task<()>>,
 }
+
+/// How often the card looks whether Full Disk Access was turned on.
+const RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Welcome {
     fn new(cx: &mut Context<Self>) -> Self {
@@ -73,10 +80,77 @@ impl Welcome {
             saved("hidden files", crate::settings::set_hidden(prefs, cx), cx);
             cx.notify();
         });
+        let full_disk = xx_core::problem::has_full_disk_access();
+        // Until it is on: the user may be in System Settings turning it on now.
+        let recheck = (!full_disk).then(|| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(RECHECK).await;
+                    let on = cx
+                        .background_spawn(async { xx_core::problem::has_full_disk_access() })
+                        .await;
+                    let alive = this.update(cx, |this, cx| {
+                        if on {
+                            this.full_disk = true;
+                            cx.notify();
+                        }
+                    });
+                    if on || alive.is_err() {
+                        return;
+                    }
+                }
+            })
+        });
         Self {
             hidden,
             _hidden: sub,
+            full_disk,
+            _full_disk: recheck,
         }
+    }
+
+    /// What works without Full Disk Access, and the way to turn it on (MAC-P2). Mac only.
+    fn full_disk_access(&self, cx: &Context<Self>) -> Option<gpui::Div> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let p = palette(cx);
+        let text = if self.full_disk {
+            "Full Disk Access is on: xxplorer can show every folder."
+        } else {
+            "Without Full Disk Access, macOS keeps Mail, Messages, Safari's data and what is in \
+             the Trash from xxplorer. Everything else works; Desktop, Documents and Downloads \
+             ask the first time you open them."
+        };
+        Some(
+            div()
+                .debug_selector(|| "welcome-full-disk".into())
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.text_muted)
+                        .child(text),
+                )
+                .when(!self.full_disk, |d| {
+                    d.child(
+                        div().child(
+                            Button::new("Allow access…")
+                                .id(7)
+                                .size(Size::Small)
+                                .variant(Variant::Outline)
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    let page = xx_core::problem::Remedy::AllowFullDiskAccess;
+                                    if let Some(page) = page.settings_page() {
+                                        cx.open_url(page);
+                                    }
+                                })),
+                        ),
+                    )
+                }),
+        )
     }
 
     fn preset(cx: &App) -> Preset {
@@ -224,6 +298,7 @@ impl Render for Welcome {
                     ),
             )
             .child(self.hidden.clone())
+            .children(self.full_disk_access(cx))
             .child(
                 div()
                     .flex()

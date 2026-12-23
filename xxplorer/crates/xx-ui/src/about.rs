@@ -112,6 +112,7 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("DiskUsageRescan", Some((DiskUsage, "Rescan"))),
     ("DiskUsageTrash", Some((DiskUsage, "Move to Trash"))),
     ("DiskUsageDelete", Some((DiskUsage, "Delete permanently"))),
+    ("DiskUsageReveal", Some((DiskUsage, "Show in its folder"))),
     ("DiskUsageUndo", Some((DiskUsage, "Undo"))),
     ("DiskUsageMenu", Some((DiskUsage, "Item menu"))),
     ("SelectNext", Some((Selection, "Move between items"))),
@@ -162,6 +163,10 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
         Some((Files, "New folder with the selection")),
     ),
     ("EmptyTrash", Some((Files, "Empty Trash"))),
+    (
+        "ToggleDraft",
+        Some((Files, "Start or stop a draft (experimental)")),
+    ),
     ("GoComputer", Some((Navigation, "My Computer"))),
     ("GoRecents", Some((Navigation, "Recent files"))),
     ("GoDesktop", Some((Navigation, "Desktop"))),
@@ -242,7 +247,6 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
 const ONLY_ON_MAC: &[&str] = &[
     "MakeAlias",
     "GoCloudDrive",
-    "NewFolderWithSelection",
     "EmptyTrash",
     "GoComputer",
     "GoRecents",

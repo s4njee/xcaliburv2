@@ -1,8 +1,8 @@
-//! `iroh:ID/PATH` addresses (F8): xs-rs runs `xs-helper connect ID` as its remote shell.
+//! `iroh:ID/PATH` addresses (F8): xs runs `xs-helper connect ID` as its remote shell.
 //!
 //! The checks that need no network run always. The real transfer over iroh needs xs-helper
 //! built (`cargo build --release -p xs-helper`) and reaches n0's relay and discovery servers,
-//! so it runs only when asked: `cargo test -p xs-rs --test iroh -- --ignored`.
+//! so it runs only when asked: `cargo test -p xs --test iroh -- --ignored`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,12 +10,12 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    PathBuf::from(env!("CARGO_BIN_EXE_xs"))
 }
 
 fn scratch(tag: &str) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("xs-rs-iroh-{tag}-{}-{nanos}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("xs-iroh-{tag}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(root.join("src/a")).unwrap();
     fs::write(root.join("src/a/one"), "one").unwrap();
     fs::write(root.join("src/top"), vec![7u8; 3 << 20]).unwrap();

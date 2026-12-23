@@ -260,7 +260,8 @@ tests and the pane test; no e2e looks at the thumbnails yet. The helper gets the
     turns them off.
   - Fixed limits: 100 MB for the built-in decoders (`MAX_BUILTIN_BYTES`) and 512 MiB for
     helper data.
-  - Remote mounts are treated like local ones.
+  - Network and FUSE mounts never get thumbnails. (Corrected 2026-12-21, N18: this said
+    remote mounts were treated like local ones.)
 - Setting (`[previews]`):
   - `enabled = true`.
   - `local_limit_mb = 100`.

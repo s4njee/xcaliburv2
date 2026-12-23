@@ -170,6 +170,33 @@ impl MountTable {
         self.key(root_dev) == self.key(dev)
     }
 
+    /// The top folder of the filesystem `path` is on: its parents are climbed while they are
+    /// the same filesystem, so a ZFS dataset leads to its pool's top and a btrfs subvolume to
+    /// its device's (they share their free space). `dev_of` gives a folder's device number.
+    pub fn top_of(
+        &self,
+        path: &std::path::Path,
+        dev_of: impl Fn(&std::path::Path) -> Option<u64>,
+    ) -> std::path::PathBuf {
+        let Some(dev) = dev_of(path) else {
+            return path.to_path_buf();
+        };
+        let mut top = path;
+        while let Some(parent) = top.parent() {
+            match dev_of(parent) {
+                Some(d) if self.same_fs(dev, d) => top = parent,
+                _ => break,
+            }
+        }
+        top.to_path_buf()
+    }
+
+    /// [`Self::top_of`] on the running system.
+    pub fn top_of_path(&self, path: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::MetadataExt;
+        self.top_of(path, |p| std::fs::metadata(p).ok().map(|m| m.dev()))
+    }
+
     /// Whether `dev` is a kernel pseudo-filesystem.
     pub fn is_kernel_fs(&self, dev: u64) -> bool {
         self.by_dev
@@ -232,6 +259,57 @@ mod tests {
         assert!(t.is_kernel_fs(dev(22)));
         assert!(!t.is_kernel_fs(dev(32)));
         assert_eq!(t.get(dev(60)).unwrap().mount_point, b"/mnt/my data");
+    }
+
+    /// DU-LINKS: the disk a folder is on, for Disk Usage from the low-space notice.
+    #[test]
+    fn a_folder_leads_to_the_top_of_its_filesystem() {
+        let t = MountTable::parse(INFO);
+        let devs: &[(&str, u64)] = &[
+            ("/", dev(32)),
+            ("/home", dev(40)),
+            ("/home/me", dev(40)),
+            ("/mnt", dev(32)),
+            ("/mnt/raid6", dev(50)),
+            ("/mnt/raid6/movies", dev(51)),
+            ("/mnt/raid6/movies/old", dev(51)),
+            ("/mnt/nvme", super::device_id(259, 3)),
+            ("/mnt/nvme/games", super::device_id(259, 3)),
+        ];
+        let dev_of = |p: &std::path::Path| {
+            devs.iter()
+                .find(|(q, _)| std::path::Path::new(q) == p)
+                .map(|(_, d)| *d)
+        };
+        let top = |p: &str| t.top_of(std::path::Path::new(p), dev_of);
+        assert_eq!(
+            top("/mnt/raid6/movies/old"),
+            std::path::Path::new("/mnt/raid6"),
+            "the pool's top"
+        );
+        assert_eq!(top("/mnt/nvme/games"), std::path::Path::new("/mnt/nvme"));
+        assert_eq!(
+            top("/home/me"),
+            std::path::Path::new("/"),
+            "one pool with /"
+        );
+        assert_eq!(
+            top("/nowhere"),
+            std::path::Path::new("/nowhere"),
+            "unknown: itself"
+        );
+    }
+
+    #[test]
+    fn the_running_system_has_a_top() {
+        let dir = std::env::temp_dir();
+        let top = MountTable::current().top_of_path(&dir);
+        assert!(
+            dir.starts_with(&top),
+            "{} is under {}",
+            dir.display(),
+            top.display()
+        );
     }
 
     /// A Mac's volumes of one APFS container are one disk (MAC-D8): the sealed system snapshot,

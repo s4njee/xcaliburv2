@@ -18,6 +18,8 @@ pub struct Plasma {
     pub single_click: bool,
     /// Plasma's animation speed factor; 0 turns animations off (reduced motion).
     pub animation_factor: f32,
+    /// KFormat's size unit dialect, when kdeglobals sets one (S5).
+    pub size_dialect: Option<u8>,
     /// The rest is the Mac's; on Linux it keeps its defaults.
     pub mac: xx_sys::appearance::Appearance,
 }
@@ -30,6 +32,7 @@ fn read() -> Plasma {
         font_points: None,
         single_click: false,
         animation_factor: if mac.reduce_motion { 0. } else { 1. },
+        size_dialect: None,
         mac,
     }
 }
@@ -42,6 +45,7 @@ fn read() -> Plasma {
         font_points: globals.font_points(),
         single_click: globals.single_click(),
         animation_factor: globals.animation_factor(),
+        size_dialect: globals.binary_unit_dialect(),
         mac: Default::default(),
     }
 }
@@ -121,6 +125,10 @@ pub fn accent(cx: &App) -> Option<Rgb> {
 
 pub fn single_click(cx: &App) -> bool {
     cx.try_global::<Plasma>().is_some_and(|p| p.single_click)
+}
+
+pub fn size_dialect(cx: &App) -> Option<u8> {
+    cx.try_global::<Plasma>().and_then(|p| p.size_dialect)
 }
 
 pub fn font_points(cx: &App) -> Option<f32> {

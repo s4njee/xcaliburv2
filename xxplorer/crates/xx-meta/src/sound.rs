@@ -1,4 +1,4 @@
-//! Audio: length, bit rate and the primary tag's artist, album and title.
+//! Audio: length, bit rate and the primary tag's artist, album, track number and title.
 
 use std::path::Path;
 
@@ -27,6 +27,7 @@ pub(crate) fn read(path: &Path) -> Option<Media> {
             .filter(|b| *b > 0),
         artist: tag.and_then(|t| clean(t.artist())),
         album: tag.and_then(|t| clean(t.album())),
+        track: tag.and_then(|t| t.track()).filter(|n| *n > 0),
         title: tag.and_then(|t| clean(t.title())),
         ..Media::default()
     })

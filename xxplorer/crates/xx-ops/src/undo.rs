@@ -320,6 +320,10 @@ struct Batch {
     /// A folder made to hold the items of the move that follows it: both are one step.
     #[serde(default)]
     for_items: bool,
+    /// What Undo calls it, when that isn't what its last item says (a repointed link is a
+    /// link put in the Trash and a new one).
+    #[serde(default)]
+    kind: Option<OperationKind>,
     items: Vec<UndoItem>,
 }
 
@@ -358,7 +362,7 @@ impl Batch {
             Inverse::Restored { entry, kind, .. } => (*kind, entry),
         };
         Some(LastOperation {
-            kind,
+            kind: self.kind.unwrap_or(kind),
             count: 1 + left.count(),
             name: entry.name.0.clone().into_os_string(),
         })
@@ -711,6 +715,7 @@ impl UndoHistory {
             trash,
             batch: Batch {
                 for_items: false,
+                kind: None,
                 completed_at: SystemTime::now(),
                 items: Vec::new(),
             },
@@ -718,21 +723,31 @@ impl UndoHistory {
     }
 
     fn record(&self, inverses: Vec<Inverse>) -> anyhow::Result<()> {
-        self.record_batch(inverses, false)
+        self.record_batch(inverses, false, None)
     }
 
-    /// What Redo did, for Undo (V15).
-    pub(crate) fn record_inverses(&self, inverses: Vec<Inverse>) -> anyhow::Result<()> {
-        self.record(inverses)
+    /// What Redo did, for Undo (V15), named as the operation it redid.
+    pub(crate) fn record_inverses(
+        &self,
+        inverses: Vec<Inverse>,
+        kind: OperationKind,
+    ) -> anyhow::Result<()> {
+        self.record_batch(inverses, false, Some(kind))
     }
 
-    fn record_batch(&self, inverses: Vec<Inverse>, for_items: bool) -> anyhow::Result<()> {
+    fn record_batch(
+        &self,
+        inverses: Vec<Inverse>,
+        for_items: bool,
+        kind: Option<OperationKind>,
+    ) -> anyhow::Result<()> {
         if inverses.is_empty() {
             return Ok(());
         }
         let directory = self.directory()?;
         let batch = Batch {
             for_items,
+            kind,
             completed_at: SystemTime::now(),
             items: inverses
                 .into_iter()
@@ -769,7 +784,7 @@ impl UndoHistory {
     pub fn make_folder_for_items(&self, parent: &Path, name: &OsStr) -> anyhow::Result<PathBuf> {
         let entry = mutations::create_folder(parent, name)?;
         let path = entry.path();
-        self.record_batch(vec![Inverse::Created(entry)], true)
+        self.record_batch(vec![Inverse::Created(entry)], true, None)
             .context("Folder created, but recording Undo failed")?;
         Ok(path)
     }
@@ -872,6 +887,36 @@ impl UndoHistory {
         self.record(vec![Inverse::Created(entry)])
             .context("Link created, but recording Undo failed")?;
         Ok(path)
+    }
+
+    /// Point the symbolic link `link` at `target` instead (V4): the link goes to the Trash and a
+    /// new one takes its name, as one step, so Undo puts the old one back and Redo repoints it
+    /// again. Anything but a link is refused, as is a link that changed meanwhile.
+    pub fn repoint_link(&self, trash: &Trash, link: &Path, target: &Path) -> anyhow::Result<()> {
+        ensure!(!target.as_os_str().is_empty(), "The link needs a target");
+        let parent = link.parent().context("Missing parent folder")?;
+        xx_core::shares::refuse_writes(parent)?;
+        let name = link.file_name().context("Missing link name")?.to_owned();
+        let source = PinnedDir::resolve(parent)?;
+        let expected = source.open()?.stamp(&name)?.context("The link is gone")?;
+        ensure!(
+            expected.kind == Kind::Symlink,
+            "Only a link can be repointed"
+        );
+        let trashed = trash.put_checked(&source, &name, expected, |_, _, _| Ok(()))?;
+        let mut inverses = vec![Inverse::Trashed {
+            original: EntryRef::new(source, &name, expected),
+            stored: Bytes(trashed.path),
+            identity: trashed.identity,
+        }];
+        // If the new link can't be made, Undo still brings the old one back.
+        let made = mutations::create_symlink(parent, &name, target);
+        if let Ok(entry) = &made {
+            inverses.push(Inverse::Created(entry.clone()));
+        }
+        self.record_batch(inverses, false, Some(OperationKind::Link))
+            .context("Link repointed, but recording Undo failed")?;
+        made.map(|_| ())
     }
 
     /// Finder aliases in `parent` to each of `targets` (MAC-F10), undoable together. Those that

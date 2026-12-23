@@ -90,11 +90,17 @@ impl Shell {
         let Some(name) = xx_core::rename::editable(&entry.name).map(str::to_owned) else {
             return false;
         };
-        let stem = xx_core::rename::stem_end_utf16(&name, entry.is_dir);
+        // The name without its extension, or all of it (S21).
+        let end = match crate::settings::general(cx).rename_select {
+            xx_core::config::RenameSelect::Stem => {
+                xx_core::rename::stem_end_utf16(&name, entry.is_dir)
+            }
+            xx_core::config::RenameSelect::All => name.encode_utf16().count(),
+        };
         let field = cx.new(|cx| {
             let mut field = TextField::new(cx).with_label("New name");
             field.set_value(name, cx);
-            field.select_utf16(0..stem);
+            field.select_utf16(0..end);
             field
         });
         let id = field.entity_id();

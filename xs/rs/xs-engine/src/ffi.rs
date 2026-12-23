@@ -445,6 +445,14 @@ fn zstd_window_size(src: &[u8], content_size: u64) -> io::Result<u64> {
 }
 
 pub fn zstd_decompress_bounded(src: &[u8], raw_len: usize, limit: usize) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    zstd_decompress_into(src, raw_len, limit, &mut out)?;
+    Ok(out)
+}
+
+/// Decompress `src` into `out`, which is cleared first and grown only if it is too small. Its
+/// spare capacity is written directly, so a reused buffer costs neither clearing nor new pages.
+pub fn zstd_decompress_into(src: &[u8], raw_len: usize, limit: usize, out: &mut Vec<u8>) -> io::Result<()> {
     // The one-shot decoder uses the output for history. Check the declared window too,
     // since ZSTD_d_windowLogMax applies only to the streaming decoder.
     const MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
@@ -460,9 +468,8 @@ pub fn zstd_decompress_bounded(src: &[u8], raw_len: usize, limit: usize) -> io::
     if unsafe { ZSTD_findFrameCompressedSize(src.as_ptr().cast(), src.len()) } != src.len() {
         return crate::protocol::bad("protocol error: expected one complete zstd frame");
     }
-    let mut out = Vec::new();
+    out.clear();
     out.try_reserve_exact(raw_len).map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))?;
-    out.resize(raw_len, 0);
     let n = CONTEXTS.with(|contexts| {
         let mut contexts = contexts.borrow_mut();
         if contexts.decompress.is_null() {
@@ -472,11 +479,14 @@ pub fn zstd_decompress_bounded(src: &[u8], raw_len: usize, limit: usize) -> io::
         if contexts.decompress.is_null() {
             return usize::MAX;
         }
-        // SAFETY: `out` has exactly `raw_len` bytes, which is the advertised size.
+        // SAFETY: `out` has room for `raw_len` bytes, which is the advertised size; zstd
+        // writes at most that many.
         unsafe { ZSTD_decompressDCtx(contexts.decompress, out.as_mut_ptr().cast(), raw_len, src.as_ptr().cast(), src.len()) }
     });
     if n == raw_len && unsafe { ZSTD_isError(n) } == 0 {
-        Ok(out)
+        // SAFETY: zstd wrote all `raw_len` bytes.
+        unsafe { out.set_len(raw_len) };
+        Ok(())
     } else {
         crate::protocol::bad("protocol error: zstd frame did not decompress to its advertised size")
     }
@@ -658,6 +668,30 @@ pub fn readable_within(fd: c_int, milliseconds: c_int) -> io::Result<bool> {
         return if error.kind() == io::ErrorKind::Interrupted { Ok(false) } else { Err(error) };
     }
     Ok(count > 0)
+}
+
+/// What a receiver's input pipe is widened to: a 1 MiB DATA frame then arrives in one read
+/// rather than sixteen (a 64 KiB pipe of 4 KiB pages), and the writer blocks less often.
+/// Unprivileged processes may go up to `/proc/sys/fs/pipe-max-size`, 1 MiB by default.
+pub const PIPE_SIZE: c_int = 1 << 20;
+
+/// Widen `fd` to [`PIPE_SIZE`] if it is a pipe (Linux only). Failure changes nothing: a pipe
+/// whose user is over `pipe-user-pages-soft`, or a socket, keeps the size it has.
+pub fn widen_pipe(fd: c_int) {
+    #[cfg(target_os = "linux")]
+    {
+        const F_SETPIPE_SZ: c_int = 1031;
+        const F_GETPIPE_SZ: c_int = 1032;
+        // SAFETY: fcntl on a descriptor this process owns; F_GETPIPE_SZ fails on anything
+        // but a pipe and changes nothing.
+        let size = unsafe { fcntl(fd, F_GETPIPE_SZ) };
+        if size > 0 && size < PIPE_SIZE {
+            // SAFETY: as above.
+            unsafe { fcntl(fd, F_SETPIPE_SZ, PIPE_SIZE) };
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = fd;
 }
 
 /// Point `to` at what `from` refers to (dup2).
@@ -893,6 +927,18 @@ mod tests {
         assert_eq!(zstd_decompress_bounded(&encoded, raw.len(), 1024).unwrap(), raw);
         let error = zstd_decompress_bounded(&encoded, raw.len(), 1023).unwrap_err();
         assert_eq!(error.to_string(), "protocol error: oversized zstd window");
+    }
+
+    #[test]
+    fn decompressing_into_a_used_buffer_leaves_only_the_frame() {
+        let raw = b"reused buffer ".repeat(1000);
+        let encoded = zstd_compress_exact(&raw, 3).unwrap();
+        // Longer and shorter than the result, with stale bytes in both.
+        for mut out in [vec![0xAA; 20_000], vec![0x55; 10]] {
+            zstd_decompress_into(&encoded, raw.len(), 1 << 20, &mut out).unwrap();
+            assert_eq!(out, raw);
+        }
+        assert!(zstd_decompress_into(&encoded, raw.len() + 1, 1 << 20, &mut Vec::new()).is_err());
     }
 
     #[test]

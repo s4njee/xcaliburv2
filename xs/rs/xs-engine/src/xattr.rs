@@ -85,6 +85,13 @@ impl Default for XattrSet {
     }
 }
 
+impl crate::protocol::EmptySet for XattrSet {
+    fn empty() -> &'static Self {
+        static EMPTY: XattrSet = XattrSet { complete: true, values: BTreeMap::new() };
+        &EMPTY
+    }
+}
+
 fn unsupported(error: &io::Error) -> bool {
     error.raw_os_error() == Some(ENOTSUP)
 }

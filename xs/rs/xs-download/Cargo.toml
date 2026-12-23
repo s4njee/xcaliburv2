@@ -1,0 +1,19 @@
+[package]
+name = "xs-download"
+version = "0.1.0"
+description = "xs's HTTP(S) downloader as a library: segmented, resumable and checked, with per-download pause, resume and cancel, and progress per stream."
+edition = "2021"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+blake3.workspace = true
+libc.workspace = true
+# Downloads bring their own rustls provider, as xs-engine's HTTPS does.
+rustls = { workspace = true, features = ["aws_lc_rs"] }
+sha2.workspace = true
+tempfile.workspace = true
+ureq = { workspace = true, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+url.workspace = true
+xxhash-rust = { workspace = true, features = ["xxh3"] }

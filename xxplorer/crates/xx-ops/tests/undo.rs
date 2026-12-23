@@ -103,6 +103,45 @@ fn links_are_created_without_replacing_and_undo_like_new_files() {
     assert!(f.source.join("real").exists(), "its target is untouched");
 }
 
+/// V4: a broken link is pointed elsewhere as one step; Undo brings the old link back, Redo
+/// repoints it again, and nothing but an unchanged link is repointed.
+#[test]
+fn a_link_is_repointed_as_one_step_that_undo_and_redo_take() {
+    let f = Fixture::new();
+    fs::write(f.source.join("new"), b"x").unwrap();
+    let link = f.target.join("shortcut");
+    std::os::unix::fs::symlink(f.source.join("gone"), &link).unwrap();
+    f.history()
+        .repoint_link(&f.trash, &link, &f.source.join("new"))
+        .unwrap();
+    assert_eq!(fs::read_link(&link).unwrap(), f.source.join("new"));
+    let last = f.history().last_operation().unwrap().unwrap();
+    assert_eq!(last.kind, OperationKind::Link);
+    assert_eq!(last.name, "shortcut");
+    assert_eq!(f.undo().unwrap(), Some(2));
+    assert_eq!(fs::read_link(&link).unwrap(), f.source.join("gone"));
+    assert_eq!(f.history().redo(&f.trash).unwrap(), Some(2));
+    assert_eq!(fs::read_link(&link).unwrap(), f.source.join("new"));
+    let last = f.history().last_operation().unwrap().unwrap();
+    assert_eq!(last.kind, OperationKind::Link, "still a link after Redo");
+    assert!(f.source.join("new").exists(), "its target is untouched");
+    // Not a link, or no target: nothing changes.
+    let file = f.target.join("file");
+    fs::write(&file, b"keep").unwrap();
+    assert!(
+        f.history()
+            .repoint_link(&f.trash, &file, &f.source.join("new"))
+            .is_err()
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"keep");
+    assert!(
+        f.history()
+            .repoint_link(&f.trash, &link, Path::new(""))
+            .is_err()
+    );
+    assert_eq!(fs::read_link(&link).unwrap(), f.source.join("new"));
+}
+
 /// A finished job's own Undo (B17) only undoes that job, never something done after it.
 #[test]
 fn undo_if_latest_refuses_when_something_newer_was_done() {

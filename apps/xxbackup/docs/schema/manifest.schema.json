@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xxbackup.invalid/v1/manifest.schema.json",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "snapshot_id"],
+      "properties": {"format": {"const": 1}, "snapshot_id": {"$ref": "common.schema.json#/$defs/snapshotId"}}
+    },
+    {"$ref": "common.schema.json#/$defs/entry"}
+  ]
+}

@@ -1,9 +1,11 @@
 target/
 .DS_Store
-# Local-only Cargo overrides, such as a local Streetlight checkout (xv/docs/DEVELOPMENT.md)
+# Local-only Cargo overrides, such as a local Streetlight checkout (tools/xv/docs/DEVELOPMENT.md)
 /.cargo/local.toml
 
 # Benchmark results and the built xs site live on the bench-data branch (plan.md, MONO-8):
 #   git restore --source=bench-data --worktree -- xs/benchmarks/results xs/sites/xsync/dist
+# (the site is now in legacy/xs-cpp/sites/xsync, MONO-7)
 /xs/benchmarks/results/
 /xs/sites/xsync/dist/
+/legacy/xs-cpp/sites/xsync/dist/

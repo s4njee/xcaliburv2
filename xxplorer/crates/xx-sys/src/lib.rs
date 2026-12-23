@@ -19,17 +19,20 @@ pub mod activation {
         }
     }
 }
+pub mod activity;
 pub mod apfs;
 #[cfg(target_os = "macos")]
 pub mod app_info;
 pub mod appearance;
 pub mod ark_dnd;
+pub mod cli_tools;
 #[cfg(target_os = "linux")]
 pub mod clipboard;
 #[cfg(target_os = "macos")]
 #[path = "clipboard_macos.rs"]
 pub mod clipboard;
 pub mod cloud;
+pub mod copied;
 pub mod dbus;
 pub mod diskutil;
 pub mod downloads;
@@ -41,6 +44,7 @@ pub mod finder_sidebar;
 pub mod format;
 #[cfg(target_os = "macos")]
 pub mod get_info;
+pub mod git;
 pub mod icons;
 #[cfg(target_os = "macos")]
 pub mod image_text;
@@ -49,6 +53,7 @@ pub mod imager;
 pub mod images;
 pub mod inhibit;
 pub mod jobview;
+pub mod kernel_mount;
 pub mod login_servers;
 #[cfg(target_os = "macos")]
 pub mod media;
@@ -57,6 +62,8 @@ pub mod nearby;
 pub mod network;
 pub mod nfs;
 pub mod notifications;
+#[cfg(target_os = "macos")]
+pub mod open_service;
 #[cfg(target_os = "macos")]
 pub mod openers;
 #[cfg(target_os = "macos")]
@@ -67,17 +74,21 @@ pub mod print;
 pub mod quick_look;
 #[cfg(target_os = "macos")]
 pub mod quick_look_view;
+pub mod quit;
 #[cfg(target_os = "macos")]
 pub mod scripting;
 pub mod send_to;
 #[cfg(target_os = "macos")]
 pub mod services;
+pub mod share_info;
 pub mod share_sheet;
 #[cfg(target_os = "macos")]
 pub mod spotlight;
 pub mod tags;
 pub mod timemachine;
 pub mod udisks;
+#[cfg(target_os = "macos")]
+pub mod user_notifications;
 pub mod wake;
 pub mod zfs;
 

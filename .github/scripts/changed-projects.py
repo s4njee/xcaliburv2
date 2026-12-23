@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Per-project CI settings. `deny` makes clippy warnings fail the job, as each project's own CI
 # did before the monorepo; projects that had no CI start with warnings allowed. `fmt` checks
-# formatting; xdis and xs-rs were never rustfmt-clean, and reformatting them would conflict with
+# formatting; xdis and xs were never rustfmt-clean, and reformatting them would conflict with
 # their open branches (docs/migration.md), so they are checked once those land.
 PROJECTS = {
     # The suite's shared crates (crates/common): x-config, x-hosts, x-term, x-time. Every tool that uses one is checked
@@ -31,28 +31,31 @@ PROJECTS = {
     "crates/xcalibur": {"run": "-p xcalibur --features multicall --bin xcalibur", "deny": True, "fmt": True,
                         "apt": "multicall", "features": "--features multicall"},
     "xc": {"run": "-p xc-cli --bin xc", "deny": True, "fmt": True, "apt": "archive"},
-    "xdis": {"run": "-p xdis --bin xdis", "deny": False, "fmt": False, "apt": "base"},
-    "xdis2": {"run": "-p xdis-cli --bin xdis2", "deny": True, "fmt": True, "apt": "xs"},
-    "xdu": {"run": "-p xdu --bin xdu", "deny": True, "fmt": True, "apt": "base"},
-    "xnet": {"run": "-p xnet --bin xnet", "deny": True, "fmt": True, "apt": "base"},
-    "xon": {"run": "-p xon --bin xon", "deny": True, "fmt": True, "apt": "multicall"},
-    "xq": {"run": "-p xq --bin xq", "deny": True, "fmt": True, "apt": "base"},
-    "xs": {"run": "-p xs-rs --bin xs-rs", "deny": False, "fmt": False, "apt": "xs"},
-    "xsend": {"run": "-p xsend --bin xsend", "deny": True, "fmt": True, "apt": "xs"},
-    "xsh": {"run": "-p xsh --bin xsh", "deny": True, "fmt": True, "apt": "xs"},
-    "xsum": {"run": "-p xsum --bin xsum", "deny": True, "fmt": True, "apt": "base"},
-    "xt": {"run": "-p xt --bin xt", "deny": True, "fmt": True, "apt": "base"},
-    "xtop": {"run": "-p xtop", "deny": False, "fmt": True, "apt": "base"},
+    "tools/xdis": {"run": "-p xdis --bin xdis", "deny": False, "fmt": False, "apt": "xs"},
+    "tools/xdis2": {"run": "-p xdis-cli --bin xdis2", "deny": True, "fmt": True, "apt": "xs"},
+    "tools/xdu": {"run": "-p xdu --bin xdu", "deny": True, "fmt": True, "apt": "multicall"},
+    "tools/xnet": {"run": "-p xnet --bin xnet", "deny": True, "fmt": True, "apt": "base"},
+    "tools/xon": {"run": "-p xon --bin xon", "deny": True, "fmt": True, "apt": "multicall"},
+    "tools/xq": {"run": "-p xq --bin xq", "deny": True, "fmt": True, "apt": "base"},
+    "xs": {"run": "-p xs --bin xs", "deny": False, "fmt": False, "apt": "xs"},
+    "tools/xsend": {"run": "-p xsend --bin xsend", "deny": True, "fmt": True, "apt": "xs"},
+    "tools/xsh": {"run": "-p xsh --bin xsh", "deny": True, "fmt": True, "apt": "xs"},
+    "tools/xsum": {"run": "-p xsum --bin xsum", "deny": True, "fmt": True, "apt": "base"},
+    "tools/xt": {"run": "-p xt --bin xt", "deny": True, "fmt": True, "apt": "base"},
+    "tools/xtop": {"run": "-p xtop", "deny": False, "fmt": True, "apt": "base"},
     # xv is left out until its Streetlight API (probe, client_fingerprint) is on Streetlight's
     # master: it builds only against a local checkout today (xcalibur plan.md, MONO-12).
-    # "xv": {"run": "-p xv --bin xv", "deny": True, "fmt": True, "apt": "base"},
+    # "tools/xv": {"run": "-p xv --bin xv", "deny": True, "fmt": True, "apt": "base"},
+    "apps/xxbackup": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
+    "apps/xview": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
     "xxplorer": {"run": None, "deny": False, "fmt": True, "apt": "gui"},
-    "xxtract": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
+    "apps/xxtract": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
 }
 # The generated man pages and completions (plan.md CONTRACT-2): each of these projects' tests
 # checks its own against its command line, so a change there checks them all.
 DOCS_FOLDERS = ("man/", "completions/")
-DOCS_PROJECTS = ("xc", "xdis", "xdis2", "xdu", "xnet", "xon", "xq", "xs", "xsend", "xsum", "xt", "xtop")
+DOCS_PROJECTS = ("xc", "xs", "tools/xdis", "tools/xdis2", "tools/xdu", "tools/xnet", "tools/xon", "tools/xq",
+                 "tools/xsend", "tools/xsum", "tools/xt", "tools/xtop")
 # Files whose change can affect every project.
 WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/", ".github/")
 # Crates kept out of CI's default build (heavy or throwaway), matching the workspace's default-members.
@@ -60,12 +63,13 @@ SKIP_CRATES = {"xs-helper", "xx-spikes", "xsv5"}
 
 
 def project_for(path):
-    """The project a file or workspace member belongs to: its top folder, crates/gui or
-    crates/xcalibur."""
+    """The project a file or workspace member belongs to: its top folder, a folder in apps/ or
+    tools/, crates/gui or crates/xcalibur."""
     for own in ("crates/gui", "crates/xcalibur"):
         if path == own or path.startswith(own + "/"):
             return own
-    return path.split("/")[0]
+    parts = path.split("/")
+    return "/".join(parts[:2]) if parts[0] in ("apps", "tools") else parts[0]
 
 
 def members():

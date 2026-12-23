@@ -1,0 +1,28 @@
+# LOOKUP reply, id 0x1122334455667788: handle a0..af; attributes mode 0o100644, nlink 2, uid 1000, gid 100, size 5000000000, blocks 8, ino 0x10000002a, change 0xfeed, atime 1766016000.123456789, blksize 4096, mtime -1.999999999, ctime 4294967296.0
+# Written by make.py from docs/xsfs-protocol.md.
+90 00 00 00                                      # length
+04 00                                            # opcode
+01 00                                            # flags
+88 77 66 55 44 33 22 11                          # id
+00 00 00 00                                      # status
+00 00 00 00                                      # reserved
+a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af  # handle
+a4 81 00 00                                      # mode
+02 00 00 00                                      # nlink
+e8 03 00 00                                      # uid
+64 00 00 00                                      # gid
+00 00 00 00                                      # rdev_major
+00 00 00 00                                      # rdev_minor
+00 f2 05 2a 01 00 00 00                          # size
+08 00 00 00 00 00 00 00                          # blocks
+2a 00 00 00 01 00 00 00                          # ino
+ed fe 00 00 00 00 00 00                          # change
+00 44 43 69 00 00 00 00                          # atime_sec
+15 cd 5b 07                                      # atime_nsec
+00 10 00 00                                      # blksize
+ff ff ff ff ff ff ff ff                          # mtime_sec
+ff c9 9a 3b                                      # mtime_nsec
+00 00 00 00                                      # reserved
+00 00 00 00 01 00 00 00                          # ctime_sec
+00 00 00 00                                      # ctime_nsec
+00 00 00 00                                      # reserved

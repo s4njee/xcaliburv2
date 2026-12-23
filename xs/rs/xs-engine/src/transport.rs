@@ -231,7 +231,7 @@ fn fifo() -> Option<(PathBuf, File, File)> {
     // A count too: a library caller runs several transfers at once in one process.
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let count = NEXT.fetch_add(1, Relaxed);
-    let dir = std::env::temp_dir().join(format!("xs-rs-ssh-log.{}.{count}.{nanos}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("xs-ssh-log.{}.{count}.{nanos}", std::process::id()));
     std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
     state(|state| *state.fifo_dir.lock().unwrap() = Some(dir.clone()));
     let path = dir.join("log");

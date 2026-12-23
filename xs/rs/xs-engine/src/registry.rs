@@ -1,4 +1,4 @@
-//! What a receiving xs-rs remembers about a destination between runs, and the rule that
+//! What a receiving xs remembers about a destination between runs, and the rule that
 //! keeps it honest: the record is taken away at the start of every run that writes to the
 //! destination, or to any directory above or below it, and written back only by a run that
 //! ends cleanly.
@@ -23,8 +23,8 @@ use xs_wire::{Decoder, Encoder};
 
 use crate::protocol::Options;
 
-const MARK_MAGIC: &[u8] = b"xs-rs mark 1";
-const INDEX_MAGIC: &[u8] = b"xs-rs index 1";
+const MARK_MAGIC: &[u8] = b"xs mark 1";
+const INDEX_MAGIC: &[u8] = b"xs index 1";
 
 /// Where this user's records are, if there is a home for them.
 fn dir() -> Option<PathBuf> {

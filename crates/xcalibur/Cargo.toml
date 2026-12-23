@@ -16,14 +16,14 @@ multicall = ["dep:xc-cli", "dep:xs-engine", "dep:xdis", "dep:xdu", "dep:xon", "d
 [dependencies]
 xc-cli = { path = "../../xc/crates/xc-cli", optional = true }
 xs-engine = { path = "../../xs/rs/xs-engine", optional = true }
-xdis = { path = "../../xdis/crates/xdis", optional = true }
-xdu = { path = "../../xdu", optional = true }
-xon = { path = "../../xon", optional = true }
-xq = { path = "../../xq", optional = true }
-xsend = { path = "../../xsend", optional = true }
-xsum = { path = "../../xsum", optional = true }
-xt = { path = "../../xt", optional = true }
-xtop = { path = "../../xtop", optional = true }
+xdis = { path = "../../tools/xdis/crates/xdis", optional = true }
+xdu = { path = "../../tools/xdu", optional = true }
+xon = { path = "../../tools/xon", optional = true }
+xq = { path = "../../tools/xq", optional = true }
+xsend = { path = "../../tools/xsend", optional = true }
+xsum = { path = "../../tools/xsum", optional = true }
+xt = { path = "../../tools/xt", optional = true }
+xtop = { path = "../../tools/xtop", optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

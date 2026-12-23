@@ -61,15 +61,19 @@ jobs:
           case "$SET" in
             # libarchive itself is built below; these are what it and the tests need.
             archive) pkgs="$pkgs $LIBARCHIVE_DEPS tar gzip bzip2 xz-utils zstd ncompress lzip lzop 7zip python3 groff-base" ;;
-            # xs-rs links the system xxhash and zstd.
+            # xs links the system xxhash and zstd.
             xs) pkgs="$pkgs libxxhash-dev libzstd-dev" ;;
-            # The multicall binary holds xc and xs-rs, so it needs both sets.
+            # The multicall binary holds xc and xs, so it needs both sets.
             multicall) pkgs="$pkgs $LIBARCHIVE_DEPS libxxhash-dev libzstd-dev" ;;
             # xx-sys uses GIO (glib) for the desktop integration.
             gui) pkgs="$pkgs libglib2.0-dev $LIBARCHIVE_DEPS libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev" ;;
           esac
-          if [ "$PROJECT" = xsh ]; then
+          if [ "$PROJECT" = tools/xsh ]; then
             pkgs="$pkgs acl ethtool git iproute2 ncurses-term nftables openssh-client openssh-sftp-server openssl python3 rsync"
+          fi
+          if [ "$PROJECT" = xs ]; then
+            # The rsync comparison below.
+            pkgs="$pkgs acl python3 rsync"
           fi
           if [ "$PROJECT" = xc ]; then
             pkgs="$pkgs b3sum dbus gnome-keyring minisign mtree-netbsd"
@@ -128,7 +132,11 @@ jobs:
         if: matrix.apt == 'archive' && steps.gnutar.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
         run: |
-          curl -fsSLo gnutar.tar.xz https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz
+          # ftp.gnu.org is slow or down at times; its mirrors have the same file.
+          for from in https://ftp.gnu.org/gnu https://ftpmirror.gnu.org/gnu; do
+            curl -fsSL --connect-timeout 20 --max-time 120 --retry 3 --retry-all-errors \
+              -o gnutar.tar.xz "$from/tar/tar-1.35.tar.xz" && break
+          done
           echo "4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16  gnutar.tar.xz" | sha256sum -c -
           tar -xJf gnutar.tar.xz
           cd tar-1.35
@@ -150,9 +158,20 @@ jobs:
           echo "2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e  7zip.tar.xz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/7zip"
           tar -xJf 7zip.tar.xz -C "$RUNNER_TEMP/7zip" 7zz
-          ln -s 7zz "$RUNNER_TEMP/7zip/7z"
+          # The Linux archive has no self-extractor module; the installer of the same release does.
+          curl -fsSLo 7zip-setup.exe https://github.com/ip7z/7zip/releases/download/26.06/7z2606.exe
+          echo "5e38f80c3752de43887e7a99ad10668c14bf64dcc929a636510b54616ea7dec7  7zip-setup.exe" | sha256sum -c -
+          "$RUNNER_TEMP/7zip/7zz" e -bso0 -bsp0 -o"$RUNNER_TEMP/7zip" 7zip-setup.exe 7zCon.sfx
+          # Run by its full path, 7zz finds the module beside it.
+          printf '#!/bin/sh\nexec "%s" "$@"\n' "$RUNNER_TEMP/7zip/7zz" > "$RUNNER_TEMP/7zip/7z"
+          chmod +x "$RUNNER_TEMP/7zip/7z"
           echo "$RUNNER_TEMP/7zip" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/7zip/7z" i > 7z-info.txt && sed -n 2p 7z-info.txt
+          "$RUNNER_TEMP/7zip/7z" a -bso0 -bsp0 -sfx7zCon.sfx sfx-check.exe 7z-info.txt
+      # Ubuntu 24.04 lets AppArmor refuse unprivileged user namespaces, which xs's receiver sandbox needs.
+      - name: Allow user namespaces
+        if: matrix.project == 'xs'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Toolchain
         # rust-toolchain.toml pins the version and its components; rustup installs them.
         run: rustup toolchain install && rustc --version
@@ -203,24 +222,44 @@ jobs:
           fi
       - name: Build
         run: cargo build --locked ${{ matrix.packages }} ${{ matrix.features }} --all-targets
+      - name: Install xxbackup checksum tool
+        if: matrix.project == 'apps/xxbackup'
+        # Ubuntu 24.04 ships b3sum 1.2, which rejects the v1 carriage-return escape.
+        run: cargo install --locked b3sum --version '=1.8.7'
+      - name: Install nextest
+        if: matrix.project == 'apps/xxbackup'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.151
+      - name: Test xxbackup
+        if: matrix.project == 'apps/xxbackup'
+        run: |
+          cargo nextest run --locked ${{ matrix.packages }}
+          cargo test --locked --doc ${{ matrix.packages }}
       - name: Test
+        if: matrix.project != 'apps/xxbackup'
         # Without CI and GITHUB_ACTIONS: xc switches to plain progress output under CI, and its tests
         # expect a plain environment (the ones about CI mode set the variables themselves).
         run: env -u CI -u GITHUB_ACTIONS cargo test --locked --no-fail-fast ${{ matrix.packages }} ${{ matrix.features }}
       - name: Smoke test
         if: matrix.run
         run: cargo run --locked ${{ matrix.run }} -- --version
+      - name: rsync comparison
+        if: matrix.project == 'xs'
+        # Every case in xs/tests/difftest.py, local and through a stand-in ssh, against Ubuntu's
+        # rsync (3.2.8; the cases are scored against 3.5.2 too). A case that breaks fails the job.
+        run: python3 xs/tests/difftest.py --xsync "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs" --rsync /usr/bin/rsync
       - name: xsh transfer without SSH
-        if: matrix.project == 'xsh'
+        if: matrix.project == 'tools/xsh'
         run: |
-          cargo build --locked -p xsh -p xs-rs -p xsum -p xq --bins
+          cargo build --locked -p xsh -p xs -p xsum -p xq --bins
           cargo build --locked -p xdis-cli --bin xdis2
           test_suites=(attributes dry_run everyday layout listing type_change)
           test_flags=()
           for suite in "${test_suites[@]}"; do
             test_flags+=(--test "$suite")
           done
-          test_paths=$(cargo test --locked -p xs-rs "${test_flags[@]}" --no-run --message-format=json | python3 -c '
+          test_paths=$(cargo test --locked -p xs "${test_flags[@]}" --no-run --message-format=json | python3 -c '
           import json, sys
           for line in sys.stdin:
               message = json.loads(line)
@@ -234,41 +273,41 @@ jobs:
             test -x "$integration_test"
             test_args+=(--integration-test "$integration_test")
           done
-          python3 xsh/tests/install.py "${CARGO_TARGET_DIR:-target}/debug/xsh"
+          python3 tools/xsh/tests/install.py "${CARGO_TARGET_DIR:-target}/debug/xsh"
           sudo unshare --net -- sh -ec '
             user=$1
             binaries=$2
             shift 2
             ip link set lo up
-            runuser -u "$user" -- python3 xsh/tests/phase1.py "$binaries" --inherited-sockets --difftest rsync "$@"
-            runuser -u "$user" -- python3 xsh/tests/peers.py "$binaries"
-            runuser -u "$user" -- python3 xsh/tests/stats.py "$binaries"
-            runuser -u "$user" -- python3 xsh/tests/stdio.py "$binaries"
-            runuser -u "$user" -- python3 xsh/tests/xdis2.py "$binaries"
-            runuser -u "$user" -- python3 xsh/tests/xq.py "$binaries"
+            runuser -u "$user" -- python3 tools/xsh/tests/phase1.py "$binaries" --inherited-sockets --difftest rsync "$@"
+            runuser -u "$user" -- python3 tools/xsh/tests/peers.py "$binaries"
+            runuser -u "$user" -- python3 tools/xsh/tests/stats.py "$binaries"
+            runuser -u "$user" -- python3 tools/xsh/tests/stdio.py "$binaries"
+            runuser -u "$user" -- python3 tools/xsh/tests/xdis2.py "$binaries"
+            runuser -u "$user" -- python3 tools/xsh/tests/xq.py "$binaries"
             nft add table inet xsh_fixture
             nft "add chain inet xsh_fixture output { type filter hook output priority 0; policy accept; }"
             nft add rule inet xsh_fixture output meta l4proto tcp reject with tcp reset
-            exec runuser -u "$user" -- python3 xsh/tests/phase1.py "$binaries" --lane-mode QUIC
+            exec runuser -u "$user" -- python3 tools/xsh/tests/phase1.py "$binaries" --lane-mode QUIC
           ' xsh-test "$USER" "${CARGO_TARGET_DIR:-target}/debug" "${test_args[@]}"
-          sudo unshare --net -- python3 xsh/tests/lan.py "${CARGO_TARGET_DIR:-target}/debug" --separate-users "${test_args[@]}"
-          sudo unshare --net -- python3 xsh/tests/adaptive.py "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net -- python3 xsh/tests/migration.py "${CARGO_TARGET_DIR:-target}/debug" --lanes 3
-          sudo unshare --net -- python3 xsh/tests/migration.py "${CARGO_TARGET_DIR:-target}/debug" --adaptive --pull
-          sudo unshare --net --mount -- python3 xsh/tests/failures.py "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 xsh/tests/shell.py "$1"' xsh-shell "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 xsh/tests/shell.py "$1" --shared' xsh-shell "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net -- python3 xsh/tests/shell_migration.py "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net --mount -- python3 xsh/tests/mtu.py "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net --mount -- python3 xsh/tests/paths.py "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 xsh/tests/hangup.py "$1"' xsh-hangup "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net -- python3 xsh/tests/retries.py "${CARGO_TARGET_DIR:-target}/debug" \
+          sudo unshare --net -- python3 tools/xsh/tests/lan.py "${CARGO_TARGET_DIR:-target}/debug" --separate-users "${test_args[@]}"
+          sudo unshare --net -- python3 tools/xsh/tests/adaptive.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- python3 tools/xsh/tests/migration.py "${CARGO_TARGET_DIR:-target}/debug" --lanes 3
+          sudo unshare --net -- python3 tools/xsh/tests/migration.py "${CARGO_TARGET_DIR:-target}/debug" --adaptive --pull
+          sudo unshare --net --mount -- python3 tools/xsh/tests/failures.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 tools/xsh/tests/shell.py "$1"' xsh-shell "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 tools/xsh/tests/shell.py "$1" --shared' xsh-shell "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- python3 tools/xsh/tests/shell_migration.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net --mount -- python3 tools/xsh/tests/mtu.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net --mount -- python3 tools/xsh/tests/paths.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 tools/xsh/tests/hangup.py "$1"' xsh-hangup "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- python3 tools/xsh/tests/retries.py "${CARGO_TARGET_DIR:-target}/debug" \
             --scratch "$RUNNER_TEMP" --mib 96 --repeats 1 --jobs 3 --seed 221
-          sudo unshare --net -- python3 xsh/tests/relay.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- python3 tools/xsh/tests/relay.py "${CARGO_TARGET_DIR:-target}/debug"
 
   xt-macos:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'xt')
+    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'tools/xt')
     name: xt (macOS)
     runs-on: macos-15
     timeout-minutes: 15

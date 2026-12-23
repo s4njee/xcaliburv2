@@ -48,7 +48,7 @@ fn note(text: &str) {
 fn warn(text: &str) {
     crate::logfile::line(&format!("journal: {text}"));
     if crate::context::with(|context| context.verbose.load(Ordering::Relaxed)) >= 0 {
-        eprintln!("xs-rs: journal: {text}");
+        eprintln!("xs: journal: {text}");
     }
 }
 
@@ -425,7 +425,7 @@ impl Run {
     /// short of everything, and `begin()` is the mark to send the receiver.
     pub fn start(opts: &Options, features: u64, sources: &[OsString], mark: Option<&[u8]>) -> Option<Run> {
         if features & feature::JOURNAL == 0 {
-            warn("the receiving side does not keep journal marks (it needs xs-rs with --journal support); listing everything");
+            warn("the receiving side does not keep journal marks (it needs xs with --journal support); listing everything");
             return None;
         }
         if opts.copy_links {
@@ -483,8 +483,8 @@ impl Run {
             Err(text) => {
                 warn(&format!(
                     "cannot take a snapshot of {}: {text}\n\
-                     xs-rs: journal: let this user take them with: zfs allow -u {} snapshot,destroy,mount,diff {}\n\
-                     xs-rs: journal: listing everything, and leaving no journal mark",
+                     xs: journal: let this user take them with: zfs allow -u {} snapshot,destroy,mount,diff {}\n\
+                     xs: journal: listing everything, and leaving no journal mark",
                     dataset.name,
                     user_name(),
                     dataset.name

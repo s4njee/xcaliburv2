@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn the_cache_keeps_one_line_per_host() {
-        let dir = std::env::temp_dir().join(format!("xs-rs-ciphers-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("xs-ciphers-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // SAFETY: tests in this module are the only readers of XDG_CACHE_HOME.
         unsafe { std::env::set_var("XDG_CACHE_HOME", &dir) };

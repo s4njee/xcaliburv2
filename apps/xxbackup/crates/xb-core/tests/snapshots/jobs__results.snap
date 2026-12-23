@@ -1,0 +1,7 @@
+---
+source: apps/xxbackup/crates/xb-core/tests/jobs.rs
+expression: "[failure, partial, cancelled].iter().map(json).collect::<Vec<_>>().join(\"\\n\")"
+---
+{"status":"failed","summary":{"input":0,"output":0,"entries":0},"failed_entries":0,"snapshot":null,"warnings":[],"error":{"kind":{"code":"no_space"},"message":"repository full","suggestion":"Free some space on the destination, then try again.","archive":null,"member":null}}
+{"status":"partial","summary":{"input":0,"output":0,"entries":1},"failed_entries":1,"snapshot":null,"warnings":[],"error":null}
+{"status":"cancelled","summary":{"input":0,"output":0,"entries":0},"failed_entries":0,"snapshot":null,"warnings":[],"error":{"kind":{"code":"cancelled"},"message":"job cancelled","suggestion":null,"archive":null,"member":null}}

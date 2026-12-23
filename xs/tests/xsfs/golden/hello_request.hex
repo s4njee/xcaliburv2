@@ -1,0 +1,16 @@
+# HELLO request, id 1: version 1 to 1, max frame 1052672, max I/O 1048576, 64 credits, no capabilities
+# Written by make.py from docs/xsfs-protocol.md.
+34 00 00 00                                      # length
+01 00                                            # opcode
+00 00                                            # flags
+01 00 00 00 00 00 00 00                          # id
+00 00 00 00                                      # status
+00 00 00 00                                      # reserved
+58 53 46 31                                      # magic
+01 00                                            # min_version
+01 00                                            # max_version
+00 10 10 00                                      # max_frame
+00 00 10 00                                      # max_io
+40 00                                            # credits
+00 00                                            # reserved
+00 00 00 00 00 00 00 00                          # caps

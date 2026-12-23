@@ -1,4 +1,4 @@
-//! Object storage as an endpoint (F12). The client starts `xs-rs --server --object-store`
+//! Object storage as an endpoint (F12). The client starts `xs --server --object-store`
 //! beside itself, as it starts a local peer, and talks the usual protocol to it; that server
 //! keeps the files in an S3 bucket (s3.rs) instead of a directory.
 //!
@@ -6,7 +6,7 @@
 //! mode, uid and gid are kept in the object's metadata, mtime as rclone writes it
 //! (`x-amz-meta-mtime: SECONDS.NANOSECONDS`). A symlink is an object holding its target,
 //! with a symlink's mode. Directories have no objects: they are what the keys imply, and an
-//! index object (`PREFIX/.xs-rs-index`) keeps their attributes, empty ones included, with
+//! index object (`PREFIX/.xs-index`) keeps their attributes, empty ones included, with
 //! every file's metadata, so that a run need not ask for each object's. An entry of the
 //! index counts only while its object's size and ETag are still the listed ones.
 
@@ -45,9 +45,10 @@ pub const FEATURES: u64 = feature::CORE
     | feature::FILTERS
     | feature::PROGRESS_ACK
     | feature::DELETE_AFTER
-    | feature::DRY_RUN;
+    | feature::DRY_RUN
+    | feature::DELETE_GUARD;
 
-const INDEX_NAME: &str = ".xs-rs-index";
+const INDEX_NAME: &str = ".xs-index";
 const INDEX_MAGIC: &[u8] = b"XSIX1\n";
 /// Parts of a large upload, and the ranges a large download reads (S3 allows 10,000 parts).
 const PART: u64 = 8 << 20;
@@ -776,6 +777,7 @@ pub fn receive<R: Read, W: Write + Send + 'static>(
             up,
             jobs: Some(jobs),
             prefix: &prefix,
+            url,
             dirs: Vec::new(),
             seen: Vec::new(),
             directory_budget: Arc::default(),
@@ -804,9 +806,11 @@ pub fn receive<R: Read, W: Write + Send + 'static>(
         Ok(Ok(code)) => code,
         Err(code) => return Ok(code),
         Ok(Err(error)) => {
-            send_msg(&output.tx(), msg_kind::FATAL, 2, error.to_string());
+            let text = error.to_string();
+            let code = if text.starts_with(crate::transfer::REFUSE_UNRELATED) { 25 } else { 2 };
+            send_msg(&output.tx(), msg_kind::FATAL, code, text);
             let _ = output.finish();
-            return Ok(2);
+            return Ok(code);
         }
     };
     let mut limited = false;
@@ -845,6 +849,8 @@ struct UpReader<'u, 'a> {
     up: &'u Up<'a>,
     jobs: Option<mpsc::SyncSender<Job>>,
     prefix: &'u str,
+    /// The destination as given, for messages.
+    url: &'u [u8],
     dirs: Vec<Option<UpDir>>,
     seen: Vec<bool>,
     directory_budget: Arc<DirectoryBudget>,
@@ -937,6 +943,20 @@ impl UpReader<'_, '_> {
         if parent_plus1 == 0 {
             if !rel.is_empty() {
                 return bad("protocol error: nonempty root path");
+            }
+            // xs mirror: a prefix with objects, none named as any of the source's at the top,
+            // is a wrong path or direction. Refused before anything is written.
+            let top = up.listing.children.get("");
+            if opts.refuse_unrelated
+                && opts.del
+                && flags & protocol::DF_MORE == 0
+                && top.is_some_and(|top| !top.is_empty())
+                && !entries.is_empty()
+                && !entries.iter().any(|entry| {
+                    std::str::from_utf8(&entry.name).is_ok_and(|name| top.is_some_and(|top| top.contains_key(name)))
+                })
+            {
+                return Err(io::Error::other(crate::transfer::unrelated_destination(&String::from_utf8_lossy(self.url))));
             }
             // `FILE s3://BUCKET/NAME`: the object is NAME, unless NAME is a directory already.
             if flags & protocol::DF_SINGLE != 0
@@ -1425,6 +1445,25 @@ fn delete_extras(up: &Up, dirs: &[Option<UpDir>], sender_failed: bool) -> bool {
     // Deepest first, and a directory after what is in it: reverse path order.
     let mut order: Vec<(String, bool)> = doomed.into_iter().collect();
     order.sort_by(|a, b| b.0.cmp(&a.0));
+    // --max-delete=N% (UX-U6): of everything under the destination prefix, its root aside.
+    if let Some(share) = opts.max_delete_share {
+        let (gone, total) = (order.len() as u64, (up.listing.objects.len() + up.listing.dirs.iter().filter(|dir| !dir.is_empty()).count()) as u64);
+        if total > 0 && u128::from(gone) * 10_000 > u128::from(share) * u128::from(total) {
+            let limit = crate::cli::share_text(share);
+            let actual = crate::cli::share_over(gone, total, share);
+            let what = if opts.dry_run { "would refuse" } else { "refusing" };
+            let cause = if dirs.iter().flatten().any(|dir| dir.entries.iter().any(|entry| entry.kind != T_DIR)) {
+                ""
+            } else {
+                "the source has no files (is it mounted?); "
+            };
+            let text = format!(
+                "{cause}{what} to delete {gone} of {total} entries in the destination ({actual}), more than --max-delete={limit}"
+            );
+            send_msg(&up.tx, msg_kind::ERROR, 0, text);
+            return true;
+        }
+    }
     let limit = opts.max_delete;
     let mut limited = false;
     if limit >= 0 && order.len() as i64 > limit {

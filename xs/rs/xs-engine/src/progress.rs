@@ -189,6 +189,14 @@ pub(crate) struct State {
     stop: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
     start: OnceLock<Instant>,
+    /// The first remote's `--version` line, for the `start` event (XDO-05.2): `Some(None)`
+    /// from a remote too old to send it, `None` for a local copy.
+    remote_version: OnceLock<Option<String>>,
+    /// `--progress=json` was asked for, and with `--dry-run`: a run that ends before its
+    /// display starts still writes `start` and `done` (XDO-02).
+    json_wanted: OnceLock<bool>,
+    /// The `done` event is written: once, whichever way the run ends.
+    done: AtomicBool,
 }
 
 impl State {
@@ -204,8 +212,18 @@ impl State {
             stop: AtomicBool::new(false),
             thread: Mutex::new(None),
             start: OnceLock::new(),
+            remote_version: OnceLock::new(),
+            json_wanted: OnceLock::new(),
+            done: AtomicBool::new(false),
         }
     }
+}
+
+/// The first remote's `--version` line (or `None` from an older one), for `start`.
+pub fn set_remote_version(line: Option<String>) {
+    state(|state| {
+        let _ = state.remote_version.set(line);
+    });
 }
 
 /// `f` with this run's progress display.
@@ -536,6 +554,113 @@ struct Ui {
     file_rates: [FileRate; SLOTS],
     /// The suite's event envelope for `--progress=json` (plan.md §5.2, `docs/events.md`).
     events: Events<io::Sink>,
+    /// Under xs's own name, not rsync's: the closing line says more, and repeated errors are
+    /// grouped while the display is on a terminal.
+    own_name: bool,
+    errors: ErrorTally,
+    /// The folder the transfer wrote into, for the closing line (UX-U1).
+    into: Option<String>,
+}
+
+/// Errors printed at once of each kind; the rest are counted by folder (UX-U33).
+const SHOWN_PER_CAUSE: u64 = 5;
+
+/// Per-file errors while the display is on a terminal, by kind: the line with its path left
+/// out. The first few of a kind are printed; the rest are summed up at the end, and the log
+/// file, if any, has every line.
+#[derive(Default)]
+struct ErrorTally {
+    total: u64,
+    causes: Vec<Cause>,
+}
+
+struct Cause {
+    key: String,
+    count: u64,
+    hidden: u64,
+    folders: std::collections::BTreeMap<String, u64>,
+}
+
+/// A line's quoted path, and the line with `…` in its place.
+fn split_path(line: &str) -> Option<(String, &str)> {
+    let start = line.find('"')?;
+    let end = start + 1 + line[start + 1..].find('"')?;
+    let path = &line[start + 1..end];
+    if path.is_empty() {
+        return None;
+    }
+    Some((format!("{}…{}", &line[..start + 1], &line[end..]), path))
+}
+
+fn folder_of(path: &str) -> String {
+    match path.trim_end_matches('/').rsplit_once('/') {
+        Some(("", _)) => "/".into(),
+        Some((folder, _)) => format!("{folder}/"),
+        None => "./".into(),
+    }
+}
+
+impl ErrorTally {
+    /// Count a diagnostic line: whether to print it now (always, unless `group`).
+    fn admit(&mut self, line: &str, group: bool) -> bool {
+        let Some((key, path)) = split_path(line) else { return true };
+        self.total += 1;
+        let at = match self.causes.iter().position(|cause| cause.key == key) {
+            Some(at) => at,
+            None => {
+                self.causes.push(Cause { key, count: 0, hidden: 0, folders: Default::default() });
+                self.causes.len() - 1
+            }
+        };
+        let cause = &mut self.causes[at];
+        cause.count += 1;
+        if !group || cause.count <= SHOWN_PER_CAUSE {
+            return true;
+        }
+        cause.hidden += 1;
+        *cause.folders.entry(folder_of(path)).or_default() += 1;
+        false
+    }
+
+    /// One line for each kind with errors not printed, naming the folders most of them are in.
+    fn closing(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for cause in self.causes.iter().filter(|cause| cause.hidden > 0) {
+            let mut folders: Vec<_> = cause.folders.iter().collect();
+            folders.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+            let named: Vec<String> = folders.iter().take(3).map(|(folder, count)| format!("{} under {folder}", fmt_num(**count))).collect();
+            let rest: u64 = folders.iter().skip(3).map(|(_, count)| **count).sum();
+            let mut line = format!("{} … and {} more like it: {}", cause.key, fmt_num(cause.hidden), named.join(", "));
+            if rest > 0 {
+                line.push_str(&format!(", {} elsewhere", fmt_num(rest)));
+            }
+            lines.push(line);
+        }
+        if !lines.is_empty() {
+            lines.push(if crate::logfile::active() {
+                "xs: the log file has every line".into()
+            } else {
+                "xs: --log-file=FILE keeps every line".into()
+            });
+        }
+        lines
+    }
+
+    /// What went wrong, for the closing line: `3 errors: Permission denied (13)`.
+    fn summary(&self) -> Option<String> {
+        let first = self.causes.first()?;
+        let noun = if self.total == 1 { "error" } else { "errors" };
+        if self.causes.len() > 1 {
+            return Some(format!("{} {noun} of {} kinds", fmt_num(self.total), self.causes.len()));
+        }
+        let key = first.key.strip_prefix("xs: ").unwrap_or(&first.key);
+        // The words after the path, else the words before it.
+        let short = match key.rsplit_once("\": ") {
+            Some((_, after)) if !after.is_empty() => after,
+            _ => key.split(" \"").next().unwrap_or(key).trim_end_matches(':'),
+        };
+        Some(format!("{} {noun}: {short}", fmt_num(self.total)))
+    }
 }
 
 
@@ -590,41 +715,7 @@ impl Ui {
 
     /// A `progress` event, or with `complete` (whether it succeeded, its exit code) the `done` one.
     fn json_totals(&self, t: &Totals, now: u64, complete: Option<(bool, i32)>) {
-        let wire = if self.pushing { stats().wire_sent.load(Relaxed) } else { stats().wire_recv.load(Relaxed) };
-        let phase = match complete {
-            Some(_) => "complete",
-            None if stats().deleting.load(Relaxed) => "deleting",
-            None if t.scanning => "scanning",
-            None => "transferring",
-        };
-        let mut fields: Vec<(&str, Value)> = Vec::new();
-        if let Some((success, code)) = complete {
-            fields.extend([("exit_code", code.into()), ("success", success.into())]);
-        }
-        fields.extend([
-            ("elapsed_ms", (now / 1_000_000).into()),
-            ("files", t.files.into()),
-            ("files_total", t.files_total.into()),
-            ("bytes", t.bytes.into()),
-            ("bytes_total", t.bytes_total.into()),
-            ("files_seen", t.seen.into()),
-            ("wire_bytes", wire.into()),
-            ("phase", phase.into()),
-            ("deleted", stats().deleted.load(Relaxed).into()),
-            ("verified", 0u64.into()),
-            ("scanning", t.scanning.into()),
-            ("dry_run", self.dry_run.into()),
-        ]);
-        if complete.is_some() {
-            if let Some([(_, source), (_, destination)]) = crate::transport::relay_hops() {
-                let source = crate::transport::json_info(source.as_ref());
-                let destination = crate::transport::json_info(destination.as_ref());
-                fields.push(("transports", Value::Raw(format!("{{\"source\":{source},\"destination\":{destination}}}"))));
-            } else {
-                fields.push(("transport", Value::Raw(crate::transport::json())));
-            }
-        }
-        raw(&self.events.line(if complete.is_some() { Kind::Done } else { Kind::Progress }, &fields));
+        raw(&totals_line(&self.events, self.pushing, self.dry_run, t, now, complete));
     }
 
     fn spinner(&mut self) -> &'static str {
@@ -872,6 +963,9 @@ impl Ui {
     }
 
     fn completion(&self, failed: bool) -> Line {
+        if self.own_name {
+            return self.closing_line(failed);
+        }
         let t = totals(self.pushing);
         let elapsed = (now_ns() as f64 / 1e9).max(1e-9);
         let seconds = format!("{elapsed:.2}s");
@@ -913,6 +1007,74 @@ impl Ui {
         }
         line
     }
+}
+
+impl Ui {
+    /// The closing line under xs's own name (UX-U4): what was copied, where to, how fast, what
+    /// was left alone or deleted, and what failed.
+    fn closing_line(&self, failed: bool) -> Line {
+        let t = totals(self.pushing);
+        let stats = stats();
+        let elapsed = (now_ns() as f64 / 1e9).max(1e-9);
+        let seconds = format!("{elapsed:.2}s");
+        let sep = self.separator();
+        let deleted = stats.deleted.load(Relaxed);
+        let unchanged = t.seen.saturating_sub(stats.planned_files.load(Relaxed).max(t.files));
+        let mut line = Line::default();
+        line.push(Ink::Plain, " ");
+        line.push(if failed { Ink::Failed } else { Ink::Ok }, if self.unicode { "✓" } else { "OK" });
+        line.push(Ink::Plain, " ");
+        let into = self.into.as_deref().map(|into| format!(" into {into}")).unwrap_or_default();
+        if t.files == 0 {
+            let result = match (failed, deleted > 0) {
+                (true, _) if self.pushing => "No files acknowledged",
+                (true, _) => "No files copied",
+                (false, true) => "Nothing to copy",
+                (false, false) => "Up to date",
+            };
+            line.push(Ink::Plain, format!("{result}{sep}{} files checked in ", fmt_num(t.seen)));
+            line.push(Ink::Eta, seconds);
+        } else {
+            let verb = if self.dry_run { "Would copy" } else { "Copied" };
+            let noun = if t.files == 1 { "file" } else { "files" };
+            line.push(Ink::Plain, format!("{verb} {} {noun}{into}{sep}", fmt_num(t.files)));
+            line.push(Ink::Size, fmt_size(t.bytes));
+            line.push(Ink::Plain, " in ");
+            line.push(Ink::Eta, seconds);
+            line.push(Ink::Plain, sep);
+            line.push(Ink::Speed, format!("{}/s", rate_size(t.bytes as f64 / elapsed)));
+            line.push(Ink::Plain, sep);
+            line.push(Ink::Speed, format!("{} files/s", fmt_count(t.files as f64 / elapsed)));
+            if self.compress {
+                let wire = if self.pushing { stats.wire_sent.load(Relaxed) } else { stats.wire_recv.load(Relaxed) };
+                line.push(Ink::Plain, format!("{sep}wire "));
+                line.push(Ink::Speed, format!("{}/s", rate_size(wire as f64 / elapsed)));
+            }
+            if unchanged > 0 {
+                line.push(Ink::Plain, format!("{sep}{} unchanged", fmt_num(unchanged)));
+            }
+        }
+        if deleted > 0 {
+            line.push(Ink::Plain, format!("{sep}{} deleted", fmt_num(deleted)));
+        }
+        if let Some(errors) = self.errors.summary() {
+            line.push(Ink::Plain, sep);
+            line.push(Ink::Failed, errors);
+        }
+        if self.dry_run {
+            line.push(Ink::Dim, "  (dry run)");
+        }
+        line
+    }
+}
+
+/// Name the folder the transfer wrote into, for the closing line.
+pub fn written_into(folder: String) {
+    state(|state| {
+        if let Some(ui) = state.ui.lock().unwrap().as_mut() {
+            ui.into = Some(folder);
+        }
+    });
 }
 
 /// What the display needs from the command line.
@@ -967,12 +1129,22 @@ pub fn start(settings: Settings) {
         rows: Vec::new(),
         small_shown: false,
         file_rates: [FileRate::default(); SLOTS],
-        events: Events::new(io::sink(), "xs-rs", env!("CARGO_PKG_VERSION"), None),
+        events: Events::new(io::sink(), "xs", env!("CARGO_PKG_VERSION"), None),
+        own_name: !crate::cli::as_rsync(),
+        errors: ErrorTally::default(),
+        into: None,
     };
     if ui.mode == Mode::Json {
         let direction = if ui.pushing { "push" } else { "pull" };
         let transport = crate::transport::json();
-        let mut fields = vec![("direction", direction.into()), ("dry_run", ui.dry_run.into())];
+        let remote_version = state(|state| state.remote_version.get().cloned());
+        let mut fields = vec![
+            ("direction", direction.into()),
+            ("dry_run", ui.dry_run.into()),
+            ("local_version", crate::version_line().into()),
+            ("remote_version", remote_version.flatten().map_or(Value::Raw("null".into()), Value::from)),
+            ("protocol", crate::VERSION.into()),
+        ];
         if crate::transport::info().is_some_and(|info| info.kind == crate::TransportKind::Xsh) {
             fields.push(("transport", Value::Raw(transport.clone())));
         }
@@ -1018,7 +1190,9 @@ pub fn stop(ok: bool, code: i32) {
     let Some(mut ui) = state(|state| state.ui.lock().unwrap().take()) else { return };
     let now = now_ns();
     if ui.mode == Mode::Json {
-        ui.json_totals(&totals(ui.pushing), now, Some((ok && code == 0, code)));
+        if !state(|state| state.done.swap(true, Relaxed)) {
+            ui.json_totals(&totals(ui.pushing), now, Some((ok && code == 0, code)));
+        }
         return;
     }
     if !ui.tty && ui.mode == Mode::Progress2 {
@@ -1026,8 +1200,14 @@ pub fn stop(ok: bool, code: i32) {
         return;
     }
     let mut out = String::new();
+    for line in ui.errors.closing() {
+        crate::logfile::line(&line);
+        out.push_str(&line);
+        out.push('\n');
+    }
     if ok {
-        let columns = if ui.tty { terminal_size().0.saturating_sub(1) } else { usize::MAX };
+        // xs's own closing line says more, and is the last thing printed: it wraps, not cut.
+        let columns = if ui.tty && !ui.own_name { terminal_size().0.saturating_sub(1) } else { usize::MAX };
         out.push_str(&ui.completion(code != 0).render(&ui.theme, columns).0);
         out.push('\n');
     }
@@ -1035,6 +1215,99 @@ pub fn stop(ok: bool, code: i32) {
         let _ = ui.region.finish(&out);
     } else {
         raw(&out);
+    }
+}
+
+/// A `progress` event's line, or with `complete` (whether it succeeded, its exit code) the `done` one's.
+fn totals_line(
+    events: &Events<io::Sink>,
+    pushing: bool,
+    dry_run: bool,
+    t: &Totals,
+    now: u64,
+    complete: Option<(bool, i32)>,
+) -> String {
+    let wire = if pushing { stats().wire_sent.load(Relaxed) } else { stats().wire_recv.load(Relaxed) };
+    let phase = match complete {
+        Some(_) => "complete",
+        None if stats().deleting.load(Relaxed) => "deleting",
+        None if t.scanning => "scanning",
+        None => "transferring",
+    };
+    let mut fields: Vec<(&str, Value)> = Vec::new();
+    if let Some((success, code)) = complete {
+        fields.extend([("exit_code", code.into()), ("success", success.into())]);
+    }
+    fields.extend([
+        ("elapsed_ms", (now / 1_000_000).into()),
+        ("files", t.files.into()),
+        ("files_total", t.files_total.into()),
+        ("bytes", t.bytes.into()),
+        ("bytes_total", t.bytes_total.into()),
+        ("files_seen", t.seen.into()),
+        ("wire_bytes", wire.into()),
+        ("phase", phase.into()),
+        ("deleted", stats().deleted.load(Relaxed).into()),
+        ("verified", 0u64.into()),
+        ("scanning", t.scanning.into()),
+        ("dry_run", dry_run.into()),
+    ]);
+    if complete.is_some() {
+        if let Some([(_, source), (_, destination)]) = crate::transport::relay_hops() {
+            let source = crate::transport::json_info(source.as_ref());
+            let destination = crate::transport::json_info(destination.as_ref());
+            fields.push(("transports", Value::Raw(format!("{{\"source\":{source},\"destination\":{destination}}}"))));
+        } else {
+            fields.push(("transport", Value::Raw(crate::transport::json())));
+        }
+    }
+    events.line(if complete.is_some() { Kind::Done } else { Kind::Progress }, &fields)
+}
+
+/// The start of a `--progress=json` run that may end before its display starts (XDO-02):
+/// what `complete` needs to write `start` and `done` then.
+pub fn want_json(dry_run: bool) {
+    state(|state| {
+        state.json_wanted.get_or_init(|| dry_run);
+    });
+}
+
+/// The run ends with `code`, however it ends: a `--progress=json` run writes its `done` event
+/// now if it has not. Before the display started (no connection), `start` comes first; on a
+/// signal, the display is stopped where it is.
+pub fn complete(code: i32) {
+    let Some(dry_run) = state(|state| state.json_wanted.get().copied()) else { return };
+    if state(|state| state.done.swap(true, Relaxed)) {
+        return;
+    }
+    state(|state| state.stop.store(true, Relaxed));
+    // The signal thread must not wait long on a display that is writing: it tries for a while.
+    let mut ui = None;
+    for _ in 0..50 {
+        match state(|state| state.ui.try_lock().map(|mut ui| ui.take()).map_err(drop)) {
+            Ok(taken) => {
+                ui = Some(taken);
+                break;
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(4)),
+        }
+    }
+    let now = now_ns();
+    match ui {
+        Some(Some(ui)) => ui.json_totals(&totals(ui.pushing), now, Some((code == 0, code))),
+        Some(None) => {
+            let events = Events::new(io::sink(), "xs", env!("CARGO_PKG_VERSION"), None);
+            let fields = [
+                ("direction", Value::Raw("null".into())),
+                ("dry_run", dry_run.into()),
+                ("local_version", crate::version_line().into()),
+                ("remote_version", Value::Raw("null".into())),
+                ("protocol", crate::VERSION.into()),
+            ];
+            raw(&events.line(Kind::Start, &fields));
+            raw(&totals_line(&events, false, dry_run, &totals(false), now, Some((code == 0, code))));
+        }
+        None => {}
     }
 }
 
@@ -1095,24 +1368,51 @@ pub fn eprint_code(code: i32, line: &str) {
     eprint_as(Some(code), line);
 }
 
+/// As [`eprint_code`], naming the file, side and errno in the `error` event (XDO-02).
+pub fn eprint_detail(code: i32, line: &str, detail: &crate::errors::Detail) {
+    eprint_full(Some(code), line, Some(detail));
+}
+
 fn eprint_as(code: Option<i32>, line: &str) {
+    eprint_full(code, line, None);
+}
+
+fn eprint_full(code: Option<i32>, line: &str, detail: Option<&crate::errors::Detail>) {
     crate::logfile::line(line);
     if to_sink(Stream::Stderr, format!("{line}\n").as_bytes(), code) {
         return;
     }
     let context = crate::context::current();
-    let guard = context.progress.ui.lock().unwrap();
+    let mut guard = context.progress.ui.lock().unwrap();
     if let Some(ui) = guard.as_ref().filter(|ui| ui.mode == Mode::Json) {
-        let message = line.strip_prefix("xs-rs: ").unwrap_or(line);
+        let message = line.strip_prefix("xs: ").unwrap_or(line);
         let mut fields = vec![("code", Value::from(code_name(code))), ("message", message.into())];
         if let Some(code) = code {
             fields.push(("exit_code", code.into()));
         }
+        let null = || Value::Raw("null".into());
+        let path = detail.and_then(|detail| detail.path.as_deref());
+        fields.push(("path", path.map_or_else(null, |path| Value::Raw(json_string(path)))));
+        fields.push(("path_bytes_hex", path.map_or_else(null, |path| hex(path).into())));
+        let side = detail.map(|detail| if detail.side == crate::errors::Side::Sender { "sender" } else { "receiver" });
+        fields.push(("side", side.map_or_else(null, Value::from)));
+        fields.push(("errno", detail.and_then(|detail| detail.errno).map_or_else(null, Value::from)));
         raw(&ui.events.line(Kind::Error, &fields));
         return;
     }
+    // Under xs's own name errors are counted for the closing line; on a terminal only the first
+    // few of a kind are printed, and a count of the rest at the end.
+    let print = match guard.as_mut() {
+        Some(ui) if ui.own_name => {
+            let group = ui.tty;
+            ui.errors.admit(line, group)
+        }
+        _ => true,
+    };
     drop(guard);
-    ui_write(true, format!("{line}\n").as_bytes());
+    if print {
+        ui_write(true, format!("{line}\n").as_bytes());
+    }
 }
 
 /// The `code` of an error event: what rsync's exit code `code` means, in a word.
@@ -1146,6 +1446,11 @@ pub fn wire_totals() -> (u64, u64, u64) {
     (s.wire_sent.load(Relaxed), s.wire_recv.load(Relaxed), s.bytes_seen.load(Relaxed))
 }
 
+/// Whether this run writes the suite's JSON events.
+pub fn json() -> bool {
+    crate::context::current().progress.ui.lock().unwrap().as_ref().is_some_and(|ui| ui.mode == Mode::Json)
+}
+
 /// An `item` event for each regular file sent (or that would be) in JSON mode.
 pub fn file_event(event: &OutputEvent) {
     let context = crate::context::current();
@@ -1154,18 +1459,23 @@ pub fn file_event(event: &OutputEvent) {
     }
     let guard = context.progress.ui.lock().unwrap();
     let Some(ui) = guard.as_ref().filter(|ui| ui.mode == Mode::Json) else { return };
-    let hex: String = event.path.iter().map(|byte| format!("{byte:02x}")).collect();
+    let path_hex = hex(&event.path);
     raw(&ui.events.line(
         Kind::Item,
         &[
             ("path", Value::Raw(json_string(&event.path))),
-            ("path_bytes_hex", hex.into()),
+            ("path_bytes_hex", path_hex.into()),
             ("code", Value::Raw(json_string(&event.code))),
             ("size", event.size.into()),
             ("bytes", event.bytes.into()),
             ("dry_run", ui.dry_run.into()),
+            ("xxh3_128", event.digest.map_or(Value::Raw("null".into()), |digest| hex(&digest).into())),
         ],
     ));
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn json_string(value: &[u8]) -> String {
@@ -1277,6 +1587,31 @@ pub fn summary(stats: bool, verbose: i64, dry_run: bool, human: bool) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_errors_are_counted_by_folder() {
+        let mut tally = ErrorTally::default();
+        let open = |path: &str| format!("xs: send_files failed to open \"{path}\": Permission denied (13)");
+        let shown: Vec<bool> = (0..8).map(|n| tally.admit(&open(&format!("photos/2019/{n}.jpg")), true)).collect();
+        assert_eq!(shown, [true, true, true, true, true, false, false, false]);
+        assert!(!tally.admit(&open("photos/2020/a.jpg"), true));
+        assert!(tally.admit("xs: a line with no path", true));
+        assert!(tally.admit("xs: file has vanished: \"x/gone\"", true));
+        assert!(ErrorTally::default().admit(&open("p/q"), false));
+        let closing = tally.closing();
+        assert_eq!(closing[0], "xs: send_files failed to open \"…\": Permission denied (13) … and 4 more like it: 3 under photos/2019/, 1 under photos/2020/");
+        assert!(closing[1].contains("--log-file"));
+        assert_eq!(closing.len(), 2);
+        assert_eq!(tally.summary().as_deref(), Some("10 errors of 2 kinds"));
+        let mut one = ErrorTally::default();
+        one.admit(&open("a"), true);
+        assert_eq!(one.summary().as_deref(), Some("1 error: Permission denied (13)"));
+        let mut vanished = ErrorTally::default();
+        vanished.admit("xs: file has vanished: \"x/gone\"", true);
+        assert_eq!(vanished.summary().as_deref(), Some("1 error: file has vanished"));
+        assert_eq!(folder_of("/a"), "/");
+        assert_eq!(folder_of("a"), "./");
+    }
 
     #[test]
     fn bars_paths_and_times_fit_their_columns() {

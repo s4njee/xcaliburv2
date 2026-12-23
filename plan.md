@@ -21,22 +21,22 @@ and honest about its progress.
 | This plan | `plan.md` |
 | Front page | `README.md` |
 | Suite logo | `assets/xcalibur-logo-light.png`, `assets/xcalibur-logo-dark.png`, source `assets/xcalibur-logo.jpg` |
-| xs (rsync work-alike) | `xs/` — `README.md`, [`backlog.md`](xs/backlog.md), `plan-xdo.md`, `plan-sftp.md`; the Rust port in `xs/rs/` (`README.md`, `HANDOFF.md`); old backlogs in `docs/legacy/xs/` |
+| xs (rsync work-alike) | `xs/` — `README.md`, [`backlog.md`](xs/backlog.md), `plan-xdo.md`; the Rust engine in `xs/rs/` (`README.md`, `HANDOFF.md`); old backlogs in `docs/legacy/xs/` |
 | xc, xct (archiver, GNU tar port) | `xc/` — [`backlog.md`](xc/backlog.md), `plan.md`, `plan-library.md`; old backlogs in `docs/legacy/xc/` |
-| xdis, xd (distributed batch runner) | `xdis/` — `plan.md`, `backlog-parallel.md`, `backlog-ffmpeg.md`, `plan-windows.md` |
-| xv (remote desktop) | `xv/` — `plan.md`, `backlog*.md`; the GPUI app in [backlog-xv.md](backlog-xv.md) |
-| xsh (per-machine daemon, ssh-free transport and remote shell) | `xsh/` — `backlog-daemon.md` |
-| xdu (disk usage in the terminal) | `xdu/` — `README.md`; stories in E5 below |
-| xon (fleet command runner) | `xon/` — `README.md`; stories in E6.3 below |
-| xsum (tree checksums and signatures) | `xsum/` — `README.md`; stories in E6.4 below |
-| xt (timer and watcher) | `xt/` — `README.md`; stories in E4 below |
-| xtop (resource monitor) | `xtop/` — `plan.md`, `backlog.md` |
-| xdisk, xxdisk (drive and pool health: a command and a desktop app; planned) | `xdisk/` — `plan.md` |
-| xnet (network monitor and link diagnostics) | `xnet/` — [plan.md](xnet/plan.md), E14 in `backlog-utilities.md` |
+| xdis, xd (distributed batch runner) | `tools/xdis/` — `plan.md`, `backlog-parallel.md`, `backlog-ffmpeg.md`, `plan-windows.md` |
+| xv (remote desktop) | `tools/xv/` — `plan.md`, `backlog*.md`; the GPUI app in [backlog-xv.md](backlog-xv.md) |
+| xsh (per-machine daemon, ssh-free transport and remote shell) | `tools/xsh/` — `backlog-daemon.md` |
+| xdu (disk usage in the terminal) | `tools/xdu/` — `README.md`; stories in E5 below |
+| xon (fleet command runner) | `tools/xon/` — `README.md`; stories in E6.3 below |
+| xsum (tree checksums and signatures) | `tools/xsum/` — `README.md`; stories in E6.4 below |
+| xt (timer and watcher) | `tools/xt/` — `README.md`; stories in E4 below |
+| xtop (resource monitor) | `tools/xtop/` — `plan.md`, `backlog.md` |
+| xdisk, xxdisk (drive and pool health: a command and a desktop app; planned) | `tools/xdisk/` — `plan.md` |
+| xnet (network monitor and link diagnostics) | `tools/xnet/` — [plan.md](tools/xnet/plan.md), E14 in `backlog-utilities.md` |
 | xlog, xwho (proposed system utilities) and xtop's disk drilldown | `backlog-utilities.md` |
 | xxplorer (file manager) | `xxplorer/` — [`backlog.md`](xxplorer/backlog.md), `plan.md`, `plan-ncdu.md` (xxdu), `plan-extract.md`, `plan-imager.md`, `docs/` |
-| xxtract (archive manager) | `xxtract/` — `plan.md` |
-| xxbackup (backup system) | `xxbackup/` — `plan.md`, `design/` |
+| xxtract (archive manager) | `apps/xxtract/` — `plan.md` |
+| xxbackup (backup system) | `apps/xxbackup/` — `plan.md`, `design/` |
 | Pre-monorepo repositories, with full history, branches and worktrees | `~/Projects/.pre-xcalibur/<name>` on the owner's machine (§3.2) |
 
 ---
@@ -56,7 +56,7 @@ and honest about its progress.
 4. **Engines are libraries.** Every engine is a headless, tested library crate. Command-line tools
    and desktop apps are thin layers over it. No engine depends on a UI.
 5. **Your machines, ssh or xsh.** Multi-machine features reach other hosts over ssh, or over
-   [xsh](xsh/backlog-daemon.md), the suite's own daemon and post-quantum transport. Every tool
+   [xsh](tools/xsh/backlog-daemon.md), the suite's own daemon and post-quantum transport. Every tool
    keeps working over plain ssh with no daemon, no open port and no cloud account. xsh is
    recommended but never required, and peer-to-peer (iroh) stays an option, not a requirement.
 6. **Linux first, macOS second.** Linux x86-64 is the reference platform. macOS is supported where
@@ -118,9 +118,11 @@ xcalibur/
   docs/        migration.md (MONO-9)
   plan.md      this file
   README.md
-  xs/          xs: C++ engine (deprecated), docs, benchmarks and site
-    rs/        xs-rs, the maintained Rust port: xs-wire, xs-rs, xs-helper, xs-blast
-               (from xsyncv4 origin/main at f8759509, MONO-1)
+  xs/          xs: docs, benchmarks and the rsync comparison (tests/difftest.py)
+    rs/        the Rust engine: xs-wire, xs-engine, xs (the program, in xs-rs/), xs-browse,
+               xs-helper, xs-blast (from xsyncv4 origin/main at f8759509, MONO-1)
+  legacy/
+    xs-cpp/    the retired C++ xs, its tests, tools and site (MONO-7), deleted after one release
   xc/          xc, xct, xc-core
   xdis/        xdis, xd and the xdis-* crates
   xv/          xv and its crates
@@ -158,26 +160,32 @@ were repaired to point at the new location. They hold:
 
 MONO-9 decides, branch by branch, what is ported and when `.pre-xcalibur` can be archived.
 
-### 3.3 Target layout
+### 3.3 Layout (since 2026-12-22)
+
+The three main apps sit at the top; everything else is grouped by kind.
 
 ```
 xcalibur/
   Cargo.toml            one workspace, one Cargo.lock, one target/
   rust-toolchain.toml   one pinned toolchain; each crate keeps its own rust-version (MSRV)
+  xs/  xc/  xxplorer/   the main apps, each with its crates, docs, backlogs and plans
+  apps/                 the other desktop apps: xxtract, xxbackup, xview
+  tools/                the other tools: xdis, xdis2, xdisk, xdu, xnet, xon, xq, xsend, xsh, xsum,
+                        xt, xtop, xv
   crates/
-    engine/   xc-core, xs-wire, xs-engine, xdis-ledger, xdis-proto, xdis-transport, xdis-jobs,
-              xdis-media, xdis-zip, xx-du, xx-search, xx-ops, xx-image, xx-watch, xx-thumb,
-              xx-meta, xx-archive, xx-convert, xx-gallery, xx-preview, xx-desktop, xx-sys …
-    common/   x-term, x-hosts, x-time, x-config, x-docs
-    cli/      xs, xc (xc + xct), xdis (xdis + xd), xv, xtop, xt, xdu, xq, xsend, xon, xsum, xrm
-    gui/      blackbird (theme, client-side decorations, shared widgets), xxplorer, xxtract,
-              xxbackup, xxdu
-  legacy/xs-cpp/        the C++ xs until MONO-7 retires it
+    common/   x-term, x-hosts, x-time, x-config, x-docs, x-link, x-process, x-sockets
+    gui/      blackbird (theme, client-side decorations, shared widgets)
+    xcalibur/ the optional binary that holds the command-line tools
+  legacy/xs-cpp/        the retired C++ xs, deleted one release after MONO-7
   docs/  man/  completions/
 ```
 
-**Dependency rule.** `engine/` depends only on `engine/` and `common/`. `common/` depends on
-nothing in the suite. `cli/` may not depend on GPUI or mkit. Only `gui/` depends on GPUI and mkit.
+This replaces the earlier target of `crates/engine`, `crates/common`, `crates/cli` and
+`crates/gui`. Text written before 2026-12-22 names the folders without `apps/` or `tools/`. Below,
+an engine is a project's headless crate, and a GUI is `crates/gui/` or a desktop app.
+
+**Dependency rule.** Engines depend only on engines and `crates/common/`. `crates/common/`
+depends on nothing else in the suite. Command-line tools may not depend on GPUI or mkit. Only GUIs do.
 CI enforces this with `cargo deny` bans or a small check of `cargo metadata`.
 
 ---
@@ -188,20 +196,20 @@ CI enforces this with `cargo deny` bans or a small check of `cargo metadata`.
 
 | Tool | Folder | Works like | Language | State |
 |---|---|---|---|---|
-| `xs` | `xs/` | rsync | C++20 (deprecated); Rust port `xs-rs` in `xs/rs/` | 231/231 rsync parity scenarios (C++); xs-rs carries xdis's transfers |
+| `xs` | `xs/` | rsync | Rust, in `xs/rs/`; the C++ engine is retired (MONO-7) | 374/374 rsync parity cases (2026-12-20); carries xdis's and xsh's transfers |
 | `xc` | `xc/` | tar + zip + 7z + unrar, one command | Rust | 0.1.0, 333 tests |
 | `xct` | `xc/` | GNU tar 1.35 | Rust | preview, tested against GNU tar |
-| `xdis` | `xdis/` | GNU parallel across machines | Rust | in production (28,858-archive AVIF conversion) |
-| `xd` | `xdis/` | `fd -x`, distributed | Rust | working |
-| `xv` | `xv/` | remote desktop (Parsec, RustDesk) | Rust | early development |
-| `xdu` | `xdu/` | ncdu | Rust | E5 implemented |
-| `xon` | `xon/` | pssh, pdsh | Rust | XON-1 to XON-3 implemented |
-| `xsum` | `xsum/` | b3sum, hashdeep, tree comparison | Rust | XSUM-1 to XSUM-4 implemented |
-| `xt` | `xt/` | at, sleep, timeout, watch, entr | Rust | E4 implemented |
-| `xtop` | `xtop/` | btop | Rust | M1–M3 done |
+| `xdis` | `tools/xdis/` | GNU parallel across machines | Rust | in production (28,858-archive AVIF conversion) |
+| `xd` | `tools/xdis/` | `fd -x`, distributed | Rust | working |
+| `xv` | `tools/xv/` | remote desktop (Parsec, RustDesk) | Rust | early development |
+| `xdu` | `tools/xdu/` | ncdu | Rust | E5 implemented |
+| `xon` | `tools/xon/` | pssh, pdsh | Rust | XON-1 to XON-3 implemented |
+| `xsum` | `tools/xsum/` | b3sum, hashdeep, tree comparison | Rust | XSUM-1 to XSUM-4 implemented |
+| `xt` | `tools/xt/` | at, sleep, timeout, watch, entr | Rust | E4 implemented |
+| `xtop` | `tools/xtop/` | btop | Rust | M1–M3 done |
 | `xxplorer` | `xxplorer/` | Dolphin with a Finder look | Rust, GPUI | M6 current |
-| `xxtract` | `xxtract/` | Ark, 7-Zip, WinRAR | Rust, GPUI | M4 (desktop and polish) |
-| `xxbackup` | `xxbackup/` | restic, borg | Rust, GPUI | plan and design |
+| `xxtract` | `apps/xxtract/` | Ark, 7-Zip, WinRAR | Rust, GPUI | M4 (desktop and polish) |
+| `xxbackup` | `apps/xxbackup/` | restic, borg | Rust, GPUI | plan and design |
 
 ### 4.2 Tools this plan adds
 
@@ -405,11 +413,31 @@ repo builds which program.*
 - Done: folders renamed, references updated (xdis's systemd unit included), and
   `~/Projects/xdo` and `~/Projects/xsyncv4` point at the new folders.
 
-**MONO-7 — Retire the C++ xs.** M
+**MONO-7 — Retire the C++ xs.** M · **Done 2026-12-20, but for deleting `legacy/`; not committed**
 *As a user, I want one `xs`, so that there is one engine to maintain and benchmark.*
 - AC: the C++ sources move to `legacy/xs-cpp/` once xs-rs passes the same 231 parity scenarios.
 - AC: the benchmark harness compares xs-rs against rsync and the last C++ release.
 - AC: after one release with both, `legacy/` is deleted; it remains in history.
+- Done: the parity gate holds: all 374 difftest cases (the 231, grown) pass against rsync 3.5.2.
+  The C++ sources, CMake files, tests, tools, site, zsh completion, reference manual and app
+  protocol are in `legacy/xs-cpp/`, which still builds (`third_party` links to `xs/third_party`).
+  Its three workflows (nightly, performance gate, app helper) are in `legacy/xs-cpp/workflows/` and
+  no longer run. `xs/README.md` now describes the Rust engine.
+- Done: one `xs`. The package and binary are `xs` (folder `xs/rs/xs-rs/` unchanged), as are its
+  messages, `--version`, man page, completions, JSON `tool` name, CI, the justfile, `xsh cp`,
+  xxplorer's copies and the multicall tool. Kept for compatibility: the release assets
+  (`xs-rs-linux-amd64` …) and their `SHA256SUMS` header, the `XS_RS_*` variables and
+  `~/.cache/xs-rs/`; the multicall binary still answers to `xs-rs`. The remote lookup tries `xs-rs`
+  before `xs` (an `xs` alone may be the C++ one), and `xs --install` writes `~/.local/bin/xs`, links
+  `~/.local/bin/xs-rs` to it, and replaces a C++ `xs` there without `--force`. Version parsers
+  accept `xs` and `xs-rs`. xdis's and xdis2's `xs_rs_path` setting, `--xs-rs` flag and
+  `~/.local/bin/xs-rs` default are unchanged: the link keeps them working.
+- Done: the lab builds the Rust engine by default and whichever package name a commit has; its C++
+  arm is the last C++ release, commit `7a8a0ff6`, and later commits are refused for it.
+- Decided by the owner (2026-12-20): the file manager contract (`xs --app`) and the SFTP plan built on
+  it (SF-*) are retired, not ported: xxplorer browses through its own SFTP client and `xs --browse`.
+  C++ performance and feature work stops.
+- Left: delete `legacy/` after the next release, with `icu4c` from `xs/third_party`.
 
 **MONO-8 — Repository hygiene.** S · **Done 2026-12-09 12:31:21 CST**
 *As a user, I want a lean checkout, so that cloning the suite is fast.*
@@ -653,7 +681,7 @@ spawn and parse a subprocess (xdis's XDO-06).*
   `XsRsTransport` runs it in-process, and its xs-rs subprocess, file lists and JSON parsing are gone. The
   worker side is still the installed `xs-rs --server`; xdis's tests run against the installed build,
   older than this change.
-- Left: the binary is still called `xs-rs`, until MONO-7 makes one `xs`. xxbackup has no transfers yet.
+- Left: xxbackup has no transfers yet. (MONO-7 renamed the binary to `xs` on 2026-12-20.)
   A library run's local copy needs the `xs-rs` program as its peer (`Transfer::program`), and
   `XS_DATA_STREAMS` (iroh's extra pipes) is for the program, whose descriptors a concurrent run could
   inherit.
@@ -824,7 +852,7 @@ the result later or elsewhere.*
 - AC: uses `xx-du`'s treemap maths and draws with block characters.
 
 **E5 status (2026-12-14).** `xdu` is in the Cargo workspace, the multicall binary, CI, the man pages and the completions.
-[xdu/README.md](xdu/README.md) has its keys and what it counts.
+[xdu/README.md](tools/xdu/README.md) has its keys and what it counts.
 
 - **Speed.** A million files on ext4, cache warm, on a machine busy encoding: 0.64 s, against 2.75 s for ncdu 2.9.2 as it
   comes. ncdu with `-t32` is about as fast as xdu (0.55 s). Both count the same items and bytes. The benchmark is
@@ -948,7 +976,7 @@ receive from a friend's laptop.*
 *As a user, I want `xsend --clip studio`, so that I can move a clipboard between machines.*
 - AC: text and images; on Wayland through `wl-clipboard-rs`, as xxplorer does.
 
-**Implemented.** [xsend and xrecv](xsend/README.md) use xv's PIN exchange and recognize existing
+**Implemented.** [xsend and xrecv](tools/xsend/README.md) use xv's PIN exchange and recognize existing
 xv viewer-to-server pairings. The receiver uses xs's compressed blocks and verified-prefix resume
 in a private staging directory, then checks the complete item's BLAKE3 digest before publishing it.
 Both commands ship with man pages and shell completions and run through the multicall binary.
@@ -1026,7 +1054,7 @@ a terminal there.*
 - AC: one compact panel per host, as xdis's live view draws them; Enter opens a host full screen.
 
 **E6.5 status (2026-12-14).** `xtop --host`, `xtop --hosts` and the sampler `xtop --sample`.
-[xtop/README.md](xtop/README.md) says how they work.
+[xtop/README.md](tools/xtop/README.md) says how they work.
 
 - **One machine** uses xtop's own screen, processes included. Process actions are off for other machines, since a process id
   means something else here. A lost connection is retried.
@@ -1067,9 +1095,9 @@ The desktop apps keep their own plans. The suite-level work is:
 
 ### E9 — Per-project roadmaps
 
-Existing tools keep their roadmaps where they are: `xs/backlog.md`, `xc/backlog.md` and plans, `xdis/plan.md`,
-`backlog-parallel.md` and `backlog-ffmpeg.md`, `xv/plan.md`, `xtop/plan.md`,
-`xxplorer/backlog.md` and plans, `xxtract/plan.md` (M4), `xxbackup/plan.md`. When one of them needs
+Existing tools keep their roadmaps where they are: `xs/backlog.md`, `xc/backlog.md` and plans, `tools/xdis/plan.md`,
+`backlog-parallel.md` and `backlog-ffmpeg.md`, `tools/xv/plan.md`, `tools/xtop/plan.md`,
+`xxplorer/backlog.md` and plans, `apps/xxtract/plan.md` (M4), `apps/xxbackup/plan.md`. When one of them needs
 something from another project, it is written here as a story, not in both plans.
 
 ### E10–E15 — System utilities · proposed
@@ -1135,9 +1163,11 @@ dependencies do.
 | 2026-12-09 | Known advisories are ignored in `deny.toml` only with the story that removes them (MONO-12, MONO-13). |
 | 2026-12-09 | One CI workflow picks the projects a change touches, plus their path dependents (MONO-4). |
 | 2026-12-09 | The multicall binary is a separate crate behind a feature, not a mode of each tool: the tools' own builds and tests do not change (CONTRACT-3). |
-| 2026-12-11 | New project `xsh`: a per-machine daemon (a systemd service) with a post-quantum transport that carries the suite's traffic without ssh. Principle 5 becomes "ssh or xsh"; ssh stays supported everywhere ([xsh/backlog-daemon.md](xsh/backlog-daemon.md)). xsh is also an interactive shell for people (`xsh HOST`). |
+| 2026-12-11 | New project `xsh`: a per-machine daemon (a systemd service) with a post-quantum transport that carries the suite's traffic without ssh. Principle 5 becomes "ssh or xsh"; ssh stays supported everywhere ([xsh/backlog-daemon.md](tools/xsh/backlog-daemon.md)). xsh is also an interactive shell for people (`xsh HOST`). |
 | 2026-12-15 | xc's limits against archive bombs (EXT-4) live in the engine and are on for every extraction, not only the CLI's: 1,000× past 1 GiB, the destination's free space, 1,000,000 members, 256 levels, 256 MiB per decoder. Fixed-size totals stay off by default, since the ratio stops bombs and a fixed size would stop big restores. A job asks before going past one only when its request says so (`Limits.ask`), so a job nobody watches fails instead of waiting. |
 | 2026-12-15 | xc encrypts with stock age (owner's choice), through the upstream `age` crate 0.13.0 with its `legacy` feature for X25519. Post-quantum recipients (`age1pq1…`) are the ones to use. X25519 works with a warning; a mix is refused, because the classical key would undo the post-quantum one. The whole tar goes inside the age file, so names and sizes are hidden; other formats inside age, manifests, signing and splitting wait. Keys reach the engine through a thread-local scope, like ZIP passwords, so engine jobs such as xxtract can't take one yet (API-6). Encryption is a preview until CR1.5's outside review. | Stock recovery with `age -d \| tar -x`, and xxbackup already chose age. The thread-local keeps keys out of serialized job requests. See [xc/docs/encryption.md](xc/docs/encryption.md). |
+| 2026-12-20 | MONO-7: the C++ xs is retired to `legacy/xs-cpp/`, its file manager contract (`xs --app`) and the SFTP plan (SF-*) with it, and C++ work stops. The Rust engine is the only `xs`; `xs-rs` remains as a link and a release-asset name for compatibility. |
+| 2026-12-22 | xs, xc and xxplorer are the main apps and stay at the top of the repository. The other desktop apps move to `apps/`, the other tools to `tools/` (§3.3). This replaces the `crates/engine`, `cli`, `gui` target. |
 
 ### Open questions
 

@@ -31,7 +31,9 @@ const NOT_PLAYED: [&str; 9] = [
 ];
 
 /// Whether the system shows `e` better than we do. `drawn`: what we have for it, once loaded.
-pub(super) fn wanted(e: &Entry, drawn: Option<(bool, Option<&Special>)>) -> bool {
+/// `play`: audio and video may play (`[preview] play_media`, S19); if not, they get our
+/// thumbnail and details, which stand still.
+pub(super) fn wanted(e: &Entry, drawn: Option<(bool, Option<&Special>)>, play: bool) -> bool {
     if e.online_only || !crate::thumbnails::shows_contents(e) {
         return false;
     }
@@ -47,8 +49,8 @@ pub(super) fn wanted(e: &Entry, drawn: Option<(bool, Option<&Special>)>) -> bool
         // Ours zooms further, but stands still.
         "image" => return sub == "gif",
         // Of these our thumbnail at least shows a frame, if FFmpeg is there.
-        "video" => return !NOT_PLAYED.contains(&sub),
-        "audio" => return true,
+        "video" => return play && !NOT_PLAYED.contains(&sub),
+        "audio" => return play,
         _ => {}
     }
     if matches!(
@@ -168,7 +170,7 @@ mod tests {
         let mut e = xx_core::fs::stat_entry(&file).unwrap();
         let mut is = |mime: &str, drawn: Option<(bool, Option<&Special>)>| {
             e.mime = Some(mime.into());
-            wanted(&e, drawn)
+            wanted(&e, drawn, true)
         };
         for mime in [
             "video/mp4",
@@ -181,13 +183,20 @@ mod tests {
             assert!(is(mime, None), "{mime}");
         }
         assert!(!is("image/png", Some((false, None))));
+        // S19: with play_media off, ours, which doesn't play.
+        e.mime = Some("video/mp4".into());
+        assert!(!wanted(&e, None, false));
+        e.mime = Some("audio/mpeg".into());
+        assert!(!wanted(&e, None, false));
+        e.mime = Some("application/pdf".into());
+        assert!(wanted(&e, None, false), "only media is played");
         assert!(!is("video/x-matroska", Some((false, None))));
         assert!(!is("text/plain", Some((true, None))));
         assert!(!is("application/x-foo", None), "not before we have looked");
         assert!(is("application/x-foo", Some((false, None))));
         let mut folder = xx_core::fs::stat_entry(folder.path()).unwrap();
-        assert!(!wanted(&folder, None));
+        assert!(!wanted(&folder, None, true));
         folder.path = "/tmp/a.pages".into();
-        assert!(wanted(&folder, None));
+        assert!(wanted(&folder, None, true));
     }
 }

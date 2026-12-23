@@ -101,8 +101,10 @@ pub fn install(server: bool) {
         crate::transfer::abandon_temps();
         crate::progress::restore_cursor();
         if !SERVER.load(Ordering::Relaxed) {
+            // `--progress=json` ends with its `done` event, a signal's included (XDO-02).
+            crate::progress::complete(EXIT_SIGNAL);
             let mut stderr = std::io::stderr().lock();
-            let _ = writeln!(stderr, "\nxs-rs: received SIGINT, SIGTERM, or SIGHUP (code {EXIT_SIGNAL})");
+            let _ = writeln!(stderr, "\nxs: received SIGINT, SIGTERM, or SIGHUP (code {EXIT_SIGNAL})");
             let _ = stderr.flush();
         }
         // SAFETY: _exit ends the process at once, without running other threads' code.
@@ -131,7 +133,7 @@ fn stop_watching() -> ! {
     }
     if !WATCH_QUIET.load(Ordering::Relaxed) {
         let mut stderr = std::io::stderr().lock();
-        let _ = writeln!(stderr, "xs-rs: stopped watching");
+        let _ = writeln!(stderr, "xs: stopped watching");
         let _ = stderr.flush();
     }
     // SAFETY: as in `install`.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""A stand-in for `zfs`, enough for xs-rs's --journal tests (tests/journal.rs).
+"""A stand-in for `zfs`, enough for xs's --journal tests (tests/journal.rs).
 
-xs-rs runs it in place of zfs when $XS_RS_ZFS names it. Its state is a JSON file named
+xs runs it in place of zfs when $XS_RS_ZFS names it. Its state is a JSON file named
 by $FAKE_ZFS_STATE:
 
     {"datasets": [{"name": "tank/src", "mountpoint": "/tmp/.../src", "guid": 7}],

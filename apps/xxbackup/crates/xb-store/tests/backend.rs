@@ -1,0 +1,191 @@
+use std::fs;
+use std::io::{self, ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use xb_store::{Backend, LocalStore, Store};
+
+fn bytes(mut reader: impl Read) -> Vec<u8> {
+    let mut data = Vec::new();
+    reader.read_to_end(&mut data).unwrap();
+    data
+}
+
+fn expect_error<T>(result: io::Result<T>, kind: ErrorKind) {
+    match result {
+        Ok(_) => panic!("expected {kind:?}"),
+        Err(error) => assert_eq!(error.kind(), kind, "{error}"),
+    }
+}
+
+fn conformance(backend: &dyn Backend) {
+    assert!(backend.list("").unwrap().is_empty());
+
+    let key = "parts/ab/first.tar";
+    let sibling = "parts/ab/first.idx";
+    let other = "parts/abc/second.tar";
+    for (path, mut data) in [
+        (key, b"abcdef".as_slice()),
+        (sibling, b"index"),
+        (other, b""),
+    ] {
+        backend.put_once(path, &mut data).unwrap();
+    }
+    expect_error(
+        backend.put_once(key, &mut b"replacement".as_slice()),
+        ErrorKind::AlreadyExists,
+    );
+    let size = backend.stat(key).unwrap().size;
+    assert_eq!(size, 6);
+    assert_eq!(bytes(backend.get(key).unwrap()), b"abcdef");
+    assert_eq!(bytes(backend.get_range(key, 1..4).unwrap()), b"bcd");
+    assert_eq!(bytes(backend.get_range(key, 6..6).unwrap()), b"");
+    assert_eq!(bytes(backend.get_range(other, 0..0).unwrap()), b"");
+    expect_error(backend.get_range(key, 1..7), ErrorKind::UnexpectedEof);
+    expect_error(backend.get_range(key, 7..7), ErrorKind::UnexpectedEof);
+    expect_error(backend.get_range(key, size..2), ErrorKind::InvalidInput);
+
+    assert_eq!(backend.list("parts/ab/").unwrap(), [sibling, key]);
+    assert_eq!(backend.list("parts/ab/fir").unwrap(), [sibling, key]);
+    assert_eq!(backend.list("parts/ab").unwrap(), [sibling, key, other]);
+    assert!(backend.list("parts/missing/").unwrap().is_empty());
+    assert!(backend.list("parts/ab/first.tar/").unwrap().is_empty());
+    for invalid in ["/parts/ab", "../outside", "parts//ab", "parts/./ab"] {
+        expect_error(backend.get(invalid), ErrorKind::InvalidInput);
+        expect_error(backend.list(invalid), ErrorKind::InvalidInput);
+        expect_error(backend.delete(invalid), ErrorKind::InvalidInput);
+    }
+    backend.delete(key).unwrap();
+    assert_eq!(backend.list("").unwrap(), [sibling, other]);
+    expect_error(backend.get(key), ErrorKind::NotFound);
+    expect_error(backend.stat(key), ErrorKind::NotFound);
+    expect_error(backend.delete(key), ErrorKind::NotFound);
+}
+
+#[test]
+fn local_backend_conforms() {
+    let root = tempfile::tempdir().unwrap();
+    let backend = LocalStore::open(root.path()).unwrap();
+    let capabilities = backend.capabilities();
+    assert!(capabilities.atomic_create);
+    assert!(capabilities.range_read);
+    assert!(!capabilities.object_lock);
+    assert!(!capabilities.storage_classes);
+    conformance(&backend);
+}
+
+const CRASH_KEY: &str = "parts/a0/object.tar";
+const CRASH_BYTES: &[u8] = b"original object bytes";
+
+struct StalledWrite {
+    path: PathBuf,
+    prefix: &'static [u8],
+}
+
+impl Read for StalledWrite {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if !self.prefix.is_empty() {
+            return self.prefix.read(output);
+        }
+        announce_and_wait(&self.path)
+    }
+}
+
+fn announce_and_wait(path: &Path) -> ! {
+    fs::write(path, b"ready").unwrap();
+    loop {
+        std::thread::park();
+    }
+}
+
+#[test]
+#[ignore = "subprocess for writer interruption tests"]
+fn local_crash_worker() {
+    let Some(root) = std::env::var_os("XXBACKUP_CRASH_REPO").map(PathBuf::from) else {
+        return;
+    };
+    let signal = root.with_extension("ready");
+    let backend = LocalStore::open(&root).unwrap();
+    match std::env::var("XXBACKUP_CRASH_STAGE").unwrap().as_str() {
+        "writing" => backend
+            .put_once(
+                CRASH_KEY,
+                &mut StalledWrite {
+                    path: signal,
+                    prefix: &CRASH_BYTES[..4],
+                },
+            )
+            .unwrap(),
+        "published" => {
+            let mut data = CRASH_BYTES;
+            backend.put_once(CRASH_KEY, &mut data).unwrap();
+            announce_and_wait(&signal);
+        }
+        stage => panic!("unknown crash stage {stage}"),
+    }
+}
+
+fn kill_writer(root: &Path, stage: &str) {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "local_crash_worker"])
+        .env("XXBACKUP_CRASH_REPO", root)
+        .env("XXBACKUP_CRASH_STAGE", stage)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let signal = root.with_extension("ready");
+    let ready = loop {
+        if signal.is_file() {
+            break true;
+        }
+        if Instant::now() >= deadline || child.try_wait().unwrap().is_some() {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let killed = child.kill();
+    let status = child.wait().unwrap();
+    assert!(ready, "writer did not reach {stage}: {status}");
+    killed.unwrap();
+    assert!(!status.success());
+}
+
+#[test]
+fn killed_writer_leaves_no_visible_partial_object() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    kill_writer(&root, "writing");
+
+    let backend = LocalStore::open(&root).unwrap();
+    assert!(backend.list("").unwrap().is_empty());
+    expect_error(backend.get(CRASH_KEY), ErrorKind::NotFound);
+    assert!(fs::read_dir(root.join("parts/a0")).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".pending-")
+    }));
+    let mut data = CRASH_BYTES;
+    backend.put_once(CRASH_KEY, &mut data).unwrap();
+    assert_eq!(backend.list("parts/").unwrap(), [CRASH_KEY]);
+    assert_eq!(bytes(backend.get(CRASH_KEY).unwrap()), CRASH_BYTES);
+}
+
+#[test]
+fn killed_writer_keeps_acknowledged_object() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    kill_writer(&root, "published");
+
+    let backend = LocalStore::open(&root).unwrap();
+    assert_eq!(backend.list("parts/").unwrap(), [CRASH_KEY]);
+    assert_eq!(bytes(backend.get(CRASH_KEY).unwrap()), CRASH_BYTES);
+    expect_error(
+        backend.put_once(CRASH_KEY, &mut b"replacement".as_slice()),
+        ErrorKind::AlreadyExists,
+    );
+}

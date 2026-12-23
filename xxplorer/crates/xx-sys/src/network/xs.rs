@@ -1,4 +1,4 @@
-//! Browse another machine through an xs browse session (`xs-rs --browse`, started over ssh like
+//! Browse another machine through an xs browse session (`xs --browse`, started over ssh like
 //! an xs transfer), mounted read-only through FUSE so the rest of xxplorer sees an ordinary
 //! folder: listing, previews, thumbnails and copies off it work unchanged.
 //!
@@ -60,19 +60,19 @@ pub fn target(server: &Server) -> anyhow::Result<Target> {
     })
 }
 
-/// How xs-rs reaches the machine a mount shows, so copies to and from it run as xs transfers
+/// How xs reaches the machine a mount shows, so copies to and from it run as xs transfers
 /// over the browse session's ssh connection.
 #[derive(Clone, Debug)]
 pub struct Transfers {
     /// The remote shell, `-e`: ssh with the session's private config.
     pub rsh: OsString,
-    /// The destination, as xs-rs's `HOST:PATH` takes it.
+    /// The destination, as xs's `HOST:PATH` takes it.
     pub host: String,
 }
 
 impl Transfers {
     /// For `target`, with ssh's private config in `config_dir`; `port` when the address named
-    /// one (xs-rs's `HOST:` can't carry it, so it goes to ssh).
+    /// one (xs's `HOST:` can't carry it, so it goes to ssh).
     pub fn for_target(
         target: &Target,
         port: Option<u16>,

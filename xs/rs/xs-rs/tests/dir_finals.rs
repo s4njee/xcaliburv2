@@ -10,7 +10,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn xs_rs() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_xs-rs"))
+    Path::new(env!("CARGO_BIN_EXE_xs"))
 }
 
 fn fakessh() -> PathBuf {
@@ -19,7 +19,7 @@ fn fakessh() -> PathBuf {
 
 fn temp_root(tag: &str) -> PathBuf {
     let unique =
-        format!("xs-rs-finals-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+        format!("xs-finals-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     let path = std::env::temp_dir().join(unique);
     fs::create_dir_all(&path).unwrap();
     path

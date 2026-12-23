@@ -1,5 +1,5 @@
 //! POSIX ACLs against the parent's C++ xs. Run with
-//! `XS_BIN=.../parent/build/xs cargo test --manifest-path rs/Cargo.toml`; every
+//! `XS_BIN=<a C++ xs built from legacy/xs-cpp> cargo test -p xs`; every
 //! test returns early when XS_BIN is unset or the filesystem has no ACLs.
 // Linux only: user.* xattr names and POSIX ACLs kept in xattrs; macOS has neither.
 #![cfg(target_os = "linux")]
@@ -27,7 +27,7 @@ fn xs_bin() -> Option<PathBuf> {
 }
 
 fn xs_rs() -> &'static str {
-    env!("CARGO_BIN_EXE_xs-rs")
+    env!("CARGO_BIN_EXE_xs")
 }
 
 fn fakessh() -> PathBuf {
@@ -37,7 +37,7 @@ fn fakessh() -> PathBuf {
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
     let unique = format!(
-        "xs-rs-acl-{tag}-{}-{}",
+        "xs-acl-{tag}-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
     );

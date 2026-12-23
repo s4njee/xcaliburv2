@@ -14,7 +14,7 @@ fn xs_bin() -> Option<PathBuf> {
 }
 
 fn xs_rs() -> &'static str {
-    env!("CARGO_BIN_EXE_xs-rs")
+    env!("CARGO_BIN_EXE_xs")
 }
 
 fn repo(path: &str) -> PathBuf {
@@ -24,7 +24,7 @@ fn repo(path: &str) -> PathBuf {
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
     let unique =
-        format!("xs-rs-comp-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+        format!("xs-comp-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     path.push(unique);
     fs::create_dir_all(&path).unwrap();
     path
@@ -278,7 +278,7 @@ fn a_cpp_server_still_accepts_a_rust_compression_configuration() {
 
 #[test]
 fn a_cpp_server_takes_an_automatically_compressed_push() {
-    // Without -z a pushing xs-rs still compresses while the link is slower than compression
+    // Without -z a pushing xs still compresses while the link is slower than compression
     // (from the start, here); C++ decodes any flagged frame once zstd is negotiated.
     let Some(cpp) = xs_bin() else { return };
     let root = temp_root("auto");

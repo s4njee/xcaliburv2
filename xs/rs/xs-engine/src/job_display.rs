@@ -43,7 +43,7 @@ impl Display {
                 Mode::Always => true,
                 Mode::Never | Mode::Json => false,
             };
-        let mut events = (!quiet && matches!(mode, Mode::Json)).then(|| Events::stderr("xs-rs", env!("CARGO_PKG_VERSION")));
+        let mut events = (!quiet && matches!(mode, Mode::Json)).then(|| Events::stderr("xs", env!("CARGO_PKG_VERSION")));
         if let Some(events) = &mut events {
             let _ = events.start(&[("operation", operation.into()), ("items", (items as u64).into())]);
         }
@@ -101,7 +101,7 @@ impl Display {
         if let Some(events) = &mut self.events {
             let _ = events.error("transfer", error, &[("path", path.into())]);
         } else {
-            let line = format!("xs-rs: {}: {}", printable(path), printable(error));
+            let line = format!("xs: {}: {}", printable(path), printable(error));
             if let Some(live) = &mut self.live {
                 let _ = live.print_above(&line);
             } else {

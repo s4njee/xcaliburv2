@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::mounts::{Volume, VolumeKind};
-use crate::udisks::{Snapshot, UBlock, can_eject, drive_of, is_removable};
+use crate::udisks::{Snapshot, UBlock, can_eject, drive_of, is_removable, media_of};
 
 /// The pool a sidebar row stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +47,14 @@ pub fn has_removable_members(s: &Snapshot) -> bool {
 /// An imported pool counts only when every one of its disks is a block on a removable drive,
 /// so a pool with any internal disk (a NAS pool, root on ZFS) is left exactly as mountinfo
 /// shows it. Of a removable pool's mounted datasets only the top one gets a row.
+/// The drive a pool's row is on, and what kind (a stick, MAC-E3), from its first disk: Eject
+/// powers that drive off, and the sidebar draws its icon.
+fn on_drive(row: &mut Volume, s: &Snapshot, b: &UBlock) {
+    let drive = drive_of(s, b);
+    row.drive = drive.map(|d| d.path.clone());
+    row.media = media_of(drive, b);
+}
+
 pub fn merge_pools(
     mut volumes: Vec<Volume>,
     s: &Snapshot,
@@ -96,6 +104,7 @@ pub fn merge_pools(
         row.removable = true;
         row.can_unmount = row.mount_point.is_some();
         row.can_eject = ejectable;
+        on_drive(&mut row, s, disks[0]);
         row.pool = Some(pool);
         volumes.push(row);
     }
@@ -113,6 +122,7 @@ pub fn merge_pools(
         seen.push((&b.uuid, &b.label));
         let mut row = unmounted(&b.label, b);
         row.can_eject = drive_of(s, b).is_some_and(can_eject);
+        on_drive(&mut row, s, b);
         row.pool = Some(Pool {
             name: b.label.clone(),
             guid: b.uuid.clone(),
@@ -145,6 +155,7 @@ fn unmounted(name: &str, disk: &UBlock) -> Volume {
         image: false,
         media: crate::mounts::Media::Disk,
         read_only: false,
+        uuid: None,
         pool: None,
     }
 }
@@ -224,7 +235,21 @@ impl std::fmt::Display for PoolError {
 }
 
 /// `pkexec` scripts: `$1`… are the values, never part of the script text.
-const EXPORT_SCRIPT: &str = "zpool export \"$1\"";
+///
+/// Export, then remove the folders its datasets were mounted on in the user's media folder
+/// (`$2`), deepest first, as udisks2 does for the drives it mounts: `zfs mount` made them, and
+/// export leaves them behind. Only empty folders go (`rmdir`), and only inside `$2`.
+const EXPORT_SCRIPT: &str = r#"set -e
+folders="$(zfs list -H -o mountpoint -r -t filesystem "$1" 2>/dev/null | sort -r)" || folders=
+zpool export "$1"
+printf '%s\n' "$folders" |
+while IFS= read -r mp; do
+  case "$mp" in
+    */../*|*/..|*/./*|*/.) ;;
+    "$2"/*) rmdir -- "$mp" 2>/dev/null || true ;;
+  esac
+done
+"#;
 
 /// Import by GUID without mounting, keeping the pool out of the boot-time cache file. If the
 /// top dataset doesn't already mount inside the user's media folder (`$3`), import it again
@@ -246,9 +271,18 @@ while IFS="$(printf '\t')" read -r ds can mp; do
 done"#;
 
 /// The pkexec arguments to export `pool`.
-pub fn export_args(pool: &Pool) -> Result<Vec<String>, PoolError> {
+/// The pkexec arguments to export `pool`, then tidy its folders in `media` away.
+pub fn export_args(pool: &Pool, media: &Path) -> Result<Vec<String>, PoolError> {
     crate::format::check_pool_name(&pool.name).map_err(|_| PoolError::BadName)?;
-    Ok(sh(EXPORT_SCRIPT, &[&pool.name]))
+    Ok(sh(EXPORT_SCRIPT, &[&pool.name, media_arg(media)?]))
+}
+
+/// The media folder as a script value: absolute, without a trailing slash.
+fn media_arg(media: &Path) -> Result<&str, PoolError> {
+    media
+        .to_str()
+        .filter(|m| m.starts_with('/') && !m.ends_with('/'))
+        .ok_or(PoolError::BadName)
 }
 
 /// The pkexec arguments to import `pool` and mount it under `media` (`/run/media/$USER`).
@@ -257,11 +291,10 @@ pub fn import_args(pool: &Pool, media: &Path) -> Result<Vec<String>, PoolError> 
     if pool.guid.is_empty() || !pool.guid.bytes().all(|c| c.is_ascii_digit()) {
         return Err(PoolError::BadName);
     }
-    let media = media
-        .to_str()
-        .filter(|m| m.starts_with('/') && !m.ends_with('/'))
-        .ok_or(PoolError::BadName)?;
-    Ok(sh(IMPORT_SCRIPT, &[&pool.guid, &pool.name, media]))
+    Ok(sh(
+        IMPORT_SCRIPT,
+        &[&pool.guid, &pool.name, media_arg(media)?],
+    ))
 }
 
 fn sh(script: &str, values: &[&str]) -> Vec<String> {
@@ -299,7 +332,7 @@ fn pkexec(args: &[String], what: &str) -> Result<(), PoolError> {
 
 /// Export the pool (unmounting its datasets); the password prompt comes from polkit.
 pub fn export(pool: &Pool) -> Result<(), PoolError> {
-    pkexec(&export_args(pool)?, "zpool export")
+    pkexec(&export_args(pool, &media_folder())?, "zpool export")
 }
 
 /// The folder removable media mount in for the user running the app.
@@ -328,6 +361,7 @@ mod tests {
             removable: usb,
             can_power_off: usb,
             connection_bus: if usb { "usb".into() } else { "sata".into() },
+            media: if usb { "thumb".into() } else { String::new() },
             ..Default::default()
         }
     }
@@ -389,6 +423,7 @@ mod tests {
             image: false,
             media: crate::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: None,
         }
     }
@@ -443,11 +478,16 @@ mod tests {
         );
         assert_eq!(usb.block.as_deref(), Some("/blocks/sdq1"));
         assert!(usb.can_eject && usb.can_unmount && usb.removable);
+        // On its stick, as a stick: Eject powers that drive off, and its icon is a stick's.
+        assert_eq!(usb.drive.as_deref(), Some("/drives/kingston"));
+        assert_eq!(usb.media, crate::mounts::Media::Stick);
         let old = &out[4];
         assert_eq!(old.label, "old");
         assert_eq!(old.mount_point, None);
         assert_eq!(old.block.as_deref(), Some("/blocks/sdr1"));
         assert!(old.can_eject && !old.can_unmount);
+        assert_eq!(old.drive.as_deref(), Some("/drives/generic"));
+        assert_eq!(old.media, crate::mounts::Media::Stick);
         assert_eq!(
             old.pool,
             Some(Pool {
@@ -507,8 +547,12 @@ mod tests {
             guid: "7401".into(),
             imported: true,
         };
-        let args = export_args(&usb).unwrap();
-        assert_eq!(args, ["/bin/sh", "-c", EXPORT_SCRIPT, "sh", "usb"]);
+        let args = export_args(&usb, Path::new("/run/media/me")).unwrap();
+        assert_eq!(
+            args,
+            ["/bin/sh", "-c", EXPORT_SCRIPT, "sh", "usb", "/run/media/me"]
+        );
+        assert!(!EXPORT_SCRIPT.contains("usb"));
         let args = import_args(&usb, Path::new("/run/media/me")).unwrap();
         assert_eq!(args[..4], ["/bin/sh", "-c", IMPORT_SCRIPT, "sh"]);
         assert_eq!(args[4..], ["7401", "usb", "/run/media/me"]);
@@ -540,9 +584,81 @@ mod tests {
         );
         let export_bad = Pool {
             name: "-a".into(),
-            ..usb
+            ..usb.clone()
         };
-        assert_eq!(export_args(&export_bad), Err(PoolError::BadName));
+        assert_eq!(
+            export_args(&export_bad, Path::new("/run/media/me")),
+            Err(PoolError::BadName)
+        );
+        assert_eq!(
+            export_args(&usb, Path::new("/run/media/me/")),
+            Err(PoolError::BadName)
+        );
+    }
+
+    /// The export script against stand-ins for zfs and zpool: the pool's empty folders in the
+    /// media folder go, deepest first; a folder with something in it, one outside the media
+    /// folder and one reached through `..` stay.
+    #[cfg(unix)]
+    #[test]
+    fn export_removes_the_empty_folders_it_leaves_in_the_media_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let media = root.join("media");
+        let bin = root.join("bin");
+        let outside = root.join("outside");
+        for d in [
+            media.join("usb/photos/2026"),
+            media.join("usb/keep"),
+            media.join("other"),
+            outside.clone(),
+            bin.clone(),
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(media.join("usb/keep/file"), b"x").unwrap();
+        let m = media.display();
+        let o = outside.display();
+        let fake = |name: &str, body: String| {
+            let p = bin.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        fake(
+            "zfs",
+            format!(
+                "printf '%s\\n' {m}/usb {m}/usb/photos {m}/usb/photos/2026 {m}/usb/keep \\
+                 {m}/usb/../other {o} none legacy"
+            ),
+        );
+        fake(
+            "zpool",
+            format!("echo \"$@\" > {}/exported", root.display()),
+        );
+        let args = export_args(
+            &Pool {
+                name: "usb".into(),
+                guid: "7401".into(),
+                imported: true,
+            },
+            &media,
+        )
+        .unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let out = std::process::Command::new(&args[0])
+            .args(&args[1..])
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("exported")).unwrap(),
+            "export usb\n"
+        );
+        assert!(!media.join("usb/photos").exists());
+        assert!(media.join("usb/keep/file").exists());
+        assert!(media.join("other").exists() && outside.exists());
     }
 
     #[test]

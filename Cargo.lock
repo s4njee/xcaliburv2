@@ -501,6 +501,9 @@ name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "as-raw-xcb-connection"
@@ -1189,6 +1192,7 @@ dependencies = [
  "constant_time_eq",
  "cpufeatures 0.3.1",
  "rayon-core",
+ "zeroize",
 ]
 
 [[package]]
@@ -1559,6 +1563,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfb"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a347dcabdae9c31b0825fd6a8bed285ec9c2acb89c47827126d52fa4f59cece3"
+dependencies = [
+ "fnv",
+ "uuid",
+ "web-time",
+]
+
+[[package]]
 name = "cfg-expr"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1909,6 +1924,16 @@ checksum = "a06aeb73f470f66dcdbf7223caeebb85984942f22f1adb2a088cf9668146bbbc"
 dependencies = [
  "cfg-if",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "console_log"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86919cef3e37b9356ccf54d4421208c17ecfda01beae61393e7ffd72916c0ef1"
+dependencies = [
+ "log",
+ "web-sys",
 ]
 
 [[package]]
@@ -5245,6 +5270,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "insta"
+version = "1.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b67d3d2e287e4b86c10b3f3b641033d1f89b74bdb39d05f34952e2b9a6fe21cd"
+dependencies = [
+ "once_cell",
+ "similar",
+ "tempfile",
+]
+
+[[package]]
 name = "instability"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6032,6 +6068,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libmimalloc-sys"
+version = "0.1.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6513,6 +6558,15 @@ name = "micromap"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a86d3146ed3995b5913c414f6664344b9617457320782e64f0bb44afd49d74"
+
+[[package]]
+name = "mimalloc"
+version = "0.1.52"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+dependencies = [
+ "libmimalloc-sys",
+]
 
 [[package]]
 name = "mime"
@@ -8108,9 +8162,9 @@ checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
 name = "owned_ttf_parser"
-version = "0.25.1"
+version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
 dependencies = [
  "ttf-parser",
 ]
@@ -8336,6 +8390,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdfium-render"
+version = "0.9.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbe0cc90617bad4669615f4f5f74e9cf7804e2ba94324e30cef4abcf4a12cad2"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "bytes",
+ "console_error_panic_hook",
+ "console_log",
+ "itertools 0.14.0",
+ "js-sys",
+ "libloading",
+ "log",
+ "maybe-owned",
+ "once_cell",
+ "utf16string",
+ "vecmath",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "pem"
 version = "3.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8532,6 +8610,12 @@ dependencies = [
  "libspa-sys",
  "system-deps 7.0.8",
 ]
+
+[[package]]
+name = "piston-float"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad78bf43dcf80e8f950c92b84f938a0fc7590b7f6866fbcbeca781609c115590"
 
 [[package]]
 name = "pkcs1"
@@ -10674,6 +10758,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
+name = "similar"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
+
+[[package]]
 name = "simple-dns"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12348,6 +12438,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "utf16string"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b62a1e85e12d5d712bf47a85f426b73d303e2d00a90de5f3004df3596e9d216"
+dependencies = [
+ "byteorder",
+]
+
+[[package]]
 name = "utf8-zero"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12455,6 +12554,15 @@ name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
+
+[[package]]
+name = "vecmath"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "956ae1e0d85bca567dee1dcf87fb1ca2e792792f66f87dced8381f99cd91156a"
+dependencies = [
+ "piston-float",
+]
 
 [[package]]
 name = "version-compare"
@@ -14277,6 +14385,83 @@ dependencies = [
 ]
 
 [[package]]
+name = "xb-console"
+version = "0.0.1"
+dependencies = [
+ "xb-proto",
+]
+
+[[package]]
+name = "xb-core"
+version = "0.0.1"
+dependencies = [
+ "insta",
+ "serde",
+ "serde_json",
+ "xb-format",
+ "xb-store",
+ "xc-core",
+]
+
+[[package]]
+name = "xb-format"
+version = "0.0.1"
+dependencies = [
+ "age",
+ "base64 0.22.1",
+ "bech32",
+ "blake3",
+ "getrandom 0.3.4",
+ "hex",
+ "jiff 0.2.46",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "xc-core",
+ "zeroize",
+ "zstd 0.13.6",
+]
+
+[[package]]
+name = "xb-fuse"
+version = "0.0.1"
+dependencies = [
+ "xb-core",
+]
+
+[[package]]
+name = "xb-proto"
+version = "0.0.1"
+
+[[package]]
+name = "xb-store"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "cap-std",
+ "getrandom 0.3.4",
+ "rustix 1.1.6",
+ "tar",
+ "tempfile",
+ "xb-format",
+ "xs-wire",
+]
+
+[[package]]
+name = "xb-ui"
+version = "0.0.1"
+dependencies = [
+ "blackbird",
+ "gpui-pre",
+ "mkit",
+ "resvg",
+ "roxmltree 0.20.0",
+ "xb-proto",
+]
+
+[[package]]
 name = "xc-cli"
 version = "0.1.0"
 dependencies = [
@@ -14798,6 +14983,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xs"
+version = "0.1.0"
+dependencies = [
+ "mimalloc",
+ "tempfile",
+ "xs-engine",
+ "xs-wire",
+]
+
+[[package]]
 name = "xs-blast"
 version = "0.1.0"
 dependencies = [
@@ -14830,6 +15025,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "xs-download"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libc",
+ "rustls",
+ "sha2 0.10.9",
+ "tempfile",
+ "ureq",
+ "url",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "xs-engine"
 version = "0.1.0"
 dependencies = [
@@ -14848,8 +15057,10 @@ dependencies = [
  "x-term",
  "xc-core",
  "xs-browse",
+ "xs-download",
  "xs-wire",
  "xx-image",
+ "xxhash-rust",
  "zeroize",
 ]
 
@@ -14864,15 +15075,6 @@ dependencies = [
  "noq",
  "rustls",
  "tokio",
- "xs-wire",
-]
-
-[[package]]
-name = "xs-rs"
-version = "0.1.0"
-dependencies = [
- "tempfile",
- "xs-engine",
  "xs-wire",
 ]
 
@@ -14915,6 +15117,14 @@ dependencies = [
  "x509-parser",
  "xs-engine",
  "xs-helper",
+]
+
+[[package]]
+name = "xsfs"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustls",
 ]
 
 [[package]]
@@ -15215,6 +15425,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "xview"
+version = "0.0.1"
+dependencies = [
+ "gpui-pre-platform",
+ "tempfile",
+ "xview-core",
+ "xview-ui",
+ "xview-worker",
+]
+
+[[package]]
+name = "xview-core"
+version = "0.0.1"
+dependencies = [
+ "image",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "xview-ui"
+version = "0.0.1"
+dependencies = [
+ "ashpd",
+ "async-channel",
+ "blackbird",
+ "futures-lite",
+ "gpui-pre",
+ "image",
+ "mkit",
+ "rustix 1.1.6",
+ "tempfile",
+ "url",
+ "xview-core",
+ "zbus 5.19.0",
+ "zeroize",
+]
+
+[[package]]
+name = "xview-worker"
+version = "0.0.1"
+dependencies = [
+ "cfb",
+ "image",
+ "pdfium-render",
+ "rustix 1.1.6",
+ "tempfile",
+ "tiff",
+ "xview-core",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
 name = "xx-archive"
 version = "0.0.1"
 dependencies = [
@@ -15260,6 +15525,8 @@ dependencies = [
  "plist",
  "rusqlite",
  "rustix 1.1.6",
+ "serde",
+ "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "tempfile",
@@ -15448,6 +15715,7 @@ dependencies = [
  "objc2-core-services",
  "objc2-disk-arbitration",
  "objc2-foundation 0.3.2",
+ "objc2-user-notifications 0.3.2",
  "percent-encoding",
  "plist",
  "raw-window-handle",
@@ -15530,6 +15798,35 @@ dependencies = [
  "notify",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "xxbackup"
+version = "0.0.1"
+dependencies = [
+ "clap",
+ "serde_json",
+ "tempfile",
+ "x-docs",
+ "xb-core",
+ "xb-fuse",
+]
+
+[[package]]
+name = "xxbackup-desktop"
+version = "0.0.1"
+dependencies = [
+ "gpui-pre",
+ "gpui-pre-platform",
+ "xb-ui",
+]
+
+[[package]]
+name = "xxbackupd"
+version = "0.0.1"
+dependencies = [
+ "xb-core",
+ "xb-proto",
 ]
 
 [[package]]

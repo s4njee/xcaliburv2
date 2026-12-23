@@ -1,4 +1,4 @@
-//! F11: a copy between two hosts, `xs-rs hostA:src/ hostB:dst/`. The client runs a sender on
+//! F11: a copy between two hosts, `xs hostA:src/ hostB:dst/`. The client runs a sender on
 //! one and a receiver on the other and passes the frames between them; with `--direct`, the
 //! receiving host connects to the sending one and the file data skips the client.
 //!
@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    PathBuf::from(env!("CARGO_BIN_EXE_xs"))
 }
 
 fn fakessh() -> PathBuf {
@@ -34,7 +34,7 @@ struct Run {
 impl Lab {
     fn new(tag: &str) -> Lab {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("xs-rs-between-{tag}-{}-{nanos}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("xs-between-{tag}-{}-{nanos}", std::process::id()));
         let lab = Lab { src: root.join("src"), dst: root.join("dst"), root };
         fs::create_dir_all(lab.src.join("d/e")).unwrap();
         fs::write(lab.src.join("small"), "small").unwrap();
@@ -63,7 +63,7 @@ impl Lab {
         lab
     }
 
-    /// `xs-rs ARGS hostA:src/ hostB:dst/`, through `program` on both hosts, for at most a
+    /// `xs ARGS hostA:src/ hostB:dst/`, through `program` on both hosts, for at most a
     /// minute. `SSH_CONNECTION` is what each server sees: where the client reached it.
     fn run_with(&self, args: &[&str], hosts: (&str, &str), program: &Path, ssh_connection: Option<&str>) -> Run {
         let (out, err) = (self.root.join("stdout"), self.root.join("stderr"));
@@ -223,7 +223,7 @@ fn direct_falls_back_when_the_sending_host_cannot_offer_it() {
     lab.assert_same();
     assert_eq!(
         run.stderr,
-        "xs-rs: --direct: the sending host cannot offer it (it needs xs-rs with --direct support, reached over ssh); file data passes through this machine\n"
+        "xs: --direct: the sending host cannot offer it (it needs xs with --direct support, reached over ssh); file data passes through this machine\n"
     );
     assert!(stat(&run.stdout, "Total bytes received:") > 24 << 20, "{}", run.stdout);
 }
@@ -240,7 +240,7 @@ fn direct_falls_back_when_the_receiving_host_cannot_reach_the_sending_one() {
         lab.run_with(&["-rlt", "--stats", "--direct"], ("hostA", "isolated"), &xs_rs(), Some("127.0.0.1 40000 127.0.0.1 22"));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     lab.assert_same();
-    assert!(run.stderr.starts_with("xs-rs: --direct: from the receiving host, no connection to 127.0.0.1:"), "{}", run.stderr);
+    assert!(run.stderr.starts_with("xs: --direct: from the receiving host, no connection to 127.0.0.1:"), "{}", run.stderr);
     assert!(run.stderr.ends_with("; file data passes through this machine\n"), "{}", run.stderr);
     assert!(stat(&run.stdout, "Total bytes received:") > 24 << 20, "{}", run.stdout);
 }
@@ -270,7 +270,7 @@ fn sources_must_all_be_on_one_host() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "xs-rs: a copy to another host takes its sources from one host, or from this machine: not both\n"
+        "xs: a copy to another host takes its sources from one host, or from this machine: not both\n"
     );
 
     let mut command = Command::new(xs_rs());
@@ -286,14 +286,14 @@ fn sources_must_all_be_on_one_host() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "xs-rs: the sources of a copy between two hosts must all be on one host\n"
+        "xs: the sources of a copy between two hosts must all be on one host\n"
     );
 }
 
 #[test]
 fn a_write_error_on_the_receiving_host_ends_the_copy() {
     let lab = Lab::new("write-error");
-    // Both hosts run xs-rs under a 4 MiB file-size limit; only the receiver writes.
+    // Both hosts run xs under a 4 MiB file-size limit; only the receiver writes.
     let limited = lab.root.join("limited");
     fs::write(&limited, format!("#!/bin/sh\nulimit -f 4096\ntrap '' XFSZ\nexec '{}' \"$@\"\n", xs_rs().display())).unwrap();
     fs::set_permissions(&limited, fs::Permissions::from_mode(0o755)).unwrap();
@@ -301,7 +301,7 @@ fn a_write_error_on_the_receiving_host_ends_the_copy() {
         let args: &[&str] = if direct.is_some() { &["-a", "--direct"] } else { &["-a"] };
         let run = lab.run_with(args, ("hostA", "hostB"), &limited, direct);
         assert_eq!(run.code, Some(11), "{}", run.stderr);
-        let expected = format!("xs-rs: write failed on \"{}\": File too large (27)\n", lab.dst.join("d/big").display());
+        let expected = format!("xs: write failed on \"{}\": File too large (27)\n", lab.dst.join("d/big").display());
         assert_eq!(run.stderr, expected, "one message, naming the file");
         let left: Vec<String> = fs::read_dir(lab.dst.join("d"))
             .unwrap()

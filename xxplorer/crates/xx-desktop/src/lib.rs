@@ -4,6 +4,7 @@
 pub mod address;
 pub mod apps;
 pub mod assistants;
+pub mod dolphin;
 pub mod executables;
 pub mod glob;
 pub mod icons;

@@ -1,0 +1,365 @@
+use crate::layers::ContentKey;
+use crate::pax::{Archive, Pax};
+use crate::{
+    BLOCK, END, Index, Kind, MAX_INDEX, Metadata, Record, Sparse, TRAILER, invalid, padded,
+    stored_path,
+};
+use std::collections::HashMap;
+use std::io::{self, Read, Seek, Write};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use tempfile::{SpooledTempFile, spooled_tempfile};
+use zeroize::Zeroizing;
+
+/// The callback owns each completed part. The tar is rewound and may be
+/// backed by an anonymous temporary file. The sidecar is the exact trailer.
+pub struct SealedPart {
+    pub tar: SpooledTempFile,
+    pub sidecar: Vec<u8>,
+    pub size: u64,
+    pub id: blake3::Hash,
+    pub(crate) content_key: Option<ContentKey>,
+}
+
+/// Rolls at member boundaries. The callback receives a full part before the
+/// first record of the next part is returned. Call finish to seal the last.
+pub struct PartWriter<F> {
+    target: u64,
+    publish: F,
+    current: Option<Building>,
+    content_key: Option<ContentKey>,
+}
+
+#[derive(Clone)]
+struct Digests {
+    b3: String,
+    id: String,
+}
+
+struct Building {
+    data: SpooledTempFile,
+    records: Vec<Record>,
+    names: HashMap<PathBuf, Option<Digests>>,
+    position: u64,
+    index_size: u64,
+}
+
+impl Building {
+    fn new() -> Self {
+        Self {
+            data: spooled_tempfile(8 << 20),
+            records: vec![],
+            names: HashMap::new(),
+            position: 0,
+            index_size: b"{\"format\":1,\"members\":[]}\n".len() as u64,
+        }
+    }
+
+    fn place(&self, mut row: Record, target: u64) -> io::Result<Option<(Record, u64)>> {
+        row.header_offset += self.position;
+        row.data_offset += self.position;
+        let index_size = self.index_size
+            + u64::from(!self.records.is_empty())
+            + serde_json::to_vec(&row)?.len() as u64;
+        // Trailer has one x header, one 80-byte pax record and one file header.
+        let size = row.end()? + 3 * BLOCK + padded(index_size)? + END;
+        Ok((size <= target && index_size <= MAX_INDEX).then_some((row, index_size)))
+    }
+
+    fn seal(mut self, content_key: Option<ContentKey>) -> io::Result<SealedPart> {
+        let mut sidecar = serde_json::to_vec(&Index {
+            format: 1,
+            members: self.records,
+        })?;
+        sidecar.push(b'\n');
+        if sidecar.len() as u64 != self.index_size {
+            return Err(invalid("index sizing mismatch"));
+        }
+        let digest = blake3::hash(&sidecar).to_string();
+        let headers = Pax::headers(
+            Path::new(TRAILER),
+            &Metadata::default(),
+            self.index_size,
+            &digest,
+        )?;
+        self.data.write_all(&headers)?;
+        self.data.write_all(&sidecar)?;
+        pad(&mut self.data, self.index_size)?;
+        self.data.write_all(&[0; END as usize])?;
+        let size = self.data.stream_position()?;
+        self.data.rewind()?;
+        let mut hash = blake3::Hasher::new();
+        hash.update_reader(&mut self.data)?;
+        self.data.rewind()?;
+        Ok(SealedPart {
+            tar: self.data,
+            sidecar,
+            size,
+            id: hash.finalize(),
+            content_key,
+        })
+    }
+}
+
+impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
+    pub fn new(target: u64, publish: F) -> io::Result<Self> {
+        Self::with_key(target, publish, None)
+    }
+
+    pub(crate) fn with_key(
+        target: u64,
+        publish: F,
+        content_key: Option<ContentKey>,
+    ) -> io::Result<Self> {
+        if !(16 << 20..=4 << 30).contains(&target) {
+            return Err(invalid("part target outside 16 MiB to 4 GiB"));
+        }
+        Ok(Self {
+            target,
+            publish,
+            current: Some(Building::new()),
+            content_key,
+        })
+    }
+
+    /// Input is the logical stream including zero-filled holes. For links
+    /// and other special members supply an empty reader. A hard link must
+    /// fit beside its earlier regular target or be stored another way.
+    pub fn append(
+        &mut self,
+        path: impl AsRef<Path>,
+        mut meta: Metadata,
+        data: impl Read,
+    ) -> io::Result<Record> {
+        let name = stored_path(path.as_ref())?;
+        if let Kind::Hardlink(target) = &mut meta.kind {
+            *target = stored_path(target)?;
+        }
+        self.add(Some(name), meta, data)
+    }
+
+    /// The chosen content ID names a chunk in the decoded tar.
+    pub fn append_chunk(&mut self, data: impl Read) -> io::Result<Record> {
+        self.add(None, Metadata::default(), data)
+    }
+
+    fn add(
+        &mut self,
+        name: Option<PathBuf>,
+        meta: Metadata,
+        mut data: impl Read,
+    ) -> io::Result<Record> {
+        let current = self
+            .current
+            .as_ref()
+            .ok_or_else(|| invalid("part writer failed"))?;
+        let mut body = spooled_tempfile(1 << 20);
+        let key = self.content_key.as_deref();
+        let digest = match &meta.kind {
+            Kind::File => stage(&mut data, &mut body, meta.sparse.as_ref(), self.target, key)?,
+            kind => {
+                if meta.sparse.is_some() || data.read(&mut [0])? != 0 {
+                    return Err(invalid("non-file member has data"));
+                }
+                match kind {
+                    Kind::Symlink(path) => digest_bytes(path.as_os_str().as_encoded_bytes(), key),
+                    Kind::Hardlink(target) => current
+                        .names
+                        .get(target)
+                        .and_then(Clone::clone)
+                        .ok_or_else(|| invalid("hard link needs an earlier file in this part"))?,
+                    _ => digest_bytes(b"", key),
+                }
+            }
+        };
+        let member = name.unwrap_or_else(|| Path::new(".xxb/c").join(&digest.id));
+        if current.names.contains_key(&member) {
+            return Err(invalid("duplicate member name"));
+        }
+        let length = body.stream_position()?;
+        let headers = Pax::headers(&member, &meta, length, &digest.b3)?;
+        let row = Record {
+            member,
+            header_offset: headers.len() as u64 - BLOCK,
+            data_offset: headers.len() as u64,
+            length,
+            b3: digest.b3.clone(),
+            id: digest.id.clone(),
+        };
+        let (row, index_size) = match current.place(row.clone(), self.target)? {
+            Some(fit) => fit,
+            None => {
+                if matches!(meta.kind, Kind::Hardlink(_)) {
+                    return Err(invalid("hard link would cross parts"));
+                }
+                let next = Building::new();
+                let fit = next
+                    .place(row, self.target)?
+                    .ok_or_else(|| invalid("member exceeds part target"))?;
+                self.flush_part()?;
+                self.current = Some(next);
+                fit
+            }
+        };
+        // Any partial write or publication failure permanently disarms the writer.
+        body.rewind()?;
+        let mut part = self.current.take().unwrap();
+        part.data.write_all(&headers)?;
+        if io::copy(&mut body, &mut part.data)? != length {
+            return Err(invalid("truncated staged data"));
+        }
+        pad(&mut part.data, length)?;
+        part.position = row.end()?;
+        part.index_size = index_size;
+        part.names.insert(
+            row.member.clone(),
+            (meta.kind == Kind::File).then_some(digest),
+        );
+        part.records.push(row.clone());
+        self.current = Some(part);
+        Ok(row)
+    }
+
+    fn flush_part(&mut self) -> io::Result<()> {
+        let part = self
+            .current
+            .take()
+            .ok_or_else(|| invalid("part writer failed"))?;
+        if !part.records.is_empty() {
+            (self.publish)(part.seal(self.content_key.clone())?)?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> io::Result<()> {
+        self.flush_part()
+    }
+}
+
+fn digest_bytes(bytes: &[u8], key: Option<&[u8; 32]>) -> Digests {
+    let b3 = blake3::hash(bytes).to_string();
+    let id = key.map_or_else(
+        || b3.clone(),
+        |key| blake3::keyed_hash(key, bytes).to_string(),
+    );
+    Digests { b3, id }
+}
+
+fn pad(w: &mut impl Write, len: u64) -> io::Result<()> {
+    w.write_all(&[0; 512][..(padded(len)? - len) as usize])
+}
+
+// GNU tar advances its archive cursor by whole blocks after each extent.
+// Extend short nonfinal runs into the hole and merge any runs they reach.
+// Keep the original map for validating every omitted or materialized zero.
+fn wire_extents(map: &Sparse) -> io::Result<Vec<Range<u64>>> {
+    if map.extents.len() >= 1_000_000 {
+        return Err(invalid("too many sparse extents"));
+    }
+    let mut runs: Vec<Range<u64>> = Vec::new();
+    let mut previous = 0;
+    for extent in &map.extents {
+        if extent.start < previous || extent.is_empty() || extent.end > map.logical_size {
+            return Err(invalid("invalid sparse extent"));
+        }
+        previous = extent.end;
+        if let Some(last) = runs.last_mut() {
+            let end = last
+                .start
+                .checked_add(padded(last.end - last.start)?)
+                .ok_or_else(|| invalid("sparse extent overflow"))?;
+            if extent.start < end {
+                last.end = extent.end;
+                continue;
+            }
+            last.end = end;
+        }
+        runs.push(extent.clone());
+    }
+    Ok(runs)
+}
+
+/// The digest precedes the payload in pax, so stage each reader once. Sparse
+/// input is checked for unexpected data in every declared hole before omission.
+fn stage(
+    data: &mut impl Read,
+    body: &mut SpooledTempFile,
+    sparse: Option<&Sparse>,
+    limit: u64,
+    key: Option<&[u8; 32]>,
+) -> io::Result<Digests> {
+    let mut hash = blake3::Hasher::new();
+    let mut keyed = key.map(|key| Zeroizing::new(blake3::Hasher::new_keyed(key)));
+    let mut update = |bytes: &[u8]| {
+        hash.update(bytes);
+        if let Some(keyed) = &mut keyed {
+            keyed.update(bytes);
+        }
+    };
+    let mut buf = [0; 64 * 1024];
+    if let Some(map) = sparse {
+        let runs = wire_extents(map)?;
+        writeln!(body, "{}", runs.len() + 1)?;
+        let mut packed = 0;
+        for range in &runs {
+            let len = range.end - range.start;
+            packed += len;
+            writeln!(body, "{}\n{len}", range.start)?;
+        }
+        writeln!(body, "{}\n0", map.logical_size)?;
+        let len = body.stream_position()?;
+        if packed > limit || padded(len)? > limit - packed {
+            return Err(invalid("sparse file exceeds part target"));
+        }
+        pad(body, len)?;
+        let mut consume = |mut len: u64, hole: bool, store: bool| -> io::Result<()> {
+            while len > 0 {
+                let n = len.min(buf.len() as u64) as usize;
+                data.read_exact(&mut buf[..n])?;
+                update(&buf[..n]);
+                if hole && buf[..n].iter().any(|&b| b != 0) {
+                    return Err(invalid("nonzero data in sparse hole"));
+                }
+                if store {
+                    body.write_all(&buf[..n])?;
+                }
+                len -= n as u64;
+            }
+            Ok(())
+        };
+        let mut pos = 0;
+        let mut source = map.extents.iter().peekable();
+        for run in runs {
+            consume(run.start - pos, true, false)?;
+            pos = run.start;
+            while let Some(extent) = source.next_if(|e| e.start < run.end) {
+                consume(extent.start - pos, true, true)?;
+                consume(extent.end - extent.start, false, true)?;
+                pos = extent.end;
+            }
+            consume(run.end - pos, true, true)?;
+            pos = run.end;
+        }
+        consume(map.logical_size - pos, true, false)?;
+        if data.read(&mut [0])? != 0 {
+            return Err(invalid("excess sparse input"));
+        }
+    } else {
+        let mut total = 0;
+        loop {
+            let n = data.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > limit {
+                return Err(invalid("file exceeds part target"));
+            }
+            update(&buf[..n]);
+            body.write_all(&buf[..n])?;
+        }
+    }
+    let b3 = hash.finalize().to_string();
+    let id = keyed.map_or_else(|| b3.clone(), |keyed| keyed.finalize().to_string());
+    Ok(Digests { b3, id })
+}

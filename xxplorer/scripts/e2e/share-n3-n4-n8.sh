@@ -39,6 +39,12 @@ if [[ "${1:-}" == --nested ]]; then
             tesseract "$img" stdout --psm 11 tsv 2>/dev/null |
                 awk -F '\t' 'NR > 1 && $12 != "" { print $12 "\t" int($7 + $9 / 2) "\t" int($8 + $10 / 2) }'
         done > "$W/$1.words"
+        # The middle, where sheets sit, at three times the size in black and white.
+        magick "$out/n3n4n8-$1.png" -crop 640x560+320+100 +repage -resize 300% -colorspace Gray \
+            -threshold 70% "$W/$1-mid.png"
+        tesseract "$W/$1-mid.png" stdout --psm 11 tsv 2>/dev/null |
+            awk -F '\t' 'NR > 1 && $12 != "" { print $12 "\t" int(($7 + $9 / 2) / 3 + 320) "\t" int(($8 + $10 / 2) / 3 + 100) }' \
+            >> "$W/$1.words"
     }
     at() {
         local r
@@ -87,7 +93,9 @@ if [[ "${1:-}" == --nested ]]; then
     "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
     "$cargo_target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
     app=$!
-    sleep 2.5
+    # Up once it answers on the bus (slow when the machine is busy), then a frame drawn.
+    for _ in {1..150}; do [[ -n "$(locations)" ]] && break; sleep 0.1; done
+    sleep 1
     address="smb://$USER@127.0.0.1:$PORT/private"
 
     # N3: the form, and + keeps the address as a favourite.
@@ -177,7 +185,10 @@ out=$(mkdir -p "$1" && cd "$1" && pwd)
 # A short path: smbd and dbus put sockets under it.
 W=$(mktemp -d /tmp/xxn8.XXXXXX)
 smb_pid=
-trap 'kill "$smb_pid" 2>/dev/null; rm -rf "$W"' EXIT
+# smbd starts RPC helpers (samba-dcerpcd, rpcd_*) for share listings that outlive it: stop
+# those serving this check's own config too.
+# set +e: a step that finds nothing to stop mustn't skip the rest (set -e holds in traps).
+trap 'set +e; kill "$smb_pid" 2>/dev/null; pkill -f -- "--configfile=$W/smb.conf" 2>/dev/null; rm -rf "$W"' EXIT
 h="$W/home"
 mkdir -p "$h" "$W/config" "$W/runtime" "$W/xdg/"{cache,state,data,config} "$W/share" \
     "$W/samba/"{private,state,lock,cache,pid,rpc,log}

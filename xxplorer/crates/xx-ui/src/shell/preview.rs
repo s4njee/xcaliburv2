@@ -49,7 +49,6 @@ const PANE_LINES: usize = 18;
 /// The long side of the gallery's picture, in points.
 const GALLERY_PREVIEW: f32 = 512.;
 const GALLERY_LINES: usize = 80;
-pub(super) const INSPECTOR_WIDTH: f32 = 300.;
 
 pub fn key_bindings() -> Vec<KeyBinding> {
     let l = Some(super::LIST_CONTEXT);
@@ -402,6 +401,17 @@ impl Shell {
                 .children(actions)
                 .into_any_element();
         };
+        #[cfg(target_os = "linux")]
+        let actions = self
+            .xview_button("gallery-xview", &entry, p, cx)
+            .map(|button| {
+                div()
+                    .pt(px(8.))
+                    .flex()
+                    .justify_center()
+                    .child(button)
+                    .into_any_element()
+            });
         // The neighbours are next, whichever way the arrows go (MAC-Q5).
         if let Some(at) = self.listing.index_of(&entry.path) {
             for near in [at + 1, at.wrapping_sub(1), at + 2] {
@@ -539,6 +549,11 @@ impl Shell {
             .parent()
             .map(|d| d.display().to_string())
             .unwrap_or_else(|| "/".into());
+        // S19: the rows Settings ▸ Previews ▸ Preview pane shows.
+        let fields = crate::settings::general(cx).preview_fields;
+        let shown = |label: &str| {
+            xx_core::config::PreviewField::of_label(label).is_none_or(|f| fields.contains(&f))
+        };
         let row = |label: &'static str, value: String, mono: bool| {
             div()
                 .flex()
@@ -581,50 +596,58 @@ impl Shell {
         } else {
             self.location.clone()
         };
+        let mut rows: Vec<(&'static str, String, bool)> = vec![
+            ("Kind", kind.clone(), false),
+            (
+                "Size",
+                if is_dir {
+                    "—".into()
+                } else {
+                    format_size(e.size)
+                },
+                true,
+            ),
+        ];
+        if let Some(created) = data.and_then(|d| d.created) {
+            rows.push(("Created", format_modified(Some(created)), false));
+        }
+        rows.push(("Modified", format_modified(e.modified), false));
+        rows.extend(super::cloud::detail(&e).map(|(label, value)| (label, value, false)));
+        rows.extend(
+            data.map(|d| d.details.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(label, value)| (label, value, false)),
+        );
+        rows.push(("Where", where_, true));
+        rows.push(("Permissions", e.permissions(), true));
+        rows.retain(|(label, _, _)| shown(label));
         pane.child(visual)
             .child(title_block(
                 e.display_name.clone(),
                 format!("{kind} · {meta}"),
                 p,
             ))
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(300.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .pt(px(16.))
-                    .border_t_1()
-                    .border_color(p.border)
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .child(row("Kind", kind.clone(), false))
-                    .child(row(
-                        "Size",
-                        if is_dir {
-                            "—".into()
-                        } else {
-                            format_size(e.size)
-                        },
-                        true,
-                    ))
-                    .when_some(data.and_then(|d| d.created), |d, created| {
-                        d.child(row("Created", format_modified(Some(created)), false))
-                    })
-                    .child(row("Modified", format_modified(e.modified), false))
-                    .children(
-                        super::cloud::detail(&e).map(|(label, value)| row(label, value, false)),
-                    )
-                    .children(
-                        data.map(|d| d.details.clone())
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|(label, value)| row(label, value, false)),
-                    )
-                    .child(row("Where", where_, true))
-                    .child(row("Permissions", e.permissions(), true)),
-            )
+            .when(!rows.is_empty(), |pane| {
+                pane.child(
+                    div()
+                        .id("preview-rows")
+                        .debug_selector(|| "preview-rows".into())
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .pt(px(16.))
+                        .border_t_1()
+                        .border_color(p.border)
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .children(
+                            rows.into_iter()
+                                .map(|(label, value, mono)| row(label, value, mono)),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -642,6 +665,7 @@ impl Shell {
                             }))
                             .child("Open"),
                     )
+                    .children(self.xview_button("preview-xview", &e, p, cx))
                     .child(
                         action_button("preview-terminal", p, false)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -684,13 +708,15 @@ impl Shell {
     /// The F11 pane beside the list and icon views.
     pub(super) fn render_inspector_pane(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         div()
-            .w(px(INSPECTOR_WIDTH))
+            .relative()
+            .w(px(f32::from(crate::preview_width::get(cx))))
             .flex_none()
             .h_full()
             .border_l_1()
             .border_color(p.border)
             .bg(p.pane)
             .child(self.render_inspector(p, cx))
+            .child(Self::preview_resize_handle(p, cx))
             .into_any_element()
     }
 
@@ -721,6 +747,7 @@ impl Shell {
             && super::native_look::wanted(
                 &e,
                 data.map(|d| (d.text.is_some(), d.special.as_deref())),
+                crate::settings::general(cx).play_media,
             );
         #[cfg(target_os = "macos")]
         let native = native.then(|| super::native_look::body(e.path.clone(), p.dark, window, cx));
@@ -989,6 +1016,7 @@ impl Shell {
                                         )),
                                 ),
                         )
+                        .children(self.xview_button("quick-look-xview", &e, p, cx))
                         // Tree, table or explanation ⇄ the file's text.
                         .when(can_toggle, |d| {
                             let source = self.preview.rich.source;
@@ -1246,7 +1274,11 @@ fn title_block(title: impl Into<SharedString>, subtitle: String, p: Palette) -> 
         )
 }
 
-fn action_button(id: &'static str, p: Palette, primary: bool) -> gpui::Stateful<gpui::Div> {
+pub(super) fn action_button(
+    id: &'static str,
+    p: Palette,
+    primary: bool,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -1323,6 +1355,7 @@ fn system_details(path: &std::path::Path) -> Option<Vec<(&'static str, String)>>
         ("Title", text(&media.title)),
         ("Artist", text(&media.artist)),
         ("Album", text(&media.album)),
+        ("Track", media.track.map(|n| n.to_string())),
         ("Authors", text(&media.authors)),
     ];
     let rows: Vec<_> = (rows.into_iter())

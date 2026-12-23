@@ -2,7 +2,7 @@
 
 ## Product boundary
 
-[xdo](../xdis/plan.md) is a distributed batch runner written in Rust. One coordinator runs on the host that owns
+[xdo](../tools/xdis/plan.md) is a distributed batch runner written in Rust. One coordinator runs on the host that owns
 the data (the ZFS box, `tank` at `/mnt/raid6`). Workers run on that host and on `apollo` (192.168.1.115). The first
 job converts CBZ pages to AVIF. Later jobs run ffmpeg. The coordinator splits each archive into chunks of pages,
 pushes chunks to workers, pulls encoded results back, and publishes the finished archive.
@@ -163,6 +163,13 @@ when. Until then, nothing replaces `~/.local/bin/xs-rs` on apollo: test builds g
 `~/.local/bin/xs-rs-dev`) passed with `--rsync-path`. Over the current pair `--require-same-version` would
 refuse, and an `f8759509` client writes no `start` record and asks for no digests.
 
+*Ported to xcalibur (2026-12-20):* the records are now the suite's events ([`docs/events.md`](../docs/events.md)):
+`file` is `item` (with `-i`), `complete` is `done`, and `error` keeps its fields, with `exit_code` for the code. The
+request is a bit in the protocol extension word (`ERROR_RECORDS`), not HELLO bit 53, which is now
+`DIRECT_KEYS_V2`. A remote that forwards a record no longer prints it as well. A pulling client's own failed
+write is said by the client, which can name the file. The tests are `xs/rs/xs-rs/tests/json_events.rs` and
+`json_schema.rs`, which checks the events against the xs table of `docs/events.md`.
+
 ## XDO-03: Measure the cost of many small transfers (before full-library runs)
 
 - [x] **XDO-03.1: Add a benchmark.** *Done 2026-12-09:* `benchmarks/xdo03/bench.py` runs 1,000 transfers of one
@@ -234,6 +241,15 @@ files and processes are visible to the test. *Done 2026-12-09*, with no change t
       turns off the rsync fallback.
       *Acceptance:* `tests/remote_build.rs`: both options against the other build exit 15 and leave no
       destination, push and pull. Against the same build both pass. Unit tests cover the matching rules.
+
+*Ported to xcalibur (2026-12-20):* bits 53 to 55 are taken there, so XDO-05 uses one protocol extension bit
+(62, `EXTENDED`). The server's HELLO answer ends with its extension word and its `--version` line, and the client
+sends the extensions it wants (`ERROR_RECORDS`, `FILE_DIGESTS`) in an `EXTENDED_CONFIG` frame (74); each side
+uses the intersection, and later extensions take more bits of the word. The digest is the suite's `item` event's
+`xxh3_128`. A delta's digest is read back from the finished file: the block sums are seeded per transfer
+(`DELTA_SEED`), so they cannot be reused. The `start` event has `local_version`, `remote_version` and
+`protocol`, with no `host` or `features`. The tests are `json_events.rs` and `remote_build.rs`; XDO-04's are
+`supervised.rs`, all in `xs/rs/xs-rs/tests`.
 
 ## XDO-06: xs-rs as a library with a long-lived session (xdo v2, or v1 if XDO-03 misses its budget)
 

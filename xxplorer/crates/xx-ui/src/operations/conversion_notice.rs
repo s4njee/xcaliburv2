@@ -31,6 +31,21 @@ pub(super) fn finish(
             Some(Action::Copy(details.clone())),
         ),
     };
+    // A Mac has no D-Bus: the notification centre, only while xxplorer is behind (MAC-H2).
+    #[cfg(target_os = "macos")]
+    {
+        if cx.active_window().is_none() {
+            let reveal = match action {
+                Some(Action::Reveal(paths)) => paths,
+                _ => vec![destination.to_owned()],
+            };
+            let mut notice = notice;
+            notice.actions.clear();
+            crate::notices::post(notice, reveal, None, cx);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
     let sent = cx.background_spawn(async move {
         let bus = xx_sys::session_bus()?;
         match if action.is_some() {

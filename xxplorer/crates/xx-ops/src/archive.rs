@@ -667,6 +667,17 @@ pub struct Probe {
 /// Read the first few headers (at most 64) to see the format and any encryption. A 7z with
 /// encrypted headers counts as encrypted.
 pub fn probe(path: &Path) -> anyhow::Result<Probe> {
+    // Read by 7-Zip alone (EXT-FMT): its type, without a password check.
+    if seven_zip_only(path) {
+        let kind = (xx_archive::external::Tool::seven_zip())
+            .and_then(|tool| tool.archive_type(path))
+            .unwrap_or_else(|| "Disk image".into());
+        return Ok(Probe {
+            family: Family::Other,
+            format: format!("{kind} (read by 7-Zip)"),
+            encrypted: false,
+        });
+    }
     let source = Source::resolve(path)?;
     let mut file = source.file()?;
     let mut reader = source.reader(&mut file, &ReadOptions::default())?;
@@ -702,6 +713,40 @@ pub fn probe(path: &Path) -> anyhow::Result<Probe> {
 /// (plan-extract §3.1). Content decides in the end; this gates menu items.
 pub fn is_extractable_name(path: &Path) -> bool {
     path.file_name().is_some_and(|n| read_suffix(n).is_some())
+        && (!needs_seven_zip_name(path) || seven_zip_installed())
+}
+
+/// Formats only 7-Zip reads here (EXT-FMT, plan-extract §12.3): Mac disk images, SquashFS
+/// images and AppImages (a program with a SquashFS image after it).
+const SEVEN_ZIP_SUFFIXES: &[&[u8]] = &[b".dmg", b".squashfs", b".sqfs", b".appimage"];
+
+/// Programs that may carry an archive: a self-extracting `.exe` and an AppImage. Extract Here
+/// isn't offered at the menu's top level for them, and a plain program is refused.
+const PROGRAM_SUFFIXES: &[&[u8]] = &[b".exe", b".appimage"];
+
+fn has_suffix(path: &Path, suffixes: &[&[u8]]) -> bool {
+    path.file_name().is_some_and(|n| {
+        let lower = n.as_bytes().to_ascii_lowercase();
+        suffixes
+            .iter()
+            .any(|s| lower.ends_with(s) && lower.len() > s.len())
+    })
+}
+
+/// Whether `path` is one of the formats only 7-Zip reads, which skip libarchive.
+pub fn seven_zip_only(path: &Path) -> bool {
+    has_suffix(path, SEVEN_ZIP_SUFFIXES)
+}
+
+/// Whether `path` names a program that may carry an archive (`.exe`, `.AppImage`).
+pub fn is_program_name(path: &Path) -> bool {
+    has_suffix(path, PROGRAM_SUFFIXES)
+}
+
+/// Offered for extraction only with 7-Zip installed: libarchive reads a self-extracting zip
+/// or 7z, but not an installer's NSIS data, a disk image or SquashFS.
+fn needs_seven_zip_name(path: &Path) -> bool {
+    seven_zip_only(path) || is_program_name(path)
 }
 
 /// Suffixes of every format libarchive reads, longest first, for naming the output.
@@ -790,6 +835,8 @@ fn read_suffix(name: &OsStr) -> Option<usize> {
     READ_SUFFIXES
         .iter()
         .chain(apple)
+        .chain(SEVEN_ZIP_SUFFIXES)
+        .chain(PROGRAM_SUFFIXES)
         .find(|s| lower.ends_with(s) && lower.len() > s.len())
         .map(|s| s.len())
 }
@@ -1290,6 +1337,16 @@ fn extract_external(
     if let Some(verdict) = tool.signature(&archive)? {
         report(Progress::Note(verdict))?;
     }
+    // A program with no archive inside: 7-Zip would unpack its sections (EXT-FMT).
+    if let Some(kind) = tool.archive_type(&archive) {
+        if xx_archive::external::is_program_type(&kind) {
+            return Err(xx_archive::Error::NotAnArchive(format!(
+                "this is a program ({kind}), not a self-extracting archive; nothing was extracted"
+            ))
+            .into());
+        }
+        report(Progress::Note(format!("7-Zip reads it as {kind}")))?;
+    }
     let stage = Stage::new(destination)?;
     if let Some(job) = job.as_deref_mut() {
         stage.parent.open()?.sync()?;
@@ -1410,6 +1467,26 @@ fn extract_impl(
             placement,
             options,
             "an Apple format",
+            packed_total,
+            control,
+            &mut report,
+            job,
+        );
+    }
+    // Disk images, SquashFS and AppImages: 7-Zip only (EXT-FMT).
+    if !options.no_external && seven_zip_only(&source.path()) {
+        report(Progress::Opened {
+            format: "Disk or file system image".to_owned(),
+            filters: Vec::new(),
+            backend: "7-Zip".to_owned(),
+        })?;
+        return extract_external(
+            &source,
+            destination,
+            &name,
+            placement,
+            options,
+            "a disk or file system image",
             packed_total,
             control,
             &mut report,

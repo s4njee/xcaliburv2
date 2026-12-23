@@ -12,7 +12,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    PathBuf::from(env!("CARGO_BIN_EXE_xs"))
 }
 
 fn fakessh() -> PathBuf {
@@ -41,8 +41,25 @@ impl Watch {
         assert!(found, "no {what:?} in the log:\n{}", self.log());
     }
 
-    /// SIGTERM, then its exit code and everything it said.
+    /// Wait until it is between runs. A run is a child process, and it goes on for a moment after
+    /// the last file is in place. The quiet time is longer than the watch delay of these tests, so
+    /// that a run for the last changes has begun.
+    fn wait_for_rest(&self) {
+        let pid = self.child.id();
+        let children = format!("/proc/{pid}/task/{pid}/children");
+        let mut busy = Instant::now();
+        let rested = wait_until(|| {
+            if !fs::read_to_string(&children).unwrap_or_default().is_empty() {
+                busy = Instant::now();
+            }
+            busy.elapsed() >= Duration::from_millis(500)
+        });
+        assert!(rested, "the runs did not end:\n{}", self.log());
+    }
+
+    /// SIGTERM between runs, then its exit code and everything it said.
     fn stop(mut self) -> (Option<i32>, String) {
+        self.wait_for_rest();
         Command::new("kill").arg("-TERM").arg(self.child.id().to_string()).status().unwrap();
         let status = self.child.wait().unwrap();
         (status.code(), self.log())
@@ -83,7 +100,7 @@ fn wait_until(mut done: impl FnMut() -> bool) -> bool {
 impl Lab {
     fn new(tag: &str) -> Lab {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("xs-rs-watch-{tag}-{}-{nanos}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("xs-watch-{tag}-{}-{nanos}", std::process::id()));
         let lab = Lab { src: root.join("src"), dst: root.join("dst"), root };
         fs::create_dir_all(&lab.src).unwrap();
         for (path, text) in [("a/one", "one"), ("b/c/three", "three"), ("keep/x", "x"), ("top", "top")] {
@@ -109,7 +126,7 @@ impl Lab {
         command
     }
 
-    /// `xs-rs ARGS --watch --watch-delay=0.2 SRC/ DST/`, or to `fake:DST/` through `rsh`.
+    /// `xs ARGS --watch --watch-delay=0.2 SRC/ DST/`, or to `fake:DST/` through `rsh`.
     fn watch(&self, args: &[&str], rsh: Option<&Path>) -> Watch {
         let log = self.root.join(format!("log-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         let file = fs::File::create(&log).unwrap();

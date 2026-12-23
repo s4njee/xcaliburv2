@@ -1,4 +1,4 @@
-//! `xs-rs --browse`: serves one browse session on stdin and stdout until the client hangs up.
+//! `xs --browse`: serves one browse session on stdin and stdout until the client hangs up.
 //!
 //! The reading thread takes requests in order and hands them to a few workers, so a listing of a
 //! huge folder and a read of a small file proceed side by side. Each reply frame is written
@@ -30,7 +30,7 @@ pub fn serve_stdio() -> i32 {
     match serve(io::stdin().lock(), io::stdout()) {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("xs-rs --browse: {error}");
+            eprintln!("xs --browse: {error}");
             1
         }
     }

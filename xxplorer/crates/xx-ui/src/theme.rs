@@ -4,9 +4,11 @@
 //! picks among them per theme.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use blackbird::theme::{self as kit, Accent, Scheme};
 use gpui::{App, Global, Hsla, WindowAppearance, rgb};
+use xx_core::config::BackgroundTint;
 
 /// The theme setting: System (mkit dark or Metal Light, following the desktop), Blackbird
 /// dark or light, mkit dark (Dark), Metal Light (Light), or high contrast.
@@ -25,6 +27,8 @@ pub struct Palette {
     pub focus: Hsla,
     pub danger: Hsla,
     pub warning: Hsla,
+    /// Done, added: mkit's `success`.
+    pub success: Hsla,
     pub disabled: Hsla,
     /// Hover and active-row fill (shadcn "accent").
     pub muted: Hsla,
@@ -151,6 +155,7 @@ impl Palette {
             focus: h(t.focus),
             danger: h(t.status_error),
             warning: h(t.status_warn),
+            success: h(t.progress_complete),
             disabled: h(t.state_disabled),
             muted: h(t.bg_control_active),
             input_border: h(t.border_control),
@@ -356,9 +361,11 @@ fn tokens(
     appearance: WindowAppearance,
     accent: Option<[u8; 3]>,
     sharp: bool,
+    tint: BackgroundTint,
 ) -> (kit::Palette, bool) {
     let scheme = choice.scheme(appearance);
     let mut tokens = kit::Palette::new(scheme, Accent::Amber);
+    tint_backgrounds(&mut tokens, tint);
     if sharp {
         // Pills stay pills: `radius_full` makes dots and switches round, not boxes.
         for radius in [
@@ -378,9 +385,83 @@ fn tokens(
     }
 }
 
+/// How dark a chosen background goes: this share of the theme's own brightness, so Blackbird's
+/// #101214 becomes about #080808. Borders keep theirs, so panes still stand apart.
+const TINT_DEPTH: f32 = 0.45;
+/// How far a tint leans toward its hue: the leading channel at most this share above grey...
+const TINT_SHARE: f32 = 0.25;
+/// ...and never more than 2 levels of 255, so it is barely there even on a border.
+const TINT_MOST: f32 = 2. / 255.;
+
+/// `colour` at `depth` of its brightness, as plain grey (`hue` None) or leaned toward `hue`
+/// degrees by a hair.
+fn tinted(colour: gpui::Rgba, hue: Option<f32>, depth: f32) -> gpui::Rgba {
+    let grey = (colour.r + colour.g + colour.b) / 3. * depth;
+    let Some(hue) = hue else {
+        return gpui::Rgba {
+            r: grey,
+            g: grey,
+            b: grey,
+            a: colour.a,
+        };
+    };
+    let pure = gpui::Rgba::from(Hsla {
+        h: hue / 360.,
+        s: 1.,
+        l: 0.5,
+        a: 1.,
+    });
+    let mean = (pure.r + pure.g + pure.b) / 3.;
+    // A pure primary sits 2/3 above the mean: scaled so that one reaches the amount.
+    let amount = (TINT_SHARE * grey).min(TINT_MOST) * 1.5;
+    let lean = |part: f32| (grey + amount * (part - mean)).clamp(0., 1.);
+    gpui::Rgba {
+        r: lean(pure.r),
+        g: lean(pure.g),
+        b: lean(pure.b),
+        a: colour.a,
+    }
+}
+
+/// The dark themes' backgrounds, darker and with `tint` (Settings › Appearance › Background),
+/// and their borders with the tint; light and high-contrast themes keep theirs, as do text and
+/// the accent.
+fn tint_backgrounds(t: &mut kit::Palette, tint: BackgroundTint) {
+    if !t.dark || t.scheme == Scheme::HighContrast || tint == BackgroundTint::Theme {
+        return;
+    }
+    let hue = tint.hue();
+    for colour in [
+        &mut t.bg_canvas,
+        &mut t.bg_app,
+        &mut t.bg_row_alt,
+        &mut t.bg_panel,
+        &mut t.bg_chrome,
+        &mut t.bg_elevated,
+        &mut t.bg_control,
+        &mut t.bg_control_active,
+        &mut t.bg_track,
+        &mut t.bg_track_dim,
+        &mut t.bg_sidebar,
+        &mut t.bg_toolbar,
+    ] {
+        *colour = tinted(*colour, hue, TINT_DEPTH);
+    }
+    for colour in [
+        &mut t.border_default,
+        &mut t.border_control,
+        &mut t.border_subtle,
+        &mut t.border_row,
+        &mut t.border_row_dim,
+        &mut t.border_window,
+    ] {
+        *colour = tinted(*colour, hue, 1.);
+    }
+}
+
 /// The palette `choice` paints with, with the theme's own accent.
 pub fn palette_for(choice: ThemeChoice, appearance: WindowAppearance) -> Palette {
-    let (t, desktop) = tokens(choice, appearance, None, false);
+    let (t, desktop) = tokens(choice, appearance, None, false, BackgroundTint::Theme);
     Palette::from_tokens(&t, desktop)
 }
 
@@ -390,7 +471,7 @@ impl Global for SystemAppearance {}
 
 /// Install the kit's palette and mkit's `Theme` (components read them) and our `Palette`.
 pub fn apply(choice: ThemeChoice, appearance: WindowAppearance, cx: &mut App) {
-    apply_with_accent(choice, appearance, None, false, cx);
+    apply_with_accent(choice, appearance, None, false, BackgroundTint::Theme, cx);
 }
 
 /// As [`apply`], with the desktop's accent colour (B13) on the theme's accent and focus and
@@ -401,9 +482,10 @@ pub fn apply_with_accent(
     appearance: WindowAppearance,
     accent: Option<[u8; 3]>,
     sharp: bool,
+    tint: BackgroundTint,
     cx: &mut App,
 ) {
-    let (t, desktop) = tokens(choice, appearance, accent, sharp);
+    let (t, desktop) = tokens(choice, appearance, accent, sharp, tint);
     kit::apply(t, cx);
     let mut palette = Palette::from_tokens(&t, desktop);
     if sharp {
@@ -414,13 +496,54 @@ pub fn apply_with_accent(
         radii.medium = 0.;
         radii.large = 0.;
     }
-    SHARP.store(sharp, Ordering::Relaxed);
-    PANELS.store(palette.panels, Ordering::Relaxed);
-    MAC.store(palette.mac, Ordering::Relaxed);
+    if let Some(font) = fonts().0 {
+        palette.font = font;
+    }
+    set_flag(&SHARP, sharp);
+    set_flag(&PANELS, palette.panels);
+    set_flag(&MAC, palette.mac);
     cx.set_global(palette);
 }
 
-static SHARP: AtomicBool = AtomicBool::new(false);
+/// A shape of the theme in effect, read while drawing. Tests apply themes on many threads at
+/// once, so there each thread has its own.
+macro_rules! theme_flag {
+    ($name:ident) => {
+        #[cfg(not(test))]
+        static $name: AtomicBool = AtomicBool::new(false);
+        #[cfg(test)]
+        thread_local! {
+            static $name: AtomicBool = const { AtomicBool::new(false) };
+        }
+    };
+}
+
+#[cfg(not(test))]
+type Flag = AtomicBool;
+#[cfg(test)]
+type Flag = std::thread::LocalKey<AtomicBool>;
+
+#[cfg(not(test))]
+fn flag(flag: &'static Flag) -> bool {
+    flag.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn flag(flag: &'static Flag) -> bool {
+    flag.with(|f| f.load(Ordering::Relaxed))
+}
+
+#[cfg(not(test))]
+fn set_flag(flag: &'static Flag, on: bool) {
+    flag.store(on, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+fn set_flag(flag: &'static Flag, on: bool) {
+    flag.with(|f| f.store(on, Ordering::Relaxed));
+}
+
+theme_flag!(SHARP);
 
 /// Whether the theme in effect is dense (Blackbird): for layout code that has no context at
 /// hand, like the row height.
@@ -428,19 +551,37 @@ pub fn dense() -> bool {
     kit::dense()
 }
 
-static PANELS: AtomicBool = AtomicBool::new(false);
+theme_flag!(PANELS);
 
 /// Whether the theme in effect is Dark, with OpenCode's shape ([`Palette::panels`]).
 pub fn panels() -> bool {
-    PANELS.load(Ordering::Relaxed)
+    flag(&PANELS)
 }
 
-static MAC: AtomicBool = AtomicBool::new(false);
+theme_flag!(MAC);
 
 /// Whether the theme in effect is a macOS one ([`Palette::mac`]).
 pub fn mac() -> bool {
-    MAC.load(Ordering::Relaxed)
+    flag(&MAC)
 }
+
+/// Compact density (S31), for layout code with no context at hand.
+static COMPACT: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window is spaced compactly (Settings ▸ Appearance ▸ Density).
+pub fn compact() -> bool {
+    COMPACT.load(Ordering::Relaxed)
+}
+
+/// A list row's height when compact: about a fifth shorter, 4 to 8 px, and never closer than
+/// 3 px above and below its icon. Normal rows become Blackbird's (32 → 26, 40 → 32…).
+pub fn compact_row(row: f32, icon: f32) -> f32 {
+    let cut = (row * 0.2).round().clamp(4., 8.);
+    (row - cut).max(icon + 6.)
+}
+
+/// How much shorter a sidebar row is when compact.
+pub const COMPACT_SIDEBAR: f32 = 4.;
 
 /// The sidebar's width.
 pub fn sidebar_width() -> f32 {
@@ -450,9 +591,63 @@ pub fn sidebar_width() -> f32 {
 /// The gap between the window's edge, the sidebar and the content panel ([`Palette::panels`]).
 pub const PANEL_GAP: f32 = 8.;
 
-/// The monospace font: Geist Mono, OpenMono in Dark, or the macOS themes' own.
+/// The font families picked in Settings (S30) over the theme's own: interface, then monospace.
+type Fonts = (Option<&'static str>, Option<&'static str>);
+
+#[cfg(not(test))]
+static FONTS: std::sync::RwLock<Fonts> = std::sync::RwLock::new((None, None));
+
+fn fonts() -> Fonts {
+    #[cfg(not(test))]
+    return *FONTS.read().unwrap_or_else(PoisonError::into_inner);
+    // Tests run side by side, each on its own thread, and some check the theme's fonts.
+    #[cfg(test)]
+    TEST_FONTS.with(|f| f.get())
+}
+
+fn store_fonts(fonts: Fonts) {
+    #[cfg(not(test))]
+    {
+        *FONTS.write().unwrap_or_else(PoisonError::into_inner) = fonts;
+    }
+    #[cfg(test)]
+    TEST_FONTS.with(|f| f.set(fonts));
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_FONTS: std::cell::Cell<Fonts> = const { std::cell::Cell::new((None, None)) };
+}
+
+/// Take the font families from the settings; [`apply_with_accent`] and the font functions
+/// below use them from then on.
+pub fn use_fonts(cx: &App) {
+    let config = &crate::settings::get(cx).config;
+    store_fonts((
+        config.font.as_deref().map(intern),
+        config.mono_font.as_deref().map(intern),
+    ));
+}
+
+/// A font family's name that lasts as long as the app, as the palette keeps `&'static str`.
+/// Each name is kept once, and only picked ones are, so this stays small.
+fn intern(name: &str) -> &'static str {
+    static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(name) = names.iter().find(|n| **n == name) {
+        return name;
+    }
+    let name: &'static str = Box::leak(name.into());
+    names.push(name);
+    name
+}
+
+/// The monospace font: the one picked in Settings, else Geist Mono, OpenMono in Dark, or the
+/// macOS themes' own.
 pub fn mono() -> &'static str {
-    if mac() {
+    if let Some(mono) = fonts().1 {
+        mono
+    } else if mac() {
         blackbird::fonts::MAC_MONO
     } else if panels() {
         blackbird::fonts::OPEN_MONO
@@ -464,12 +659,13 @@ pub fn mono() -> &'static str {
 /// The font of figures and paths in lists and bars: monospace, except that Dark sets them in
 /// its UI font as OpenCode does.
 pub fn figures() -> &'static str {
+    let (ui, mono) = fonts();
     if mac() {
-        blackbird::fonts::MAC_UI
+        ui.unwrap_or(blackbird::fonts::MAC_UI)
     } else if panels() {
-        blackbird::fonts::INTER
+        ui.unwrap_or(blackbird::fonts::INTER)
     } else {
-        blackbird::fonts::MONO
+        mono.unwrap_or(blackbird::fonts::MONO)
     }
 }
 
@@ -478,11 +674,7 @@ pub fn figures() -> &'static str {
 pub fn frame(border: Hsla) -> blackbird::csd::Frame {
     blackbird::csd::Frame {
         border,
-        radius: gpui::px(if SHARP.load(Ordering::Relaxed) {
-            0.
-        } else {
-            10.
-        }),
+        radius: gpui::px(if flag(&SHARP) { 0. } else { 10. }),
         shadow: gpui::BoxShadow {
             color: Hsla {
                 h: 0.,
@@ -501,17 +693,23 @@ pub fn frame(border: Hsla) -> blackbird::csd::Frame {
 /// Re-resolve the theme from the current setting (B27) and the system appearance, and
 /// repaint every window.
 pub fn refresh(cx: &mut App) {
+    use_fonts(cx);
     let appearance = cx
         .try_global::<SystemAppearance>()
         .map_or(WindowAppearance::Dark, |a| a.0);
     // Unit tests run side by side and share the scale, so there it stays at 100 %.
     if !cfg!(test) {
         crate::scale::set(crate::settings::scale(cx));
+        crate::settings::apply_size_units(cx);
+        crate::settings::apply_icon_label_lines(cx);
+        let compact = crate::settings::density(cx) == xx_core::config::Density::Compact;
+        COMPACT.store(compact, Ordering::Relaxed);
     }
     let accent = crate::settings::accent(cx);
     let mac = crate::plasma::mac(cx);
     let sharp = crate::settings::corners(cx) == xx_core::config::Corners::Sharp;
-    apply_with_accent(choice(cx), appearance, accent, sharp, cx);
+    let tint = crate::settings::tint(cx);
+    apply_with_accent(choice(cx), appearance, accent, sharp, tint, cx);
     // The Mac's highlight colour goes with its accent, and only where that is followed.
     if let (Some(highlight), xx_core::config::Accent::Plasma, false) = (
         mac.highlight,
@@ -596,6 +794,92 @@ pub fn palette(cx: &App) -> Palette {
 mod tests {
     use super::*;
 
+    /// S31: compact rows are about a fifth shorter, and keep room round their icon. The
+    /// default theme's become Blackbird's.
+    #[test]
+    fn compact_rows_are_shorter_and_keep_room_for_the_icon() {
+        let normal = xx_core::view::ROW_SIZES.map(|(row, icon)| compact_row(row, icon));
+        assert_eq!(normal, xx_core::view::ROW_SIZES_DENSE.map(|(row, _)| row));
+        assert_eq!(
+            compact_row(26., 16.),
+            22.,
+            "Blackbird's own rows go no tighter than this"
+        );
+        assert_eq!(compact_row(30., 16.), 24.);
+        assert_eq!(compact_row(112., 96.), 104.);
+    }
+
+    #[test]
+    fn a_tint_is_barely_there_and_much_darker() {
+        let theme = |tint| {
+            tokens(
+                ThemeChoice::Blackbird,
+                WindowAppearance::Dark,
+                None,
+                false,
+                tint,
+            )
+            .0
+        };
+        let own = theme(BackgroundTint::Theme);
+        assert_eq!(own, kit::Palette::new(Scheme::BlackbirdDark, Accent::Amber));
+        let level = |c: gpui::Rgba| (c.r + c.g + c.b) / 3.;
+        let spread = |c: gpui::Rgba| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
+        let byte = |c: gpui::Rgba| [c.r, c.g, c.b].map(|part| (part * 255.).round() as u8);
+        let neutral = theme(BackgroundTint::Neutral);
+        assert_eq!(byte(neutral.bg_app), [8, 8, 8]);
+        assert_eq!(spread(neutral.bg_sidebar), 0.);
+        let mut apps = Vec::new();
+        for tint in BackgroundTint::ALL
+            .into_iter()
+            .filter(|t| t.hue().is_some())
+        {
+            let t = theme(tint);
+            for (was, now, depth) in [
+                (own.bg_canvas, t.bg_canvas, TINT_DEPTH),
+                (own.bg_app, t.bg_app, TINT_DEPTH),
+                (own.bg_sidebar, t.bg_sidebar, TINT_DEPTH),
+                (own.border_default, t.border_default, 1.),
+            ] {
+                assert!(
+                    (level(now) - level(was) * depth).abs() < 0.5 / 255.,
+                    "{tint:?}"
+                );
+                // Never more than 3 levels of 255 between its channels.
+                assert!(spread(now) <= 3.01 / 255., "{tint:?} {:?}", byte(now));
+                assert!(spread(now) > 0., "{tint:?}: tinted at all");
+            }
+            assert!(level(t.bg_app) < 10. / 255., "{tint:?}: all but black");
+            let hue = Hsla::from(t.bg_app).h * 360.;
+            let wanted = tint.hue().unwrap();
+            let off = ((hue - wanted + 540.) % 360. - 180.).abs();
+            assert!(off < 3., "{tint:?}: hue {hue}");
+            assert_eq!((t.text_primary, t.accent), (own.text_primary, own.accent));
+            apps.push(t.bg_app);
+        }
+        apps.dedup();
+        assert_eq!(apps.len(), 6, "every tint differs");
+        assert_eq!(byte(theme(BackgroundTint::Red).bg_sidebar), [13, 10, 10]);
+        assert_eq!(byte(theme(BackgroundTint::Brown).bg_sidebar), [13, 11, 10]);
+        for choice in [ThemeChoice::BlackbirdLight, ThemeChoice::HighContrast] {
+            let plain = tokens(
+                choice,
+                WindowAppearance::Dark,
+                None,
+                false,
+                BackgroundTint::Theme,
+            );
+            let tinted = tokens(
+                choice,
+                WindowAppearance::Dark,
+                None,
+                false,
+                BackgroundTint::Red,
+            );
+            assert_eq!(plain.0, tinted.0, "{choice:?}");
+        }
+    }
+
     #[gpui::test]
     fn blackbird_is_dense_amber_and_plex(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -603,7 +887,14 @@ mod tests {
                 (ThemeChoice::Blackbird, true),
                 (ThemeChoice::BlackbirdLight, false),
             ] {
-                apply_with_accent(choice, WindowAppearance::Light, None, false, cx);
+                apply_with_accent(
+                    choice,
+                    WindowAppearance::Light,
+                    None,
+                    false,
+                    BackgroundTint::Theme,
+                    cx,
+                );
                 let p = palette(cx);
                 let t = *cx.global::<kit::Palette>();
                 assert!(p.dense && p.dark == dark, "{choice:?}");
@@ -650,7 +941,14 @@ mod tests {
                 ThemeChoice::Light,
                 ThemeChoice::HighContrast,
             ] {
-                apply_with_accent(choice, WindowAppearance::Dark, None, true, cx);
+                apply_with_accent(
+                    choice,
+                    WindowAppearance::Dark,
+                    None,
+                    true,
+                    BackgroundTint::Theme,
+                    cx,
+                );
                 let p = palette(cx);
                 assert!(p.sharp, "{choice:?}");
                 assert_eq!((p.row_radius, p.corner(6.)), (0., gpui::px(0.)));
@@ -677,6 +975,7 @@ mod tests {
                 WindowAppearance::Dark,
                 Some([200, 40, 40]),
                 false,
+                BackgroundTint::Theme,
                 cx,
             );
             let p = palette(cx);
@@ -694,6 +993,7 @@ mod tests {
                 WindowAppearance::Dark,
                 Some([200, 40, 40]),
                 false,
+                BackgroundTint::Theme,
                 cx,
             );
             let p = palette(cx);

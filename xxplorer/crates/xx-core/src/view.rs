@@ -89,6 +89,87 @@ pub enum ViewMode {
     Gallery,
 }
 
+impl ViewMode {
+    pub const ALL: [ViewMode; 4] = [
+        ViewMode::List,
+        ViewMode::Icons,
+        ViewMode::Columns,
+        ViewMode::Gallery,
+    ];
+
+    /// The word for it in `config.toml` (`[view] default_mode`, S16).
+    pub fn token(self) -> &'static str {
+        match self {
+            ViewMode::List => "list",
+            ViewMode::Icons => "icons",
+            ViewMode::Columns => "columns",
+            ViewMode::Gallery => "gallery",
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.token() == token)
+    }
+}
+
+/// S16: what a folder with no view of its own opens in, when one is chosen in Settings (else
+/// the last-used view). The rest (sorting, groups, widths) is still the last-used view's.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NewFolderView {
+    pub mode: ViewMode,
+    pub icon_zoom: u8,
+    pub list_zoom: u8,
+    pub columns: Vec<Column>,
+}
+
+impl Default for NewFolderView {
+    fn default() -> Self {
+        let view = ViewSettings::default();
+        Self {
+            mode: view.mode,
+            icon_zoom: view.icon_zoom,
+            list_zoom: view.list_zoom,
+            columns: view.columns,
+        }
+    }
+}
+
+/// Put `column` where `target` is in `columns`, as dropping one header on another does: one
+/// from before it goes after it, one from after it goes before. A column not shown yet is
+/// added there (S17's list in Settings). Nothing when `target` isn't shown, or is `column`.
+/// Whether anything changed.
+pub fn place_column(columns: &mut Vec<Column>, column: Column, target: Column) -> bool {
+    let Some(to) = columns.iter().position(|c| *c == target) else {
+        return false;
+    };
+    if column == target {
+        return false;
+    }
+    if let Some(from) = columns.iter().position(|c| *c == column) {
+        columns.remove(from);
+    }
+    columns.insert(to, column);
+    true
+}
+
+/// What [`ViewStore::forget_folders`] took away, for [`ViewStore::restore_folders`].
+#[derive(Debug, Default, Clone)]
+pub struct Forgotten {
+    folders: HashMap<PathBuf, ViewSettings>,
+    below: HashMap<PathBuf, ViewSettings>,
+}
+
+impl Forgotten {
+    /// How many folders had a view of their own.
+    pub fn len(&self) -> usize {
+        self.folders.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.folders.is_empty() && self.below.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SortKey {
     #[default]
@@ -310,6 +391,7 @@ fn media_value(e: &Entry, c: Column) -> Option<MediaValue<'_>> {
         Column::Bitrate => m.bitrate.map(|b| MediaValue::Num(b.into())),
         Column::Artist => text(&m.artist),
         Column::Album => text(&m.album),
+        Column::Track => m.track.map(|n| MediaValue::Num(n.into())),
         Column::Title => text(&m.title),
         Column::Pages => m.pages.map(|p| MediaValue::Num(p.into())),
         Column::Authors => text(&m.authors),
@@ -346,6 +428,8 @@ pub enum Column {
     Bitrate,
     Artist,
     Album,
+    /// A song's number on its album (V21).
+    Track,
     Title,
     Pages,
     Authors,
@@ -354,7 +438,7 @@ pub enum Column {
 }
 
 impl Column {
-    pub const ALL: [Column; 23] = [
+    pub const ALL: [Column; 24] = [
         Column::Modified,
         Column::Size,
         Column::Kind,
@@ -374,6 +458,7 @@ impl Column {
         Column::Bitrate,
         Column::Artist,
         Column::Album,
+        Column::Track,
         Column::Title,
         Column::Pages,
         Column::Authors,
@@ -381,7 +466,7 @@ impl Column {
     ];
 
     /// Media and document columns, read from the files themselves (`xx-meta`).
-    pub const MEDIA: [Column; 10] = [
+    pub const MEDIA: [Column; 11] = [
         Column::Dimensions,
         Column::DateTaken,
         Column::Camera,
@@ -389,6 +474,7 @@ impl Column {
         Column::Bitrate,
         Column::Artist,
         Column::Album,
+        Column::Track,
         Column::Title,
         Column::Pages,
         Column::Authors,
@@ -410,6 +496,16 @@ impl Column {
     /// Columns this system has values for.
     pub fn is_available(self) -> bool {
         self != Column::CloudStatus || cfg!(target_os = "macos")
+    }
+
+    /// The columns the header menu offers at its top level, in its order; the media ones are
+    /// in its submenu (`Column::MEDIA`). Trash's own only `in_trash`. Settings ▸ View offers
+    /// the same for new folders (S17), so the two lists can't drift apart.
+    pub fn choosable(in_trash: bool) -> Vec<Column> {
+        Column::ALL
+            .into_iter()
+            .filter(|c| !c.is_media() && (!c.trash_only() || in_trash) && c.is_available())
+            .collect()
     }
 
     /// Columns whose values come from inside the files (`Column::MEDIA`).
@@ -438,6 +534,7 @@ impl Column {
             Column::Bitrate => "Bit rate",
             Column::Artist => "Artist",
             Column::Album => "Album",
+            Column::Track => "Track",
             Column::Title => "Title",
             Column::Pages => "Pages",
             Column::Authors => "Authors",
@@ -464,7 +561,7 @@ impl Column {
             Column::Length | Column::Bitrate => 90,
             Column::Artist | Column::Album | Column::Authors => 160,
             Column::Title => 200,
-            Column::Pages => 70,
+            Column::Pages | Column::Track => 70,
             Column::CloudStatus => 150,
         }
     }
@@ -490,6 +587,7 @@ impl Column {
             Column::Bitrate => "bitrate",
             Column::Artist => "artist",
             Column::Album => "album",
+            Column::Track => "track",
             Column::Title => "title",
             Column::Pages => "pages",
             Column::Authors => "authors",
@@ -499,6 +597,144 @@ impl Column {
 
     pub fn from_token(t: &str) -> Option<Self> {
         Column::ALL.into_iter().find(|c| c.token() == t)
+    }
+}
+
+/// What a folder is optimised for (V21, Explorer's "Optimise this folder for"): each type sets
+/// the view, the columns and the sort, and leaves zoom, widths and grouping alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FolderType {
+    General,
+    Pictures,
+    Music,
+    Videos,
+}
+
+impl FolderType {
+    pub const ALL: [FolderType; 4] = [
+        FolderType::General,
+        FolderType::Pictures,
+        FolderType::Music,
+        FolderType::Videos,
+    ];
+
+    pub fn token(self) -> &'static str {
+        match self {
+            FolderType::General => "general",
+            FolderType::Pictures => "pictures",
+            FolderType::Music => "music",
+            FolderType::Videos => "videos",
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.token() == token)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FolderType::General => "General items",
+            FolderType::Pictures => "Pictures",
+            FolderType::Music => "Music",
+            FolderType::Videos => "Videos",
+        }
+    }
+
+    /// The view, columns and sort: (mode, columns, sort key, descending).
+    fn preset(self) -> (ViewMode, &'static [Column], SortKey, bool) {
+        match self {
+            FolderType::General => (
+                ViewMode::List,
+                &[Column::Modified, Column::Size, Column::Kind],
+                SortKey::Name,
+                false,
+            ),
+            // Oldest first, as a roll of film.
+            FolderType::Pictures => (
+                ViewMode::Icons,
+                &[
+                    Column::DateTaken,
+                    Column::Dimensions,
+                    Column::Size,
+                    Column::Kind,
+                ],
+                SortKey::Column(Column::DateTaken),
+                false,
+            ),
+            // In album order.
+            FolderType::Music => (
+                ViewMode::List,
+                &[
+                    Column::Track,
+                    Column::Title,
+                    Column::Artist,
+                    Column::Album,
+                    Column::Length,
+                ],
+                SortKey::Column(Column::Track),
+                false,
+            ),
+            FolderType::Videos => (
+                ViewMode::List,
+                &[
+                    Column::Length,
+                    Column::Dimensions,
+                    Column::Modified,
+                    Column::Size,
+                ],
+                SortKey::Name,
+                false,
+            ),
+        }
+    }
+
+    /// Give `view` this type's view, columns and sort.
+    pub fn apply(self, view: &mut ViewSettings) {
+        let (mode, columns, key, descending) = self.preset();
+        view.mode = mode;
+        view.columns = columns.to_vec();
+        view.sort.key = key;
+        view.sort.descending = descending;
+    }
+
+    /// The type whose view, columns and sort `view` has, if any.
+    pub fn of(view: &ViewSettings) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| {
+            let (mode, columns, key, descending) = t.preset();
+            view.mode == mode
+                && view.columns == columns
+                && view.sort.key == key
+                && view.sort.descending == descending
+        })
+    }
+
+    /// What a folder mostly holds: the type of more than half its files, counting at least
+    /// three. `files` gives each file's type, None for anything else; folders and sidecars
+    /// (see [`FolderType::is_sidecar`]) are left out by the caller.
+    pub fn detect(files: impl IntoIterator<Item = Option<FolderType>>) -> Option<Self> {
+        let (mut all, mut counts) = (0usize, [0usize; 4]);
+        for kind in files {
+            all += 1;
+            if let Some(kind) = kind {
+                counts[kind as usize] += 1;
+            }
+        }
+        if all < 3 {
+            return None;
+        }
+        Self::ALL
+            .into_iter()
+            .find(|t| *t != FolderType::General && counts[*t as usize] * 2 > all)
+    }
+
+    /// Files that ride along with pictures and music and say nothing about the folder: a
+    /// photo's XMP or AAE edits, a video's THM thumbnail, an album's CUE sheet or rip log.
+    pub fn is_sidecar(name: &str) -> bool {
+        name.rsplit_once('.').is_some_and(|(_, ext)| {
+            ["xmp", "aae", "thm", "cue", "log", "m3u", "m3u8", "nfo"]
+                .iter()
+                .any(|s| ext.eq_ignore_ascii_case(s))
+        })
     }
 }
 
@@ -664,14 +900,9 @@ impl ViewSettings {
     }
 
     pub fn move_column(&mut self, column: Column, target: Column) {
-        let Some(from) = self.columns.iter().position(|c| *c == column) else {
-            return;
-        };
-        let Some(to) = self.columns.iter().position(|c| *c == target) else {
-            return;
-        };
-        self.columns.remove(from);
-        self.columns.insert(to, column);
+        if self.columns.contains(&column) {
+            place_column(&mut self.columns, column, target);
+        }
     }
 
     pub fn column_width(&self, column: Column) -> u16 {
@@ -795,12 +1026,22 @@ impl ViewSettings {
 /// Per-folder view properties plus the default for folders never customised.
 #[derive(Debug, Default)]
 pub struct ViewStore {
+    /// The last-used view, which folders with none of their own take unless `new_folders`.
     pub default: ViewSettings,
+    /// The view chosen in Settings for folders with none of their own (S16); from
+    /// `config.toml`, so never saved here.
+    pub new_folders: Option<NewFolderView>,
     global: Option<ViewSettings>,
     pub icon_style: IconStyle,
     folders: HashMap<PathBuf, ViewSettings>,
+    /// Views applied to everything below a folder (S15's "Apply to all sub-folders"): a
+    /// folder with no view of its own takes the nearest one above it.
+    below: HashMap<PathBuf, ViewSettings>,
     file: Option<PathBuf>,
 }
+
+/// How the lines of `below` are marked in the file: real paths start with `/`.
+const BELOW: &[u8] = b"@below";
 
 impl ViewStore {
     /// `$XDG_STATE_HOME/xxplorer/views` (callers pass the state dir; xx-core has no XDG code).
@@ -830,6 +1071,12 @@ impl ViewStore {
                 }
             } else if path == b"@global" {
                 store.global = Some(settings);
+            } else if let Some(dir) = path.strip_prefix(BELOW)
+                && dir.starts_with(b"/")
+            {
+                store
+                    .below
+                    .insert(PathBuf::from(OsStr::from_bytes(dir)), settings);
             } else if path.is_empty() {
                 store.default = settings;
             } else {
@@ -861,16 +1108,52 @@ impl ViewStore {
             escape(path.as_os_str().as_bytes(), &mut out);
             out.push(b'\n');
         }
+        let mut below: Vec<_> = self.below.iter().collect();
+        below.sort_by(|a, b| a.0.cmp(b.0));
+        for (path, s) in below {
+            out.extend_from_slice(s.encode().as_bytes());
+            out.push(b'\t');
+            out.extend_from_slice(BELOW);
+            escape(path.as_os_str().as_bytes(), &mut out);
+            out.push(b'\n');
+        }
         out
     }
 
-    /// Settings for `dir`: its own if it has any, else the default.
+    /// Settings for `dir`: global mode's, else its own, else what was applied to a folder
+    /// above it, else the view for new folders.
     pub fn get(&self, dir: &Path) -> ViewSettings {
         self.global
             .as_ref()
             .or_else(|| self.folders.get(dir))
+            .or_else(|| dir.ancestors().skip(1).find_map(|up| self.below.get(up)))
             .cloned()
-            .unwrap_or_else(|| self.default.clone())
+            .unwrap_or_else(|| self.for_new_folder())
+    }
+
+    /// The view a folder with none of its own opens in (S16): the one chosen in Settings,
+    /// with the last-used view's sorting and widths, else the last-used view.
+    pub fn for_new_folder(&self) -> ViewSettings {
+        let mut view = self.default.clone();
+        if let Some(chosen) = &self.new_folders {
+            view.mode = chosen.mode;
+            view.icon_zoom = chosen.icon_zoom.min(ICON_SIZES.len() as u8 - 1);
+            view.list_zoom = chosen.list_zoom.min(ROW_SIZES.len() as u8 - 1);
+            view.columns.clone_from(&chosen.columns);
+        }
+        view
+    }
+
+    /// Whether `dir` opens in the view for new folders: no view of its own, none for all
+    /// folders, and none applied from a folder above it. Only these take a folder type from
+    /// what they hold (V21).
+    pub fn is_new(&self, dir: &Path) -> bool {
+        self.global.is_none()
+            && !self.folders.contains_key(dir)
+            && !dir
+                .ancestors()
+                .skip(1)
+                .any(|up| self.below.contains_key(up))
     }
 
     /// Whether `dir` has settings of its own (not global mode's, not the default).
@@ -890,6 +1173,60 @@ impl ViewStore {
 
     pub fn is_global(&self) -> bool {
         self.global.is_some()
+    }
+
+    /// S15: give `dir` and every folder below it `settings`, as Dolphin's "Apply to all
+    /// sub-folders": those with a view of their own get it, and the rest take it from `dir`
+    /// (not the view for new folders). How many folders below with their own view changed.
+    /// Nothing in global mode.
+    pub fn apply_below(&mut self, dir: &Path, settings: &ViewSettings) -> usize {
+        if self.global.is_some() {
+            return 0;
+        }
+        let mut below = 0;
+        for (path, own) in &mut self.folders {
+            if path != dir && path.starts_with(dir) && own != settings {
+                *own = settings.clone();
+                below += 1;
+            }
+        }
+        // This one covers whatever was applied further down.
+        self.below.retain(|path, _| !path.starts_with(dir));
+        self.below.insert(dir.to_path_buf(), settings.clone());
+        self.set(dir, settings.clone());
+        below
+    }
+
+    /// How many folders have a view of their own.
+    pub fn folder_count(&self) -> usize {
+        self.folders.len()
+    }
+
+    /// S15: forget every folder's own view, and what was applied below folders; they take
+    /// the view for new folders (or the global one) again. What was forgotten, for
+    /// [`Self::restore_folders`].
+    pub fn forget_folders(&mut self) -> Forgotten {
+        Forgotten {
+            folders: std::mem::take(&mut self.folders),
+            below: std::mem::take(&mut self.below),
+        }
+    }
+
+    /// Undo [`Self::forget_folders`]; a folder given a view since keeps the newer one.
+    pub fn restore_folders(&mut self, forgotten: Forgotten) {
+        for (path, settings) in forgotten.folders {
+            self.folders.entry(path).or_insert(settings);
+        }
+        for (path, settings) in forgotten.below {
+            self.below.entry(path).or_insert(settings);
+        }
+    }
+
+    /// Global mode on or off; turning it on starts from `current`.
+    pub fn set_global(&mut self, on: bool, current: ViewSettings) {
+        if on != self.global.is_some() {
+            self.toggle_global(current);
+        }
     }
 
     pub fn toggle_global(&mut self, current: ViewSettings) {
@@ -946,6 +1283,73 @@ pub(crate) fn unescape(bytes: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// V21: a folder type sets the view, the columns and the sort, and is recognised again.
+    #[test]
+    fn folder_types_set_view_columns_and_sort() {
+        let mut view = ViewSettings {
+            icon_zoom: 4,
+            ..ViewSettings::default()
+        };
+        assert_eq!(FolderType::of(&view), Some(FolderType::General));
+        FolderType::Pictures.apply(&mut view);
+        assert_eq!(view.mode, ViewMode::Icons);
+        assert_eq!(view.sort.key, SortKey::Column(Column::DateTaken));
+        assert_eq!(view.columns[0], Column::DateTaken);
+        assert_eq!(view.icon_zoom, 4, "zoom stays");
+        assert_eq!(FolderType::of(&view), Some(FolderType::Pictures));
+        FolderType::Music.apply(&mut view);
+        assert_eq!(view.mode, ViewMode::List);
+        assert_eq!(view.sort.key, SortKey::Column(Column::Track));
+        assert!(
+            view.columns
+                .starts_with(&[Column::Track, Column::Title, Column::Artist])
+        );
+        FolderType::Videos.apply(&mut view);
+        assert!(view.columns.contains(&Column::Length));
+        view.columns.push(Column::Owner);
+        assert_eq!(FolderType::of(&view), None, "changed after: no type");
+        for t in FolderType::ALL {
+            assert_eq!(FolderType::from_token(t.token()), Some(t));
+        }
+        assert_eq!(Column::from_token("track"), Some(Column::Track));
+        assert!(Column::Track.is_media());
+    }
+
+    /// V21: more than half the files, and at least three, decide the type.
+    #[test]
+    fn folders_that_are_mostly_one_kind_are_recognised() {
+        use FolderType::{Music, Pictures, Videos};
+        assert_eq!(FolderType::detect([Some(Pictures); 3]), Some(Pictures));
+        assert_eq!(FolderType::detect([Some(Pictures); 2]), None, "too few");
+        // An album with its cover.
+        let album = [Some(Music), Some(Music), Some(Music), Some(Pictures)];
+        assert_eq!(FolderType::detect(album), Some(Music));
+        assert_eq!(
+            FolderType::detect([Some(Videos), Some(Videos), None, None]),
+            None,
+            "half"
+        );
+        assert_eq!(
+            FolderType::detect([Some(Videos), Some(Videos), Some(Music), None, Some(Videos)]),
+            Some(Videos)
+        );
+        assert_eq!(FolderType::detect([None; 5]), None);
+        assert!(FolderType::is_sidecar("IMG_0001.XMP"));
+        assert!(!FolderType::is_sidecar("IMG_0001.jpg"));
+    }
+
+    /// V21: only folders that open in the view for new folders are recognised.
+    #[test]
+    fn only_folders_without_a_view_are_new() {
+        let mut store = ViewStore::default();
+        assert!(store.is_new(Path::new("/m/a")));
+        store.set(Path::new("/m/a"), ViewSettings::default());
+        assert!(!store.is_new(Path::new("/m/a")));
+        assert!(store.is_new(Path::new("/m/b")));
+        store.apply_below(Path::new("/m"), &ViewSettings::default());
+        assert!(!store.is_new(Path::new("/m/b/c")), "covered from above");
+    }
     use std::time::{Duration, SystemTime};
 
     #[test]
@@ -1241,6 +1645,143 @@ mod tests {
         store.toggle_global(global);
         assert_eq!(store.get(a).mode, ViewMode::Icons);
         assert_eq!(store.get(b), ViewSettings::default());
+    }
+
+    /// S15: apply below a folder, forget all, undo the forgetting; global mode keeps them.
+    #[test]
+    fn folder_views_apply_below_and_are_forgotten_and_restored() {
+        let mut store = ViewStore::default();
+        let (top, child, deep, other) = (
+            Path::new("/p"),
+            Path::new("/p/a"),
+            Path::new("/p/a/b"),
+            Path::new("/q"),
+        );
+        let icons = ViewSettings {
+            mode: ViewMode::Icons,
+            ..Default::default()
+        };
+        let list = ViewSettings::default();
+        for dir in [child, deep, other] {
+            store.set(dir, list.clone());
+        }
+        assert_eq!(store.apply_below(top, &icons), 2);
+        for dir in [top, child, deep] {
+            assert_eq!(store.get(dir).mode, ViewMode::Icons, "{}", dir.display());
+        }
+        assert_eq!(store.get(other).mode, ViewMode::List);
+        assert_eq!(store.folder_count(), 4);
+        // Global mode leaves them as they are, and applies nothing below.
+        store.set_global(true, list.clone());
+        assert_eq!(store.apply_below(top, &list), 0);
+        store.set_global(false, list.clone());
+        assert_eq!(store.get(deep).mode, ViewMode::Icons);
+        // Forget, then a folder gets a view of its own, then Undo: the newer one stays.
+        let forgotten = store.forget_folders();
+        assert_eq!((forgotten.len(), store.folder_count()), (4, 0));
+        assert!(!store.has_own(child));
+        store.set(child, list.clone());
+        store.restore_folders(forgotten);
+        assert_eq!(store.folder_count(), 4);
+        assert_eq!(store.get(child).mode, ViewMode::List);
+        assert_eq!(store.get(deep).mode, ViewMode::Icons);
+    }
+
+    /// S17: a column dropped on another goes there, as the header's drag does; one not shown
+    /// yet is added there.
+    #[test]
+    fn columns_are_placed_where_they_are_dropped() {
+        use Column::{Created, Kind, Modified, Size};
+        let mut columns = vec![Modified, Size, Kind];
+        assert!(place_column(&mut columns, Modified, Kind), "down: after it");
+        assert_eq!(columns, [Size, Kind, Modified]);
+        assert!(place_column(&mut columns, Modified, Size), "up: before it");
+        assert_eq!(columns, [Modified, Size, Kind]);
+        assert!(
+            place_column(&mut columns, Created, Size),
+            "a new one goes before it"
+        );
+        assert_eq!(columns, [Modified, Created, Size, Kind]);
+        assert!(!place_column(&mut columns, Size, Size));
+        assert!(
+            !place_column(&mut columns, Size, Column::Owner),
+            "not onto a hidden one"
+        );
+        assert_eq!(columns, [Modified, Created, Size, Kind]);
+        // The header's own drag never adds one.
+        let mut view = ViewSettings::default();
+        view.move_column(Created, Size);
+        assert_eq!(view.columns, [Modified, Size, Kind]);
+        view.move_column(Kind, Modified);
+        assert_eq!(view.columns, [Kind, Modified, Size]);
+        // What the header menu offers: no media columns (their submenu), Trash's own only there.
+        let offered = Column::choosable(false);
+        assert!(offered.contains(&Created) && !offered.contains(&Column::Dimensions));
+        assert!(!offered.contains(&Column::Deleted));
+        assert!(Column::choosable(true).contains(&Column::Deleted));
+    }
+
+    /// S16: folders with no view of their own open in the one chosen for new folders, and
+    /// folders with their own, or below one given "Apply to all sub-folders", keep theirs.
+    #[test]
+    fn new_folders_open_in_the_chosen_view_and_others_keep_theirs() {
+        let mut store = ViewStore::default();
+        let (own, fresh, top, under) = (
+            Path::new("/own"),
+            Path::new("/fresh"),
+            Path::new("/top"),
+            Path::new("/top/x/y"),
+        );
+        let columns = ViewSettings {
+            mode: ViewMode::Columns,
+            list_zoom: 3,
+            ..Default::default()
+        };
+        store.set(own, columns.clone());
+        // Unchosen: the last-used view, as before.
+        assert_eq!(store.get(fresh), columns);
+        store.new_folders = Some(NewFolderView {
+            mode: ViewMode::Icons,
+            icon_zoom: 4,
+            list_zoom: 1,
+            columns: vec![Column::Size, Column::Created],
+        });
+        let opened = store.get(fresh);
+        assert_eq!(
+            (opened.mode, opened.icon_size(), opened.list_zoom),
+            (ViewMode::Icons, 128., 1)
+        );
+        assert_eq!(opened.columns, [Column::Size, Column::Created]);
+        assert!(
+            !store.has_own(fresh),
+            "opening a folder gives it no view of its own"
+        );
+        assert_eq!(store.get(own), columns, "a folder's own view is untouched");
+        // A view applied below a folder covers its new sub-folders, not the chosen one.
+        store.apply_below(top, &columns);
+        assert_eq!(store.get(under), columns);
+        // Saved and read back; the chosen view comes from config.toml, so it isn't saved.
+        let mut back = ViewStore::parse(&store.serialize());
+        assert_eq!(back.get(under), columns);
+        assert_eq!(back.new_folders, None);
+        back.new_folders.clone_from(&store.new_folders);
+        assert_eq!(back.get(fresh), store.get(fresh));
+        // Forgetting takes what was applied below too, and Undo brings it back.
+        let forgotten = store.forget_folders();
+        assert_eq!(store.get(under).mode, ViewMode::Icons);
+        assert!(!forgotten.is_empty());
+        store.restore_folders(forgotten);
+        assert_eq!(store.get(under), columns);
+        // An out-of-range zoom from a hand-edited file is clamped.
+        store.new_folders = Some(NewFolderView {
+            icon_zoom: 200,
+            ..NewFolderView::default()
+        });
+        assert_eq!(store.get(fresh).icon_zoom as usize, ICON_SIZES.len() - 1);
+        assert_eq!(
+            ViewMode::from_token("gallery").map(ViewMode::token),
+            Some("gallery")
+        );
     }
 
     #[test]

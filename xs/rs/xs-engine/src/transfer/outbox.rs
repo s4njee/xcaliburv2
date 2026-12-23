@@ -315,12 +315,22 @@ impl<W: Write + Send + 'static> FrameOut<W> {
                         crate::Stream::Stdout => msg_kind::OUT,
                         crate::Stream::Stderr => msg_kind::ERROR,
                     };
-                    let text = message.text.strip_prefix("xs-rs: ").unwrap_or(&message.text).to_string();
+                    let text = message.text.strip_prefix("xs: ").unwrap_or(&message.text).to_string();
                     let wire = xs_wire::Message { kind, code: message.code.unwrap_or(0) as u64, text };
                     let _ = tx.send(frame_type::MSG, wire.encode());
                 }));
             }
         });
+    }
+
+    /// A server whose client asked for error records (XDO-02) sends them on this stream.
+    pub(crate) fn route_records(&self, opts: &crate::protocol::Options) {
+        if opts.am_server && opts.extended & xs_wire::consts::extended::ERROR_RECORDS != 0 {
+            let tx = self.tx();
+            crate::errors::forward(Some(Arc::new(move |record: xs_wire::ErrorRecord| {
+                let _ = tx.send(frame_type::MSG, record.encode());
+            })));
+        }
     }
 
     pub(super) fn send(&mut self, kind: u8, payload: &[u8]) -> io::Result<()> {

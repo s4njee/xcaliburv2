@@ -19,7 +19,7 @@ Every event starts with the same five fields:
 | Field | Meaning |
 |---|---|
 | `type` | `start`, `item`, `progress`, `warning`, `error`, `question` or `done` |
-| `tool` | The tool that wrote it: `xs-rs`, `xc`, `xct`, `xdis` or `xd` |
+| `tool` | The tool that wrote it: `xs`, `xc`, `xct`, `xdis` or `xd` |
 | `version` | That tool's version |
 | `ts` | When, in RFC 3339, UTC, to the millisecond: `2026-12-09T23:56:09.818Z` |
 | `job` | An id that stays the same for the whole run, such as `xc-1a25d3c68da-23f673` |
@@ -56,7 +56,7 @@ The counters, cumulative, at most a few times a second and at each change of pha
 consumer that misses one loses nothing: the next carries the same counters, further on.
 
 ```json
-{"type":"progress","tool":"xs-rs","version":"0.1.0","ts":"2026-12-09T23:52:10.178Z","job":"xs-rs-1a25d38c0c2-23182d","elapsed_ms":1,"files":0,"files_total":0,"bytes":0,"bytes_total":0,"files_seen":0,"wire_bytes":128,"phase":"scanning","deleted":0,"verified":0,"scanning":true,"dry_run":false}
+{"type":"progress","tool":"xs","version":"0.1.0","ts":"2026-12-09T23:52:10.178Z","job":"xs-1a25d38c0c2-23182d","elapsed_ms":1,"files":0,"files_total":0,"bytes":0,"bytes_total":0,"files_seen":0,"wire_bytes":128,"phase":"scanning","deleted":0,"verified":0,"scanning":true,"dry_run":false}
 ```
 
 ### `warning`
@@ -106,15 +106,29 @@ run took. `success` is whether it succeeded. The run's totals follow.
 | `error` | `code` (`coordinator_unavailable`, `unknown_job`, `interrupted` or `job_failed`), `message`, `exit_code` |
 | `done` | `exit_code`, `elapsed_ms`, `success` |
 
-### xs (`xs-rs`)
+### xs
 
 | Event | Fields |
 |---|---|
-| `start` | `direction` (`push` or `pull`), `dry_run` |
+| `start` | `direction` (`push` or `pull`, or `null` when the run ended before it connected), `dry_run`, `local_version` (this build's `--version` line), `remote_version` (the far end's, or `null` for a local copy or a remote too old to send it), `protocol`, and over xsh `transport` |
+| `connection` | `transport` (how it connected); for a copy between two remote hosts, one each with `role` (`source` or `destination`) |
 | `progress` | `elapsed_ms`, `files`, `files_total`, `bytes`, `bytes_total`, `files_seen`, `wire_bytes`, `phase` (`scanning`, `transferring`, `deleting`), `deleted`, `verified`, `scanning`, `dry_run` |
-| `item` | With `-i`, one per regular file sent: `path`, `path_bytes_hex` (the name's exact bytes), `code` (rsync's itemize code, `>f+++++++++`), `size`, `bytes`, `dry_run` |
-| `error` | `code` names rsync's exit code (`partial` 23, `vanished` 24, `io` 11, `protocol` 2, `timeout` 30…), with `exit_code` when there is one; `message` |
-| `done` | `exit_code`, `success`, the `progress` fields with `phase` `complete`, and `transport` (the connection, or `null` for a local copy) |
+| `item` | With `-i`, one per regular file sent: `path`, `path_bytes_hex` (the name's exact bytes), `code` (rsync's itemize code, `>f+++++++++`), `size`, `bytes` (the whole size, a delta's too: the saving shows in `done`'s `wire_bytes`), `dry_run`, `xxh3_128` (the XXH3-128 of the file as written, 32 hex digits as `xxh128sum` prints them; `null` in a dry run or from a remote too old to send it) |
+| `error` | `code` names rsync's exit code (`partial` 23, `vanished` 24, `io` 11, `protocol` 2, `timeout` 30…), `message`, `exit_code` when there is one, `path` (the file, relative to the transfer's root, or `null` for an error about no one file), `path_bytes_hex` (its exact bytes), `side` (`sender` or `receiver`, the end that hit it), `errno` (the system's error number, or `null`) |
+| `done` | `exit_code`, `success`, the `progress` fields (with `phase` always `complete`), and `transport` (the connection, or `null` for a local copy), or for a copy between two remote hosts `transports` (its `source` and `destination`) |
+
+`done` comes last however the run ends: after per-file errors, a failed write, SIGINT, SIGTERM or
+SIGHUP (`exit_code` 20), a lost connection, and a connection that never opened (then `start` has
+`direction` `null`). Only SIGKILL leaves it out. Its `exit_code` is the code the process exits with.
+
+A remote end's failures are events too. A `--progress=json` client asks the server for them
+(protocol extension `ERROR_RECORDS`), and the server then sends each one to the client instead of
+printing it. Digests work the same way (`FILE_DIGESTS`): a push's `xxh3_128` is computed by the remote
+receiver from the file it wrote. Without `--progress=json` the client asks for neither, and a remote's
+errors are printed by the remote, as before.
+
+`--require-same-version` and `--require-version=COMMIT` refuse a remote of another build (`remote_version`)
+before anything is written, with exit code 15.
 
 Before the suite's events, xs-rs wrote `file` and `complete` records with the same counters
 (`docs/json.md` in xsyncv4). xdis reads both, so a host with an older xs-rs still works.

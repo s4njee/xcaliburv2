@@ -79,6 +79,24 @@ impl KdeGlobals {
             .map(String::as_str)
     }
 
+    /// Every key in `group` with its value, sorted by key.
+    pub fn entries(&self, group: &str) -> Vec<(&str, &str)> {
+        let mut entries: Vec<(&str, &str)> = (self.values.iter())
+            .filter(|((g, _), _)| g == group)
+            .map(|((_, k), v)| (k.as_str(), v.as_str()))
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    /// Every group that has a key, sorted.
+    pub fn groups(&self) -> Vec<&str> {
+        let mut groups: Vec<&str> = self.values.keys().map(|(g, _)| g.as_str()).collect();
+        groups.sort();
+        groups.dedup();
+        groups
+    }
+
     /// Plasma's accent colour: the one picked in System Settings → Colours (`AccentColor`),
     /// else the colour scheme's selection colour, which is what Plasma uses when the accent
     /// comes from the scheme. None outside Plasma.
@@ -113,6 +131,14 @@ impl KdeGlobals {
     pub fn single_click(&self) -> bool {
         self.get("KDE", "SingleClick")
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    }
+
+    /// KFormat's unit dialect for sizes (`[Locale] BinaryUnitDialect`): 0 binary KiB (KFormat's
+    /// default), 1 JEDEC (KB of 1,024 bytes), 2 metric (KB of 1,000); None when not set.
+    pub fn binary_unit_dialect(&self) -> Option<u8> {
+        self.get("Locale", "BinaryUnitDialect")
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|v| *v <= 2)
     }
 
     /// System Settings ▸ Animation speed (`[KDE] AnimationDurationFactor`): 1 by default,
@@ -151,6 +177,15 @@ pub fn parse_colour(value: &str) -> Option<Rgb> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_size_unit_dialect_when_set() {
+        let dialect = |text: &str| KdeGlobals::parse(text).binary_unit_dialect();
+        assert_eq!(dialect("[Locale]\nBinaryUnitDialect=2\n"), Some(2));
+        assert_eq!(dialect("[Locale]\nBinaryUnitDialect=9\n"), None);
+        assert_eq!(dialect("[General]\nBinaryUnitDialect=1\n"), None);
+        assert_eq!(dialect(""), None);
+    }
 
     #[test]
     fn colours_in_every_kconfig_spelling() {

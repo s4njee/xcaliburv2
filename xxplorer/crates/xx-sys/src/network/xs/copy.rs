@@ -1,8 +1,8 @@
-//! Copies onto and off xs mounts run as xs transfers: the `xs-rs` program, over the browse
+//! Copies onto and off xs mounts run as xs transfers: the `xs` program, over the browse
 //! session's ssh connection, rather than the job engine reading through FUSE (an xs mount is
 //! read-only, and a transfer is several times faster than one FUSE read at a time).
 //!
-//! `xs-rs -a --ignore-existing` never replaces anything: a name already at the destination is
+//! `xs -a --ignore-existing` never replaces anything: a name already at the destination is
 //! refused before the copy starts ([`plan`]), and one that turns up meanwhile is left alone.
 
 use std::ffi::{OsStr, OsString};
@@ -128,7 +128,7 @@ fn plan_with(
 }
 
 impl Plan {
-    /// The `xs-rs` command line for the copy.
+    /// The `xs` command line for the copy.
     pub fn command(&self, program: &Path) -> Command {
         let mut command = Command::new(program);
         command
@@ -150,17 +150,25 @@ impl Plan {
     }
 }
 
-/// The `xs-rs` to run here: `$XXPLORER_XS_RS`, else `xs-rs` on the PATH, else where
-/// `xs-rs --install` puts it.
+/// The `xs` to run here: `$XXPLORER_XS_RS`, else `xs-rs` then `xs`, each on the PATH and then
+/// where `xs --install` puts it. `xs-rs` comes first, as in xs's own remote lookup: it is the
+/// Rust engine's name from before MONO-7 (now a link to `xs`), while an `xs` alone may still be
+/// the retired C++ engine.
 pub fn program() -> Option<PathBuf> {
     if let Some(program) = std::env::var_os("XXPLORER_XS_RS").filter(|p| !p.is_empty()) {
         return Some(program.into());
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .map(|dir| dir.join("xs-rs"))
-        .chain(std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/bin/xs-rs")))
-        .find(|candidate| candidate.is_file())
+    let home = std::env::var_os("HOME");
+    ["xs-rs", "xs"].into_iter().find_map(|name| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .chain(
+                home.as_ref()
+                    .map(|home| Path::new(home).join(".local/bin").join(name)),
+            )
+            .find(|candidate| candidate.is_file())
+    })
 }
 
 /// How far a copy is.
@@ -181,7 +189,7 @@ pub struct Copied {
     pub bytes: u64,
 }
 
-/// What xs-rs said, line by line.
+/// What xs said, line by line.
 #[derive(Debug, PartialEq)]
 enum Event {
     Progress(Progress),
@@ -220,7 +228,7 @@ fn parse(line: &str) -> Event {
             value
                 .get("message")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("xs-rs failed")
+                .unwrap_or("xs failed")
                 .to_owned(),
         ),
         Some("done") => Event::Done {
@@ -238,7 +246,7 @@ fn parse(line: &str) -> Event {
     }
 }
 
-/// Runs the copy with the `xs-rs` at `program`, reporting progress as it goes. `Ok(None)`: it
+/// Runs the copy with the `xs` at `program`, reporting progress as it goes. `Ok(None)`: it
 /// was cancelled.
 pub fn run(
     plan: &Plan,
@@ -248,12 +256,12 @@ pub fn run(
 ) -> anyhow::Result<Option<Copied>> {
     let mut child = plan.command(program).spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
-            anyhow::anyhow!("xs-rs isn't installed on this machine")
+            anyhow::anyhow!("xs isn't installed on this machine")
         } else {
-            anyhow::Error::from(error).context("Could not start xs-rs")
+            anyhow::Error::from(error).context("Could not start xs")
         }
     })?;
-    let stderr = child.stderr.take().context("xs-rs has no stderr")?;
+    let stderr = child.stderr.take().context("xs has no stderr")?;
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("xxplorer-xs-copy".into())
@@ -269,7 +277,7 @@ pub fn run(
     let mut done = None;
     loop {
         if cancelled() {
-            // SIGTERM: xs-rs removes its partial files and stops the far end.
+            // SIGTERM: xs removes its partial files and stops the far end.
             if let Ok(pid) = i32::try_from(child.id())
                 && let Some(pid) = rustix::process::Pid::from_raw(pid)
             {
@@ -307,8 +315,12 @@ pub fn run(
                 .last()
                 .or(text.last())
                 .cloned()
-                .unwrap_or_else(|| format!("xs-rs {status}"));
-            let why = why.strip_prefix("xs-rs: ").unwrap_or(&why).to_owned();
+                .unwrap_or_else(|| format!("xs {status}"));
+            let why = why
+                .strip_prefix("xs: ")
+                .or_else(|| why.strip_prefix("xs-rs: "))
+                .unwrap_or(&why)
+                .to_owned();
             anyhow::bail!(
                 "Copying {} {} failed: {why}",
                 match plan.direction {
@@ -339,7 +351,7 @@ mod tests {
     }
 
     fn args(plan: &Plan) -> Vec<String> {
-        plan.command(Path::new("xs-rs"))
+        plan.command(Path::new("xs"))
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
@@ -452,7 +464,7 @@ mod tests {
     fn events_become_progress_and_failures() {
         assert_eq!(
             parse(
-                r#"{"type":"progress","tool":"xs-rs","files":1,"files_total":3,"bytes":10,"bytes_total":30,"scanning":false}"#
+                r#"{"type":"progress","tool":"xs","files":1,"files_total":3,"bytes":10,"bytes_total":30,"scanning":false}"#
             ),
             Event::Progress(Progress {
                 files: 1,
@@ -464,9 +476,9 @@ mod tests {
         );
         assert_eq!(
             parse(
-                r#"{"type":"error","code":"partial","message":"xs-rs: open \"a\": Permission denied"}"#
+                r#"{"type":"error","code":"partial","message":"xs: open \"a\": Permission denied"}"#
             ),
-            Event::Error("xs-rs: open \"a\": Permission denied".into())
+            Event::Error("xs: open \"a\": Permission denied".into())
         );
         assert_eq!(
             parse(

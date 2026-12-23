@@ -1,6 +1,6 @@
 //! `--direct` (F9): file data on sealed TCP connections beside the ssh session.
 //!
-//! fakessh hands the "remote" xs-rs this process's environment, so SSH_CONNECTION here is
+//! fakessh hands the "remote" xs this process's environment, so SSH_CONNECTION here is
 //! what a real sshd would set: the server listens on its third field, 127.0.0.1.
 
 use std::fs;
@@ -10,7 +10,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    PathBuf::from(env!("CARGO_BIN_EXE_xs"))
 }
 
 fn fakessh() -> PathBuf {
@@ -26,7 +26,7 @@ struct Lab {
 impl Lab {
     fn new(tag: &str) -> Lab {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("xs-rs-direct-{tag}-{}-{nanos}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("xs-direct-{tag}-{}-{nanos}", std::process::id()));
         let lab = Lab { src: root.join("src"), dst: root.join("dst"), root };
         fs::create_dir_all(lab.src.join("d/e")).unwrap();
         fs::write(lab.src.join("small"), "small").unwrap();
@@ -47,7 +47,7 @@ impl Lab {
         lab
     }
 
-    /// `xs-rs -a ARGS` from `from` to `to`, either of which may be `fake:PATH`.
+    /// `xs -a ARGS` from `from` to `to`, either of which may be `fake:PATH`.
     fn run(&self, args: &[&str], from: &str, to: &str, ssh_connection: Option<&str>) -> Output {
         let mut command = Command::new(xs_rs());
         command
