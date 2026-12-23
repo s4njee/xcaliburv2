@@ -1205,3 +1205,178 @@ fn a_long_history_is_folded_and_stays_fast() {
     // The scheduler is not slowed by them either.
     assert_eq!(q.run(&["-w", "true"]).status.code(), Some(0));
 }
+
+/// Takes a few hundred MiB, slowly enough to be seen where nothing but a look stops it.
+const HUNGRY: &str = "x=$(head -c 300000000 /dev/zero | tr '\\0' a); sleep 20; echo ${#x}";
+
+#[test]
+fn a_job_runs_under_its_limits_and_its_groups() {
+    let q = Queue::new();
+    q.config("[groups.encode]\nslots = 3\nnice = 7\ntimeout = \"1h\"\npriority = 4\n");
+    let nice = ["--", "sh", "-c", "ps -o nice= -p $$"];
+    let own = q.add(&[&["-g", "encode", "--nice", "9"], &nice[..]].concat());
+    let group = q.add(&[&["-g", "encode"], &nice[..]].concat());
+    let plain = q.add(&nice);
+    q.ok(&["wait"]);
+    assert_eq!(q.log(own).trim(), "9");
+    assert_eq!(q.log(group).trim(), "7");
+    assert_eq!(q.log(plain).trim(), "0");
+    assert_eq!(q.job(group)["priority"], 4);
+    assert!(q.ok(&["show", &own.to_string()]).contains("nice 9"));
+    assert!(q.ok(&[]).contains("encode 3"));
+
+    // An edit applies without a restart; a broken file changes nothing, and `config check` says so.
+    q.config("[groups.encode]\nslots = 3\nnice = 11\n# edited\n");
+    let edited = q.add(&[&["-g", "encode"], &nice[..]].concat());
+    q.until_state(edited, "succeeded");
+    assert_eq!(q.log(edited).trim(), "11");
+    assert!(q.ok(&["config", "check"]).contains("no problems"));
+    q.config("[groups.encode]\nnicee = 11\n");
+    let out = q.run(&["config", "check"]);
+    assert_eq!(out.status.code(), Some(78));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nicee"));
+    // Nothing is queued with settings its owner did not write (or without `[env] exclude`).
+    assert_eq!(q.run(&["add", "--", "true"]).status.code(), Some(78));
+    q.config("");
+
+    for bad in [
+        &["--mem", "lots"][..],
+        &["--cpus", "x"],
+        &["--needs", "disk=1"],
+        &["--cpus", "0", "--cores", "1"],
+        &["--ionice", "realtime"],
+    ] {
+        let out = q.run(&[&["add"], bad, &["--", "true"]].concat());
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_job_over_its_memory_fails_and_says_so() {
+    let q = Queue::new();
+    let id = q.add(&["--mem", "60M", "--retry", "0", "--", "sh", "-c", HUNGRY]);
+    q.until_state(id, "failed");
+    let job = q.job(id);
+    assert_eq!(job["reason"], "out of memory", "{job}");
+    assert!(q.ok(&[]).contains("out of memory"));
+    assert!(q.log(id).contains("its limit, 60M"), "{}", q.log(id));
+}
+
+#[test]
+fn jobs_wait_for_the_resources_they_need() {
+    let q = Queue::new();
+    q.config("[machine]\ncores = 2\nmem = \"4G\"\ngpus = 2\n");
+    q.ok(&["-j", "4"]);
+    let gpus = "echo gpu=$CUDA_VISIBLE_DEVICES; sleep 30";
+    let a = q.add(&["--needs", "cores=1,mem=3G", "--gpus", "1", "-s", gpus]);
+    let b = q.add(&["--gpus", "1", "-s", gpus]);
+    let c = q.add(&["--needs", "mem=2G", "--", "true"]);
+    // Asks for nothing, so nothing is in its way.
+    let d = q.add(&["--", "true"]);
+    q.until_state(a, "running");
+    q.until_state(b, "running");
+    q.until_state(d, "succeeded");
+    q.until("both GPUs in use", || {
+        q.log(a).contains("gpu=0") && q.log(b).contains("gpu=1")
+    });
+    assert_eq!(q.state(c), "queued");
+    let show = q.ok(&["show", &c.to_string()]);
+    assert!(show.contains("2.0 GiB of memory (1.0 GiB free)"), "{show}");
+    q.ok(&["kill", &a.to_string()]);
+    q.until_state(c, "succeeded");
+    // More than the machine has: refused, not queued for ever.
+    let out = q.run(&["add", "--needs", "cores=3", "--", "true"]);
+    assert_eq!(out.status.code(), Some(3));
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(text.contains("3 cores"), "{text}");
+}
+
+#[test]
+fn stats_sum_what_jobs_cost() {
+    let q = Queue::new();
+    let busy = "i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done";
+    let a = q.add(&["-g", "work", "-s", busy]);
+    let b = q.add(&["--", "true"]);
+    q.ok(&["wait"]);
+    let usage = q.job(a)["usage"].clone();
+    assert!(usage["cpu_ms"].as_u64().unwrap() > 50, "{usage}");
+    assert!(usage["mem_peak"].as_u64().unwrap() > 100_000, "{usage}");
+    assert!(q.ok(&["show", &a.to_string()]).contains("of CPU"));
+    let sums: Value = serde_json::from_str(&q.ok(&["stats", "--json"])).unwrap();
+    assert_eq!(sums["work"]["runs"], 1);
+    assert_eq!(sums["work"]["cpu_ms"], usage["cpu_ms"]);
+    assert_eq!(sums["default"]["runs"], 1);
+    let table = q.ok(&["stats", "--by", "command", "--since", "1h"]);
+    assert!(
+        table.starts_with("RUNS") && table.contains("true"),
+        "{table}"
+    );
+    let days: Value = serde_json::from_str(&q.ok(&["stats", "--by", "day", "--json"])).unwrap();
+    let runs: u64 = days
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|d| d["runs"].as_u64().unwrap())
+        .sum();
+    assert_eq!(runs, 2, "{days}");
+    // Removing a job forgets its cost.
+    q.ok(&["remove", &b.to_string()]);
+    let sums: Value = serde_json::from_str(&q.ok(&["stats", "--json"])).unwrap();
+    assert!(sums.get("default").is_none());
+}
+
+/// With real cgroups (QC-3): limits the kernel keeps, a job's stragglers, and its accounting.
+/// CI runs it for a user with a systemd of its own.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a user systemd that delegates cgroups"]
+fn cgroups_limit_and_account_for_a_job() {
+    let runtime = std::env::var("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR");
+    let q = Queue::with(&[("XDG_RUNTIME_DIR", &runtime)]);
+    let limits = "p=/sys/fs/cgroup$(sed s/0::// /proc/self/cgroup); cat $p/memory.max $p/pids.max $p/cpu.max";
+    let id = q.add(&[
+        "--mem",
+        "64M",
+        "--pids-max",
+        "50",
+        "--cpu",
+        "150%",
+        "-s",
+        limits,
+    ]);
+    q.until_state(id, "succeeded");
+    assert_eq!(q.log(id), "67108864\n50\n150000 100000\n");
+
+    let hungry = q.add(&["--mem", "64M", "--", "sh", "-c", HUNGRY]);
+    q.until_state(hungry, "failed");
+    assert_eq!(q.job(hungry)["reason"], "out of memory");
+
+    // A process that left the job's process group and session still ends with it.
+    let pid = q.path("pid");
+    let stray = format!(
+        "setsid sh -c 'echo $$ > {0}.new; mv {0}.new {0}; exec sleep 60' & sleep 60",
+        pid.display()
+    );
+    let id = q.add(&["-s", &stray]);
+    q.until("the stray process", || pid.exists());
+    let pid = std::fs::read_to_string(&pid).unwrap().trim().to_string();
+    q.ok(&["kill", &id.to_string()]);
+    q.until_state(id, "killed");
+    q.until("the stray to end", || {
+        !Path::new(&format!("/proc/{pid}")).exists()
+    });
+
+    let written = q.path("written");
+    let id = q.add(&[
+        "--",
+        "dd",
+        "if=/dev/zero",
+        &format!("of={}", written.display()),
+        "bs=1M",
+        "count=8",
+        "conv=fsync",
+    ]);
+    q.until_state(id, "succeeded");
+    let usage = q.job(id)["usage"].clone();
+    assert!(usage["written"].is_u64(), "{usage}");
+}

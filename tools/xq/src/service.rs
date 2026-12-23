@@ -40,6 +40,8 @@ pub fn service_unit(exe: &str) -> String {
          Environment=XCALIBUR_TOOL=xq\n\
          # Jobs end with the daemon; the next start reports them interrupted (or queues them again).\n\
          KillMode=control-group\n\
+         # Each job gets a cgroup of its own below this unit, for its limits and its accounting.\n\
+         Delegate=yes\n\
          Restart=on-failure\n"
     )
 }

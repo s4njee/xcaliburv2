@@ -67,6 +67,17 @@ _arguments "${_arguments_options[@]}" : \
 '--on-finish=[Run this shell line when it ends, however it ends]:CMD:_default' \
 '*-e+[Set a variable for the job (also passed to a remote host, and kept even if excluded)]:NAME=VALUE:_default' \
 '*--env=[Set a variable for the job (also passed to a remote host, and kept even if excluded)]:NAME=VALUE:_default' \
+'(--cores)--cpus=[Keep it to these logical CPUs\: 0-7,16]:LIST:_default' \
+'--cores=[Give it N whole physical cores that no other job with --cores has]:N:_default' \
+'--nice=[Give way to other programs\: 1 to 19 (below 0 needs the right to it)]:N:_default' \
+'--ionice=[Disk priority\: idle, best-effort or best-effort\:0 to \:7]:CLASS:_default' \
+'--sched=[CPU scheduling\: batch or idle]:POLICY:_default' \
+'--mem=[End it when it uses more memory than this\: 8G]:SIZE:_default' \
+'--cpu=[Most CPU time, in percent of one CPU\: 400% is four CPUs'\'' worth]:PERCENT:_default' \
+'--io-weight=[Its share of the disks against others'\''\: 1 to 10000 (default 100)]:N:_default' \
+'--pids-max=[Most processes at once]:N:_default' \
+'--needs=[Start only when this much is free, and keep it while it runs\: cores=4,mem=8G,gpu=1]:LIST:_default' \
+'--gpus=[Give it N GPUs of its own (CUDA_VISIBLE_DEVICES, ROCR_VISIBLE_DEVICES)]:N:_default' \
 '--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '(--at)--now[Start at once, past its group'\''s slots and pause]' \
@@ -200,6 +211,81 @@ _arguments "${_arguments_options[@]}" : \
 '-h[Print help]' \
 '--help[Print help]' \
 '*::jobs:_default' \
+&& ret=0
+;;
+(stats)
+_arguments "${_arguments_options[@]}" : \
+'--by=[Sum by this]:WHAT:(group command day)' \
+'--since=[Only what ended since\: 2d, 6h, yesterday 18\:00]:WHEN:_default' \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'--json[Print it as JSON]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(config)
+_arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xq__subcmd__config_commands" \
+"*::: :->config" \
+&& ret=0
+
+    case $state in
+    (config)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xq-config-command-$line[1]:"
+        case $line[1] in
+            (check)
+_arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(path)
+_arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(reload)
+_arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
 && ret=0
 ;;
 (remove)
@@ -403,6 +489,9 @@ _xq_commands() {
 'resume:Start jobs again; with JOBS, continue those paused jobs (SIGCONT)' \
 'kill:Stop running jobs (SIGTERM, then SIGKILL after 10s); a queued job is taken out' \
 'restart:Queue finished jobs again, as they were added' \
+'stats:What jobs cost\: runs, wall and CPU time, peak memory, bytes read and written' \
+'config:Check xq.toml, or say where it is' \
+'reload:Have the daemon read xq.toml and hosts.toml again (it notices edits to xq.toml by itself)' \
 'remove:Remove finished or queued jobs, and their output' \
 'clean:Remove succeeded jobs (with --all, every finished one)' \
 'wait:Wait for jobs to finish (all queued and running ones, without JOBS); exit as they did' \
@@ -431,6 +520,24 @@ _xq__subcmd__bump_commands() {
 _xq__subcmd__clean_commands() {
     local commands; commands=()
     _describe -t commands 'xq clean commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__config_commands] )) ||
+_xq__subcmd__config_commands() {
+    local commands; commands=(
+'check:Say what is wrong with xq.toml, if anything' \
+'path:Print where xq.toml is' \
+    )
+    _describe -t commands 'xq config commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__config__subcmd__check_commands] )) ||
+_xq__subcmd__config__subcmd__check_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq config check commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__config__subcmd__path_commands] )) ||
+_xq__subcmd__config__subcmd__path_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq config path commands' commands "$@"
 }
 (( $+functions[_xq__subcmd__daemon_commands] )) ||
 _xq__subcmd__daemon_commands() {
@@ -477,6 +584,11 @@ _xq__subcmd__priority_commands() {
     local commands; commands=()
     _describe -t commands 'xq priority commands' commands "$@"
 }
+(( $+functions[_xq__subcmd__reload_commands] )) ||
+_xq__subcmd__reload_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq reload commands' commands "$@"
+}
 (( $+functions[_xq__subcmd__remove_commands] )) ||
 _xq__subcmd__remove_commands() {
     local commands; commands=()
@@ -519,6 +631,11 @@ _xq__subcmd__show_commands() {
 _xq__subcmd__shutdown_commands() {
     local commands; commands=()
     _describe -t commands 'xq shutdown commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__stats_commands] )) ||
+_xq__subcmd__stats_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq stats commands' commands "$@"
 }
 (( $+functions[_xq__subcmd__wait_commands] )) ||
 _xq__subcmd__wait_commands() {

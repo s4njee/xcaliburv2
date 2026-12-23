@@ -41,11 +41,13 @@ QI-3, QI-6.
 **Left from E6.1:** inputs and outputs for remote jobs (xs-engine), xdis's worker protocol, remote
 recovery.
 
-**Done** (macOS, 2026-12-23): QI-4 but for limits, and LLM-G8, the check of the socket path's length.
+**Done** (macOS, 2026-12-23): QI-4, and LLM-G8, the check of the socket path's length.
 
-**Left from phase 1**, each waiting for the work it needs: completions of job names (QA-2), the
-resources a job used in `xq show` (QA-3, with QC), a group's default timeout (QB-2, with QA-9's
-groups in xq.toml), crash-loop notifications (QE-4, with QD's services), and `--env-pass`
+**Done** (phase 2, 2026-12-23): QC-1 to QC-5, QB-11, QH-6, and groups, the machine and log limits in
+xq.toml (QA-9 but for windows, which come with QB-5). It ran on macOS; the
+Linux parts are tested in CI, with a real user systemd. QC-4 has not run on a machine with GPUs.
+
+**Left from phase 1**, each waiting for the work it needs: completions of job names (QA-2), crash-loop notifications (QE-4, with QD's services), and `--env-pass`
 (QI-2, with QD-9).
 
 ## 2. What it learns from
@@ -221,7 +223,7 @@ later.*
 - AC: when groups compete for the global cap, starts are shared by weight. A group without
   queued jobs lends its share.
 
-**QB-11: Resource requests.** M.
+**QB-11: Resource requests.** M. Done (phase 2).
 *As a user, I want to say what a job needs rather than how many jobs fit.*
 - AC: `--needs cores=4,mem=8G,gpu=1`. The scheduler starts a job when the machine (or a host,
   for `--on`) has that much unreserved, and reserves it while the job runs.
@@ -230,7 +232,7 @@ later.*
 
 ### 4.3 QC: resources
 
-**QC-1: CPU affinity.** M.
+**QC-1: CPU affinity.** M. Done (phase 2).
 *As a user, I want jobs pinned to cores so that four encodes on 16 cores do not trample each other
 or my desktop.*
 - AC: `--cpus 0-7` pins a job to those logical CPUs.
@@ -240,29 +242,31 @@ or my desktop.*
 - AC: `xq show` and the live view show each job's CPUs.
 - Needs: xdis's `cpus.rs` (topology, `choose`, pinning) moved into a common crate (QH-6).
 
-**QC-2: Niceness and I/O priority.** S.
+**QC-2: Niceness and I/O priority.** S. Done (phase 2).
 *As a user, I want background jobs to give way to my interactive work.*
 - AC: `--nice 10`, `--ionice idle|best-effort:7`, `--sched batch|idle`.
 - AC: a group default, for example `nice = 10` for `encode`.
 
-**QC-3: Limits with cgroups.** M.
+**QC-3: Limits with cgroups.** M. Done (phase 2).
 *As a user, I want `--mem 8G` and `--cpu 400%` so that a runaway job cannot take the machine down.*
 - AC: each job runs in a cgroup of its own under the daemon's. Use systemd's delegation when the
   daemon runs as `xq.service`, or a transient scope (`systemd-run --user --scope`) otherwise.
-- AC: `--mem` (MemoryMax, with MemoryHigh a little lower), `--cpu` (CPUQuota), `--io-weight`,
+- AC: `--mem` (MemoryMax, and no swap. Without MemoryHigh: over it the kernel slows a job to a
+  crawl instead of ending it), `--cpu` (CPUQuota), `--io-weight`,
   `--pids-max`.
 - AC: an OOM kill is reported as `failed (out of memory)`.
 - AC: killing a job kills its whole cgroup, so a double-forked child cannot escape, as one can from
   a process group today.
-- AC: without cgroups (macOS, no systemd), the same options fall back to `setrlimit` where one
-  exists and say what they cannot do.
+- AC: without cgroups (macOS, no systemd), the same options fall back and say what they cannot do.
+  Done without `setrlimit`: its limits are per process or per user, not per job. The daemon looks
+  at the job's memory instead.
 
-**QC-4: GPUs.** S.
+**QC-4: GPUs.** S. Done (phase 2), not yet tried on a machine with GPUs.
 *As a user, I want GPU jobs to share the GPUs instead of all landing on GPU 0.*
-- AC: hosts.toml lists a host's GPUs. `--gpus 1` reserves one and sets `CUDA_VISIBLE_DEVICES` (or
+- AC: hosts.toml lists a host's GPUs (`gpus` in `[host.xq]`; `[machine]` in xq.toml here). `--gpus 1` reserves one and sets `CUDA_VISIBLE_DEVICES` (or
   ROCm's equivalent) for the job.
 
-**QC-5: Accounting.** S.
+**QC-5: Accounting.** S. Done (phase 2).
 *As a user, I want to know what a job cost.*
 - AC: CPU time, peak memory, bytes read and written, and wall time for every job, from its cgroup
   or `wait4`'s rusage.
@@ -523,7 +527,7 @@ xq jobs and xdis workers on apollo use the same cores, and neither knows about t
 - AC: priorities decide who yields. An urgent xq job can make an xdis run give back cores until it
   ends. This is the fairness that xdis plan §9 asks for, without merging the two.
 
-**QH-6: Shared crates.** S. *(suite)*
+**QH-6: Shared crates.** S. *(suite)* Done: `x_hosts::{cpus,stats,telemetry}`.
 - AC: xdis's `cpus.rs` (topology by L3 cache, `choose`, pinning) moves to a common crate
   (`crates/common/x-cpus`), for QC-1 and xtop.
 - AC: the worker's `HostStats` sampler moves to a common crate, so xq's `top`, xtop's `--host`
@@ -548,13 +552,13 @@ xq jobs and xdis workers on apollo use the same cores, and neither knows about t
 - AC: the daemon checks the peer's uid (`SO_PEERCRED` or `getpeereid`) and refuses other users,
   even if the socket's permissions are wrong.
 
-**QI-4: macOS.** M. Done, but for limits, which come with QC-3.
+**QI-4: macOS.** M. Done.
 - AC: `xq service install` writes a launchd agent with socket activation (`launch_activate_socket`).
 - AC: recovery checks pids with `proc_pidinfo` instead of `/proc`.
 - AC: jobs are stopped when the daemon dies through a kqueue watcher in a small supervisor,
   because macOS has no `PR_SET_PDEATHSIG`. Done with a pipe instead of kqueue: it closes however
   the daemon ends, and also tells the supervisor which jobs run.
-- AC: limits fall back to `setrlimit`. The tests run on macOS in CI.
+- AC: limits fall back as QC-3 says. The tests run on macOS in CI.
 
 **QI-5: Protocol versioning.** S.
 - AC: the client and daemon exchange versions. A client newer than the daemon asks it to restart

@@ -1,11 +1,217 @@
-//! What xq needs from the system about its jobs' processes: when one started (to tell it from a
-//! later process with the same pid), signals to a whole group, and an end for the jobs of a
-//! daemon that died.
+//! What xq needs from the system about its jobs' processes: how they start (CPUs, priorities), when
+//! one started (to tell it from a later process with the same pid), signals to a whole group, what
+//! a job used, and an end for the jobs of a daemon that died.
 //!
 //! On Linux a job asks the kernel to be told when the daemon goes (`PR_SET_PDEATHSIG`). macOS has
 //! nothing like it, so there the daemon keeps a small [`Guard`] process.
 
+use std::io;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Command, ExitStatus};
 use std::time::Duration;
+
+use crate::spec::{Limits, Usage};
+
+/// From <sys/resource.h>; the libc crate does not have it.
+#[cfg(target_os = "macos")]
+mod iopolicy {
+    use libc::c_int;
+    pub const IOPOL_TYPE_DISK: c_int = 0;
+    pub const IOPOL_SCOPE_PROCESS: c_int = 0;
+    pub const IOPOL_THROTTLE: c_int = 3;
+    unsafe extern "C" {
+        pub fn setiopolicy_np(iotype: c_int, scope: c_int, policy: c_int) -> c_int;
+    }
+}
+#[cfg(target_os = "macos")]
+use iopolicy::{IOPOL_SCOPE_PROCESS, IOPOL_THROTTLE, IOPOL_TYPE_DISK, setiopolicy_np};
+
+/// Makes `command` start a session of its own, with these limits, in the cgroup `procs` belongs to.
+/// Returns what this system cannot do.
+pub(crate) fn prepare(
+    command: &mut Command,
+    limits: &Limits,
+    cpus: &[usize],
+    procs: Option<std::fs::File>,
+) -> Vec<&'static str> {
+    let mut unable = Vec::new();
+    let nice = limits.nice;
+    let io_class = limits.io_class();
+    #[cfg(target_os = "linux")]
+    let (cpu_set, policy) = {
+        // SAFETY: a CPU set is plain bits, and zero is the empty one. CPU_SET checks the range.
+        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        for &cpu in cpus {
+            unsafe { libc::CPU_SET(cpu, &mut set) };
+        }
+        let policy = match limits.sched.as_deref() {
+            Some("batch") => Some(libc::SCHED_BATCH),
+            Some("idle") => Some(libc::SCHED_IDLE),
+            _ => None,
+        };
+        ((!cpus.is_empty()).then_some(set), policy)
+    };
+    #[cfg(not(target_os = "linux"))]
+    {
+        if !cpus.is_empty() || limits.cores.is_some() {
+            unable.push("pin it to CPUs");
+        }
+        if limits.sched.is_some() {
+            unable.push("set --sched");
+        }
+        if io_class.is_some_and(|(class, _)| class != 3) {
+            unable.push("set --ionice best-effort (only idle)");
+        }
+    }
+    // SAFETY: only async-signal-safe calls between fork and exec; everything they use is ready.
+    unsafe {
+        command.pre_exec(move || {
+            use std::os::fd::AsRawFd;
+            let check = |rc: libc::c_int| {
+                if rc == -1 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            };
+            libc::setsid();
+            if let Some(procs) = &procs {
+                check(libc::write(procs.as_raw_fd(), c"0".as_ptr().cast(), 1) as libc::c_int)?;
+            }
+            #[cfg(target_os = "linux")]
+            {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0);
+                if let Some(set) = &cpu_set {
+                    let size = std::mem::size_of::<libc::cpu_set_t>();
+                    check(libc::sched_setaffinity(0, size, set))?;
+                }
+                if let Some(policy) = policy {
+                    let param: libc::sched_param = std::mem::zeroed();
+                    check(libc::sched_setscheduler(0, policy, &param))?;
+                }
+                if let Some((class, level)) = io_class {
+                    // ioprio_set(IOPRIO_WHO_PROCESS, this process, class and level).
+                    let value = (class << 13) | level;
+                    check(libc::syscall(libc::SYS_ioprio_set, 1, 0, value) as libc::c_int)?;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if io_class.is_some_and(|(class, _)| class == 3) {
+                check(setiopolicy_np(
+                    IOPOL_TYPE_DISK,
+                    IOPOL_SCOPE_PROCESS,
+                    IOPOL_THROTTLE,
+                ))?;
+            }
+            if let Some(nice) = nice {
+                check(libc::setpriority(libc::PRIO_PROCESS, 0, nice))?;
+            }
+            Ok(())
+        });
+    }
+    unable.dedup();
+    unable
+}
+
+/// Waits for child `pid` to end; how it did, and what it and the children it waited for used.
+pub(crate) fn wait(pid: i32) -> io::Result<(ExitStatus, Usage)> {
+    // SAFETY: wait4 fills `status` and `used`, which are plain data.
+    unsafe {
+        let mut status = 0;
+        let mut used: libc::rusage = std::mem::zeroed();
+        while libc::wait4(pid, &mut status, 0, &mut used) == -1 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        let ms = |t: libc::timeval| t.tv_sec as u64 * 1000 + t.tv_usec as u64 / 1000;
+        // Linux counts in KiB, macOS in bytes. Only Linux counts blocks of its disks.
+        let linux = cfg!(target_os = "linux");
+        let blocks = |n: libc::c_long| linux.then_some(n as u64 * 512);
+        let usage = Usage {
+            cpu_ms: ms(used.ru_utime) + ms(used.ru_stime),
+            mem_peak: used.ru_maxrss as u64 * if linux { 1024 } else { 1 },
+            read: blocks(used.ru_inblock),
+            written: blocks(used.ru_oublock),
+        };
+        Ok((ExitStatus::from_raw(status), usage))
+    }
+}
+
+/// The CPU time (ms) and memory (bytes) of the processes now in group `pgid`: for jobs without a
+/// cgroup.
+#[cfg(target_os = "linux")]
+pub(crate) fn group_use(pgid: i32) -> (u64, u64) {
+    // SAFETY: plain system calls.
+    let (tick, page) = unsafe {
+        (
+            libc::sysconf(libc::_SC_CLK_TCK),
+            libc::sysconf(libc::_SC_PAGESIZE),
+        )
+    };
+    let (mut cpu, mut memory) = (0, 0);
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        if !entry.file_name().as_encoded_bytes()[0].is_ascii_digit() {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // After the name: state ppid pgrp … utime (12th) stime … rss (22nd).
+        let rest = stat.rsplit_once(") ").map_or("", |(_, rest)| rest);
+        let words: Vec<&str> = rest.split(' ').collect();
+        let number = |i: usize| {
+            words
+                .get(i)
+                .and_then(|w| w.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        if number(2) == pgid as u64 {
+            cpu += (number(11) + number(12)) * 1000 / tick.max(1) as u64;
+            memory += number(21) * page.max(0) as u64;
+        }
+    }
+    (cpu, memory)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn group_use(pgid: i32) -> (u64, u64) {
+    const PROC_PGRP_ONLY: u32 = 2;
+    #[repr(C)]
+    #[derive(Default)]
+    struct Timebase {
+        numer: u32,
+        denom: u32,
+    }
+    unsafe extern "C" {
+        fn mach_timebase_info(info: *mut Timebase) -> libc::c_int;
+    }
+    let mut pids = [0i32; 4096];
+    let (mut cpu, mut memory) = (0u64, 0);
+    // SAFETY: each call writes at most the size it is given into plain data.
+    unsafe {
+        let mut base = Timebase::default();
+        mach_timebase_info(&mut base);
+        let size = std::mem::size_of_val(&pids) as libc::c_int;
+        let n = libc::proc_listpids(PROC_PGRP_ONLY, pgid as u32, pids.as_mut_ptr().cast(), size);
+        let count = (n.max(0) as usize / std::mem::size_of::<i32>()).min(pids.len());
+        for &pid in pids[..count].iter().filter(|pid| **pid > 0) {
+            let mut info: libc::rusage_info_v2 = std::mem::zeroed();
+            if libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&raw mut info).cast()) == 0 {
+                cpu += info.ri_user_time + info.ri_system_time;
+                memory += info.ri_phys_footprint;
+            }
+        }
+        let ns = cpu as u128 * base.numer as u128 / base.denom.max(1) as u128;
+        ((ns / 1_000_000) as u64, memory)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn group_use(_pgid: i32) -> (u64, u64) {
+    (0, 0)
+}
 
 /// When process `pid` started, in units only this function's results share: `/proc/PID/stat`'s
 /// field 22 on Linux, microseconds since 1970 on macOS. `None` when there is no such process.
@@ -150,6 +356,41 @@ fn guard(reader: std::io::PipeReader, grace: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_and_a_child_are_measured() {
+        let mut command = Command::new("/bin/sh");
+        // Half a second of work, then a wait.
+        command.args([
+            "-c",
+            "i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; sleep 30",
+        ]);
+        let limits = Limits {
+            nice: Some(5),
+            ionice: Some("idle".into()),
+            ..Limits::default()
+        };
+        assert!(prepare(&mut command, &limits, &[], None).is_empty());
+        // `wait` below reaps it.
+        #[allow(clippy::zombie_processes)]
+        let child = command.spawn().unwrap();
+        let pid = child.id() as i32;
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while group_use(pid).0 < 20 {
+            assert!(std::time::Instant::now() < deadline, "{:?}", group_use(pid));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(group_use(pid).1 > 100_000);
+        // SAFETY: a plain system call.
+        assert_eq!(
+            unsafe { libc::getpriority(libc::PRIO_PROCESS, pid as _) },
+            5
+        );
+        signal_group(pid, libc::SIGKILL);
+        let (status, usage) = wait(pid).unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        assert!(usage.cpu_ms >= 10 && usage.mem_peak > 100_000, "{usage:?}");
+    }
 
     #[test]
     fn a_start_time_tells_a_process_from_a_later_one_with_its_pid() {

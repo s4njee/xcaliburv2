@@ -1,8 +1,19 @@
-//! `~/.config/xcalibur/xq.toml`: hooks for every job, notification rules, and variables kept out
-//! of the ledger. The daemon reads it each time it needs it, so an edit applies to the next job
-//! that ends or starts, with no restart.
+//! `~/.config/xcalibur/xq.toml`: groups and their defaults, what the machine has for jobs, hooks
+//! for every job, notification rules, and variables kept out of the ledger. The daemon looks at it
+//! each time it needs it, so an edit applies to the next job that ends or starts, with no restart.
 //!
 //! ```toml
+//! [groups.encode]
+//! slots = 2
+//! nice = 10
+//! timeout = "6h"
+//!
+//! [machine]
+//! reserve = 2
+//!
+//! [log]
+//! max = "64M"
+//!
 //! [hooks]
 //! on_failure = "echo \"$XQ_ID failed\" >> ~/xq-failures.log"
 //!
@@ -14,11 +25,13 @@
 //! exclude = ["*TOKEN*", "AWS_*"]
 //! ```
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use crate::ledger::Hooks;
+use crate::ledger::{Hooks, Job};
+use crate::spec::{self, Limits};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -26,6 +39,104 @@ pub struct Config {
     pub hooks: Hooks,
     pub notify: Notify,
     pub env: EnvRules,
+    pub groups: BTreeMap<String, GroupConfig>,
+    pub machine: MachineConfig,
+    pub log: LogConfig,
+}
+
+/// A group's slots, and what its jobs get unless they say otherwise.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct GroupConfig {
+    pub slots: Option<u32>,
+    /// For jobs added without one.
+    pub priority: Option<i64>,
+    /// For jobs without a `--timeout`.
+    pub timeout: Option<String>,
+    #[serde(flatten)]
+    pub limits: Limits,
+    /// What nothing above took: spelling mistakes.
+    #[serde(flatten)]
+    pub rest: BTreeMap<String, toml::Value>,
+}
+
+impl GroupConfig {
+    pub fn timeout_ms(&self) -> Option<i64> {
+        duration_ms(self.timeout.as_deref()?)
+    }
+}
+
+/// What this machine has for jobs that ask (`--cores`, `--needs`): found by itself, but for GPUs.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MachineConfig {
+    pub cores: Option<u32>,
+    pub mem: Option<String>,
+    pub gpus: Option<u32>,
+    /// Cores that `--cores` and `--needs` leave alone, for the desktop.
+    pub reserve: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LogConfig {
+    /// The output kept for each job (`XCAL_XQ_LOG_MAX` goes before it).
+    pub max: Option<String>,
+}
+
+impl Config {
+    /// The limits a job runs with: its own, then its group's.
+    pub fn limits(&self, job: &Job) -> Limits {
+        match self.groups.get(&job.group) {
+            Some(group) => job.spec.limits.or(&group.limits),
+            None => job.spec.limits.clone(),
+        }
+    }
+
+    pub fn timeout_ms(&self, job: &Job) -> Option<i64> {
+        job.timeout_ms
+            .or_else(|| self.groups.get(&job.group)?.timeout_ms())
+            .filter(|t| *t > 0)
+    }
+
+    /// What a value says that its type allows but xq does not.
+    pub fn check(&self) -> Result<(), String> {
+        for (name, group) in &self.groups {
+            let at = |e: String| format!("[groups.{name}] {e}");
+            if name.is_empty() || name.contains(char::is_whitespace) {
+                return Err(format!("[groups.{name:?}]: not a group's name"));
+            }
+            if let Some(key) = group.rest.keys().next() {
+                return Err(at(format!("{key}: not a setting of a group")));
+            }
+            group.limits.check().map_err(at)?;
+            if group.slots == Some(0) {
+                return Err(at("slots 0: give at least 1".into()));
+            }
+            if let Some(text) = &group.timeout
+                && group.timeout_ms().is_none_or(|t| t <= 0)
+            {
+                return Err(at(format!("timeout {text}: give a duration, as 2h")));
+            }
+        }
+        for (name, text) in [
+            ("[machine] mem", &self.machine.mem),
+            ("[log] max", &self.log.max),
+        ] {
+            if let Some(text) = text
+                && spec::size(text).is_none_or(|n| n == 0)
+            {
+                return Err(format!("{name} {text}: give a size, as 64M"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn duration_ms(text: &str) -> Option<i64> {
+    x_time::parse_duration(text)
+        .ok()
+        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -82,10 +193,22 @@ pub fn load() -> Result<Config, String> {
         return Ok(Config::default());
     };
     match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Ok(text) => parse(&text).map_err(|e| format!("{}: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+fn parse(text: &str) -> Result<Config, String> {
+    let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+    config.check()?;
+    Ok(config)
+}
+
+/// Tells one version of the file from the next: when it changed, and its size.
+pub fn stamp() -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(path()?).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 /// [`load`], with a broken file reported on the daemon's stderr and left out.
@@ -153,5 +276,35 @@ mod tests {
         assert_eq!(config.notify.when, ["failed"]);
         assert!(sensitive("GITHUB_TOKEN", &config) && !sensitive("PATH", &config));
         assert!(toml::from_str::<Config>("[hookz]\n").is_err());
+    }
+
+    #[test]
+    fn a_groups_defaults_are_read_and_checked() {
+        let config = parse(
+            "[groups.encode]\nslots = 2\ncores_per_job = 4\nnice = 10\ntimeout = \"2h\"\n\
+             [machine]\nreserve = 2\ngpus = 1\n[log]\nmax = \"64M\"\n",
+        )
+        .unwrap();
+        let mut job = Job {
+            group: "encode".into(),
+            ..Job::default()
+        };
+        assert_eq!(config.limits(&job).cores, Some(4));
+        assert_eq!(config.timeout_ms(&job), Some(7_200_000));
+        job.spec.limits.nice = Some(0);
+        job.timeout_ms = Some(5);
+        assert_eq!(config.limits(&job).nice, Some(0));
+        assert_eq!(config.timeout_ms(&job), Some(5));
+        job.group = "other".into();
+        assert_eq!(config.limits(&job).cores, None);
+        for bad in [
+            "[groups.a]\nslots = 0\n",
+            "[groups.a]\nmem = \"much\"\n",
+            "[groups.a]\ntimeout = \"soon\"\n",
+            "[groups.a]\nslotz = 1\n",
+            "[log]\nmax = \"x\"\n",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 }

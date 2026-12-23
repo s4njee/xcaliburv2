@@ -13,33 +13,13 @@ use std::path::{Path, PathBuf};
 /// with K, M or G).
 pub const DEFAULT_MAX: u64 = 16 << 20;
 
-pub fn max() -> u64 {
+/// `configured`: xq.toml's `[log] max`, which the variable goes before.
+pub fn max(configured: Option<&str>) -> u64 {
     x_config::var_string("xq", "log_max", &[])
-        .and_then(|text| parse_size(&text))
+        .and_then(|text| crate::spec::size(&text))
+        .or_else(|| crate::spec::size(configured?))
         .unwrap_or(DEFAULT_MAX)
         .max(2)
-}
-
-fn parse_size(text: &str) -> Option<u64> {
-    let text = text.trim();
-    let (digits, unit) = match text.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
-        Some((at, _)) => text.split_at(at),
-        None => (text, ""),
-    };
-    let n: u64 = digits.parse().ok()?;
-    let shift = match unit
-        .trim()
-        .to_ascii_uppercase()
-        .trim_end_matches("IB")
-        .trim_end_matches('B')
-    {
-        "" => 0,
-        "K" => 10,
-        "M" => 20,
-        "G" => 30,
-        _ => return None,
-    };
-    n.checked_mul(1 << shift)
 }
 
 pub fn older(path: &Path) -> PathBuf {
@@ -269,17 +249,5 @@ mod tests {
         log.write(b"two and more\n").unwrap();
         assert_eq!(follow.more().unwrap(), b"two and more\n");
         assert!(follow.more().unwrap().is_empty());
-    }
-
-    #[test]
-    fn tails_and_sizes() {
-        assert_eq!(tail(b"a\nb\nc\n", 2), b"b\nc\n");
-        assert_eq!(tail(b"a\nb\nc", 2), b"b\nc");
-        assert_eq!(tail(b"a\nb\n", 5), b"a\nb\n");
-        assert_eq!(tail(b"a\nb\n", 0), b"");
-        assert_eq!(parse_size("4M"), Some(4 << 20));
-        assert_eq!(parse_size("512 KiB"), Some(512 << 10));
-        assert_eq!(parse_size("100"), Some(100));
-        assert_eq!(parse_size("3X"), None);
     }
 }
