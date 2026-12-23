@@ -146,7 +146,7 @@ fn names(entry: &str) -> Vec<String> {
     named(entry.lines().next().unwrap_or_default())
         .split([' ', ',', ';', '/', '['])
         .map(|part| part.split(|c| !word(c)).next().unwrap_or_default().to_string())
-        .filter(|part| part.starts_with('-') && part.trim_start_matches('-') != "")
+        .filter(|part| part.starts_with('-') && !part.trim_start_matches('-').is_empty())
         .collect()
 }
 
