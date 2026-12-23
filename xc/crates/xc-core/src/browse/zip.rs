@@ -129,10 +129,7 @@ fn locate<R: Read + Seek>(input: &mut R, length: u64) -> Result<Directory> {
                 .find(|&at| le32(&tail, at) == END)
         })
         .ok_or_else(|| {
-            Error::new(
-                ErrorKind::NotAnArchive,
-                "no ZIP end of central directory record",
-            )
+            Error::truncated("truncated ZIP archive: no end of central directory record")
         })?;
     let end_at = tail_start + at as u64;
     let comment_len = (le16(&tail, at + 20) as usize).min(tail_len - at - END_LEN);
@@ -469,6 +466,9 @@ pub(crate) fn scan<R: Read + Seek>(
             .context("ZIP member offset overflow")?;
         if flags & 1 != 0 || method == AES {
             record.flags |= flag::ENCRYPTED;
+        }
+        if flags & 1 != 0 && flags & (1 << 6) == 0 && method != AES {
+            record.flags |= flag::WEAK_ZIP_CRYPTO;
         }
         if real_method == STORED && record.flags & flag::ENCRYPTED == 0 {
             record.flags |= flag::DIRECT;

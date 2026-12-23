@@ -85,7 +85,8 @@ fn reads_interchange_archives_and_a_debian_style_nested_package() {
     let root = dir.path();
     fs::write(root.join("sample.txt"), b"interchange data").unwrap();
     if Command::new("ar").arg("--version").output().is_ok() {
-        run(root, "ar", &["rc", "bundle.ar", "sample.txt"]);
+        // No symbol table: macOS's ar keeps nothing but object files beside one.
+        run(root, "ar", &["rcS", "bundle.ar", "sample.txt"]);
         assert_eq!(
             run(root, XC, &["list", "bundle.ar"]).stdout,
             b"sample.txt\n"
@@ -100,7 +101,7 @@ fn reads_interchange_archives_and_a_debian_style_nested_package() {
         run(
             root,
             "ar",
-            &["rc", "package.deb", "debian-binary", "data.tar.zst"],
+            &["rcS", "package.deb", "debian-binary", "data.tar.zst"],
         );
         assert!(
             String::from_utf8_lossy(&run(root, XC, &["info", "package.deb"]).stdout)

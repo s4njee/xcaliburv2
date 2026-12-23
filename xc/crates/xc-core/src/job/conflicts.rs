@@ -1,6 +1,6 @@
-use crate::entry::{Destination, EntryContent};
+use crate::entry::{Destination, Entry, EntryContent, Kind};
 use crate::error::Context;
-use crate::questions::{Conflict, FileKind};
+use crate::questions::{Conflict, FileKind, FileState};
 use crate::{Error, Result};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -127,6 +127,11 @@ impl EntryContent for Replay<'_> {
         }
     }
 
+    #[cfg(all(target_os = "macos", feature = "libarchive"))]
+    fn take_macos_metadata(&mut self) -> Option<Vec<u8>> {
+        self.original.take_macos_metadata()
+    }
+
     fn write_file(&mut self, output: &mut File) -> io::Result<u64> {
         let Some(file) = &mut self.staged else {
             return self.original.write_file(output);
@@ -152,5 +157,18 @@ impl EntryContent for Replay<'_> {
         }
         output.set_len(at)?;
         Ok(at)
+    }
+}
+
+pub(super) fn file_state(entry: &Entry) -> FileState {
+    FileState {
+        kind: match entry.kind {
+            Kind::File | Kind::Hardlink(_) => FileKind::File,
+            Kind::Directory => FileKind::Directory,
+            Kind::Symlink(_) => FileKind::Symlink,
+            Kind::Unsupported => FileKind::Other,
+        },
+        size: entry.size,
+        modified: entry.mtime.map(Into::into),
     }
 }
