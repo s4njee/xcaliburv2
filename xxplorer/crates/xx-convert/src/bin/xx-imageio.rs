@@ -35,6 +35,12 @@ mod mac {
     use std::path::{Path, PathBuf};
     use std::ptr::{self, NonNull};
 
+    /// The largest side, as `VIPS_MAX_COORD` is for libvips.
+    const MAX_SIDE: i64 = 32_768;
+    /// ImageIO holds the whole picture in memory, at 4 bytes or more a pixel. The largest
+    /// cameras make 200 megapixels.
+    const MAX_PIXELS: i64 = 500_000_000;
+
     type CFTypeRef = *const c_void;
     type CFIndex = isize;
 
@@ -366,10 +372,14 @@ mod mac {
                     .unwrap_or(1),
             )
         };
-        let full = width
-            .zip(height)
-            .map(|(w, h)| w.max(h))
-            .ok_or("this image has no size")?;
+        let (width, height) = width.zip(height).ok_or("this image has no size")?;
+        // Checked before anything is decoded: a small file can claim any size (CV-1201).
+        if width.max(height) > MAX_SIDE || width.saturating_mul(height) > MAX_PIXELS {
+            return Err(format!(
+                "this image says it is {width} × {height} pixels, which is too large to convert"
+            ));
+        }
+        let full = width.max(height);
         let image = if request.longest.is_none_or(|edge| edge >= full) && orientation == 1 {
             // Already upright and wanted whole: decode it as it is, keeping its depth.
             // SAFETY: source is live and holds image 0.

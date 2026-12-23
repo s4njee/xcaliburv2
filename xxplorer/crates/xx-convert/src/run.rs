@@ -1003,6 +1003,7 @@ pub(crate) fn image_command(
     if tools.native_images() {
         // A Mac without libvips (MAC-Z5). Its helper draws no previews.
         ensure!(viewport.is_none(), "Previews need libvips");
+        crate::whole::check(source)?;
         return crate::apple::image_command(tools, image, source, encoded);
     }
     // libvips interprets brackets as syntax. Pass an unambiguous fixed name,
