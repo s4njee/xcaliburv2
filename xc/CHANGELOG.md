@@ -15,6 +15,33 @@ These change what existing commands do.
   4 unsupported, 5 damaged, 6 conflict or refused, 7 stopped by `--strict`. Most failures used to
   exit 1. See [docs/errors.md](docs/errors.md#exit-status).
 
+- **Weak passwords.** A new password for a ZIP, an age-encrypted archive or a protected key is
+  refused when it is easy to guess (under about 80 bits). `--weak-ok` accepts it. Scripts that
+  create archives with a short password need the option.
+- **`xc key` without `--sign`** now means an encryption key; it used to be an error. `xc key list`
+  shows every kind of key, and `--sign` only signing keys, as before.
+- A terminal now asks for a new ZIP password twice.
+
+Encryption, still a preview (see [docs/encryption.md](docs/encryption.md)):
+
+- `xc key new NAME` makes a post-quantum key, which opens archives without `--identity`. Keys can be
+  protected with a passphrase, kept in the system's keyring and backed up on paper, as signing keys
+  can. The files are age's own.
+- `-r` takes names. `xc key add-recipient` saves other people's keys, one or a group, and can check
+  the fingerprint. `.xc-recipients` in a folder and the setting `encrypt.recipients` name who
+  archives go to by default.
+- `--armor` writes the archive as text, and armoured archives can be read.
+- `--classic-ok` accepts X25519 recipients without the warning; `encrypt.require-pq` refuses them.
+- `--identity` takes a key's name or an encrypted identity file, and `--identity-fd` a descriptor.
+- `xc key passphrase` suggests a passphrase.
+- A busy machine could refuse a passphrase file that it had just written, because the limit on
+  scrypt's cost came from timing the machine. It is now 2^22, as in Go age, and `--work-factor`
+  goes from 10 to 22.
+- An encrypted ZIP comes with a note that its names, sizes and dates stay readable.
+- A private key given to `-r` by mistake was repeated in the error message. It no longer is.
+- Passwords are locked out of swap where the system allows it, and xc leaves no core file once it
+  holds a password or a key.
+
 New options for `xc create`:
 
 - `-C DIR` finds the inputs in DIR.

@@ -7,7 +7,7 @@ Commands:
   create      Create an archive from one or more files or directories [alias: c]
   verify      Check an archive or restored directory against a manifest
   sign        Sign an archive manifest with Ed25519 and ML-DSA-65
-  key         Manage named signing keys
+  key         Manage named keys for encryption and signing, and other people's public keys
   manifest    Generate an archive and member manifest on stdout
   convert     Convert an archive to another writable format
   recompress  Compress an archive again, keeping the original
@@ -51,7 +51,7 @@ Commands:
   create      Create an archive from one or more files or directories [alias: c]
   verify      Check an archive or restored directory against a manifest
   sign        Sign an archive manifest with Ed25519 and ML-DSA-65
-  key         Manage named signing keys
+  key         Manage named keys for encryption and signing, and other people's public keys
   manifest    Generate an archive and member manifest on stdout
   convert     Convert an archive to another writable format
   recompress  Compress an archive again, keeping the original
@@ -162,9 +162,12 @@ Options:
       --encrypt <ENCRYPT>       Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does [possible values: aes, zipcrypto, age]
       --password-file <FILE>    Read one password from a file. A final newline is optional
       --password-fd <FD>        Read the password from an already-open descriptor
-  -r, --recipient <RECIPIENT>   Encrypt to RECIPIENT: age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age
+      --weak-ok                 Accept a new passphrase or password that is easy to guess
+  -r, --recipient <RECIPIENT>   Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
   -R, --recipients-file <FILE>  Encrypt to every recipient in FILE, one a line, as age -R reads it
-      --work-factor <N>         For a passphrase, scrypt's work factor: log2 of N, 10 to 30. By default age picks one that takes about a second on this machine
+      --work-factor <N>         For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+      --armor                   Write the age file as text, for mail and paste. For archives up to 16 MiB
+      --classic-ok              Do not warn that X25519 recipients are open to a future quantum computer
   -T, --threads <N>             Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>     Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --progress <MODE>         Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
@@ -315,14 +318,23 @@ Options:
       --password-fd <FD>
           Read the password from an already-open descriptor
 
+      --weak-ok
+          Accept a new passphrase or password that is easy to guess
+
   -r, --recipient <RECIPIENT>
-          Encrypt to RECIPIENT: age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age
+          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
 
   -R, --recipients-file <FILE>
           Encrypt to every recipient in FILE, one a line, as age -R reads it
 
       --work-factor <N>
-          For a passphrase, scrypt's work factor: log2 of N, 10 to 30. By default age picks one that takes about a second on this machine
+          For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+
+      --armor
+          Write the age file as text, for mail and paste. For archives up to 16 MiB
+
+      --classic-ok
+          Do not warn that X25519 recipients are open to a future quantum computer
 
   -T, --threads <N>
           Use at most N compression and hashing workers (default: one per processor)
@@ -528,18 +540,20 @@ Examples:
 See also: man xc.
 
 [xc key -h]
-Manage named signing keys
+Manage named keys for encryption and signing, and other people's public keys
 
 Usage: xc key [OPTIONS] <COMMAND>
 
 Commands:
-  new      Generate a named key pair
-  list     List named keys and fingerprints
-  show     Print a named key's public half
-  trust    Trust a published signing key under a local name
-  protect  Encrypt a private key or save its passphrase in the system wallet
-  export   Print a private key for offline recovery
-  import   Recover a private key from a printable backup
+  new            Generate a named key pair: a post-quantum encryption key, or a signing key
+  list           List named keys, saved recipients and their fingerprints
+  show           Print a named key's public half, for others to encrypt to or to check signatures with
+  add-recipient  Save other people's public keys under a name, for -r NAME
+  passphrase     Print a new passphrase of eight random words
+  trust          Trust a published signing key under a local name
+  protect        Encrypt a private key or save its passphrase in the system wallet
+  export         Print a private key for offline recovery
+  import         Recover a private key from a printable backup
 
 Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
@@ -553,18 +567,20 @@ Options:
 See also: man xc.
 
 [xc key --help]
-Manage named signing keys
+Manage named keys for encryption and signing, and other people's public keys
 
 Usage: xc key [OPTIONS] <COMMAND>
 
 Commands:
-  new      Generate a named key pair
-  list     List named keys and fingerprints
-  show     Print a named key's public half
-  trust    Trust a published signing key under a local name
-  protect  Encrypt a private key or save its passphrase in the system wallet
-  export   Print a private key for offline recovery
-  import   Recover a private key from a printable backup
+  new            Generate a named key pair: a post-quantum encryption key, or a signing key
+  list           List named keys, saved recipients and their fingerprints
+  show           Print a named key's public half, for others to encrypt to or to check signatures with
+  add-recipient  Save other people's public keys under a name, for -r NAME
+  passphrase     Print a new passphrase of eight random words
+  trust          Trust a published signing key under a local name
+  protect        Encrypt a private key or save its passphrase in the system wallet
+  export         Print a private key for offline recovery
+  import         Recover a private key from a printable backup
 
 Options:
   -q, --quiet
@@ -1449,8 +1465,11 @@ Options:
       --password-fd <FD>
           Read the password from an already-open descriptor
 
-      --identity <FILE>
-          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
 
       --help
           Print help
@@ -1489,7 +1508,8 @@ Options:
       --password-fd <FD>      Read the password from an already-open descriptor
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --identity <FILE>       Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+      --identity <NAME|FILE>  Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>      Read age identities from an already-open descriptor
       --no-config             Ignore the configuration file. XC_* variables still apply
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
@@ -1535,8 +1555,11 @@ Options:
 
           [possible values: auto, always, never]
 
-      --identity <FILE>
-          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
@@ -1583,7 +1606,8 @@ Options:
       --no-config             Ignore the configuration file. XC_* variables still apply
       --password-file <FILE>  Read one password from a file. A final newline is optional
       --password-fd <FD>      Read the password from an already-open descriptor
-      --identity <FILE>       Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+      --identity <NAME|FILE>  Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>      Read age identities from an already-open descriptor
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
@@ -1645,8 +1669,11 @@ Options:
       --password-fd <FD>
           Read the password from an already-open descriptor
 
-      --identity <FILE>
-          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -1683,11 +1710,12 @@ Options:
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
       --password-fd <FD>      Read the password from an already-open descriptor
       --strict                Fail if the operation encounters any warnings
-      --identity <FILE>       Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+      --identity <NAME|FILE>  Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --identity-fd <FD>      Read age identities from an already-open descriptor
       --no-config             Ignore the configuration file. XC_* variables still apply
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
@@ -1723,8 +1751,8 @@ Options:
       --strict
           Fail if the operation encounters any warnings
 
-      --identity <FILE>
-          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1733,6 +1761,12 @@ Options:
           Control terminal color (default: auto)
 
           [possible values: auto, always, never]
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -1743,9 +1777,6 @@ Options:
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
-
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1899,8 +1930,10 @@ Options:
           Read one password from a file. A final newline is optional
       --password-fd <FD>
           Read the password from an already-open descriptor
-      --identity <FILE>
-          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
       --progress <MODE>
           Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help
@@ -2022,8 +2055,11 @@ Options:
       --password-fd <FD>
           Read the password from an already-open descriptor
 
-      --identity <FILE>
-          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -2275,11 +2311,12 @@ Options:
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
       --password-fd <FD>      Read the password from an already-open descriptor
       --strict                Fail if the operation encounters any warnings
-      --identity <FILE>       Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+      --identity <NAME|FILE>  Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --identity-fd <FD>      Read age identities from an already-open descriptor
       --no-config             Ignore the configuration file. XC_* variables still apply
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
@@ -2315,8 +2352,8 @@ Options:
       --strict
           Fail if the operation encounters any warnings
 
-      --identity <FILE>
-          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -2325,6 +2362,12 @@ Options:
           Control terminal color (default: auto)
 
           [possible values: auto, always, never]
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -2335,9 +2378,6 @@ Options:
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
-
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
 
   -h, --help
           Print help (see a summary with '-h')
