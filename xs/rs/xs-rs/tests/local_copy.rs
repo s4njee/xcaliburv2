@@ -163,10 +163,10 @@ fn no_atomic_writes_under_the_final_name() {
         child.wait().unwrap();
         assert!(!seen.is_empty(), "{args:?}: nothing was written");
         assert_eq!(seen == ["large"], direct, "{args:?}: {seen:?}");
-        // The receiver ends after the client does.
+        // The receiver ends after the client does. `read-only` may have been whole by then.
         let mut left = Vec::new();
         for _ in 0..200 {
-            left = names(&trees.dest).into_iter().filter(large).collect();
+            left = names(&trees.dest).into_iter().filter(|name| name.contains("large")).collect();
             if left.is_empty() {
                 break;
             }

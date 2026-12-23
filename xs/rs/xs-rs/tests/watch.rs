@@ -41,8 +41,25 @@ impl Watch {
         assert!(found, "no {what:?} in the log:\n{}", self.log());
     }
 
-    /// SIGTERM, then its exit code and everything it said.
+    /// Wait until it is between runs. A run is a child process, and it goes on for a moment after
+    /// the last file is in place. The quiet time is longer than the watch delay of these tests, so
+    /// that a run for the last changes has begun.
+    fn wait_for_rest(&self) {
+        let pid = self.child.id();
+        let children = format!("/proc/{pid}/task/{pid}/children");
+        let mut busy = Instant::now();
+        let rested = wait_until(|| {
+            if !fs::read_to_string(&children).unwrap_or_default().is_empty() {
+                busy = Instant::now();
+            }
+            busy.elapsed() >= Duration::from_millis(500)
+        });
+        assert!(rested, "the runs did not end:\n{}", self.log());
+    }
+
+    /// SIGTERM between runs, then its exit code and everything it said.
     fn stop(mut self) -> (Option<i32>, String) {
+        self.wait_for_rest();
         Command::new("kill").arg("-TERM").arg(self.child.id().to_string()).status().unwrap();
         let status = self.child.wait().unwrap();
         (status.code(), self.log())
