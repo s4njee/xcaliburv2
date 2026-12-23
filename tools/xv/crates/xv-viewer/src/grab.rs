@@ -61,7 +61,7 @@ mod linux {
 
     pub(crate) enum Grab {
         Wayland(WaylandGrab),
-        X11 { _capture: X11Grab },
+        X11 { _capture: Box<X11Grab> },
     }
 
     impl Grab {
@@ -104,11 +104,11 @@ mod linux {
                         "X11 did not grant the keyboard grab ({result})"
                     );
                     Ok(Self::X11 {
-                        _capture: X11Grab {
+                        _capture: Box::new(X11Grab {
                             display,
                             xlib,
                             _window: window,
-                        },
+                        }),
                     })
                 }
                 _ => bail!("the window system does not expose keyboard shortcut capture"),
