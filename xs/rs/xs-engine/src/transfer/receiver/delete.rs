@@ -11,6 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use xs_wire::output::file_type;
 
@@ -114,13 +115,39 @@ fn within_share<C>(r: &Receiving, candidates: &[(Candidate, C)], share: u32) -> 
     false
 }
 
+impl Receiving<'_> {
+    /// The rules inside the directory `rel`, at `path`: its own merge files' and those of every
+    /// directory above it. As in rsync, they are read when the transfer reaches the directory,
+    /// before it replaces those files.
+    pub(super) fn rules_in(&self, path: &Path, rel: &[u8]) -> Arc<FilterList> {
+        if let Some(found) = self.rules.lock().unwrap().get(rel) {
+            return found.clone();
+        }
+        let inside = |filters: &FilterList| {
+            if filters.has_merges() { filters.in_directory(path, rel, true) } else { filters.clone() }
+        };
+        let own = Arc::new(match (rel, path.parent()) {
+            (b"" | b".", _) | (_, None) => inside(&self.opts.filters),
+            (_, Some(parent)) => {
+                let above = rel.iter().rposition(|&byte| byte == b'/').map_or(&b""[..], |at| &rel[..at]);
+                inside(&self.rules_in(parent, above))
+            }
+        });
+        if own.has_merges() {
+            self.rules.lock().unwrap().entry(rel.to_vec()).or_insert(own).clone()
+        } else {
+            own
+        }
+    }
+}
+
 /// What removing `path` would remove, by `remove_tree`'s rules, and how many entries are
 /// inside it (it not counted), for `within_share`.
 fn measure(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8]) -> (u64, u64) {
     if !is_dir {
         return (1, 0);
     }
-    let filters = r.opts.filters.in_directory(path, true);
+    let filters = r.rules_in(path, rel);
     let Ok(children) = list(path) else {
         return (1, 0);
     };
@@ -161,7 +188,7 @@ pub(super) fn remove_tree(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8], 
     }
     let opts = r.opts;
     if is_dir {
-        let filters = opts.filters.in_directory(path, true);
+        let filters = r.rules_in(path, rel);
         let mut children = match list(path) {
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                 let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
