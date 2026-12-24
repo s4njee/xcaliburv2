@@ -472,7 +472,7 @@ impl<S: Store> Repository<S> {
     /// Read the manifest and validate its identity, statistics and checksum lists.
     pub fn manifest(&self, snapshot: &Snapshot) -> io::Result<Vec<Entry>> {
         let mut entries = Vec::new();
-        self.read_manifest(snapshot, |entry| {
+        self.verify_manifest(snapshot, |entry| {
             entries.push(entry);
             Ok(())
         })?;
@@ -481,9 +481,28 @@ impl<S: Store> Repository<S> {
 
     /// The same without all entries in memory. What `each` got is only known to
     /// be right as a whole when this returns `Ok`.
+    pub fn verify_manifest(
+        &self,
+        snapshot: &Snapshot,
+        each: impl FnMut(Entry) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.visit_manifest(snapshot, true, each)
+    }
+
+    /// The same without the checksum lists, which are for stock tools and can
+    /// be larger than the manifest. The commit has the manifest's own digest.
     pub fn read_manifest(
         &self,
         snapshot: &Snapshot,
+        each: impl FnMut(Entry) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.visit_manifest(snapshot, false, each)
+    }
+
+    fn visit_manifest(
+        &self,
+        snapshot: &Snapshot,
+        lists: bool,
         mut each: impl FnMut(Entry) -> io::Result<()>,
     ) -> io::Result<()> {
         snapshot.validate(&self.config, &snapshot.snapshot_id)?;
@@ -499,12 +518,14 @@ impl<S: Store> Repository<S> {
         // files.b3 needs a name that no entry has before its first row.
         let mut root = AliasRoot::default();
         let mut line = Vec::new();
-        let mut input = BufReader::new(zstd::stream::read::Decoder::new(&mut compressed)?);
-        while read_line(&mut input, &mut line)? {
-            root.add_line(&line)?;
+        if lists {
+            let mut input = BufReader::new(zstd::stream::read::Decoder::new(&mut compressed)?);
+            while read_line(&mut input, &mut line)? {
+                root.add_line(&line)?;
+            }
+            drop(input);
+            compressed.rewind()?;
         }
-        drop(input);
-        compressed.rewind()?;
 
         let mut input = BufReader::new(zstd::stream::read::Decoder::new(compressed)?);
         if !read_line(&mut input, &mut line)? {
@@ -520,11 +541,16 @@ impl<S: Store> Repository<S> {
         while read_line(&mut input, &mut line)? {
             let entry: Entry = read_json(line.as_slice())?;
             checker.add(&entry)?;
-            sums.add(&mut files, &entry)?;
+            if lists {
+                sums.add(&mut files, &entry)?;
+            }
             each(entry)?;
         }
         if checker.finish()? != snapshot.stats {
             return Err(invalid("manifest statistics mismatch"));
+        }
+        if !lists {
+            return Ok(());
         }
         files.flush()?;
         let mut parts = blake3::Hasher::new();

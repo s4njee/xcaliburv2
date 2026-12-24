@@ -251,12 +251,21 @@ impl Shared {
         let mut head = Encoder::new();
         head.str(name);
         let result = self.call(Op::Stat, head)?;
-        let mut result = Decoder::new(&result);
-        Ok(ObjectStat {
-            size: result.var().map_err(bad)?,
-            modified: get_time(&mut result)?,
-        })
+        get_stat(&mut Decoder::new(&result))
     }
+}
+
+fn get_stat(input: &mut Decoder<'_>) -> io::Result<ObjectStat> {
+    Ok(ObjectStat {
+        size: input.var().map_err(bad)?,
+        modified: get_time(input)?,
+    })
+}
+
+/// The size of an object, and a piece of it.
+fn sized(answer: &[u8]) -> io::Result<(u64, Vec<u8>)> {
+    let mut answer = Decoder::new(answer);
+    Ok((answer.var().map_err(bad)?, answer.rest().to_vec()))
 }
 
 /// Reads one object in chunks, and asks for the next ones early when it is
@@ -312,7 +321,7 @@ impl Ahead {
             let chunk_data = self.chunks.pop_front().expect("it was asked for");
             self.first += 1;
             let got = match chunk_data {
-                Chunk::Coming(mut sent) => self.shared.wait(&mut sent)?,
+                Chunk::Coming(mut sent) => sized(&self.shared.wait(&mut sent)?)?.1,
                 Chunk::Here(data) => data,
             };
             let start = chunk * size;
@@ -385,14 +394,28 @@ impl ServeStore {
     }
 
     fn open_object(&self, name: &str) -> io::Result<Window> {
-        let size = self.shared.stat(name)?.size;
+        key::check(name)?;
+        let first = if crate::read_in_pieces(name) {
+            0
+        } else {
+            CHUNK as u64
+        };
+        let mut head = Encoder::new();
+        head.str(name).var(0).var(first);
+        let (size, data) = sized(&self.shared.call(Op::Read, head)?)?;
+        // Then the first chunk is here already.
+        let chunks = if first > 0 && data.len() as u64 == size.min(first) {
+            VecDeque::from([Chunk::Here(data)])
+        } else {
+            VecDeque::new()
+        };
         let ahead = Mutex::new(Ahead {
             shared: Arc::clone(&self.shared),
             name: name.to_owned(),
             size,
             end: 0,
             first: 0,
-            chunks: VecDeque::new(),
+            chunks,
         });
         Ok(Window::new(size, move |range| {
             ahead.lock().unwrap().read(range)
@@ -401,11 +424,22 @@ impl ServeStore {
 
     /// Names of which the server sends some at a time, sorted.
     fn names(&self, op: Op, request: impl Fn(&mut Encoder)) -> io::Result<Vec<String>> {
-        let mut names: Vec<String> = Vec::new();
+        let names = self.pages(op, request, |_| Ok(()))?;
+        Ok(names.into_iter().map(|(name, ())| name).collect())
+    }
+
+    /// The same with what comes after each name.
+    fn pages<T>(
+        &self,
+        op: Op,
+        request: impl Fn(&mut Encoder),
+        more: impl Fn(&mut Decoder<'_>) -> io::Result<T>,
+    ) -> io::Result<Vec<(String, T)>> {
+        let mut names: Vec<(String, T)> = Vec::new();
         loop {
             let mut head = Encoder::new();
             request(&mut head);
-            head.str(names.last().map_or("", String::as_str));
+            head.str(names.last().map_or("", |(name, _)| name));
             let result = self.shared.call(op, head)?;
             let mut result = Decoder::new(&result);
             if result.is_empty() {
@@ -413,13 +447,13 @@ impl ServeStore {
             }
             while !result.is_empty() {
                 let name = result.text().map_err(bad)?;
-                if names.last().is_some_and(|last| *last >= name) {
+                if names.last().is_some_and(|(last, _)| *last >= name) {
                     return Err(io::Error::new(
                         ErrorKind::InvalidData,
                         "the server lists objects out of order",
                     ));
                 }
-                names.push(name);
+                names.push((name, more(&mut result)?));
             }
         }
     }
@@ -557,6 +591,14 @@ impl Backend for ServeStore {
         self.names(Op::List, |head| {
             head.str(prefix);
         })
+    }
+
+    fn list_stats(&self, prefix: &str) -> io::Result<Vec<(String, ObjectStat)>> {
+        key::check_prefix(prefix)?;
+        let request = |head: &mut Encoder| {
+            head.str(prefix);
+        };
+        self.pages(Op::ListStats, request, get_stat)
     }
 
     fn delete(&self, name: &str) -> io::Result<()> {

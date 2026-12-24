@@ -54,12 +54,14 @@ enum Op {
     Publish,
     /// Name: forget it.
     Abort,
-    /// Key, start, length. Gives the data.
+    /// Key, start, length. Gives the size of the object and the data.
     Read,
     /// Key. Gives size, seconds and nanoseconds.
     Stat,
     /// Prefix, the last key so far. Gives the next keys.
     List,
+    /// The same, with what `Stat` gives after each key.
+    ListStats,
     /// 1 for snapshots, 0 for checkpoints, and the last name so far.
     Names,
     /// Key.
@@ -72,7 +74,7 @@ impl Op {
     fn from_kind(kind: u8) -> Option<Self> {
         use Op::*;
         [
-            Put, Write, Publish, Abort, Read, Stat, List, Names, Delete, Clean,
+            Put, Write, Publish, Abort, Read, Stat, List, ListStats, Names, Delete, Clean,
         ]
         .into_iter()
         .find(|op| *op as u8 == kind)

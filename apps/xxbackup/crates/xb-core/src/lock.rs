@@ -10,6 +10,7 @@
 //! hosts with different clocks agree. Only prune deletes records.
 
 use crate::job::{Error, ErrorKind, Result};
+use crate::parallel;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io;
@@ -104,18 +105,28 @@ pub(crate) fn utc_now() -> String {
         .to_string()
 }
 
-fn put(store: &dyn Backend, record: &Record) -> io::Result<SystemTime> {
+fn write(store: &dyn Backend, record: &Record) -> io::Result<String> {
     let mut bytes = serde_json::to_vec(record)?;
     bytes.push(b'\n');
     let key = format!("{PREFIX}{}.json", record.lock_id);
     store.put_once(&key, &mut bytes.as_slice())?;
-    Ok(store.stat(&key)?.modified)
+    Ok(key)
 }
 
-fn read(store: &dyn Backend, key: &str, repo_id: &str) -> Result<Record> {
+/// Returns when the storage says that it was.
+fn put(store: &dyn Backend, record: &Record) -> io::Result<SystemTime> {
+    Ok(store.stat(&write(store, record)?)?.modified)
+}
+
+/// `None` if it is gone.
+fn read(store: &dyn Backend, key: &str, repo_id: &str) -> Result<Option<Record>> {
     let damaged =
         |reason: String| Error::corrupt(format!("the lock record {key} is damaged: {reason}"));
-    let record: Record = serde_json::from_reader(io::BufReader::new(store.get(key)?))
+    let object = match store.get(key) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        object => object?,
+    };
+    let record: Record = serde_json::from_reader(io::BufReader::new(object))
         .map_err(|error| damaged(error.to_string()))?;
     let name = key
         .strip_prefix(PREFIX)
@@ -123,7 +134,7 @@ fn read(store: &dyn Backend, key: &str, repo_id: &str) -> Result<Record> {
     if record.format != 1 || record.repo_id != repo_id || name != Some(&record.lock_id) {
         return Err(damaged("it belongs to something else".into()));
     }
-    Ok(record)
+    Ok(Some(record))
 }
 
 /// Leases without a final record. Records older than the limit at `now`
@@ -136,18 +147,15 @@ fn holders(
     all: bool,
 ) -> Result<Vec<Holder>> {
     let mut leases: HashMap<String, (Record, SystemTime)> = HashMap::new();
-    for key in store.list(PREFIX)? {
-        let modified = match store.stat(&key) {
-            Ok(stat) => stat.modified,
-            // Prune has just collected it.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        let age = now.duration_since(modified).unwrap_or_default();
-        if !all && age >= timing.stale {
-            continue;
-        }
-        let record = read(store, &key, repo_id)?;
+    let mut records = store.list_stats(PREFIX)?;
+    records.retain(|(_, stat)| {
+        all || now.duration_since(stat.modified).unwrap_or_default() < timing.stale
+    });
+    let contents = parallel::map(&records, |(key, _)| read(store, key, repo_id));
+    for ((_, stat), record) in records.iter().zip(contents) {
+        let modified = stat.modified;
+        // Prune has just collected it.
+        let Some(record) = record? else { continue };
         match leases.get_mut(&record.lease_id) {
             None => {
                 leases.insert(record.lease_id.clone(), (record, modified));
@@ -304,8 +312,8 @@ impl Lease {
 /// Remove records of leases that ended before the given time. Only prune
 /// may do this.
 pub(crate) fn remove_records(store: &dyn Backend, before: SystemTime) -> io::Result<()> {
-    for key in store.list(PREFIX)? {
-        if store.stat(&key)?.modified < before {
+    for (key, stat) in store.list_stats(PREFIX)? {
+        if stat.modified < before {
             store.delete(&key)?;
         }
     }
@@ -370,7 +378,7 @@ impl Drop for Lease {
         }
         // If this fails, the lease runs out by itself.
         if let Ok(lock_id) = random_id() {
-            let _ = put(
+            let _ = write(
                 &*self.shared.store,
                 &Record {
                     lock_id,

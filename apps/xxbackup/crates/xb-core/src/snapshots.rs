@@ -3,6 +3,7 @@
 
 use crate::job::{Error, ErrorKind, JobPath, Result};
 use crate::ledger::Ledger;
+use crate::parallel;
 use crate::repository::{Caches, Repository};
 use crate::sqlite;
 use rusqlite::params;
@@ -338,15 +339,18 @@ fn catalog(repo: &Repository, path: &Path) -> Result<Vec<Summary>> {
             .map_err(failed)?;
     }
     let known: HashSet<String> = snapshots.iter().map(|known| known.id.clone()).collect();
-    for name in present.difference(&known) {
-        // Not a snapshot, or one that is not committed.
-        let Ok(id) = name.parse::<SnapshotId>() else {
-            continue;
-        };
-        let Some(snapshot) = repo.snapshot(&id).map_err(damaged(name))? else {
-            continue;
-        };
-        let summary = Summary::from(&snapshot);
+    // What is not an ID is not a snapshot.
+    let new: Vec<SnapshotId> = present
+        .difference(&known)
+        .filter_map(|name| name.parse().ok())
+        .collect();
+    let read = parallel::map(&new, |id| {
+        let snapshot = repo.snapshot(id).map_err(damaged(id.as_str()))?;
+        Ok::<_, Error>(snapshot.as_ref().map(Summary::from))
+    });
+    for summary in read {
+        // Without a commit it is not finished.
+        let Some(summary) = summary? else { continue };
         transaction
             .execute(
                 "INSERT OR REPLACE INTO snapshots VALUES (?1, ?2)",

@@ -229,7 +229,7 @@ pub fn check_signed(
             .map(|indexes| References::new(indexes, &store, snapshot.standalone))
             .transpose()?;
         let mut mismatch = None;
-        let manifest = repo.read_manifest(snapshot, |entry| {
+        let manifest = repo.verify_manifest(snapshot, |entry| {
             if let (Some(references), None) = (&mut references, &mismatch) {
                 mismatch = references.add(&entry).err();
             }

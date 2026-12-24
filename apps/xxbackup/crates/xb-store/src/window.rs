@@ -3,12 +3,13 @@
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::ops::Range;
 
-/// Reads start small and grow while they continue where the last one ended.
+/// Reads start small and get four times as long while they continue where the
+/// last one ended.
 const MIN_READ: u64 = 256 << 10;
 const MAX_READ: u64 = 8 << 20;
 /// Smaller objects are read at once. The format reads them twice, first to
 /// verify them.
-const WHOLE: u64 = 4 << 20;
+pub const WHOLE: u64 = 4 << 20;
 
 type Fetch = dyn Fn(Range<u64>) -> io::Result<Vec<u8>> + Send;
 
@@ -39,6 +40,13 @@ impl Window {
         }
     }
 
+    /// The object is here already.
+    #[must_use]
+    pub fn with_data(mut self, data: Vec<u8>) -> Self {
+        self.data = data;
+        self
+    }
+
     /// Only this range, from its start to its end.
     pub fn only(mut self, range: Range<u64>) -> io::Result<io::Take<Self>> {
         let length = range
@@ -64,7 +72,7 @@ impl Window {
         let start = if whole { 0 } else { self.position };
         if !whole && !self.data.is_empty() {
             self.next = if self.position == end {
-                (self.next * 2).min(MAX_READ)
+                (self.next * 4).min(MAX_READ)
             } else {
                 MIN_READ
             };

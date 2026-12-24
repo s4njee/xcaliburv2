@@ -150,7 +150,10 @@ impl Server<'_> {
     }
 
     fn run(&self, op: Op, input: &mut Decoder<'_>) -> io::Result<Vec<u8>> {
-        let changes = !matches!(op, Op::Read | Op::Stat | Op::List | Op::Names);
+        let changes = !matches!(
+            op,
+            Op::Read | Op::Stat | Op::List | Op::ListStats | Op::Names
+        );
         if self.options.read_only && changes {
             return Err(refused("the server is read-only"));
         }
@@ -208,6 +211,7 @@ impl Server<'_> {
                     return Err(ErrorKind::InvalidInput.into());
                 }
                 let mut object = self.existing()?.open(&name)?;
+                out.var(object.seek(SeekFrom::End(0))?);
                 object.seek(SeekFrom::Start(start))?;
                 object.take(length).read_to_end(&mut out.bytes)?;
             }
@@ -223,6 +227,27 @@ impl Server<'_> {
                 key::check_prefix(&prefix)?;
                 let names = self.store()?.map(|store| store.list(&prefix));
                 page(names.transpose()?.unwrap_or_default(), &after, &mut out);
+            }
+            Op::ListStats => {
+                let (prefix, after) = (text(input)?, text(input)?);
+                key::check_prefix(&prefix)?;
+                let Some(store) = self.store()? else {
+                    return Ok(Vec::new());
+                };
+                for name in store.list(&prefix)? {
+                    if name <= after {
+                        continue;
+                    }
+                    if out.bytes.len() > NAMES {
+                        break;
+                    }
+                    let stat = match store.stat(&name) {
+                        Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                        stat => stat?,
+                    };
+                    out.str(&name).var(stat.size);
+                    put_time(&mut out, stat.modified);
+                }
             }
             Op::Names => {
                 let (snapshots, after) = (var(input)? == 1, text(input)?);

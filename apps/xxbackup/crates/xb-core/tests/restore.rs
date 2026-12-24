@@ -5,15 +5,18 @@ mod common;
 use common::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use xb_core::backup::Source;
 use xb_core::dedup::MemoryIndex;
 use xb_core::job::{Event, Reporter, Result};
 use xb_core::restore::{Counters, Overwrite, RestoreOptions, restore, restore_entries};
 use xb_format::RepositoryIdentity;
-use xb_format::snapshot::{ByteName, Compression, Config, Entry, EntryType, Repository, Snapshot};
+use xb_format::snapshot::{
+    ByteName, Compression, Config, Entry, EntryType, Object, Repository, Snapshot, Store,
+};
 use xb_store::LocalStore;
 
 #[derive(Default)]
@@ -573,4 +576,54 @@ mod hostile {
             });
         }
     }
+}
+
+/// Writes down what is read.
+struct Watched(LocalStore, Mutex<BTreeSet<String>>);
+
+impl Store for Watched {
+    fn open(&self, key: &str) -> io::Result<Box<dyn Object>> {
+        self.1.lock().unwrap().insert(key.to_owned());
+        self.0.open(key)
+    }
+    fn put_once(&self, key: &str, data: &mut dyn Read) -> io::Result<()> {
+        self.0.put_once(key, data)
+    }
+    fn snapshot_names(&self) -> io::Result<Vec<String>> {
+        self.0.snapshot_names()
+    }
+    fn checkpoint_names(&self) -> io::Result<Vec<String>> {
+        self.0.checkpoint_names()
+    }
+}
+
+/// RES-7: every object takes a round trip to storage.
+#[test]
+fn one_file_needs_few_objects() {
+    let temp = tempfile::tempdir().unwrap();
+    let src = temp.path().join("src");
+    fs::create_dir(&src).unwrap();
+    for n in 0..40 {
+        fs::write(src.join(format!("f{n}")), noise(n, 1_000_000)).unwrap();
+    }
+    fs::create_dir(temp.path().join("repo")).unwrap();
+    let store = LocalStore::open(temp.path().join("repo")).unwrap();
+    let store = Watched(store, Mutex::default());
+    let repo = Repository::init(store, small_chunks()).unwrap();
+    let ran = run(&repo, &src, &mut MemoryIndex::default(), None);
+    assert!(ran.snapshot.parts.len() > 2);
+    repo.store().1.lock().unwrap().clear();
+
+    let target = temp.path().join("out");
+    let options = RestoreOptions {
+        path: Some(PathBuf::from("f7").into()),
+        ..RestoreOptions::default()
+    };
+    restore(&repo, &ran.snapshot, &target, &options, &mut Log::default()).unwrap();
+    assert_eq!(fs::read(target.join("f7")).unwrap(), noise(7, 1_000_000));
+    // The manifest, and one part with its index. Not files.b3, which can be
+    // larger than all of these.
+    let read = repo.store().1.lock().unwrap();
+    assert_eq!(read.len(), 3, "{read:?}");
+    assert!(read.iter().any(|key| key.contains("manifest")), "{read:?}");
 }

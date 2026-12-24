@@ -1,8 +1,9 @@
 //! Object storage over the network, through OpenDAL.
 
 use crate::object_lock::{self, Credentials, Locking};
-use crate::window::{CountAndHash, Window, holds, read_chunk};
+use crate::window::{CountAndHash, WHOLE, Window, holds, read_chunk};
 use crate::{Backend, Capabilities, Object, ObjectLock, ObjectStat, Store, key};
+use futures_util::TryStreamExt;
 use opendal::layers::{RetryEvent, RetryLayer, TimeoutLayer};
 use opendal::{Buffer, HttpTransporter, OperationContext, Operator, services};
 use std::io::{self, ErrorKind, Read};
@@ -247,15 +248,69 @@ impl RemoteStore {
     }
 
     fn open_object(&self, name: &str) -> io::Result<Window> {
-        let size = self.stat(name)?.size;
+        let (size, data) = if crate::read_in_pieces(name) {
+            (self.stat(name)?.size, None)
+        } else {
+            self.start_reading(name)?
+        };
         let (operator, runtime) = (self.operator(), Arc::clone(&self.runtime));
         let key = name.to_owned();
-        Ok(Window::new(size, move |range| {
+        let window = Window::new(size, move |range| {
             let read: Buffer = runtime
                 .block_on(async { operator.read_with(&key).range(range).await })
                 .map_err(failed)?;
             Ok(read.to_vec())
-        }))
+        });
+        Ok(match data {
+            Some(data) => window.with_data(data),
+            None => window,
+        })
+    }
+
+    /// Ask for a whole object, which tells its size without another request.
+    /// The content is kept if it is small.
+    fn start_reading(&self, name: &str) -> io::Result<(u64, Option<Vec<u8>>)> {
+        key::check(name)?;
+        let operator = self.operator();
+        let read = async {
+            let mut stream = operator.reader(name).await?.into_stream(..).await?;
+            let size = stream.metadata().await?.content_length();
+            if size > WHOLE {
+                return Ok((size, None));
+            }
+            let mut data = Vec::with_capacity(size as usize);
+            while let Some(chunk) = stream.try_next().await? {
+                data.extend_from_slice(&chunk.to_bytes());
+                if data.len() as u64 > size {
+                    break;
+                }
+            }
+            Ok((size, Some(data)))
+        };
+        let (size, data) = self.runtime.block_on(read).map_err(failed)?;
+        if data.as_ref().is_some_and(|data| data.len() as u64 != size) {
+            return Err(io::Error::new(
+                ErrorKind::UnexpectedEof,
+                "the storage did not send the object as long as it said",
+            ));
+        }
+        Ok((size, data))
+    }
+
+    fn entries(&self, prefix: &str) -> io::Result<Vec<opendal::Entry>> {
+        key::check_prefix(prefix)?;
+        let operator = self.operator();
+        let entries = self
+            .runtime
+            .block_on(async { operator.list_with(prefix).recursive(true).await })
+            .map_err(failed)?;
+        let mut entries: Vec<_> = entries
+            .into_iter()
+            .filter(|entry| entry.metadata().is_file())
+            .filter(|entry| entry.path().starts_with(prefix) && key::check(entry.path()).is_ok())
+            .collect();
+        entries.sort_unstable_by(|a, b| a.path().cmp(b.path()));
+        Ok(entries)
     }
 }
 
@@ -368,20 +423,31 @@ impl Backend for RemoteStore {
     }
 
     fn list(&self, prefix: &str) -> io::Result<Vec<String>> {
-        key::check_prefix(prefix)?;
-        let operator = self.operator();
-        let entries = self
-            .runtime
-            .block_on(async { operator.list_with(prefix).recursive(true).await })
-            .map_err(failed)?;
-        let mut keys: Vec<_> = entries
-            .into_iter()
-            .filter(|entry| entry.metadata().is_file())
+        let entries = self.entries(prefix)?;
+        Ok(entries
+            .iter()
             .map(|entry| entry.path().to_owned())
-            .filter(|name| name.starts_with(prefix) && key::check(name).is_ok())
-            .collect();
-        keys.sort_unstable();
-        Ok(keys)
+            .collect())
+    }
+
+    fn list_stats(&self, prefix: &str) -> io::Result<Vec<(String, ObjectStat)>> {
+        let mut found = Vec::new();
+        for entry in self.entries(prefix)? {
+            let name = entry.path().to_owned();
+            // S3 always says when.
+            let stat = match entry.metadata().last_modified() {
+                Some(modified) => ObjectStat {
+                    size: entry.metadata().content_length(),
+                    modified: modified.into(),
+                },
+                None => match self.stat(&name) {
+                    Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                    stat => stat?,
+                },
+            };
+            found.push((name, stat));
+        }
+        Ok(found)
     }
 
     fn delete(&self, name: &str) -> io::Result<()> {

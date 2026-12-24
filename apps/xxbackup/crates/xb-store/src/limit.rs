@@ -82,6 +82,9 @@ impl<B: Backend> Backend for Limited<B> {
     fn list(&self, prefix: &str) -> io::Result<Vec<String>> {
         self.inner.list(prefix)
     }
+    fn list_stats(&self, prefix: &str) -> io::Result<Vec<(String, ObjectStat)>> {
+        self.inner.list_stats(prefix)
+    }
     fn lock_objects(&self, lock: ObjectLock) -> io::Result<()> {
         self.inner.lock_objects(lock)
     }

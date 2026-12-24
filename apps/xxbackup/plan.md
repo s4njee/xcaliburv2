@@ -1475,6 +1475,20 @@ Range reads planned from the seek table and age STREAM offsets; coalesce nearby 
 storage aware (STO-8).
 **Done when:** single-file budget of §8.1 is met against MinIO with emulated 40 ms RTT.
 
+**Status report · 2026-12-24 · Implemented; measured on a small repository**
+
+- One file of 1 MiB comes back in 1.8 to 1.9 s from a repository of 2.1 GB with 30,000 files, on
+  Versity Gateway behind a proxy with 40 ms there and back (Mac, release build, without TLS). 0.6 s of
+  that is the password. It took 6 to 9 s before, and more after every command.
+- Listings give sizes and times, so commands read only the lock records of the last 30 minutes, 16 at
+  a time. New snapshots are read in the same way. Objects that are read whole take one
+  request, and reads in order grow by four.
+- Only `check` reads `files.b3` and `parts.b3`. The commit has the digest of the manifest, and the
+  lists are for stock tools.
+- Reads go through the seek table and the age STREAM offsets since FMT-3. There is no
+  plan for ranges near each other beyond reading on.
+- **Open:** a repository of 1 TiB, whose manifest is larger, a run on AWS, and cold storage (STO-8).
+
 **RES-8 — Restore drills** · M4 · M · RES-4, DMN-3
 Scheduled verification: per plan, restore a random sample (N files / X GiB) or a full snapshot to a
 scratch location, compare against `files.b3`, optionally run a user script (e.g. start the DB),

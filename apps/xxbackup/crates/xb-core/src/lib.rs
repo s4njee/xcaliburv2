@@ -15,6 +15,7 @@ pub mod job;
 pub mod keys;
 pub mod ledger;
 pub mod lock;
+mod parallel;
 pub mod password;
 pub mod prune;
 pub mod repository;

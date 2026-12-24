@@ -50,6 +50,18 @@ pub fn conformance(backend: &dyn Backend) {
     assert_eq!(backend.list("parts/ab").unwrap(), [sibling, key, other]);
     assert!(backend.list("parts/missing/").unwrap().is_empty());
     assert!(backend.list("parts/ab/first.tar/").unwrap().is_empty());
+    let stats = backend.list_stats("parts/").unwrap();
+    assert_eq!(stats.len(), backend.list("parts/").unwrap().len());
+    for (key, listed) in stats {
+        let stat = backend.stat(&key).unwrap();
+        assert_eq!(listed.size, stat.size, "{key}");
+        // Some storage lists times with more digits.
+        let apart = match listed.modified.duration_since(stat.modified) {
+            Ok(apart) => apart,
+            Err(error) => error.duration(),
+        };
+        assert!(apart.as_secs() < 1, "{key}: {apart:?}");
+    }
     for invalid in ["/parts/ab", "../outside", "parts//ab", "parts/./ab"] {
         expect_error(backend.get(invalid), ErrorKind::InvalidInput);
         expect_error(backend.list(invalid), ErrorKind::InvalidInput);

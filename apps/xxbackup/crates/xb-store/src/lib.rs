@@ -68,6 +68,19 @@ pub trait Backend: Store + Send + Sync {
     /// An empty prefix lists all objects. Missing prefixes return an empty list.
     fn list(&self, prefix: &str) -> io::Result<Vec<String>>;
 
+    /// The same with sizes and times, without objects that go meanwhile.
+    fn list_stats(&self, prefix: &str) -> io::Result<Vec<(String, ObjectStat)>> {
+        let mut found = Vec::new();
+        for key in self.list(prefix)? {
+            match self.stat(&key) {
+                Ok(stat) => found.push((key, stat)),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(found)
+    }
+
     /// Delete an object during prune. Missing keys return NotFound.
     fn delete(&self, key: &str) -> io::Result<()>;
 
@@ -108,6 +121,9 @@ impl<T: Backend + ?Sized> Backend for Arc<T> {
     }
     fn list(&self, prefix: &str) -> io::Result<Vec<String>> {
         (**self).list(prefix)
+    }
+    fn list_stats(&self, prefix: &str) -> io::Result<Vec<(String, ObjectStat)>> {
+        (**self).list_stats(prefix)
     }
     fn delete(&self, key: &str) -> io::Result<()> {
         (**self).delete(key)
@@ -167,6 +183,12 @@ pub fn open_address(address: &str) -> io::Result<Arc<dyn Backend>> {
     } else {
         Arc::new(RemoteStore::open(address)?)
     })
+}
+
+/// Whether only pieces of this object are needed. All others are read from
+/// their start to their end.
+pub(crate) fn read_in_pieces(name: &str) -> bool {
+    name.starts_with("parts/") && name.contains(".tar")
 }
 
 pub(crate) fn random_name(prefix: &str) -> io::Result<String> {
