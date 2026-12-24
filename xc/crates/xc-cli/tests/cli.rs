@@ -10092,10 +10092,11 @@ fn failed_writes_leave_named_archives_intact_and_report_partial_stdout() {
     }
     let dir = tempdir().unwrap();
     let root = dir.path();
-    fs::File::create(root.join("input"))
-        .unwrap()
-        .set_len(16 * 1024)
-        .unwrap();
+    // Data, because a tar stores a hole in a few bytes, and a time that needs no PAX header.
+    fs::write(root.join("input"), vec![7; 16 * 1024]).unwrap();
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let input = fs::File::open(root.join("input")).unwrap();
+    input.set_modified(time).unwrap();
     for archive in ["old.tar", "old.zip"] {
         let output = root.join(archive);
         fs::write(&output, b"keep the committed archive").unwrap();
