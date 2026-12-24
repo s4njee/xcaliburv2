@@ -6,6 +6,8 @@
 //! properties, sorting, columns, zoom, rubber-band and keyboard selection, filter-as-you-type,
 //! content-sniffed kinds and optional system icons.
 
+#[cfg(target_os = "linux")]
+mod activities;
 pub(crate) mod alias;
 pub(crate) mod archives;
 mod cloud;
@@ -3379,6 +3381,8 @@ impl Shell {
                 }
             }
             organise.push(self.tags_menu(&targets, cx));
+            #[cfg(target_os = "linux")]
+            organise.extend(self.activities_menu(&targets));
             if !organise.is_empty() {
                 items.push(MenuItem::separator());
                 items.extend(organise);
@@ -3867,6 +3871,10 @@ impl Shell {
                 self.open_alias(targets.into_iter().next().unwrap(), window, cx)
             }
             _ if id.starts_with("cloud-") => self.run_cloud_item(id, cx),
+            #[cfg(target_os = "linux")]
+            _ if id.starts_with("activity-") => {
+                self.run_activity_item(&id["activity-".len()..], targets, cx)
+            }
             "share-files" => self.share_files(targets, window.mouse_position(), window, cx),
             "make-alias" => self.make_aliases(targets, self.location.clone(), cx),
             "folder-with-selection" => self.folder_with_selection(window, cx),

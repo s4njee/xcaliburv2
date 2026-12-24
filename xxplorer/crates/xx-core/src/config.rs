@@ -33,6 +33,7 @@
 //! [privacy]
 //! record_recent = true # count the folders visited, and on a Mac tell the system which files were
 //!                    # opened here (S36)
+//! recent_by_activity = false # Plasma: recent items without those of other activities (B25)
 //!
 //! [search]
 //! index = "auto"     # auto (Spotlight or Baloo where it indexes the folder, plocate for
@@ -534,6 +535,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("general", "split_close"),
             ("toolbar", "buttons"),
             ("privacy", "record_recent"),
+            ("privacy", "recent_by_activity"),
             ("general", "new_window_size"),
             ("general", "title_full_path"),
             ("general", "location_editable"),
@@ -1156,6 +1158,8 @@ pub struct GeneralPrefs {
     pub clock: Clock,
     /// Count the folders visited, and tell the system which files were opened (S36).
     pub record_recent: bool,
+    /// Recent items follow Plasma's current activity (B25).
+    pub recent_by_activity: bool,
     pub location_editable: bool,
     /// The search backend (`[search] index`).
     /// The header's own buttons, in order (UI-24).
@@ -1271,6 +1275,7 @@ impl Default for GeneralPrefs {
             date_format: DatePattern::Locale,
             clock: Clock::Locale,
             record_recent: true,
+            recent_by_activity: false,
             location_editable: false,
             toolbar: Tool::DEFAULT.to_vec(),
             search_index: SearchIndex::Auto,
@@ -1343,7 +1348,7 @@ impl GeneralPrefs {
     }
 
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 40] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 41] {
         [
             ("general", "startup_split", &mut self.startup_split),
             ("files", "natural_sort", &mut self.natural_sort),
@@ -1387,6 +1392,11 @@ impl GeneralPrefs {
             ("search", "content", &mut self.search_contents),
             ("search", "archives", &mut self.search_archives),
             ("privacy", "record_recent", &mut self.record_recent),
+            (
+                "privacy",
+                "recent_by_activity",
+                &mut self.recent_by_activity,
+            ),
             ("general", "title_full_path", &mut self.title_full_path),
             ("general", "location_editable", &mut self.location_editable),
         ]
@@ -4177,13 +4187,14 @@ mod tests {
     fn date_and_privacy_settings_round_trip() {
         let (config, problem) = Config::parse(
             "[view]\ndate_format = \"%d/%m/%Y\"\nclock = \"12-hour\"\n\
-             [privacy]\nrecord_recent = false\n",
+             [privacy]\nrecord_recent = false\nrecent_by_activity = true\n",
         );
         assert_eq!(problem, None);
         let g = &config.general;
         assert_eq!(g.date_format, DatePattern::Custom("%d/%m/%Y".into()));
         assert_eq!(g.clock, Clock::Twelve);
         assert!(!g.record_recent);
+        assert!(g.recent_by_activity);
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.toml");

@@ -497,6 +497,7 @@ struct GeneralControls {
     date_format: Entity<Select>,
     clock: Entity<Select>,
     record_recent: Entity<Switch>,
+    recent_by_activity: Entity<Switch>,
     search_in: Entity<Select>,
     search_contents: Entity<Switch>,
     search_archives: Entity<Switch>,
@@ -855,6 +856,9 @@ impl GeneralControls {
                 field
             }),
             search_exclude_apply: Rc::default(),
+            recent_by_activity: cx.new(|_| {
+                Switch::controlled("Only from the current activity", prefs.recent_by_activity)
+            }),
             record_recent: cx
                 .new(|_| Switch::controlled("Remember what I open", prefs.record_recent)),
             usage_bars: cx
@@ -1032,6 +1036,9 @@ impl GeneralControls {
             }),
             switch(&self.zfs_datasets, cx, |p, on| p.zfs_datasets = on),
             switch(&self.record_recent, cx, |p, on| p.record_recent = on),
+            switch(&self.recent_by_activity, cx, |p, on| {
+                p.recent_by_activity = on
+            }),
             switch(&self.search_contents, cx, |p, on| p.search_contents = on),
             switch(&self.search_archives, cx, |p, on| p.search_archives = on),
             select(&self.search_in, cx, |p, v| {
@@ -1347,6 +1354,7 @@ impl GeneralControls {
             (&self.zfs_datasets, prefs.zfs_datasets),
             (&self.usage_bars, prefs.usage_bars),
             (&self.record_recent, prefs.record_recent),
+            (&self.recent_by_activity, prefs.recent_by_activity),
             (&self.search_contents, prefs.search_contents),
             (&self.search_archives, prefs.search_archives),
             (&self.title_full_path, prefs.title_full_path),
@@ -4238,6 +4246,13 @@ impl SettingsPane {
                         .debug_selector(|| "settings-record-recent".into())
                         .child(self.general.record_recent.clone()),
                 )
+                .when(crate::plasma::is_session(), |rows| {
+                    rows.child(
+                        div()
+                            .debug_selector(|| "settings-recent-by-activity".into())
+                            .child(self.general.recent_by_activity.clone()),
+                    )
+                })
                 .child(
                     div().flex().child(
                         Button::new(pick("Forget them…", "Forget Them…"))
@@ -4253,7 +4268,7 @@ impl SettingsPane {
             "The folders you visit, for the command palette and Frequent folders. Recent files come from other apps, which keep their own lists.",
             "The folders you visit, and the files you open from here, which the Mac lists as recent. Other apps keep their own lists.",
         ))
-        .also("privacy history clear")
+        .also("privacy history clear plasma activities")
     }
 
     fn forget_recent(window: &mut Window, cx: &mut Context<Self>) {

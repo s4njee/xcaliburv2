@@ -80,6 +80,8 @@ pub mod openers;
 #[cfg(target_os = "macos")]
 pub mod pictures;
 #[cfg(target_os = "linux")]
+pub mod plasma_activities;
+#[cfg(target_os = "linux")]
 pub mod print;
 #[cfg(target_os = "macos")]
 pub mod quick_look;
