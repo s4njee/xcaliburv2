@@ -17,6 +17,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::core::BOOL;
 use xx_sys::windows_app::{Instance, Service};
+use xx_winapi::taskbar;
 
 struct App(Child);
 
@@ -240,6 +241,7 @@ fn a_file_is_dragged_to_another_window() {
     while fs::read(to.join(name)).is_err() && start.elapsed() < Duration::from_secs(15) {
         thread::sleep(Duration::from_millis(100));
     }
+    taskbar::show_on(process, taskbar::Progress::Part(0.6)).unwrap();
     picture("after the drag");
     assert_eq!(fs::read(to.join(name)).unwrap(), b"text");
     assert_eq!(fs::read(from.join(name)).unwrap(), b"text");

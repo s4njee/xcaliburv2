@@ -1,7 +1,7 @@
 //! What the system shows of running jobs (MAC-H3, MAC-H4): an activity that keeps the Mac awake
 //! and out of App Nap while any job runs, the Dock tile's progress bar and job count, and
-//! Finder-style progress on the items a copy or move is writing. Off macOS these calls do
-//! nothing; Linux has the logind inhibitor for long encodes and Plasma's tray.
+//! Finder-style progress on the items a copy or move is writing. Windows stays awake
+//! and shows the progress on the taskbar. On Linux these calls do nothing: it has the logind inhibitor for long encodes and Plasma's tray.
 
 use std::collections::{BTreeMap, HashMap};
 
