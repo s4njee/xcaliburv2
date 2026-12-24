@@ -8,7 +8,7 @@ xc\-rm \- Remove selected members from an existing archive
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc rm\fR [\fB\-\-dry\-run\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-exclude\fR] [\fB\-\-strict\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> <\fIMEMBERS\fR> 
+\fBxc rm\fR [\fB\-\-dry\-run\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-exclude\fR] [\fB\-\-strict\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> <\fIMEMBERS\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -64,6 +64,19 @@ Keep compression memory under SIZE, such as 512M (default: half the memory limit
 .TP
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)

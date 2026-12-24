@@ -8,7 +8,7 @@ xc\-cat \- Write one or more archive members to stdout
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc cat\fR [\fB\-\-pager\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-force\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-strict\fR] [\fB\-\-tail\fR] [\fB\-\-range\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-verify\fR] [\fB\-\-no\-config\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> <\fIMEMBERS\fR> 
+\fBxc cat\fR [\fB\-\-pager\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-force\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-strict\fR] [\fB\-\-tail\fR] [\fB\-\-range\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-verify\fR] [\fB\-\-no\-config\fR] [\fB\-\-password\-file\fR] [\fB\-\-error\-format\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> <\fIMEMBERS\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -66,6 +66,19 @@ Ignore the configuration file. XC_* variables still apply
 .TP
 \fB\-\-password\-file\fR \fI<FILE>\fR
 Read one password from a file. A final newline is optional
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
 .TP
 \fB\-\-password\-fd\fR \fI<FD>\fR
 Read the password from an already\-open descriptor

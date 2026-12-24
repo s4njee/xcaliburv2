@@ -8,7 +8,7 @@ xc\-create \- Create an archive from one or more files or directories
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-fast\fR] [\fB\-\-strict\fR] [\fB\-\-balanced\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-smallest\fR] [\fB\-\-no\-config\fR] [\fB\-\-overwrite\fR] [\fB\-\-frame\-size\fR] [\fB\-\-no\-seekable\fR] [\fB\-\-dry\-run\fR] [\fB\-\-verify\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-manifest\fR] [\fB\-\-no\-manifest\fR] [\fB\-\-sign\fR] [\fB\-\-sign\-also\fR] [\fB\-\-hash\fR] [\fB\-\-outboard\fR] [\fB\-\-plain\-hashes\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-\-no\-xattrs\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-\-as\fR] [\fB\-\-files\-from\fR] [\fB\-0\fR|\fB\-\-null\fR] [\fB\-\-no\-recursion\fR] [\fB\-\-absolute\-names\fR] [\fB\-\-prefix\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-exclude\-vcs\fR] [\fB\-\-gitignore\fR] [\fB\-\-no\-xcignore\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-weak\-ok\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-classic\-ok\fR] [\fB\-\-armor\fR] [\fB\-\-pad\fR] [\fB\-\-no\-pad\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
+\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-fast\fR] [\fB\-\-strict\fR] [\fB\-\-balanced\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-smallest\fR] [\fB\-\-no\-config\fR] [\fB\-\-overwrite\fR] [\fB\-\-error\-format\fR] [\fB\-\-frame\-size\fR] [\fB\-\-no\-seekable\fR] [\fB\-\-dry\-run\fR] [\fB\-\-verify\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-manifest\fR] [\fB\-\-no\-manifest\fR] [\fB\-\-sign\fR] [\fB\-\-sign\-also\fR] [\fB\-\-hash\fR] [\fB\-\-outboard\fR] [\fB\-\-plain\-hashes\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-\-no\-xattrs\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-\-as\fR] [\fB\-\-files\-from\fR] [\fB\-0\fR|\fB\-\-null\fR] [\fB\-\-no\-recursion\fR] [\fB\-\-absolute\-names\fR] [\fB\-\-prefix\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-exclude\-vcs\fR] [\fB\-\-gitignore\fR] [\fB\-\-no\-xcignore\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-weak\-ok\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-classic\-ok\fR] [\fB\-\-armor\fR] [\fB\-\-pad\fR] [\fB\-\-no\-pad\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -101,6 +101,19 @@ Ignore the configuration file. XC_* variables still apply
 .TP
 \fB\-\-overwrite\fR
 Replace an existing archive after creation succeeds
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
 .TP
 \fB\-\-frame\-size\fR \fI<SIZE>\fR
 Cut a .tar.zst into parts of SIZE, from 64K to 1G, that are compressed by themselves (default: 16M to 64M, by level).
@@ -283,6 +296,12 @@ Use at most N compression and hashing workers (default: one per processor)
 .TP
 \fB\-\-memory\-limit\fR \fI<SIZE>\fR
 Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+.TP
+\fB\-\-json\fR
+Write what was done as one JSON document on stdout. See docs/json.md
+.TP
+\fB\-\-jsonl\fR
+Write a JSON line for each entry and warning, and one for the whole at the end
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)

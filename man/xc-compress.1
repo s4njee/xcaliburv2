@@ -8,7 +8,7 @@ xc\-compress \- Compress files without wrapping them in a tar archive
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc compress\fR [\fB\-o\fR|\fB\-\-output\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-c\fR|\fB\-\-stdout\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-k\fR|\fB\-\-keep\fR] [\fB\-\-strict\fR] [\fB\-\-rm\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-overwrite\fR] [\fB\-f\fR|\fB\-\-format\fR] [\fB\-\-no\-config\fR] [\fB\-\-level\fR] [\fB\-\-fast\fR] [\fB\-\-balanced\fR] [\fB\-\-smallest\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUT\fR] [\fIINPUT\fR] 
+\fBxc compress\fR [\fB\-o\fR|\fB\-\-output\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-c\fR|\fB\-\-stdout\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-k\fR|\fB\-\-keep\fR] [\fB\-\-strict\fR] [\fB\-\-rm\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-overwrite\fR] [\fB\-f\fR|\fB\-\-format\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-level\fR] [\fB\-\-fast\fR] [\fB\-\-balanced\fR] [\fB\-\-smallest\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUT\fR] [\fIINPUT\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -82,6 +82,19 @@ zst
 .TP
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
 .TP
 \fB\-\-level\fR \fI<LEVEL>\fR
 Override the codec\*(Aqs default compression level. Omit \-\-level for the default.

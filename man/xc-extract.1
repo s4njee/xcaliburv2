@@ -8,7 +8,7 @@ xc\-extract \- Extract an archive or unpack one compressed file
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc extract\fR [\fB\-\-dry\-run\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-here\fR] [\fB\-\-strict\fR] [\fB\-\-overwrite\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-skip\-existing\fR] [\fB\-\-keep\-newer\fR] [\fB\-\-no\-config\fR] [\fB\-\-rename\fR] [\fB\-\-backup\fR] [\fB\-\-on\-conflict\fR] [\fB\-\-skip\-identical\fR] [\fB\-\-keep\-partial\fR] [\fB\-\-salvage\fR] [\fB\-\-expect\fR] [\fB\-\-sums\fR] [\fB\-\-sig\fR] [\fB\-\-by\fR] [\fB\-\-keep\fR] [\fB\-\-no\-verify\fR] [\fB\-\-no\-sandbox\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-no\-xattrs\fR] [\fB\-\-acls\fR] [\fB\-\-size\-hint\fR] [\fB\-\-no\-input\fR] [\fB\-\-strip\-components\fR] [\fB\-\-glob\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-\-allow\-empty\fR] [\fB\-\-re\-root\fR] [\fB\-\-max\-ratio\fR] [\fB\-\-max\-entries\fR] [\fB\-\-max\-size\fR] [\fB\-\-max\-depth\fR] [\fB\-\-no\-limits\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
+\fBxc extract\fR [\fB\-\-dry\-run\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-here\fR] [\fB\-\-strict\fR] [\fB\-\-overwrite\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-skip\-existing\fR] [\fB\-\-keep\-newer\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-rename\fR] [\fB\-\-backup\fR] [\fB\-\-on\-conflict\fR] [\fB\-\-skip\-identical\fR] [\fB\-\-sync\fR] [\fB\-\-keep\-partial\fR] [\fB\-\-salvage\fR] [\fB\-\-expect\fR] [\fB\-\-sums\fR] [\fB\-\-sig\fR] [\fB\-\-by\fR] [\fB\-\-keep\fR] [\fB\-\-no\-verify\fR] [\fB\-\-no\-sandbox\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-no\-xattrs\fR] [\fB\-\-acls\fR] [\fB\-\-size\-hint\fR] [\fB\-\-no\-input\fR] [\fB\-\-strip\-components\fR] [\fB\-\-glob\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-\-allow\-empty\fR] [\fB\-\-re\-root\fR] [\fB\-\-max\-ratio\fR] [\fB\-\-max\-entries\fR] [\fB\-\-max\-size\fR] [\fB\-\-max\-depth\fR] [\fB\-\-no\-limits\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -69,6 +69,19 @@ Replace an existing entry only if the archive\*(Aqs copy is newer
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
 .TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
+.TP
 \fB\-\-rename\fR
 Keep both versions, naming the incoming file like a (2).txt
 .TP
@@ -98,6 +111,11 @@ backup
 .TP
 \fB\-\-skip\-identical\fR
 Leave byte\-for\-byte identical files untouched, regardless of policy
+.TP
+\fB\-\-sync\fR
+Afterwards, remove what the archive doesn\*(Aqt have from the folders it holds.
+
+When the archive holds more than one folder at its top, or \-\-strip\-components is given, this includes the folder given with \-C itself. With member names, globs or \-\-exclude, only what they select is removed. Look at it with \-\-dry\-run first.
 .TP
 \fB\-\-keep\-partial\fR
 After an error or Ctrl\-C, keep what was extracted instead of undoing it
@@ -190,6 +208,12 @@ Open an age\-encrypted archive with this key: a name from xc key list, or a file
 .TP
 \fB\-\-identity\-fd\fR \fI<FD>\fR
 Read age identities from an already\-open descriptor
+.TP
+\fB\-\-json\fR
+Write what was done as one JSON document on stdout. See docs/json.md
+.TP
+\fB\-\-jsonl\fR
+Write a JSON line for each entry and warning, and one for the whole at the end
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)

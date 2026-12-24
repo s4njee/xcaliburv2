@@ -8,7 +8,7 @@ xc\-manifest \- Generate an archive and member manifest on stdout
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc manifest\fR [\fB\-\-export\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-dupes\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-inside\fR] [\fB\-\-strict\fR] [\fB\-\-hash\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-outboard\fR] [\fB\-\-no\-config\fR] [\fB\-\-plain\-hashes\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+\fBxc manifest\fR [\fB\-\-export\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-dupes\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-inside\fR] [\fB\-\-strict\fR] [\fB\-\-hash\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-outboard\fR] [\fB\-\-no\-config\fR] [\fB\-\-plain\-hashes\fR] [\fB\-\-error\-format\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -90,6 +90,19 @@ Ignore the configuration file. XC_* variables still apply
 .TP
 \fB\-\-plain\-hashes\fR
 For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn\*(Aqt tell someone without the files which known files they are
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
 .TP
 \fB\-\-password\-file\fR \fI<FILE>\fR
 Read one password from a file. A final newline is optional

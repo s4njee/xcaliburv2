@@ -8,7 +8,7 @@ xc\-view \- Read an archive member as text in a terminal pager
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc view\fR [\fB\-\-force\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-password\-file\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-password\-fd\fR] [\fB\-\-strict\fR] [\fB\-\-identity\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> <\fIMEMBER\fR> 
+\fBxc view\fR [\fB\-\-force\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-password\-file\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-password\-fd\fR] [\fB\-\-strict\fR] [\fB\-\-identity\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-\-error\-format\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> <\fIMEMBER\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -79,6 +79,19 @@ plain: Print periodic, screen\-reader\-friendly sentences without redraws
 never: Do not show progress
 .IP \(bu 2
 json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
+.RE
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
 .RE
 .TP
 \fB\-h\fR, \fB\-\-help\fR

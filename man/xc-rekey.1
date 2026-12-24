@@ -8,7 +8,7 @@ xc\-rekey \- Change who can open an archive that is encrypted with age
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc rekey\fR [\fB\-\-add\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-remove\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-fresh\-key\fR] [\fB\-\-strict\fR] [\fB\-\-header\-only\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-recursive\fR] [\fB\-\-keep\-going\fR] [\fB\-\-no\-config\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-classic\-ok\fR] [\fB\-\-new\-password\-file\fR] [\fB\-\-weak\-ok\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+\fBxc rekey\fR [\fB\-\-add\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-remove\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-fresh\-key\fR] [\fB\-\-strict\fR] [\fB\-\-header\-only\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-recursive\fR] [\fB\-\-keep\-going\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-classic\-ok\fR] [\fB\-\-new\-password\-file\fR] [\fB\-\-weak\-ok\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -64,6 +64,19 @@ Go on with the next archive after a failure
 .TP
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
 .TP
 \fB\-r\fR, \fB\-\-recipient\fR \fI<RECIPIENT>\fR
 Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1\[u2026] (post\-quantum) or age1\[u2026] (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc\-recipients file, then the setting encrypt.recipients, then a passphrase

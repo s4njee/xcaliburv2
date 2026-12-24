@@ -8,7 +8,7 @@ xc\-test \- Read every archive member and check its integrity without extracting
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc test\fR [\fB\-\-glob\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-exclude\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-exclude\-from\fR] [\fB\-\-strict\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-allow\-empty\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
+\fBxc test\fR [\fB\-\-glob\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-exclude\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-exclude\-from\fR] [\fB\-\-strict\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-allow\-empty\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-\-password\-file\fR] [\fB\-\-error\-format\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -65,6 +65,19 @@ Ignore the configuration file. XC_* variables still apply
 \fB\-\-password\-file\fR \fI<FILE>\fR
 Read one password from a file. A final newline is optional
 .TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
+.TP
 \fB\-\-password\-fd\fR \fI<FD>\fR
 Read the password from an already\-open descriptor
 .TP
@@ -73,6 +86,12 @@ Open an age\-encrypted archive with this key: a name from xc key list, or a file
 .TP
 \fB\-\-identity\-fd\fR \fI<FD>\fR
 Read age identities from an already\-open descriptor
+.TP
+\fB\-\-json\fR
+Write what was done as one JSON document on stdout. See docs/json.md
+.TP
+\fB\-\-jsonl\fR
+Write a JSON line for each entry and warning, and one for the whole at the end
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)

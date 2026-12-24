@@ -8,7 +8,7 @@ xc\-verify \- Check an archive or restored directory against a manifest
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc verify\fR [\fB\-\-members\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-tree\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-content\-only\fR] [\fB\-\-strict\fR] [\fB\-\-json\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-key\fR] [\fB\-\-no\-config\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+\fBxc verify\fR [\fB\-\-members\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-tree\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-content\-only\fR] [\fB\-\-strict\fR] [\fB\-\-json\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-key\fR] [\fB\-\-no\-config\fR] [\fB\-\-password\-file\fR] [\fB\-\-error\-format\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -64,6 +64,19 @@ Ignore the configuration file. XC_* variables still apply
 .TP
 \fB\-\-password\-file\fR \fI<FILE>\fR
 Read one password from a file. A final newline is optional
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
 .TP
 \fB\-\-password\-fd\fR \fI<FD>\fR
 Read the password from an already\-open descriptor

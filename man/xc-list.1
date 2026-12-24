@@ -8,7 +8,7 @@ xc\-list \- List entries in an archive, detecting the format from its contents
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc list\fR [\fB\-\-glob\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-exclude\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-exclude\-from\fR] [\fB\-\-strict\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-allow\-empty\fR] [\fB\-\-color\fR] [\fB\-\-json\fR] [\fB\-\-no\-config\fR] [\fB\-l\fR|\fB\-\-long\fR] [\fB\-h\fR|\fB\-\-human\-readable\fR] [\fB\-\-bytes\fR] [\fB\-\-tree\fR] [\fB\-\-sort\fR] [\fB\-r\fR|\fB\-\-reverse\fR] [\fB\-\-no\-pager\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-help\fR] [\fB\-\-progress\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
+\fBxc list\fR [\fB\-\-glob\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-exclude\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-exclude\-from\fR] [\fB\-\-strict\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-allow\-empty\fR] [\fB\-\-color\fR] [\fB\-\-json\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-jsonl\fR] [\fB\-l\fR|\fB\-\-long\fR] [\fB\-h\fR|\fB\-\-human\-readable\fR] [\fB\-\-bytes\fR] [\fB\-\-tree\fR] [\fB\-\-sort\fR] [\fB\-r\fR|\fB\-\-reverse\fR] [\fB\-\-format\fR] [\fB\-0\fR|\fB\-\-null\fR] [\fB\-\-no\-pager\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-help\fR] [\fB\-\-progress\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -67,6 +67,22 @@ Write a JSON array containing one index per archive
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
 .TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
+.TP
+\fB\-\-jsonl\fR
+Write a JSON line for each entry
+.TP
 \fB\-l\fR, \fB\-\-long\fR
 Show permissions, ownership, sizes, and dates
 .TP
@@ -96,6 +112,13 @@ date
 .TP
 \fB\-r\fR, \fB\-\-reverse\fR
 Reverse the listing order
+.TP
+\fB\-\-format\fR \fI<TEMPLATE>\fR
+Print what a template says of each entry, such as \*(Aq{path}\\t{size}\*(Aq.
+It can name path, kind, size, packed, mode, modified, mtime, crc32, method, user, group, uid, gid, link and comment, and has \\t, \\n, \\0, \\\\, {{ and }}. What the archive does not say is left empty.
+.TP
+\fB\-0\fR, \fB\-\-null\fR
+End each entry with a NUL byte instead of a line break, for xargs \-0. Names are written as they are
 .TP
 \fB\-\-no\-pager\fR
 Do not page long terminal output
@@ -138,6 +161,6 @@ json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
 Archive to list. Use \- to read a tar stream from stdin
 .TP
 [\fIMEMBER\fR]
-List only these members, with everything below them. With \-\-json, more archives
+List only these members, with everything below them. With \-\-json or \-\-jsonl, more archives
 .SH "SEE ALSO"
 .BR xc (1)

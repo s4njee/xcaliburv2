@@ -8,7 +8,7 @@ xc\-grep \- Search the contents of archived files
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc grep\fR [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-l\fR|\fB\-\-files\-with\-matches\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-c\fR|\fB\-\-count\fR] [\fB\-\-strict\fR] [\fB\-n\fR|\fB\-\-line\-number\fR] [\fB\-\-warnings\-file\fR] [\fB\-a\fR|\fB\-\-text\fR] [\fB\-\-color\fR] [\fB\-\-member\fR] [\fB\-\-no\-config\fR] [\fB\-\-nested\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPATTERN\fR> <\fIARCHIVES\fR> 
+\fBxc grep\fR [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-l\fR|\fB\-\-files\-with\-matches\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-c\fR|\fB\-\-count\fR] [\fB\-\-strict\fR] [\fB\-n\fR|\fB\-\-line\-number\fR] [\fB\-\-warnings\-file\fR] [\fB\-a\fR|\fB\-\-text\fR] [\fB\-\-color\fR] [\fB\-\-member\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-nested\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPATTERN\fR> <\fIARCHIVES\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -64,6 +64,19 @@ Search only members matching this glob (repeatable)
 .TP
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
 .TP
 \fB\-\-nested\fR
 Look inside nested archives with recognized archive suffixes
