@@ -246,6 +246,35 @@ impl Answer {
     }
 }
 
+/// Where an operation reports progress and learns that it should stop. A job
+/// has its [`JobContext`], and a caller without a job has [`Silent`].
+pub trait Reporter {
+    fn report(&mut self, event: Event) -> Result<()>;
+    fn cancelled(&self) -> Result<()>;
+}
+
+impl Reporter for JobContext {
+    fn report(&mut self, event: Event) -> Result<()> {
+        self.emit(event)
+    }
+    fn cancelled(&self) -> Result<()> {
+        self.check_cancelled()
+    }
+}
+
+/// Reports nothing and never stops.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Silent;
+
+impl Reporter for Silent {
+    fn report(&mut self, _: Event) -> Result<()> {
+        Ok(())
+    }
+    fn cancelled(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
 /// Authoritative counters and diagnostics, including progress lost by a slow reader.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobResult {

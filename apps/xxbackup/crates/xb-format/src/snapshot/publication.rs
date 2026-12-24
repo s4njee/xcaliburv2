@@ -9,16 +9,18 @@ use crate::{
     SealedPart, invalid, padded,
 };
 use serde::{Serialize, de::DeserializeOwned};
+use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::sync::Arc;
 use tempfile::{SpooledTempFile, spooled_tempfile};
 
 const SPEC: &str = include_str!("../../../../docs/format.md");
 const RECOVERY: &str = include_str!("../../../../docs/RECOVERY.md");
 const MAX_STORED_INDEX: u64 = MAX_INDEX + (MAX_INDEX >> 4);
 
-pub trait Object: Read + Seek {}
-impl<T: Read + Seek> Object for T {}
+pub trait Object: Read + Seek + Send {}
+impl<T: Read + Seek + Send> Object for T {}
 
 /// Minimal storage contract for format publication. Implementations must expose
 /// each new object atomically, report existing keys as AlreadyExists and make a
@@ -27,6 +29,18 @@ pub trait Store {
     fn open(&self, key: &str) -> io::Result<Box<dyn Object>>;
     fn put_once(&self, key: &str, data: &mut dyn Read) -> io::Result<()>;
     fn snapshot_names(&self) -> io::Result<Vec<String>>;
+}
+
+impl<T: Store + ?Sized> Store for Arc<T> {
+    fn open(&self, key: &str) -> io::Result<Box<dyn Object>> {
+        (**self).open(key)
+    }
+    fn put_once(&self, key: &str, data: &mut dyn Read) -> io::Result<()> {
+        (**self).put_once(key, data)
+    }
+    fn snapshot_names(&self) -> io::Result<Vec<String>> {
+        (**self).snapshot_names()
+    }
 }
 
 pub struct Repository<S> {
@@ -199,6 +213,41 @@ impl<S: Store> Repository<S> {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// The part's index, from its verified sidecar without reading the tar.
+    /// A lost sidecar falls back to the index embedded in the part.
+    pub fn part_records(&self, part: &PartRef) -> io::Result<Vec<Record>> {
+        Ok(self.part_reader(part)?.records().to_vec())
+    }
+
+    /// Read the whole stored part and compare it with its name, its sidecar
+    /// and the digest of each member. `check --read-data` does this.
+    pub fn verify_part(&self, part: &PartRef) -> io::Result<()> {
+        let (mut reader, records) = self.verified_part(part)?;
+        for record in &records {
+            reader.read_at(record.header_offset, u64::MAX, io::sink())?;
+        }
+        Ok(())
+    }
+
+    fn verified_part(
+        &self,
+        part: &PartRef,
+    ) -> io::Result<(PartReader<Box<dyn Object>>, Vec<Record>)> {
+        part.validate()?;
+        let stored = verified(
+            self.store.open(&part.tar_key_for(&self.config)?)?,
+            Some(part.size),
+            &part.id,
+        )?;
+        let mut tar = self.decode_part(stored)?;
+        let index = self.store.open(&part.index_key_for(&self.config)?)?;
+        let bytes = self.read_sidecar(part, index)?;
+        let size = tar.seek(SeekFrom::End(0))?;
+        let records = check_index(&mut tar, size, &bytes, self.content_key.as_deref())?;
+        let reader = PartReader::from_index(tar, &bytes, self.content_key.is_some())?;
+        Ok((reader, records))
     }
 
     fn read_sidecar(&self, part: &PartRef, index: Box<dyn Object>) -> io::Result<Vec<u8>> {
@@ -452,30 +501,18 @@ impl<S: Store> SnapshotWriter<'_, S> {
         Ok(info)
     }
 
-    /// Accept a referenced historical part only after checking both objects.
-    pub fn reuse_part(&mut self, info: PartRef) -> io::Result<()> {
+    /// List a historical part that a committed snapshot already lists. This
+    /// checks that the object has its recorded size and that its index is
+    /// intact. Reading every byte again would make each backup cost as much
+    /// as the repository is large; `check --read-data` does that.
+    pub fn reference_part(&mut self, info: PartRef) -> io::Result<()> {
         if self.info.standalone {
             return Err(invalid(
                 "standalone snapshot cannot reference historical parts",
             ));
         }
         self.check_part(&info)?;
-        let config = &self.repo.config;
-        let stored = verified(
-            self.repo.store.open(&info.tar_key_for(config)?)?,
-            Some(info.size),
-            &info.id,
-        )?;
-        let mut tar = self.repo.decode_part(stored)?;
-        let idx = self.repo.store.open(&info.index_key_for(config)?)?;
-        let bytes = self.repo.read_sidecar(&info, idx)?;
-        let decoded_size = tar.seek(SeekFrom::End(0))?;
-        let records = check_index(
-            &mut tar,
-            decoded_size,
-            &bytes,
-            self.repo.content_key.as_deref(),
-        )?;
+        let records = self.repo.part_records(&info)?;
         self.ids.insert(info.id.clone());
         self.parts.push(Part {
             info,
@@ -483,6 +520,18 @@ impl<S: Store> SnapshotWriter<'_, S> {
             sidecar: None,
         });
         Ok(())
+    }
+
+    /// Accept a referenced historical part only after reading both objects.
+    pub fn reuse_part(&mut self, info: PartRef) -> io::Result<()> {
+        self.repo.verified_part(&info)?;
+        self.reference_part(info)
+    }
+
+    /// Leave out parts that no entry needs. A file that changed while it was
+    /// read can leave chunks behind that the snapshot has no use for.
+    pub fn retain_parts(&mut self, mut keep: impl FnMut(&PartRef) -> bool) {
+        self.parts.retain(|part| keep(&part.info));
     }
 
     fn check_part(&self, info: &PartRef) -> io::Result<()> {
@@ -608,12 +657,19 @@ fn validate_references(
 ) -> io::Result<()> {
     let mut whole = HashMap::new();
     let mut chunks = HashMap::new();
+    // Two hosts can store the same chunk at the same time.
+    let mut copies: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut used = HashSet::new();
     for index in indexes {
         let id = index.part.id.as_str();
         for row in index.records {
             if row.member.starts_with(".xxb/c") {
-                chunks.entry(row.id.as_str()).or_insert((id, row));
+                match chunks.entry(row.id.as_str()) {
+                    Vacant(first) => {
+                        first.insert((id, row));
+                    }
+                    Occupied(_) => copies.entry(row.id.as_str()).or_default().push(id),
+                }
             } else {
                 whole.insert((id, row.member.as_path()), row);
             }
@@ -643,6 +699,7 @@ fn validate_references(
                         .checked_add(row.length)
                         .ok_or_else(|| invalid("chunk size overflow"))?;
                     used.insert(*part);
+                    used.extend(copies.get(cid.as_str()).into_iter().flatten());
                 }
                 if size != entry.size {
                     return Err(invalid("chunk sizes disagree with manifest"));

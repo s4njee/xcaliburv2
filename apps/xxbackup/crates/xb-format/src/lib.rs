@@ -6,6 +6,7 @@ mod reader;
 pub mod snapshot;
 mod writer;
 
+pub use age::secrecy::SecretString;
 pub use layers::RepositoryIdentity;
 pub use reader::{IndexSource, PartReader};
 pub use writer::{PartWriter, SealedPart};

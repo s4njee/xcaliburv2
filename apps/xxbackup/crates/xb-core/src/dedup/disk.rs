@@ -13,7 +13,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use xb_format::snapshot::{EntryType, PartRef, Repository, Store};
+use xb_format::snapshot::{EntryType, PartRef, Repository, Snapshot, Store};
 
 const SCHEMA_VERSION: i64 = 1;
 /// Page cache budget. The rest of the index lives on disk.
@@ -497,6 +497,20 @@ impl DedupIndex for DiskIndex {
                     span.length as i64
                 ])
             })
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    fn committed(&mut self, snapshot: &Snapshot) -> io::Result<()> {
+        self.begin()?;
+        self.db
+            .execute(
+                "INSERT OR IGNORE INTO snapshots(id) VALUES (?1)",
+                [snapshot.snapshot_id.as_str()],
+            )
+            .map_err(db_err)?;
+        self.db
+            .execute("UPDATE parts SET loaded = 1", [])
             .map_err(db_err)?;
         Ok(())
     }

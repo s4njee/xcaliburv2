@@ -14497,11 +14497,16 @@ dependencies = [
 name = "xb-core"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "fastcdc",
+ "glob",
  "hex",
+ "ignore",
  "insta",
  "libc",
+ "nix 0.32.0",
+ "regex",
  "rusqlite",
  "rustix 1.1.6",
  "serde",

@@ -13,7 +13,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 /// Entries whose timestamps are this close to the backup start are not
 /// cached: a later write in the same clock tick would be invisible.
 const RACY_WINDOW_SECS: i64 = 2;
@@ -46,7 +46,7 @@ pub enum Change {
     New,
     /// Content must be read again.
     Modified,
-    /// Same content, but metadata (ctime) moved: re-read metadata only.
+    /// Same content, but its ctime moved: re-read metadata only.
     MetadataOnly(Vec<u8>),
     /// Nothing to do. Reuse the payload.
     Unchanged(Vec<u8>),
@@ -89,6 +89,9 @@ impl FilesCache {
     }
 
     fn init(db: Connection, mode: Mode) -> rusqlite::Result<Self> {
+        db.busy_timeout(std::time::Duration::from_secs(30))?;
+        // The cache can be rebuilt, so a crash may lose recent writes.
+        db.execute_batch("PRAGMA synchronous = OFF")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != SCHEMA_VERSION {
             db.execute_batch("DROP TABLE IF EXISTS files")?;
@@ -111,27 +114,31 @@ impl FilesCache {
     pub fn check(&self, source: &Path, path: &Path, stamp: &Stamp) -> io::Result<Change> {
         let row = self
             .db
-            .query_row(
+            .prepare_cached(
                 "SELECT device, inode, size, mtime_s, mtime_n, ctime_s, ctime_n, payload
                  FROM files WHERE source = ?1 AND path = ?2",
-                params![source.as_os_str().as_bytes(), path.as_os_str().as_bytes()],
-                |r| {
-                    let old = Stamp {
-                        device: r.get::<_, i64>(0)? as u64,
-                        inode: r.get::<_, i64>(1)? as u64,
-                        size: r.get::<_, i64>(2)? as u64,
-                        mtime: Time {
-                            secs: r.get(3)?,
-                            nanos: r.get(4)?,
-                        },
-                        ctime: Time {
-                            secs: r.get(5)?,
-                            nanos: r.get(6)?,
-                        },
-                    };
-                    Ok((old, r.get::<_, Vec<u8>>(7)?))
-                },
             )
+            .and_then(|mut statement| {
+                statement.query_row(
+                    params![source.as_os_str().as_bytes(), path.as_os_str().as_bytes()],
+                    |r| {
+                        let old = Stamp {
+                            device: r.get::<_, i64>(0)? as u64,
+                            inode: r.get::<_, i64>(1)? as u64,
+                            size: r.get::<_, i64>(2)? as u64,
+                            mtime: Time {
+                                secs: r.get(3)?,
+                                nanos: r.get(4)?,
+                            },
+                            ctime: Time {
+                                secs: r.get(5)?,
+                                nanos: r.get(6)?,
+                            },
+                        };
+                        Ok((old, r.get::<_, Vec<u8>>(7)?))
+                    },
+                )
+            })
             .optional()
             .map_err(cache_err)?;
         let Some((old, payload)) = row else {
@@ -147,8 +154,11 @@ impl FilesCache {
             Mode::MtimeSizeInode => same_file && old.size == new.size && old.mtime == new.mtime,
             Mode::Size => old.size == new.size,
         };
-        if unchanged {
+        if unchanged && same_file && old.ctime == new.ctime && old.mtime == new.mtime {
             Change::Unchanged(payload)
+        } else if unchanged {
+            // The mode trusts the content. Attributes can still differ.
+            Change::MetadataOnly(payload)
         } else if self.mode == Mode::CtimeSizeInode
             && same_file
             && old.size == new.size
@@ -177,9 +187,9 @@ impl FilesCache {
             return Ok(false);
         }
         self.db
-            .execute(
-                "INSERT OR REPLACE INTO files VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                params![
+            .prepare_cached("INSERT OR REPLACE INTO files VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)")
+            .and_then(|mut statement| {
+                statement.execute(params![
                     source.as_os_str().as_bytes(),
                     path.as_os_str().as_bytes(),
                     stamp.device as i64,
@@ -190,10 +200,19 @@ impl FilesCache {
                     stamp.ctime.secs,
                     stamp.ctime.nanos,
                     payload
-                ],
-            )
+                ])
+            })
             .map_err(cache_err)?;
         Ok(true)
+    }
+
+    /// Run `work` as one transaction, which is much faster for many rows.
+    pub fn batch<T>(&self, work: impl FnOnce(&Self) -> io::Result<T>) -> io::Result<T> {
+        self.db.execute_batch("BEGIN").map_err(cache_err)?;
+        let result = work(self);
+        let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        self.db.execute_batch(end).map_err(cache_err)?;
+        result
     }
 
     pub fn forget(&self, source: &Path, path: &Path) -> io::Result<()> {
@@ -206,33 +225,40 @@ impl FilesCache {
         Ok(())
     }
 
-    /// Drop entries under `source` that a scan no longer found.
+    /// Drop entries under `source` that a scan no longer found, at `below` or
+    /// inside it. An empty `below` means all of them.
     pub fn retain_seen(
-        &mut self,
+        &self,
         source: &Path,
+        below: &Path,
         seen: &mut dyn FnMut(&OsStr) -> bool,
     ) -> io::Result<usize> {
-        let tx = self.db.transaction().map_err(cache_err)?;
+        let source = source.as_os_str().as_bytes();
         let paths: Vec<Vec<u8>> = {
-            let mut stmt = tx
-                .prepare("SELECT path FROM files WHERE source = ?1")
+            let mut statement = self
+                .db
+                .prepare_cached("SELECT path FROM files WHERE source = ?1")
                 .map_err(cache_err)?;
-            stmt.query_map([source.as_os_str().as_bytes()], |r| r.get(0))
-                .map_err(cache_err)?
-                .collect::<Result<_, _>>()
-                .map_err(cache_err)?
+            let rows = statement
+                .query_map([source], |r| r.get::<_, Vec<u8>>(0))
+                .map_err(cache_err)?;
+            let mut paths = Vec::new();
+            for row in rows {
+                let path = row.map_err(cache_err)?;
+                let name = OsStr::from_bytes(&path);
+                if Path::new(name).starts_with(below) && !seen(name) {
+                    paths.push(path);
+                }
+            }
+            paths
         };
-        let mut removed = 0;
-        for path in paths.iter().filter(|p| !seen(OsStr::from_bytes(p))) {
-            tx.execute(
-                "DELETE FROM files WHERE source = ?1 AND path = ?2",
-                params![source.as_os_str().as_bytes(), path],
-            )
-            .map_err(cache_err)?;
-            removed += 1;
+        for path in &paths {
+            self.db
+                .prepare_cached("DELETE FROM files WHERE source = ?1 AND path = ?2")
+                .and_then(|mut statement| statement.execute(params![source, path]))
+                .map_err(cache_err)?;
         }
-        tx.commit().map_err(cache_err)?;
-        Ok(removed)
+        Ok(paths.len())
     }
 }
 
@@ -246,18 +272,33 @@ pub struct Stable<T> {
     pub changed_during_read: bool,
 }
 
-pub(crate) fn open_for_backup(path: &Path) -> io::Result<File> {
+/// Open a file or device that the scan found. The scan's `path` could have
+/// become something else since, so this neither follows a symlink nor waits
+/// for a fifo's writer.
+pub(crate) fn open_for_backup(path: &Path, special: bool) -> io::Result<File> {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    let safe = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
+    let open = |flags: OFlags| {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(flags.bits() as i32)
+            .open(path)
+    };
     #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // O_NOATIME is refused for files the caller does not own.
-        let flags = rustix::fs::OFlags::NOATIME.bits() as i32;
-        match OpenOptions::new().read(true).custom_flags(flags).open(path) {
-            Err(e) if e.raw_os_error() == Some(rustix::io::Errno::PERM.raw_os_error()) => {}
-            other => return other,
-        }
+    // O_NOATIME is refused for files the caller does not own.
+    let file = match open(safe | OFlags::NOATIME) {
+        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::PERM.raw_os_error()) => open(safe)?,
+        other => other?,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let file = open(safe)?;
+    let kind = file.metadata()?.file_type();
+    if kind.is_file() || (special && kind.is_block_device()) {
+        Ok(file)
+    } else {
+        Err(io::Error::other("the file was replaced by something else"))
     }
-    OpenOptions::new().read(true).open(path)
 }
 
 fn fstamp(file: &File) -> io::Result<Stamp> {
@@ -271,11 +312,19 @@ fn fstamp(file: &File) -> io::Result<Stamp> {
 /// `changed_during_read` set, never silently.
 pub fn read_stable<T>(
     path: &Path,
+    read: impl FnMut(&mut File) -> io::Result<T>,
+) -> io::Result<Stable<T>> {
+    read_stable_special(path, false, read)
+}
+
+pub(crate) fn read_stable_special<T>(
+    path: &Path,
+    special: bool,
     mut read: impl FnMut(&mut File) -> io::Result<T>,
 ) -> io::Result<Stable<T>> {
     let mut attempt = 0;
     loop {
-        let mut file = open_for_backup(path)?;
+        let mut file = open_for_backup(path, special)?;
         let before = fstamp(&file)?;
         let value = read(&mut file)?;
         let after = fstamp(&file)?;

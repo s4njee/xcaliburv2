@@ -19,6 +19,11 @@ use std::str::FromStr;
 
 const FORMAT: u8 = 1;
 
+/// A fresh 128-bit identifier for a key, lease or prune record.
+pub fn random_id() -> io::Result<String> {
+    random_hex::<16>()
+}
+
 pub(crate) fn random_hex<const N: usize>() -> io::Result<String> {
     let mut data = [0u8; N];
     getrandom::fill(&mut data).map_err(|err| io::Error::other(err.to_string()))?;

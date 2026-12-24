@@ -1,51 +1,21 @@
+mod common;
+
+use common::{Ran, noise, run_spec, small_chunks, spec};
 use std::fs;
 use std::path::Path;
-use xb_core::backup::{BackupSpec, Report, backup};
 use xb_core::dedup::disk::DiskIndex;
 use xb_core::dedup::{DedupIndex, Span};
-use xb_core::scan::InterimScanner;
-use xb_format::snapshot::{Config, PartRef, Repository};
+use xb_format::snapshot::{PartRef, Repository};
 use xb_store::LocalStore;
 
-const TIME: &str = "2026-12-24T00:00:00Z";
-
-fn noise(seed: u64, len: usize) -> Vec<u8> {
-    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    (0..len)
-        .map(|_| {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            (x >> 32) as u8
-        })
-        .collect()
-}
-
 fn repo(dir: &Path) -> Repository<LocalStore> {
-    let mut config = Config::plain(TIME).unwrap();
-    config.chunking.min = 64 << 10;
-    config.chunking.avg = 256 << 10;
-    config.chunking.max = 1 << 20;
-    config.chunking.threshold = 1 << 20;
-    config.part_target_size = 16 << 20;
-    fs::create_dir_all(dir).unwrap();
-    Repository::init(LocalStore::open(dir).unwrap(), config).unwrap()
+    common::open(dir, small_chunks())
 }
 
-fn run(repo: &Repository<LocalStore>, source: &Path, index: &mut DiskIndex, host: &str) -> Report {
-    let spec = BackupSpec {
-        source: source.to_owned(),
-        time: TIME.into(),
-        host: host.into(),
-        user: "tester".into(),
-        tags: vec![],
-        description: String::new(),
-        parent: None,
-        program: "BAK-3 tests".into(),
-        threads: 2,
-        one_file_system: false,
-    };
-    backup(repo, &spec, &InterimScanner, None, index).unwrap()
+fn run(repo: &Repository<LocalStore>, source: &Path, index: &mut DiskIndex, host: &str) -> Ran {
+    let mut spec = spec(source);
+    spec.host = host.into();
+    run_spec(repo, &spec, index, None)
 }
 
 fn source(dir: &Path, name: &str, seed: u64) -> std::path::PathBuf {

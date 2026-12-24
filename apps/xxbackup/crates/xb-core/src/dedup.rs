@@ -54,6 +54,10 @@ pub trait DedupIndex {
         span: Span,
     ) -> io::Result<()>;
     fn insert_chunk(&mut self, id: &str, part: &str, span: Span) -> io::Result<()>;
+    /// This run committed `snapshot`, whose parts the index already holds.
+    fn committed(&mut self, _: &Snapshot) -> io::Result<()> {
+        Ok(())
+    }
     /// Keep what was inserted since the last commit. Call it only after the
     /// snapshot that lists the new parts is committed.
     fn commit(&mut self) -> io::Result<()> {

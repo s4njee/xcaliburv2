@@ -7,6 +7,9 @@ use zeroize::Zeroizing;
 
 mod seekable;
 
+/// 2^22 is 4 GiB of memory. More is an attack or a mistake.
+const MAX_WORK_FACTOR: u8 = 22;
+
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) struct ContentKey(Zeroizing<[u8; 32]>);
 
@@ -42,6 +45,46 @@ impl RepositoryIdentity {
     pub fn write_key(&self, mut output: impl Write) -> io::Result<()> {
         let key = self.0.to_string();
         writeln!(output, "{}", key.expose_secret())
+    }
+
+    /// The object stored as `keys/K.age` for a passphrase: this identity in
+    /// age's scrypt mode, which stock `age -d` opens.
+    pub fn wrap(&self, passphrase: &age::secrecy::SecretString) -> io::Result<Vec<u8>> {
+        let encryptor = age::Encryptor::with_user_passphrase(passphrase.clone());
+        let mut stored = Vec::new();
+        let mut stream = encryptor.wrap_output(&mut stored)?;
+        self.write_key(&mut stream)?;
+        stream.finish()?;
+        Ok(stored)
+    }
+
+    /// Open a passphrase wrapper. `Ok(None)` means it is not one, or that the
+    /// passphrase does not open it.
+    pub fn unwrap(
+        stored: &[u8],
+        passphrase: &age::secrecy::SecretString,
+    ) -> io::Result<Option<Self>> {
+        let damaged = |error| io::Error::new(io::ErrorKind::InvalidData, error);
+        let decryptor = age::Decryptor::new(stored).map_err(damaged)?;
+        if !decryptor.is_scrypt() {
+            return Ok(None);
+        }
+        let mut identity = age::scrypt::Identity::new(passphrase.clone());
+        identity.set_max_work_factor(MAX_WORK_FACTOR);
+        let mut stream = match decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)) {
+            Ok(stream) => stream,
+            Err(
+                age::DecryptError::DecryptionFailed
+                | age::DecryptError::KeyDecryptionFailed
+                | age::DecryptError::NoMatchingKeys,
+            ) => return Ok(None),
+            Err(error) => return Err(damaged(error)),
+        };
+        // An identity line has 75 bytes. Room for more keeps it from moving.
+        let mut line = Zeroizing::new(Vec::with_capacity(256));
+        (&mut stream).take(200).read_to_end(&mut line)?;
+        let text = str::from_utf8(&line).map_err(|_| invalid("invalid repository age identity"))?;
+        Self::from_key(&age::secrecy::SecretString::from(text)).map(Some)
     }
 
     pub(crate) fn content_key(&self, repository: &str) -> io::Result<ContentKey> {
