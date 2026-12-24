@@ -897,7 +897,7 @@ fn bzip3_rejects_bad_blocks_without_publishing_output() {
     let mut bad_crc = stream.clone();
     bad_crc[17] ^= 1;
     let mut oversized_block = stream.clone();
-    oversized_block[5..9].copy_from_slice(&(33_u32 * 1024 * 1024).to_le_bytes());
+    oversized_block[5..9].copy_from_slice(&(512_u32 * 1024 * 1024).to_le_bytes());
     let mut invalid_length = stream.clone();
     invalid_length[9..13].copy_from_slice(&u32::MAX.to_le_bytes());
     for (damaged, message) in [
@@ -905,7 +905,7 @@ fn bzip3_rejects_bad_blocks_without_publishing_output() {
         (&stream[..12], "truncated bzip3 block header"),
         (&stream[..stream.len() - 1], "truncated bzip3 block payload"),
         (&bad_crc, "CRC32 check failed"),
-        (&oversized_block, "32 MiB decoder limit"),
+        (&oversized_block, "invalid bzip3 block size"),
         (&invalid_length, "invalid bzip3 block lengths"),
     ] {
         let result = cmd(
