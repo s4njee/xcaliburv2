@@ -2697,7 +2697,11 @@ mod tests {
                 if panel.read_with(cx, |panel, _| done(panel)) {
                     return;
                 }
-                assert!(Instant::now() < end, "waited for {what}");
+                assert!(
+                    Instant::now() < end,
+                    "waited for {what}: {}",
+                    panel.read_with(cx, |panel, _| panel.shown())
+                );
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
@@ -2739,20 +2743,17 @@ mod tests {
         });
         cx.simulate_keystrokes("f4");
         cx.run_until_parked();
-        cx.simulate_input("sleep 60");
+        // It says when it runs: before that, Ctrl+C may reach only the shell's copy of itself.
+        cx.simulate_input("sh -c 'echo $((40+3)); exec sleep 60'");
         cx.simulate_keystrokes("enter");
-        until("the program", cx, &|t| t.is_busy());
+        until("the program", cx, &|t| {
+            t.is_busy() && t.shown().lines().any(|line| line.trim_end() == "43")
+        });
         workspace.update_in(cx, |w, window, cx| assert!(!w.may_close(window, cx)));
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer("Cancel");
-        // A program that is just starting can miss the first one.
-        let end = Instant::now() + Duration::from_secs(20);
-        while panel.read_with(cx, |panel, _| panel.is_busy()) {
-            assert!(Instant::now() < end, "waited for its end");
-            cx.simulate_keystrokes("ctrl-c");
-            std::thread::sleep(Duration::from_millis(100));
-            cx.run_until_parked();
-        }
+        cx.simulate_keystrokes("ctrl-c");
+        until("its end", cx, &|t| t.shell().is_idle());
         cx.simulate_input("exit");
         cx.simulate_keystrokes("enter");
         let end = Instant::now() + Duration::from_secs(20);
