@@ -1557,8 +1557,55 @@ pub fn append_seekable(
     level: Option<u32>,
     progress: &Progress,
 ) -> Result<bool> {
+    let prefix = |output: &mut &mut File, file: &File, length| {
+        #[cfg(target_os = "linux")]
+        if rustix::fs::ioctl_ficlone(&**output, file).is_ok() {
+            use std::io::{Seek, SeekFrom};
+            output.set_len(length)?;
+            output.seek(SeekFrom::Start(length))?;
+            return Ok(true);
+        }
+        copy_prefix(output, file, length).map(|()| false)
+    };
+    append_after(file, output, prefix, sources, level, progress).map(|(cloned, _)| cloned)
+}
+
+/// Like [`append_seekable`], but to any output, and with the index that a manifest goes behind.
+#[doc(hidden)]
+pub fn append_seekable_to(
+    file: File,
+    output: &mut dyn std::io::Write,
+    sources: &[crate::entry::Source],
+    level: Option<u32>,
+    progress: &Progress,
+) -> Result<crate::codec::ZstdSeekIndex> {
+    let prefix = |output: &mut &mut dyn std::io::Write, file: &File, length| {
+        copy_prefix(output, file, length)
+    };
+    append_after(file, output, prefix, sources, level, progress).map(|((), index)| index)
+}
+
+fn copy_prefix(output: &mut impl std::io::Write, file: &File, length: u64) -> Result<()> {
+    use std::io::{Read, Seek};
+    let mut file = file;
+    file.rewind()?;
+    if crate::copy(&mut file.take(length), output)? != length {
+        return Err(Error::source_changed("archive changed before append"));
+    }
+    Ok(())
+}
+
+/// Writes the frames that stay with `prefix`, and then the rest of the new archive.
+fn append_after<W: std::io::Write, T>(
+    file: File,
+    mut output: W,
+    prefix: impl FnOnce(&mut W, &File, u64) -> Result<T>,
+    sources: &[crate::entry::Source],
+    level: Option<u32>,
+    progress: &Progress,
+) -> Result<(T, crate::codec::ZstdSeekIndex)> {
     use crate::codec::seekable::Writer;
-    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::io::{Read, Seek, SeekFrom};
     crate::codec::Filter::Zstd.check_level(level)?;
     let identity = Identity::of(&file)?;
     let source: Arc<dyn Source> = Arc::new(FileSource {
@@ -1586,21 +1633,7 @@ pub fn append_seekable(
         return Err(reject());
     }
     let (compressed, decoded, preceding) = table.splice(tail);
-    #[cfg(target_os = "linux")]
-    let cloned = rustix::fs::ioctl_ficlone(&*output, &file).is_ok();
-    #[cfg(not(target_os = "linux"))]
-    let cloned = false;
-    if cloned {
-        output.set_len(compressed)?;
-        output.seek(SeekFrom::Start(compressed))?;
-    } else {
-        let mut prefix = file;
-        prefix.rewind()?;
-        let copied = crate::copy(&mut prefix.take(compressed), output)?;
-        if copied != compressed {
-            return Err(Error::source_changed("archive changed before append"));
-        }
-    }
+    let done = prefix(&mut output, &file, compressed)?;
     reader.seek(SeekFrom::Start(decoded))?;
     let level = level.unwrap_or(3);
     let plan = crate::resources::zstd_plan(level);
@@ -1610,9 +1643,10 @@ pub fn append_seekable(
         return Err(Error::corrupt("the tail frame was truncated"));
     }
     crate::tarball::create_everyday(&mut writer, sources, progress)?;
-    writer.finish_after(preceding)?.flush()?;
+    let (mut output, index) = writer.finish_indexed(preceding)?;
+    output.flush()?;
     source.check()?;
-    Ok(cloned)
+    Ok((done, index))
 }
 
 impl Engine {

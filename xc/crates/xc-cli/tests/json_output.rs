@@ -119,6 +119,14 @@ fn each_job_says_what_it_did() {
         ["a.tar", "b.tar.gz"]
     );
     assert_eq!(converted["entries"], 6);
+    // The name of the new archive is xc's choice here.
+    json(root, &["create", "c.tar.zst", "tree"]);
+    let again = json(root, &["recompress", "c.tar.zst", "--level=9"]);
+    assert_eq!(again["output"], "c.recompressed.tar.zst");
+    assert_eq!(again["entries"], 6);
+    let appended = json(root, &["append", "c.tar.zst", "a.tar"]);
+    assert_eq!(appended["command"], "append");
+    assert_eq!(appended["changes"]["written"], 1);
 
     let planned = json(root, &["extract", "a.tar", "-C", "out", "--dry-run"]);
     assert_eq!(planned["plan"][1]["outcome"], "write");

@@ -34,6 +34,9 @@ These change what existing commands do.
   name the option and the value that are wrong.
 - `xct` writes and restores incremental archives with `--transform` and `--one-top-level`, and moves
   directories with `--strip-components`. It refuses names with which a restore would delete files.
+- `xc append` brings the manifest and the checksum of the archive up to date. They were left as they
+  were, and `xc verify` called the archive damaged.
+- `xc recompress` and `xc append` take `--json` and `--jsonl`.
 - `xc create a.7z DIR --encrypt aes` writes encrypted 7z archives, with the names hidden too.
 - Creating a 7z uses all processors.
 - Extracting a large encrypted 7z decodes it once instead of once for each file. Its links are

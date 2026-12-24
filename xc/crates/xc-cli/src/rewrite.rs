@@ -72,6 +72,7 @@ pub(crate) fn run(
         .or_else(|| recompress.then(|| index.format()))
         .ok_or_else(|| Error::invalid_request("unknown output archive suffix; use --format"))?;
     let path = output.unwrap_or_else(|| output_name(&input, index.format(), target));
+    crate::report::output(&path);
     let level = match level {
         Some(level) => Some(level),
         None => crate::config::get().archive_level(target)?,

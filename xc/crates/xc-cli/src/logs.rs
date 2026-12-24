@@ -3,6 +3,7 @@ mod search;
 
 use crate::diagnostics::{self, Result};
 use crate::progress::{self, Job, Kind, Mode};
+use crate::rewrite;
 use search::{Queue, Search};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -62,6 +63,44 @@ pub(crate) fn append(
     display
         .progress()
         .start(Some(xc_core::tarball::total(&sources)?));
+    let format = Format::Tar(xc_core::codec::Filter::Zstd);
+    let embedded = rewrite::embedded_header(&output, format)?;
+    let targets = rewrite::Targets::new(&output, true, embedded.is_some())?;
+    if targets.has_sidecars() {
+        let header = targets.existing_manifest_header()?.or(embedded);
+        let stage = rewrite::StagedRewrite::build(
+            &output,
+            &before,
+            format,
+            None,
+            header
+                .as_ref()
+                .map(xc_core::manifest::Header::member_options),
+            None,
+            |writer| {
+                xc_core::browse::append_seekable_to(
+                    input,
+                    writer,
+                    &sources,
+                    level,
+                    display.progress(),
+                )
+                .map(Some)
+            },
+        )?;
+        stage
+            .archive
+            .as_file()
+            .set_permissions(before.permissions())?;
+        targets.publish(stage)?;
+        display.progress().finish();
+        crate::report::edited(sources.len(), 0, 0);
+        display.finish_named(&format!(
+            "Appended {} entries, and brought what describes the archive up to date",
+            sources.len()
+        ));
+        return Ok(());
+    }
     let mut stage = tempfile::NamedTempFile::new_in(xc_core::parent_of(&output))?;
     let copied = xc_core::browse::append_seekable(
         input,
@@ -77,6 +116,7 @@ pub(crate) fn append(
     }
     crate::backup::publish(stage, &output, true)?;
     display.progress().finish();
+    crate::report::edited(sources.len(), 0, 0);
     display.finish_named(&format!(
         "Appended {} entries; kept existing compressed frames{}",
         sources.len(),

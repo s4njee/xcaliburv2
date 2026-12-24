@@ -1252,6 +1252,8 @@ Options:
       --overwrite              Replace an existing output after verification
   -T, --threads <N>            Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>    Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --json                   Write what was done as one JSON document on stdout. See docs/json.md
+      --jsonl                  Write a JSON line for each entry and warning, and one for the whole at the end
       --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                   Print help (see more with '--help')
 
@@ -1331,6 +1333,12 @@ Options:
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
 
+      --json
+          Write what was done as one JSON document on stdout. See docs/json.md
+
+      --jsonl
+          Write a JSON line for each entry and warning, and one for the whole at the end
+
       --progress <MODE>
           Control progress on stderr (default: auto)
 
@@ -1373,6 +1381,8 @@ Options:
       --memory-limit <SIZE>    Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --no-config              Ignore the configuration file. XC_* variables still apply
       --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --json                   Write what was done as one JSON document on stdout. See docs/json.md
+      --jsonl                  Write a JSON line for each entry and warning, and one for the whole at the end
       --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                   Print help (see more with '--help')
 
@@ -1433,6 +1443,12 @@ Options:
           Write the error that ends a command as text or as a line of JSON
 
           [possible values: text, json]
+
+      --json
+          Write what was done as one JSON document on stdout. See docs/json.md
+
+      --jsonl
+          Write a JSON line for each entry and warning, and one for the whole at the end
 
       --progress <MODE>
           Control progress on stderr (default: auto)

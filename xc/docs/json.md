@@ -4,7 +4,7 @@ What xc writes for people can change. What it writes for programs has a version 
 
 | Command | Option | Schema |
 |---|---|---|
-| `create`, `extract`, `test`, `convert`, `add`, `rm`, `mv` | `--json`, `--jsonl` | [report](report.schema.json) |
+| `create`, `extract`, `test`, `convert`, `recompress`, `append`, `add`, `rm`, `mv` | `--json`, `--jsonl` | [report](report.schema.json) |
 | `list` | `--json`, `--jsonl` | [list](list.schema.json) |
 | `info` | `--json` | [info](info.schema.json) |
 | `diff` | `--json` | [diff](diff.schema.json) |
@@ -30,10 +30,10 @@ xc create backup.tar.zst project --json | jq .entries
 
 - `success` and `exit_code` are as the [exit status](errors.md#exit-status) says. `error` is null, or has
   the error's `code`, `message`, `causes` and `hint`. The error is on stderr too.
-- `output` is where an extraction went, or the archive that a conversion wrote.
+- `output` is where an extraction went, or the archive that `convert` or `recompress` wrote.
 - `changes` is there after an extraction. A script that reports whether anything changed can look at
   `written` and `removed`, which counts what `--sync` took away: a second
-  `xc extract --skip-identical` writes nothing. After `add`, `rm` and `mv` it says how many members were
+  `xc extract --skip-identical` writes nothing. After `append`, `add`, `rm` and `mv` it says how many members were
   written, removed and renamed.
 - `damaged` is there after a test, and names each damaged member.
 - With `--dry-run`, `plan` has what would be done with each entry, and nothing is written.

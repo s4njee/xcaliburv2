@@ -693,6 +693,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '(--level)--balanced[Compress well in reasonable time]' \
 '(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '--overwrite[Replace an existing output after verification]' \
+'--json[Write what was done as one JSON document on stdout. See docs/json.md]' \
+'--jsonl[Write a JSON line for each entry and warning, and one for the whole at the end]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -721,6 +723,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '(--level)--fast[Compress quickly, for a larger result]' \
 '(--level)--balanced[Compress well in reasonable time]' \
 '(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
+'--json[Write what was done as one JSON document on stdout. See docs/json.md]' \
+'--jsonl[Write a JSON line for each entry and warning, and one for the whole at the end]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \

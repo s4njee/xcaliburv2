@@ -494,6 +494,8 @@ enum Action {
         #[command(flatten)]
         limits: Limits,
         #[command(flatten)]
+        report: report::Options,
+        #[command(flatten)]
         progress: ProgressOptions,
     },
     /// Append members to an xc seekable tar.zst archive.
@@ -511,6 +513,8 @@ enum Action {
         preset: PresetArgs,
         #[command(flatten)]
         limits: Limits,
+        #[command(flatten)]
+        report: report::Options,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -1008,6 +1012,15 @@ impl Action {
                 output,
                 ..
             } => (*report, "convert", input, Some(output)),
+            Self::Recompress {
+                report,
+                input,
+                output,
+                ..
+            } => (*report, "recompress", input, output.as_deref()),
+            Self::Append {
+                report, archive, ..
+            } => (*report, "append", archive, None),
             Self::Add {
                 options, archive, ..
             } => (options.report, "add", archive, None),
