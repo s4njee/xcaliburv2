@@ -38,6 +38,7 @@
 //! ```
 
 use crate::browse::framed::{Decoder as ZstdDecoder, SeekTable};
+use crate::browse::salvage::ends_in_table;
 use crate::browse::source::{Cursor, Source, read_at_most};
 use crate::codec::blocks::{self, xz};
 use crate::codec::seekable::{self, FrameSizes, MAX_FRAME_SIZE, MAX_FRAMES};
@@ -490,9 +491,101 @@ pub struct SeekableDecoder {
     /// Without a table: the stream from its start, and how much of it was read.
     sequential: Option<(codec::Decoder<Cursor>, u64)>,
     decoded: u64,
+    /// Frames that don't decode read as zeros, and are listed here in order.
+    healed: Option<Vec<Damage>>,
+}
+
+/// A part of the compressed stream that doesn't decode.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Damage {
+    /// The number of the frame, from 0. `None` for a stream without a list of frames, and for damage to
+    /// that list.
+    pub frame: Option<usize>,
+    /// Where it is in the compressed stream.
+    pub compressed: Range<u64>,
+    /// What it holds of the uncompressed stream. Without a list of frames this is empty, and nothing after
+    /// it could be read.
+    pub uncompressed: Range<u64>,
+    /// What is wrong.
+    pub cause: String,
 }
 
 impl SeekableDecoder {
+    /// Read frames that don't decode as zeros, and list them. The list of frames at the end can be damaged
+    /// too, and isn't used then.
+    pub(crate) fn healing(
+        source: impl Read + Seek + Send + 'static,
+        filter: Filter,
+        table: Option<FrameTable>,
+    ) -> Result<Self> {
+        let source = share(source)?;
+        let mut damage = Vec::new();
+        let table = match table {
+            Some(table) => Some(table),
+            None => FrameTable::at_end(&*source, filter).or_else(|error| {
+                if !is_damage(&error) {
+                    return Err(error);
+                }
+                damage.push(Damage {
+                    frame: None,
+                    compressed: source.len()..source.len(),
+                    uncompressed: 0..0,
+                    cause: error.to_string(),
+                });
+                Ok(None)
+            })?,
+        };
+        if table.as_ref().is_some_and(|table| table.filter != filter) {
+            return Err(Error::invalid_request(
+                "the list of frames is of another kind of compression",
+            ));
+        }
+        if table.is_none()
+            && damage.is_empty()
+            && filter == Filter::Zstd
+            && ends_in_table(&*source)?
+        {
+            damage.push(Damage {
+                frame: None,
+                compressed: source.len()..source.len(),
+                uncompressed: 0..0,
+                cause: "the list of frames does not fit them".to_owned(),
+            });
+        }
+        let mut decoder = Self::new(source, filter, table).keep(2);
+        decoder.healed = Some(damage);
+        Ok(decoder)
+    }
+
+    /// The size of the uncompressed stream, if that is known without decoding it.
+    pub(crate) fn known_size(&self) -> Option<u64> {
+        if self.filter == Filter::None {
+            return Some(self.source.len());
+        }
+        self.table.as_ref().map(FrameTable::uncompressed_size)
+    }
+
+    pub(crate) fn compressed_size(&self) -> u64 {
+        self.source.len()
+    }
+
+    pub(crate) fn take_damage(&mut self) -> Vec<Damage> {
+        self.healed.take().unwrap_or_default()
+    }
+
+    /// The pieces of `range` that were damaged, as far as it was read.
+    pub(crate) fn damaged_in(&self, range: Range<u64>) -> impl Iterator<Item = Range<u64>> {
+        let damage = self.healed.as_deref().unwrap_or_default();
+        let first = damage.partition_point(|bad| bad.uncompressed.end <= range.start);
+        damage[first..]
+            .iter()
+            .take_while(move |bad| bad.uncompressed.start < range.end)
+            .map(move |bad| {
+                bad.uncompressed.start.max(range.start)..bad.uncompressed.end.min(range.end)
+            })
+    }
+
     /// Read `source`, with the list of frames at its end if it has one.
     pub fn open(source: impl Read + Seek + Send + 'static, filter: Filter) -> Result<Self> {
         let source = share(source)?;
@@ -520,6 +613,7 @@ impl SeekableDecoder {
             zstd: None,
             sequential: None,
             decoded: 0,
+            healed: None,
         }
     }
 
@@ -557,14 +651,33 @@ impl SeekableDecoder {
             }
             let frame = self.table.as_ref().expect("read by frames").frames[at];
             let size = frame.uncompressed_size as usize;
-            if self.filter == Filter::Zstd {
+            let result = if self.filter == Filter::Zstd {
                 if self.zstd.is_none() {
                     self.zstd = Some(ZstdDecoder::new()?);
                 }
                 let decoder = self.zstd.as_mut().expect("made above");
-                decoder.decode_range(&*self.source, frame.compressed(), size, &mut bytes)?;
+                decoder.decode_range(&*self.source, frame.compressed(), size, &mut bytes)
             } else {
-                decode_xz(&*self.source, &frame, &mut bytes)?;
+                decode_xz(&*self.source, &frame, &mut bytes)
+            };
+            if let Err(error) = result {
+                let Some(healed) = self.healed.as_mut().filter(|_| is_damage(&error)) else {
+                    return Err(error);
+                };
+                bytes.clear();
+                bytes.resize(size, 0);
+                let after = healed.partition_point(|bad| bad.frame < Some(at));
+                if healed.get(after).is_none_or(|bad| bad.frame != Some(at)) {
+                    healed.insert(
+                        after,
+                        Damage {
+                            frame: Some(at),
+                            compressed: frame.compressed(),
+                            uncompressed: frame.uncompressed(),
+                            cause: error.to_string(),
+                        },
+                    );
+                }
             }
             self.decoded += 1;
             self.recent.push_back((at, bytes));
@@ -609,6 +722,14 @@ impl SeekableDecoder {
         end?;
         Ok(self.sequential.as_ref().expect("just read").1)
     }
+}
+
+/// Whether a stream is bad, and not something around it.
+fn is_damage(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+    ) || error.raw_os_error() == Some(libc::EIO)
 }
 
 fn share(mut source: impl Read + Seek + Send + 'static) -> Result<Arc<dyn Source>> {

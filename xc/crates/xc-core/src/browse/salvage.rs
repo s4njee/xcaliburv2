@@ -519,7 +519,7 @@ fn next_header(source: &Arc<dyn Source>, frames: &[Frame]) -> Result<Option<u64>
     Ok(None)
 }
 
-fn ends_in_table(source: &dyn Source) -> io::Result<bool> {
+pub(crate) fn ends_in_table(source: &dyn Source) -> io::Result<bool> {
     let mut end = [0; 4];
     let at = source.len().saturating_sub(4);
     Ok(read_at_most(source, &mut end, at)? == 4

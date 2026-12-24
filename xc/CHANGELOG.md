@@ -26,6 +26,9 @@ These change what existing commands do.
   order and under any names, with the same protections and conflict policies as extraction. It can also
   restore owners, exact permissions, setuid bits, labels, pipes and devices, and counts what the system
   didn't allow. A file that doesn't get its owner doesn't get its setuid or setgid bit.
+- **Engine: checking a part.** `xc_core::stream::verify::verify` reads a compressed tar once and reports the
+  frames that don't decode, which bytes of which members that damages, the members it can't find, and a
+  digest of each good one.
 - **Engine: finding files.** `xc_core::stream::walk::Walker` gives what is in a folder in the order of the
   bytes of its paths. It can leave out by gitignore patterns, ignore files, `CACHEDIR.TAG`, the `nodump`
   flag, size and filesystem, and says what it left out. What can't be read is an error in its place.
