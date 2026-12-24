@@ -205,6 +205,10 @@ fn undo_puts_moved_items_back_into_a_folder_made_again() {
         assert!(job.run(quiet).unwrap().errors.is_empty());
         assert_eq!(job.item_source(0).as_deref(), Some(sources[0].as_path()));
         drop(job);
+        // Made while the old folder is still there: Linux gives a new folder the number of one
+        // that has just gone, which would make it the same folder to Undo.
+        let someones = f._root.path().join("someone's");
+        fs::create_dir_all(someones.join("photos")).unwrap();
         fs::remove_dir(&photos).unwrap();
         fs::remove_dir(&f.src).unwrap();
         let history = xx_ops::UndoHistory::new(f.jobs.clone());
@@ -212,7 +216,7 @@ fn undo_puts_moved_items_back_into_a_folder_made_again() {
         match there {
             "an empty folder" => fs::create_dir_all(&photos).unwrap(),
             "someone's folder" => {
-                fs::create_dir_all(&photos).unwrap();
+                fs::rename(&someones, &f.src).unwrap();
                 fs::write(photos.join("mine"), "mine").unwrap();
                 assert!(history.undo(&trash).is_err());
                 assert_eq!(tree(&f.src), ["photos/", "photos/mine=mine"]);
