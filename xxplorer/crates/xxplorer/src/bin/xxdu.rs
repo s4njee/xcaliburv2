@@ -177,11 +177,11 @@ fn main() -> ExitCode {
         };
     }
     let Some(ExportAction::Write(out)) = action else {
-        let root = root.unwrap_or_else(home_dir);
-        let root = std::fs::canonicalize(&root).unwrap_or(root);
+        let root = root.unwrap_or_else(xx_core::paths::home);
+        let root = xx_core::paths::canonicalize(&root).unwrap_or(root);
         return window(Source::Scan(root), overrides);
     };
-    let root = root.unwrap_or_else(home_dir);
+    let root = root.unwrap_or_else(xx_core::paths::home);
     let opts = ScanOptions {
         one_filesystem: overrides.one_filesystem.unwrap_or(true),
         exclude: overrides.exclude,
@@ -239,6 +239,22 @@ fn window(source: Source, overrides: Overrides) -> ExitCode {
     // The connection serves requests for the life of the process.
     #[cfg(target_os = "linux")]
     let _bus = bus;
+    #[cfg(windows)]
+    let mut pipe = None;
+    #[cfg(windows)]
+    if let Source::Scan(path) = &source
+        && std::env::var_os("XXDU_MULTI_INSTANCE").is_none()
+    {
+        match xx_sys::windows_app::Instance::xxdu()
+            .and_then(|xxdu| xxdu.launch_disk_usage(path, &overrides, tx, snapshot.clone()))
+        {
+            Ok(None) => return ExitCode::SUCCESS,
+            Ok(running) => pipe = running,
+            Err(e) => eprintln!("xxdu: no single instance ({e})"),
+        }
+    }
+    #[cfg(windows)]
+    let _pipe = pipe;
     #[cfg(target_os = "macos")]
     let _tx = tx;
     gpui_platform::application()
@@ -274,8 +290,4 @@ fn window(source: Source, overrides: Overrides) -> ExitCode {
             cx.activate(true);
         });
     ExitCode::SUCCESS
-}
-
-fn home_dir() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }

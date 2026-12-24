@@ -230,6 +230,22 @@ pub(super) fn folder_io_path(path: &Path) -> io::Result<Cow<'_, Path>> {
     Ok(Cow::Owned(PathBuf::from(OsString::from_wide(&wide))))
 }
 
+/// `path` without the `\\?\` prefix, if it names the same item without it: how the app spells
+/// paths, so that two ways to one folder compare equal.
+pub fn ordinary(path: PathBuf) -> PathBuf {
+    let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let plain = match prefix_kind(&path) {
+        Some(Prefix::VerbatimDisk(_)) => units[4..].to_vec(),
+        Some(Prefix::VerbatimUNC(..)) => [92, 92].into_iter().chain(units[8..].to_vec()).collect(),
+        _ => return path,
+    };
+    let plain = PathBuf::from(OsString::from_wide(&plain));
+    match resolve_folder_argument(&plain) {
+        Ok(same) if same.as_os_str() == path.as_os_str() => plain,
+        _ => path,
+    }
+}
+
 /// Display verbatim drive and UNC paths without changing the path used for I/O.
 pub fn display_folder(path: &Path) -> String {
     let display = path.to_string_lossy();
@@ -248,6 +264,19 @@ pub fn display_folder(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_paths_name_the_same_item() {
+        let ordinary = |path: &str| super::ordinary(path.into()).into_os_string();
+        assert_eq!(ordinary(r"\\?\C:\a b\c"), r"C:\a b\c");
+        assert_eq!(ordinary(r"\\?\C:\"), r"C:\");
+        assert_eq!(ordinary(r"\\?\UNC\host\share\a"), r"\\host\share\a");
+        // Without the prefix Windows would read these as another item.
+        for kept in [r"\\?\C:\a.", r"\\?\C:\a \b", r"\\?\C:\NUL", r"C:\a"] {
+            assert_eq!(ordinary(kept), kept);
+        }
+    }
+
     use std::time::{SystemTime, UNIX_EPOCH};
     use std::{env, fs, process::Command};
 

@@ -106,6 +106,7 @@ pub(super) enum ConnectDestination {
     CurrentPane,
     RightPane,
     /// Paste from another computer (LAB-12): copy what it has copied, once it is mounted.
+    #[cfg_attr(windows, allow(dead_code, reason = "not on Windows yet"))]
     PasteFrom,
 }
 
@@ -161,7 +162,7 @@ pub(super) struct NetworkDialog {
 }
 
 fn recent_file() -> PathBuf {
-    xx_desktop::xdg::state_home().join("xxplorer/servers")
+    xx_core::servers::default_file()
 }
 
 /// Options chosen in Connect to Server for this run, by address (N16, N17): for an address
@@ -227,7 +228,7 @@ fn kernel_client_installed() -> bool {
 fn remember_recent(address: String, cx: &App) {
     cx.background_spawn(async move {
         let mut recent = RecentServers::load(recent_file());
-        if recent.record(&address)
+        if recent.record_address(&address)
             && let Err(error) = recent.save()
         {
             tracing::warn!("saving recent servers: {error}");
@@ -323,7 +324,7 @@ fn open(
             )?;
             Connection::Sftp(mount, None)
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "linux"))]
         (None, Protocol::Xs) => anyhow::bail!("xs browsing needs FUSE"),
         // AFP volumes and WebDAV folders, through NetFS (MAC-N6).
         #[cfg(target_os = "macos")]
@@ -333,13 +334,15 @@ fn open(
                 MountResult::Authentication(auth) => Connection::Authentication(auth),
             }
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         (None, Protocol::Afp | Protocol::WebDav) => {
             anyhow::bail!("Only a Mac connects to WebDAV and AFP")
         }
         (None, Protocol::Sftp) => {
             #[cfg(target_os = "macos")]
             let runtime = sftp_folder();
+            #[cfg(windows)]
+            let runtime = xx_desktop::xdg::cache_home().join("xxplorer/sftp");
             #[cfg(target_os = "linux")]
             let runtime = std::env::var_os("XDG_RUNTIME_DIR")
                 .map(PathBuf::from)
@@ -537,6 +540,16 @@ fn update_login_agent(wanted: bool) -> std::io::Result<()> {
     xx_sys::login_servers::update_autostart(&autostart, &program, wanted).map(drop)
 }
 
+/// Nothing connects at login on Windows yet ([`can_connect_at_login`]).
+#[cfg(windows)]
+fn update_login_agent(_: bool) -> std::io::Result<()> {
+    Ok(())
+}
+
+fn can_connect_at_login(server: &Server) -> bool {
+    cfg!(unix) && xx_sys::login_servers::can_connect_at_login(server)
+}
+
 /// What failed at the last login, for the first window to say once.
 struct LoginFailures(Option<String>);
 impl Global for LoginFailures {}
@@ -599,9 +612,7 @@ pub(super) fn login_server(item: &super::sidebar::SidebarItem) -> Option<Server>
             .and_then(|info| as_user(&info.address?, info.user.as_deref())),
         _ => None,
     }?;
-    Server::parse(&address)
-        .ok()
-        .filter(xx_sys::login_servers::can_connect_at_login)
+    Server::parse(&address).ok().filter(can_connect_at_login)
 }
 
 pub(super) fn connects_at_login(server: &Server) -> bool {
@@ -646,7 +657,7 @@ impl Shell {
                 cx.background_spawn(async move { xx_sys::network::open_screen_sharing(&address) });
             self.report_screen_sharing(task, cx);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         {
             let _ = address;
             self.status_notice("Screen sharing opens from a Mac".into(), cx);
@@ -713,8 +724,9 @@ fn as_user(address: &str, user: Option<&str>) -> Option<String> {
     Some(url.to_string())
 }
 
-/// A Mac mounts shares where it is told (MAC-N7 reconnects them at login).
-#[cfg(target_os = "macos")]
+/// A Mac mounts shares where it is told (MAC-N7 reconnects them at login), and Windows signs in
+/// to them by itself.
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn unmounted_share(_: &Path) -> Option<(Server, PathBuf)> {
     None
 }
@@ -1943,7 +1955,7 @@ impl ConnectForm {
             .detach_and_log_err(cx);
         }
         if self.destination == ConnectDestination::CurrentPane
-            && xx_sys::login_servers::can_connect_at_login(server)
+            && can_connect_at_login(server)
             && connects_at_login(server) != at_login
         {
             let list = login_list();
@@ -1999,11 +2011,11 @@ impl ConnectForm {
         let query = self.query(cx);
         self.recent
             .addresses()
-            .iter()
+            .into_iter()
             .filter(|address| {
                 self.destination.shows(address) && xx_core::servers::matches(&query, "", address)
             })
-            .cloned()
+            .map(str::to_owned)
             .collect()
     }
 

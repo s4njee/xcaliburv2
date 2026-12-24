@@ -311,7 +311,9 @@ pub fn init(cx: &mut App) {
     tags::init(cx);
     visits::init(cx);
     cx.set_global(Views(ViewStore::load(
-        xx_desktop::xdg::state_home().join("xxplorer/views"),
+        xx_desktop::xdg::state_home()
+            .join("xxplorer")
+            .join(ViewStore::FILE),
     )));
     settings::apply_new_folder_view(cx);
     let home = xx_desktop::xdg::home();
@@ -343,7 +345,7 @@ pub fn init(cx: &mut App) {
         mac_services::init(cx);
         menu_bar_item::init(cx);
     }
-    recents::quick(cx);
+    let _ = recents::quick(cx);
     shell::service_menus::init(cx);
     let style = std::env::var("XXPLORER_ICONS")
         .ok()
@@ -724,7 +726,7 @@ pub(crate) fn open_window_with(
     Ok(handle)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod cloud_tests;
 
 #[cfg(test)]

@@ -125,6 +125,13 @@ pub fn attach(image: &Path) -> Result<Vec<PathBuf>, AttachError> {
 
 /// Attach `image` read-only through udisks2 and mount what is on it (V9). An encrypted volume
 /// on it is listed under Devices, where it is unlocked.
+#[cfg(windows)]
+pub fn attach(_: &Path) -> Result<Vec<PathBuf>, AttachError> {
+    Err(AttachError::Failed(
+        "Disk images can't be opened on Windows yet".into(),
+    ))
+}
+
 #[cfg(target_os = "linux")]
 pub fn attach(image: &Path) -> Result<Vec<PathBuf>, AttachError> {
     let attached = crate::drives::with(None, |udisks| udisks.attach_image(image))

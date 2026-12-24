@@ -159,14 +159,20 @@ fn save_and_publish(
         .create_new(true)
         .open(stage.path().join(STAGED))?;
     save(file)?;
-    let directory = File::open(folder)?;
-    xx_ops::publish_complete(
-        &File::open(stage.path())?,
-        OsStr::new(STAGED),
-        &directory,
-        output,
-    )?;
-    let _ = directory.sync_all();
+    #[cfg(unix)]
+    {
+        let directory = File::open(folder)?;
+        xx_ops::publish_complete(
+            &File::open(stage.path())?,
+            OsStr::new(STAGED),
+            &directory,
+            output,
+        )?;
+        let _ = directory.sync_all();
+    }
+    #[cfg(windows)]
+    tempfile::TempPath::try_from_path(stage.path().join(STAGED))?
+        .persist_noclobber(folder.join(output))?;
     Ok(())
 }
 

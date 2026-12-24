@@ -30,3 +30,28 @@ pub fn read() -> anyhow::Result<FileClipboard> {
     );
     Ok(FileClipboard { paths, cut })
 }
+
+/// The text on the clipboard, to paste as a new file. Pictures can't be pasted yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contents {
+    pub bytes: Vec<u8>,
+    pub extension: &'static str,
+}
+
+impl Contents {
+    pub fn is_text(&self) -> bool {
+        self.extension == "txt"
+    }
+}
+
+/// None for a list of files, which pastes as files.
+pub fn read_contents() -> Option<Contents> {
+    if clipboard::files().ok()?.is_some() {
+        return None;
+    }
+    let text = clipboard::text().ok()??;
+    (!text.is_empty()).then(|| Contents {
+        bytes: text.into_bytes(),
+        extension: "txt",
+    })
+}

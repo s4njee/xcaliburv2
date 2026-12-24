@@ -35,7 +35,7 @@ env:
   PACKAGES: >-
     -p xx-winapi -p xx-core -p xx-watch -p xx-image -p xx-ops -p xx-gallery -p xx-sys -p xx-du
     -p xx-preview -p xx-search -p xx-meta -p xx-thumb -p xx-desktop
-    -p xx-term -p xx-convert -p xs-download -p xxplorer-windows
+    -p xx-term -p xx-convert -p xs-download -p xxplorer-windows -p xx-ui -p xxplorer
 
 jobs:
   test:
@@ -56,28 +56,20 @@ jobs:
           key: xxplorer-windows
       - name: Clippy
         # Examples are for Linux and the Mac.
-        run: cargo clippy --locked $PACKAGES --lib --tests -- -D warnings
+        run: cargo clippy --locked $PACKAGES --lib --bins --tests -- -D warnings
       - name: Test
         # With the real permission and killed-process tests. Those that need a disk of their own
         # are ignored.
-        run: cargo test --locked $PACKAGES --lib --tests --no-fail-fast
+        run: cargo test --locked $PACKAGES --lib --bins --tests --no-fail-fast
       - name: Between drives
         # The runner's temporary folder is on another drive than the account's.
         run: |
           export XXPLORER_TEST_MOVE_VOLUME="$RUNNER_TEMP"
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored
-      - name: Window
-        # Opens real windows: a second start hands its folder to the first.
+      - name: App
+        # Opens the app's real windows: a later start hands its folder to the first.
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture
+      - name: Small window
+        if: always()
+        # The first window, until the app is known to work here.
         run: cargo test --locked -p xxplorer-windows --test activation -- --ignored --nocapture
-  probe:
-    name: Probe
-    runs-on: windows-2025
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: xxplorer-windows
-          save-if: false
-      - run: cargo test --locked -p xx-ops --test windows_probe -- --nocapture

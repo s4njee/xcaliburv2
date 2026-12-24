@@ -10,8 +10,6 @@
 //! while a read is stuck on a hung mount.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -21,8 +19,9 @@ use xx_core::info::DirSize;
 
 use crate::fs::{Fs, RealFs, Stat};
 use crate::mounts::MountTable;
+use crate::native_name;
 use crate::scan::ScanOptions;
-use crate::tree::Kind;
+use crate::tree::{DeviceId, FileId, Kind};
 
 /// Progress is reported about this often.
 const TICK: Duration = Duration::from_millis(100);
@@ -119,7 +118,7 @@ struct Shared<F> {
     stop: AtomicBool,
     counts: Counts,
     /// (device, inode) of files with more than one link, so their blocks count once.
-    links: Mutex<HashSet<(u64, u64)>>,
+    links: Mutex<HashSet<(DeviceId, FileId)>>,
 }
 
 #[derive(Default)]
@@ -132,9 +131,9 @@ struct Queue {
 struct Job {
     path: PathBuf,
     /// The (device, inode) the folder had when listed: a folder swapped since isn't counted.
-    expect: (u64, u64),
+    expect: (DeviceId, FileId),
     /// The device of the root it's under, for "same filesystem".
-    root_dev: u64,
+    root_dev: DeviceId,
 }
 
 #[derive(Default)]
@@ -197,7 +196,8 @@ impl<F: Fs> Shared<F> {
     fn count_file(&self, st: &Stat, local: &mut DirSize) {
         local.files += 1;
         local.bytes = local.bytes.saturating_add(st.apparent);
-        if st.nlink <= 1
+        // Windows doesn't say how many links a file has, so each is looked up.
+        if (cfg!(unix) && st.nlink <= 1)
             || self
                 .links
                 .lock()
@@ -250,20 +250,28 @@ impl<F: Fs> Shared<F> {
             if self.fs.dir_id(&dir)? != job.expect {
                 return Err(std::io::Error::other("folder changed while counting"));
             }
+            #[cfg(unix)]
             let names = self.fs.read_names(&mut dir)?;
+            #[cfg(windows)]
+            let names = self.fs.read_entries(&mut dir, &self.stop)?;
             Ok((dir, names))
         });
+        #[cfg_attr(windows, allow(unused_variables))]
         let Ok((dir, names)) = names else {
             local.unreadable += 1;
             self.counts.add(&local);
             return children;
         };
-        for (i, name) in names.iter().enumerate() {
+        for (i, entry) in names.into_iter().enumerate() {
             // A huge folder on a slow disk can take seconds: stop inside it too.
             if i % 256 == 255 && self.stop.load(Ordering::Relaxed) {
                 break;
             }
-            let st = match self.fs.stat_at(&dir, name) {
+            #[cfg(unix)]
+            let (name, st) = (&entry, self.fs.stat_at(&dir, &entry));
+            #[cfg(windows)]
+            let (name, st) = (&entry.0, entry.1);
+            let st = match st {
                 Ok(st) => st,
                 // Deleted since it was listed: it's simply gone, not unreadable.
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -274,13 +282,18 @@ impl<F: Fs> Shared<F> {
             };
             let elsewhere = st.dev != job.root_dev
                 && (self.mounts.is_kernel_fs(st.dev) || !self.mounts.same_fs(job.root_dev, st.dev));
+            #[cfg(windows)]
+            if st.volume_mount {
+                local.other_fs += 1;
+                continue;
+            }
             if st.kind == Kind::Dir {
                 if elsewhere {
                     local.other_fs += 1;
                 } else {
                     local.dirs += 1;
                     children.push(Job {
-                        path: job.path.join(OsStr::from_bytes(name)),
+                        path: job.path.join(&*native_name::decode(name)),
                         expect: (st.dev, st.ino),
                         root_dev: job.root_dev,
                     });

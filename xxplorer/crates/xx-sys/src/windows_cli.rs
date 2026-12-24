@@ -62,7 +62,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
 }
 
 /// Resolve a shell argument as a native path or an absolute file URI.
-fn resolve_open_argument(arg: &OsStr) -> io::Result<PathBuf> {
+pub fn resolve_open_argument(arg: &OsStr) -> io::Result<PathBuf> {
     if !arg
         .as_encoded_bytes()
         .get(..5)

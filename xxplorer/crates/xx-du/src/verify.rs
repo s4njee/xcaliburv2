@@ -82,7 +82,11 @@ pub fn check_with(fs: &impl Fs, tree: &Tree, id: NodeId, path: &Path) -> Result<
 ///
 /// The folder's modified time isn't enough: it doesn't change when a file grows, and it does
 /// when the view itself removes something.
-pub fn contents_changed(tree: &Tree, id: NodeId, skipped: impl Fn(&[u8]) -> bool) -> bool {
+pub fn contents_changed(
+    tree: &Tree,
+    id: NodeId,
+    skipped: impl Fn(&std::ffi::OsStr) -> bool,
+) -> bool {
     let fs = RealFs;
     let listed = fs
         .open_dir(&tree.path(id))
@@ -94,7 +98,7 @@ pub fn contents_changed(tree: &Tree, id: NodeId, skipped: impl Fn(&[u8]) -> bool
     let mut known: HashMap<&[u8], NodeId> = tree.children(id).map(|c| (tree.name(c), c)).collect();
     for name in &names {
         let Some(child) = known.remove(name.as_slice()) else {
-            if skipped(name) {
+            if skipped(&crate::native_name::decode(name)) {
                 continue;
             }
             return true;

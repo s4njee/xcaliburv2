@@ -39,7 +39,7 @@ fn offered(app: TerminalApp, cx: &gpui::App) -> bool {
     #[cfg(target_os = "macos")]
     return app == crate::settings::terminal(cx)
         || app.bundle_id().is_none_or(xx_sys::openers::installed);
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     {
         let _ = (app, cx);
         true

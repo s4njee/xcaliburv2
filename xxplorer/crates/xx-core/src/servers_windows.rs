@@ -63,7 +63,7 @@ fn is_unc(path: &Path) -> bool {
         if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)))
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct RecentServers {
     file: PathBuf,
     entries: Vec<RememberedServer>,

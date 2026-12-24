@@ -31,6 +31,13 @@ pub mod activation {
         }
     }
 }
+/// Windows needs no token to bring a program's window forward.
+#[cfg(windows)]
+pub mod activation {
+    pub fn request_token(_: &str) -> Option<String> {
+        None
+    }
+}
 pub mod activity;
 pub mod apfs;
 #[cfg(target_os = "macos")]
@@ -67,7 +74,6 @@ pub mod icons;
 pub mod image_text;
 pub mod imager;
 pub mod images;
-#[cfg(unix)]
 pub mod inhibit;
 pub mod jobview;
 pub mod kernel_mount;
@@ -117,6 +123,8 @@ pub mod udisks;
 #[cfg(target_os = "macos")]
 pub mod user_notifications;
 pub mod wake;
+#[cfg(windows)]
+pub mod windows_app;
 #[cfg(windows)]
 pub mod windows_cli;
 #[cfg(windows)]

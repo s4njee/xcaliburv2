@@ -148,6 +148,15 @@ pub fn load(dir: &Path, root: &Path) -> Option<(Tree, SystemTime)> {
     root.current().then_some((tree, saved))
 }
 
+/// Shares have no address here yet, so nothing is kept for them.
+pub fn save_for_share(_: &Path, _: &Tree, _: &str) -> io::Result<()> {
+    Ok(())
+}
+
+pub fn load_for_share(_: &Path, _: &str, _: &Path) -> Option<(Tree, SystemTime)> {
+    None
+}
+
 fn read_cache(file: File, root: &Root) -> io::Result<(Tree, SystemTime)> {
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > MAX_PACKED {

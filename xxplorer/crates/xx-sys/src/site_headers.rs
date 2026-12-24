@@ -125,8 +125,8 @@ pub use secret_service::Keyring;
 
 /// No place for them on Windows yet, so none is saved.
 #[cfg(windows)]
-#[derive(Default)]
-pub struct Keyring;
+#[derive(Clone, Default)]
+pub struct Keyring(());
 
 #[cfg(windows)]
 impl Keyring {

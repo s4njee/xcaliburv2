@@ -306,6 +306,20 @@ pub fn folder_address(path: &Path, root: &Path, info: &ShareInfo) -> Option<Stri
     Some(out)
 }
 
+/// Windows' own paths to shares say what they are; nothing is looked up for them yet.
+#[cfg(windows)]
+pub fn containing(
+    _: &Path,
+    _: &dyn Fn(&Path) -> Option<String>,
+) -> Option<(std::path::PathBuf, ShareInfo)> {
+    None
+}
+
+#[cfg(windows)]
+pub fn lookup(_: &Path, _: &dyn Fn(&Path) -> Option<String>) -> Option<ShareInfo> {
+    None
+}
+
 /// [`of`] with this machine's mount table.
 #[cfg(target_os = "linux")]
 pub fn lookup(path: &Path, own: &dyn Fn(&Path) -> Option<String>) -> Option<ShareInfo> {

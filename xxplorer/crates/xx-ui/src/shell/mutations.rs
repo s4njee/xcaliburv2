@@ -1,7 +1,6 @@
 //! File operation commands and their dialogs.
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use crate::scale::px;
@@ -17,6 +16,7 @@ use mkit::text_field::TextField;
 
 use super::Shell;
 use super::pairs::{self, Then};
+use super::typed_name::{editable_name, parse_name, replaced};
 use crate::operations::admin::{self, Again};
 use crate::theme::Palette;
 use xx_core::access::Need;
@@ -110,13 +110,13 @@ enum Intent {
         label: String,
     },
     /// A disk image to make from a folder (MAC-D7).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     DiskImage {
         folder: PathBuf,
         format: xx_sys::images::Format,
     },
     /// An encrypted disk image the system didn't ask about (MAC-D2).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     UnlockImage(PathBuf),
     /// A drive's filesystem label (research.md "Rename the drive label").
     RenameDrive {
@@ -665,7 +665,7 @@ impl Shell {
             }
             #[cfg(target_os = "macos")]
             _ => self.prompt_batch_rename(paths, window, cx),
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             _ => self.prompt(
                 Intent::BatchRename {
                     directory: self.folder_of(paths.iter().map(PathBuf::as_path)),
@@ -1597,6 +1597,7 @@ impl Shell {
     }
 
     /// Open with ▸ Other Application… (B11): every installed app, to open `targets` with.
+    #[cfg(unix)]
     pub(super) fn prompt_open_with_other(
         &mut self,
         targets: Vec<PathBuf>,
@@ -1708,6 +1709,7 @@ impl Shell {
     }
 
     /// These files open with `app` from now on, in Finder too (MAC-S2).
+    #[cfg(unix)]
     fn always_open_with(&mut self, app: &str, files: &[PathBuf], cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         {
@@ -1727,7 +1729,7 @@ impl Shell {
             })
             .detach();
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let _ = (app, files, cx);
     }
 
@@ -2097,13 +2099,13 @@ impl Shell {
             Intent::DiskImage { folder, format } => {
                 #[cfg(target_os = "macos")]
                 self.make_disk_image(folder, *format, values, cx);
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "macos"))]
                 let _ = (folder, format);
             }
             Intent::UnlockImage(image) => {
                 #[cfg(target_os = "macos")]
                 self.open_disk_image(image.clone(), Some(first.to_string()), window, cx);
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "macos"))]
                 let _ = image;
             }
             Intent::RenameDrive {
@@ -2148,9 +2150,9 @@ impl Shell {
                 let mappings = paths
                     .iter()
                     .filter_map(|path| {
-                        let old = path.file_name()?.as_bytes();
-                        let changed = replace_bytes(old, from.as_bytes(), to.as_bytes());
-                        (old != changed).then(|| (path.clone(), OsString::from_vec(changed)))
+                        let old = path.file_name()?;
+                        let changed = replaced(old, &from, &to);
+                        (old != changed).then(|| (path.clone(), changed))
                     })
                     .collect::<Vec<_>>();
                 if mappings.is_empty() {
@@ -2532,58 +2534,6 @@ pub(crate) fn cloud_note(provider: Option<&str>, count: usize) -> String {
     })
 }
 
-fn editable_name(name: &OsStr) -> String {
-    let bytes = name.as_bytes();
-    if let Ok(text) = std::str::from_utf8(bytes)
-        && !text.contains(|ch: char| ch.is_control())
-    {
-        return text.replace('\\', "\\\\");
-    }
-    use std::fmt::Write;
-    let mut result = String::new();
-    for &b in bytes {
-        if b == b'\\' {
-            result.push_str("\\\\");
-        } else if b.is_ascii_graphic() || b == b' ' {
-            result.push(char::from(b));
-        } else {
-            let _ = write!(result, "\\x{b:02X}");
-        }
-    }
-    result
-}
-
-pub(super) fn parse_name(input: &str) -> OsString {
-    let mut rest = input.as_bytes();
-    let mut out = Vec::new();
-    while let Some((&byte, tail)) = rest.split_first() {
-        if let [b'\\', b'\\', ..] = rest {
-            out.push(byte);
-            rest = &rest[2..];
-        } else if let [b'\\', b'x', a, b, ..] = rest
-            && let (Some(a), Some(b)) = (char::from(*a).to_digit(16), char::from(*b).to_digit(16))
-        {
-            out.push((a * 16 + b) as u8);
-            rest = &rest[4..];
-        } else {
-            out.push(byte);
-            rest = tail;
-        }
-    }
-    OsString::from_vec(out)
-}
-
-fn replace_bytes(mut name: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
-    let mut result = Vec::new();
-    while let Some(index) = name.windows(from.len()).position(|bytes| bytes == from) {
-        result.extend_from_slice(&name[..index]);
-        result.extend_from_slice(to);
-        name = &name[index + from.len()..];
-    }
-    result.extend_from_slice(name);
-    result
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2634,15 +2584,5 @@ mod tests {
             assert_eq!(trash_question(count, &paths(locked)), text);
         }
         assert_eq!(locked_note(0), "");
-    }
-
-    #[test]
-    fn escaped_name_round_trips_byte_names_and_backslashes() {
-        let name = OsStr::from_bytes(b"a-\xff\n\\xFF");
-        assert_eq!(parse_name(&editable_name(name)), name);
-        assert_eq!(
-            replace_bytes(name.as_bytes(), b"a-", b"new-"),
-            b"new-\xff\n\\xFF"
-        );
     }
 }

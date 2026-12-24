@@ -16047,6 +16047,7 @@ dependencies = [
  "xx-sys",
  "xx-thumb",
  "xx-ui",
+ "xx-winapi",
  "zbus 5.19.0",
 ]
 

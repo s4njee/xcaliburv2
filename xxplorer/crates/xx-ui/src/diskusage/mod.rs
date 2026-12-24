@@ -355,7 +355,7 @@ impl DiskUsageView {
     ) -> Self {
         let root = match &imported {
             Some(t) => t.info.root.clone(),
-            None => std::fs::canonicalize(&root).unwrap_or(root),
+            None => xx_core::paths::canonicalize(&root).unwrap_or(root),
         };
         let style = map_style(cx);
         let prefs = crate::settings::disk_usage(cx);
@@ -532,6 +532,7 @@ impl DiskUsageView {
                 .overrides
                 .one_filesystem
                 .unwrap_or(prefs.one_filesystem),
+            #[cfg(unix)]
             hidden: crate::hidden::rules(cx),
             skip_hidden: prefs.hidden == xx_core::config::DuHidden::Follow,
             exclude: prefs

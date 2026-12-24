@@ -441,6 +441,15 @@ pub fn file_manager_show(paths: &[PathBuf], properties: bool) -> anyhow::Result<
     Ok(())
 }
 
+/// In Explorer.
+#[cfg(windows)]
+pub fn file_manager_show(paths: &[PathBuf], properties: bool) -> anyhow::Result<()> {
+    for path in paths {
+        xx_winapi::shell_item::show(path, properties)?;
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 pub fn file_manager_show(paths: &[PathBuf], properties: bool) -> anyhow::Result<()> {
     let mut command;

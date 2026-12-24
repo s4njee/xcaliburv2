@@ -188,10 +188,24 @@ const PERM_BITS: [(&str, u32); 9] = [
     ("Execute", 0o001),
 ];
 
+/// Windows has no such number: nobody's.
+#[cfg(windows)]
+fn current_uid() -> u32 {
+    u32::MAX
+}
+
+#[cfg(unix)]
 fn current_uid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
+/// Windows has access lists instead, which only its own Properties change.
+#[cfg(windows)]
+fn can_edit(_: &Info) -> bool {
+    false
+}
+
+#[cfg(unix)]
 fn can_edit(info: &Info) -> bool {
     !info.entry.is_symlink && (current_uid() == 0 || info.attributes.uid == current_uid())
 }
@@ -403,7 +417,7 @@ impl PropertiesView {
         if self.details.is_some() {
             tabs.push(Tab::Details);
         }
-        if self.paths.len() == 1 {
+        if self.paths.len() == 1 && cfg!(unix) {
             tabs.push(Tab::Permissions);
         }
         if self.is_file == Some(true) {
@@ -640,11 +654,17 @@ impl PropertiesView {
             ]
         }
         #[cfg(target_os = "linux")]
-        vec![
+        return vec![
             Self::action_button(2, "Set as default", Self::set_default, cx)
                 .variant(Variant::Outline)
                 .disabled(self.saving || !differs),
-        ]
+        ];
+        // Windows lets nobody but its own Settings choose the default.
+        #[cfg(windows)]
+        {
+            let _ = (differs, cx);
+            Vec::new()
+        }
     }
 
     /// Finder too opens this file, or every file of its type, with the chosen app (MAC-S2).
@@ -1459,8 +1479,8 @@ impl PropertiesView {
             #[cfg(target_os = "macos")]
             return xx_ops::UndoHistory::new(crate::operations::job_directory())
                 .restore_version(&file, &contents, &when);
-            // Linux keeps no versions, so nothing gets here.
-            #[cfg(target_os = "linux")]
+            // Only a Mac keeps versions, so nothing gets here.
+            #[cfg(not(target_os = "macos"))]
             anyhow::bail!("{file:?} {contents:?} {when}")
         });
         cx.spawn(async move |this, cx| {
@@ -1649,7 +1669,7 @@ impl PropertiesView {
             .children(self.get_info_panel(p, cx))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     fn more_dates(&self, _: Palette) -> Option<gpui::Div> {
         None
     }
@@ -1659,14 +1679,20 @@ impl PropertiesView {
         Some(self.notes.clone().into_any_element())
     }
 
+    #[cfg(windows)]
+    fn get_info_panel(&self, _: Palette, _: &Context<Self>) -> Option<gpui::AnyElement> {
+        None
+    }
+
     /// Owner, group and everyone as one choice each, and whether to show every permission.
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     fn level_rows(&self, _: Palette, _: &Context<Self>) -> Option<(gpui::Div, bool)> {
         None
     }
 
     /// An access list is part of what makes an item "changed since this was opened", and of
     /// its mode.
+    #[cfg(unix)]
     fn refresh_attributes(&mut self, cx: &mut Context<Self>) {
         if let (Some(info), Ok(meta)) = (self.info.as_mut(), std::fs::symlink_metadata(&self.path))
         {
@@ -1683,10 +1709,15 @@ impl PropertiesView {
         cx.notify();
     }
 
-    /// What the mode's group bits don't say (V20). Never on a Mac.
-    #[cfg(target_os = "macos")]
+    /// What the mode's group bits don't say (V20). Only Linux has this.
+    #[cfg(not(target_os = "linux"))]
     fn masked_group(&self, _: bool) -> Option<String> {
         None
+    }
+
+    #[cfg(windows)]
+    fn access_list(&self, _: &Info, _: Palette, _: &Context<Self>) -> gpui::Div {
+        div()
     }
 }
 
@@ -2382,6 +2413,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[gpui::test]
     fn a_refused_new_folder_offers_the_administrator(cx: &mut gpui::TestAppContext) {
         use std::os::unix::fs::PermissionsExt;

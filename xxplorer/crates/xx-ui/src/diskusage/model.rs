@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -337,7 +336,7 @@ pub fn build(tree: &Tree, req: &Request) -> Snapshot {
                         .and_then(|p| index.get(&p).copied())
                         .unwrap_or(0)
                 },
-                name: OsString::from(std::ffi::OsStr::from_bytes(tree.name(t.node))),
+                name: tree.name_os(t.node),
                 size: tree.size(t.node, req.mode),
                 items: tree.items(t.node),
                 header: t.header,
@@ -391,7 +390,7 @@ pub fn build(tree: &Tree, req: &Request) -> Snapshot {
                         .and_then(|p| p.strip_prefix(&zoom_path).ok())
                         .map(|p| p.display().to_string())
                         .filter(|p| !p.is_empty()),
-                    name: OsString::from(std::ffi::OsStr::from_bytes(tree.name(f))),
+                    name: tree.name_os(f),
                     path,
                     size,
                     items: 0,
@@ -545,7 +544,7 @@ fn add_rows(
         children.reverse();
     }
     for (c, modified) in children.into_iter().take(MAX_ROWS) {
-        let name = OsString::from(std::ffi::OsStr::from_bytes(tree.name(c)));
+        let name = tree.name_os(c);
         let child = path.join(&name);
         let is_dir = tree.is_dir(c);
         let expanded = is_dir && req.expanded.contains(&child);

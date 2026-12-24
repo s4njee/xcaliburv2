@@ -2,13 +2,14 @@
 //! folder is watched: a watch on every folder of a scan would be hundreds of thousands. A change
 //! doesn't alter the map; it offers a rescan of the folder.
 
+#[cfg(unix)]
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{AppContext, Context, Task};
+use xx_du::ScanOptions;
 use xx_watch::DirWatcher;
 
 use super::actions::glob_escape;
@@ -106,15 +107,11 @@ impl DiskUsageView {
                         placed.wait(Duration::from_secs(2));
                     }
                     let id = tree.find(&zoom)?;
-                    let listed = match options.skip_hidden && options.hidden.reads_hidden_file() {
-                        true => hidden_names(&zoom),
-                        false => HashSet::new(),
-                    };
+                    let hidden = hidden_items(&zoom, &options);
                     Some(xx_du::verify::contents_changed(&tree, id, |name| {
                         // "Skip in this session's scans" takes an item out of the tree.
-                        let path = zoom.join(OsStr::from_bytes(name));
-                        (options.skip_hidden
-                            && (options.hidden).is_hidden(&String::from_utf8_lossy(name), &listed))
+                        let path = zoom.join(name);
+                        (options.skip_hidden && hidden(name))
                             || session.contains(&glob_escape(&path))
                     }))
                 })
@@ -134,7 +131,29 @@ impl DiskUsageView {
     }
 }
 
+/// Whether an item of `folder` is one the scan passes over as hidden.
+#[cfg(unix)]
+fn hidden_items(folder: &Path, options: &ScanOptions) -> impl Fn(&OsStr) -> bool {
+    let rules = options.hidden.clone();
+    let listed = match options.skip_hidden && rules.reads_hidden_file() {
+        true => hidden_names(folder),
+        false => HashSet::new(),
+    };
+    move |name| rules.is_hidden(&name.to_string_lossy(), &listed)
+}
+
+#[cfg(windows)]
+fn hidden_items(folder: &Path, _: &ScanOptions) -> impl Fn(&OsStr) -> bool {
+    let folder = folder.to_owned();
+    move |name| {
+        let path = folder.join(name);
+        (std::fs::symlink_metadata(&path))
+            .is_ok_and(|meta| xx_core::fs::platform_hidden(&path, &meta))
+    }
+}
+
 /// The names in `folder`'s `.hidden` file, as the scan reads them.
+#[cfg(unix)]
 fn hidden_names(folder: &Path) -> HashSet<String> {
     let bytes = std::fs::read(folder.join(".hidden")).unwrap_or_default();
     (String::from_utf8_lossy(&bytes).lines())

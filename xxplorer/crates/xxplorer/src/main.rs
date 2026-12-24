@@ -1,4 +1,4 @@
-//! xxplorer: a file manager for Linux and macOS.
+//! xxplorer: a file manager for Linux, macOS and Windows.
 //!
 //! ```text
 //! xxplorer [--select] [--new-tab|--new-window] [--claim-file-manager1] [--service] [PATH|file:// URI|smb://…|nfs://…]...
@@ -7,10 +7,14 @@
 //! - folders open; files (or anything with `--select`) open their parent with the item selected
 //! - `smb://`, `cifs://`, `nfs://`, `sftp://` and (on Linux) `xs://` addresses run Connect to
 //!   Server (share backlog N10; the `.desktop` file is the handler for all but `xs://`)
-//! - a second launch forwards to the running instance over D-Bus and exits
+//! - a second launch forwards to the running instance over D-Bus (a pipe on Windows) and
+//!   exits
 //! - `--download` adds web links to the download list (DL-04.3), into `--to` or the usual folder
 //! - `--claim-file-manager1` (or `XXPLORER_FILEMANAGER1=1`) takes `org.freedesktop.FileManager1`
 //! - `--service` starts without a window (D-Bus activation)
+
+// Opened from Explorer, it brings no console along.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -36,6 +40,7 @@ struct Args {
 
 /// Kept whole in the binary, where another computer's `xxplorer --copied` script looks for it
 /// before running this (LAB-12): code may build a short string from instructions instead.
+#[cfg(unix)]
 #[used]
 static COPIED_MARKER: &[u8] = xx_core::copied::MARKER.as_bytes();
 
@@ -51,7 +56,7 @@ fn download_args(given: &[OsString], cwd: &Path) -> Result<Option<DownloadArgs>,
             Some("--download") => {}
             Some("--to") => {
                 let to = cwd.join(rest.next().ok_or("--to needs a folder")?);
-                let to = std::fs::canonicalize(&to)
+                let to = xx_core::paths::canonicalize(&to)
                     .ok()
                     .filter(|to| to.is_dir())
                     .ok_or_else(|| format!("{} is not a folder", to.display()))?;
@@ -116,6 +121,7 @@ fn parse_args() -> Args {
             #[cfg(target_os = "linux")]
             Some("--service") => a.service = true,
             Some(s) if dbus::is_server_address(s) => a.servers.push(s.to_owned()),
+            #[cfg(unix)]
             Some(s) if s.starts_with("file:") => {
                 if let Ok(p) = url::Url::parse(s)
                     .and_then(|u| u.to_file_path().map_err(|_| url::ParseError::EmptyHost))
@@ -126,6 +132,16 @@ fn parse_args() -> Args {
             #[cfg(target_os = "macos")]
             Some(s) if s.starts_with("-psn_") => {}
             Some(s) if s.starts_with("--") => eprintln!("xxplorer: ignoring unknown option {s}"),
+            // Names Windows reads as devices, streams or other items are refused.
+            #[cfg(windows)]
+            _ => match xx_sys::windows_cli::resolve_open_argument(&arg) {
+                Ok(path) => a.paths.push(xx_core::windows_path::ordinary(path)),
+                Err(why) => {
+                    eprintln!("xxplorer: {}: {why}", arg.to_string_lossy());
+                    std::process::exit(2);
+                }
+            },
+            #[cfg(unix)]
             _ => {
                 let p = PathBuf::from(&arg);
                 let p = if p.is_absolute() { p } else { cwd.join(p) };
@@ -161,8 +177,11 @@ fn start_logging() {
 }
 
 fn main() {
+    #[cfg(windows)]
+    xx_winapi::console::attach_to_parent();
     start_logging();
     // Another computer asking, over ssh, what is copied here (LAB-12): say it and end.
+    #[cfg(unix)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--copied")) {
         match xx_sys::copied::here() {
             Ok(copied) => println!("{}", copied.to_json()),
@@ -175,6 +194,7 @@ fn main() {
     }
     // At login, from the LaunchAgent or the autostart entry: connect the chosen servers and
     // end, with no window (MAC-N7, N15).
+    #[cfg(unix)]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(xx_sys::login_servers::ARGUMENT))
     {
@@ -246,6 +266,27 @@ fn main() {
             tracing::warn!("D-Bus service unavailable (single instance and FileManager1 off): {e}");
             None
         }
+    };
+
+    // The first one here serves the later ones, for as long as it runs.
+    #[cfg(windows)]
+    let _pipe = if std::env::var_os("XXPLORER_MULTI_INSTANCE").is_none() {
+        let requests: Vec<&Request> = (open_paths.then_some(&request).into_iter())
+            .chain(&connects)
+            .collect();
+        match xx_sys::windows_app::Instance::xxplorer()
+            .and_then(|instance| instance.launch(&requests, tx, snapshot.clone()))
+        {
+            Ok(Some(running)) => Some(running),
+            Ok(None) => return,
+            // Never a second one beside it: they would write the same files.
+            Err(e) => {
+                tracing::error!("asking the running instance: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
     };
 
     // The Mac's end-to-end checks (MAC-T3).
@@ -337,7 +378,7 @@ fn main() {
         }
         cx.on_window_closed(|cx, id| {
             xx_ui::workspace_closed(id, cx);
-            if cfg!(target_os = "linux") && cx.windows().is_empty() {
+            if cfg!(not(target_os = "macos")) && cx.windows().is_empty() {
                 cx.quit();
             }
         })
@@ -350,6 +391,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::process::{Command, Output};
 
     #[test]
@@ -398,6 +440,7 @@ mod tests {
         assert!(!refused.contains("secret"));
     }
 
+    #[cfg(unix)]
     fn alone(state: &std::path::Path, level: Option<&str>) -> Output {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
@@ -430,6 +473,8 @@ mod tests {
         assert!(xx_sys::link_dnd::install());
     }
 
+    // Windows has no variable that moves the log folder.
+    #[cfg(unix)]
     #[test]
     fn warnings_and_panics_are_kept() {
         for level in [None, Some("info")] {

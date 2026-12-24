@@ -21,6 +21,11 @@ pub use macos::{
     list_smb_shares, mount_netfs, mount_nfs, mount_smb, open_screen_sharing, remount, unmount_gvfs,
 };
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{list_smb_shares, mount_nfs, mount_smb, remount, unmount_gvfs};
+
 #[cfg(target_os = "linux")]
 use std::cell::RefCell;
 use std::path::PathBuf;

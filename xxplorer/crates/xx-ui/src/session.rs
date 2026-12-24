@@ -25,7 +25,9 @@ struct Session {
 impl Global for Session {}
 
 pub(crate) fn database_path() -> PathBuf {
-    xx_desktop::xdg::state_home().join("xxplorer/state.sqlite")
+    xx_desktop::xdg::state_home()
+        .join("xxplorer")
+        .join(SessionStore::FILE)
 }
 
 pub(crate) fn init(cx: &mut App) {

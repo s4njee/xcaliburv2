@@ -262,7 +262,7 @@ impl Shell {
         if v.locked {
             #[cfg(target_os = "macos")]
             self.unlock_from_keychain(block, v.label.clone(), window, cx);
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             self.prompt_unlock(block, v.label.clone(), window, cx);
             return;
         }
@@ -578,9 +578,9 @@ impl Shell {
             .unwrap_or_default();
         self.status_notice(format!("Opening “{name}”…"), cx);
         let path = image.clone();
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let _ = password;
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let task = cx.background_spawn(async move { xx_sys::images::attach(&path) });
         #[cfg(target_os = "macos")]
         let task = cx.background_spawn(async move {
@@ -625,7 +625,7 @@ impl Shell {
                         this.notice = None;
                         this.prompt_image_password(image, window, cx);
                     }
-                    #[cfg(target_os = "linux")]
+                    #[cfg(not(target_os = "macos"))]
                     {
                         let _ = (&image, &window);
                         this.status_notice(

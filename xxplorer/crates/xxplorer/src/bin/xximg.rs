@@ -67,6 +67,12 @@ fn main() -> ExitCode {
             }
         };
     }
+    #[cfg(windows)]
+    if !xx_sys::imager::available() {
+        eprintln!("xximg: writing images isn't available on Windows yet");
+        return ExitCode::FAILURE;
+    }
+    #[cfg(unix)]
     if !xx_sys::imager::available() {
         eprintln!(
             "xximg: writing images is off on Linux until it has been tried on a real desktop.\n\
@@ -107,7 +113,7 @@ fn window(image: Option<PathBuf>) -> ExitCode {
     } else {
         None
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     let _tx = tx;
     gpui_platform::application()
         .with_assets(Assets)

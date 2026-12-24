@@ -1,0 +1,215 @@
+//! Shares on Windows. The system connects to `\\server\share` by itself, as this session's user
+//! or with what Credential Manager holds; xxplorer only signs in where that is refused, until the
+//! user signs out of Windows.
+
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail, ensure};
+use percent_encoding::percent_decode_str;
+use xx_winapi::shares;
+
+use super::{Authentication, Credentials, MountResult, Protocol, Server, Share, ShareList};
+
+/// `\\server`, for an address Windows can take: it has no way to name a port.
+fn host(server: &Server) -> anyhow::Result<String> {
+    ensure!(server.protocol == Protocol::Smb, "Expected an SMB address");
+    ensure!(
+        server.uri.port().is_none_or(|port| port == 445),
+        "Windows connects to shared folders on port 445 only"
+    );
+    let host = server.host();
+    ensure!(!host.is_empty(), "Server address is missing its host");
+    // An IPv6 address has colons, which no path may.
+    Ok(match host.contains(':') {
+        true => format!(r"\\{}.ipv6-literal.net", host.replace(':', "-")),
+        false => format!(r"\\{host}"),
+    })
+}
+
+/// The address's share (`\\server\share`), and the folder in it.
+fn paths(server: &Server) -> anyhow::Result<(OsString, PathBuf)> {
+    let host = host(server)?;
+    let mut names = Vec::new();
+    for name in server.uri.path().split('/').filter(|name| !name.is_empty()) {
+        let name = percent_decode_str(name)
+            .decode_utf8()
+            .context("Windows can't open a folder with this name")?;
+        // One that would lead elsewhere than it says.
+        ensure!(
+            !matches!(&*name, "." | "..") && !name.contains(['\\', '/', ':', '\0']),
+            "Windows can't open a folder named “{name}”"
+        );
+        names.push(name.into_owned());
+    }
+    let share = names
+        .first()
+        .context("Enter the shared folder after the server")?;
+    let share = OsString::from(format!(r"{host}\{share}"));
+    // With the backslash it is the share's root folder.
+    let mut folder = share.clone();
+    folder.push(r"\");
+    let mut folder = PathBuf::from(folder);
+    folder.extend(&names[1..]);
+    Ok((share, folder))
+}
+
+/// The server wants a sign-in, or another one: ERROR_ACCESS_DENIED, _NETWORK_ACCESS_DENIED,
+/// _INVALID_PASSWORD, _LOGON_FAILURE, _ACCOUNT_RESTRICTION, _LOGON_TYPE_NOT_GRANTED,
+/// _BAD_USERNAME, _NOT_AUTHENTICATED.
+fn wants_sign_in(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(5 | 65 | 86 | 1244 | 1326 | 1327 | 1385 | 2202)
+    )
+}
+
+fn ask(server: &Server, supplied: Option<&Credentials>) -> Authentication {
+    let given = |pick: fn(&Credentials) -> &String| {
+        supplied
+            .map(|c| pick(c).clone())
+            .filter(|text| !text.is_empty())
+    };
+    Authentication {
+        username: given(|c| &c.username)
+            .or_else(|| server.user())
+            .or_else(|| std::env::var("USERNAME").ok())
+            .unwrap_or_default(),
+        domain: given(|c| &c.domain)
+            .or_else(|| server.domain())
+            .unwrap_or_default(),
+        guest_supported: true,
+        failed: supplied.is_some(),
+        saving_supported: false,
+    }
+}
+
+fn sign_in(server: &Server, share: &OsStr, credentials: &Credentials) -> io::Result<()> {
+    if credentials.guest {
+        return shares::connect(share, Some("Guest"), Some(""));
+    }
+    let named = |given: &str, own: Option<String>| match given.is_empty() {
+        true => own,
+        false => Some(given.to_owned()),
+    };
+    let user = named(&credentials.username, server.user());
+    let user = match (user, named(&credentials.domain, server.domain())) {
+        (Some(user), Some(domain)) => Some(format!(r"{domain}\{user}")),
+        (user, _) => user,
+    };
+    shares::connect(share, user.as_deref(), Some(&credentials.password))
+}
+
+/// Open an SMB share, or a folder in one.
+pub fn mount_smb(server: &Server, supplied: Option<Credentials>) -> anyhow::Result<MountResult> {
+    let (share, folder) = paths(server)?;
+    let label = server.label();
+    let connected = match &supplied {
+        Some(credentials) => sign_in(server, &share, credentials),
+        // Nothing to do if Windows is connected already.
+        None => shares::connect(&share, server.user().as_deref(), None),
+    };
+    match connected {
+        Ok(()) => {}
+        Err(error) if wants_sign_in(&error) => {
+            return Ok(MountResult::Authentication(ask(server, supplied.as_ref())));
+        }
+        // ERROR_SESSION_CREDENTIAL_CONFLICT
+        Err(error) if error.raw_os_error() == Some(1219) => bail!(
+            "Windows is already signed in to “{}” under another name, and allows only one at a time",
+            server.host()
+        ),
+        Err(error) => return Err(error).with_context(|| format!("Can't connect to {label}")),
+    }
+    match std::fs::metadata(&folder) {
+        Ok(meta) if meta.is_dir() => Ok(MountResult::Mounted(folder)),
+        Ok(_) => bail!("{label} is not a folder"),
+        Err(error) => Err(error).with_context(|| format!("Can't open {label}")),
+    }
+}
+
+/// The folders `server` shares.
+pub fn list_smb_shares(
+    server: &Server,
+    supplied: Option<Credentials>,
+) -> anyhow::Result<ShareList> {
+    let host = host(server)?;
+    if let Some(credentials) = &supplied {
+        // The share every server has, for signing in to the server itself.
+        let ipc = OsString::from(format!(r"{host}\IPC$"));
+        match sign_in(server, &ipc, credentials) {
+            Err(error) if wants_sign_in(&error) => {
+                return Ok(ShareList::Authentication(ask(server, supplied.as_ref())));
+            }
+            result => result.context("Could not sign in to the server")?,
+        }
+    }
+    let listed = match shares::list(OsStr::new(&host)) {
+        Err(error) if wants_sign_in(&error) => {
+            return Ok(ShareList::Authentication(ask(server, supplied.as_ref())));
+        }
+        listed => listed.context("Could not list the server's shares")?,
+    };
+    let mut shares: Vec<Share> = listed
+        .into_iter()
+        .map(|(name, special)| {
+            let name = name.to_string_lossy().into_owned();
+            Share {
+                hidden: special || name.ends_with('$'),
+                name: name.into_bytes(),
+            }
+        })
+        .collect();
+    shares.sort_by_key(|share| (share.hidden, share.name.to_ascii_lowercase()));
+    Ok(ShareList::Listed(shares))
+}
+
+/// Windows connects again by itself.
+pub fn remount(server: &Server) -> anyhow::Result<()> {
+    match mount_smb(server, None)? {
+        MountResult::Mounted(_) => Ok(()),
+        MountResult::Authentication(_) => bail!("needs a password that isn't remembered"),
+    }
+}
+
+pub fn mount_nfs(_: &Server) -> anyhow::Result<PathBuf> {
+    bail!("xxplorer can't connect to NFS servers on Windows")
+}
+
+pub fn unmount_gvfs(_: &Path) -> anyhow::Result<()> {
+    bail!("Windows disconnects shared folders by itself")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_is_a_windows_path() {
+        let path = |address: &str| paths(&Server::parse(address).unwrap()).map(|(_, path)| path);
+        for (address, expected) in [
+            (r"\\nas\Media Files\Films", r"\\nas\Media Files\Films"),
+            ("smb://nas/media", r"\\nas\media\"),
+            ("smb://me@nas/caf%C3%A9/a%20b", r"\\nas\café\a b"),
+            ("smb://[fe80::1]/x", r"\\fe80--1.ipv6-literal.net\x\"),
+        ] {
+            assert_eq!(path(address).unwrap(), PathBuf::from(expected));
+        }
+        assert!(path("smb://nas").is_err());
+        assert!(path("smb://nas:1445/media").is_err());
+        assert!(path("smb://nas/media/a%5C..%5Cb").is_err());
+        assert!(path("smb://nas/media/x%3Astream").is_err());
+    }
+
+    #[test]
+    fn this_computer_can_be_asked_and_a_missing_share_says_so() {
+        let server = Server::parse("smb://localhost").unwrap();
+        assert!(matches!(
+            list_smb_shares(&server, None).unwrap(),
+            ShareList::Listed(_)
+        ));
+        let missing = Server::parse("smb://localhost/xxplorer-no-such-share").unwrap();
+        assert!(mount_smb(&missing, None).is_err());
+    }
+}

@@ -619,7 +619,7 @@ pub(crate) enum CardOperation {
     /// Recursive permission or ownership change (journaled, per-item retry).
     Attributes,
     /// A disk image made from a folder (MAC-D7).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     DiskImage,
     /// An image written to a drive (IMG-I3).
     Flash,
@@ -811,7 +811,7 @@ enum Work {
         action: CloudAction,
         paths: Vec<PathBuf>,
     },
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     DiskImage(Box<xx_sys::images::Create>),
     Flash(Box<FlashRequest>),
     SaveDrive(Box<crate::imager::save::SaveRequest>),
@@ -873,7 +873,7 @@ enum Message {
     ArchiveProgress(archive::Progress),
     ConvertProgress(xx_convert::Progress),
     /// How far a disk image is, in percent (MAC-D7).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ImageProgress(f32),
     /// The card's text, and how far the job is where that is known: writing a drive, removing
     /// items. The last text stays on the finished card.
@@ -2639,7 +2639,7 @@ fn run(
                     ..JobOutcome::default()
                 }));
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             {
                 let _ = request;
                 anyhow::bail!("Disk images are made on a Mac");
@@ -2707,6 +2707,8 @@ fn run(
                         .as_ref()
                         .and_then(xx_ops::ConversionUndo::journal)
                         .map(Path::to_owned);
+                    // Closes the journal.
+                    #[cfg(unix)]
                     drop(undo);
                     if let Some(journal) = journal {
                         let _ = tx.try_send(Message::Opened(journal));
@@ -2823,7 +2825,11 @@ fn run(
             );
         }
     };
+    #[cfg(unix)]
     job.leave_no_companions(!companions);
+    // Windows puts no files of its own beside others.
+    #[cfg(windows)]
+    let _ = companions;
     let (mut merges, mut skipped) = (Vec::new(), Vec::new());
     let _ = tx.try_send(Message::Opened(job.path().to_owned()));
     match resolution {
@@ -2872,7 +2878,7 @@ fn copy_with_xs(
 fn open_now(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     return xx_sys::openers::is_open(path);
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     {
         let _ = path;
         false

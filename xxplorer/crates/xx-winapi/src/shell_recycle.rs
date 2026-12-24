@@ -3,6 +3,7 @@
 //! separate Bin namespace module accepts only enumerated items for explicit purge.
 
 use std::{
+    cell::RefCell,
     ffi::OsString,
     io,
     os::windows::ffi::{OsStrExt, OsStringExt},
@@ -13,26 +14,16 @@ use windows::{
         Foundation::PROPERTYKEY,
         System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
         UI::Shell::{
-            BHID_Transfer, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, COPYENGINE_E_RECYCLE_FORCE_NUKE,
-            COPYENGINE_E_RECYCLE_SIZE_TOO_BIG, COPYENGINE_E_USER_CANCELLED,
-            FOLDERID_RecycleBinFolder, IShellItem, ITransferAdviseSink, ITransferAdviseSink_Impl,
-            ITransferSource, KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderItem,
-            SIGDN_FILESYSPATH,
+            BHID_Transfer, COPYENGINE_E_ACCESS_DENIED_SRC, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND,
+            COPYENGINE_E_RECYCLE_FORCE_NUKE, COPYENGINE_E_RECYCLE_SIZE_TOO_BIG,
+            COPYENGINE_E_USER_CANCELLED, COPYENGINE_S_USER_RETRY, FOLDERID_RecycleBinFolder,
+            IShellItem, ITransferAdviseSink, ITransferAdviseSink_Impl, ITransferSource,
+            KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN_FILESYSPATH,
         },
     },
     core::{HRESULT, PCWSTR, PWSTR, Ref, implement},
 };
 pub(crate) mod bin;
-
-pub mod probe {
-    use std::sync::{
-        Mutex,
-        atomic::{AtomicI32, AtomicU32},
-    };
-    pub static ANSWER: AtomicI32 = AtomicI32::new(-1);
-    pub static FLAGS: AtomicU32 = AtomicU32::new(0);
-    pub static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
-}
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WM_QUIT,
@@ -59,14 +50,7 @@ pub(crate) fn recycle(
         verify()?;
         // SAFETY: RecycleItem and RemoveItem are distinct methods. TSF_NORMAL has no
         // replacement or permanent-removal flag. Never invoke any other method on error.
-        let recycled = unsafe {
-            transfer.RecycleItem(
-                &source,
-                &bin,
-                probe::FLAGS.load(std::sync::atomic::Ordering::SeqCst),
-            )
-        }
-        .map_err(recycle_error)?;
+        let recycled = unsafe { transfer.RecycleItem(&source, &bin, 0) }.map_err(recycle_error)?;
         Ok(Receipt(filesystem_path(&recycled)?))
     })
 }
@@ -109,7 +93,7 @@ struct QuietTransfer<'a> {
 
 impl<'a> QuietTransfer<'a> {
     fn install(transfer: &'a ITransferSource) -> io::Result<Self> {
-        let sink: ITransferAdviseSink = NoUi.into();
+        let sink: ITransferAdviseSink = NoUi::default().into();
         // SAFETY: both COM objects are on the worker STA and remain live for the
         // connection. The handler calls our non-interactive response methods.
         let cookie = unsafe { transfer.Advise(&sink) }.map_err(com)?;
@@ -133,8 +117,15 @@ impl Drop for QuietTransfer<'_> {
     }
 }
 
+/// Nothing is asked. Windows refuses a folder holding a read-only item until it is told to try
+/// again, as by Explorer's own question; the item goes to the bin still read-only. Everything
+/// else that fails ends the transfer.
 #[implement(ITransferAdviseSink)]
-struct NoUi;
+#[derive(Default)]
+struct NoUi {
+    /// The item last tried again, so that one Windows keeps refusing isn't tried forever.
+    tried: RefCell<Option<PathBuf>>,
+}
 
 impl ITransferAdviseSink_Impl for NoUi_Impl {
     fn UpdateProgress(
@@ -168,23 +159,19 @@ impl ITransferAdviseSink_Impl for NoUi_Impl {
 
     fn FileFailure(
         &self,
-        _: Ref<IShellItem>,
+        item: Ref<IShellItem>,
         _: &PCWSTR,
         error: HRESULT,
         _: PWSTR,
         _: u32,
     ) -> windows::core::Result<()> {
-        let answer = probe::ANSWER.load(std::sync::atomic::Ordering::SeqCst);
-        let mut log = probe::LOG.lock().unwrap();
-        log.push(format!("FileFailure {:#x}", error.0));
-        if answer != -1 && log.len() < 20 {
-            return if answer == 0 {
-                Ok(())
-            } else {
-                Err(windows::core::Error::from_hresult(HRESULT(answer)))
-            };
+        if error == COPYENGINE_E_ACCESS_DENIED_SRC
+            && let Some(path) = item.as_ref().and_then(|item| filesystem_path(item).ok())
+            && self.tried.borrow().as_ref() != Some(&path)
+        {
+            self.tried.replace(Some(path));
+            return Err(COPYENGINE_S_USER_RETRY.into());
         }
-        drop(log);
         fail(error)
     }
 

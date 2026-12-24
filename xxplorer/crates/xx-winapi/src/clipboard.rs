@@ -177,6 +177,28 @@ pub fn files() -> io::Result<Option<(Vec<PathBuf>, bool)>> {
     }
 }
 
+/// The text on the clipboard. None if it holds none.
+pub fn text() -> io::Result<Option<String>> {
+    let _clipboard = Open::new()?;
+    // SAFETY: the clipboard stays open until the end, so its memory stays valid; it is locked
+    // while it is read, and never read past its size.
+    unsafe {
+        let memory = GetClipboardData(CF_UNICODETEXT.into());
+        if memory.is_null() {
+            return Ok(None);
+        }
+        let units = GlobalLock(memory);
+        if units.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let units = std::slice::from_raw_parts(units.cast::<u16>(), GlobalSize(memory) / 2);
+        let end = units.iter().position(|&unit| unit == 0);
+        let text = String::from_utf16_lossy(&units[..end.unwrap_or(units.len())]);
+        GlobalUnlock(memory);
+        Ok(Some(text))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +218,8 @@ mod tests {
         assert!(files().unwrap().is_some(), "a refusal changes nothing");
         put_text("a line").unwrap();
         assert_eq!(files().unwrap(), None);
+        assert_eq!(text().unwrap().as_deref(), Some("a line"));
+        put_files(&paths, false).unwrap();
+        assert_eq!(text().unwrap(), None);
     }
 }

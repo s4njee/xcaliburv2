@@ -1,6 +1,5 @@
 //! Per-user storage locations shared by the headless crates and the GUI.
 
-#[cfg(unix)]
 use std::path::PathBuf;
 
 #[cfg(unix)]
@@ -50,6 +49,26 @@ mod known_folders {
             .join("xxplorer")
             .join("cache")
     }
+}
+
+/// [`std::fs::canonicalize`], spelled as the app spells paths: on Windows without the prefix the
+/// system's answer has.
+pub fn canonicalize(path: impl AsRef<std::path::Path>) -> std::io::Result<PathBuf> {
+    let path = std::fs::canonicalize(path)?;
+    #[cfg(windows)]
+    let path = crate::windows_path::ordinary(path);
+    Ok(path)
+}
+
+/// Keep a console program from flashing a window up on Windows.
+pub fn no_window(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 #[cfg(unix)]

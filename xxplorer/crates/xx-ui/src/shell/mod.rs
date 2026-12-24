@@ -51,6 +51,7 @@ mod mutations;
 pub(crate) mod network;
 mod pairs;
 mod parent_row;
+#[cfg_attr(windows, path = "paste_from_windows.rs")]
 mod paste_from;
 pub(crate) mod photo_import;
 mod preview;
@@ -78,6 +79,7 @@ mod server_bar;
 pub(crate) mod service_menus;
 mod share;
 mod transfer_to;
+mod typed_name;
 #[cfg(target_os = "macos")]
 mod uninstall;
 
@@ -2542,7 +2544,7 @@ impl Shell {
         let terminal = crate::settings::terminal(cx);
         let task = cx.background_spawn(async move {
             let token = xx_sys::activation::request_token("terminal");
-            xx_desktop::launch::open_terminal(&dir, terminal, token)
+            crate::openers::open_terminal(&dir, terminal, token)
         });
         cx.spawn(async move |this, cx| {
             if let Err(error) = task.await {
@@ -3127,6 +3129,7 @@ impl Shell {
                     .shortcut(pick("Ctrl+V", "")),
             );
             // LAB-12, an experiment.
+            #[cfg(unix)]
             items.push(MenuItem::new("paste-from", "Paste from Another Computer…"));
             items.push(MenuItem::separator());
             items.push(
@@ -3948,7 +3951,19 @@ impl Shell {
                 }
             }
             xview::MENU_ID => self.launch_xview(targets, cx),
+            #[cfg(unix)]
             "open-with-other" => self.prompt_open_with_other(targets, window, cx),
+            #[cfg(windows)]
+            "open-with-other" => {
+                let shell = cx.weak_entity();
+                if let Some(file) = targets.into_iter().next() {
+                    crate::openers::choose(file, cx, move |why, cx| {
+                        let _ = shell.update(cx, |this, cx| {
+                            this.status_notice(format!("Couldn't open it · {why}"), cx)
+                        });
+                    });
+                }
+            }
             "new-link" => self.prompt_new_link(false, window, cx),
             "new-url-link" => self.prompt_new_link(true, window, cx),
             "copy-other-pane" => {
@@ -4212,14 +4227,14 @@ impl Shell {
                             }
                         }
                     }
-                    #[cfg(target_os = "linux")]
+                    #[cfg(not(target_os = "macos"))]
                     let _ = (date, item);
                 } else if other == "tm-restore"
                     && let [item] = targets.as_slice()
                 {
                     #[cfg(target_os = "macos")]
                     self.restore_from_backup(item.clone(), cx);
-                    #[cfg(target_os = "linux")]
+                    #[cfg(not(target_os = "macos"))]
                     let _ = item;
                 } else if let Some(format) = other
                     .strip_prefix("disk-image:")
@@ -4228,7 +4243,7 @@ impl Shell {
                 {
                     #[cfg(target_os = "macos")]
                     self.prompt_disk_image(folder.clone(), format, window, cx);
-                    #[cfg(target_os = "linux")]
+                    #[cfg(not(target_os = "macos"))]
                     let _ = (folder, format);
                 } else if other == "import-photos"
                     && let [folder] = targets.as_slice()
@@ -5457,7 +5472,7 @@ impl Shell {
         // B8: Trash has its own bar with Restore and Empty Trash.
         #[cfg(target_os = "macos")]
         let old_tags = self.render_old_tags(p, cx);
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let old_tags = None::<AnyElement>;
         let old_trash = self.render_old_trash(p, cx).or(old_tags);
         let trash_bar = self.render_trash_bar(p, cx);
@@ -6344,7 +6359,7 @@ fn package_contents_target(paths: &[PathBuf]) -> Option<&Path> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn is_package(_: &Path) -> bool {
     false
 }
@@ -6366,6 +6381,9 @@ pub(crate) fn open_file(path: &Path, cx: &mut App) {
     if crate::settings::general(cx).record_recent {
         xx_sys::activation::note_recent(path);
     }
+    #[cfg(windows)]
+    return crate::openers::open("", vec![path.to_owned()], None, cx, |_, _| {});
+    #[cfg(unix)]
     match url::Url::from_file_path(path) {
         Ok(u) => cx.open_url(u.as_str()),
         Err(()) => cx.open_with_system(path),

@@ -189,16 +189,33 @@ pub(super) fn drop_cursor(paths: &[PathBuf], target: &Path, keys: gpui::Modifier
 /// Apps brought from a disk image or another disk into an Applications folder: there is only one
 /// thing that can mean (MAC-S8).
 fn on_one_disk(paths: &[PathBuf], destination: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let Ok(disk) = destination.metadata().map(|meta| meta.dev()) else {
-        return false;
+    #[cfg(unix)]
+    let disk = |meta: std::io::Result<std::fs::Metadata>| {
+        use std::os::unix::fs::MetadataExt;
+        meta.ok().map(|meta| meta.dev())
     };
+    #[cfg(unix)]
+    let (to, of) = (disk(destination.metadata()), |path: &PathBuf| {
+        disk(path.symlink_metadata())
+    });
+    // The drive or share the item's own folder is on, whatever leads there.
+    #[cfg(windows)]
+    let disk = |folder: &Path| {
+        let folder = folder.canonicalize().ok()?;
+        Some(folder.components().next()?.as_os_str().to_owned())
+    };
+    #[cfg(windows)]
+    let (to, of) = (disk(destination), |path: &PathBuf| disk(path.parent()?));
     // An item that is a link moves as the link.
-    paths
-        .iter()
-        .all(|path| path.symlink_metadata().is_ok_and(|meta| meta.dev() == disk))
+    to.is_some() && paths.iter().all(|path| of(path) == to)
 }
 
+#[cfg(windows)]
+fn installs_apps(_: &[PathBuf], _: &Path) -> bool {
+    false
+}
+
+#[cfg(unix)]
 fn installs_apps(paths: &[PathBuf], destination: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let device = |path: &Path| path.metadata().map(|meta| meta.dev()).ok();
@@ -802,18 +819,20 @@ struct PasteTemplate(PathBuf);
 
 impl PasteTemplate {
     fn write(bytes: &[u8]) -> std::io::Result<Self> {
+        #[cfg(unix)]
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("xxplorer-paste-{}-{n}", std::process::id()));
         let template = Self(path);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&template.0)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&template.0)?;
         std::io::Write::write_all(&mut file, bytes)?;
         // Written for its owner only; the new file is for everyone to read, as any new file.
+        #[cfg(unix)]
         std::fs::set_permissions(&template.0, std::fs::Permissions::from_mode(0o644))?;
         Ok(template)
     }

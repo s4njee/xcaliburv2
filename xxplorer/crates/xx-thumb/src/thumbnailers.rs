@@ -153,7 +153,7 @@ fn confines_itself(program: &std::ffi::OsStr) -> bool {
 
 /// Run a thumbnailer, killing it after `timeout`. It inherits the helper's rlimits. With `own`,
 /// on Linux, that folder is the only place it can write to, and it has no network.
-#[cfg_attr(target_os = "macos", allow(unused_variables))]
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 pub fn run(argv: &[OsString], timeout: Duration, own: Option<&Path>) -> anyhow::Result<()> {
     let (prog, args) = argv.split_first().context("Empty thumbnailer command")?;
     let mut command = Command::new(prog);
@@ -260,6 +260,7 @@ mod tests {
         assert_eq!(find(&all, &mimes[1..]).unwrap().exec, ["sh", "first"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn thumbnailer_arguments_keep_non_unicode_paths() {
         use std::os::unix::ffi::OsStrExt;
