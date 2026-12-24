@@ -5,8 +5,10 @@ use xb_store as _;
 
 mod attributes;
 pub mod backup;
+pub mod browse;
 pub mod check;
 pub mod dedup;
+pub mod dump;
 pub mod engine;
 pub mod files_cache;
 pub mod job;
@@ -21,5 +23,7 @@ pub mod scan;
 pub mod select;
 pub mod snapshots;
 mod sqlite;
+pub mod stats;
+pub mod stdin;
 
 pub use xc_core::resources::parse_size;

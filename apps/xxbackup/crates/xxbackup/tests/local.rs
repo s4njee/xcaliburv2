@@ -172,7 +172,9 @@ fn dry_runs_and_mistakes_store_nothing() {
     let place = Place::new();
     place.run(&["init", "--encryption", "off", "--compression", "off"], 0);
     let before = files(&place.path("repo"));
-    place.run(&["backup", "-n", "src"], 0);
+    let shown = place.text(&["backup", "-n", "src"]);
+    assert!(shown.contains("Would back up 5 files, 12.0 MiB"), "{shown}");
+    assert!(shown.contains("about 12.0 MiB"), "{shown}");
     place.run(&["backup", "missing"], 1);
     place.run(&["backup"], 1);
     place.run(&["backup", "src", "--exclude", "re:("], 1);
@@ -497,4 +499,262 @@ fn prune_frees_the_space_of_forgotten_snapshots() {
     place.run(&["restore", "latest", "-t", "out", "-q"], 0);
     assert_eq!(files(&place.below("out", "src")), files(&place.path("src")));
     place.run(&["prune", "--max-unused", "100%"], 1);
+}
+
+#[test]
+fn files_are_listed_found_and_compared() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    place.run(&["backup", "src", "--time", "2026-01-05", "-q"], 0);
+    fs::write(place.path("src/docs/a.txt"), "alpha and more").unwrap();
+    fs::remove_file(place.path("src/docs/deep/b.txt")).unwrap();
+    fs::write(place.path("src/docs/bad\x1bname"), "x").unwrap();
+    place.run(&["backup", "src", "--time", "2026-01-06", "-q"], 0);
+
+    let src = place.path("src");
+    let src = src.to_str().unwrap();
+    let docs = format!("{src}/docs");
+    let shown = place.text(&["ls", "latest", &docs]);
+    let expected = format!("{docs}/a.txt\n{docs}/bad\\u{{1b}}name\n{docs}/deep\n");
+    assert_eq!(shown, expected);
+    let shown = place.text(&["ls", "latest", src, "-R", "-l"]);
+    assert!(shown.contains("/link -> docs/a.txt\n"), "{shown}");
+    assert!(shown.contains("12.0 MiB"), "{shown}");
+    let all = place.json(&["ls", "20260105T", "-R", "--json"]);
+    let names = |list: &serde_json::Value| -> Vec<String> {
+        let list = list.as_array().unwrap().iter();
+        list.map(|node| node["path"].as_str().unwrap_or("?").to_owned())
+            .collect()
+    };
+    assert!(names(&all).contains(&format!("{docs}/deep/b.txt")));
+    let error = place.run(&["ls", "latest", "/not/there"], 1).stderr;
+    assert!(String::from_utf8_lossy(&error).contains("no /not/there"));
+
+    // Both versions, each with its snapshots, and one that did not change.
+    let found = place.json(&["find", "a.txt", "--json"]);
+    assert_eq!(
+        names(&found),
+        [format!("{docs}/a.txt"), format!("{docs}/a.txt")]
+    );
+    assert_eq!(found[0]["snapshots"].as_array().unwrap().len(), 1);
+    let found = place.json(&["find", "--min-size", "10M", "--json"]);
+    assert_eq!(names(&found), [format!("{src}/large")]);
+    assert_eq!(found[0]["snapshots"].as_array().unwrap().len(), 2);
+    let digest = found[0]["b3"].as_str().unwrap();
+    assert_eq!(place.json(&["find", "--hash", digest, "--json"]), found);
+    assert!(
+        place
+            .text(&["find", "LARGE", "-i"])
+            .contains("in 2 snapshots")
+    );
+    place.run(&["find"], 1);
+    place.run(&["find", "--hash", "abc"], 1);
+
+    let shown = place.text(&["diff", "20260105T", "latest", src]);
+    for line in [
+        format!("M {docs}/a.txt (5 B to 14 B)\n"),
+        format!("M {src}/hard (5 B to 14 B)\n"),
+        format!("- {docs}/deep/b.txt (4 B)\n"),
+        "1 added, 1 removed, 2 with other content, 0 of another type\n".into(),
+    ] {
+        assert!(shown.contains(&line), "{line} in {shown}");
+    }
+    let stats = place.json(&["stats", "--json"]);
+    assert_eq!(stats["total"]["snapshots"], 2);
+    assert_eq!(stats["history"].as_array().unwrap().len(), 2);
+    let shown = place.text(&["stats", "--by", "snapshot"]);
+    assert!(
+        shown.contains("2 snapshots would restore to 24.0 MiB"),
+        "{shown}"
+    );
+    let shown = place.text(&["stats", "latest", "--by", "host"]);
+    assert!(shown.contains("1 snapshot would restore"), "{shown}");
+    let differences = place.json(&["diff", "20260105T", "latest", "--json"]);
+    assert_eq!(differences["summary"]["content"], 2);
+    let same = place.json(&["diff", "latest", "latest", "--json"]);
+    assert_eq!(same["changes"].as_array().unwrap().len(), 0);
+
+    // The reader may stop at any time.
+    let mut child = place
+        .cli()
+        .args(["ls", "latest", "-R"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+}
+
+#[test]
+fn dump_streams_a_file_or_an_archive() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    place.run(&["backup", "src", "-q"], 0);
+    let src = place.path("src");
+    let at = |name: &str| src.join(name).to_str().unwrap().to_owned();
+    // In one piece, in chunks, and by a second name.
+    for name in ["docs/a.txt", "large", "hard"] {
+        let out = place.run(&["dump", "latest", &at(name)], 0).stdout;
+        assert!(out == fs::read(src.join(name)).unwrap(), "{name}");
+    }
+    let below = |out: Vec<u8>, name: &str| {
+        let target = place.path(name);
+        fs::create_dir(&target).unwrap();
+        let mut tar = Command::new("tar")
+            .args(["-xf", "-", "-C"])
+            .arg(&target)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut tar.stdin.take().unwrap(), &out).unwrap();
+        assert!(tar.wait().unwrap().success());
+        target
+    };
+    let out = place.run(&["dump", "latest", &at("")], 0).stdout;
+    let target = below(out, "from-tar");
+    assert_eq!(files(&target), files(&src));
+    let inode = |name| fs::metadata(target.join(name)).unwrap().ino();
+    assert_eq!(inode("hard"), inode("docs/a.txt"));
+    let args = ["dump", "latest", &at("docs"), "--archive", "tar.zst"];
+    let out = zstd::decode_all(&*place.run(&args, 0).stdout).unwrap();
+    assert_eq!(files(&below(out, "from-zst")), files(&src.join("docs")));
+
+    let error = |args: &[&str]| {
+        let out = place.run(args, 1);
+        assert!(out.stdout.is_empty());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert!(error(&["dump", "latest", "/none"]).contains("no /none"));
+    assert!(error(&["dump", "latest", &at("link")]).contains("not a file"));
+    if cfg!(feature = "zip") {
+        for format in ["zip", "7z"] {
+            let args = ["dump", "latest", &at("docs"), "--archive", format];
+            let archive = place.path(&format!("docs.{format}"));
+            fs::write(&archive, place.run(&args, 0).stdout).unwrap();
+            let target = place.path(format);
+            fs::create_dir(&target).unwrap();
+            // bsdtar, which knows both. It is `tar` on the Mac.
+            let tar = if cfg!(target_os = "macos") {
+                "/usr/bin/tar"
+            } else {
+                "bsdtar"
+            };
+            let done = Command::new(tar)
+                .arg("-xf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&target)
+                .status()
+                .unwrap();
+            assert!(done.success());
+            assert_eq!(files(&target), files(&src.join("docs")));
+        }
+    } else {
+        let text = error(&["dump", "latest", &at("docs"), "--archive", "zip"]);
+        assert!(text.contains("without ZIP"), "{text}");
+    }
+}
+
+#[test]
+fn the_output_of_a_command_is_backed_up() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    let snapshots = || {
+        let listed = place.json(&["snapshots", "--json"]);
+        listed.as_array().unwrap().clone()
+    };
+    // Large enough for chunks, which are the same as those of the file.
+    let args = ["backup", "src", "-q"];
+    place.run(&args, 0);
+    let args = [
+        "backup",
+        "--json",
+        "--stdin-filename",
+        "db/dump.sql",
+        "--stdin-from-command",
+        "--",
+        "cat",
+        "src/large",
+    ];
+    let out = place.text(&args);
+    let last = snapshots().pop().unwrap();
+    assert_eq!(last["paths"], serde_json::json!(["/db/dump.sql"]));
+    assert_eq!(last["bytes"], 12 << 20);
+    let bytes = out.lines().rev().find(|line| line.contains("\"bytes\""));
+    let event: serde_json::Value = serde_json::from_str(bytes.unwrap()).unwrap();
+    assert_eq!(event["data"]["output"], 0, "{event}");
+    let content = place.run(&["dump", "latest", "/db/dump.sql"], 0).stdout;
+    assert!(content == fs::read(place.path("src/large")).unwrap());
+    place.run(&["restore", "latest", "-t", "out", "--verify", "-q"], 0);
+    let made = fs::metadata(place.path("out/db/dump.sql")).unwrap();
+    assert_eq!(made.mode() & 0o7777, 0o600);
+
+    // From standard input, with less than a chunk and with nothing.
+    for text in ["a few words", ""] {
+        let mut child = place
+            .cli()
+            .args(["backup", "--stdin", "-q"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), text.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(place.text(&["dump", "latest", "/stdin"]), text);
+    }
+    place.run(&["check", "--read-data", "-q"], 0);
+
+    // A command that fails, also late, makes no snapshot.
+    let before = snapshots().len();
+    for script in ["exit 7", "cat src/large; exit 7", "kill -9 $$"] {
+        let args = ["backup", "--stdin-from-command", "--", "sh", "-c", script];
+        let error = String::from_utf8(place.run(&args, 1).stderr).unwrap();
+        assert!(error.contains("sh failed ("), "{error}");
+    }
+    let args = ["backup", "--stdin-from-command", "--", "no-such-program"];
+    let error = String::from_utf8(place.run(&args, 1).stderr).unwrap();
+    assert!(error.contains("no-such-program"), "{error}");
+    for args in [
+        &["backup", "--stdin", "src"][..],
+        &["backup", "--stdin-from-command"],
+        &["backup", "--stdin", "--stdin-filename", "../up"],
+    ] {
+        place.run(args, 1);
+    }
+    assert_eq!(snapshots().len(), before);
+}
+
+#[test]
+fn a_cancelled_backup_ends_its_command() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    let script = "echo $$ > pid.new; mv pid.new pid; exec sleep 300";
+    let mut child = place
+        .cli()
+        .args(["backup", "--stdin-from-command", "--", "sh", "-c", script])
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while !place.path("pid").exists() {
+        assert!(started.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let signal = |name: &str, pid: &str| {
+        let done = Command::new("kill")
+            .args([name, pid])
+            .stderr(Stdio::null())
+            .status();
+        done.unwrap().success()
+    };
+    assert!(signal("-INT", &child.id().to_string()));
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert!(started.elapsed().as_secs() < 60);
+    let pid = fs::read_to_string(place.path("pid")).unwrap();
+    assert!(!signal("-0", pid.trim()), "the command still runs");
+    // Nothing is left behind: no snapshot and no lock.
+    assert_eq!(place.json(&["snapshots", "--json"]), serde_json::json!([]));
+    let unlocked = place.text(&["unlock"]);
+    assert!(unlocked.contains("no lock"), "{unlocked}");
 }

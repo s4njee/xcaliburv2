@@ -67,8 +67,8 @@ pub struct Init {
 
 #[derive(Args)]
 pub struct Backup {
-    /// Files and directories to back up
-    #[arg(value_name = "PATH", required_unless_present_any = ["files_from", "files_from_raw"], value_hint = ValueHint::AnyPath)]
+    /// Files and directories to back up, or a command with --stdin-from-command
+    #[arg(value_name = "PATH", required_unless_present_any = ["files_from", "files_from_raw", "stdin"], value_hint = ValueHint::AnyPath)]
     pub paths: Vec<PathBuf>,
     /// Also back up the paths in FILE, one per line (- for standard input)
     #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
@@ -76,6 +76,15 @@ pub struct Backup {
     /// The same with a NUL byte after each path
     #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub files_from_raw: Vec<PathBuf>,
+    /// Back up standard input as one file
+    #[arg(long, conflicts_with_all = ["paths", "files_from", "files_from_raw", "stdin_from_command"])]
+    pub stdin: bool,
+    /// Run the command after -- and back up its output. If it fails there is no snapshot
+    #[arg(long, requires = "paths", conflicts_with_all = ["files_from", "files_from_raw"])]
+    pub stdin_from_command: bool,
+    /// The name of that file in the snapshot
+    #[arg(long, value_name = "NAME", default_value = "stdin")]
+    pub stdin_filename: PathBuf,
     /// Leave out what matches PATTERN (gitignore syntax, or re:REGEX)
     #[arg(long, short, value_name = "PATTERN")]
     pub exclude: Vec<String>,
@@ -175,6 +184,134 @@ pub struct Snapshots {
     /// Show one short line per snapshot
     #[arg(long, short)]
     pub compact: bool,
+}
+
+#[derive(Args)]
+pub struct Ls {
+    /// A snapshot ID, how it starts, or latest
+    #[arg(value_name = "SNAPSHOT")]
+    pub snapshot: String,
+    /// What to list
+    #[arg(value_name = "PATH", default_value = "/", value_hint = ValueHint::AnyPath)]
+    pub place: PathBuf,
+    /// Also list what is in the directories below
+    #[arg(long, short = 'R')]
+    pub recursive: bool,
+    /// Show mode, owner, size and time
+    #[arg(long, short)]
+    pub long: bool,
+    #[command(flatten)]
+    pub select: Select,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Type {
+    #[value(alias = "f")]
+    File,
+    #[value(alias = "d")]
+    Dir,
+    #[value(alias = "l")]
+    Symlink,
+}
+
+#[derive(Args)]
+pub struct Find {
+    /// Names or paths to find (gitignore syntax, or re:REGEX)
+    #[arg(value_name = "PATTERN", required_unless_present_any = ["hash", "type", "min_size", "max_size", "newer", "older"])]
+    pub patterns: Vec<String>,
+    /// Match patterns without regard to case
+    #[arg(long, short)]
+    pub ignore_case: bool,
+    /// Find files with this BLAKE3 digest
+    #[arg(long, value_name = "B3")]
+    pub hash: Option<String>,
+    /// Find only this type
+    #[arg(long, value_name = "TYPE")]
+    pub r#type: Option<Type>,
+    /// Find files of SIZE (500M, 2G) or more
+    #[arg(long, value_name = "SIZE", value_parser = size)]
+    pub min_size: Option<u64>,
+    /// Find files of SIZE or less
+    #[arg(long, value_name = "SIZE", value_parser = size)]
+    pub max_size: Option<u64>,
+    /// Find what was changed at TIME or later
+    #[arg(long, value_name = "TIME")]
+    pub newer: Option<String>,
+    /// Find what was changed at TIME or earlier
+    #[arg(long, value_name = "TIME")]
+    pub older: Option<String>,
+    /// Search only this snapshot
+    #[arg(long, value_name = "SNAPSHOT")]
+    pub snapshot: Vec<String>,
+    #[command(flatten)]
+    pub select: Select,
+}
+
+#[derive(Args)]
+pub struct Diff {
+    /// The older snapshot: an ID, how it starts, or latest
+    #[arg(value_name = "OLD")]
+    pub old: String,
+    /// The newer snapshot
+    #[arg(value_name = "NEW")]
+    pub new: String,
+    /// Compare only what is here
+    #[arg(value_name = "PATH", default_value = "/", value_hint = ValueHint::AnyPath)]
+    pub place: PathBuf,
+    /// Also list what has only another time, owner, mode or attribute
+    #[arg(long)]
+    pub metadata: bool,
+    #[command(flatten)]
+    pub select: Select,
+}
+
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+pub enum By {
+    Host,
+    /// Also shows how the repository grew
+    Snapshot,
+}
+
+#[derive(Args)]
+pub struct Stats {
+    /// Only these snapshots: IDs, how they start, or latest
+    #[arg(value_name = "SNAPSHOT")]
+    pub snapshots: Vec<String>,
+    /// Also show a line for each of these
+    #[arg(long, value_name = "WHAT")]
+    pub by: Option<By>,
+    #[command(flatten)]
+    pub select: Select,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Archive {
+    Tar,
+    #[value(name = "tar.zst")]
+    TarZst,
+    /// Needs room for the files in the directory for temporary files
+    Zip,
+    /// The same
+    #[value(name = "7z")]
+    SevenZip,
+}
+
+#[derive(Args)]
+pub struct Dump {
+    /// A snapshot ID, how it starts, or latest
+    #[arg(value_name = "SNAPSHOT")]
+    pub snapshot: String,
+    /// The file or directory in the snapshot
+    #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath)]
+    pub place: PathBuf,
+    /// Write an archive, as for a directory [default for directories: tar]
+    #[arg(long, value_name = "FORMAT")]
+    pub archive: Option<Archive>,
+    /// Do not lock the repository, for one that cannot be written to
+    #[arg(long)]
+    pub no_lock: bool,
+    #[command(flatten)]
+    pub select: Select,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -411,12 +548,7 @@ const STUBS: &[(&str, &str)] = &[
         "key",
         "List, add, remove, export or rotate keys and change passwords",
     ),
-    ("ls", "List paths in a snapshot"),
-    ("find", "Search snapshots by name or hash"),
-    ("diff", "Compare two snapshots"),
-    ("dump", "Stream a file or directory from a snapshot"),
     ("mount", "Mount snapshots read-only with FUSE"),
-    ("stats", "Show repository size and deduplication statistics"),
     ("repair", "Rebuild an index or repair damaged snapshots"),
     ("copy", "Copy snapshots between repositories"),
     ("replicate", "Continuously replicate a repository"),
@@ -455,6 +587,18 @@ pub fn command() -> Command {
         .subcommand(Snapshots::augment_args(Command::new("snapshots").about(
             "List and filter snapshots",
         )))
+        .subcommand(Ls::augment_args(Command::new("ls").about(
+            "List files in a snapshot",
+        )))
+        .subcommand(Find::augment_args(Command::new("find").about(
+            "Search snapshots for files by name, digest, size or time",
+        )))
+        .subcommand(Diff::augment_args(Command::new("diff").about(
+            "Compare two snapshots",
+        )))
+        .subcommand(Dump::augment_args(Command::new("dump").about(
+            "Write a file or directory from a snapshot to standard output",
+        )))
         .subcommand(Restore::augment_args(Command::new("restore").about(
             "Restore a snapshot or selected paths",
         )))
@@ -466,6 +610,9 @@ pub fn command() -> Command {
         )))
         .subcommand(Prune::augment_args(Command::new("prune").about(
             "Free the space of data that no snapshot needs",
+        )))
+        .subcommand(Stats::augment_args(Command::new("stats").about(
+            "Show what snapshots take, save and add",
         )))
         .subcommand(Unlock::augment_args(Command::new("unlock").about(
             "Remove stale repository locks",

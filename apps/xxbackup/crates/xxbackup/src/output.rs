@@ -1,13 +1,14 @@
 //! What people and programs see on stdout and stderr.
 
-use crate::cli::Options;
+use crate::cli::{By, Options};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
-use xb_core::job::{Event, JobResult};
+use xb_core::job::{Estimate, Event, JobResult};
 use xb_core::prune::Report;
 use xb_core::retention::Decision;
-use xb_core::snapshots::{Group, GroupBy, Summary};
+use xb_core::snapshots::{Group, GroupBy, Summary, parse_time};
+use xb_core::stats::{Stats, Totals};
 
 const REFRESH: Duration = Duration::from_millis(200);
 
@@ -250,9 +251,125 @@ pub fn forget(plan: &[(Group, Vec<Decision>)], dry_run: bool, as_json: bool) -> 
     io::stdout().lock().write_all(text.as_bytes())
 }
 
-fn count(number: u64, noun: &str) -> String {
+pub fn count(number: u64, noun: &str) -> String {
     let s = if number == 1 { "" } else { "s" };
     format!("{number} {noun}{s}")
+}
+
+fn times(ratio: Option<f64>) -> String {
+    ratio.map_or_else(|| "-".into(), |ratio| format!("{ratio:.2}x"))
+}
+
+fn measured(totals: &Totals) -> Vec<String> {
+    vec![
+        totals.snapshots.to_string(),
+        size(totals.restore_bytes),
+        size(totals.content_bytes),
+        size(totals.stored_bytes),
+        times(totals.deduplication()),
+        times(totals.compression()),
+    ]
+}
+
+pub fn stats(stats: &Stats, by: Option<By>, as_json: bool) -> io::Result<()> {
+    if as_json {
+        let mut value = serde_json::to_value(stats)?;
+        value["total"]["deduplication"] = stats.total.deduplication().into();
+        value["total"]["compression"] = stats.total.compression().into();
+        return json(&value);
+    }
+    let title = |titles: &[&str]| titles.iter().map(|&title| title.to_owned()).collect();
+    let mut text = String::new();
+    match by {
+        Some(By::Host) => {
+            let mut rows: Vec<Vec<String>> = vec![title(&[
+                "Host",
+                "Snapshots",
+                "Restored",
+                "Content",
+                "Stored",
+                "Deduplication",
+                "Compression",
+            ])];
+            for (host, totals) in &stats.hosts {
+                let mut row = vec![clean(host)];
+                row.extend(measured(totals));
+                rows.push(row);
+            }
+            table(&rows, &mut text);
+            text.push('\n');
+        }
+        Some(By::Snapshot) => {
+            let mut rows: Vec<Vec<String>> = vec![title(&[
+                "ID", "Time", "Host", "Restored", "Added", "Stored", "Total",
+            ])];
+            for growth in &stats.history {
+                let id = &growth.snapshot;
+                let random = id.split_once('-').map_or(&**id, |(_, random)| random);
+                let time = parse_time(&growth.time).map_or_else(
+                    |_| clean(&growth.time),
+                    |time| {
+                        let time = time.to_zoned(jiff::tz::TimeZone::system());
+                        time.strftime("%Y-%m-%d %H:%M:%S").to_string()
+                    },
+                );
+                rows.push(vec![
+                    random.get(..8).unwrap_or(random).to_owned(),
+                    time,
+                    clean(&growth.host),
+                    size(growth.restore_bytes),
+                    size(growth.added_content_bytes),
+                    size(growth.added_stored_bytes),
+                    size(growth.stored_bytes),
+                ]);
+            }
+            table(&rows, &mut text);
+            text.push('\n');
+        }
+        None => {}
+    }
+    let total = &stats.total;
+    let _ = writeln!(
+        text,
+        "{} would restore to {}",
+        count(total.snapshots, "snapshot"),
+        size(total.restore_bytes)
+    );
+    let _ = writeln!(
+        text,
+        "They have {} of different content ({} by deduplication)",
+        size(total.content_bytes),
+        times(total.deduplication())
+    );
+    let _ = writeln!(
+        text,
+        "That takes {} in {} ({} by compression)",
+        size(total.stored_bytes),
+        count(total.parts, "part"),
+        times(total.compression())
+    );
+    io::stdout().lock().write_all(text.as_bytes())
+}
+
+fn estimated(estimate: &Estimate) -> String {
+    let Estimate {
+        files,
+        bytes,
+        read_files,
+        read_bytes,
+        new_bytes,
+    } = *estimate;
+    let ratio = (new_bytes > 0).then(|| bytes as f64 / new_bytes as f64);
+    format!(
+        "Would back up {}, {}, and read {} of them, {}\n\
+         New content is about {} before compression ({} by deduplication)\n",
+        count(files, "file"),
+        size(bytes),
+        read_files,
+        size(read_bytes),
+        size(new_bytes),
+        times(ratio)
+    )
 }
 
 fn pruned(report: &Report) -> String {
@@ -313,7 +430,8 @@ pub struct Events<'a> {
     entries: u64,
     bytes: u64,
     saved: u64,
-    pruned: bool,
+    /// A report came that says more than the summary.
+    reported: bool,
 }
 
 impl<'a> Events<'a> {
@@ -326,7 +444,7 @@ impl<'a> Events<'a> {
             entries: 0,
             bytes: 0,
             saved: 0,
-            pruned: false,
+            reported: false,
         }
     }
 
@@ -376,10 +494,15 @@ impl<'a> Events<'a> {
             }
             Event::Pruned(report) => {
                 self.clear();
-                self.pruned = true;
+                self.reported = true;
                 io::stdout().write_all(pruned(report).as_bytes())?;
             }
-            Event::Finished(_) if self.pruned => {}
+            Event::Estimated(estimate) => {
+                self.clear();
+                self.reported = true;
+                io::stdout().write_all(estimated(estimate).as_bytes())?;
+            }
+            Event::Finished(_) if self.reported => {}
             Event::Finished(summary) => {
                 self.clear();
                 let noun = if summary.entries == 1 {

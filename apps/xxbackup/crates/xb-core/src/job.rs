@@ -87,10 +87,14 @@ impl Request {
     /// Check the request before spawning a thread or doing any I/O.
     pub fn validate(&self) -> Result<()> {
         let repo = match self {
-            Self::Backup { sources, .. }
-                if sources.is_empty() || sources.iter().any(JobPath::is_empty) =>
+            Self::Backup {
+                sources, options, ..
+            } if options.input.is_some() != sources.is_empty()
+                || sources.iter().any(JobPath::is_empty) =>
             {
-                return Err(Error::invalid_request("backup needs nonempty source paths"));
+                return Err(Error::invalid_request(
+                    "backup needs nonempty source paths or one input",
+                ));
             }
             Self::Restore {
                 snapshot, target, ..
@@ -180,7 +184,20 @@ pub enum Event {
         snapshot: String,
     },
     Pruned(prune::Report),
+    /// What a dry run of a backup found.
+    Estimated(Estimate),
     Finished(Summary),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Estimate {
+    pub files: u64,
+    pub bytes: u64,
+    /// What was not known from the files cache.
+    pub read_files: u64,
+    pub read_bytes: u64,
+    /// Content that the repository does not have, before compression.
+    pub new_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1313,6 +1313,16 @@ devices as file content), `O_NOATIME`.
 command fails, as restic).
 **Done when:** a failing `pg_dump` produces no snapshot and a clear error.
 
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+
+- `backup --stdin` and `backup --stdin-from-command -- CMD…` store one file, named by
+  `--stdin-filename` and readable by its owner only. The input goes into chunks
+  [as it comes](crates/xb-core/src/backup/stream.rs), without a temporary copy of it.
+- A command that does not start, fails or is killed prevents the snapshot, and the
+  error gives its status. Cancelling the backup ends the command. A stand-in was
+  tested, not `pg_dump` itself.
+- **Open:** only the command itself is ended, not processes that it has started.
+
 **BAK-9 — Filesystem snapshots and hooks** · M2 · M · BAK-2
 Per-source snapshot providers: btrfs (`subvolume snapshot -r`), ZFS (`zfs snapshot`), LVM thin;
 pre/post/on-error hooks with timeouts and environment (`XXB_PLAN`, `XXB_SNAPSHOT_ID`, …); paths
@@ -1331,6 +1341,14 @@ query.
 `--dry-run` reports files and bytes that would be read, new data estimate, and dedup ratio, writing
 nothing.
 **Done when:** estimate is within 5% of a real run on the test corpora.
+
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+
+- `backup -n` shows files and bytes, how much of that would be read, the new content and
+  the deduplication ratio. A real run right after it had the same numbers, to the byte,
+  in three rounds of changes on a small generated tree
+  ([stats](crates/xb-core/tests/stats.rs)). Larger corpora wait for QA-1.
+- New content is given before compression. The stored size is not estimated.
 
 **BAK-12 — Snapshot identity** · M1 · S · FMT-4
 `--host`, `--tag`, `--parent`, `--time`, description; group-by host/paths/tags for parent choice.
@@ -1359,9 +1377,28 @@ Local SQLite catalog of manifests (lazy per snapshot, rebuildable); `ls SNAP [PA
 `find PATTERN` across snapshots with time/size filters, `find --hash B3`.
 **Done when:** `find '*.odt'` over 365 snapshots of 1M files answers in < 2 s warm.
 
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+
+- [`browse`](crates/xb-core/src/browse.rs) keeps `files.db` in the cache directory.
+  Snapshots of the same host and paths form a chain, and a row covers all snapshots of
+  the chain in which an entry stayed the same. Only manifests that are new are read.
+- `find '*.odt'` over 365 snapshots of 1M files, of which 500 change each day, took
+  0.9 s, warm (release build, Mac, synthetic entries). Filling the catalog took 6.4
+  minutes, about 1 s per snapshot, without the time to fetch and decode manifests.
+- `find` also takes `--hash`, `--type`, `--min-size`, `--max-size`, `--newer` and
+  `--older`. A test compares the catalog with the manifests through random changes
+  and removed snapshots ([browse](crates/xb-core/tests/browse.rs)).
+- **Open:** the first `find` in a repository with many snapshots reads all of their
+  manifests. Backups do not add theirs to the catalog yet.
+
 **RES-3 — Diff** · M2 · S · RES-2
 `diff A B [PATH]`: added, removed, modified (content vs metadata), with sizes; `--json`.
 **Done when:** diffs are correct on a scripted change set including renames-as-remove+add.
+
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+
+- `diff OLD NEW [PATH]` shows `+`, `-`, `M` (content) and `T` (type). Entries with only
+  another time, owner, mode or attribute are counted, and `--metadata` lists them as `U`.
 
 **RES-4 — Restore** · M1 · L · FMT-3, xc BKP-4
 `restore SNAP[:PATH] --target DIR` with `--include/--exclude`, `--overwrite always|if-changed|if-newer|never`,
@@ -1387,6 +1424,17 @@ outside the target (fuzzed); restore throughput budget met; interrupted restore 
 `dump SNAP PATH` streams one file; for directories `--archive tar|tar.zst|zip|7z` via xc
 `Request::Create` streaming to stdout.
 **Done when:** dumps open in 7-Zip and GNU tar; one file dumps without fetching unrelated parts.
+
+**Status report · 2026-12-24 · Implemented; not opened with 7-Zip itself**
+
+- [`dump`](crates/xb-core/src/dump.rs) checks a small file before it writes it and a
+  large one chunk by chunk. Damage is an error and leaves an archive without an end.
+- Tar and tar.zst are written as the content is read. xc writes ZIP and 7z only from
+  files, so those go through a private temporary directory. They need libarchive, so
+  they are in the cargo feature `zip`, which is off by default.
+- Tests extract the tars with the system's tar, and ZIP and 7z with bsdtar on macOS.
+- **Open:** for a large file the index of each part is read until all its chunks are
+  found. That costs a request per part on a remote repository (RES-7).
 
 **RES-6 — FUSE mount** · M4 · M · RES-2
 `mount DIR` with `snapshots/<id>/`, `hosts/<host>/<time>/`, `tags/…`, `latest/`, and
@@ -1651,6 +1699,15 @@ name-diff + transfer, via xs for ssh/iroh targets).
 `stats` modes: restore size, raw data, dedup ratio, compression ratio, per snapshot/host/plan;
 growth history for the GUI chart.
 **Done when:** numbers match a brute-force computation on test repositories.
+
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+
+- [`stats`](crates/xb-core/src/stats.rs) shows the size of the files, of their different
+  content and of the stored parts, with both ratios, in total and `--by host` or
+  `--by snapshot`. The JSON has the growth history.
+- It reads commits and part indexes only. Each name of a hard-linked file counts, and
+  content that `prune` could free counts as long as its part is needed.
+- **Open:** numbers per plan wait for plans (DMN).
 
 **RET-7 — Rewrite** · M4 · M · RET-2
 `rewrite SNAP --exclude …` writes new snapshots without the excluded files (secrets committed by
@@ -2027,4 +2084,6 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | RET-2: repacking gives the snapshots it touches new IDs, because commits are never changed. The IDs show which snapshot they replace. |
 | 2026-12-24 | RET-1: `forget` writes a ledger that retires snapshots and deletes nothing, because only prune deletes. |
 | 2026-12-24 | BAK-5: checkpoints are Zstandard-compressed, a change to the unreleased v1 draft that no repository is affected by. Each one lists all entries, so they get rarer as a backup gets longer. |
+| 2026-12-24 | RES-5: `dump` writes ZIP and 7z only when built with the feature `zip`, so xxbackup stays free of libarchive by default. |
+| 2026-12-24 | RES-2: the catalog of files stores versions of entries over ranges of snapshots, not a list per snapshot. It is a cache and not part of the format. |
 | 2026-12-24 | STO-4: SFTP through the system's `ssh` with `russh-sftp`, not OpenDAL, so ssh's configuration applies and no rename replaces an object. |

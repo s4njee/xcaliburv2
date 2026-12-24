@@ -546,6 +546,10 @@ mod hostile {
                     let mut entry = template.clone();
                     entry.path = ByteName(place(path));
                     entry.kind = *kind;
+                    if *kind == EntryType::Dir {
+                        // So that the temporary directory can be removed.
+                        entry.mode = 0o755;
+                    }
                     if !matches!(kind, EntryType::File | EntryType::Hardlink) {
                         entry.size = 0;
                     }

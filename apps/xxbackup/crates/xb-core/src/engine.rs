@@ -15,6 +15,7 @@ use crate::restore::{self, RestoreOptions};
 use crate::scan::{InterimScanner, ScanOptions};
 use crate::select::{Excludes, Selection};
 use crate::snapshots::{self, Filter, GroupBy, Summary};
+use crate::stdin::Input;
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -56,6 +57,9 @@ pub struct BackupOptions {
     pub files_cache: Option<String>,
     /// Zero means the available parallelism.
     pub threads: usize,
+    /// Back up this instead of files. There are no sources then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<Input>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,10 +252,21 @@ fn run_backup(
 ) -> Result<()> {
     // Mistakes in the options come out before anything is opened.
     let selection = Selection::new(&options.excludes)?;
-    let sources = sources
-        .iter()
-        .map(|path| Source::absolute(&path.0).map_err(|error| Error::io(error, "find", &path.0)))
-        .collect::<Result<Vec<_>>>()?;
+    let sources = match &options.input {
+        Some(input) => {
+            let tree = input.tree()?;
+            vec![Source {
+                disk: Path::new("/").join(&tree),
+                tree,
+            }]
+        }
+        None => sources
+            .iter()
+            .map(|path| {
+                Source::absolute(&path.0).map_err(|error| Error::io(error, "find", &path.0))
+            })
+            .collect::<Result<Vec<_>>>()?,
+    };
     let time = match &options.time {
         Some(time) => snapshots::parse_time(time)?
             .strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -298,6 +313,7 @@ fn run_backup(
     index.sync_where(&repo, |id| known.iter().any(|snapshot| snapshot.id == id))?;
     let disks: Vec<&Path> = sources.iter().map(|source| source.disk.as_path()).collect();
     let files = cache_mode
+        .filter(|_| options.input.is_none())
         .map(|mode| caches.files(&disks, mode))
         .transpose()?;
     // The repository and the cache change while they are read, and neither
@@ -327,6 +343,11 @@ fn run_backup(
         pace: backup::Pace::default(),
         sources,
     };
+    if let Some(input) = &options.input {
+        let (stream, _guard) = input.open()?;
+        backup::backup_stream(&repo, &spec, stream, &mut index, ctx, &mut || lease.check())?;
+        return Ok(());
+    }
     backup::backup(
         &repo,
         &spec,

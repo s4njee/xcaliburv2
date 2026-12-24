@@ -90,31 +90,31 @@ pub struct Counters {
 
 /// An entry to restore and where it goes.
 #[derive(Serialize, Deserialize)]
-struct Item {
-    entry: Entry,
-    path: ByteName,
+pub(crate) struct Item {
+    pub entry: Entry,
+    pub path: ByteName,
     /// Another name of the file here, which comes before this one.
-    link: Option<ByteName>,
+    pub link: Option<ByteName>,
 }
 
 /// Items with their number, in a temporary file.
 #[derive(Default)]
-struct List(Sorter);
+pub(crate) struct List(Sorter);
 
 impl List {
     fn push(&mut self, id: u64, item: &Item) -> Result<()> {
         Ok(self.0.push(&id.to_be_bytes(), &serde_json::to_vec(item)?)?)
     }
 
-    fn finish(self) -> Result<Items> {
+    pub fn finish(self) -> Result<Items> {
         Ok(Items(self.0.finish()?))
     }
 }
 
-struct Items(Sorted);
+pub(crate) struct Items(Sorted);
 
 impl Items {
-    fn iter(&self) -> Result<impl Iterator<Item = Result<(u64, Item)>> + Send> {
+    pub fn iter(&self) -> Result<impl Iterator<Item = Result<(u64, Item)>> + Send> {
         Ok(self.0.iter()?.map(|row| {
             let (key, value) = row?;
             Ok((number(&key)?, serde_json::from_slice(&value)?))
@@ -133,14 +133,14 @@ fn absolute(path: &Path) -> PathBuf {
     Path::new("/").join(path)
 }
 
-struct Selected {
+pub(crate) struct Selected {
     path: PathBuf,
     include: Patterns,
     exclude: Patterns,
 }
 
 impl Selected {
-    fn new(options: &RestoreOptions) -> Result<Self> {
+    pub fn new(options: &RestoreOptions) -> Result<Self> {
         let patterns = |lines: &[String]| Patterns::new(lines.iter().map(|line| (&**line, false)));
         let path = options.path.as_ref().map_or(Path::new(""), |path| &path.0);
         Ok(Self {
@@ -152,6 +152,11 @@ impl Selected {
             include: patterns(&options.include)?,
             exclude: patterns(&options.exclude)?,
         })
+    }
+
+    /// Whether this is the path to restore.
+    pub fn is(&self, path: &Path) -> bool {
+        self.path == path
     }
 
     fn takes(&self, path: &Path, directory: bool) -> bool {
@@ -174,8 +179,8 @@ impl Selected {
 
 /// What `select` found.
 #[derive(Default)]
-struct Chosen {
-    items: List,
+pub(crate) struct Chosen {
+    pub items: List,
     count: u64,
     bytes: u64,
     /// Hashes of all paths that the snapshot has. When two paths have the same
@@ -201,7 +206,7 @@ fn path_hash(path: &Path) -> u64 {
 }
 
 /// Chooses entries as they come in the order of the manifest.
-struct Select<'a> {
+pub(crate) struct Select<'a> {
     selected: &'a Selected,
     /// Whether `Chosen::known` is needed.
     remember: bool,
@@ -213,7 +218,7 @@ struct Select<'a> {
 }
 
 impl<'a> Select<'a> {
-    fn new(selected: &'a Selected, remember: bool) -> Self {
+    pub fn new(selected: &'a Selected, remember: bool) -> Self {
         Self {
             selected,
             remember,
@@ -224,7 +229,7 @@ impl<'a> Select<'a> {
         }
     }
 
-    fn add(&mut self, entry: Entry) -> Result<()> {
+    pub fn add(&mut self, entry: Entry) -> Result<()> {
         let selected = self.selected;
         self.found |= entry.path.0 == selected.path;
         let Some(path) = selected.place(&entry) else {
@@ -263,7 +268,7 @@ impl<'a> Select<'a> {
         self.chosen.push(&item)
     }
 
-    fn finish(self) -> Result<Chosen> {
+    pub fn finish(self) -> Result<Chosen> {
         if !self.found {
             return Err(Error::no_such_member(format!(
                 "the snapshot has no {}",
@@ -274,7 +279,7 @@ impl<'a> Select<'a> {
     }
 }
 
-fn member(item: &Item) -> io::Result<MemberMeta> {
+pub(crate) fn member(item: &Item) -> io::Result<MemberMeta> {
     let entry = &item.entry;
     let device = || {
         entry
@@ -576,6 +581,118 @@ impl<S: Store> Read for Chunks<'_, S> {
     }
 }
 
+/// The chunks that these files need.
+pub(crate) fn wanted_chunks<'a>(
+    items: impl IntoIterator<Item = &'a Item>,
+) -> Result<Vec<[u8; 32]>> {
+    let mut wanted = Vec::new();
+    for item in items {
+        if let (None, true, Location::Chunks { chunks }) =
+            (&item.link, item.entry.is_regular(), &item.entry.loc)
+        {
+            for id in chunks {
+                wanted.push(chunk_id(id)?);
+            }
+        }
+    }
+    Ok(wanted)
+}
+
+/// A part with the places of its members.
+struct Indexed {
+    number: usize,
+    part: Part,
+    offsets: HashMap<PathBuf, u64>,
+}
+
+/// Reads the content of files one after the other.
+pub(crate) struct Fetch<'a, S> {
+    content: Content<'a, S>,
+    numbers: HashMap<&'a str, usize>,
+    whole: VecDeque<Indexed>,
+    chunked: VecDeque<(usize, Part)>,
+    data: Vec<u8>,
+}
+
+impl<'a, S: Store> Fetch<'a, S> {
+    pub fn new(
+        repo: &'a Repository<S>,
+        snapshot: &'a Snapshot,
+        wanted: Vec<[u8; 32]>,
+    ) -> Result<Self> {
+        let parts = &snapshot.parts;
+        Ok(Self {
+            content: Content {
+                repo,
+                parts,
+                chunks: chunk_places(repo, snapshot, wanted)?,
+            },
+            numbers: parts.iter().map(|part| &*part.id).zip(0..).collect(),
+            whole: VecDeque::new(),
+            chunked: VecDeque::new(),
+            data: Vec::new(),
+        })
+    }
+
+    /// Give `use_it` the content of a file. A small file is checked before
+    /// that, and a chunked one chunk by chunk.
+    pub fn read(
+        &mut self,
+        item: &Item,
+        use_it: impl FnOnce(&mut dyn Read) -> Result<()>,
+    ) -> Result<()> {
+        let entry = &item.entry;
+        match &entry.loc {
+            Location::Whole { part, member } => {
+                let number = *self.numbers.get(&**part).ok_or_else(|| {
+                    Error::corrupt(format!("the snapshot does not list the part {part}"))
+                })?;
+                let open = self.whole.iter().position(|open| open.number == number);
+                let mut open = match open {
+                    Some(at) => self.whole.remove(at).expect("it was found"),
+                    None => {
+                        let part = self.content.open(number)?;
+                        let records = part.records().iter();
+                        let offsets = records
+                            .map(|record| (record.member.clone(), record.header_offset))
+                            .collect();
+                        Indexed {
+                            number,
+                            part,
+                            offsets,
+                        }
+                    }
+                };
+                let offset = *open
+                    .offsets
+                    .get(&member.0)
+                    .ok_or_else(|| Error::corrupt("the part does not have the file's content"))?;
+                self.data.clear();
+                open.part.read_at(offset, entry.size, &mut self.data)?;
+                self.whole.push_back(open);
+                if self.whole.len() > OPEN_PARTS {
+                    self.whole.pop_front();
+                }
+                if blake3::hash(&self.data).to_hex().as_str() != entry.b3 {
+                    return Err(Error::corrupt(
+                        "the content does not have the digest in the manifest",
+                    ));
+                }
+                use_it(&mut self.data.as_slice())
+            }
+            Location::Chunks { chunks } => use_it(&mut Chunks {
+                content: &self.content,
+                open: &mut self.chunked,
+                left: chunks.iter(),
+                data: io::Cursor::default(),
+                hasher: blake3::Hasher::new(),
+                expected: &entry.b3,
+                checked: false,
+            }),
+        }
+    }
+}
+
 /// What a worker says about a file.
 enum Word {
     Started(u64, Arc<Item>),
@@ -590,7 +707,7 @@ struct Shared<'a, S> {
     policy: RestorePolicy,
 }
 
-fn scoped<T>(work: impl FnOnce() -> T) -> (T, Vec<String>) {
+pub(crate) fn scoped<T>(work: impl FnOnce() -> T) -> (T, Vec<String>) {
     let notes = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&notes);
     let result = diagnostics::scope(
@@ -710,13 +827,17 @@ fn chunk_places<S: Store>(
     }
     wanted.sort_unstable();
     wanted.dedup();
+    let mut found = HashSet::new();
     for (part, number) in snapshot.parts.iter().zip(0..) {
+        if found.len() == wanted.len() {
+            break;
+        }
         for record in repo.part_records(part)? {
             if !record.member.starts_with(".xxb/c") {
                 continue;
             }
             let id = chunk_id(&record.id)?;
-            if wanted.binary_search(&id).is_ok() {
+            if wanted.binary_search(&id).is_ok() && found.insert(id) {
                 places.push(ChunkAt {
                     id,
                     part: number,

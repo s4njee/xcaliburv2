@@ -7,6 +7,10 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+# ZIP and 7z in `dump`. xc writes them with the system's libarchive.
+zip = ["xc-core/libarchive"]
+
 [dependencies]
 base64.workspace = true
 blake3 = { workspace = true, features = ["rayon"] }

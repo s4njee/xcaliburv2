@@ -31,12 +31,7 @@ fn help_lists_the_commands_and_each_stub_fails_closed() {
     let help = String::from_utf8(run(&["--help"], 0).stdout).unwrap();
     for name in [
         "key",
-        "ls",
-        "find",
-        "diff",
-        "dump",
         "mount",
-        "stats",
         "repair",
         "copy",
         "replicate",
@@ -62,10 +57,15 @@ fn help_lists_the_commands_and_each_stub_fails_closed() {
         "init",
         "backup",
         "snapshots",
+        "ls",
+        "find",
+        "diff",
+        "dump",
         "restore",
         "check",
         "forget",
         "prune",
+        "stats",
         "unlock",
     ] {
         let line = help

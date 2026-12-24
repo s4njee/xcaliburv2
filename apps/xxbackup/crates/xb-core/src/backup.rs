@@ -7,11 +7,12 @@
 //! done, and `DiskIndex::sync` lets the next backup go on from there.
 
 mod read;
+mod stream;
 
 use crate::attributes::{Attributes, Names};
 use crate::dedup::{DedupIndex, MemberKey, Span};
 use crate::files_cache::{Change, FilesCache, Stable, open_for_backup};
-use crate::job::{self, EntryOutcome, Error, ErrorKind, Event, Phase, Reporter};
+use crate::job::{self, EntryOutcome, Error, ErrorKind, Estimate, Event, Phase, Reporter};
 use crate::lock::utc_now;
 use crate::scan::{self, Item, Kind as ScanKind, ScanOptions, Scanner, Stamp, Time};
 use rayon::prelude::*;
@@ -31,6 +32,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+pub use stream::Stream;
 use xb_format::snapshot::{
     ByteName, Chunking, Entry, EntryList, EntryType, Extent, Location, NewPart, Repository,
     Snapshot, SnapshotId, SnapshotInfo, SnapshotWriter, Store,
@@ -154,6 +156,9 @@ pub struct Counters {
     pub files: u64,
     pub entries: u64,
     pub logical_bytes: u64,
+    /// Files whose content was read, and how much that was.
+    pub read_files: u64,
+    pub read_bytes: u64,
     /// Parts this run wrote. Zero when everything deduplicated.
     pub new_parts: u64,
     /// Content bytes written as new members or chunks.
@@ -814,6 +819,8 @@ impl<S: Store> Run<'_, S> {
             }
         };
         self.counters.logical_bytes += len;
+        self.counters.read_files += 1;
+        self.counters.read_bytes += len;
         let entry = Entry::new(node.tree.clone(), meta, len, b3, loc, None);
         let stamp = (!changed && !content.special).then_some(stamp);
         self.push(&node.scan, entry, stamp)?;
@@ -846,24 +853,11 @@ impl<S: Store> Run<'_, S> {
         let mut batch: Vec<&Chunk> = Vec::new();
         let mut size = 0;
         for chunk in chunks {
-            let known = |filled: &Filling| filled.chunks.contains_key(&chunk.id);
-            if batch.iter().any(|other| other.id == chunk.id) || self.unnamed().any(known) {
+            if batch.iter().any(|other| other.id == chunk.id) {
                 self.counters.reused_chunks += 1;
                 continue;
             }
-            if let Some((part, _)) = self.index.chunk(&chunk.id)? {
-                self.list(&part)?;
-                self.counters.reused_chunks += 1;
-                continue;
-            }
-            self.counters.new_chunks += 1;
-            self.counters.new_bytes += chunk.len as u64;
-            if self.writer.is_none() {
-                let span = Span {
-                    offset: 0,
-                    length: chunk.len as u64,
-                };
-                self.current.chunks.insert(chunk.id.clone(), span);
+            if self.has_chunk(&chunk.id, chunk.len)? {
                 continue;
             }
             if file.is_none() {
@@ -888,6 +882,48 @@ impl<S: Store> Run<'_, S> {
         }
     }
 
+    /// Whether nothing is left to do for a chunk: this run or the repository
+    /// has it, or it is a dry run. Otherwise it is counted as new.
+    fn has_chunk(&mut self, id: &str, len: usize) -> io::Result<bool> {
+        if self.unnamed().any(|filled| filled.chunks.contains_key(id)) {
+            self.counters.reused_chunks += 1;
+            return Ok(true);
+        }
+        if let Some((part, _)) = self.index.chunk(id)? {
+            self.list(&part)?;
+            self.counters.reused_chunks += 1;
+            return Ok(true);
+        }
+        self.counters.new_chunks += 1;
+        self.counters.new_bytes += len as u64;
+        if self.writer.is_some() {
+            return Ok(false);
+        }
+        let span = Span {
+            offset: 0,
+            length: len as u64,
+        };
+        self.current.chunks.insert(id.to_owned(), span);
+        Ok(true)
+    }
+
+    fn append_chunk(
+        &mut self,
+        data: &[u8],
+        id: &blake3::Hash,
+        b3: &blake3::Hash,
+    ) -> io::Result<()> {
+        let writer = self.writer.as_mut().expect("a dry run stores nothing");
+        let record = writer.append_known_chunk(data, id, b3)?;
+        self.drain()?;
+        let span = Span {
+            offset: record.data_offset,
+            length: record.length,
+        };
+        self.current.chunks.insert(record.id, span);
+        Ok(())
+    }
+
     /// Read chunks again on several threads, and write those that still have
     /// their ID.
     fn store_chunks(&mut self, file: &File, chunks: &[&Chunk]) -> io::Result<bool> {
@@ -905,14 +941,7 @@ impl<S: Store> Run<'_, S> {
             let Some((data, id, b3)) = chunk else {
                 return Ok(false);
             };
-            let writer = self.writer.as_mut().expect("a dry run stores nothing");
-            let record = writer.append_known_chunk(&data, &id, &b3)?;
-            self.drain()?;
-            let span = Span {
-                offset: record.data_offset,
-                length: record.length,
-            };
-            self.current.chunks.insert(record.id, span);
+            self.append_chunk(&data, &id, &b3)?;
         }
         Ok(true)
     }
@@ -1061,12 +1090,62 @@ pub fn backup<S: Store + Sync>(
     check: &mut dyn FnMut() -> job::Result<()>,
 ) -> job::Result<Report> {
     let started = now();
-    let chunking = repo.config().chunking.clone();
-    check_chunking(&chunking)?;
     let mut warnings = Vec::new();
-
     reporter.report(Event::Phase(Phase::Scanning))?;
     let nodes = scan_sources(spec, scanner, &mut warnings, reporter)?;
+    let work = Work {
+        started,
+        warnings,
+        nodes,
+        stream: None,
+    };
+    carry_out(repo, spec, work, cache, index, reporter, check)
+}
+
+/// Back up what a stream gives as one file. Of the sources in `spec` only
+/// the names are used, which go into the snapshot.
+pub fn backup_stream<S: Store + Sync>(
+    repo: &Repository<S>,
+    spec: &BackupSpec,
+    stream: Stream,
+    index: &mut dyn DedupIndex,
+    reporter: &mut dyn Reporter,
+    check: &mut dyn FnMut() -> job::Result<()>,
+) -> job::Result<Report> {
+    let work = Work {
+        started: now(),
+        warnings: Vec::new(),
+        nodes: Nodes::new(Sorter::new())?,
+        stream: Some(stream),
+    };
+    carry_out(repo, spec, work, None, index, reporter, check)
+}
+
+/// What there is to back up: files or a stream.
+struct Work {
+    started: Time,
+    warnings: Vec<Warning>,
+    nodes: Nodes,
+    stream: Option<Stream>,
+}
+
+fn carry_out<S: Store + Sync>(
+    repo: &Repository<S>,
+    spec: &BackupSpec,
+    work: Work,
+    cache: Option<&FilesCache>,
+    index: &mut dyn DedupIndex,
+    reporter: &mut dyn Reporter,
+    check: &mut dyn FnMut() -> job::Result<()>,
+) -> job::Result<Report> {
+    let Work {
+        started,
+        warnings,
+        nodes,
+        stream,
+    } = work;
+    let chunking = repo.config().chunking.clone();
+    check_chunking(&chunking)?;
 
     let mut paths: Vec<_> = spec
         .sources
@@ -1136,9 +1215,10 @@ pub fn backup<S: Store + Sync>(
     };
 
     reporter.report(Event::Phase(Phase::Compressing))?;
+    let known = stream.is_none();
     reporter.report(Event::Totals {
-        entries: Some(nodes.count),
-        bytes: Some(nodes.bytes),
+        entries: known.then_some(nodes.count),
+        bytes: known.then_some(nodes.bytes),
     })?;
     let threads = match spec.scan.threads {
         0 => thread::available_parallelism().map_or(4, |n| n.get()),
@@ -1173,7 +1253,11 @@ pub fn backup<S: Store + Sync>(
                 }
             });
         }
-        let outcome = store(&mut run, nodes.count, &mut planner, &mut pool, reporter)
+        let stored = match stream {
+            Some(stream) => run.stream(stream, reporter),
+            None => store(&mut run, nodes.count, &mut planner, &mut pool, reporter),
+        };
+        let outcome = stored
             .and_then(|()| Ok(run.finish()?))
             .and_then(|()| reporter.cancelled());
         if outcome
@@ -1201,6 +1285,13 @@ pub fn backup<S: Store + Sync>(
         ..
     } = run;
     if spec.dry_run {
+        reporter.report(Event::Estimated(Estimate {
+            files: counters.files,
+            bytes: counters.logical_bytes,
+            read_files: counters.read_files,
+            read_bytes: counters.read_bytes,
+            new_bytes: counters.new_bytes,
+        }))?;
         return Ok(Report {
             snapshot: None,
             counters,

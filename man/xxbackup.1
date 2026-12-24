@@ -56,23 +56,8 @@ Print version
 xxbackup\-key(1)
 List, add, remove, export or rotate keys and change passwords (not yet implemented)
 .TP
-xxbackup\-ls(1)
-List paths in a snapshot (not yet implemented)
-.TP
-xxbackup\-find(1)
-Search snapshots by name or hash (not yet implemented)
-.TP
-xxbackup\-diff(1)
-Compare two snapshots (not yet implemented)
-.TP
-xxbackup\-dump(1)
-Stream a file or directory from a snapshot (not yet implemented)
-.TP
 xxbackup\-mount(1)
 Mount snapshots read\-only with FUSE (not yet implemented)
-.TP
-xxbackup\-stats(1)
-Show repository size and deduplication statistics (not yet implemented)
 .TP
 xxbackup\-repair(1)
 Rebuild an index or repair damaged snapshots (not yet implemented)
@@ -116,6 +101,18 @@ Back up files and directories
 xxbackup\-snapshots(1)
 List and filter snapshots
 .TP
+xxbackup\-ls(1)
+List files in a snapshot
+.TP
+xxbackup\-find(1)
+Search snapshots for files by name, digest, size or time
+.TP
+xxbackup\-diff(1)
+Compare two snapshots
+.TP
+xxbackup\-dump(1)
+Write a file or directory from a snapshot to standard output
+.TP
 xxbackup\-restore(1)
 Restore a snapshot or selected paths
 .TP
@@ -127,6 +124,9 @@ A snapshot stays if any of these wants it
 .TP
 xxbackup\-prune(1)
 Free the space of data that no snapshot needs
+.TP
+xxbackup\-stats(1)
+Show what snapshots take, save and add
 .TP
 xxbackup\-unlock(1)
 Remove stale repository locks

@@ -1,5 +1,6 @@
 //! The CLI consumes the same job stream as the daemon.
 
+mod browse;
 mod cli;
 mod fake;
 mod output;
@@ -7,16 +8,17 @@ mod output;
 use clap::{ArgMatches, FromArgMatches};
 use cli::{Options, Outcome, Select};
 use std::ffi::OsStr;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use xb_core::dump::{self, Archive};
 use xb_core::engine::{self, Access, BackupOptions, CheckOptions};
 use xb_core::job::{
-    Answer, Error, ErrorKind, Event, JobControl, JobHandle, JobPath, QuestionKind, Request, Result,
-    Secret, Status,
+    Answer, Error, ErrorKind, Event, JobControl, JobHandle, JobPath, QuestionKind, Reporter,
+    Request, Result, Secret, Status,
 };
 use xb_core::prune::PruneOptions;
 use xb_core::repository::Repository;
@@ -24,10 +26,12 @@ use xb_core::restore::{Overwrite, RestoreOptions};
 use xb_core::retention::Policy;
 use xb_core::select::{Excludes, files_from};
 use xb_core::snapshots::{self, Filter};
+use xb_core::stdin::Input;
 use xb_core::{ledger, lock, password, repository};
 use xb_format::snapshot::Compression;
 #[cfg(feature = "fuse")]
 use xb_fuse as _;
+use xc_core::cancel::{self, CancelToken};
 
 fn main() -> ExitCode {
     let matches = match cli::command().try_get_matches() {
@@ -77,10 +81,15 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
         "init" => init(&parsed(args), options),
         "backup" => backup(parsed(args), options),
         "snapshots" => list(&parsed(args), options),
+        "ls" => browse::ls(&parsed(args), options),
+        "find" => browse::find(&parsed(args), options),
+        "diff" => browse::diff(&parsed(args), options),
+        "dump" => dump(&parsed(args), options),
         "restore" => restore(parsed(args), options),
         "check" => check(&parsed(args), options),
         "forget" => forget(&parsed(args), options),
         "prune" => prune(&parsed(args), options),
+        "stats" => stats(&parsed(args), options),
         "unlock" => unlock(&parsed(args), options),
         "fake-job" => {
             let path = args.get_one::<PathBuf>("PATH").expect("default entry");
@@ -214,7 +223,11 @@ fn backup(args: cli::Backup, options: &Options) -> Result<ExitCode> {
             });
         }
     }
-    if sources.is_empty() {
+    let input = (args.stdin || args.stdin_from_command).then(|| Input {
+        name: args.stdin_filename.into(),
+        command: job_paths(std::mem::take(&mut sources)),
+    });
+    if sources.is_empty() && input.is_none() {
         return Err(Error::invalid_request("There is nothing to back up"));
     }
     let request = Request::Backup {
@@ -242,6 +255,7 @@ fn backup(args: cli::Backup, options: &Options) -> Result<ExitCode> {
             group_by: Some(args.group_by),
             files_cache: Some(args.files_cache),
             threads: args.threads,
+            input,
         }),
     };
     follow(engine::start(request, access(options, false))?, options)
@@ -271,22 +285,116 @@ fn tag_sets(sets: &[String]) -> Vec<Vec<String>> {
         .collect()
 }
 
-fn list(args: &cli::Snapshots, options: &Options) -> Result<ExitCode> {
-    let filter = filter(&args.select)?;
-    let (access, repo) = open(options)?;
-    let mut found = snapshots::list(&repo, access.caches(&repo).ok().as_ref())?;
+/// The snapshots that fit, or of those only the ones that are named.
+fn chosen(
+    access: &Access,
+    repo: &Repository,
+    filter: &Filter,
+    names: &[String],
+) -> Result<Vec<snapshots::Summary>> {
+    let mut found = snapshots::list(repo, access.caches(repo).ok().as_ref())?;
     found.retain(|snapshot| filter.matches(snapshot));
-    if !args.snapshots.is_empty() {
+    if !names.is_empty() {
         let mut named = Vec::new();
-        for name in &args.snapshots {
+        for name in names {
             named.push(snapshots::resolve(&found, name)?.id.clone());
         }
         found.retain(|snapshot| named.contains(&snapshot.id));
     }
+    Ok(found)
+}
+
+fn stats(args: &cli::Stats, options: &Options) -> Result<ExitCode> {
+    let filter = filter(&args.select)?;
+    let (access, repo) = open(options)?;
+    let found = chosen(&access, &repo, &filter, &args.snapshots)?;
+    let live = !options.json && !options.quiet && io::stderr().is_terminal();
+    let stats = xb_core::stats::stats(&repo, &found, &|done, total| {
+        if live && done == total {
+            eprint!("\r\x1b[K");
+        } else if live && done % 16 == 1 {
+            eprint!("\r\x1b[KReading indexes: {done} of {total}");
+        }
+    })?;
+    output::stats(&stats, args.by, options.json)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn list(args: &cli::Snapshots, options: &Options) -> Result<ExitCode> {
+    let filter = filter(&args.select)?;
+    let (access, repo) = open(options)?;
+    let mut found = chosen(&access, &repo, &filter, &args.snapshots)?;
     if let Some(count) = args.latest {
         found = snapshots::latest(found, args.group_by.unwrap_or_default(), count);
     }
     output::snapshots(found, args.group_by, args.compact, options.json)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Shows warnings, and stops when a signal came.
+struct Warnings<'a> {
+    token: &'a CancelToken,
+    options: &'a Options,
+}
+
+impl Reporter for Warnings<'_> {
+    fn report(&mut self, event: Event) -> Result<()> {
+        if let Event::Warning(warning) = event
+            && !self.options.quiet
+        {
+            eprintln!("{}", output::clean(&warning.message));
+        }
+        Ok(())
+    }
+
+    fn cancelled(&self) -> Result<()> {
+        cancel::scope(self.token, cancel::check).map_err(Into::into)
+    }
+}
+
+/// Standard output has the content, so this is no job with events there.
+fn dump(args: &cli::Dump, options: &Options) -> Result<ExitCode> {
+    let filter = filter(&args.select)?;
+    let (access, repo) = open(options)?;
+    let token = CancelToken::new();
+    let stop = token.clone();
+    // In order, so that no lock or temporary file stays.
+    let _ = ctrlc::set_handler(move || {
+        if stop.is_cancelled() {
+            std::process::exit(1);
+        }
+        stop.cancel();
+    });
+    let _lease = (!args.no_lock)
+        .then(|| access.lock_shared(&repo))
+        .transpose()?;
+    let mut found = snapshots::list(&repo, access.caches(&repo).ok().as_ref())?;
+    found.retain(|snapshot| filter.matches(snapshot));
+    let id = snapshots::resolve(&found, &args.snapshot)?.id.parse()?;
+    let snapshot = repo
+        .snapshot(&id)?
+        .ok_or_else(|| Error::no_such_member("the snapshot is gone"))?;
+    let archive = args.archive.map(|archive| match archive {
+        cli::Archive::Tar => Archive::Tar,
+        cli::Archive::TarZst => Archive::TarZst,
+        cli::Archive::Zip => Archive::Zip,
+        cli::Archive::SevenZip => Archive::SevenZip,
+    });
+    let mut out = io::BufWriter::with_capacity(256 << 10, io::stdout().lock());
+    let mut reporter = Warnings {
+        token: &token,
+        options,
+    };
+    cancel::scope(&token, || {
+        dump::dump(
+            &repo,
+            &snapshot,
+            &args.place,
+            archive,
+            &mut out,
+            &mut reporter,
+        )
+    })?;
     Ok(ExitCode::SUCCESS)
 }
 

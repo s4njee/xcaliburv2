@@ -237,6 +237,10 @@ impl Caches {
         Ok(FilesCache::open(&self.directory.join(name), mode)?)
     }
 
+    pub(crate) fn files_catalog(&self) -> PathBuf {
+        self.directory.join("files.db")
+    }
+
     pub(crate) fn catalog(&self) -> PathBuf {
         self.directory.join("snapshots.db")
     }
