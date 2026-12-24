@@ -1,4 +1,5 @@
 use super::{SnapshotId, check_hex};
+use crate::sort::Sorter;
 use crate::{Kind, Metadata, invalid, path_bytes, validate_path};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -271,59 +272,127 @@ pub(crate) struct Header {
     pub snapshot_id: SnapshotId,
 }
 
-pub(crate) fn validate(entries: &[Entry]) -> io::Result<Stats> {
-    let mut by_path = HashMap::<&Path, &Entry>::new();
-    let mut groups = HashMap::<u64, (&Entry, bool)>::new();
-    for entry in entries.iter().filter(|row| row.kind == EntryType::File) {
-        if let Some(group) = entry.group
-            && groups.insert(group, (entry, false)).is_some()
-        {
-            return Err(invalid("duplicate hard-link primary"));
-        }
+/// Checks rows one after the other, in manifest order.
+#[derive(Default)]
+pub(crate) struct Checker {
+    prev: Option<Vec<u8>>,
+    /// Hashes of directory paths. Whole paths would take too much memory.
+    dirs: HashSet<[u8; 16]>,
+    last_parent: PathBuf,
+    groups: HashMap<u64, Group>,
+    stats: Stats,
+}
+
+#[derive(Default)]
+struct Group {
+    primary: Option<Entry>,
+    linked: bool,
+    /// Other names that came before the primary.
+    early: Vec<Entry>,
+}
+
+fn path_hash(path: &Path) -> [u8; 16] {
+    let hash = blake3::hash(path.as_os_str().as_bytes());
+    *hash.as_bytes().first_chunk().expect("a hash has 32 bytes")
+}
+
+fn check_link(link: &Entry, primary: &Entry) -> io::Result<()> {
+    if link.target.as_ref() != Some(&primary.path) || !link.same_inode(primary) {
+        return Err(invalid("hard-link target or metadata differs from primary"));
     }
-    let mut prev = None;
-    let mut stats = Stats {
-        entries: entries.len() as u64,
-        ..Stats::default()
-    };
-    for entry in entries {
+    Ok(())
+}
+
+impl Checker {
+    pub fn add(&mut self, entry: &Entry) -> io::Result<()> {
         entry.validate()?;
         let path = entry.path.0.as_path();
         let bytes = path.as_os_str().as_bytes();
-        if prev.is_some_and(|p| p >= bytes) {
+        if self.prev.as_deref().is_some_and(|prev| prev >= bytes) {
             return Err(invalid("manifest paths are duplicate or out of order"));
         }
-        prev = Some(bytes);
+        let prev = self.prev.get_or_insert_default();
+        prev.clear();
+        prev.extend_from_slice(bytes);
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
-            && !by_path
-                .get(parent)
-                .is_some_and(|row| row.kind == EntryType::Dir)
+            && parent != self.last_parent
         {
-            return Err(invalid("manifest parent must be a directory"));
+            if !self.dirs.contains(&path_hash(parent)) {
+                return Err(invalid("manifest parent must be a directory"));
+            }
+            parent.clone_into(&mut self.last_parent);
         }
-        by_path.insert(path, entry);
+        if entry.kind == EntryType::Dir {
+            self.dirs.insert(path_hash(path));
+        }
+        self.stats.entries += 1;
         if entry.is_regular() {
-            stats.files += 1;
-            stats.bytes = stats
+            self.stats.files += 1;
+            self.stats.bytes = self
+                .stats
                 .bytes
                 .checked_add(entry.size)
                 .ok_or_else(|| invalid("snapshot byte count overflow"))?;
         }
-        if entry.kind == EntryType::Hardlink {
-            let (primary, linked) = entry
-                .group
-                .and_then(|group| groups.get_mut(&group))
-                .ok_or_else(|| invalid("hard link without a primary"))?;
-            if entry.target.as_ref() != Some(&primary.path) || !entry.same_inode(primary) {
-                return Err(invalid("hard-link target or metadata differs from primary"));
+        match (entry.group, entry.kind == EntryType::Hardlink) {
+            (Some(group), false) => {
+                let group = self.groups.entry(group).or_default();
+                if group.primary.is_some() {
+                    return Err(invalid("duplicate hard-link primary"));
+                }
+                for link in group.early.drain(..) {
+                    check_link(&link, entry)?;
+                }
+                group.primary = Some(entry.clone());
             }
-            *linked = true;
+            (Some(group), true) => {
+                let group = self.groups.entry(group).or_default();
+                group.linked = true;
+                match &group.primary {
+                    Some(primary) => check_link(entry, primary)?,
+                    None => group.early.push(entry.clone()),
+                }
+            }
+            (None, true) => return Err(invalid("hard link without a primary")),
+            (None, false) => {}
         }
+        Ok(())
     }
-    if groups.values().any(|&(_, linked)| !linked) {
-        return Err(invalid("hard-link group without aliases"));
+
+    pub fn finish(self) -> io::Result<Stats> {
+        for group in self.groups.values() {
+            if group.primary.is_none() {
+                return Err(invalid("hard link without a primary"));
+            }
+            if !group.linked {
+                return Err(invalid("hard-link group without aliases"));
+            }
+        }
+        Ok(self.stats)
     }
-    Ok(stats)
+}
+
+/// The rows of a new manifest. They can come in any order and do not stay in
+/// memory.
+#[derive(Default)]
+pub struct EntryList {
+    pub(crate) rows: Sorter,
+    pub(crate) alias_root: AliasRoot,
+    line: Vec<u8>,
+}
+
+impl EntryList {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, entry: &Entry) -> io::Result<()> {
+        self.alias_root.add(&entry.path.0);
+        self.line.clear();
+        serde_json::to_writer(&mut self.line, entry)?;
+        self.rows
+            .push(entry.path.0.as_os_str().as_bytes(), &self.line)
+    }
 }
 
 /// One temporary hard-link name used by stock b3sum for a path outside its
@@ -334,37 +403,80 @@ pub struct VerificationAlias {
     pub alias: PathBuf,
 }
 
-pub(crate) fn file_checksums(
-    entries: &[Entry],
-    mut out: impl Write,
-) -> io::Result<Vec<VerificationAlias>> {
-    let roots: HashSet<_> = entries
-        .iter()
-        .filter_map(|e| e.path.0.iter().next())
-        .collect();
-    let directory = (0..=roots.len())
-        .map(|n| format!("{VERIFY_PREFIX}{n}"))
-        .find(|n| !roots.contains(std::ffi::OsStr::new(n)))
-        .expect("a fresh alias directory exists");
-    let mut aliases = Vec::new();
-    for (i, row) in entries
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| row.is_regular())
-    {
-        let path = &row.path.0;
-        if let Some(text) = path.to_str().filter(|text| !text.contains('\u{fffd}')) {
-            write_checksum(&mut out, &row.b3, text)?;
-        } else {
-            let name = format!("{directory}/{}", i + 1);
-            write_checksum(&mut out, &row.b3, &name)?;
-            aliases.push(VerificationAlias {
-                path: path.clone(),
-                alias: name.into(),
-            });
+/// Finds a directory for aliases that is not in the snapshot.
+#[derive(Default)]
+pub(crate) struct AliasRoot(HashSet<std::ffi::OsString>);
+
+impl AliasRoot {
+    pub fn add(&mut self, path: &Path) {
+        if let Some(root) = path.iter().next()
+            && root.as_bytes().starts_with(VERIFY_PREFIX.as_bytes())
+            && !self.0.contains(root)
+        {
+            self.0.insert(root.to_owned());
         }
     }
-    Ok(aliases)
+
+    /// The same for a manifest line, which is parsed only if it can matter.
+    /// JSON writes this name as it is, but any character can be escaped.
+    pub fn add_line(&mut self, line: &[u8]) -> io::Result<()> {
+        #[derive(Deserialize)]
+        struct Row {
+            path: Option<ByteName>,
+        }
+        let known = line
+            .windows(VERIFY_PREFIX.len())
+            .any(|window| window == VERIFY_PREFIX.as_bytes());
+        if known || line.windows(2).any(|window| window == b"\\u") {
+            let row: Row = serde_json::from_slice(line)?;
+            if let Some(path) = row.path {
+                self.add(&path.0);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn finish(self) -> String {
+        (0..=self.0.len())
+            .map(|n| format!("{VERIFY_PREFIX}{n}"))
+            .find(|n| !self.0.contains(std::ffi::OsStr::new(n)))
+            .expect("a fresh alias directory exists")
+    }
+}
+
+/// Writes files.b3, one row after the other.
+pub(crate) struct Checksums {
+    directory: String,
+    row: u64,
+    pub aliases: Vec<VerificationAlias>,
+}
+
+impl Checksums {
+    pub fn new(directory: String) -> Self {
+        Self {
+            directory,
+            row: 0,
+            aliases: Vec::new(),
+        }
+    }
+
+    pub fn add(&mut self, out: impl Write, entry: &Entry) -> io::Result<()> {
+        self.row += 1;
+        if !entry.is_regular() {
+            return Ok(());
+        }
+        let path = &entry.path.0;
+        if let Some(text) = path.to_str().filter(|text| !text.contains('\u{fffd}')) {
+            return write_checksum(out, &entry.b3, text);
+        }
+        let name = format!("{}/{}", self.directory, self.row);
+        write_checksum(out, &entry.b3, &name)?;
+        self.aliases.push(VerificationAlias {
+            path: path.clone(),
+            alias: name.into(),
+        });
+        Ok(())
+    }
 }
 
 pub(crate) fn write_checksum(mut out: impl Write, hash: &str, path: &str) -> io::Result<()> {

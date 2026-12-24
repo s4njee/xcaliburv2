@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Cursor, ErrorKind, Read};
-use std::os::unix::ffi::OsStringExt;
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use xb_format::snapshot::{
@@ -26,16 +26,6 @@ fn info() -> SnapshotInfo {
         program: "FMT-4 tests".into(),
         standalone: false,
     }
-}
-
-fn kit() -> io::Result<Cursor<Vec<u8>>> {
-    let mut tar = tar::Builder::new(Vec::new());
-    let text = b"#!/bin/sh\nexit 1\n";
-    let mut header = tar::Header::new_ustar();
-    header.set_mode(0o755);
-    header.set_size(text.len() as u64);
-    tar.append_data(&mut header, "restore.sh", &text[..])?;
-    Ok(Cursor::new(tar.into_inner()?))
 }
 
 fn stock_check(root: &Path, list: &Path) {
@@ -112,21 +102,31 @@ fn generated_snapshot_lists_verify_with_stock_b3sum() {
     for path in &files {
         fs::write(restored.path().join(path), b"abc").unwrap();
     }
-    let commit = snapshot
-        .commit(entries, |entries, parts, aliases| {
-            assert_eq!(entries.len(), 5);
-            assert_eq!(parts.len(), 1);
-            assert_eq!(aliases.len(), 2);
-            fs::create_dir(restored.path().join(".xxb-verify-1"))?;
-            for alias in aliases {
-                fs::hard_link(
-                    restored.path().join(&alias.path),
-                    restored.path().join(&alias.alias),
-                )?;
-            }
-            kit()
-        })
-        .unwrap();
+    let commit = snapshot.commit_with_restore_kit(entries).unwrap();
+    let repo = Repository::open(LocalStore::open(repo_dir.path()).unwrap()).unwrap();
+    let mut kit = tar::Archive::new(repo.restore_kit(&commit).unwrap());
+    let mut verify = Vec::new();
+    let mut names = Vec::new();
+    for member in kit.entries().unwrap() {
+        let mut member = member.unwrap();
+        names.push(member.path().unwrap().into_owned());
+        if names.last().unwrap() == Path::new("verify.lst0") {
+            member.read_to_end(&mut verify).unwrap();
+        }
+    }
+    assert!(names.is_sorted());
+    assert_eq!(names.len(), 8);
+    let verify: Vec<_> = verify
+        .strip_suffix(b"\0")
+        .unwrap()
+        .split(|&byte| byte == 0)
+        .map(|name| restored.path().join(std::ffi::OsStr::from_bytes(name)))
+        .collect();
+    assert_eq!(verify.len(), 4);
+    fs::create_dir(restored.path().join(".xxb-verify-1")).unwrap();
+    for pair in verify.chunks(2) {
+        fs::hard_link(&pair[0], &pair[1]).unwrap();
+    }
     assert_eq!(commit.stats.bytes, 15);
     assert_eq!(commit.stats.files, 5);
     let hash = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
@@ -142,20 +142,12 @@ fn generated_snapshot_lists_verify_with_stock_b3sum() {
     );
     stock_check(restored.path(), &dir.join("files.b3"));
     stock_check(repo_dir.path(), &dir.join("parts.b3"));
-    let repo = Repository::open(LocalStore::open(repo_dir.path()).unwrap()).unwrap();
     assert_eq!(repo.snapshots().unwrap(), std::slice::from_ref(&commit));
     let decoded = repo.manifest(&commit).unwrap();
     assert!(decoded.iter().any(|e| e.path.0 == files[3]));
-    let mut actual_kit = Vec::new();
-    repo.restore_kit(&commit)
-        .unwrap()
-        .read_to_end(&mut actual_kit)
-        .unwrap();
-    assert_eq!(actual_kit, kit().unwrap().into_inner());
-
     let mut retry = repo.begin(info()).unwrap();
     retry.reuse_part(part.clone()).unwrap();
-    let reused = retry.commit(decoded, |_, _, _| kit()).unwrap();
+    let reused = retry.commit_with_restore_kit(decoded).unwrap();
     assert_eq!(reused.parts, [part]);
 }
 
@@ -198,7 +190,7 @@ fn failed_commit_stays_invisible_and_same_snapshot_can_resume() {
     assert!(
         repo.begin(info.clone())
             .unwrap()
-            .commit(vec![], |_, _, _| kit())
+            .commit_with_restore_kit(vec![])
             .is_err()
     );
     let expected = [
@@ -221,7 +213,7 @@ fn failed_commit_stays_invisible_and_same_snapshot_can_resume() {
     let commit = repo
         .begin(info.clone())
         .unwrap()
-        .commit(vec![], |_, _, _| kit())
+        .commit_with_restore_kit(vec![])
         .unwrap();
     assert_eq!(repo.snapshot(&info.snapshot_id).unwrap().unwrap(), commit);
     assert!(repo.manifest(&commit).unwrap().is_empty());
@@ -262,4 +254,82 @@ fn concurrent_put_once_keeps_one_exact_value() {
         fs::read(dir.path().join("parts/test")).unwrap(),
         data[winner]
     );
+}
+
+#[test]
+fn a_commit_refuses_entries_that_do_not_fit_their_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = Repository::init(
+        LocalStore::open(dir.path()).unwrap(),
+        Config::plain(TIME).unwrap(),
+    )
+    .unwrap();
+    let mut sealed = Vec::new();
+    let mut rows = Vec::new();
+    for (name, content) in [("a", b"abc"), ("unused", b"xyz")] {
+        let mut writer = PartWriter::new(16 << 20, |part| {
+            sealed.push(part);
+            Ok(())
+        })
+        .unwrap();
+        let metadata = Metadata::default();
+        rows.push(writer.append(name, metadata, &content[..]).unwrap());
+        rows.push(writer.append_chunk(&content[..]).unwrap());
+        writer.finish().unwrap();
+    }
+    let ids: Vec<_> = {
+        let mut first = repo.begin(info()).unwrap();
+        sealed
+            .into_iter()
+            .map(|part| first.add_part(part).unwrap())
+            .collect()
+    };
+    let entry = |path: &str, size, b3: &str, loc| {
+        Entry::new(path.into(), Metadata::default(), size, b3.into(), loc, None)
+    };
+    let whole = |part: &str, member: &str| Location::Whole {
+        part: part.into(),
+        member: ByteName(member.into()),
+    };
+    let chunk = |id: &str| Location::Chunks {
+        chunks: vec![id.into()],
+    };
+    let commit = |entries| {
+        let mut snapshot = repo.begin(info()).unwrap();
+        for part in &ids {
+            snapshot.reference_part(part.clone()).unwrap();
+        }
+        snapshot.commit_with_restore_kit(entries)
+    };
+    let (part, b3) = (ids[0].id.as_str(), rows[0].b3.as_str());
+    let other = rows[2].b3.as_str();
+    for (entries, message) in [
+        (vec![entry("a", 3, b3, whole(part, "b"))], "missing whole"),
+        (vec![entry("a", 3, b3, whole(b3, "a"))], "missing whole"),
+        (vec![entry("a", 3, other, whole(part, "a"))], "not match"),
+        (
+            vec![
+                entry("a", 3, b3, whole(part, "a")),
+                entry("b", 3, other, whole(part, "a")),
+            ],
+            "not match",
+        ),
+        (vec![entry("a", 3, b3, chunk(part))], "missing chunk"),
+        (vec![entry("a", 4, b3, chunk(&rows[1].id))], "sizes"),
+        (vec![entry("d/a", 3, b3, whole(part, "a"))], "parent"),
+        (vec![entry("a", 3, b3, whole(part, "a")); 2], "duplicate"),
+    ] {
+        let error = commit(entries).unwrap_err().to_string();
+        assert!(error.contains(message), "{message}: {error}");
+    }
+    // Entries come in any order, and the part nobody needs is left out.
+    let snapshot = commit(vec![
+        entry("b", 3, b3, chunk(&rows[1].id)),
+        entry("a", 3, b3, whole(part, "a")),
+    ])
+    .unwrap();
+    assert_eq!(snapshot.parts, [ids[0].clone()]);
+    let paths: Vec<_> = repo.manifest(&snapshot).unwrap();
+    assert_eq!(paths.len(), 2);
+    assert_eq!(paths[0].path.0, Path::new("a"));
 }

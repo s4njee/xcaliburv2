@@ -141,12 +141,13 @@ pub(crate) fn member_kinds<S: Store>(
     snapshot: &Snapshot,
 ) -> io::Result<HashMap<(String, PathBuf), Kinded>> {
     let mut kinds = HashMap::new();
-    for entry in repo.manifest(snapshot)? {
+    repo.read_manifest(snapshot, |entry| {
         if let Location::Whole { part, member } = entry.loc {
             let device = entry.device.map(|d| (d.major, d.minor));
             kinds.insert((part, member.0), (entry.kind, device));
         }
-    }
+        Ok(())
+    })?;
     Ok(kinds)
 }
 

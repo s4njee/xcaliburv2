@@ -3,6 +3,7 @@
 //! Paths stay byte-exact (`PathBuf`, `OsStr`). Symlinks are reported, never followed.
 
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, openat, statat};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fmt::Debug;
@@ -14,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::{io, thread};
 
 /// A timestamp with nanosecond precision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Time {
     pub secs: i64,
     pub nanos: u32,
@@ -22,7 +23,7 @@ pub struct Time {
 
 /// What the files cache compares. Two equal stamps mean the file is treated
 /// as unchanged, so every field that can reveal a content change is here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {
     pub device: u64,
     pub inode: u64,
@@ -48,7 +49,7 @@ impl Stamp {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     File,
     Directory,
@@ -59,8 +60,10 @@ pub enum Kind {
     Socket,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
+    /// Not in the serialized form, because JSON cannot hold every name.
+    #[serde(skip)]
     pub path: PathBuf,
     pub kind: Kind,
     pub stamp: Stamp,

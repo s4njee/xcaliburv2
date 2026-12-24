@@ -4,6 +4,7 @@ mod layers;
 mod pax;
 mod reader;
 pub mod snapshot;
+pub mod sort;
 mod writer;
 
 pub use age::secrecy::SecretString;

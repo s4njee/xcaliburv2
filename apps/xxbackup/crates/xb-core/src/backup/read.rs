@@ -8,14 +8,15 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::Scope;
 use xb_format::Metadata;
 use xb_format::snapshot::Chunking;
 
 /// How many entries the workers may run ahead of the writer, and how many
 /// bytes of content may wait for it.
-const WINDOW: usize = 4096;
-const BUDGET: u64 = 128 << 20;
+pub(super) const WINDOW: usize = 4096;
+pub(super) const BUDGET: u64 = 128 << 20;
 const BUFFER: usize = 256 << 10;
 /// A file with more pieces than this is stored without its holes.
 const MAX_EXTENTS: usize = 100_000;
@@ -258,93 +259,67 @@ fn data_extents(file: &File, len: u64) -> io::Result<Option<Vec<Range<u64>>>> {
     Ok((len > 0 && !full).then_some(extents))
 }
 
-/// Lets workers run a bounded way ahead of the writer, and stops them when
-/// it is done or has failed.
-pub(super) struct Gate {
-    state: Mutex<State>,
-    changed: Condvar,
-}
-
-#[derive(Default)]
-struct State {
-    next: usize,
-    consumed: usize,
-    waiting: u64,
-    stop: bool,
-}
-
-impl Gate {
-    pub fn new() -> Self {
-        Self {
-            state: Mutex::default(),
-            changed: Condvar::new(),
-        }
-    }
-
-    pub fn claim(&self, tasks: &[Task], threshold: u64) -> Option<usize> {
-        let mut state = self.state.lock().unwrap();
-        loop {
-            let task = tasks.get(state.next).filter(|_| !state.stop)?;
-            let cost = cost(task, threshold);
-            if state.next < state.consumed + WINDOW
-                && (state.waiting == 0 || state.waiting + cost <= BUDGET)
-            {
-                state.next += 1;
-                state.waiting += cost;
-                return Some(state.next - 1);
-            }
-            state = self.changed.wait(state).unwrap();
-        }
-    }
-
-    fn consumed(&self, cost: u64) {
-        let mut state = self.state.lock().unwrap();
-        state.consumed += 1;
-        state.waiting -= cost;
-        // Waiting for some room keeps the workers from waking for each file.
-        let room = state.waiting <= BUDGET / 2 && state.next - state.consumed <= WINDOW / 2;
-        drop(state);
-        if room {
-            self.changed.notify_all();
-        }
-    }
-
-    pub fn stop(&self) {
-        self.state.lock().unwrap().stop = true;
-        self.changed.notify_all();
-    }
-}
-
 /// The content that waits in memory after a task is done.
-fn cost(task: &Task, threshold: u64) -> u64 {
+pub(super) fn cost(task: &Task, threshold: u64) -> u64 {
     task.content
         .map_or(0, |content| content.size)
         .min(threshold)
 }
 
-/// Results in the order of their tasks.
-pub(super) struct Results<'a> {
-    pub done: mpsc::Receiver<(usize, io::Result<Done>)>,
-    pub early: BTreeMap<usize, io::Result<Done>>,
-    pub gate: &'a Gate,
-    pub tasks: &'a [Task],
-    pub threshold: u64,
+/// Threads that read, with the results in the order in which they are taken.
+pub(super) struct Pool {
+    tasks: mpsc::Sender<(u64, Task)>,
+    done: mpsc::Receiver<(u64, io::Result<Done>)>,
+    early: BTreeMap<u64, io::Result<Done>>,
 }
 
-impl Results<'_> {
-    pub fn take(&mut self, task: usize) -> io::Result<Done> {
-        let result = loop {
-            if let Some(result) = self.early.remove(&task) {
-                break result;
+impl Pool {
+    /// The threads end when the pool is dropped.
+    pub fn new<'scope, 'env: 'scope>(
+        scope: &'scope Scope<'scope, 'env>,
+        threads: usize,
+        reader: impl Fn() -> Reader<'env>,
+    ) -> Self {
+        let (tasks, queue) = mpsc::channel::<(u64, Task)>();
+        let (sender, done) = mpsc::channel();
+        let queue = Arc::new(Mutex::new(queue));
+        for _ in 0..threads {
+            let (queue, sender, reader) = (Arc::clone(&queue), sender.clone(), reader());
+            scope.spawn(move || {
+                loop {
+                    // The lock ends with this statement.
+                    let next = queue.lock().unwrap().recv();
+                    let Ok((id, task)) = next else { break };
+                    if sender.send((id, reader.read(&task))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        Self {
+            tasks,
+            done,
+            early: BTreeMap::new(),
+        }
+    }
+
+    pub fn start(&self, id: u64, task: Task) -> io::Result<()> {
+        self.tasks
+            .send((id, task))
+            .map_err(|_| io::Error::other("the reading threads stopped early"))
+    }
+
+    pub fn take(&mut self, id: u64) -> io::Result<Done> {
+        loop {
+            if let Some(result) = self.early.remove(&id) {
+                return result;
             }
             let (i, result) = self
                 .done
                 .recv()
                 .map_err(|_| io::Error::other("the reading threads stopped early"))?;
             self.early.insert(i, result);
-        };
-        self.gate.consumed(cost(&self.tasks[task], self.threshold));
-        result
+        }
     }
 }
 

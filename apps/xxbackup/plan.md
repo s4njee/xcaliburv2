@@ -1146,9 +1146,33 @@ throughput budget met.
   The large files alone: 0.32 GB/s with age and zstd, 0.47 GB/s with neither. An
   earlier build restored them at 1.5 GB/s and checked them at 3 GB/s with neither.
 - **Open:** throughput is below half of the 1.0 GiB/s budget here, and nothing was
-  measured on the reference machine. Memory grows with the number of files,
-  because the scan list and the manifest stay in memory. At 10M files it would
-  pass the 512 MiB budget many times over. M1 stays open for both.
+  measured on the reference machine. For memory see the next report.
+
+**Status report · 2026-12-24 · A backup no longer holds the file list in memory**
+
+- The scan, the entries and the lists for the kit go through sorted temporary files
+  ([`sort`](crates/xb-format/src/sort.rs)). `SnapshotWriter::commit` checks the
+  entries against one part index at a time. It leaves out parts that no entry
+  needs, where it used to refuse them.
+- Kits, manifests and checksum lists are the same bytes as before, compared on two
+  snapshots of this source tree. No repository bytes changed.
+- **Measured** (release, busy M-series Mac, no encryption), peak RSS:
+
+| Run | 80k small files | 320k small files | 320k before |
+|---|---|---|---|
+| Initial backup | 173 MB | 531 MB | 1194 MB |
+| No change | 91 MB | 195 MB | 838 MB |
+| `check` | | 498 MB | |
+| `check --read-data` | | 860 MB | |
+| Restore | | 602 MB | |
+
+- What still grows with the tree is small: hashes of paths and of directories,
+  and the names of hard-linked files. The initial backup also holds the entries of
+  the parts in progress, at most about 50,000 and one part's worth.
+- The temporary files need free space in `TMPDIR`, a few KB for each file.
+- **Open:** 10M files are not measured. `check` and `restore` still read the whole
+  manifest into memory. A dry run remembers all content it would store, and the
+  first `sync` with a snapshot of another host its member names.
 
 **BAK-3 — Dedup index** · M1 · M · FMT-2
 On-disk index of id → (part, offset, length), loaded lazily, rebuilt from `.idx` objects;
@@ -1758,8 +1782,8 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 Current: **M1** implementation.
 
 **M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
-xs LIB-1. Two exit criteria are open: throughput within 2× of §8.1, and memory for
-very large trees (BAK-2). All tests pass on macOS except two in `xb-store` that
+xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and the
+memory that `check` and `restore` need for very large trees. All tests pass on macOS except two in `xb-store` that
 need file names APFS refuses. Doomsday passes on Debian and Alpine.
 
 **Review deferral · 2026-12-19.** The owner asked to defer reviews and continue
@@ -1883,3 +1907,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | Restore overwrites nothing by default and always restores holes, so there is no `--sparse`. |
 | 2026-12-24 | `unlock` treats a lock of this host as stale when its process is gone. A second backup on the same caches falls back to memory instead of waiting. |
 | 2026-12-24 | Passphrase wrappers use scrypt work factor 18. Readers accept up to 22. No repository layout changed. |
+| 2026-12-24 | A commit takes its entries as an `EntryList` on disk and leaves out parts that no entry needs. The kit has one builder, inside the commit. |

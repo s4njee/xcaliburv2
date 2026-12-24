@@ -12,13 +12,15 @@ use crate::dedup::{DedupIndex, MemberKey, Span};
 use crate::files_cache::{Change, FilesCache, Stable, open_for_backup};
 use crate::job::{self, EntryOutcome, Error, Event, Phase, Reporter};
 use crate::scan::{self, Item, Kind as ScanKind, ScanOptions, Scanner, Stamp, Time};
-use read::{Chunk, Content, Done, Gate, Hashed, Reader, Results, Task};
+use read::{BUDGET, Chunk, Content, Done, Hashed, Pool, Reader, Task, WINDOW, cost};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Cursor};
 use std::ops::{ControlFlow, Range};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::FileExt;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -26,9 +28,10 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use xb_format::snapshot::{
-    ByteName, Chunking, Entry, EntryType, Extent, Location, NewPart, Repository, Snapshot,
-    SnapshotId, SnapshotInfo, SnapshotWriter, Store,
+    ByteName, Chunking, Entry, EntryList, EntryType, Extent, Location, NewPart, Repository,
+    Snapshot, SnapshotId, SnapshotInfo, SnapshotWriter, Store,
 };
+use xb_format::sort::{KeyValue, Rows, Sorted, Sorter};
 use xb_format::{Kind, Metadata, PartWriter, SealedPart, Sparse};
 
 /// How often the byte counters are reported.
@@ -212,19 +215,128 @@ struct Node {
     scan: scan::Entry,
 }
 
+impl Node {
+    fn write(&self, out: &mut Sorter) -> io::Result<()> {
+        let path = self.scan.path.as_os_str().as_bytes();
+        let mut row = u32::try_from(path.len())
+            .map_err(io::Error::other)?
+            .to_le_bytes()
+            .to_vec();
+        row.extend_from_slice(path);
+        serde_json::to_writer(&mut row, &self.scan)?;
+        out.push(self.tree.as_os_str().as_bytes(), &row)
+    }
+
+    fn read((tree, mut row): KeyValue) -> io::Result<Self> {
+        let short = || invalid("damaged row in a temporary file");
+        let len = *row.first_chunk::<4>().ok_or_else(short)?;
+        let end = 4 + u32::from_le_bytes(len) as usize;
+        let mut scan: scan::Entry = serde_json::from_slice(row.get(end..).ok_or_else(short)?)?;
+        row.truncate(end);
+        row.drain(..4);
+        scan.path = OsString::from_vec(row).into();
+        Ok(Self {
+            tree: OsString::from_vec(tree).into(),
+            scan,
+        })
+    }
+}
+
+/// Everything the scan found, in the order of the snapshot. It does not stay
+/// in memory.
+struct Nodes {
+    rows: Sorted,
+    count: u64,
+    bytes: u64,
+    /// How many names each file has here, for those with more than one.
+    names: HashMap<FileId, u32>,
+    /// Hashes of the paths on disk, sorted. With two paths of one hash the
+    /// cache can keep a file that is gone, which harms nothing.
+    seen: Vec<u64>,
+}
+
+type FileId = (u64, u64);
+
+fn file_id(scan: &scan::Entry) -> FileId {
+    (scan.stamp.device, scan.stamp.inode)
+}
+
+fn path_hash(path: &std::ffi::OsStr) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    path.as_bytes().hash(&mut hasher);
+    hasher.finish()
+}
+
+impl Nodes {
+    fn new(rows: Sorter) -> io::Result<Self> {
+        let mut nodes = Self {
+            rows: rows.finish()?,
+            count: 0,
+            bytes: 0,
+            names: HashMap::new(),
+            seen: Vec::new(),
+        };
+        let mut names = HashMap::new();
+        for node in unique(nodes.rows.iter()?) {
+            let node = node?;
+            nodes.count += 1;
+            nodes.seen.push(path_hash(node.scan.path.as_os_str()));
+            if node.scan.kind == ScanKind::File {
+                nodes.bytes += node.scan.stamp.size;
+                if node.scan.links > 1 {
+                    *names.entry(file_id(&node.scan)).or_insert(0) += 1;
+                }
+            }
+        }
+        names.retain(|_, count| *count > 1);
+        nodes.names = names;
+        nodes.seen.sort_unstable();
+        Ok(nodes)
+    }
+}
+
+/// Of two finds of a directory the first one stays.
+fn unique(rows: Rows<'_>) -> impl Iterator<Item = io::Result<Node>> {
+    let mut last = None;
+    rows.filter_map(move |row| match row {
+        Ok(row) if last.as_ref() == Some(&row.0) => None,
+        Ok(row) => {
+            last = Some(row.0.clone());
+            Some(Node::read(row))
+        }
+        Err(error) => Some(Err(error)),
+    })
+}
+
 enum Plan {
     Skip,
-    /// Another name of the file at this index.
-    Link(usize),
+    /// Another name of a file that came before.
+    Link,
     Cached(Cached),
     /// Read by the workers, attributes only or with the content.
-    Read(usize),
+    Read(Option<Content>),
     /// As `Read`, with the content known from the cache.
-    Refresh(usize, Cached),
+    Refresh(Cached),
+}
+
+/// An entry with what the workers do for it.
+struct Planned {
+    node: Node,
+    plan: Plan,
+    cost: u64,
+}
+
+/// An entry that may still lack the ID of its part.
+struct Waiting {
+    entry: Entry,
+    /// What the files cache can remember: the file and its stamp.
+    cache: Option<(PathBuf, Stamp)>,
 }
 
 /// Threads that encode and publish parts. More need more temporary space.
 const PUBLISHERS: usize = 4;
+/// Entries that may wait before the next part has to wait too.
+const MAX_WAITING: usize = 50_000;
 
 type Publish = Box<dyn FnMut(SealedPart) -> io::Result<()>>;
 type Writer = PartWriter<Publish>;
@@ -238,7 +350,16 @@ struct Run<'a, S: Store> {
     sealed: Rc<RefCell<Vec<SealedPart>>>,
     index: &'a mut dyn DedupIndex,
     names: Option<Names>,
-    entries: Vec<Entry>,
+    /// Entries that are done, in the order of the snapshot.
+    entries: EntryList,
+    waiting: VecDeque<Waiting>,
+    /// IDs of the parts of this run, by their number.
+    landed: Vec<String>,
+    /// What the files cache gets after the commit.
+    remembered: Sorter,
+    names_of: &'a HashMap<FileId, u32>,
+    /// The first name of each file with several.
+    primaries: HashMap<FileId, Entry>,
     /// Takes parts to the threads that encode and publish them.
     publisher: Option<mpsc::Sender<Sealed>>,
     /// How many parts can be there at the same time.
@@ -250,8 +371,6 @@ struct Run<'a, S: Store> {
     listed: HashSet<String>,
     counters: Counters,
     warnings: Vec<Warning>,
-    /// (entry index, stamp) of files the cache may remember.
-    cacheable: Vec<(usize, Stamp)>,
 }
 
 /// A sealed part and where to say what became of it.
@@ -261,8 +380,6 @@ type Sealed = (SealedPart, mpsc::Sender<io::Result<NewPart>>);
 #[derive(Default)]
 struct Filling {
     number: usize,
-    /// Entries whose content is in it.
-    pending: Vec<usize>,
     whole: HashMap<MemberKey, (PathBuf, Span)>,
     chunks: HashMap<String, Span>,
 }
@@ -282,7 +399,11 @@ impl<S: Store> Run<'_, S> {
         debug_assert!(parts.len() <= 1);
         for part in parts {
             // Each has temporary files as large as itself.
-            while self.flights.len() >= self.lanes {
+            // Small files make parts with very many entries, which wait in
+            // memory for the ID of their part.
+            while self.flights.len() >= self.lanes
+                || (self.waiting.len() > MAX_WAITING && !self.flights.is_empty())
+            {
                 self.land()?;
             }
             let (sender, stored) = mpsc::channel();
@@ -310,11 +431,9 @@ impl<S: Store> Run<'_, S> {
             .map_err(|_| io::Error::other("a part was not published"))??;
         let part = self.snap.list_part(stored)?;
         self.listed.insert(part.id.clone());
-        for i in filled.pending {
-            if let Location::Whole { part: name, .. } = &mut self.entries[i].loc {
-                name.clone_from(&part.id);
-            }
-        }
+        debug_assert_eq!(self.landed.len(), filled.number);
+        self.landed.push(part.id.clone());
+        self.settle()?;
         self.index.insert_part(&part)?;
         for (key, (member, span)) in filled.whole {
             self.index.insert_whole(key, &part.id, member, span)?;
@@ -336,6 +455,7 @@ impl<S: Store> Run<'_, S> {
         while !self.flights.is_empty() {
             self.land()?;
         }
+        debug_assert!(self.waiting.is_empty());
         Ok(())
     }
 
@@ -355,23 +475,60 @@ impl<S: Store> Run<'_, S> {
         Ok(())
     }
 
-    fn push(&mut self, entry: Entry) -> usize {
-        let i = self.entries.len();
-        if let Location::Whole { part, .. } = &entry.loc
-            && let Some(number) = part.strip_prefix('#')
-        {
-            let number = number.parse::<usize>().expect("this file made the name");
-            // A link can name a part that has its ID by now, but then so has
-            // the entry that it was copied from.
-            let back = self.current.number - number;
-            let filled = match self.flights.len().checked_sub(back) {
-                Some(at) if back > 0 => &mut self.flights[at].1,
-                _ => &mut self.current,
-            };
-            filled.pending.push(i);
+    fn push(
+        &mut self,
+        scan: &scan::Entry,
+        mut entry: Entry,
+        stamp: Option<Stamp>,
+    ) -> io::Result<()> {
+        let id = file_id(scan);
+        if scan.kind == ScanKind::File && scan.links > 1 && self.names_of.contains_key(&id) {
+            // Any number that no other group has.
+            entry.group = Some(self.primaries.len() as u64);
+            self.primaries.insert(id, entry.clone());
         }
-        self.entries.push(entry);
-        i
+        let cache = stamp.map(|stamp| (scan.path.clone(), stamp));
+        self.wait(Waiting { entry, cache })
+    }
+
+    fn wait(&mut self, waiting: Waiting) -> io::Result<()> {
+        // A dry run has no parts to wait for and writes nothing.
+        if self.writer.is_none() {
+            return Ok(());
+        }
+        self.waiting.push_back(waiting);
+        self.settle()
+    }
+
+    /// Put away the entries up to the first whose part has no ID yet.
+    fn settle(&mut self) -> io::Result<()> {
+        while let Some(Waiting { entry, .. }) = self.waiting.front_mut() {
+            if let Location::Whole { part, .. } = &mut entry.loc
+                && let Some(number) = part.strip_prefix('#')
+            {
+                let number = number.parse::<usize>().expect("this file made the name");
+                let Some(id) = self.landed.get(number) else {
+                    return Ok(());
+                };
+                part.clone_from(id);
+            }
+            let Waiting { entry, cache } = self.waiting.pop_front().expect("it is there");
+            self.entries.push(&entry)?;
+            if let Some((path, stamp)) = cache {
+                let mut row = serde_json::to_vec(&stamp)?;
+                row.push(b'\n');
+                let cached = Cached {
+                    attributes: Attributes::of(&entry),
+                    b3: entry.b3,
+                    size: entry.size,
+                    loc: entry.loc,
+                    sparse: entry.sparse,
+                };
+                serde_json::to_writer(&mut row, &cached)?;
+                self.remembered.push(path.as_os_str().as_bytes(), &row)?;
+            }
+        }
+        Ok(())
     }
 
     /// Find or write a whole member. The part in its location is empty while
@@ -466,8 +623,8 @@ impl<S: Store> Run<'_, S> {
         };
         let b3 = hex(blake3::hash(bytes));
         let loc = self.whole(key, &node.tree, meta.clone(), b"")?;
-        self.push(Entry::new(node.tree.clone(), meta, 0, b3, loc, None));
-        Ok(())
+        let entry = Entry::new(node.tree.clone(), meta, 0, b3, loc, None);
+        self.push(&node.scan, entry, None)
     }
 
     /// A file whose content the repository already has, as the cache says.
@@ -493,14 +650,12 @@ impl<S: Store> Run<'_, S> {
             cached.attributes.put(&mut entry);
         }
         self.counters.logical_bytes += size;
-        let i = self.push(entry);
         if refreshed {
             self.counters.cache_metadata_only += 1;
-            self.cacheable.push((i, node.scan.stamp));
         } else {
             self.counters.cache_unchanged += 1;
         }
-        Ok(())
+        self.push(&node.scan, entry, refreshed.then_some(node.scan.stamp))
     }
 
     /// Store one file. False means it kept changing and was left out.
@@ -563,28 +718,29 @@ impl<S: Store> Run<'_, S> {
             }
         };
         self.counters.logical_bytes += len;
-        let i = self.push(Entry::new(node.tree.clone(), meta, len, b3, loc, None));
+        let entry = Entry::new(node.tree.clone(), meta, len, b3, loc, None);
+        let stamp = (!changed && !content.special).then_some(stamp);
+        self.push(&node.scan, entry, stamp)?;
         if changed {
             self.warnings.push(Warning::ChangedDuringRead {
                 path: node.scan.path.clone(),
                 stored: true,
             });
-        } else if !content.special {
-            self.cacheable.push((i, stamp));
         }
         Ok(true)
     }
 
-    /// Another name of the file that `primary` is the entry of.
-    fn link(&mut self, tree: PathBuf, primary: usize) {
-        let first = &mut self.entries[primary];
-        // Any number that no other group has.
-        first.group = Some(primary as u64);
-        let mut alias = first.clone();
-        alias.kind = EntryType::Hardlink;
-        alias.target = Some(first.path.clone());
-        alias.path = ByteName(tree);
-        self.push(alias);
+    /// Another name of a file. False means its first name was left out.
+    fn link(&mut self, node: &Node) -> io::Result<bool> {
+        let Some(first) = self.primaries.get(&file_id(&node.scan)) else {
+            return Ok(false);
+        };
+        let mut entry = first.clone();
+        entry.kind = EntryType::Hardlink;
+        entry.target = Some(first.path.clone());
+        entry.path = ByteName(node.tree.clone());
+        self.wait(Waiting { entry, cache: None })?;
+        Ok(true)
     }
 
     /// Make sure every chunk is stored or reachable. False means a chunk's
@@ -674,7 +830,7 @@ fn scan_sources(
     scanner: &dyn Scanner,
     warnings: &mut Vec<Warning>,
     reporter: &mut dyn Reporter,
-) -> job::Result<Vec<Node>> {
+) -> job::Result<Nodes> {
     let mut sources = spec.sources.clone();
     sources.sort_by(|a, b| a.tree.cmp(&b.tree));
     sources.dedup();
@@ -693,7 +849,7 @@ fn scan_sources(
             kept.push(source);
         }
     }
-    let mut nodes: Vec<Node> = Vec::new();
+    let mut nodes = Sorter::new();
     let mut found = false;
     let (mut files, mut bytes) = (0, 0);
     let mut last = Instant::now();
@@ -716,8 +872,11 @@ fn scan_sources(
                         files += 1;
                         bytes += scan.stamp.size;
                     }
-                    if !tree.as_os_str().is_empty() {
-                        nodes.push(Node { tree, scan });
+                    if !tree.as_os_str().is_empty()
+                        && let Err(error) = (Node { tree, scan }).write(&mut nodes)
+                    {
+                        stopped = Err(error.into());
+                        return ControlFlow::Break(());
                     }
                 }
                 Item::Error { path, error } => warnings.push(Warning::Unreadable {
@@ -746,10 +905,11 @@ fn scan_sources(
         let above = source.tree.ancestors().zip(source.disk.ancestors()).skip(1);
         for (tree, disk) in above.take_while(|(tree, _)| !tree.as_os_str().is_empty()) {
             let real = disk.canonicalize()?;
-            nodes.push(Node {
+            let node = Node {
                 tree: tree.to_owned(),
                 scan: scan::followed(&real)?,
-            });
+            };
+            node.write(&mut nodes)?;
         }
     }
     reporter.report(Event::Scan { files, bytes })?;
@@ -762,10 +922,7 @@ fn scan_sources(
                 .unwrap_or_default()
         )));
     }
-    // Stable, so of two finds of a directory the source itself comes first.
-    nodes.sort_by(|a, b| a.tree.as_os_str().cmp(b.tree.as_os_str()));
-    nodes.dedup_by(|later, first| later.tree == first.tree);
-    Ok(nodes)
+    Ok(Nodes::new(nodes)?)
 }
 
 /// Back up the sources into a new snapshot.
@@ -811,80 +968,6 @@ pub fn backup<S: Store + Sync>(
         standalone: false,
     })?;
 
-    // Decide per entry what to do before any worker starts.
-    let mut plans = Vec::with_capacity(nodes.len());
-    let mut tasks: Vec<Task> = Vec::new();
-    let mut linked: HashMap<(u64, u64), usize> = HashMap::new();
-    let mut known = HashMap::new();
-    let reading = cache.map(FilesCache::reading).transpose()?;
-    for (i, node) in nodes.iter().enumerate() {
-        let scan = &node.scan;
-        let mut content = None;
-        match scan.kind {
-            ScanKind::File => {
-                if scan.links > 1 {
-                    let id = (scan.stamp.device, scan.stamp.inode);
-                    let first = *linked.entry(id).or_insert(i);
-                    if first != i {
-                        plans.push(Plan::Link(first));
-                        continue;
-                    }
-                }
-                content = Some(Content {
-                    size: scan.stamp.size,
-                    holes: scan.allocated < scan.stamp.size,
-                    special: false,
-                });
-                let hit = match cache {
-                    Some(cache) => cache.check(Path::new("/"), &scan.path, &scan.stamp)?,
-                    None => Change::New,
-                };
-                let (payload, fresh) = match hit {
-                    Change::Unchanged(payload) => (Some(payload), false),
-                    Change::MetadataOnly(payload) => (Some(payload), true),
-                    Change::New | Change::Modified => (None, false),
-                };
-                if let Some(cached) =
-                    payload.and_then(|payload| serde_json::from_slice::<Cached>(&payload).ok())
-                    && reusable(&*index, &cached, &mut known)?
-                {
-                    if !fresh {
-                        plans.push(Plan::Cached(cached));
-                        continue;
-                    }
-                    tasks.push(Task {
-                        path: scan.path.clone(),
-                        content: None,
-                    });
-                    plans.push(Plan::Refresh(tasks.len() - 1, cached));
-                    continue;
-                }
-            }
-            ScanKind::Block { .. } if spec.read_special => {
-                content = Some(Content {
-                    size: u64::MAX,
-                    holes: false,
-                    special: true,
-                });
-            }
-            ScanKind::Socket => {
-                warnings.push(Warning::Skipped {
-                    path: scan.path.clone(),
-                    reason: "a socket has nothing to back up",
-                });
-                plans.push(Plan::Skip);
-                continue;
-            }
-            _ => {}
-        }
-        tasks.push(Task {
-            path: scan.path.clone(),
-            content,
-        });
-        plans.push(Plan::Read(tasks.len() - 1));
-    }
-    drop(reading);
-
     let sealed = Rc::new(RefCell::new(Vec::new()));
     let queue = Rc::clone(&sealed);
     let publish: Publish = Box::new(move |part| {
@@ -910,7 +993,12 @@ pub fn backup<S: Store + Sync>(
         sealed,
         index,
         names: (!spec.numeric_ids).then(Names::default),
-        entries: Vec::with_capacity(nodes.len()),
+        entries: EntryList::new(),
+        waiting: VecDeque::new(),
+        landed: Vec::new(),
+        remembered: Sorter::new(),
+        names_of: &nodes.names,
+        primaries: HashMap::new(),
         publisher: None,
         lanes: 0,
         flights: VecDeque::new(),
@@ -918,47 +1006,31 @@ pub fn backup<S: Store + Sync>(
         listed: HashSet::new(),
         counters: Counters::default(),
         warnings,
-        cacheable: Vec::new(),
     };
 
     reporter.report(Event::Phase(Phase::Compressing))?;
     reporter.report(Event::Totals {
-        entries: Some(nodes.len() as u64),
-        bytes: Some(
-            nodes
-                .iter()
-                .filter(|node| node.scan.kind == ScanKind::File)
-                .map(|node| node.scan.stamp.size)
-                .sum(),
-        ),
+        entries: Some(nodes.count),
+        bytes: Some(nodes.bytes),
     })?;
     let threads = match spec.scan.threads {
         0 => thread::available_parallelism().map_or(4, |n| n.get()),
         n => n,
     };
-    let gate = Gate::new();
-    let threshold = chunking.threshold;
-    let (sender, done) = mpsc::channel();
+    let mut planner = Planner {
+        nodes: unique(nodes.rows.iter()?),
+        held: None,
+        cache,
+        read_special: spec.read_special,
+        threshold: chunking.threshold,
+        firsts: HashSet::new(),
+        known: HashMap::new(),
+        ahead: VecDeque::new(),
+        waiting: 0,
+        started: 0,
+    };
     thread::scope(|scope| {
-        for _ in 0..threads.min(tasks.len()) {
-            let sender = sender.clone();
-            let (gate, tasks, reader) = (&gate, &tasks, reader());
-            scope.spawn(move || {
-                while let Some(i) = gate.claim(tasks, threshold) {
-                    if sender.send((i, reader.read(&tasks[i]))).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        drop(sender);
-        let mut results = Results {
-            done,
-            early: BTreeMap::new(),
-            gate: &gate,
-            tasks: &tasks,
-            threshold,
-        };
+        let mut pool = Pool::new(scope, threads, reader);
         let (publisher, parts) = mpsc::channel::<Sealed>();
         let parts = Arc::new(Mutex::new(parts));
         run.publisher = Some(publisher);
@@ -974,21 +1046,21 @@ pub fn backup<S: Store + Sync>(
                 }
             });
         }
-        let outcome =
-            store(&mut run, &nodes, plans, &mut results, reporter).and_then(|()| Ok(run.finish()?));
+        let outcome = store(&mut run, nodes.count, &mut planner, &mut pool, reporter)
+            .and_then(|()| Ok(run.finish()?));
         // Without these the threads end.
-        gate.stop();
+        drop(pool);
         run.publisher = None;
         outcome
     })?;
     reporter.report(Event::Phase(Phase::FinalizingArchive))?;
     let Run {
-        mut snap,
+        snap,
         index,
         entries,
+        remembered,
         counters,
         warnings,
-        cacheable,
         ..
     } = run;
     if spec.dry_run {
@@ -999,30 +1071,15 @@ pub fn backup<S: Store + Sync>(
         });
     }
 
-    let payloads = cacheable
-        .into_iter()
-        .map(|(i, stamp)| {
-            let entry = &entries[i];
-            let cached = Cached {
-                b3: entry.b3.clone(),
-                size: entry.size,
-                loc: entry.loc.clone(),
-                sparse: entry.sparse.clone(),
-                attributes: Attributes::of(entry),
-            };
-            Ok((entry.path.0.clone(), stamp, serde_json::to_vec(&cached)?))
-        })
-        .collect::<job::Result<Vec<_>>>()?;
-    drop_unused_parts(&mut snap, &entries, index)?;
     check()?;
     reporter.cancelled()?;
-    let snapshot = snap.commit_with_restore_kit(entries)?;
+    let snapshot = snap.commit(entries)?;
     // Only now may the index keep what this run added: the snapshot lists it.
     // The backup is done, and a cache that cannot be written does not undo it.
     // The next backup reads what is missing from the repository.
     let _ = index.committed(&snapshot).and_then(|()| index.commit());
     if let Some(cache) = cache {
-        let _ = remember(cache, spec, &nodes, payloads, started);
+        let _ = remember(cache, spec, &nodes.seen, remembered, started);
     }
     reporter.report(Event::SnapshotCommitted {
         snapshot: snapshot.snapshot_id.as_str().to_owned(),
@@ -1034,27 +1091,133 @@ pub fn backup<S: Store + Sync>(
     })
 }
 
+/// Decides what to do with each entry, a bounded way ahead of the writer.
+struct Planner<'a, I> {
+    nodes: I,
+    /// An entry that had no room yet.
+    held: Option<(Planned, Option<Task>)>,
+    cache: Option<&'a FilesCache>,
+    read_special: bool,
+    threshold: u64,
+    /// Files with several names that came by.
+    firsts: HashSet<FileId>,
+    known: HashMap<String, bool>,
+    ahead: VecDeque<Planned>,
+    /// Bytes of content that are or will be in memory.
+    waiting: u64,
+    started: u64,
+}
+
+impl<I: Iterator<Item = io::Result<Node>>> Planner<'_, I> {
+    fn next(&mut self, index: &dyn DedupIndex, pool: &Pool) -> io::Result<Option<Planned>> {
+        // Many at once, so that one read transaction covers many lookups.
+        if self.ahead.len() <= WINDOW / 2 && self.waiting <= BUDGET / 2 {
+            let reading = self.cache.map(FilesCache::reading).transpose()?;
+            while self.ahead.len() < WINDOW {
+                let next = match self.held.take() {
+                    Some(held) => Some(held),
+                    None => match self.nodes.next().transpose()? {
+                        Some(node) => Some(self.plan(node, index)?),
+                        None => None,
+                    },
+                };
+                let Some((planned, task)) = next else { break };
+                if self.waiting > 0 && self.waiting + planned.cost > BUDGET {
+                    self.held = Some((planned, task));
+                    break;
+                }
+                if let Some(task) = task {
+                    pool.start(self.started, task)?;
+                }
+                self.started += 1;
+                self.waiting += planned.cost;
+                self.ahead.push_back(planned);
+            }
+            drop(reading);
+        }
+        let next = self.ahead.pop_front();
+        if let Some(planned) = &next {
+            self.waiting -= planned.cost;
+        }
+        Ok(next)
+    }
+
+    fn plan(&mut self, node: Node, index: &dyn DedupIndex) -> io::Result<(Planned, Option<Task>)> {
+        let plan = self.decide(&node.scan, index)?;
+        let task = match &plan {
+            Plan::Skip | Plan::Link | Plan::Cached(_) => None,
+            Plan::Read(content) => Some(*content),
+            Plan::Refresh(_) => Some(None),
+        }
+        .map(|content| Task {
+            path: node.scan.path.clone(),
+            content,
+        });
+        let cost = task.as_ref().map_or(0, |task| cost(task, self.threshold));
+        Ok((Planned { node, plan, cost }, task))
+    }
+
+    fn decide(&mut self, scan: &scan::Entry, index: &dyn DedupIndex) -> io::Result<Plan> {
+        match scan.kind {
+            ScanKind::File => {
+                if scan.links > 1 && !self.firsts.insert(file_id(scan)) {
+                    return Ok(Plan::Link);
+                }
+                let hit = match self.cache {
+                    Some(cache) => cache.check(Path::new("/"), &scan.path, &scan.stamp)?,
+                    None => Change::New,
+                };
+                let (payload, fresh) = match hit {
+                    Change::Unchanged(payload) => (Some(payload), false),
+                    Change::MetadataOnly(payload) => (Some(payload), true),
+                    Change::New | Change::Modified => (None, false),
+                };
+                if let Some(cached) =
+                    payload.and_then(|payload| serde_json::from_slice::<Cached>(&payload).ok())
+                    && reusable(index, &cached, &mut self.known)?
+                {
+                    return Ok(if fresh {
+                        Plan::Refresh(cached)
+                    } else {
+                        Plan::Cached(cached)
+                    });
+                }
+                Ok(Plan::Read(Some(Content {
+                    size: scan.stamp.size,
+                    holes: scan.allocated < scan.stamp.size,
+                    special: false,
+                })))
+            }
+            ScanKind::Block { .. } if self.read_special => Ok(Plan::Read(Some(Content {
+                size: u64::MAX,
+                holes: false,
+                special: true,
+            }))),
+            ScanKind::Socket => Ok(Plan::Skip),
+            _ => Ok(Plan::Read(None)),
+        }
+    }
+}
+
 /// The writer's side: take the entries in order and store each one.
-fn store<S: Store>(
+fn store<S: Store, I: Iterator<Item = io::Result<Node>>>(
     run: &mut Run<'_, S>,
-    nodes: &[Node],
-    plans: Vec<Plan>,
-    results: &mut Results<'_>,
+    total: u64,
+    planner: &mut Planner<'_, I>,
+    pool: &mut Pool,
     reporter: &mut dyn Reporter,
 ) -> job::Result<()> {
-    // Where the entry of a node is, for its other names.
-    let mut placed: HashMap<usize, usize> = HashMap::new();
     let mut last = Instant::now();
     let mut reported = 0;
     for warning in &run.warnings {
         reporter.report(event(warning))?;
         reported += 1;
     }
-    let total = nodes.len();
-    for (i, (node, plan)) in nodes.iter().zip(plans).enumerate() {
+    let mut id = 0;
+    while let Some(Planned { node, plan, .. }) = planner.next(&*run.index, pool)? {
+        let node = &node;
         reporter.cancelled()?;
-        let id = i as u64;
-        let before = run.entries.len();
+        let mut stored = true;
         // Files that the cache knows go by too fast to name each one.
         let quiet = matches!(plan, Plan::Cached(_) | Plan::Skip);
         if !quiet {
@@ -1065,7 +1228,7 @@ fn store<S: Store>(
             })?;
         }
         let skipped = matches!(plan, Plan::Skip);
-        let mut fresh = |task| match results.take(task) {
+        let mut fresh = || match pool.take(id) {
             Ok(Done {
                 content,
                 attributes,
@@ -1080,23 +1243,33 @@ fn store<S: Store>(
             }
         };
         match plan {
-            Plan::Skip => {}
-            Plan::Link(first) => match placed.get(&first) {
-                Some(&primary) => run.link(node.tree.clone(), primary),
-                None => run.warnings.push(Warning::Unreadable {
+            Plan::Skip => {
+                stored = false;
+                run.warnings.push(Warning::Skipped {
                     path: node.scan.path.clone(),
-                    error: "its other name could not be read".into(),
-                }),
-            },
+                    reason: "a socket has nothing to back up",
+                });
+            }
+            Plan::Link => {
+                stored = run.link(node)?;
+                if !stored {
+                    run.warnings.push(Warning::Unreadable {
+                        path: node.scan.path.clone(),
+                        error: "its other name could not be read".into(),
+                    });
+                }
+            }
             Plan::Cached(cached) => run.cached(node, cached, None)?,
-            Plan::Refresh(task, cached) => {
-                if let Some((_, attributes, notes)) = fresh(task)? {
+            Plan::Refresh(cached) => match fresh()? {
+                Some((_, attributes, notes)) => {
                     run.notes(node, notes);
                     run.cached(node, cached, Some(attributes))?;
                 }
-            }
-            Plan::Read(task) => {
-                if let Some((content, attributes, notes)) = fresh(task)? {
+                None => stored = false,
+            },
+            Plan::Read(content) => {
+                stored = false;
+                if let Some((hashed, attributes, notes)) = fresh()? {
                     run.notes(node, notes);
                     let kind = match node.scan.kind {
                         ScanKind::Directory => Some(Kind::Directory),
@@ -1115,20 +1288,20 @@ fn store<S: Store>(
                         },
                         ScanKind::File | ScanKind::Socket => None,
                     };
-                    match (content, results.tasks[task].content, kind) {
+                    match (hashed, content, kind) {
                         (Some(hashed), Some(content), _) => {
-                            run.file(node, content, hashed, attributes, true)?;
+                            stored = run.file(node, content, hashed, attributes, true)?;
                         }
-                        (_, _, Some(kind)) => run.special(node, kind, attributes)?,
+                        (_, _, Some(kind)) => {
+                            run.special(node, kind, attributes)?;
+                            stored = true;
+                        }
                         _ => {}
                     }
                 }
             }
         }
-        if run.entries.len() > before {
-            if node.scan.links > 1 {
-                placed.insert(i, before);
-            }
+        if stored {
             run.counters.entries += 1;
             run.counters.files += u64::from(node.scan.kind == ScanKind::File);
         }
@@ -1137,7 +1310,7 @@ fn store<S: Store>(
             reporter.report(event(warning))?;
             reported += 1;
         }
-        let tick = last.elapsed() >= TICK || i + 1 == total;
+        let tick = last.elapsed() >= TICK || id + 1 == total;
         if !quiet || failed || tick {
             reporter.report(Event::EntryFinished {
                 id,
@@ -1158,6 +1331,7 @@ fn store<S: Store>(
                 output: run.counters.new_bytes,
             })?;
         }
+        id += 1;
     }
     Ok(())
 }
@@ -1169,59 +1343,30 @@ fn event(warning: &Warning) -> Event {
     })
 }
 
-/// A file that changed under the reader can leave chunks that nothing uses,
-/// and a snapshot lists only the parts it needs.
-fn drop_unused_parts<S: Store>(
-    snap: &mut SnapshotWriter<'_, S>,
-    entries: &[Entry],
-    index: &dyn DedupIndex,
-) -> io::Result<()> {
-    let mut parts = HashSet::new();
-    let mut seen = HashSet::new();
-    for entry in entries {
-        match &entry.loc {
-            Location::Whole { part, .. } => {
-                if !parts.contains(part) {
-                    parts.insert(part.clone());
-                }
-            }
-            Location::Chunks { chunks } => {
-                for id in chunks {
-                    if seen.insert(id.as_str())
-                        && let Some((part, _)) = index.chunk(id)?
-                    {
-                        parts.insert(part);
-                    }
-                }
-            }
-        }
-    }
-    snap.retain_parts(|part| parts.contains(&part.id));
-    Ok(())
-}
-
 fn remember(
     cache: &FilesCache,
     spec: &BackupSpec,
-    nodes: &[Node],
-    payloads: Vec<(PathBuf, Stamp, Vec<u8>)>,
+    seen: &[u64],
+    remembered: Sorter,
     started: Time,
 ) -> io::Result<()> {
     let root = Path::new("/");
-    let disk: HashMap<&Path, &Path> = nodes
-        .iter()
-        .map(|node| (node.tree.as_path(), node.scan.path.as_path()))
-        .collect();
-    let seen: HashSet<&std::ffi::OsStr> = nodes
-        .iter()
-        .map(|node| node.scan.path.as_os_str())
-        .collect();
+    let remembered = remembered.finish()?;
     cache.batch(|cache| {
         for source in &spec.sources {
-            cache.retain_seen(root, &source.disk, &mut |path| seen.contains(path))?;
+            cache.retain_seen(root, &source.disk, &mut |path| {
+                seen.binary_search(&path_hash(path)).is_ok()
+            })?;
         }
-        for (tree, stamp, payload) in &payloads {
-            cache.record(root, disk[tree.as_path()], stamp, started, payload)?;
+        for row in remembered.iter()? {
+            let (path, row) = row?;
+            let end = row
+                .iter()
+                .position(|&byte| byte == b'\n')
+                .ok_or_else(|| invalid("damaged row in a temporary file"))?;
+            let stamp: Stamp = serde_json::from_slice(&row[..end])?;
+            let path = OsString::from_vec(path);
+            cache.record(root, Path::new(&path), &stamp, started, &row[end + 1..])?;
         }
         Ok(())
     })
