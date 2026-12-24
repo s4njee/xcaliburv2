@@ -54,6 +54,15 @@ pub enum Warning {
         /// The operating system's message.
         reason: String,
     },
+    /// An extended attribute or ACL of a file could not be stored.
+    AttributeNotStored {
+        /// The file.
+        path: PathBuf,
+        /// Which one.
+        name: String,
+        /// Why.
+        reason: String,
+    },
     /// Restoring a file's SELinux context failed. `call` names the operation
     /// as GNU tar reports it, such as `setfileconat`.
     SelinuxWrite {

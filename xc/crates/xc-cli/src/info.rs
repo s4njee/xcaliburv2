@@ -6,7 +6,6 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::IsTerminal;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 use xc_core::Result;
 use xc_core::archive::Format;
@@ -135,10 +134,10 @@ pub fn sealed(archive: &Path, header: &xc_core::envelope::Header, json: bool) ->
         }
         serde_json::to_writer_pretty(
             &mut out,
-            &Sealed {
+            &crate::report::versioned(Sealed {
                 path: archive,
                 envelope,
-            },
+            }),
         )
         .map_err(std::io::Error::from)?;
         writeln!(out)?;
@@ -177,11 +176,7 @@ fn analyse(index: &ArchiveIndex) -> Result<Report> {
     };
     for entry in index.entries() {
         xc_core::check_interrupt()?;
-        let name = if index.format() == Format::Zip {
-            Path::new(&entry.name)
-        } else {
-            Path::new(OsStr::from_bytes(&entry.raw_name))
-        };
+        let name = &*index.path_on_disk(&entry);
         totals.deepest = totals.deepest.max(name.components().count());
         let absolute = name.is_absolute();
         let parent = name.components().any(|part| part == Component::ParentDir);
@@ -280,7 +275,8 @@ pub fn run(archive: &Path, json: bool, display: &progress::Display, no_pager: bo
     }
     crate::pager::automatic(no_pager, |mut out| {
         if json {
-            serde_json::to_writer_pretty(&mut out, &info).map_err(std::io::Error::from)?;
+            serde_json::to_writer_pretty(&mut out, &crate::report::versioned(&info))
+                .map_err(std::io::Error::from)?;
             writeln!(out)?;
         } else {
             let theme = crate::theme::detect(tty);

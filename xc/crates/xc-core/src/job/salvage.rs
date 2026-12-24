@@ -37,6 +37,11 @@ pub(super) fn run(
     } else {
         Selectors::new(&extract.members, &request.selection, matching)?
     };
+    if request.flatten || request.special_permissions != SpecialPermissions::Clear {
+        return Err(Error::invalid_request(
+            "salvage cannot leave out folders or keep special permissions",
+        ));
+    }
     if selectors.by_id() || request.re_root {
         return Err(Error::invalid_request(
             "salvaging can't select members by number or move them to the top",

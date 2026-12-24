@@ -2,6 +2,7 @@
 //! its own, and they are joined into one ordinary stream. The output depends on the level and the
 //! block size, never on the number of threads.
 
+use super::Filter;
 use super::ordered::{Check, Ordered, Work};
 use crate::resources;
 use std::io::{self, Write};
@@ -10,11 +11,14 @@ mod bzip2;
 #[cfg(feature = "experimental-bzip3")]
 mod bzip3;
 mod gzip;
-mod xz;
+pub(crate) mod unbzip2;
+pub(crate) mod xz;
 
 /// Input for one thread.
 pub(super) struct Block {
     data: Vec<u8>,
+    /// The level, for formats whose blocks can each have their own.
+    level: u32,
     /// The end of the block before, for formats that can refer to it.
     before: Vec<u8>,
     last: bool,
@@ -52,8 +56,11 @@ struct Cut {
     threads: usize,
 }
 
-pub(super) struct Writer<W> {
+pub(crate) struct Writer<W> {
     output: W,
+    level: u32,
+    /// For each block, how much it added to the output, and the size of its input.
+    sizes: Vec<(u64, u64)>,
     format: Box<dyn Format>,
     block: usize,
     input: Vec<u8>,
@@ -62,43 +69,130 @@ pub(super) struct Writer<W> {
     work: Ordered<Block, Vec<Packed>>,
 }
 
+fn gzip_cut() -> Cut {
+    Cut {
+        block: gzip::BLOCK,
+        threads: resources::threads_for(1 << 20, 0),
+    }
+}
+
+fn bzip2_cut(level: u32) -> Cut {
+    Cut {
+        block: bzip2::block(level),
+        threads: resources::threads_for(20 << 20, 0),
+    }
+}
+
+#[cfg(feature = "experimental-bzip3")]
+fn bzip3_cut(block: usize) -> Cut {
+    Cut {
+        block,
+        threads: super::bzip3::threads(block),
+    }
+}
+
+/// The size of a block of an archive, and how many threads work on them.
+pub(crate) fn shape(filter: Filter, level: Option<u32>) -> (usize, usize) {
+    let cut = match filter {
+        Filter::Gzip => gzip_cut(),
+        Filter::Bzip2 => bzip2_cut(level.unwrap_or(6).max(1)),
+        Filter::Xz => xz::cut(level.unwrap_or(6)),
+        #[cfg(feature = "experimental-bzip3")]
+        Filter::Bzip3 => bzip3_cut((level.unwrap_or(16) as usize) << 20),
+        #[cfg(not(feature = "experimental-bzip3"))]
+        Filter::Bzip3 => return (1 << 20, 1),
+        Filter::Zstd => {
+            let plan = resources::zstd_plan(level.unwrap_or(3));
+            return (plan.frame_size, plan.threads);
+        }
+        Filter::None => return (1 << 20, 1),
+    };
+    (cut.block, cut.threads)
+}
+
+/// Like [`shape`] for zstd and xz, with blocks of `size` bytes if given, whatever memory they need.
+pub(crate) fn framed(filter: Filter, level: Option<u32>, size: Option<usize>) -> (usize, usize) {
+    let Some(size) = size else {
+        return shape(filter, level);
+    };
+    let threads = match filter {
+        Filter::Zstd => {
+            let limits = resources::Resources {
+                frames: resources::Frames::Size(size),
+                ..resources::get()
+            };
+            let plan = resources::plan(level.unwrap_or(3), limits, resources::detect());
+            // With frames of this size not even one thread fits.
+            if plan.frame_size < size {
+                1
+            } else {
+                plan.threads
+            }
+        }
+        Filter::Xz => xz::threads(level.unwrap_or(6), size),
+        _ => 1,
+    };
+    (size, threads)
+}
+
 impl<W: Write> Writer<W> {
     pub(super) fn gzip(output: W, level: u32) -> Self {
-        let cut = Cut {
-            block: gzip::BLOCK,
-            threads: resources::threads_for(1 << 20, 0),
-        };
-        Self::new(output, gzip::Gzip::new(level), cut, move || {
+        Self::new(output, gzip::Gzip::new(level), gzip_cut(), move || {
             Ok(gzip::pack(level))
         })
     }
 
     pub(super) fn bzip2(output: W, level: u32) -> Self {
-        let cut = Cut {
-            block: bzip2::block(level),
-            threads: resources::threads_for(20 << 20, 0),
-        };
-        Self::new(output, bzip2::Bzip2::new(level), cut, move || {
-            Ok(bzip2::pack(level))
-        })
+        Self::new(
+            output,
+            bzip2::Bzip2::new(level),
+            bzip2_cut(level),
+            move || Ok(bzip2::pack(level)),
+        )
     }
 
     pub(super) fn xz(output: W, level: u32) -> Self {
-        Self::new(output, xz::Xz::default(), xz::cut(level), move || {
-            Ok(xz::pack(level))
-        })
+        let mut writer = Self::new(output, xz::Xz::default(), xz::cut(level), move || {
+            Ok(xz::pack())
+        });
+        writer.level = level;
+        writer
+    }
+
+    /// An xz stream whose blocks have `size` bytes of input, or the level's usual size.
+    pub(crate) fn xz_blocks(output: W, level: u32, size: Option<usize>, threads: usize) -> Self {
+        let mut writer = Self::xz(output, level).at_most(Some(threads));
+        writer.block = size.unwrap_or(writer.block);
+        writer
+    }
+
+    /// The level of the blocks that start from now on, and of the one that is filling.
+    pub(crate) fn set_level(&mut self, level: u32) {
+        self.level = level;
+    }
+
+    /// End the block that is filling, unless it is empty.
+    pub(crate) fn end_block(&mut self) -> io::Result<()> {
+        if self.input.is_empty() {
+            return Ok(());
+        }
+        self.cut(false)
+    }
+
+    /// How much each block so far added to the output, and the size of its input.
+    pub(crate) fn sizes(&self) -> &[(u64, u64)] {
+        &self.sizes
     }
 
     #[cfg(feature = "experimental-bzip3")]
     pub(super) fn bzip3(output: W, block_mib: u32) -> Self {
         let block = (block_mib as usize) << 20;
-        let cut = Cut {
-            block,
-            threads: super::bzip3::threads(block),
-        };
-        Self::new(output, bzip3::Bzip3::new(block), cut, move || {
-            bzip3::pack(block)
-        })
+        Self::new(
+            output,
+            bzip3::Bzip3::new(block),
+            bzip3_cut(block),
+            move || bzip3::pack(block),
+        )
     }
 
     fn new(
@@ -109,6 +203,8 @@ impl<W: Write> Writer<W> {
     ) -> Self {
         Self {
             output,
+            level: 0,
+            sizes: Vec::new(),
             format: Box::new(format),
             block: cut.block,
             input: Vec::new(),
@@ -128,8 +224,10 @@ impl<W: Write> Writer<W> {
 
     fn put(&mut self, blocks: Vec<Packed>) -> io::Result<()> {
         for packed in blocks {
+            let input = packed.input as u64;
             let bytes = self.format.join(packed)?;
             self.output.write_all(&bytes)?;
+            self.sizes.push((bytes.len() as u64, input));
         }
         Ok(())
     }
@@ -146,6 +244,7 @@ impl<W: Write> Writer<W> {
         let block = Block {
             before: std::mem::replace(&mut self.before, next),
             data,
+            level: self.level,
             last,
         };
         while self.work.is_full()
@@ -160,7 +259,12 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    pub(super) fn finish(mut self) -> io::Result<W> {
+    pub(super) fn finish(self) -> io::Result<W> {
+        self.finish_sized().map(|(output, _)| output)
+    }
+
+    /// Finish, and return the sizes of all blocks too.
+    pub(crate) fn finish_sized(mut self) -> io::Result<(W, Vec<(u64, u64)>)> {
         // A full block waits for more, so only an empty input has nothing left here.
         if !self.input.is_empty() || self.format.needs_block() {
             self.cut(true)?;
@@ -173,7 +277,7 @@ impl<W: Write> Writer<W> {
         }
         let bytes = self.format.end()?;
         self.output.write_all(&bytes)?;
-        Ok(self.output)
+        Ok((self.output, self.sizes))
     }
 }
 

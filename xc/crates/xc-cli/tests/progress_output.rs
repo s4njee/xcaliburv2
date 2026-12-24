@@ -1,6 +1,8 @@
 use std::fs;
+use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 const XC: &str = env!("CARGO_BIN_EXE_xc");
 const PAYLOAD: &[u8] = b"data with an independently checked output\n";
@@ -286,7 +288,8 @@ fn plain_dumb_and_ci_progress_use_complete_lines_without_redraws() {
         log.contains("::group::xc verbose output\nCreating source/0\n::endgroup::\n"),
         "{log}"
     );
-    assert!(grouped.stdout.starts_with(b"source/0"));
+    let archive = String::from_utf8_lossy(&grouped.stdout);
+    assert!(archive.contains("source/0") && !archive.contains("::group::"));
 }
 
 /// `--progress=json`: the suite's events (docs/events.md) on stderr, and stdout unchanged.
@@ -389,6 +392,62 @@ fn json_progress_writes_the_suites_events() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// Whoever reads the events can tell a job that waits from one that is gone, and the last event's
+/// totals are those of the archive (XS-5).
+#[test]
+fn json_progress_goes_on_while_the_archive_waits_to_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("source")).unwrap();
+    for n in 0u32..4 {
+        let data: Vec<u8> = (0..1u32 << 20)
+            .flat_map(|i| (i ^ n).wrapping_mul(2_654_435_761).to_le_bytes())
+            .collect();
+        fs::write(root.join("source").join(n.to_string()), data).unwrap();
+    }
+    for format in ["tar", "tar.gz", "tar.zst"] {
+        let mut child = Command::new(XC)
+            .current_dir(root)
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .args(["create", "-", "--format", format, "--progress=json"])
+            .arg("source")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut archive = child.stdout.take().unwrap();
+        let mut events = child.stderr.take().unwrap();
+        let events = std::thread::spawn(move || {
+            let mut text = String::new();
+            events.read_to_string(&mut text).unwrap();
+            text
+        });
+        // It can't end meanwhile: the archive is larger than any pipe.
+        std::thread::sleep(Duration::from_secs(2));
+        let mut bytes = Vec::new();
+        archive.read_to_end(&mut bytes).unwrap();
+        assert!(child.wait().unwrap().success());
+        let events: Vec<serde_json::Value> = events
+            .join()
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let progress = events.iter().filter(|event| event["type"] == "progress");
+        // Ten are due. A busy machine may be late with some.
+        assert!(progress.count() >= 6, "{format}: {events:?}");
+        let done = events.last().unwrap();
+        assert_eq!(done["type"], "done");
+        assert_eq!(done["exit_code"], 0);
+        assert_eq!(done["output_bytes"], bytes.len(), "{format}");
+        assert_eq!(done["input_bytes"], 16 << 20, "{format}");
+        // The files, not their folder.
+        assert_eq!(done["entries"], 4, "{format}");
+        let items = events.iter().filter(|event| event["type"] == "item");
+        assert_eq!(items.count(), 4, "{format}");
+    }
 }
 
 /// xct's `--progress=json`, its one option beyond GNU tar's: start, progress from the record

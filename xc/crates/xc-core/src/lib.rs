@@ -18,7 +18,8 @@
 //!
 //! The supported API is the modules [`job`], [`questions`],
 //! [`capabilities`], [`browse`], [`worker`], [`progress`], [`cancel`],
-//! [`diagnostics`] and [`error`], with [`archive::Format`] and [`codec::Filter`]. It follows
+//! [`diagnostics`], [`error`] and [`messages`], with [`archive::Format`], and [`codec::Filter`] and the
+//! estimates in [`codec`]. It follows
 //! semantic versioning, and `cargo semver-checks` checks it in CI. Items
 //! hidden from these docs exist for the `xc` and `xct` command lines and may
 //! change in any release. See `docs/api-stability.md`.
@@ -44,25 +45,32 @@ mod interned;
 pub mod job;
 mod limits;
 mod locked;
+#[cfg(target_os = "macos")]
+mod macos_acl;
 mod macos_metadata;
 #[doc(hidden)]
 pub mod manifest;
+pub mod messages;
 #[doc(hidden)]
 pub mod mutation;
 #[cfg(feature = "libarchive")]
 mod native;
 pub mod progress;
 pub mod questions;
+#[doc(hidden)]
+pub mod reproducible;
 pub mod resources;
+pub mod restore;
 #[doc(hidden)]
 pub mod sandbox;
-#[doc(hidden)]
 pub mod stream;
 #[doc(hidden)]
 pub mod tarball;
 #[doc(hidden)]
 pub mod times;
 pub mod worker;
+#[doc(hidden)]
+pub mod zip_comment;
 
 pub use error::{Error, ErrorKind, ErrorReport, Result};
 
@@ -101,6 +109,14 @@ const _: () = {
     // A reader moves to another thread, but is not shared.
     const fn send<T: Send>() {}
     send::<browse::MemberReader>();
+    send::<stream::frame::FramedEncoder<Vec<u8>>>();
+    send::<stream::frame::SeekableDecoder>();
+    send::<stream::tar::TarWriter<Vec<u8>>>();
+    send::<stream::tar::MemberReader<std::fs::File>>();
+    send::<stream::part::PartWriter<'static, stream::part::FilePart>>();
+    send::<stream::part::SpannedReader<std::fs::File>>();
+    send::<stream::walk::Walker<'static>>();
+    send::<restore::Restorer<'static>>();
 };
 
 /// Fail with [`cancel::Cancelled`] if the job running on this thread was
@@ -217,6 +233,24 @@ pub(crate) fn write_output_checked(
     mark: Option<&downloaded::Mark>,
     write: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<()> {
+    write_output_verified(sink, &mut approve, source, mark, write, |_| Ok(()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Called once with the next output, before it is checked.
+    static STAGED_FAULT: std::cell::Cell<Option<fn(&File)>> = const { std::cell::Cell::new(None) };
+}
+
+/// `check` gets a named output when all is written, and before it has its name.
+pub(crate) fn write_output_verified(
+    sink: Sink<'_>,
+    mut approve: impl FnMut(&Path) -> Result<bool>,
+    source: Option<&fs::Metadata>,
+    mark: Option<&downloaded::Mark>,
+    write: impl FnOnce(&mut dyn Write) -> Result<()>,
+    check: impl FnOnce(&File) -> Result<()>,
+) -> Result<()> {
     let dest = match sink {
         Sink::Stream { writer, .. } => {
             write(&mut *writer)?;
@@ -237,6 +271,11 @@ pub(crate) fn write_output_checked(
     write(tmp.as_file_mut())?;
     tmp.as_file_mut().flush()?;
     check_interrupt()?;
+    #[cfg(test)]
+    if let Some(fault) = STAGED_FAULT.take() {
+        fault(tmp.as_file());
+    }
+    check(tmp.as_file())?;
     let replace = approve(dest)?;
     check_interrupt()?;
     let persisted = if replace {

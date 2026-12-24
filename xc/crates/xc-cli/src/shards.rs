@@ -67,7 +67,7 @@ pub(crate) struct Options<'a> {
     pub limit: u64,
     pub format: Format,
     pub level: Option<u32>,
-    pub epoch: Option<filetime::FileTime>,
+    pub headers: crate::release::Headers,
     pub verify: bool,
     pub checksum: bool,
     pub manifest: Option<xc_core::manifest::MemberOptions<'a>>,
@@ -155,7 +155,7 @@ pub fn write(
                     options.level,
                     members,
                     progress,
-                    options.epoch,
+                    options.headers,
                     member_options,
                 )
                 .map(Some);
@@ -166,7 +166,7 @@ pub fn write(
                 options.level,
                 members,
                 progress,
-                options.epoch,
+                options.headers,
                 None,
             )?;
             Ok(None)

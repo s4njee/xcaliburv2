@@ -10,13 +10,13 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 /// Asks whether to go on. Long work calls it every few tens of milliseconds.
-pub(super) type Check<'a> = &'a mut dyn FnMut() -> io::Result<()>;
+pub(crate) type Check<'a> = &'a mut dyn FnMut() -> io::Result<()>;
 /// What one thread does with each piece, with the state that it keeps.
-pub(super) type Work<I, O> = Box<dyn FnMut(I, Check<'_>) -> io::Result<O> + Send>;
+pub(crate) type Work<I, O> = Box<dyn FnMut(I, Check<'_>) -> io::Result<O> + Send>;
 type Make<I, O> = Box<dyn Fn() -> io::Result<Work<I, O>> + Send>;
 
 /// Runs work on up to a number of threads, which start when there are two pieces to work on.
-pub(super) struct Ordered<I, O> {
+pub(crate) struct Ordered<I, O> {
     make: Make<I, O>,
     threads: usize,
     here: Option<Work<I, O>>,
@@ -37,7 +37,7 @@ struct Pool<I, O> {
 }
 
 impl<I: Send + 'static, O: Send + 'static> Ordered<I, O> {
-    pub(super) fn new(
+    pub(crate) fn new(
         threads: usize,
         make: impl Fn() -> io::Result<Work<I, O>> + Send + 'static,
     ) -> Self {
@@ -52,17 +52,17 @@ impl<I: Send + 'static, O: Send + 'static> Ordered<I, O> {
         }
     }
 
-    pub(super) fn limit_threads(&mut self, threads: usize) {
+    pub(crate) fn limit_threads(&mut self, threads: usize) {
         self.threads = self.threads.min(threads);
     }
 
-    pub(super) fn given(&self) -> u64 {
+    pub(crate) fn given(&self) -> u64 {
         self.given
     }
 
     /// Whether results should be taken before more is given: every thread is busy, and two pieces
     /// are ready for the next free one. This bounds the memory in use.
-    pub(super) fn is_full(&self) -> bool {
+    pub(crate) fn is_full(&self) -> bool {
         let limit = if self.pool.is_some() {
             self.threads as u64 + 2
         } else {
@@ -72,7 +72,7 @@ impl<I: Send + 'static, O: Send + 'static> Ordered<I, O> {
     }
 
     /// Work on `input`: here if there is one thread, or if it is the first piece and the `last`.
-    pub(super) fn give(&mut self, input: I, last: bool) -> io::Result<()> {
+    pub(crate) fn give(&mut self, input: I, last: bool) -> io::Result<()> {
         let number = self.given;
         if self.pool.is_none() && (self.threads <= 1 || (last && number == 0)) {
             if self.here.is_none() {
@@ -96,7 +96,7 @@ impl<I: Send + 'static, O: Send + 'static> Ordered<I, O> {
     }
 
     /// The next result, in the order of the pieces, if it is there.
-    pub(super) fn ready(&mut self) -> Option<io::Result<O>> {
+    pub(crate) fn ready(&mut self) -> Option<io::Result<O>> {
         if let Some(pool) = &self.pool {
             self.waiting.extend(pool.done.try_iter());
         }
@@ -106,7 +106,7 @@ impl<I: Send + 'static, O: Send + 'static> Ordered<I, O> {
     }
 
     /// Wait for the next result. `None` when every result is taken.
-    pub(super) fn next(&mut self) -> io::Result<Option<O>> {
+    pub(crate) fn next(&mut self) -> io::Result<Option<O>> {
         if self.taken == self.given {
             return Ok(None);
         }

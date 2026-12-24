@@ -35,7 +35,8 @@ A slash stays literal. A reader rejects duplicate keys and noncanonical records.
 | `archive` | An object containing `bytes` and `digests` |
 | `extensions` | An optional object of nonessential data. Omit it when empty. |
 
-Algorithms are `blake3` (256-bit), `sha256`, `sha3-256`, and `sha512`. Each digest
+Algorithms are `blake3` (256-bit), `blake3-keyed` (see
+[Manifests inside age](#manifests-inside-age)), `sha256`, `sha3-256`, and `sha512`. Each digest
 map uses the header's complete algorithm set and lowercase hexadecimal values.
 Use 64 digits for 256-bit digests and 128 for SHA-512.
 
@@ -72,7 +73,23 @@ shard. Other unencrypted creation formats use sidecars covering the complete
 archive. Encrypted ZIP sidecars describe the ciphertext and contain no member
 records.
 
-## Selecting hashes
+## Manifests inside age
+
+The sidecar of an age file has the format `"age"`, empty `settings` and no member
+records. Its `archive` describes the encrypted file as it is, ASCII armour included.
+
+The plaintext of a `.tar.zst.age` can hold an embedded manifest as described above.
+By default its only algorithm is `blake3-keyed`, for the archive and the members:
+BLAKE3 in keyed mode. The key is BLAKE3's `derive_key` with the context string
+`xcalibur.xc 2026-12-24 manifest digests of members inside age` and the 16-byte file
+key of the age file as key material. No other algorithm may stand beside it. A file
+key that changes gives every digest another value of the same length. `xc create
+--plain-hashes` records ordinary digests instead.
+
+Padding may follow the manifest frame: skippable frames with the magic `0x184D2A5C`
+whose content is all zeros. The terminal seek table lists each with zero decompressed
+bytes. A verifier checks the zeros, because no digest covers them.
+
 
 New manifests use BLAKE3 by default. `--hash` on `xc create` enables the
 manifest and selects its complete hash set. Use a comma-separated list or

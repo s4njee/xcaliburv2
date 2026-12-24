@@ -1,6 +1,7 @@
 //! Encryption keys. Each is an age identity file, which `age -i` reads too, with its public half
 //! beside it as a recipients file for `age -R`.
 
+use super::protection::Guard;
 use super::{KeyFiles, Kind, paper, protection, store};
 use age::secrecy::{ExposeSecret, SecretString};
 use std::fs::File;
@@ -14,11 +15,7 @@ use zeroize::Zeroizing;
 const LIMIT: u64 = 1 << 20;
 
 /// Make and store a key called `files`' name. `secret` is the identity as age writes it.
-pub(super) fn create(
-    files: &KeyFiles,
-    secret: &str,
-    password: Option<SecretString>,
-) -> Result<Recipient> {
+pub(super) fn create(files: &KeyFiles, secret: &str, guard: Option<Guard>) -> Result<Recipient> {
     let recipient = envelope::identity_recipient(secret)?;
     // What age-keygen writes, without the date.
     let plain = Zeroizing::new(format!(
@@ -27,7 +24,7 @@ pub(super) fn create(
         secret.trim()
     ));
     let public = format!("# xc encryption key {}\n{}\n", files.name(), recipient.text);
-    files.publish(plain.as_bytes(), public.as_bytes(), password)?;
+    files.publish(plain.as_bytes(), public.as_bytes(), guard)?;
     Ok(recipient)
 }
 
@@ -110,6 +107,12 @@ impl LockedKey for Key {
             Source::File(bytes) => bytes,
         };
         let plain = if !protection::sealed(bytes) {
+            unlock(None)?
+        } else if matches!(self.source, Source::Managed(_)) && protection::needs_plugin(bytes) {
+            // It may want a touch or a PIN, so keys that need nobody come first.
+            if !ask {
+                return Ok(None);
+            }
             unlock(None)?
         } else if ask {
             if self.passphrase.is_some() {

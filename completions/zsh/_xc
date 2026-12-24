@@ -17,6 +17,7 @@ _xc() {
     _arguments "${_arguments_options[@]}" : \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -62,6 +63,7 @@ zip\:""
 7z\:""
 rar\:""))' \
 '--level=[Override the format'\''s default compression level. See xc help levels]:LEVEL:_default' \
+'--frame-size=[Cut a .tar.zst into parts of SIZE that are compressed by themselves (default\: 16M to 64M, by level)]:SIZE:_default' \
 '(--no-manifest --split-size --encrypt)--sign=[Sign the manifest with a managed key name or key file prefix. Implies --manifest]:KEY:_files' \
 '--sign-also=[Also sign with the selected algorithm]:ALGORITHM:(slh-dsa)' \
 '*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \
@@ -69,6 +71,7 @@ rar\:""))' \
 '-C+[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
 '--directory=[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
 '(--git)*--as=[Add SRC under the name DST. Repeat for more inputs. The last = separates the two]:SRC=DST:_default' \
+'(--git)--files-from=[Also add the names in this file, one on each line. Use - to read them from standard input]:FILE:_files' \
 '--prefix=[Prepend this relative path to member names]:PATH:_files' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
@@ -78,8 +81,8 @@ zipcrypto\:""
 age\:"The whole archive inside an age file, as a name ending in .age chooses"))' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*-r+[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
-'*--recipient=[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*-r+[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*--recipient=[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
 '*-R+[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
 '*--recipients-file=[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
 '--work-factor=[For a passphrase, scrypt'\''s work factor\: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine]:N:_default' \
@@ -93,7 +96,12 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
+'(--level)--fast[Compress quickly, for a larger result]' \
+'(--level)--balanced[Compress well in reasonable time]' \
+'(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '--overwrite[Replace an existing archive after creation succeeds]' \
+'(--frame-size)--no-seekable[Write a .tar.zst as one stream, which reads a single file only by decoding all before it]' \
 '--dry-run[Show what would go into the archive, without writing anything]' \
 '--verify[Read back and verify every member before publishing the new archive]' \
 '--no-verify[Don'\''t verify, even when create.verify is set]' \
@@ -101,17 +109,26 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--manifest[Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3]' \
 '(--hash --outboard)--no-manifest[Skip manifest creation, even when create.manifest is set]' \
 '--outboard[Record BLAKE3 range proofs for members larger than 64 MiB]' \
+'--plain-hashes[For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn'\''t tell someone without the files which known files they are]' \
 '--keep-mac-metadata[Include .DS_Store when creating a ZIP]' \
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
 '--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
+'--no-xattrs[Leave extended attributes and ACLs out of a tar]' \
+'-0[The names in --files-from end with a NUL byte instead of a line break]' \
+'--null[The names in --files-from end with a NUL byte instead of a line break]' \
+'(--git)--no-recursion[Add folders without what is in them]' \
 '--absolute-names[Store absolute inputs under their whole path, without the leading /]' \
 '--exclude-vcs[Leave out the files and folders of version control systems, such as .git]' \
 '(--git)--gitignore[Leave out what the .gitignore files in and above the inputs say]' \
 '--no-xcignore[Do not read .xcignore files]' \
 '--git[Archive tracked working-tree files, ignoring untracked files]' \
 '--weak-ok[Accept a new passphrase or password that is easy to guess]' \
+'--classic-ok[Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise]' \
 '--armor[Write the age file as text, for mail and paste. For archives up to 16 MiB]' \
-'--classic-ok[Do not warn that X25519 recipients are open to a future quantum computer]' \
+'--pad[Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false]' \
+'--no-pad[Do not pad the archive]' \
+'--json[Write what was done as one JSON document on stdout. See docs/json.md]' \
+'--jsonl[Write a JSON line for each entry and warning, and one for the whole at the end]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -145,6 +162,7 @@ zip\:""
 7z\:""
 rar\:""))' \
 '--level=[Override the format'\''s default compression level. See xc help levels]:LEVEL:_default' \
+'--frame-size=[Cut a .tar.zst into parts of SIZE that are compressed by themselves (default\: 16M to 64M, by level)]:SIZE:_default' \
 '(--no-manifest --split-size --encrypt)--sign=[Sign the manifest with a managed key name or key file prefix. Implies --manifest]:KEY:_files' \
 '--sign-also=[Also sign with the selected algorithm]:ALGORITHM:(slh-dsa)' \
 '*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \
@@ -152,6 +170,7 @@ rar\:""))' \
 '-C+[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
 '--directory=[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
 '(--git)*--as=[Add SRC under the name DST. Repeat for more inputs. The last = separates the two]:SRC=DST:_default' \
+'(--git)--files-from=[Also add the names in this file, one on each line. Use - to read them from standard input]:FILE:_files' \
 '--prefix=[Prepend this relative path to member names]:PATH:_files' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
@@ -161,8 +180,8 @@ zipcrypto\:""
 age\:"The whole archive inside an age file, as a name ending in .age chooses"))' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*-r+[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
-'*--recipient=[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*-r+[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*--recipient=[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
 '*-R+[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
 '*--recipients-file=[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
 '--work-factor=[For a passphrase, scrypt'\''s work factor\: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine]:N:_default' \
@@ -176,7 +195,12 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
+'(--level)--fast[Compress quickly, for a larger result]' \
+'(--level)--balanced[Compress well in reasonable time]' \
+'(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '--overwrite[Replace an existing archive after creation succeeds]' \
+'(--frame-size)--no-seekable[Write a .tar.zst as one stream, which reads a single file only by decoding all before it]' \
 '--dry-run[Show what would go into the archive, without writing anything]' \
 '--verify[Read back and verify every member before publishing the new archive]' \
 '--no-verify[Don'\''t verify, even when create.verify is set]' \
@@ -184,17 +208,26 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--manifest[Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3]' \
 '(--hash --outboard)--no-manifest[Skip manifest creation, even when create.manifest is set]' \
 '--outboard[Record BLAKE3 range proofs for members larger than 64 MiB]' \
+'--plain-hashes[For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn'\''t tell someone without the files which known files they are]' \
 '--keep-mac-metadata[Include .DS_Store when creating a ZIP]' \
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
 '--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
+'--no-xattrs[Leave extended attributes and ACLs out of a tar]' \
+'-0[The names in --files-from end with a NUL byte instead of a line break]' \
+'--null[The names in --files-from end with a NUL byte instead of a line break]' \
+'(--git)--no-recursion[Add folders without what is in them]' \
 '--absolute-names[Store absolute inputs under their whole path, without the leading /]' \
 '--exclude-vcs[Leave out the files and folders of version control systems, such as .git]' \
 '(--git)--gitignore[Leave out what the .gitignore files in and above the inputs say]' \
 '--no-xcignore[Do not read .xcignore files]' \
 '--git[Archive tracked working-tree files, ignoring untracked files]' \
 '--weak-ok[Accept a new passphrase or password that is easy to guess]' \
+'--classic-ok[Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise]' \
 '--armor[Write the age file as text, for mail and paste. For archives up to 16 MiB]' \
-'--classic-ok[Do not warn that X25519 recipients are open to a future quantum computer]' \
+'--pad[Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false]' \
+'--no-pad[Do not pad the archive]' \
+'--json[Write what was done as one JSON document on stdout. See docs/json.md]' \
+'--jsonl[Write a JSON line for each entry and warning, and one for the whole at the end]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -211,6 +244,10 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '--tree=[Compare a restored directory with the supplied manifest]:DIRECTORY:_files' \
 '--key=[Require the manifest signatures using a trusted key name, public key file, or key prefix]:KEY:_files' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -218,6 +255,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '(--tree)--members[Also read and compare every archived member against the manifest]' \
 '--content-only[Compare paths and contents while ignoring ownership, modes, times, and hardlink identity]' \
 '--json[Write one versioned verification report on stdout]' \
@@ -245,6 +283,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -260,6 +299,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -281,10 +321,12 @@ _arguments "${_arguments_options[@]}" : \
             (new)
 _arguments "${_arguments_options[@]}" : \
 '--sign-also=[Also generate an SLH-DSA key for optional hash-based signatures]:ALGORITHM:(slh-dsa)' \
+'(--protect --password-file --password-fd)--plugin=[Encrypt the private key to a hardware key\: FILE is the identity file that its age plugin makes, such as age-plugin-yubikey]:FILE:_files' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--sign[Generate independent Ed25519 and ML-DSA-65 signing keys instead of an encryption key]' \
 '(--sign)--classic[Make an X25519 encryption key, for people whose age is older than 1.3. A future quantum computer could open what is encrypted to it]' \
 '--protect[Encrypt the private key with an age passphrase]' \
@@ -305,6 +347,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--sign[List signing keys only]' \
 '--json[Print public key information as JSON]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -321,6 +364,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--sign[Show the signing public key]' \
 '--json[Print the key'\''s public information as JSON]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -340,6 +384,7 @@ _arguments "${_arguments_options[@]}" : \
 '--fingerprint=[Save only if this is the fingerprint, as the keys'\'' owner reads it out]:FINGERPRINT:_default' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--replace[Overwrite the recipients saved under this name]' \
 '--json[Print the saved recipients as JSON]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -358,6 +403,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -373,6 +419,7 @@ _arguments "${_arguments_options[@]}" : \
 '--for=[Limit this trust entry to archive basenames matching this glob]:PATTERN:_default' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -387,10 +434,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (protect)
 _arguments "${_arguments_options[@]}" : \
+'(--keyring)--plugin=[Encrypt the key to a hardware key instead of a passphrase\: FILE is the identity file that its age plugin makes, such as age-plugin-yubikey. Who loses the hardware loses the key, so print it first, with xc key export --paper]:FILE:_files' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--sign[Protect a signing key instead of an encryption key]' \
 '--keyring[Remember the passphrase in the system keyring]' \
 '--weak-ok[Accept a new passphrase or password that is easy to guess]' \
@@ -411,6 +460,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--sign[Export a signing key instead of an encryption key]' \
 '--paper[Write a printable backup with checksums and a QR code]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -427,10 +477,12 @@ _arguments "${_arguments_options[@]}" : \
 (import)
 _arguments "${_arguments_options[@]}" : \
 '--input=[Read the backup from a file. The default is stdin]:FILE:_files' \
+'(--protect --password-file --password-fd)--plugin=[Encrypt the recovered private key to a hardware key\: FILE is the identity file that its age plugin makes]:FILE:_files' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--sign[Import only a signing key. Without it, the backup says which kind it holds]' \
 '--paper[Parse a printable backup and verify its line checksums]' \
 '--protect[Encrypt the recovered private key with an age passphrase]' \
@@ -451,10 +503,53 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(rekey)
+_arguments "${_arguments_options[@]}" : \
+'*--remove=[Take away the key NAME, or the one in FILE. An age header does not say whose it is, so this needs the private key. Without it, give everyone who may stay with -r]:NAME|FILE:_files' \
+'*-r+[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*--recipient=[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*-R+[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
+'*--recipients-file=[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
+'--work-factor=[For a passphrase, scrypt'\''s work factor\: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine]:N:_default' \
+'--new-password-file=[Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive]:FILE:_files' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
+'--add[Let the recipients given with -r and -R open the archive too, and keep the others]' \
+'(--header-only --add --remove)--fresh-key[Encrypt the contents again under a new key. This is the default when an archive changes from X25519 to post-quantum recipients]' \
+'--header-only[Change only the header, which is fast. Someone who knew the contents'\'' key still does]' \
+'--recursive[Change every archive under a directory whose name ends as .tar.zst.age or .zip.age does]' \
+'--keep-going[Go on with the next archive after a failure]' \
+'--classic-ok[Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise]' \
+'--weak-ok[Accept a new passphrase or password that is easy to guess]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'*::archives -- Archives to change, or directories with --recursive:_files' \
+&& ret=0
+;;
 (manifest)
 _arguments "${_arguments_options[@]}" : \
 '(--hash --outboard)--export=[Export a verification file for a restored directory]:FORMAT:(b3sum sha256sum mtree)' \
 '*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
@@ -465,8 +560,11 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '(--export --hash --outboard)--dupes[List members with the same contents and the space they waste. Reads the archive'\''s manifest when it has one (a .manifest file, a sidecar or the embedded copy)]' \
+'--inside[For an archive inside age, list what is in it, which takes its key. By default the manifest describes only the encrypted file]' \
 '--outboard[Record BLAKE3 range proofs for members larger than 64 MiB]' \
+'--plain-hashes[For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn'\''t tell someone without the files which known files they are]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -499,6 +597,16 @@ zip\:""
 7z\:""
 rar\:""))' \
 '--level=[Override the output codec'\''s default level]:LEVEL:_default' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
+'*-r+[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*--recipient=[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*-R+[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
+'*--recipients-file=[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
+'--work-factor=[For a passphrase, scrypt'\''s work factor\: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine]:N:_default' \
+'--new-password-file=[Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive]:FILE:_files' \
 '-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
@@ -509,7 +617,18 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
+'(--level)--fast[Compress quickly, for a larger result]' \
+'(--level)--balanced[Compress well in reasonable time]' \
+'(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '--overwrite[Replace an existing output after verification]' \
+'--classic-ok[Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise]' \
+'--armor[Write the age file as text, for mail and paste. For archives up to 16 MiB]' \
+'--pad[Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false]' \
+'--no-pad[Do not pad the archive]' \
+'--weak-ok[Accept a new passphrase or password that is easy to guess]' \
+'--json[Write what was done as one JSON document on stdout. See docs/json.md]' \
+'--jsonl[Write a JSON line for each entry and warning, and one for the whole at the end]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -555,6 +674,10 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
+'(--level)--fast[Compress quickly, for a larger result]' \
+'(--level)--balanced[Compress well in reasonable time]' \
+'(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '--overwrite[Replace an existing output after verification]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -580,6 +703,10 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
+'(--level)--fast[Compress quickly, for a larger result]' \
+'(--level)--balanced[Compress well in reasonable time]' \
+'(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -606,6 +733,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--dry-run[Show what would change without writing an archive]' \
 '-i[Ignore case when matching member names]' \
 '--ignore-case[Ignore case when matching member names]' \
@@ -635,6 +763,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--dry-run[Show what would change without writing an archive]' \
 '-i[Ignore case when matching member names]' \
 '--ignore-case[Ignore case when matching member names]' \
@@ -664,6 +793,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--dry-run[Show what would change without writing an archive]' \
 '-i[Ignore case when matching member names]' \
 '--ignore-case[Ignore case when matching member names]' \
@@ -683,6 +813,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (grep)
 _arguments "${_arguments_options[@]}" : \
 '*--member=[Search only members matching this glob (repeatable)]:GLOB:_default' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -690,6 +821,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '-i[Match without regard to case]' \
 '--ignore-case[Match without regard to case]' \
 '(-c --count)-l[Print only matching member names]' \
@@ -718,7 +850,9 @@ _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
+'(-l --long -h --human-readable --bytes --tree)--format=[Print what a template says of each entry, such as '\''{path}\\t{size}'\'']:TEMPLATE:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
@@ -730,10 +864,12 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '-i[Ignore case when matching names and patterns]' \
 '--ignore-case[Ignore case when matching names and patterns]' \
 '--allow-empty[Do not fail when a name or glob matches nothing]' \
-'(-l --long -h --human-readable --bytes --tree --sort -r --reverse)--json[Write a JSON array containing one index per archive]' \
+'(-l --long -h --human-readable --bytes --tree --sort -r --reverse --format -0 --null)--json[Write a JSON array containing one index per archive]' \
+'(-l --long -h --human-readable --bytes --tree --sort -r --reverse --format -0 --null)--jsonl[Write a JSON line for each entry]' \
 '-l[Show permissions, ownership, sizes, and dates]' \
 '--long[Show permissions, ownership, sizes, and dates]' \
 '(--bytes)-h[Show sizes in binary units (the terminal default)]' \
@@ -742,6 +878,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--tree[Show the archive as an indented directory tree]' \
 '-r[Reverse the listing order]' \
 '--reverse[Reverse the listing order]' \
+'(-l --long -h --human-readable --bytes --tree)-0[End each entry with a NUL byte instead of a line break, for xargs -0. Names are written as they are]' \
+'(-l --long -h --human-readable --bytes --tree)--null[End each entry with a NUL byte instead of a line break, for xargs -0. Names are written as they are]' \
 '--no-pager[Do not page long terminal output]' \
 '--help[Print help]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -751,7 +889,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--strict[Fail if the operation encounters any warnings]' \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 ':archive -- Archive to list. Use - to read a tar stream from stdin:_files' \
-'*::members -- List only these members, with everything below them. With --json, more archives:_files' \
+'*::members -- List only these members, with everything below them. With --json or --jsonl, more archives:_files' \
 && ret=0
 ;;
 (l)
@@ -759,7 +897,9 @@ _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
+'(-l --long -h --human-readable --bytes --tree)--format=[Print what a template says of each entry, such as '\''{path}\\t{size}'\'']:TEMPLATE:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
@@ -771,10 +911,12 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '-i[Ignore case when matching names and patterns]' \
 '--ignore-case[Ignore case when matching names and patterns]' \
 '--allow-empty[Do not fail when a name or glob matches nothing]' \
-'(-l --long -h --human-readable --bytes --tree --sort -r --reverse)--json[Write a JSON array containing one index per archive]' \
+'(-l --long -h --human-readable --bytes --tree --sort -r --reverse --format -0 --null)--json[Write a JSON array containing one index per archive]' \
+'(-l --long -h --human-readable --bytes --tree --sort -r --reverse --format -0 --null)--jsonl[Write a JSON line for each entry]' \
 '-l[Show permissions, ownership, sizes, and dates]' \
 '--long[Show permissions, ownership, sizes, and dates]' \
 '(--bytes)-h[Show sizes in binary units (the terminal default)]' \
@@ -783,6 +925,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--tree[Show the archive as an indented directory tree]' \
 '-r[Reverse the listing order]' \
 '--reverse[Reverse the listing order]' \
+'(-l --long -h --human-readable --bytes --tree)-0[End each entry with a NUL byte instead of a line break, for xargs -0. Names are written as they are]' \
+'(-l --long -h --human-readable --bytes --tree)--null[End each entry with a NUL byte instead of a line break, for xargs -0. Names are written as they are]' \
 '--no-pager[Do not page long terminal output]' \
 '--help[Print help]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -792,7 +936,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--strict[Fail if the operation encounters any warnings]' \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 ':archive -- Archive to list. Use - to read a tar stream from stdin:_files' \
-'*::members -- List only these members, with everything below them. With --json, more archives:_files' \
+'*::members -- List only these members, with everything below them. With --json or --jsonl, more archives:_files' \
 && ret=0
 ;;
 (ls)
@@ -800,7 +944,9 @@ _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
+'(-l --long -h --human-readable --bytes --tree)--format=[Print what a template says of each entry, such as '\''{path}\\t{size}'\'']:TEMPLATE:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
@@ -812,10 +958,12 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '-i[Ignore case when matching names and patterns]' \
 '--ignore-case[Ignore case when matching names and patterns]' \
 '--allow-empty[Do not fail when a name or glob matches nothing]' \
-'(-l --long -h --human-readable --bytes --tree --sort -r --reverse)--json[Write a JSON array containing one index per archive]' \
+'(-l --long -h --human-readable --bytes --tree --sort -r --reverse --format -0 --null)--json[Write a JSON array containing one index per archive]' \
+'(-l --long -h --human-readable --bytes --tree --sort -r --reverse --format -0 --null)--jsonl[Write a JSON line for each entry]' \
 '-l[Show permissions, ownership, sizes, and dates]' \
 '--long[Show permissions, ownership, sizes, and dates]' \
 '(--bytes)-h[Show sizes in binary units (the terminal default)]' \
@@ -824,6 +972,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--tree[Show the archive as an indented directory tree]' \
 '-r[Reverse the listing order]' \
 '--reverse[Reverse the listing order]' \
+'(-l --long -h --human-readable --bytes --tree)-0[End each entry with a NUL byte instead of a line break, for xargs -0. Names are written as they are]' \
+'(-l --long -h --human-readable --bytes --tree)--null[End each entry with a NUL byte instead of a line break, for xargs -0. Names are written as they are]' \
 '--no-pager[Do not page long terminal output]' \
 '--help[Print help]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -833,7 +983,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--strict[Fail if the operation encounters any warnings]' \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 ':archive -- Archive to list. Use - to read a tar stream from stdin:_files' \
-'*::members -- List only these members, with everything below them. With --json, more archives:_files' \
+'*::members -- List only these members, with everything below them. With --json or --jsonl, more archives:_files' \
 && ret=0
 ;;
 (info)
@@ -842,6 +992,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
 '--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -849,6 +1000,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--json[Print archive details as JSON instead of a human-readable report]' \
 '--no-pager[Do not page long terminal output]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -868,6 +1020,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
 '--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -875,6 +1028,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--json[Print archive details as JSON instead of a human-readable report]' \
 '--no-pager[Do not page long terminal output]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -896,6 +1050,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
 '--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -903,6 +1058,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--pager[Page text when stdout is a terminal]' \
 '--force[Allow binary data on the terminal when using --pager]' \
 '--verify[Verify the selected bytes against the archive manifest]' \
@@ -924,6 +1080,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
 '--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -931,6 +1088,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--force[Allow binary data on the terminal]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -948,6 +1106,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '-C+[Extract marked members into this directory (default\: current directory)]:DIR:_files' \
 '--directory=[Extract marked members into this directory (default\: current directory)]:DIR:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -955,6 +1114,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -985,6 +1145,7 @@ backup\:""))' \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--max-ratio=[Stop if the files would be more than N times the archive'\''s size, once past 1 GiB (default 1000; 0 turns it off)]:N:_default' \
 '--max-entries=[Stop past N members (default 1000000; 0 turns it off)]:N:_default' \
 '--max-size=[Stop if the files would pass SIZE, such as 500G (default\: the destination'\''s free space; 0 turns it off)]:SIZE:_default' \
@@ -1000,6 +1161,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '(--skip-identical)--dry-run[Show what would be written, replaced, skipped or refused, without writing anything]' \
 '(-C --directory)--here[Extract into the current directory, the same as -C ]' \
 '--overwrite[Replace existing files when they conflict with archive members]' \
@@ -1008,18 +1170,23 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--rename[Keep both versions, naming the incoming file like a (2).txt]' \
 '--backup[Replace existing files after saving them under a name like a.txt~]' \
 '--skip-identical[Leave byte-for-byte identical files untouched, regardless of policy]' \
+'(--keep-partial --salvage --re-root --rename --backup)--sync[Afterwards, remove what the archive doesn'\''t have from the folders it holds]' \
 '(--dry-run)--keep-partial[After an error or Ctrl-C, keep what was extracted instead of undoing it]' \
 '(--dry-run --re-root --size-hint)--salvage[Extract what can be read of a damaged archive, and name what is lost]' \
 '--keep[Keep an archive given by its URL, in the current folder]' \
 '--no-verify[Skip digest checks against a detached or embedded manifest]' \
 '--no-sandbox[Do not limit what xc can reach while it extracts. See docs/security.md]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
+'--no-xattrs[Don'\''t restore the extended attributes that a tar holds]' \
+'--acls[Restore the access control lists that a tar holds. Linux only]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
 '-i[Ignore case when matching names and patterns]' \
 '--ignore-case[Ignore case when matching names and patterns]' \
 '--allow-empty[Do not fail when a name or glob matches nothing]' \
 '--re-root[Drop the parent of each selected member or subtree]' \
 '(--max-ratio --max-entries --max-size --max-depth)--no-limits[Turn off every limit against archive bombs. Only for archives you trust]' \
+'--json[Write what was done as one JSON document on stdout. See docs/json.md]' \
+'--jsonl[Write a JSON line for each entry and warning, and one for the whole at the end]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -1051,6 +1218,7 @@ backup\:""))' \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--max-ratio=[Stop if the files would be more than N times the archive'\''s size, once past 1 GiB (default 1000; 0 turns it off)]:N:_default' \
 '--max-entries=[Stop past N members (default 1000000; 0 turns it off)]:N:_default' \
 '--max-size=[Stop if the files would pass SIZE, such as 500G (default\: the destination'\''s free space; 0 turns it off)]:SIZE:_default' \
@@ -1066,6 +1234,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '(--skip-identical)--dry-run[Show what would be written, replaced, skipped or refused, without writing anything]' \
 '(-C --directory)--here[Extract into the current directory, the same as -C ]' \
 '--overwrite[Replace existing files when they conflict with archive members]' \
@@ -1074,18 +1243,23 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--rename[Keep both versions, naming the incoming file like a (2).txt]' \
 '--backup[Replace existing files after saving them under a name like a.txt~]' \
 '--skip-identical[Leave byte-for-byte identical files untouched, regardless of policy]' \
+'(--keep-partial --salvage --re-root --rename --backup)--sync[Afterwards, remove what the archive doesn'\''t have from the folders it holds]' \
 '(--dry-run)--keep-partial[After an error or Ctrl-C, keep what was extracted instead of undoing it]' \
 '(--dry-run --re-root --size-hint)--salvage[Extract what can be read of a damaged archive, and name what is lost]' \
 '--keep[Keep an archive given by its URL, in the current folder]' \
 '--no-verify[Skip digest checks against a detached or embedded manifest]' \
 '--no-sandbox[Do not limit what xc can reach while it extracts. See docs/security.md]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
+'--no-xattrs[Don'\''t restore the extended attributes that a tar holds]' \
+'--acls[Restore the access control lists that a tar holds. Linux only]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
 '-i[Ignore case when matching names and patterns]' \
 '--ignore-case[Ignore case when matching names and patterns]' \
 '--allow-empty[Do not fail when a name or glob matches nothing]' \
 '--re-root[Drop the parent of each selected member or subtree]' \
 '(--max-ratio --max-entries --max-size --max-depth)--no-limits[Turn off every limit against archive bombs. Only for archives you trust]' \
+'--json[Write what was done as one JSON document on stdout. See docs/json.md]' \
+'--jsonl[Write a JSON line for each entry and warning, and one for the whole at the end]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -1123,12 +1297,16 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '(--rm)-c[Write to stdout. With several inputs, concatenate the streams in order]' \
 '(--rm)--stdout[Write to stdout. With several inputs, concatenate the streams in order]' \
 '(--rm)-k[Keep the input files (the default)]' \
 '(--rm)--keep[Keep the input files (the default)]' \
 '--rm[Remove each input after verifying its named output]' \
 '--overwrite[Replace an existing output after processing succeeds]' \
+'(--level)--fast[Compress quickly, for a larger result]' \
+'(--level)--balanced[Compress well in reasonable time]' \
+'(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -1151,6 +1329,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '(--rm)-c[Write to stdout. With several inputs, concatenate the streams in order]' \
 '(--rm)--stdout[Write to stdout. With several inputs, concatenate the streams in order]' \
 '(--rm)-k[Keep the input files (the default)]' \
@@ -1173,6 +1352,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
@@ -1184,9 +1364,12 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '-i[Ignore case when matching names and patterns]' \
 '--ignore-case[Ignore case when matching names and patterns]' \
 '--allow-empty[Do not fail when a name or glob matches nothing]' \
+'--json[Write what was done as one JSON document on stdout. See docs/json.md]' \
+'--jsonl[Write a JSON line for each entry and warning, and one for the whole at the end]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -1204,6 +1387,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
@@ -1215,9 +1399,12 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '-i[Ignore case when matching names and patterns]' \
 '--ignore-case[Ignore case when matching names and patterns]' \
 '--allow-empty[Do not fail when a name or glob matches nothing]' \
+'--json[Write what was done as one JSON document on stdout. See docs/json.md]' \
+'--jsonl[Write a JSON line for each entry and warning, and one for the whole at the end]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -1234,6 +1421,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -1248,6 +1436,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '(--path --example)--json[Print the settings as JSON]' \
 '(--example)--path[Print only the configuration file'\''s path]' \
 '--example[Print a configuration file with every setting explained]' \
@@ -1265,6 +1454,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -1273,7 +1463,7 @@ _arguments "${_arguments_options[@]}" : \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-'::topic -- Command or topic to explain. Omit to show top-level help:(create verify sign key manifest convert recompress append add rm mv grep list info cat view browse extract compress decompress test worker config help formats levels presets)' \
+'::topic -- Command or topic to explain. Omit to show top-level help:(create verify sign key rekey manifest convert recompress append add rm mv grep list info cat view browse extract compress decompress test worker config help formats levels presets)' \
 && ret=0
 ;;
         esac
@@ -1289,6 +1479,7 @@ _xc_commands() {
 'verify:Check an archive or restored directory against a manifest' \
 'sign:Sign an archive manifest with Ed25519 and ML-DSA-65' \
 'key:Manage named keys for encryption and signing, and other people'\''s public keys' \
+'rekey:Change who can open an archive that is encrypted with age' \
 'manifest:Generate an archive and member manifest on stdout' \
 'convert:Convert an archive to another writable format' \
 'recompress:Compress an archive again, keeping the original' \
@@ -1461,6 +1652,11 @@ _xc__subcmd__mv_commands() {
 _xc__subcmd__recompress_commands() {
     local commands; commands=()
     _describe -t commands 'xc recompress commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__rekey_commands] )) ||
+_xc__subcmd__rekey_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc rekey commands' commands "$@"
 }
 (( $+functions[_xc__subcmd__rm_commands] )) ||
 _xc__subcmd__rm_commands() {
