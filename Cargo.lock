@@ -14639,6 +14639,7 @@ dependencies = [
  "lzma-sys",
  "memchr",
  "pkg-config",
+ "proptest",
  "rayon",
  "ring",
  "rustix 1.1.6",

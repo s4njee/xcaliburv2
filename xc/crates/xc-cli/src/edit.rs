@@ -198,6 +198,7 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
         replace,
         moved: mapping,
         sources,
+        ..
     } = &changes;
     let added = replace.iter().filter(|path| !paths.contains(*path)).count();
     let summary = format!(

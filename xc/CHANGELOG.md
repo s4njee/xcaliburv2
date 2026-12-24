@@ -29,6 +29,9 @@ These change what existing commands do.
   `xc -c PATH` makes `PATH.tar.zst` from a folder or `PATH.zst` from a file. Anything unclear is refused.
 - **Tab completes paths in an archive**, in bash, zsh and fish: `xc cat backup.tar.zst pro<Tab>`.
 - **`xc grep`** searches on all processors, at about the speed at which the archive is decompressed.
+- A sound 7z is no longer called truncated when one of its files is taken out, or when it is listed and has
+  symlinks. libarchive's reader does so for some file sizes, and xc now reads such an archive another way.
+- `xc rm` of a file that hard links name leaves the links linked to each other. Each became a copy before.
 - `xc list --json` of an archive that cannot be read no longer leaves an array without an end, and the error
   names the file.
 - **`xc catalog`** lists the archives in a folder: date, size, number of files, and who signed them.

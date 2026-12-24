@@ -57,6 +57,7 @@ zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 zstd = { workspace = true, features = ["default"] }
 
 [dev-dependencies]
+proptest.workspace = true
 rustix = { workspace = true, features = ["time"] }
 
 [build-dependencies]
