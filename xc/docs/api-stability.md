@@ -18,6 +18,7 @@ supported:
 | `progress` | `Event`, `Progress`, `Observer`, `channel`, `Meter` |
 | `cancel` | `CancelToken`, `scope`, `check`, `Cancelled` |
 | `diagnostics` | `Warning` and `scope` |
+| `envelope::{Seal, Sealer, Unsealer, Recipient, Identity}` | Files inside age: write them, and read them from the start or at any offset |
 | `error` | `Error`, `ErrorKind`, `ErrorReport`, `Result` |
 | `archive::Format` | Formats, with `from_path`, `detect`, `support` and `check_create` |
 | `codec::Filter` | Compression filters, with `detect`, `from_suffix`, `levels`, `reader` and the checks |

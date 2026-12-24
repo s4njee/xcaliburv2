@@ -14,12 +14,14 @@ mod padding;
 mod payload;
 mod rekey;
 mod scratch;
+mod unsealer;
 
 pub(crate) use padding::zeros;
 pub use padding::{can_pad, pad, padded_size};
 pub use payload::Sealer;
 pub use rekey::{Change, Rekeyed, reseal, rewrap};
 pub(crate) use scratch::Scratch;
+pub use unsealer::{Unsealed, UnsealedFile, Unsealer};
 
 use crate::browse::Source;
 use crate::error::{Error, ErrorKind, Result};
@@ -212,6 +214,15 @@ struct Keys {
     last: Mutex<Option<(Vec<Stanza>, FileKey)>>,
 }
 
+impl Keys {
+    fn new(identities: Vec<Identity>) -> Self {
+        Self {
+            identities,
+            last: Mutex::default(),
+        }
+    }
+}
+
 /// Run `run` with `identities` as the keys that open age archives on this thread.
 pub fn with_identities<T>(identities: Vec<Identity>, run: impl FnOnce() -> T) -> T {
     let _scope = IdentityScope::new(identities);
@@ -225,11 +236,11 @@ pub struct IdentityScope(Option<Arc<Keys>>);
 impl IdentityScope {
     /// Use `identities` on this thread from now on.
     pub fn new(identities: Vec<Identity>) -> Self {
-        let keys = Keys {
-            identities,
-            last: Mutex::default(),
-        };
-        Self(IDENTITIES.with(|slot| slot.replace(Some(Arc::new(keys)))))
+        Self::enter(Arc::new(Keys::new(identities)))
+    }
+
+    fn enter(keys: Arc<Keys>) -> Self {
+        Self(IDENTITIES.with(|slot| slot.replace(Some(keys))))
     }
 }
 

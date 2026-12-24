@@ -207,6 +207,7 @@ jobs:
             tar -xzf "$RUNNER_TEMP/$tool.tar.gz" -C "$RUNNER_TEMP/age" --strip-components=1
           done
           PATH="$RUNNER_TEMP/age:$PATH" cargo test --locked -p xc-cli --test age
+          PATH="$RUNNER_TEMP/age:$PATH" cargo test --locked -p xc-core --test envelope
       - name: Check xc signing key unlock through Secret Service
         if: matrix.project == 'xc'
         env:
