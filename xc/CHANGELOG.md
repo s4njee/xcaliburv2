@@ -11,6 +11,73 @@ These change what existing commands do.
   allows, usually 0644; they were always 0600. An output made from one file (`compress`,
   `decompress`, `convert`, `recompress`) gets no permission that file lacks, except that its owner
   can always read and write it. A replaced file keeps its permissions.
+- **Hardware keys.** `xc key new`, `protect` and `import` take `--plugin FILE` to encrypt a private key to
+  a YubiKey, a TPM or another device with an age plugin. Archives can also go to `age1NAME1…` recipients
+  themselves, with `--classic-ok`, and `--identity` reads a plugin's identity file. See
+  [Hardware keys](docs/encryption.md#hardware-keys).
+- **JSON for scripts.** `create`, `extract`, `test` and `convert` take `--json` for one document that says
+  what was done, and `--jsonl` for a line per entry. `list` has `--jsonl`, `--format '{path}\t{size}'`
+  and `-0`. `--error-format=json` writes the error that ends any command as JSON. Every document has a
+  `schema_version` and a schema; see [JSON for scripts](docs/json.md).
+- **Engine: frames and hashes for other programs.** `xc_core::stream::frame` compresses in independent
+  zstd frames or xz blocks, with a level for each, and `SeekableDecoder` reads from anywhere in the result
+  and decodes only what it touches. `xc_core::stream::tap` hashes what is read or written.
+- **Engine: tars member by member.** `xc_core::stream::tar::TarWriter` writes the tar that `xc create`
+  does, with members from files, readers and memory, PAX records of the caller's own, and a record of where
+  each one is and whether its source changed meanwhile. `MemberReader` reads one from its offset.
+  `xc_core::stream::meta::MemberMeta` describes a member completely and can be serialized.
+- **Engine: restoring files one at a time.** `xc_core::restore::Restorer` puts members below a folder in any
+  order and under any names, with the same protections and conflict policies as extraction. It can also
+  restore owners, exact permissions, setuid bits, labels, pipes and devices, and counts what the system
+  didn't allow. A file that doesn't get its owner doesn't get its setuid or setgid bit.
+- **Engine: the streaming layer is supported.** `stream` and `restore` are part of the stable API, with a
+  guide in `docs/integration.md` and a backup program in small in `examples/mini_backup.rs`. A build with
+  `--no-default-features` has all of it, without libarchive, and its tests run in CI.
+- **Engine: macOS metadata for backups.** `Keep::All` and `RestorePolicy::everything` also keep ACLs, every
+  file flag such as `uchg`, and when a file, folder or link was made, next to Finder tags and resource
+  forks. bsdtar reads and writes the same records. `xc create` and `xc extract` leave these three out.
+- **Engine: pause, and memory for one job.** `CancelToken`, `JobHandle` and `JobControl` have `pause` and
+  `resume`, also for jobs in `xc worker`. `FrameSettings::memory` limits what compression takes, and
+  `resources::scope` sets limits for one thread's work instead of the whole process.
+- **Engine: checking a part.** `xc_core::stream::verify::verify` reads a compressed tar once and reports the
+  frames that don't decode, which bytes of which members that damages, the members it can't find, and a
+  digest of each good one.
+- **Engine: finding files.** `xc_core::stream::walk::Walker` gives what is in a folder in the order of the
+  bytes of its paths. It can leave out by gitignore patterns, ignore files, `CACHEDIR.TAG`, the `nodump`
+  flag, size and filesystem, and says what it left out. What can't be read is an error in its place.
+- **Engine: archives in parts.** `xc_core::stream::part::PartWriter` starts a new part between members at a
+  size, adds members of the caller's own at the end of each, and publishes a part only when it is complete.
+  It can divide a file that is larger than a part: `tar -xM` joins it, and so does `SpannedReader`.
+- **Engine: a reference client.** `examples/reference_client` does what a file manager does with
+  archives, in process or through `xc worker`, and `docs/integration.md` links each section to it.
+- **Engine: message IDs for translation.** `xc_core::messages` lists every error, warning, question,
+  phase and limit with a stable ID, its parameters and English text. See `docs/messages.md`.
+- **Engine: what a file manager asks for.** `ExtractSelected::flatten` extracts files without their
+  folders. `Resolution::Backup` renames the existing file in answer to a conflict.
+  `SpecialPermissions::Ask` asks before a file keeps its setuid or setgid bit. `CreateEncoding::comment`
+  and `Edit::comment` write the comment of a ZIP, and `Member::modified` is in listings.
+- **`xc convert`, `add`, `rm` and `mv`** keep the comment of a ZIP archive that stays a ZIP.
+- **Engine: reproducible archives and a chosen `rar`.** `CreateEncoding::reproducible` makes the archives
+  that `xc create --reproducible` does. `CreateEncoding::rar` and `Convert::rar` name the program that
+  writes RAR archives, and `Build::with_rar` tells its version.
+- **Engine: editing and converting.** `Request::Edit` removes, renames and adds members of tar, ZIP and 7z
+  archives. `Request::Convert` no longer unpacks to disk, and `JobResult::limitations` says what the new
+  archive lacks. `Phase::StagingConversion` is gone.
+- **`xc add`, `rm` and `mv`** refuse an archive with special files, which they dropped without a word,
+  and say why they can't change an encrypted one instead of asking for its password. Other things that
+  writing the archive again loses, such as user names, give a warning.
+- **`xc extract --sync`** removes what the archive doesn't have from the folders that it holds, after
+  everything was extracted. `--dry-run` lists it.
+- **Damaged tar headers** are always reported as damage, with exit status 5. Some were an unknown error.
+- **Extracting twice.** `xc extract --skip-identical` also leaves links alone that are as in the archive.
+  They were a conflict before.
+- **ZIP, 7z and RAR from a pipe.** `xc extract - -C DIR`, `list -` and `test -` now read them, through
+  a temporary copy. They refused before. The result is the same as from a file.
+- **More of each file is kept.** The tars that `xc create`, `append` and `add` write have times to the
+  nanosecond, holes in files, extended attributes and ACLs, as `xct` could store. `xc extract` restores
+  them, ACLs only with `--acls`. `--no-xattrs` leaves attributes out, in either command. Where a file
+  was downloaded from is not stored. `convert`, `add`, `rm` and `mv` keep what an archive has. These
+  tars have PAX headers, which every current tar program reads; `--reproducible` ones are as before.
 - **Exit status.** Every command uses the statuses `xc verify` had: 2 usage, 3 not found,
   4 unsupported, 5 damaged, 6 conflict or refused, 7 stopped by `--strict`. Most failures used to
   exit 1. See [docs/errors.md](docs/errors.md#exit-status).
@@ -49,6 +116,21 @@ Encryption, still a preview (see [docs/encryption.md](docs/encryption.md)):
   goes from 10 to 22.
 - An encrypted ZIP comes with a note that its names, sizes and dates stay readable.
 - A private key given to `-r` by mistake was repeated in the error message. It no longer is.
+- Archives are encrypted and decrypted on up to four threads. 2 GB of random data took 1.1 s to encrypt
+  instead of 4.8 s, and 1.3 s to test instead of 4.5 s, on an M1 Max. The file format is the same.
+- An archive inside age is padded to one of a few sizes, 9% larger on average and 19% at most, so that
+  the size of the file says little about what is inside. `--no-pad` or `encrypt.pad = false` turns
+  that off ([details](docs/encryption.md#size-pq52)).
+- `xc rekey` changes who can open an archive, or every archive in a folder, without encrypting it
+  again, or under a new key with `--fresh-key`
+  ([details](docs/encryption.md#changing-who-can-open-an-archive)).
+- An archive inside age can have a manifest, and be signed and verified. The manifest beside it
+  describes only the encrypted file, which anyone can check without the key. The list of members is
+  inside. `--plain-hashes`, `xc manifest --inside` and keys for `xc verify` are new
+  ([details](docs/encryption.md#manifests-and-signatures-mf5)).
+- `xc convert` reads encrypted archives and writes into age, such as a password ZIP to `.tar.zst.age`.
+- `NAME.zip.age` makes a ZIP inside age. Any archive that xc reads can also be extracted and tested
+  from inside age; before, only tars could.
 - Passwords are locked out of swap where the system allows it, and xc leaves no core file once it
   holds a password or a key.
 
@@ -61,6 +143,9 @@ New options for `xc create`:
   same form, counts without an option; `--no-xcignore` turns that off. A note says how much was
   left out and why, and `-vv` names each one.
 
+- `--files-from FILE` adds the names in a list, or from standard input with `-`; `-0` for names that end
+  with NUL bytes. `--no-recursion` adds folders without what is in them.
+- A file that is named twice, or beside its folder, is stored once.
 - `--dry-run` shows what would go into the archive, without writing anything.
 
 New elsewhere:
@@ -73,6 +158,19 @@ New elsewhere:
   did, in `create`, `compress` and `convert`. The output is still one ordinary stream, but its bytes
   differ from what older versions wrote. xz needs more memory for that; `--memory-limit` bounds it.
   `xc compress` to `.zst` also uses all processors, and adds a seek table to large files.
+- **Faster archives of many small files.** xc looks up each owner's name once, not for every file, and
+  makes fewer system calls. 46,715 files took 0.83 s instead of 1.39 s on Linux.
+- **Reading one file of a large archive.** `xc cat` of an archive that was opened before reads only
+  what it needs from the cached index: 0.01 s instead of 0.5 s with 1.8 million files. The first time,
+  a seekable `.tar.zst` is decoded on up to four threads. `xc create --frame-size` sets how finely it is
+  divided, and `--no-seekable` writes one stream. Indexes that older versions cached are made again.
+- **Estimates.** `xc create --dry-run` says about how large a compressed tar will be and how long it
+  takes, from samples of the input. For programs there are `codec::calibrate` and
+  `codec::looks_incompressible`.
+- **Presets.** `--fast`, `--balanced` and `--smallest` choose a level that suits the output's format, in
+  `create`, `compress`, `convert`, `recompress` and `append`. `xc help presets` has the measurements.
+- **Larger bzip3 blocks.** `--level` goes up to 511 MiB for bzip3, instead of 32, and xc reads such
+  files. Blocks that don't fit in `--memory-limit` are refused.
 - **Checked downloads.** `xc extract` can check the archive first. `--expect sha256:…` (or `sha512:`, `blake3:`) and
   `--sums SHA256SUMS` refuse an archive with another digest, with status 5. `--sig FILE --by KEY`
   refuses one without a good minisign or xc signature, with the new status 10. Pipes work too, and

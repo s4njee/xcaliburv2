@@ -1,10 +1,12 @@
 //! Fast archive digest checks and an optional pass over logical member bytes.
 
 use super::{
-    Archive, Digests, Header, Member, MemberOptions, Reader, embedded_tar_zstd, encode_path,
+    Archive, DigestKey, Digests, Header, Member, MemberOptions, Reader, Sealed, embedded_tar_zstd,
+    encode_path,
 };
 use crate::archive::{Format, decode_tar, tar_error};
 use crate::browse::VerificationReader;
+use crate::browse::source::{Cursor, FileSource, Source};
 use crate::codec::Filter;
 use crate::error::{Error, ErrorKind, Result};
 use crate::progress::{Phase, Progress};
@@ -16,6 +18,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, sink};
 use std::ops::Range;
+use std::sync::Arc;
 
 #[derive(Serialize)]
 pub struct ArchiveCheck {
@@ -99,6 +102,9 @@ pub fn verify(
     members: bool,
     progress: &Progress,
 ) -> Result<Option<Verification>> {
+    if super::sealed::is_sealed(file)? {
+        return verify_sealed(file, sidecar, members, progress);
+    }
     let before = file.metadata()?;
     if !before.is_file() {
         return Err(Error::invalid_request(
@@ -125,6 +131,8 @@ pub fn verify(
         return Ok(None);
     };
 
+    super::check_key(&header.algorithms, None)?;
+
     let known_prefix = embedded.as_ref().map(|header| header.archive.bytes);
     let file_bytes = before.len();
     if file_bytes > header.archive.bytes && known_prefix != Some(header.archive.bytes) {
@@ -137,20 +145,18 @@ pub fn verify(
         });
     }
 
+    if embedded.is_some() && !crate::browse::is_padding_empty(file)? {
+        layout_error.get_or_insert_with(|| "the padding after the manifest is not empty".into());
+    }
+
     file.rewind()?;
-    let Archive { bytes, digests } = &header.archive;
-    progress.begin(Some(*bytes), Phase::Reading);
-    let mut hashes = TapWriter::new(sink(), super::Hashers::new(&header.algorithms));
-    crate::copy(&mut progress.reader((&mut *file).take(*bytes)), &mut hashes)?;
-    let (_, actual, hashed_bytes) = hashes.finish();
-    let archive = ArchiveCheck {
-        file_bytes,
-        expected_bytes: Some(*bytes),
-        hashed_bytes,
-        expected: digests.clone(),
-        actual,
-        layout_error,
-    };
+    let archive = check_archive(
+        &mut *file,
+        &header,
+        None,
+        (file_bytes, layout_error),
+        progress,
+    )?;
 
     let members = if members {
         let expected = match &mut declared {
@@ -163,8 +169,10 @@ pub fn verify(
         file.rewind()?;
         progress.begin(None, Phase::Reading);
         Some(verify_members(
-            file,
+            FileSource::open(file.try_clone()?)?,
+            Some(file),
             &header,
+            None,
             expected,
             !archive.matches(),
             progress,
@@ -185,6 +193,107 @@ pub fn verify(
     Ok(Some(Verification { archive, members }))
 }
 
+fn check_archive(
+    input: impl Read,
+    header: &Header,
+    key: Option<&DigestKey>,
+    (file_bytes, layout_error): (u64, Option<String>),
+    progress: &Progress,
+) -> Result<ArchiveCheck> {
+    let Archive { bytes, digests } = &header.archive;
+    progress.begin(Some(*bytes), Phase::Reading);
+    let mut hashes = TapWriter::new(sink(), super::Hashers::keyed(&header.algorithms, key));
+    crate::copy(&mut progress.reader(input.take(*bytes)), &mut hashes)?;
+    let (_, actual, hashed_bytes) = hashes.finish();
+    Ok(ArchiveCheck {
+        file_bytes,
+        expected_bytes: Some(*bytes),
+        hashed_bytes,
+        expected: digests.clone(),
+        actual,
+        layout_error,
+    })
+}
+
+/// Check an age file against the manifest beside it, without its key. With `members` or without
+/// that manifest, check what is inside against the manifest there.
+fn verify_sealed(
+    file: &mut File,
+    sidecar: Option<File>,
+    members: bool,
+    progress: &Progress,
+) -> Result<Option<Verification>> {
+    let before = file.metadata()?;
+    if !before.is_file() {
+        return Err(Error::invalid_request(
+            "verification needs a regular archive file",
+        ));
+    }
+    let outer = match &sidecar {
+        Some(sidecar) => {
+            let before_sidecar = sidecar.metadata()?;
+            let header = Reader::new(BufReader::new(sidecar))?.header().clone();
+            super::check_key(&header.algorithms, None)?;
+            let len = before.len();
+            let layout_error = (len > header.archive.bytes)
+                .then(|| "unexpected bytes after the manifest's archive prefix".into());
+            let mut input = &*file;
+            input.rewind()?;
+            let check = check_archive(input, &header, None, (len, layout_error), progress)?;
+            if !entry::unchanged_file(&before_sidecar, &sidecar.metadata()?) {
+                return Err(Error::source_changed(
+                    "manifest changed during verification",
+                ));
+            }
+            Some(check)
+        }
+        None if members => None,
+        None => return Ok(None),
+    };
+    // Nothing of a changed file is decrypted.
+    let members = if members && outer.as_ref().is_none_or(ArchiveCheck::matches) {
+        let sealed = Sealed::open(file)?;
+        let Some(mut reader) = sealed.manifest()? else {
+            return Err(Error::invalid_request(
+                "there is no manifest inside the encrypted archive; xc create --manifest puts one in a tar.zst",
+            ));
+        };
+        let header = reader.header().clone();
+        let expected = expected_members(&mut reader)?;
+        drop(reader);
+        let inner = check_archive(
+            Cursor::whole(Arc::clone(&sealed.source)),
+            &header,
+            Some(&sealed.key),
+            (sealed.source.len(), None),
+            progress,
+        )?;
+        progress.begin(None, Phase::Reading);
+        let members = verify_members(
+            Arc::clone(&sealed.source),
+            None,
+            &header,
+            Some(&sealed.key),
+            expected,
+            !inner.matches(),
+            progress,
+        )?;
+        Some((inner, members))
+    } else {
+        None
+    };
+    if !entry::unchanged_file(&before, &file.metadata()?) {
+        return Err(Error::source_changed("archive changed during verification"));
+    }
+    let (inner, members) = members.unzip();
+    let archive = match (outer, inner) {
+        (_, Some(inner)) if !inner.matches() => inner,
+        (Some(check), _) | (None, Some(check)) => check,
+        (None, None) => return Ok(None),
+    };
+    Ok(Some(Verification { archive, members }))
+}
+
 fn expected_members(reader: &mut Reader<impl BufRead>) -> Result<Vec<Option<Member>>> {
     let mut expected = Vec::new();
     while let Some(mut member) = reader.next_member()? {
@@ -202,8 +311,10 @@ fn damage_kind(error: &Error) -> bool {
 }
 
 fn verify_members(
-    file: &File,
+    source: Arc<dyn Source>,
+    file: Option<&File>,
     header: &Header,
+    key: Option<&DigestKey>,
     mut expected: Vec<Option<Member>>,
     recover: bool,
     progress: &Progress,
@@ -215,6 +326,7 @@ fn verify_members(
     let options = MemberOptions {
         algorithms: &header.algorithms,
         outboard: false,
+        key,
     };
     let mut report = MemberChecks {
         expected: expected.len(),
@@ -294,21 +406,26 @@ fn verify_members(
                 ..Default::default()
             };
             let framed = if filter == Filter::Zstd {
-                VerificationReader::open(file, &frames)?
+                VerificationReader::open(Arc::clone(&source), &frames)?
             } else {
                 None
             };
             if let Some(reader) = framed {
                 super::scan::visit_tar_members(reader, options, settings, &mut compare)
             } else {
-                decode_tar(filter, file.take(header.archive.bytes)).and_then(|mut input| {
-                    super::scan::visit_tar_members(&mut input, options, settings, &mut compare)
-                        .map_err(|error| tar_error(filter, error, &mut input))
-                })
+                decode_tar(filter, Cursor::whole(source).take(header.archive.bytes)).and_then(
+                    |mut input| {
+                        super::scan::visit_tar_members(&mut input, options, settings, &mut compare)
+                            .map_err(|error| tar_error(filter, error, &mut input))
+                    },
+                )
             }
         }
         format => super::scan::visit_native_members(
-            file.try_clone()?,
+            file.ok_or_else(|| {
+                Error::corrupt("a manifest inside an encrypted archive is only for a tar.zst")
+            })?
+            .try_clone()?,
             format,
             options,
             |entry, member| compare(entry, member, 0..0),

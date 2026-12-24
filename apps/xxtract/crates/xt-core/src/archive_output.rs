@@ -128,6 +128,7 @@ impl ArchiveOutput<'_> {
         }
         let level = self.level()?;
         let request = Request::Convert(Convert {
+            rar: None,
             archive,
             output: self.path,
             format: Some(self.support.format),

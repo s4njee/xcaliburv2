@@ -148,10 +148,21 @@ Reading the last member of that archive:
 | `xc cat`, first time (builds and caches the index) | 5.1 s |
 | `xc cat`, index cached | 0.22 s |
 
-Most of the cached 0.22 s is loading the 357 MB index cache of 1.8M entries.
-Decoding the member's 16 MiB frame is a small part of it. Building the
-index decodes every frame here, because a tree of small files has a header
-in every frame; the frames are decoded on one thread.
+Since then the cached index ends in a table of names, so `xc cat` reads only
+the records of the members it was asked for, and not the other 357 MB.
+Building the index decodes every frame here, because a tree of small files
+has a header in every frame; that now happens on up to four threads.
+Measured on 2026-12-23 on a busy 10-core Mac, with an archive of 1,800,000
+small files made for this (3.0 GB of tar, 75 MB compressed):
+
+| `xc cat` of the last member | Before | Now |
+|---|---:|---:|
+| first time | 4.0–5.0 s | 2.4–4.0 s |
+| index cached | 0.5–0.7 s | 0.01 s |
+
+`--frame-size` changes how much has to be decoded for a member, and
+`--no-seekable` writes one stream, which is a little smaller but has to be
+decoded from its start and is compressed on one thread.
 
 ## Compression on several threads
 
@@ -182,6 +193,44 @@ thread, except `xz -T8`.
 256 MiB are only 11 blocks for xz. On the whole 645 MB it used 6.5 processors. pigz was not at hand to
 compare with, and bzip3 is not measured.
 
+## Many small files
+
+Measured on 2026-12-23 in a Linux container (aarch64, glibc) on a 10-core Mac: creating an archive of
+46,715 source files, 645 MB as a tar. Each time is the median of nine runs. The bytes written did not
+change.
+
+| Archive | Before | xc | GNU tar |
+|---|---:|---:|---:|
+| `.tar` | 1.39 s | 0.83 s | 0.69 s |
+| `.tar.zst` | 1.18 s | 0.77 s | |
+
+Before, xc looked up the owner's and the group's name for every file. That costs more on a system that
+gets its accounts from a network or from systemd than it did here. It also wrote each header, file and
+padding separately. Opening files ahead on two to four threads made this slower on Linux, and only a
+little faster on macOS, so xc doesn't.
+
+## Estimates
+
+`xc create --dry-run` compresses pieces from all over the input with the codec you chose, compares each
+with zstd level 1 on the same piece, and takes many more pieces with level 1 alone. Measured on
+2026-12-23 on a 10-core Mac with archives of source code (645 MB), the Rust libraries (703 MB on disk)
+and the Rust documentation (923 MB on disk). The numbers say how far the estimate was from the real size:
+
+| Codec | Source | Programs | Documentation |
+|---|---:|---:|---:|
+| gzip 6 | -1.6% | -0.4% | -0.3% |
+| bzip2 6 | -0.4% | -1.3% | -5.6% |
+| zstd 3 | +1.5% | +1.6% | +3.5% |
+| zstd 9 | -3.4% | +1.5% | -8.4% |
+| zstd 19 | +0.7% | +3.1% | +5.3% |
+| xz 3 | -4.8% | +2.4% | -5.9% |
+| xz 6 | -1.5% | +4.6% | -0.2% |
+
+The pieces depend on how much time there is, so a second estimate can differ by a few percent. All real
+sizes were within the range that xc gives. Its times are rough. While other
+work kept the machine busy, most were between half of what the archive then took and twice as much, and
+archives that took a few seconds could take three times the estimate. `codec::calibrate` took 1.7 s for six zstd levels on 64 MiB.
+
 ## Extraction
 
 Measured on 2026-12-23 on a 10-core Mac (macOS, APFS on the internal SSD) that was doing other work
@@ -209,15 +258,27 @@ thread. Linux has not been measured yet.
 12.67 GB tar and timed the codecs, not the file walk or xc's seekable tar writer.
 The ratio is the input size divided by the compressed size.
 
-| Recommendation | `xc create` settings | Ratio | Encode time |
-| --- | --- | ---: | ---: |
-| Fast | `--format tar.zst --level 3` | 4.44× | 3.6 s |
-| Balanced | `--format tar.xz --level 6` | 4.89× | 110.1 s |
-| Smallest of these settings | `--format tar.bz3 --level 32` | 5.11× | 375.1 s |
+`--fast`, `--balanced` and `--smallest` choose these levels:
 
-The bzip3 figure is the recorded `xc-bzip3` raw-stream result and requires `experimental-bzip3`.
-Without that feature, xz level 9 reached 4.99× in 267.0 s. For a quicker step up from the
-default, zstd level 9 reached 4.76× in 9.8 s. The recommendation names are not CLI flags.
+| Format | `--fast` | `--balanced` | `--smallest` |
+|---|---|---|---|
+| `.tar.zst` | 3: 4.44×, 3.6 s | 9: 4.76×, 9.8 s | 19: 4.96×, 318.5 s |
+| `.tar.xz` | 1: 4.53×, 38.5 s | 6: 4.89×, 110.1 s | 9: 4.99×, 267.0 s |
+| `.tar.bz3` | 8 MiB: 5.00×, 338.2 s | 16 MiB: 5.06×, 364.1 s | 32 MiB: 5.11×, 375.1 s |
+| `.tar.gz`, `.tar.bz2`, ZIP, 7z | 1 | 6 | 9 |
+| RAR | 1 | 3 | 5 |
+
+zstd and xz ran on 32 threads there. The bzip3 figures are raw streams on one thread, before xc
+compressed bzip3 on several, and need `experimental-bzip3`. The defaults are the balanced levels,
+except 3 for zstd.
+
+The others, with `xc compress` on the 256 MiB of sources used
+[above](#compression-on-several-threads) and ten threads:
+
+| Format | `--fast` | `--balanced` | `--smallest` |
+|---|---|---|---|
+| gzip | 5.3×, 0.8 s | 8.4×, 0.2 s | 8.5×, 0.5 s |
+| bzip2 | 9.4×, 2.2 s | 11.5×, 2.5 s | 12.1×, 3.6 s |
 
 ## Manifest creation overhead
 

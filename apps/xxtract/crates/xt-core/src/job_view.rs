@@ -292,6 +292,9 @@ pub(crate) fn warning_text(warning: &Warning) -> String {
         Warning::OtherFilesystem { path } => {
             format!("Skipped a different filesystem: {}", display_path(path))
         }
+        Warning::AttributeNotStored { path, name, reason } => {
+            format!("Left {name} out of {}: {reason}", display_path(path))
+        }
         Warning::SelinuxRead { path, reason, .. } => format!(
             "Could not read SELinux context for {}: {reason}",
             display_path(path)

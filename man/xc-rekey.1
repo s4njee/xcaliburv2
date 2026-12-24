@@ -1,0 +1,136 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XC-REKEY 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xc\-rekey \- Change who can open an archive that is encrypted with age
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxc rekey\fR [\fB\-\-add\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-remove\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-fresh\-key\fR] [\fB\-\-strict\fR] [\fB\-\-header\-only\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-recursive\fR] [\fB\-\-keep\-going\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-classic\-ok\fR] [\fB\-\-new\-password\-file\fR] [\fB\-\-weak\-ok\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Change who can open an archive that is encrypted with age
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-add\fR
+Let the recipients given with \-r and \-R open the archive too, and keep the others
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Hide progress and routine messages. Errors and warning summaries still print
+.TP
+\fB\-\-remove\fR \fI<NAME|FILE>\fR
+Take away the key NAME, or the one in FILE. An age header does not say whose it is, so this needs the private key. Without it, give everyone who may stay with \-r
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print processed entries to stderr. Repeat to explain decisions
+.TP
+\fB\-\-fresh\-key\fR
+Encrypt the contents again under a new key. This is the default when an archive changes from X25519 to post\-quantum recipients
+.TP
+\fB\-\-strict\fR
+Fail if the operation encounters any warnings
+.TP
+\fB\-\-header\-only\fR
+Change only the header, which is fast. Someone who knew the contents\*(Aq key still does
+.TP
+\fB\-\-warnings\-file\fR \fI<FILE>\fR
+Write every warning to a new file
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR
+Control terminal color (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.RE
+.TP
+\fB\-\-recursive\fR
+Change every archive under a directory whose name ends as .tar.zst.age or .zip.age does
+.TP
+\fB\-\-keep\-going\fR
+Go on with the next archive after a failure
+.TP
+\fB\-\-no\-config\fR
+Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
+.TP
+\fB\-r\fR, \fB\-\-recipient\fR \fI<RECIPIENT>\fR
+Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1\[u2026] (post\-quantum), age1\[u2026] (X25519) or age1NAME1\[u2026] (hardware, with age\-plugin\-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc\-recipients file, then the setting encrypt.recipients, then a passphrase
+.TP
+\fB\-R\fR, \fB\-\-recipients\-file\fR \fI<FILE>\fR
+Encrypt to every recipient in FILE, one a line, as age \-R reads it
+.TP
+\fB\-\-work\-factor\fR \fI<N>\fR
+For a passphrase, scrypt\*(Aqs work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+.TP
+\fB\-\-classic\-ok\fR
+Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
+.TP
+\fB\-\-new\-password\-file\fR \fI<FILE>\fR
+Encrypt to the new passphrase in FILE. \-\-password\-file has the one that opens the archive
+.TP
+\fB\-\-weak\-ok\fR
+Accept a new passphrase or password that is easy to guess
+.TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read one password from a file. A final newline is optional
+.TP
+\fB\-\-password\-fd\fR \fI<FD>\fR
+Read the password from an already\-open descriptor
+.TP
+\fB\-\-identity\fR \fI<NAME|FILE>\fR
+Open an age\-encrypted archive with this key: a name from xc key list, or a file of age identities as age\-keygen writes it. Repeat for more. By default xc tries its own keys
+.TP
+\fB\-\-identity\-fd\fR \fI<FD>\fR
+Read age identities from an already\-open descriptor
+.TP
+\fB\-\-progress\fR \fI<MODE>\fR
+Control progress on stderr (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Show a live display when stderr is a terminal
+.IP \(bu 2
+always: Also log progress when stderr is redirected
+.IP \(bu 2
+plain: Print periodic, screen\-reader\-friendly sentences without redraws
+.IP \(bu 2
+never: Do not show progress
+.IP \(bu 2
+json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fIARCHIVE\fR>
+Archives to change, or directories with \-\-recursive
+.SH "SEE ALSO"
+.BR xc (1)

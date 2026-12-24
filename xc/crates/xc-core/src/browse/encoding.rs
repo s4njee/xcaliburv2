@@ -7,7 +7,65 @@
 //! guesses from the names themselves, and the caller can override the
 //! guess.
 
+use crate::entry::{Entry, Kind};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+thread_local! {
+    static CHOSEN: Cell<Option<Encoding>> = const { Cell::new(None) };
+}
+
+/// Read the names of the archives that `f` opens on this thread in `encoding`, instead of guessing. It
+/// counts for ZIP names without the UTF-8 mark and for every tar name. With None, `f` runs as it would
+/// without this call. Jobs have [`crate::job::Matching::encoding`].
+pub fn with_name_encoding<T>(encoding: Option<Encoding>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Encoding>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CHOSEN.set(self.0);
+        }
+    }
+    let _restore = Restore(CHOSEN.get());
+    if encoding.is_some() {
+        CHOSEN.set(encoding);
+    }
+    f()
+}
+
+/// The encoding from [`with_name_encoding`].
+pub(crate) fn chosen() -> Option<Encoding> {
+    CHOSEN.get()
+}
+
+/// A path of a tar as it is written to disk: as it is stored, or read in the chosen encoding.
+pub(crate) fn tar_path(path: &Path) -> Cow<'_, Path> {
+    match chosen() {
+        Some(encoding) if !path.as_os_str().is_ascii() => {
+            PathBuf::from(encoding.decode(path.as_os_str().as_bytes())).into()
+        }
+        _ => path.into(),
+    }
+}
+
+/// A member of a tar with its names from [`tar_path`].
+pub(crate) fn tar_entry(entry: &Entry) -> Cow<'_, Entry> {
+    if chosen().is_none() {
+        return Cow::Borrowed(entry);
+    }
+    let decode = |path: &Path| tar_path(path).into_owned();
+    Cow::Owned(Entry {
+        path: decode(&entry.path),
+        kind: match &entry.kind {
+            Kind::Symlink(target) => Kind::Symlink(decode(target)),
+            Kind::Hardlink(target) => Kind::Hardlink(decode(target)),
+            other => other.clone(),
+        },
+        ..entry.clone()
+    })
+}
 
 /// An encoding of archive member names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -102,7 +102,8 @@ pub fn run(json: bool, path: bool, example: bool) -> Result<()> {
                 budget: plan.budget,
             },
         };
-        serde_json::to_writer_pretty(&mut out, &report).map_err(std::io::Error::from)?;
+        serde_json::to_writer_pretty(&mut out, &crate::report::versioned(&report))
+            .map_err(std::io::Error::from)?;
         writeln!(out)?;
         return Ok(out.flush()?);
     }

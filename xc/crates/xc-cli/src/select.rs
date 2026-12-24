@@ -2,7 +2,41 @@
 use clap::Args;
 use std::path::PathBuf;
 use xc_core::Error;
+use xc_core::browse::Encoding;
 use xc_core::job::{Exclusions, Matching, MemberSelector};
+
+/// The encodings that `--encoding` takes.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Name {
+    Utf8,
+    Cp437,
+    Cp866,
+    ShiftJis,
+    Gbk,
+}
+
+/// How to read the names in an archive.
+#[derive(Args, Clone, Copy, Default)]
+pub struct Names {
+    /// Read names in this encoding instead of guessing.
+    ///
+    /// For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8
+    /// stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+    #[arg(long, value_name = "ENCODING")]
+    encoding: Option<Name>,
+}
+
+impl Names {
+    pub fn encoding(self) -> Option<Encoding> {
+        self.encoding.map(|name| match name {
+            Name::Utf8 => Encoding::Utf8,
+            Name::Cp437 => Encoding::Cp437,
+            Name::Cp866 => Encoding::Cp866,
+            Name::ShiftJis => Encoding::ShiftJis,
+            Name::Gbk => Encoding::Gbk,
+        })
+    }
+}
 
 #[derive(Args, Default)]
 pub struct Exclude {
@@ -48,6 +82,8 @@ pub struct Patterns {
     /// Do not fail when a name or glob matches nothing.
     #[arg(long)]
     allow_empty: bool,
+    #[command(flatten)]
+    pub names: Names,
 }
 
 /// What to select from an archive.
@@ -74,6 +110,7 @@ impl Patterns {
                 exclude,
                 ignore_case: self.ignore_case,
                 allow_empty: self.allow_empty,
+                encoding: self.names.encoding(),
             },
         }))
     }

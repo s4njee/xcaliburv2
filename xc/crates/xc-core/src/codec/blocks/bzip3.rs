@@ -34,10 +34,13 @@ impl Format for Bzip3 {
 pub(super) fn pack(block: usize) -> io::Result<Pack> {
     let mut codec = Codec::new(block)?;
     Ok(Box::new(move |block: Block, _: Check<'_>| {
-        Ok(vec![Packed {
-            bytes: codec.encode(&block.data)?,
-            input: block.data.len(),
+        let input = block.data.len();
+        let (header, bytes) = codec.encode(block.data)?;
+        let part = |bytes, input| Packed {
+            bytes,
+            input,
             check: 0,
-        }])
+        };
+        Ok(vec![part(header.to_vec(), 0), part(bytes, input)])
     }))
 }

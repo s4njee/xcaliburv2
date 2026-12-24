@@ -26,20 +26,40 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// One thread's state, with the buffer it works in.
+/// One thread's state.
 pub(super) struct Codec {
     state: NonNull<c_void>,
-    bytes: Vec<u8>,
 }
 
 // SAFETY: the state may be used from any thread, by one at a time, which `&mut self` ensures.
 unsafe impl Send for Codec {}
 
-/// Threads for blocks of `block_size`, whose state takes some five blocks. Each thread also has a
-/// block in and one out, and three more are on the way.
+/// Memory for one thread with blocks of `block_size`: about five in the state, and a buffer that can
+/// be twice as large while it grows.
+fn needed(block_size: usize) -> u64 {
+    7 * block_size as u64 + (16 << 20)
+}
+
+/// Threads for blocks of `block_size`. Each also has a block on the way out, and three more wait.
 pub(super) fn threads(block_size: usize) -> usize {
     let block = block_size as u64;
-    crate::resources::threads_for(8 * block + (4 << 20), 3 * block)
+    crate::resources::threads_for(needed(block_size) + block, 3 * block)
+}
+
+/// Refuse to write blocks for which even one thread needs more than the memory budget.
+pub(super) fn check_memory(block_size: usize) -> crate::Result<()> {
+    let (needed, budget) = (needed(block_size), crate::resources::budget());
+    crate::error::require!(
+        needed <= budget,
+        crate::ErrorKind::LimitExceeded {
+            limit: "compression memory".into()
+        },
+        "bzip3 blocks of {} MiB need {} of memory, and the limit is {}; choose a lower level, or raise --memory-limit",
+        block_size / MIB,
+        crate::resources::binary_size(needed),
+        crate::resources::binary_size(budget)
+    );
+    Ok(())
 }
 
 fn bound(block_size: usize) -> usize {
@@ -49,63 +69,56 @@ fn bound(block_size: usize) -> usize {
 
 impl Codec {
     pub(super) fn new(block_size: usize) -> io::Result<Self> {
-        let capacity = bound(block_size);
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(capacity)
-            .map_err(io::Error::other)?;
-        bytes.resize(capacity, 0);
         // SAFETY: block_size was validated and fits in a positive i32.
         let state = NonNull::new(unsafe { bz3_new(block_size as i32) }).ok_or_else(|| {
             io::Error::new(io::ErrorKind::OutOfMemory, "allocating bzip3 codec state")
         })?;
-        Ok(Self { state, bytes })
+        Ok(Self { state })
     }
 
-    /// `input`, at most the block size, as a block with its header.
-    pub(super) fn encode(&mut self, input: &[u8]) -> io::Result<Vec<u8>> {
-        self.bytes[..input.len()].copy_from_slice(input);
+    /// `block`, at most the block size, compressed in place, and the header for it.
+    pub(super) fn encode(&mut self, mut block: Vec<u8>) -> io::Result<([u8; 8], Vec<u8>)> {
+        let input = block.len();
+        resize(&mut block, bound(input))?;
         // SAFETY: the input is within the block size, and the buffer holds bz3_bound of that. The
         // state and buffer are exclusively borrowed.
-        let encoded = unsafe {
-            bz3_encode_block(
-                self.state.as_ptr(),
-                self.bytes.as_mut_ptr(),
-                input.len() as i32,
-            )
-        };
-        if encoded < 0 || encoded as usize > self.bytes.len() {
+        let encoded =
+            unsafe { bz3_encode_block(self.state.as_ptr(), block.as_mut_ptr(), input as i32) };
+        if encoded < 0 || encoded as usize > block.len() {
             return Err(self.error(io::ErrorKind::Other));
         }
-        let mut block = Vec::with_capacity(8 + encoded as usize);
-        block.extend(encoded.to_le_bytes());
-        block.extend((input.len() as u32).to_le_bytes());
-        block.extend(&self.bytes[..encoded as usize]);
-        Ok(block)
+        block.truncate(encoded as usize);
+        let mut header = [0; 8];
+        header[..4].copy_from_slice(&encoded.to_le_bytes());
+        header[4..].copy_from_slice(&(input as u32).to_le_bytes());
+        Ok((header, block))
     }
 
-    fn decode(&mut self, block: &Encoded) -> io::Result<Vec<u8>> {
-        self.bytes[..block.bytes.len()].copy_from_slice(&block.bytes);
+    fn decode(&mut self, block: Encoded) -> io::Result<Vec<u8>> {
+        let Encoded { mut bytes, decoded } = block;
+        let encoded = bytes.len();
+        resize(&mut bytes, bound(decoded).max(encoded))?;
         // SAFETY: both lengths were checked against the state size when they were read, and the
-        // initialized buffer holds bz3_bound(block_size) bytes. The state is exclusively borrowed.
+        // initialized buffer has the length given. The state is exclusively borrowed.
         let result = unsafe {
             bz3_decode_block(
                 self.state.as_ptr(),
-                self.bytes.as_mut_ptr(),
-                self.bytes.len(),
-                block.bytes.len() as i32,
-                block.decoded as i32,
+                bytes.as_mut_ptr(),
+                bytes.len(),
+                encoded as i32,
+                decoded as i32,
             )
         };
         if result < 0 {
             return Err(self.error(io::ErrorKind::InvalidData));
         }
-        if result as usize != block.decoded {
+        if result as usize != decoded {
             return Err(invalid(
                 "bzip3 decoded length does not match the block header",
             ));
         }
-        Ok(self.bytes[..block.decoded].to_vec())
+        bytes.truncate(decoded);
+        Ok(bytes)
     }
 
     fn error(&self, kind: io::ErrorKind) -> io::Error {
@@ -113,6 +126,15 @@ impl Codec {
         let detail = unsafe { CStr::from_ptr(bz3_strerror(self.state.as_ptr())) };
         io::Error::new(kind, format!("bzip3: {}", detail.to_string_lossy()))
     }
+}
+
+/// Fill up to `len` with zeros, or fail if there isn't the memory.
+fn resize(bytes: &mut Vec<u8>, len: usize) -> io::Result<()> {
+    bytes
+        .try_reserve_exact(len.saturating_sub(bytes.len()))
+        .map_err(io::Error::other)?;
+    bytes.resize(len, 0);
+    Ok(())
 }
 
 impl Drop for Codec {
@@ -129,7 +151,7 @@ struct Encoded {
 }
 
 /// Decodes on several threads, reading a few blocks ahead.
-pub(super) struct Reader<R> {
+pub(crate) struct Reader<R> {
     input: R,
     block_size: usize,
     /// The block read last, until it is known whether it is the last one.
@@ -150,15 +172,24 @@ impl<R: Read> Reader<R> {
             return Err(invalid("invalid bzip3 magic"));
         }
         let block_size = u32::from_le_bytes(header[5..].try_into().unwrap()) as usize;
-        if block_size > MAX_BLOCK {
-            return Err(invalid("bzip3 block size exceeds the 32 MiB decoder limit"));
-        }
-        if block_size < MIN_BLOCK {
+        if !(MIN_BLOCK..=MAX_BLOCK).contains(&block_size) {
             return Err(invalid("invalid bzip3 block size"));
+        }
+        let (needed, most) = (needed(block_size), crate::resources::most_memory());
+        if needed > most {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                format!(
+                    "bzip3 blocks of {} MiB need {} of memory to read, and the limit is {}",
+                    block_size.div_ceil(MIB),
+                    crate::resources::binary_size(needed),
+                    crate::resources::binary_size(most)
+                ),
+            ));
         }
         let work = Ordered::new(threads(block_size), move || {
             let mut codec = Codec::new(block_size)?;
-            Ok(Box::new(move |block: Encoded, _| codec.decode(&block)))
+            Ok(Box::new(move |block: Encoded, _| codec.decode(block)))
         });
         Ok(Self {
             input,
@@ -271,7 +302,9 @@ mod tests {
         stream.extend((MIB as u32).to_le_bytes());
         let parts: Vec<Vec<u8>> = (0..40).map(|n| vec![n; 100 + n as usize]).collect();
         for part in &parts {
-            stream.extend(codec.encode(part)?);
+            let (header, block) = codec.encode(part.clone())?;
+            stream.extend(header);
+            stream.extend(block);
         }
         let whole = parts.concat();
         for threads in [1, 4] {

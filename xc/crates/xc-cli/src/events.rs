@@ -1,14 +1,15 @@
 //! `--progress=json`: the suite's NDJSON events on stderr (plan.md §5.2, `docs/events.md`).
 //!
 //! One run is one job: `start` when the run begins, then for each operation's display a
-//! `progress` event naming it, `progress` again as bytes and entries move (at most four a second,
-//! and at every phase change), an `item` for each entry that finishes, a `warning` for each
+//! `progress` event naming it, `progress` again every 200 ms, even while nothing moves, and at every
+//! phase change, an `item` for each entry that finishes, a `warning` for each
 //! warning (all of them, where the terminal shows a few examples), an `error` if the run fails,
 //! and `done` with the exit code and the final counters.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use x_term::event::{Events, Kind, Value};
@@ -16,13 +17,15 @@ use xc_core::progress::{EntryOutcome, Event, Meter, Observer, Summary};
 
 use crate::progress::Job;
 
-/// The least time between two `progress` events that only move counters.
-const INTERVAL: Duration = Duration::from_millis(250);
+/// The time between two `progress` events. A reader may count on one every 250 ms, so that it can tell
+/// a job that waits from one that is gone.
+const INTERVAL: Duration = Duration::from_millis(200);
 
 struct Run {
     events: Events,
     /// The last operation's final counters.
     summary: Option<Summary>,
+    ended: bool,
 }
 
 static RUN: OnceLock<Mutex<Run>> = OnceLock::new();
@@ -35,6 +38,7 @@ pub fn start(command: Option<&str>) {
     let _ = RUN.set(Mutex::new(Run {
         events,
         summary: None,
+        ended: false,
     }));
 }
 
@@ -49,7 +53,11 @@ fn with<T>(f: impl FnOnce(&mut Run) -> T) -> Option<T> {
 }
 
 fn emit(kind: Kind, fields: &[(&str, Value)]) {
-    with(|run| run.events.emit(kind, fields));
+    with(|run| {
+        if !run.ended {
+            let _ = run.events.emit(kind, fields);
+        }
+    });
 }
 
 /// A warning, with its kind (`unreadable`, `vanished`…).
@@ -78,12 +86,19 @@ pub fn done(exit_code: i32) {
                 ("entries", summary.entries.into()),
             ]);
         }
+        run.ended = true;
         run.events.done(exit_code, &fields)
     });
 }
 
 /// Turns one operation's engine events into the run's events.
 pub struct Observe {
+    shared: Arc<Shared>,
+    /// Ends the thread that repeats the counters.
+    _running: Sender<()>,
+}
+
+struct Shared {
     operation: String,
     target: String,
     context: Option<(&'static str, String)>,
@@ -100,7 +115,7 @@ struct State {
 impl Observe {
     pub fn new(job: &Job) -> Observe {
         let now = Instant::now();
-        let observe = Observe {
+        let shared = Arc::new(Shared {
             operation: job.doing.to_lowercase(),
             target: job.target.clone(),
             context: job.context.clone(),
@@ -109,9 +124,45 @@ impl Observe {
                 sent: now,
                 entries: HashMap::new(),
             }),
-        };
-        observe.progress(&observe.state.lock().unwrap());
-        observe
+        });
+        shared.progress(&shared.state());
+        let (running, ended) = channel();
+        let ticking = shared.clone();
+        // Without it there are only the events of the engine, which has none while it waits.
+        let _ = std::thread::Builder::new()
+            .name("xc-events".into())
+            .spawn(move || {
+                let mut wait = INTERVAL;
+                while let Err(RecvTimeoutError::Timeout) = ended.recv_timeout(wait) {
+                    wait = ticking.tick();
+                }
+            });
+        Observe {
+            shared,
+            _running: running,
+        }
+    }
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Write the counters if that is due, and give the time until they are due again.
+    fn tick(&self) -> Duration {
+        let mut state = self.state();
+        let now = Instant::now();
+        let since = now.duration_since(state.sent);
+        if since < INTERVAL {
+            return INTERVAL - since;
+        }
+        state.meter.sample(now);
+        state.sent = now;
+        self.progress(&state);
+        INTERVAL
     }
 
     fn progress(&self, state: &State) {
@@ -152,10 +203,8 @@ fn phase(phase: xc_core::progress::Phase) -> String {
 
 impl Observer for Observe {
     fn event(&self, event: Event) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let shared = &self.shared;
+        let mut state = shared.state();
         let now = Instant::now();
         state.meter.apply(&event, now);
         match event {
@@ -181,7 +230,7 @@ impl Observer for Observe {
             }
             Event::Phase(_) | Event::Totals { .. } => {
                 state.sent = now;
-                self.progress(&state);
+                shared.progress(&state);
                 return;
             }
             Event::Question(question) => {
@@ -197,14 +246,14 @@ impl Observer for Observe {
             }
             Event::Finished(summary) => {
                 with(|run| run.summary = Some(summary));
-                self.progress(&state);
+                shared.progress(&state);
                 return;
             }
             _ => {}
         }
         if now.duration_since(state.sent) >= INTERVAL {
             state.sent = now;
-            self.progress(&state);
+            shared.progress(&state);
         }
     }
 }

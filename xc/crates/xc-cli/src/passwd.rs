@@ -66,6 +66,14 @@ pub(crate) fn descriptor(fd: i32) -> xc_core::Result<File> {
 }
 
 impl Input {
+    /// The password in `file`, if there is one.
+    pub(crate) fn from_file(file: Option<PathBuf>) -> Self {
+        Self {
+            password_file: file,
+            password_fd: None,
+        }
+    }
+
     /// Whether a password file or descriptor was given.
     pub(crate) fn given(&self) -> bool {
         self.password_file.is_some() || self.password_fd.is_some()

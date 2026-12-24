@@ -325,7 +325,8 @@ The table is a skippable frame, so `zstd -d`, `tar --zstd` and every other
 zstd decoder read the file as one ordinary stream. The frames are
 compressed on several threads, fewer for larger frames; the output is the
 same for any number of threads. [Performance](performance.md#seekable-tarzst)
-has the frame sizes and what they cost.
+has the frame sizes and what they cost. `--frame-size 4M` chooses another
+one, and `--no-seekable` writes one stream without a table.
 
 When an index opens a `.tar.zst`, it looks for the table at the end of the
 file, its own or one that `t2sz` or zstd's contrib tools wrote. It uses

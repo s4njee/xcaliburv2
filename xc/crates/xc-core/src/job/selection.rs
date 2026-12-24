@@ -2,7 +2,7 @@
 
 use super::{Extract, RestoreVisitor};
 use crate::archive::Format;
-use crate::browse::{Access, ArchiveIndex, EntryId, EntryKind, OpenOptions};
+use crate::browse::{Access, ArchiveIndex, Encoding, EntryId, EntryKind, OpenOptions};
 use crate::codec::Filter;
 use crate::entry::{self, Entry, Kind};
 use crate::manifest::{ExtractionVerifier, VerifiedContent};
@@ -34,9 +34,28 @@ pub struct ExtractSelected {
     /// `strip_components`. Glob matches retain their full archive paths.
     #[serde(default)]
     pub re_root: bool,
+    /// Extract every file right into the destination, without the folders it is in. Folders are left
+    /// out. Files with the same name are in conflict, as with one that is there already.
+    #[serde(default)]
+    pub flatten: bool,
+    /// What happens to the setuid and setgid bits of files.
+    #[serde(default)]
+    pub special_permissions: SpecialPermissions,
     /// How names are compared, and what to leave out.
     #[serde(default)]
     pub matching: Matching,
+}
+
+/// What happens to the setuid and setgid bits of files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SpecialPermissions {
+    /// They are cleared, and the result counts the files.
+    #[default]
+    Clear,
+    /// Ask for each file ([`crate::questions::Action::KeepSpecialPermissions`]).
+    Ask,
 }
 
 /// How a selection compares names, and what it leaves out.
@@ -53,6 +72,10 @@ pub struct Matching {
     /// Accept a selector that matches nothing.
     #[serde(default)]
     pub allow_empty: bool,
+    /// Read names in this encoding instead of guessing. It counts for ZIP names without the UTF-8
+    /// mark and for every tar name. With this and no selector, everything is selected.
+    #[serde(default)]
+    pub encoding: Option<Encoding>,
 }
 
 /// How to match members. IDs come from an index of the same archive.
@@ -74,7 +97,7 @@ impl ExtractSelected {
         self.selectors().map(drop)
     }
 
-    fn selectors(&self) -> Result<Selectors> {
+    pub(super) fn selectors(&self) -> Result<Selectors> {
         Selectors::new(&self.extract.members, &self.selection, &self.matching)
     }
 }
@@ -106,7 +129,7 @@ impl Selectors {
         matching: &Matching,
     ) -> Result<Self> {
         let everything = selection.is_empty() && paths.is_empty();
-        if everything && matching.exclude.is_empty() {
+        if everything && matching.exclude.is_empty() && matching.encoding.is_none() {
             return Err(Error::invalid_request(
                 "at least one archive member selector is required",
             ));
@@ -164,6 +187,17 @@ impl Selectors {
             }
         }
         include && !self.exclude.has_folded(name)
+    }
+
+    /// Whether a member with this name would be selected.
+    pub(super) fn would_select(&self, name: &Path) -> bool {
+        let name = &*folded(name, self.ignore_case);
+        // No member has such an id.
+        let nowhere = EntryId(usize::MAX as _);
+        self.include
+            .iter()
+            .any(|selector| selector.matches(nowhere, name))
+            && !self.exclude.has_folded(name)
     }
 
     /// Refuse a selection of which a part matched nothing.
@@ -386,6 +420,7 @@ impl<'a> SelectorIndex<'a> {
 pub struct Selected {
     index: Arc<ArchiveIndex>,
     rows: Vec<Row>,
+    pub(super) special_permissions: SpecialPermissions,
 }
 
 struct Row {
@@ -401,6 +436,8 @@ struct Row {
 struct Indexed<'a> {
     input: &'a mut dyn entry::EntryContent,
     extras: entry::Extras,
+    /// Its attributes, when they don't come with `input`.
+    attributes: Option<crate::tarball::Pax>,
 }
 
 impl Read for Indexed<'_> {
@@ -424,6 +461,12 @@ impl entry::EntryContent for Indexed<'_> {
 
     fn extras(&self) -> entry::Extras {
         self.extras
+    }
+
+    fn take_attributes(&mut self) -> crate::tarball::Pax {
+        self.attributes
+            .take()
+            .unwrap_or_else(|| self.input.take_attributes())
     }
 
     fn extraction_digest(&self) -> Option<&crate::manifest::ExtractionDigest> {
@@ -452,6 +495,10 @@ impl entry::EntryContent for BoundedContent<'_> {
         self.input.extras()
     }
 
+    fn take_attributes(&mut self) -> crate::tarball::Pax {
+        self.input.take_attributes()
+    }
+
     fn write_file(&mut self, file: &mut File) -> io::Result<u64> {
         self.input
             .write_to(&mut entry::FileOutput::bounded(file, self.size))
@@ -462,7 +509,7 @@ impl entry::EntryContent for BoundedContent<'_> {
     }
 }
 
-fn source(path: &Path) -> Result<File> {
+pub(super) fn source(path: &Path) -> Result<File> {
     fn spool(mut input: impl Read) -> Result<File> {
         let mut file = tempfile::tempfile()?;
         crate::copy(&mut input, &mut file)?;
@@ -560,9 +607,18 @@ impl Selected {
                 } else {
                     normalized
                 };
-                if let Some(path) = entry::stripped(name, request.extract.strip_components)?
-                    && (!path.as_os_str().is_empty() || !matches!(member.kind, Kind::Directory))
+                let directory = matches!(member.kind, Kind::Directory);
+                if request.flatten && directory {
+                    continue;
+                }
+                if let Some(mut path) = entry::stripped(name, request.extract.strip_components)?
+                    && (!path.as_os_str().is_empty() || !directory)
                 {
+                    if request.flatten
+                        && let Some(name) = path.file_name()
+                    {
+                        path = name.into();
+                    }
                     selected.push(Row {
                         id: info.id,
                         original: member.path.clone(),
@@ -585,6 +641,7 @@ impl Selected {
         Ok(Self {
             index,
             rows: selected,
+            special_permissions: request.special_permissions,
         })
     }
 
@@ -761,15 +818,20 @@ impl Selected {
         } else {
             None
         };
+        let mut decoded = 0u64;
         let indexed = self.rows.iter().all(|row| {
             !row.sparse
-                && row.contents.is_none_or(|id| {
-                    matches!(
-                        self.index.access(id),
-                        Ok(Access::Direct | Access::Decoded { .. } | Access::Framed { .. })
-                    )
+                && row.contents.is_none_or(|id| match self.index.access(id) {
+                    Ok(Access::Direct | Access::Decoded { .. }) => true,
+                    Ok(Access::Framed { decoded: more, .. }) => {
+                        decoded = decoded.saturating_add(more);
+                        true
+                    }
+                    _ => false,
                 })
         });
+        // Each member decodes its frames again, so for many small ones, reading everything is less.
+        let indexed = indexed && self.index.framed_size().is_none_or(|size| decoded <= size);
         if indexed {
             progress.begin(None, Phase::Extracting);
             for row in &self.rows {
@@ -809,7 +871,7 @@ impl Selected {
                     if matches!(header.entry_type().as_byte(), b'V' | b'g') {
                         return Ok(());
                     }
-                    selected(entry, data)
+                    selected(&crate::browse::tar_entry(entry), data)
                 },
             )?;
         } else {
@@ -843,9 +905,13 @@ impl Selected {
         } else {
             None
         };
-        let mut restore = |input: &mut dyn entry::EntryContent| {
+        let mut restore = |input: &mut dyn entry::EntryContent, attributes| {
             let extras = row.extras;
-            let data = &mut Indexed { input, extras };
+            let data = &mut Indexed {
+                input,
+                extras,
+                attributes,
+            };
             if let Some(digest) = &digest {
                 visit(&row.entry, &mut VerifiedContent::new(data, digest))
             } else {
@@ -853,17 +919,20 @@ impl Selected {
             }
         };
         let Some(id) = row.contents else {
+            if let Some(stream) = stream {
+                return restore(stream, None);
+            }
             let mut empty: &mut dyn Read = &mut io::empty();
-            return restore(&mut empty);
+            return restore(&mut empty, Some(self.index.attributes(row.id)?));
         };
         if id == row.id
             && let Some(stream) = stream
         {
-            return restore(stream);
+            return restore(stream, None);
         }
         let mut input = progress.reader(self.index.read(id)?);
         let mut data: &mut dyn Read = &mut input;
-        restore(&mut data)
+        restore(&mut data, Some(self.index.attributes(id)?))
     }
 }
 

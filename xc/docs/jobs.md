@@ -25,17 +25,23 @@ so a GUI can persist its queue or hand a job to a worker process:
 | `Convert { archive, output, format, level, overwrite }` | Rewrites an archive in another format. | `Converted { format, entries }` |
 | `Compress { input, output, format, level, overwrite }` | Compresses one stream. | `Compressed { format }` |
 | `Decompress { input, output, overwrite }` | Decompresses one stream, detecting the codec. | `Decompressed { format }` |
-| `Edit { archive, add, remove }` | Not implemented yet (CRT-4): refused with `UnsupportedFormat`. | — |
+| `Edit { archive, add, add_as, remove, rename }` | Removes members, gives some new names and adds files, in this order. Tar, ZIP and 7z. | `Edited { format, entries }` |
 
 Options a request leaves out take their defaults: `false`, `0` or none. An
 input path of `-` is standard input. An output path of `-`, and
 `print_names`, write to standard output, which only `job::run` callers
 provide: the engine never writes to the process's own standard output.
 
-`Convert` currently extracts into a temporary directory and creates the new
-archive from it, so the result gains entries for parent directories the
-original only implied, and keeps what extraction restores (CRT-5 will stream
-between formats).
+`Convert` reads the old archive member by member into the new one, without unpacking it to disk; only
+RAR output needs a temporary folder. `JobResult::limitations` has a `NotCopied { loss, entries }` for
+each thing that the old archive had and the new one doesn't, such as `owner_names`. Special files are in
+`skipped`.
+
+`Edit` writes the archive again beside the old one and then puts it in its place, so a cancelled or
+failed edit leaves the archive as it was. A member keeps its place, contents, times, mode, owner numbers
+and attributes, and a ZIP keeps its comment, which `comment` changes. What the writer can't carry over, such as user names and members' comments, is in
+`limitations`. An edit is refused for an archive that is encrypted, has a manifest, holds
+special files, or is in several volumes. For an archive with a manifest, use `xc add`, `rm` and `mv`.
 
 ## Validation
 
@@ -154,10 +160,24 @@ behavior against the selected writer. XZ accepts a dictionary size,
 experimental bzip3 accepts a block size, and seekable tar.zst accepts a
 compression-thread cap.
 
+`CreateEncoding::reproducible` makes a tar or ZIP that is identical for the same names, contents and
+permissions, as `xc create --reproducible` does. `rar` names the RARLAB program for a RAR archive, and
+`Convert` has the same field. `comment` gives a ZIP a comment. To show the user the version of a program they chose, use
+`Build::compiled().with_rar(path)`.
+
 `OverwritePolicy::Ask` gives the job a `ReplaceArchive` confirmation. If the
 destination changes while the question waits or before publication, a fresh
 confirmation is needed. Use `Engine::start` and answer through the normal
 job handle. The completed archive is published atomically.
+
+## Extracting without folders, and setuid files
+
+`ExtractSelected::flatten` puts every selected file right into the destination and leaves the folders
+out. Files with the same name are then in conflict, and the request's policy settles that. A symbolic
+link keeps its target, which it may no longer reach.
+
+The setuid and setgid bits of files are cleared. With `SpecialPermissions::Ask` the job asks for each
+file that has one, and keeps them only after a yes. The files still belong to whoever extracts them.
 
 ## Testing archive integrity
 
@@ -246,9 +266,9 @@ sending `Event::Question(Question { id, kind })` and waits for
 
 | Question | Carries | Answers |
 |---|---|---|
-| `Conflict` | The destination-relative `path`; `existing` and `incoming` (kind, size, modified time); `keep_both_name`, the name "keep both" would use. | `Answer::Conflict { resolution, scope }` with `replace`, `skip`, `keep_both`, `rename { name }`, `replace_if_newer` or `cancel`; scope `item`, `directory` or `job`. |
+| `Conflict` | The destination-relative `path`; `existing` and `incoming` (kind, size, modified time); `keep_both_name`, the name "keep both" would use. | `Answer::Conflict { resolution, scope }` with `replace`, `backup` (rename what exists), `skip`, `keep_both`, `rename { name }`, `replace_if_newer` or `cancel`; scope `item`, `directory` or `job`. |
 | `Password` | The archive, the member (none when headers are encrypted), the attempt number. | `Answer::Password { password }` or `Answer::Skip`. |
-| `Confirmation` | The action, such as keeping a setuid bit, its path and an English message. | `Answer::Confirm { yes }`. Nothing asks yet. |
+| `Confirmation` | The action: replacing an archive, going past a limit, or keeping a setuid or setgid bit; its path and an English message. | `Answer::Confirm { yes }`. |
 
 Protected ZIP and 7z extraction can ask for a password. An incorrect
 password produces another question with the next attempt number while the
