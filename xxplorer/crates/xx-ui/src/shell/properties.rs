@@ -2226,7 +2226,8 @@ mod tests {
         let red = FolderLook::Colour(COLOURS[0]);
         view.update(visual, |v, cx| v.set_look(Some(red.clone()), cx));
         visual.run_until_parked();
-        assert!(look(visual).own);
+        let notice = view.read_with(visual, |v, _| v.notice.clone());
+        assert!(look(visual).own, "{notice:?}");
         #[cfg(not(target_os = "macos"))]
         assert_eq!(xx_desktop::folder_look::read(&sub), Some(red));
         #[cfg(target_os = "macos")]

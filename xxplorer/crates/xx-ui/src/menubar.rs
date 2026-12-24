@@ -248,6 +248,7 @@ pub fn menus(state: &State) -> Vec<Menu> {
         item("Make Alias", MakeAlias, some_here),
         item("Show Original", ShowOriginal, link),
         item("Quick Look", ToggleQuickLook, some),
+        item("Slideshow", Slideshow, files.is_some()),
         command("Share…", "share-files", some_here),
         MenuItem::separator(),
     ];

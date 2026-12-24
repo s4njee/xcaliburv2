@@ -28,6 +28,7 @@ mod icon_view;
 mod inline_rename;
 mod item_tip;
 mod library;
+mod look_set;
 pub(crate) use file_ops::DragFiles;
 pub(crate) use mutations::{AcceptFileOperation, CONTEXT as FORM_CONTEXT};
 pub(crate) use mutations::{cloud_note, locked_note, rename_finished, trash_changed, undo_notice};
@@ -48,7 +49,7 @@ mod paste_from;
 pub(crate) mod photo_import;
 mod preview;
 mod xview;
-pub use preview::{TogglePreview, ToggleQuickLook};
+pub use preview::{Slideshow, TogglePreview, ToggleQuickLook};
 #[cfg(target_os = "macos")]
 mod batch_rename;
 mod gestures;
@@ -5488,6 +5489,9 @@ impl Shell {
             .on_action(cx.listener(Self::open_keyboard_item_menu))
             .on_action(
                 cx.listener(|this, _: &preview::TogglePreview, _, cx| this.toggle_inspector(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Slideshow, window, cx| this.start_slideshow(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ToggleQuickLook, window, cx| {
                 this.toggle_quick_look(window, cx)

@@ -99,6 +99,7 @@ const FINDER: &[(&str, &str, Option<&str>)] = &[
     ("cmd-d", "DuplicateFiles", Some("FileList")),
     ("cmd-y", "ToggleQuickLook", Some("FileList")),
     ("cmd-y", "CloseQuickLook", Some("QuickLook")),
+    ("cmd-alt-y", "Slideshow", Some("FileList")),
     ("cmd-j", "ShowViewOptions", Some("Shell")),
     ("ctrl-cmd-n", "NewFolderWithSelection", Some("FileList")),
     ("cmd-shift-backspace", "EmptyTrash", Some("Shell")),

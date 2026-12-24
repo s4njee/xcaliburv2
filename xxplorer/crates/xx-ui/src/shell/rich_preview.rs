@@ -581,7 +581,7 @@ impl Shell {
         };
         match &*special {
             Special::Model { mesh, .. } => {
-                let (w, h) = super::preview::quick_look_body(window);
+                let (w, h) = super::preview::quick_look_body(self.preview.looking.full, window);
                 let scale = crate::scale::of(1.) * window.scale_factor();
                 let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
                 let (yaw, pitch) = self.preview.rich.orbit();

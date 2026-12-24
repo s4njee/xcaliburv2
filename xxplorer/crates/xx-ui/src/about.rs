@@ -236,6 +236,7 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("ToggleHidden", Some((View, "Show or hide hidden files"))),
     ("TogglePreview", Some((View, "Show or hide the inspector"))),
     ("ToggleQuickLook", Some((View, "Quick Look"))),
+    ("Slideshow", Some((View, "Slideshow"))),
     ("ToggleSidebar", Some((View, "Show or hide the sidebar"))),
     (
         "ToggleFolders",
@@ -272,6 +273,15 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("MoveToOtherPane", Some((Tabs, "Move to the other pane"))),
     ("SyncPanes", Some((Tabs, "Keep the panes in step"))),
     ("CloseQuickLook", Some((QuickLook, "Close"))),
+    (
+        "QuickLookPlay",
+        Some((QuickLook, "Close, or play a slideshow in full screen")),
+    ),
+    (
+        "QuickLookGrid",
+        Some((QuickLook, "Show several items as a grid")),
+    ),
+    ("QuickLookFullScreen", Some((QuickLook, "Full screen"))),
     ("QuickLookZoomIn", Some((QuickLook, "Zoom in"))),
     ("QuickLookZoomOut", Some((QuickLook, "Zoom out"))),
     ("QuickLookZoomFit", Some((QuickLook, "Zoom to fit"))),
