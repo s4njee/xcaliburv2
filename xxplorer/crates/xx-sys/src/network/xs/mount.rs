@@ -671,6 +671,41 @@ impl Filesystem for XsFs {
         }
     }
 
+    /// The server copies what stays on it: a duplicate never comes here and goes back.
+    fn copy_file_range(
+        &self,
+        _req: &Request,
+        ino_in: INodeNo,
+        _fh_in: FileHandle,
+        offset_in: u64,
+        ino_out: INodeNo,
+        fh_out: FileHandle,
+        offset_out: u64,
+        len: u64,
+        _flags: fuser::CopyFileRangeFlags,
+        reply: ReplyWrite,
+    ) {
+        let result = self.path(ino_in).and_then(|from| {
+            let server = self.server_handle(fh_out).ok_or(Errno::EBADF)?;
+            // The reply holds 32 bits; the caller asks for the rest.
+            let len = len.min(1 << 30);
+            (self.client)
+                .copy_range(
+                    from.as_os_str().as_bytes(),
+                    offset_in,
+                    server,
+                    offset_out,
+                    len,
+                )
+                .map_err(errno)
+        });
+        self.wrote(self.path(ino_out).ok().as_deref());
+        match result {
+            Ok(count) => reply.written(count as u32),
+            Err(error) => reply.error(error),
+        }
+    }
+
     /// Every write was answered by the server already: closing has nothing left to report.
     fn flush(
         &self,

@@ -43,6 +43,12 @@ fn files_are_made_written_and_changed() {
     client.write(handle, 0, &data).unwrap();
     client.write(handle, 3, b"xyz").unwrap();
     client.sync(handle).unwrap();
+    // Part of another file, on the server; its end; and a pipe, which would never end.
+    fs::write(at("other"), &data).unwrap();
+    assert_eq!(client.copy_range(b(&at("other")), 100, handle, 6, 1 << 20).unwrap(), 1 << 20);
+    assert_eq!(client.copy_range(b(&at("other")), data.len() as u64 - 2, handle, 6, 50).unwrap(), 2);
+    assert_eq!(client.copy_range(b(&at("other")), 1 << 40, handle, 0, 50).unwrap(), 0);
+    assert_eq!(why(client.copy_range(b(dir.path()), 0, handle, 0, 1)), Failure::IsADirectory);
     client.sync_dir(b(dir.path())).unwrap();
     let to = Attributes { size: Some(8), mode: Some(0o640), mtime: Some(Stamp::At(-5, 7)), ..Attributes::default() };
     client.set_attributes(b(&file), Some(handle), &to).unwrap();
@@ -50,7 +56,7 @@ fn files_are_made_written_and_changed() {
     assert_eq!(why(client.write(handle, 0, b"late")), Failure::BadHandle);
     let meta = fs::metadata(&file).unwrap();
     assert_eq!((meta.mode() & 0o7777, meta.mtime(), meta.mtime_nsec()), (0o640, -5, 7));
-    assert_eq!(fs::read(&file).unwrap(), [&data[..3], b"xyz", &data[6..8]].concat());
+    assert_eq!(fs::read(&file).unwrap(), [&data[..3], b"xyz", &data[data.len() - 2..]].concat());
 
     assert_eq!(why(client.open(b(&file), NEW, 0o600)), Failure::Exists);
     let again = OpenHow { exclusive: false, truncate: true, ..NEW };

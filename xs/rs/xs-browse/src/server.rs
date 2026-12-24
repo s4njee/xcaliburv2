@@ -19,9 +19,10 @@ use xs_wire::frame::{read_frame_with_limit, write_frame_parts};
 use xs_wire::{Decoder, Encoder};
 
 use crate::{
-    change, Attributes, Entry, Failure, Kind, OpenHow, Replace, Space, BATCH, BATCH_BYTES, CANCEL, CLOSE, DATA, DATA_CHUNK, END,
-    ENTRIES, ENTRY, ERROR, HARDLINK, HELLO, LIST, MAX_OPEN, MAX_READ, MAX_REQUEST, MAX_WRITE_REQUEST, MKDIR, OLDEST, OPEN,
-    OPENED, READ, REMOVE, RENAME, SETATTR, SPACE, STAT, STATFS, SYMLINK, SYNC, SYNCDIR, VERSION, WRITE, WRITE_ENV,
+    change, Attributes, Entry, Failure, Kind, OpenHow, Replace, Space, BATCH, BATCH_BYTES, CANCEL, CLOSE, COPIED, COPY, DATA,
+    DATA_CHUNK, END, ENTRIES, ENTRY, ERROR, HARDLINK, HELLO, LIST, MAX_COPY, MAX_OPEN, MAX_READ, MAX_REQUEST, MAX_WRITE_REQUEST,
+    MKDIR, OLDEST, OPEN, OPENED, READ, REMOVE, RENAME, SETATTR, SPACE, STAT, STATFS, SYMLINK, SYNC, SYNCDIR, VERSION, WRITE,
+    WRITE_ENV,
 };
 
 /// Requests served at once.
@@ -51,6 +52,7 @@ enum Request {
 enum Change {
     Open { path: Vec<u8>, how: OpenHow, mode: u32 },
     Write { handle: u64, offset: u64, data: Vec<u8> },
+    Copy { path: Vec<u8>, from: u64, handle: u64, to: u64, len: u64 },
     Sync { handle: u64 },
     Close { handle: u64 },
     SyncDir { path: Vec<u8> },
@@ -75,6 +77,7 @@ impl Change {
                 mode: mode(d)?,
             },
             WRITE => Change::Write { handle: number(d)?, offset: number(d)?, data: d.rest().to_vec() },
+            COPY => Change::Copy { path: bytes(d)?, from: number(d)?, handle: number(d)?, to: number(d)?, len: number(d)? },
             SYNC => Change::Sync { handle: number(d)? },
             CLOSE => Change::Close { handle: number(d)? },
             SYNCDIR => Change::SyncDir { path: bytes(d)? },
@@ -105,8 +108,8 @@ impl Files {
         self.open.lock().unwrap().get(&handle).cloned().ok_or_else(|| io::Error::from_raw_os_error(libc::EBADF))
     }
 
-    /// Make a change. A new handle when it opened a file.
-    fn make(&self, change: Change) -> io::Result<Option<u64>> {
+    /// Make a change. The handle when it opened a file, and how much it copied.
+    fn make(&self, change: Change) -> io::Result<Option<(u8, u64)>> {
         let at =
             |bytes: &[u8]| path(bytes).map(Path::to_path_buf).map_err(|failure| io::Error::from_raw_os_error(failure.errno()));
         match change {
@@ -120,9 +123,14 @@ impl Files {
                 let file = change::open(&path, how, mode)?;
                 let handle = self.next.fetch_add(1, Ordering::Relaxed) + 1;
                 open.insert(handle, Arc::new(file));
-                return Ok(Some(handle));
+                return Ok(Some((OPENED, handle)));
             }
             Change::Write { handle, offset, data } => self.get(handle)?.write_all_at(&data, offset)?,
+            Change::Copy { path, from, handle, to, len } => {
+                let target = self.get(handle)?;
+                let source = open_regular(&at(&path)?)?;
+                return Ok(Some((COPIED, change::copy_range(&source, from, &target, to, len.min(MAX_COPY))?)));
+            }
             Change::Sync { handle } => self.get(handle)?.sync_all()?,
             Change::Close { handle } => {
                 let file = self.open.lock().unwrap().remove(&handle);
@@ -283,10 +291,10 @@ fn answer(id: u64, request: Request, out: &Out, active: &Active, files: &Files) 
         Request::Change(_) if cancelled(active, id) => failed(Failure::Cancelled, ""),
         Request::Change(change) => match files.make(change) {
             Ok(None) => send(out, END, &[&head]),
-            Ok(Some(handle)) => {
+            Ok(Some((kind, value))) => {
                 let mut e = Encoder::new();
-                e.var(handle);
-                send(out, OPENED, &[&head, &e.into_bytes()])
+                e.var(value);
+                send(out, kind, &[&head, &e.into_bytes()])
             }
             Err(error) => failed(Failure::of(&error), &error.to_string()),
         },

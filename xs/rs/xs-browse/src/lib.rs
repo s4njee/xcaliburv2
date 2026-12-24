@@ -29,6 +29,7 @@
 //! | --- | --- | --- |
 //! | [`OPEN`] | id, path, [`OpenHow`] (byte), mode | opens or makes a file; replies [`OPENED`] with a handle |
 //! | [`WRITE`] | id, handle, offset, the data | writes all of it |
+//! | [`COPY`] | id, path, offset, handle, offset, length | copies part of a file on the server, up to [`MAX_COPY`]; replies [`COPIED`] with how much |
 //! | [`SYNC`] | id, handle | brings the file to the disk |
 //! | [`CLOSE`] | id, handle | |
 //! | [`SYNCDIR`] | id, path | brings the folder's names to the disk |
@@ -90,7 +91,9 @@ pub const SPACE: u8 = 0x93;
 pub const END: u8 = 0x94;
 pub const ERROR: u8 = 0x95;
 pub const OPENED: u8 = 0x96;
+pub const COPIED: u8 = 0x97;
 pub const HARDLINK: u8 = 0xa0;
+pub const COPY: u8 = 0xa1;
 
 /// The longest read one [`READ`] may ask for.
 pub const MAX_READ: u64 = 4 << 20;
@@ -99,6 +102,8 @@ pub const MAX_WRITE: usize = 1 << 20;
 /// The most a request frame may hold (a path is at most 4 KiB), and with a [`WRITE`]'s data.
 pub const MAX_REQUEST: u32 = 64 << 10;
 pub const MAX_WRITE_REQUEST: u32 = MAX_REQUEST + MAX_WRITE as u32;
+/// The most one [`COPY`] copies, so that one request never takes long.
+pub const MAX_COPY: u64 = 64 << 20;
 /// Files a session may have open for changes at once.
 pub const MAX_OPEN: usize = 1024;
 /// The most a reply frame may hold: well over [`BATCH_BYTES`] and an entry, or [`DATA_CHUNK`].

@@ -576,6 +576,16 @@ fn the_job_engine_copies_and_moves_between_mounts() {
     run(xx_ops::Transfer::Copy, &album[0], &at_b);
     assert!(fs::read(b.join("album/big.raw")).unwrap() == big);
     fs::create_dir(at_a.join("sub")).unwrap();
+    // Within a server the files' data stays there.
+    fs::create_dir(at_a.join("twice")).unwrap();
+    let source = fs::File::open(album[0].join("big.raw")).unwrap();
+    let target = fs::File::create(at_a.join("twice/part")).unwrap();
+    let copied = rustix::fs::copy_file_range(&source, None, &target, None, 1 << 20).unwrap();
+    assert!(copied > 0, "the server copied it");
+    drop((source, target));
+    assert!(fs::read(at_a.join("twice/part")).unwrap() == big[..copied]);
+    run(xx_ops::Transfer::Copy, &album[0], &at_a.join("twice"));
+    assert!(fs::read(a.join("twice/album/big.raw")).unwrap() == big);
     run(xx_ops::Transfer::Move, &album[0], &at_a.join("sub"));
     assert!(fs::read(a.join("sub/album/big.raw")).unwrap() == big);
     run(xx_ops::Transfer::Move, &at_b.join("album/small"), &at_a);

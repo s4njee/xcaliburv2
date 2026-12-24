@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use crate::{Attributes, OpenHow, Replace, Stamp};
@@ -61,6 +61,37 @@ pub fn open(path: &Path, how: OpenHow, mode: u32) -> io::Result<File> {
         file.set_len(0)?;
     }
     Ok(file)
+}
+
+/// Copy `len` bytes, or as many as there are. The filesystem does it where it can, which may
+/// share the data instead of copying it.
+pub fn copy_range(source: &File, from: u64, target: &File, to: u64, len: u64) -> io::Result<u64> {
+    let mut done = 0;
+    #[cfg(target_os = "linux")]
+    while done < len {
+        let (mut from, mut to) = ((from + done) as libc::loff_t, (to + done) as libc::loff_t);
+        let want = (len - done).min(1 << 30) as usize;
+        // SAFETY: two open files, and two offsets to read and move on.
+        let copied = unsafe { libc::copy_file_range(source.as_raw_fd(), &mut from, target.as_raw_fd(), &mut to, want, 0) };
+        // At the end, or not possible here: the loop below finds out which.
+        if copied <= 0 {
+            break;
+        }
+        done += copied as u64;
+    }
+    let mut buffer = Vec::new();
+    while done < len {
+        buffer.resize((len - done).min(1 << 20) as usize, 0);
+        let got = match source.read_at(&mut buffer, from + done) {
+            Ok(0) => break,
+            Ok(got) => got,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        target.write_all_at(&buffer[..got], to + done)?;
+        done += got as u64;
+    }
+    Ok(done)
 }
 
 pub fn make_dir(path: &Path, mode: u32) -> io::Result<()> {

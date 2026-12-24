@@ -16,9 +16,9 @@ use xs_wire::frame::{read_frame_with_limit, write_frame};
 use xs_wire::{Decoder, Encoder};
 
 use crate::{
-    Attributes, Entry, Failure, OpenHow, Replace, Space, CANCEL, CLOSE, DATA, END, ENTRIES, ENTRY, ERROR, HARDLINK, HELLO, LIST,
-    MAX_READ, MAX_REPLY, MAX_WRITE, MKDIR, OLDEST, OPEN, OPENED, READ, REMOVE, RENAME, SETATTR, SPACE, STAT, STATFS, SYMLINK,
-    SYNC, SYNCDIR, VERSION, WRITE, WRITE_ENV,
+    Attributes, Entry, Failure, OpenHow, Replace, Space, CANCEL, CLOSE, COPIED, COPY, DATA, END, ENTRIES, ENTRY, ERROR, HARDLINK,
+    HELLO, LIST, MAX_READ, MAX_REPLY, MAX_WRITE, MKDIR, OLDEST, OPEN, OPENED, READ, REMOVE, RENAME, SETATTR, SPACE, STAT, STATFS,
+    SYMLINK, SYNC, SYNCDIR, VERSION, WRITE, WRITE_ENV,
 };
 
 /// How long the server may take to start (ssh's own connect timeout is shorter).
@@ -116,6 +116,7 @@ enum Reply {
     Data(u64, Vec<u8>),
     Space(Space),
     Opened(u64),
+    Copied(u64),
     End,
     Error(Failure, String),
 }
@@ -417,6 +418,21 @@ impl Client {
         Ok(())
     }
 
+    /// Copy up to `len` bytes of the file at `path` into an open one, without them leaving the
+    /// server. How much it copied: less than `len` for a long part, none at the file's end.
+    pub fn copy_range(&self, path: &[u8], from: u64, handle: u64, to: u64, len: u64) -> io::Result<u64> {
+        if !self.writes {
+            return Err(Failure::ReadOnly.into_error("this session is read-only"));
+        }
+        let mut request = self.request(COPY, |e| {
+            e.str(path).var(from).var(handle).var(to).var(len);
+        })?;
+        match request.next()? {
+            Reply::Copied(count) if count <= len => Ok(count),
+            _ => Err(unexpected()),
+        }
+    }
+
     /// Bring what was written to the disk there.
     pub fn sync(&self, handle: u64) -> io::Result<()> {
         self.change(SYNC, SYNCING, |e| {
@@ -586,6 +602,7 @@ fn read_replies(mut input: impl Read, shared: &Shared) {
                 }
                 SPACE => Reply::Space(Space::get(&mut d)?),
                 OPENED => Reply::Opened(d.var()?),
+                COPIED => Reply::Copied(d.var()?),
                 END => Reply::End,
                 ERROR => {
                     let failure = Failure::from_code(d.var()?);
