@@ -2,7 +2,7 @@
 //!
 //! This follows `rate_limit.cpp` and `Conn::configure`, `Conn::check_timeout` and the writer
 //! loop in `remote.cpp`. A rate of zero disables the bucket; the bucket holds at most 0.1
-//! seconds and 16 KiB, even after a long idle period. `--bwlimit` is parsed exactly as
+//! seconds and 16 KiB, even after a long idle period, but for what a late wake-up is owed. `--bwlimit` is parsed exactly as
 //! `parse_rate` does in `src/main.cpp`: a bare rate is KiB/s and the result is a multiple of
 //! 1024 bytes per second.
 
@@ -154,6 +154,25 @@ struct Bucket {
     last: u64,
 }
 
+impl Bucket {
+    /// Add what the time since the last call allows. Idle time fills the bucket and no more. Time
+    /// spent waiting for tokens counts in full, up to a second of it, and what is over then stays
+    /// while the bucket is in use.
+    fn refill(&mut self, now: u64, waited: bool) {
+        let passed = now.saturating_sub(self.last);
+        let full = self.tokens + passed as f64 * (self.rate as f64 / 1e9);
+        let most = if waited {
+            self.capacity.max(self.rate as f64)
+        } else if passed < 100_000_000 {
+            self.capacity.max(self.tokens)
+        } else {
+            self.capacity
+        };
+        self.tokens = full.min(most);
+        self.last = now;
+    }
+}
+
 /// The token bucket of `RateLimiter` in rate_limit.cpp.
 #[derive(Debug)]
 pub struct RateLimiter {
@@ -186,7 +205,9 @@ impl RateLimiter {
     }
 
     /// Reserve up to `wanted` bytes, waiting in bounded sleeps for tokens, as the C++ does.
+    /// A sleep that ends late, as on a busy computer, does not lower the rate: see `Bucket::refill`.
     pub fn acquire(&self, wanted: usize) -> usize {
+        let mut waited = false;
         loop {
             let delay;
             {
@@ -194,11 +215,7 @@ impl RateLimiter {
                 if bucket.rate == 0 {
                     return wanted;
                 }
-                let now = now_ns();
-                bucket.tokens = bucket.capacity.min(
-                    bucket.tokens + (now.saturating_sub(bucket.last)) as f64 * (bucket.rate as f64 / 1e9),
-                );
-                bucket.last = now;
+                bucket.refill(now_ns(), waited);
                 let n = wanted.min(bucket.capacity as usize);
                 if bucket.tokens >= n as f64 {
                     bucket.tokens -= n as f64;
@@ -208,6 +225,7 @@ impl RateLimiter {
             }
             let micros = delay.clamp(1.0, 50_000.0) as u64;
             std::thread::sleep(Duration::from_micros(micros));
+            waited = true;
         }
     }
 }
@@ -498,6 +516,24 @@ mod tests {
         assert_eq!(limiter.acquire(1000), 25);
         limiter.configure(0);
         assert_eq!(limiter.acquire(123_456), 123_456);
+    }
+
+    #[test]
+    fn a_late_wake_up_keeps_the_rate_and_idle_time_does_not_add_to_it() {
+        const MS: u64 = 1_000_000;
+        let mut bucket = Bucket { rate: 500_000, capacity: 16_384.0, tokens: 0.0, last: 0 };
+        // A wait of 32 ms that took 200 is worth 200.
+        bucket.refill(200 * MS, true);
+        assert_eq!(bucket.tokens, 100_000.0);
+        // What is over stays for the next piece, and does not grow without a wait.
+        bucket.tokens -= 16_384.0;
+        bucket.refill(210 * MS, false);
+        assert_eq!(bucket.tokens, 83_616.0);
+        // Idle time leaves one full bucket, and a very long wait a second's worth.
+        bucket.refill(400 * MS, false);
+        assert_eq!(bucket.tokens, 16_384.0);
+        bucket.refill(60_000 * MS, true);
+        assert_eq!(bucket.tokens, 500_000.0);
     }
 
     #[test]

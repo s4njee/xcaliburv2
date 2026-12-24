@@ -223,6 +223,8 @@ pub(super) struct InFile {
     pub(super) chunks: BTreeMap<i64, i64>,
     /// This attempt carries LITERAL/COPY records and a DELTA_END digest.
     pub(super) delta: bool,
+    /// The file started as a clone of the basis, so a block that stays where it was is there.
+    pub(super) cloned: bool,
     pub(super) delta_sum: [u64; 2],
     /// A basis block or temp write failed; the attempt drains but never publishes.
     pub(super) ok: bool,

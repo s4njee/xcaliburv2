@@ -148,7 +148,7 @@ fn shrank() -> io::Error {
 /// Share the source's blocks with the empty file `temp`, where the filesystem can. `None` when
 /// it cannot, with `temp` still empty.
 #[cfg(target_os = "linux")]
-fn clone(from: &File, _metadata: &fs::Metadata, _temp: &Path, file: &File) -> io::Result<Option<File>> {
+pub(super) fn clone(from: &File, _metadata: &fs::Metadata, _temp: &Path, file: &File) -> io::Result<Option<File>> {
     use std::os::fd::AsRawFd;
     // SAFETY: both descriptors are open, and FICLONE takes the source's as its argument.
     let code = unsafe { libc::ioctl(file.as_raw_fd(), libc::FICLONE as _, from.as_raw_fd()) };
@@ -158,7 +158,7 @@ fn clone(from: &File, _metadata: &fs::Metadata, _temp: &Path, file: &File) -> io
 /// A clone on APFS is a new file, with the source's mode, flags and extended attributes: they
 /// come off, and the caller sets what the options ask for, as for any other file.
 #[cfg(target_os = "macos")]
-fn clone(from: &File, metadata: &fs::Metadata, temp: &Path, _file: &File) -> io::Result<Option<File>> {
+pub(super) fn clone(from: &File, metadata: &fs::Metadata, temp: &Path, _file: &File) -> io::Result<Option<File>> {
     use std::ffi::{CString, OsString};
     use std::os::fd::AsRawFd;
     use std::os::macos::fs::MetadataExt;
@@ -205,7 +205,7 @@ fn clone(from: &File, metadata: &fs::Metadata, temp: &Path, _file: &File) -> io:
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn clone(_from: &File, _metadata: &fs::Metadata, _temp: &Path, _file: &File) -> io::Result<Option<File>> {
+pub(super) fn clone(_from: &File, _metadata: &fs::Metadata, _temp: &Path, _file: &File) -> io::Result<Option<File>> {
     Ok(None)
 }
 
