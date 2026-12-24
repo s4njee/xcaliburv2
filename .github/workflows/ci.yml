@@ -87,6 +87,9 @@ jobs:
             # The rsync comparison below.
             pkgs="$pkgs acl python3 rsync"
           fi
+          if [ "$PROJECT" = apps/xxbackup ]; then
+            pkgs="$pkgs minisign"
+          fi
           if [ "$PROJECT" = xc ]; then
             pkgs="$pkgs b3sum dbus gnome-keyring minisign mtree-netbsd"
           fi

@@ -1,10 +1,11 @@
 //! The commands against repositories on disk.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use xb_format::ExposeSecret;
 
 struct Place {
     dir: tempfile::TempDir,
@@ -757,4 +758,227 @@ fn a_cancelled_backup_ends_its_command() {
     assert_eq!(place.json(&["snapshots", "--json"]), serde_json::json!([]));
     let unlocked = place.text(&["unlock"]);
     assert!(unlocked.contains("no lock"), "{unlocked}");
+}
+
+#[test]
+fn storage_is_checked_without_a_password() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    place.run(&["backup", "src", "-q"], 0);
+    fs::remove_file(place.path("password")).unwrap();
+    place.run(&["check"], 1);
+    place.run(&["check", "--storage"], 0);
+    let part = files(&place.path("repo"))
+        .into_keys()
+        .find(|path| path.starts_with("parts") && path.to_str().unwrap().contains(".tar"))
+        .unwrap();
+    let part = place.path("repo").join(part);
+    fs::remove_file(&part).unwrap();
+    let error = String::from_utf8(place.run(&["check", "--storage"], 1).stderr).unwrap();
+    assert!(error.contains("the object is missing"), "{error}");
+}
+
+/// SEC-1: neither names nor content nor plain digests are in an encrypted
+/// repository. The same search finds all of them in one without encryption.
+#[test]
+fn an_encrypted_repository_reveals_nothing() {
+    let text = "a private sentence that is long enough to look for";
+    let find = |encryption: &str| {
+        let place = Place::new();
+        fs::create_dir(place.path("src/secret-folder")).unwrap();
+        fs::write(place.path("src/secret-folder/diary-2026.txt"), text).unwrap();
+        symlink("the-hidden-target", place.path("src/pointer")).unwrap();
+        // Without compression content would be there as it is.
+        let off = ["--compression", "off", "--encryption", encryption];
+        place.run(&[&["init", "-q"][..], &off].concat(), 0);
+        for round in 0..2 {
+            let args = ["backup", "src", "-q", "--tag", "tagged-word"];
+            place.run(&args, 0);
+            fs::write(place.path("src/more"), noise(3 << 20 | round)).unwrap();
+        }
+        let large = fs::read(place.path("src/large")).unwrap();
+        let digests = [
+            blake3::hash(text.as_bytes()),
+            blake3::hash(b"alpha"),
+            blake3::hash(&large),
+        ];
+        let mut wanted: Vec<(String, Vec<u8>)> = [
+            text,
+            "secret-folder",
+            "diary-2026",
+            "the-hidden-target",
+            "tagged-word",
+        ]
+        .iter()
+        .map(|&word| (word.to_owned(), word.into()))
+        .collect();
+        wanted.push(("content".into(), large[5 << 20..][..64].to_vec()));
+        for digest in digests {
+            wanted.push((
+                format!("hex of {digest}"),
+                digest.to_hex().as_bytes().into(),
+            ));
+        }
+        let search = |bytes: &[u8]| {
+            let hex: String = bytes.iter().map(|byte| format!("\\x{byte:02x}")).collect();
+            regex::bytes::Regex::new(&format!("(?s-u){hex}")).unwrap()
+        };
+        let wanted: Vec<_> = wanted
+            .iter()
+            .map(|(what, bytes)| (what, search(bytes)))
+            .collect();
+        let raw = digests.map(|digest| search(digest.as_bytes()));
+        let mut found = BTreeSet::new();
+        for (path, content) in files(&place.path("repo")) {
+            for (what, search) in &wanted {
+                if search.is_match(path.as_os_str().as_encoded_bytes()) || search.is_match(&content)
+                {
+                    found.insert((*what).clone());
+                }
+            }
+            assert!(!raw.iter().any(|raw| raw.is_match(&content)), "{path:?}");
+        }
+        (found.len(), wanted.len(), found)
+    };
+    let (found, wanted, what) = find("off");
+    assert_eq!(found, wanted, "{what:?}");
+    let (found, _, what) = find("age");
+    assert_eq!(found, 0, "{what:?}");
+}
+
+#[test]
+fn snapshots_are_signed_with_the_key_of_the_host() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    let public = place.text(&["key", "signing", "host.key"]);
+    assert_eq!(public.lines().count(), 2, "{public}");
+    assert_eq!(place.text(&["key", "signing", "host.key"]), public);
+    let mode = fs::metadata(place.path("host.key")).unwrap().mode();
+    assert_eq!(mode & 0o7777, 0o600);
+    fs::write(place.path("trusted"), &public).unwrap();
+    let other = place.text(&["key", "signing", "other.key"]);
+    fs::write(place.path("others"), other).unwrap();
+
+    place.run(&["backup", "src", "-q", "--sign", "host.key"], 0);
+    let mut backup = place.cli();
+    backup.env("XXB_SIGNING_KEY", "host.key");
+    let done = backup.args(["backup", "src", "-q"]).status().unwrap();
+    assert!(done.success());
+    place.run(&["check", "--signatures", "trusted", "-q"], 0);
+    let error = place.run(&["check", "--signatures", "others", "-q"], 1);
+    let error = String::from_utf8(error.stderr).unwrap();
+    assert!(error.contains("not trusted"), "{error}");
+    // One without a signature.
+    place.run(&["backup", "src", "-q"], 0);
+    let error = place.run(&["check", "--signatures", "trusted", "-q"], 1);
+    let error = String::from_utf8(error.stderr).unwrap();
+    assert!(error.contains("not signed"), "{error}");
+
+    fs::set_permissions(place.path("host.key"), fs::Permissions::from_mode(0o644)).unwrap();
+    let error = place.run(&["backup", "src", "--sign", "host.key"], 1);
+    let error = String::from_utf8(error.stderr).unwrap();
+    assert!(error.contains("other users"), "{error}");
+}
+
+/// SEC-2: people come and go, and the paper key stays.
+#[test]
+fn keys_are_added_changed_removed_and_printed() {
+    let place = Place::new();
+    let kit = place.text(&["init", "--recovery-kit", "kit.html"]);
+    assert!(kit.contains("Print it"), "{kit}");
+    let page = fs::read_to_string(place.path("kit.html")).unwrap();
+    let mode = fs::metadata(place.path("kit.html")).unwrap().mode();
+    assert_eq!(mode & 0o7777, 0o600);
+    let repo = place.path("repo");
+    assert!(page.contains(repo.to_str().unwrap()));
+    let key = page.split_once("<pre id=\"key\">").unwrap().1;
+    let key = key.split_once('<').unwrap().0;
+    fs::write(place.path("paper"), format!("{key}\n")).unwrap();
+
+    let with = |file: &str, args: &[&str], code: i32| {
+        fs::remove_file(place.path("password")).ok();
+        let out = place.run(&[&["--identity", file], args].concat(), code);
+        fs::write(place.path("password"), "correct horse\n").unwrap();
+        String::from_utf8(out.stderr).unwrap()
+    };
+    // Nothing shows yet whether the key is the right one.
+    let error = with("paper", &["snapshots"], 1);
+    assert!(error.contains("is empty"), "{error}");
+    place.run(&["backup", "src", "-q"], 0);
+    with("paper", &["check", "--read-data", "-q"], 0);
+    with("paper", &["backup", "src", "-q"], 0);
+
+    // The key of a person, and one of somebody else.
+    let person = |name: &str| {
+        let (secret, public) = xc_core::envelope::generate_identity(true);
+        let secret = format!("# {name}\n{}\n", secret.expose_secret());
+        fs::write(place.path(name), secret).unwrap();
+        public.text
+    };
+    let anna = person("anna");
+    person("other");
+    with("anna", &["snapshots"], 1);
+    place.run(&["key", "add", "--recipient", &anna], 0);
+    with("anna", &["check", "-q"], 0);
+    let error = with("other", &["snapshots"], 1);
+    assert!(error.contains("no key in the identity file"), "{error}");
+
+    fs::write(place.path("second"), "battery staple\n").unwrap();
+    place.run(&["key", "add", "--new-password-file", "second"], 0);
+    place.run(&["--password-file", "second", "snapshots"], 0);
+    let keys = place.json(&["key", "list", "--json"]);
+    let kinds: Vec<_> = keys
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| &key["kind"])
+        .collect();
+    assert_eq!(kinds.len(), 3, "{keys}");
+    assert_eq!(
+        kinds.iter().filter(|kind| **kind == "a passphrase").count(),
+        2
+    );
+
+    // Only the key of the old password goes.
+    fs::write(place.path("third"), "another one\n").unwrap();
+    place.run(&["key", "passwd", "--new-password-file", "third"], 0);
+    place.run(&["snapshots"], 1);
+    for password in ["second", "third"] {
+        place.run(&["--password-file", password, "snapshots"], 0);
+    }
+    with("anna", &["snapshots"], 0);
+
+    let ids = || -> Vec<String> {
+        let keys = place
+            .cli()
+            .args(["--password-file", "third", "key", "list", "--json"])
+            .output();
+        let keys: serde_json::Value = serde_json::from_slice(&keys.unwrap().stdout).unwrap();
+        let first = keys.as_array().unwrap().iter();
+        first
+            .map(|key| key["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    place.run(&["--password-file", "third", "key", "remove", ""], 1);
+    for id in ids().into_iter().skip(1) {
+        with("paper", &["key", "remove", &id[..12]], 0);
+    }
+    let left = files(&repo.join("keys")).into_keys().next().unwrap();
+    let error = with(
+        "paper",
+        &[
+            "key",
+            "remove",
+            left.to_str().unwrap().trim_end_matches(".age"),
+        ],
+        1,
+    );
+    assert!(error.contains("only key"), "{error}");
+    with("paper", &["key", "export", "kit.html"], 1);
+    with("paper", &["key", "export", "again.html"], 0);
+    assert!(
+        fs::read_to_string(place.path("again.html"))
+            .unwrap()
+            .contains(key)
+    );
 }

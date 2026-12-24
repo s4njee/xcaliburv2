@@ -327,10 +327,12 @@ fn a_cancelled_backup_leaves_a_checkpoint() {
     let place = Place::new();
     let repo = open(&place.repo, small_chunks());
     let mut index = DiskIndex::in_memory().unwrap();
-    // The usual pace: there would be none for some seconds.
+    // Only the end can make one, however slow the computer is.
+    let mut spec = spec(&place.source);
+    spec.pace.every = Duration::from_secs(3600);
     let error = backup(
         &repo,
-        &spec(&place.source),
+        &spec,
         &InterimScanner,
         None,
         &mut index,

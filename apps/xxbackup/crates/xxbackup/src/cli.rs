@@ -1,6 +1,9 @@
 //! One command tree for the parser, help, man pages and completions.
 
-use clap::{Args, Command, ValueEnum, ValueHint, arg, builder::OsStringValueParser, value_parser};
+use clap::{
+    Args, Command, Subcommand, ValueEnum, ValueHint, arg, builder::OsStringValueParser,
+    value_parser,
+};
 use std::{ffi::OsString, path::PathBuf, time::Duration};
 use xb_core::check::Subset;
 use xb_core::prune::MaxUnused;
@@ -18,6 +21,9 @@ pub struct Options {
     /// Read the password from COMMAND's stdout
     #[arg(long, global = true, value_name = "COMMAND")]
     pub password_command: Option<OsString>,
+    /// Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]
+    #[arg(long, global = true, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub identity: Option<PathBuf>,
     /// Keep caches in DIR [environment: XXB_CACHE_DIR]
     #[arg(long, global = true, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub cache_dir: Option<PathBuf>,
@@ -63,6 +69,9 @@ pub struct Init {
     /// How parts are compressed
     #[arg(long, value_name = "HOW", default_value = "auto")]
     pub compression: Compression,
+    /// Write a page to print, with the key and what to do with it, to the new FILE (HTML)
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub recovery_kit: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -85,6 +94,9 @@ pub struct Backup {
     /// The name of that file in the snapshot
     #[arg(long, value_name = "NAME", default_value = "stdin")]
     pub stdin_filename: PathBuf,
+    /// Sign the snapshot with the key in FILE, which `key signing` makes [environment: XXB_SIGNING_KEY]
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub sign: Option<PathBuf>,
     /// Leave out what matches PATTERN (gitignore syntax, or re:REGEX)
     #[arg(long, short, value_name = "PATTERN")]
     pub exclude: Vec<String>,
@@ -265,6 +277,52 @@ pub struct Diff {
     pub select: Select,
 }
 
+/// Manage keys
+#[derive(Args)]
+pub struct Key {
+    #[command(subcommand)]
+    pub command: KeyCommand,
+}
+
+#[derive(Subcommand)]
+pub enum KeyCommand {
+    /// List the keys that open the repository
+    List,
+    /// Add a password, or people who can open the repository with their own age key
+    Add {
+        /// Let the owner of this public key in, instead of adding a password
+        #[arg(long, value_name = "AGE1...")]
+        recipient: Vec<String>,
+        /// Read the new password from the one line of FILE
+        #[arg(long, value_name = "FILE", conflicts_with = "recipient", value_hint = ValueHint::FilePath)]
+        new_password_file: Option<PathBuf>,
+    },
+    /// Remove a key. Who used it before may have kept what it opens
+    Remove {
+        /// The ID, or how it starts
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+    /// Replace the password
+    Passwd {
+        /// Read the new password from the one line of FILE
+        #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        new_password_file: Option<PathBuf>,
+    },
+    /// Write a recovery kit: a page to print, with the key and what to do with it (HTML)
+    Export {
+        /// The new file
+        #[arg(value_name = "FILE", value_hint = ValueHint::FilePath)]
+        file: PathBuf,
+    },
+    /// Create the key with which this computer signs snapshots, and show its public key
+    Signing {
+        /// The secret key. If it exists, only its public key is shown
+        #[arg(value_name = "FILE", value_hint = ValueHint::FilePath)]
+        file: PathBuf,
+    },
+}
+
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
 pub enum By {
     Host,
@@ -372,6 +430,12 @@ pub struct Check {
     /// Read only some parts: share N of M (1/7), or a random percentage (5%)
     #[arg(long, value_name = "N/M|P%", conflicts_with = "read_data")]
     pub read_data_subset: Option<Subset>,
+    /// Only compare the stored parts with their public checksums. Needs no password
+    #[arg(long)]
+    pub storage: bool,
+    /// Also require that a public key in FILE has signed each snapshot
+    #[arg(long, value_name = "FILE", conflicts_with = "storage", value_hint = ValueHint::FilePath)]
+    pub signatures: Option<PathBuf>,
     /// Do not lock the repository, for one that cannot be written to
     #[arg(long)]
     pub no_lock: bool,
@@ -544,10 +608,6 @@ pub enum Outcome {
 }
 
 const STUBS: &[(&str, &str)] = &[
-    (
-        "key",
-        "List, add, remove, export or rotate keys and change passwords",
-    ),
     ("mount", "Mount snapshots read-only with FUSE"),
     ("repair", "Rebuild an index or repair damaged snapshots"),
     ("copy", "Copy snapshots between repositories"),
@@ -611,6 +671,9 @@ pub fn command() -> Command {
         .subcommand(Prune::augment_args(Command::new("prune").about(
             "Free the space of data that no snapshot needs",
         )))
+        .subcommand(Key::augment_args(
+            Command::new("key").about("List, add, remove and export keys, and change the password"),
+        ))
         .subcommand(Stats::augment_args(Command::new("stats").about(
             "Show what snapshots take, save and add",
         )))

@@ -3,6 +3,7 @@
 use crate::dedup::disk::DiskIndex;
 use crate::files_cache::{FilesCache, Mode};
 use crate::job::{Error, ErrorKind, Result, Secret};
+use crate::keys::Identities;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
@@ -14,14 +15,14 @@ use xb_store::{Backend, Limited, LocalStore};
 
 pub type Repository = xb_format::snapshot::Repository<Arc<dyn Backend>>;
 
-const KEYS: &str = "keys/";
+pub(crate) const KEYS: &str = "keys/";
 const ATTEMPTS: u32 = 3;
 const MAX_KEY: u64 = 64 << 10;
 
 /// Gives a password for each attempt, or `None` to stop trying.
 pub type Passwords<'a> = dyn FnMut(u32) -> Result<Option<Secret>> + 'a;
 
-fn passphrase(secret: &Secret) -> Result<SecretString> {
+pub(crate) fn passphrase(secret: &Secret) -> Result<SecretString> {
     let text = str::from_utf8(secret.expose())
         .map_err(|_| Error::invalid_request("the password is not UTF-8"))?;
     if text.is_empty() {
@@ -38,7 +39,7 @@ pub fn timestamp() -> String {
 }
 
 /// The address, if `path` is one of remote storage and not a directory.
-fn address(path: &Path) -> Option<&str> {
+pub(crate) fn address(path: &Path) -> Option<&str> {
     path.to_str()
         .filter(|address| xb_store::is_address(address))
 }
@@ -127,6 +128,47 @@ pub fn create(
     Ok(Repository::init_with_identity(store, config, identity)?)
 }
 
+/// The wrapped keys with their IDs.
+pub(crate) fn wrapped_keys(store: &dyn Backend) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut wrapped = Vec::new();
+    for key in store.list(KEYS)? {
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut io::Read::take(store.get(&key)?, MAX_KEY), &mut bytes)?;
+        let id = key.trim_start_matches(KEYS).trim_end_matches(".age");
+        wrapped.push((id.to_owned(), bytes));
+    }
+    Ok(wrapped)
+}
+
+/// Open a repository with the keys of a person or a recovery kit. One that is
+/// not encrypted needs none.
+pub(crate) fn open_with_keys(
+    path: &Path,
+    limit_upload: Option<u64>,
+    identities: Identities,
+) -> Result<Repository> {
+    let (store, config) = limited(path, limit_upload)?;
+    if config.encryption == Encryption::Off {
+        return Ok(Repository::open(store)?);
+    }
+    let identity = identities.open(&*store)?.ok_or_else(|| {
+        Error::new(
+            ErrorKind::WrongPassword,
+            "no key in the identity file opens the repository",
+        )
+    })?;
+    Ok(Repository::open_with_identity(store, identity)?)
+}
+
+fn limited(path: &Path, limit_upload: Option<u64>) -> Result<(Arc<dyn Backend>, Config)> {
+    let mut store = store(path)?;
+    if let Some(rate) = limit_upload {
+        store = Arc::new(Limited::new(store, rate));
+    }
+    let config = Config::read(&store).map_err(|error| missing(error, path))?;
+    Ok((store, config))
+}
+
 /// Open the repository at `path`. `passwords` is asked only if it is encrypted.
 /// Uploads take at most `limit_upload` bytes per second.
 pub fn open(
@@ -134,20 +176,11 @@ pub fn open(
     limit_upload: Option<u64>,
     passwords: &mut Passwords<'_>,
 ) -> Result<Repository> {
-    let mut store = store(path)?;
-    if let Some(rate) = limit_upload {
-        store = Arc::new(Limited::new(store, rate));
-    }
-    let config = Config::read(&store).map_err(|error| missing(error, path))?;
+    let (store, config) = limited(path, limit_upload)?;
     if config.encryption == Encryption::Off {
         return Ok(Repository::open(store)?);
     }
-    let mut wrapped = Vec::new();
-    for key in store.list(KEYS)? {
-        let mut bytes = Vec::new();
-        io::Read::read_to_end(&mut io::Read::take(store.get(&key)?, MAX_KEY), &mut bytes)?;
-        wrapped.push(bytes);
-    }
+    let wrapped = wrapped_keys(&*store)?;
     if wrapped.is_empty() {
         return Err(Error::corrupt("the repository has lost its keys"));
     }
@@ -156,8 +189,7 @@ pub fn open(
             break;
         };
         let password = passphrase(&password)?;
-        for bytes in &wrapped {
-            // Other kinds of keys are SEC-2.
+        for (_, bytes) in &wrapped {
             if let Some(identity) = RepositoryIdentity::unwrap(bytes, &password)? {
                 return Ok(Repository::open_with_identity(store, identity)?);
             }
@@ -177,10 +209,16 @@ pub fn open(
 
 /// End leases as [`crate::lock::unlock`] does. The password is not needed.
 pub fn unlock(path: &Path, all: bool) -> Result<Vec<crate::lock::Holder>> {
+    let (store, repo_id) = storage(path)?;
+    let host = crate::engine::host_name();
+    crate::lock::unlock(&*store, &repo_id, &host, all)
+}
+
+/// The storage of a repository and its ID, for work that needs no password.
+pub(crate) fn storage(path: &Path) -> Result<(Arc<dyn Backend>, String)> {
     let store = store(path)?;
     let config = Config::read(&store).map_err(|error| missing(error, path))?;
-    let host = crate::engine::host_name();
-    crate::lock::unlock(&*store, &config.repo_id, &host, all)
+    Ok((store, config.repo_id))
 }
 
 /// The local files that make work on one repository faster. Everything in

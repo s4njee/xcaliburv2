@@ -1568,6 +1568,14 @@ and lock files; keyed BLAKE3 ids.
 **Done when:** grep of an encrypted repository finds no plaintext path or content from the corpus;
 a known-file test cannot locate a file by its plain BLAKE3.
 
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+
+- The layer itself came with FMT-3. A [test](crates/xxbackup/tests/local.rs) now looks for
+  names, link targets, tags, content and the plain digests of known files in the names and
+  bytes of all objects. It finds none, also without compression, and all of them in the
+  same repository without encryption.
+- Sizes and times of objects, and hosts in lock files, stay visible.
+
 **SEC-2 — Key management and recovery kit** · M2 · M · SEC-1
 `key add|list|remove|passwd`, recipients: passphrase (scrypt, work factor tuned to 1 s), X25519,
 SSH keys, age plugins (YubiKey, TPM). Recovery kit: a printable PDF/HTML with the repository id,
@@ -1576,16 +1584,50 @@ and on demand.
 **Done when:** a repository is restorable from the printed paper key alone via stock `age` (in a
 doomsday test).
 
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+
+- `key list|add|remove|passwd|export` and the global `--identity FILE`. A repository
+  opens with any of its passwords, with the age key of a person (X25519, post-quantum or
+  a plugin's) or with the key from its recovery kit. The envelope is xc's.
+- `init --recovery-kit FILE` and `key export FILE` write the kit, one HTML page to print
+  with the key as text and QR code, its checksum and the commands
+  ([recovery](crates/xb-format/src/recovery.rs)). The doomsday test now takes the key from
+  that page, and restores with stock tools on Alpine and Debian.
+- `remove` refuses the last key. Removing a key or changing the password does not
+  revoke what someone copied before. Rotation is SEC-7.
+- An identity that no wrapper confirms has to open an object of the repository first,
+  so a wrong one cannot mix two keys in one repository.
+- **Open:** SSH keys, which xc refuses as recipients. The QR code was not scanned from
+  paper, and no hardware plugin was tried.
+
 **SEC-3 — Threat model** · M2 · S · SEC-1
 `docs/threat-model.md`: assets, adversaries (storage, network, compromised client, insider,
 ransomware), what each mechanism defends, known limits (size/timing leaks, compression oracles).
 **Done when:** reviewed by the owner; every mitigation names its story and test.
+
+**Status report · 2026-12-24 · Written, the owner's review is outstanding**
+
+- [docs/threat-model.md](docs/threat-model.md) names stories and tests, and what is
+  planned or has no test yet. The largest gap is that a compromised client can delete
+  until SEC-5 and STO-3 are done.
 
 **SEC-4 — Signed snapshots** · M2 · S · FMT-4
 Per-host minisign key, `snapshot.sig[.age]` over the stored `snapshot.json[.age]`, `check --signatures` with a trust
 list; GUI shows signer.
 **Done when:** a tampered or re-signed-by-unknown snapshot fails `check`; stock `minisign -V`
 verifies a signature.
+
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+
+- `key signing FILE` makes the key of a computer and shows the public half.
+  `backup --sign FILE` or `XXB_SIGNING_KEY` signs, and `check --signatures FILE` wants one
+  of the public keys in FILE on every snapshot. The files are those of minisign.
+- Tests change a commit, replace, remove and transplant signatures, and drop the word
+  that a snapshot is signed. Stock `minisign -V` accepts a signature and refuses it after
+  a change ([tests](crates/xb-core/tests/signatures.rs)).
+- `prune` does not pack parts of signed snapshots again, because it cannot sign for
+  another computer. Their unused data goes with the last snapshot that uses the part.
+- **Open:** keys with a password, a trust list for `restore`, and the signer in the GUI.
 
 **SEC-5 — Least-privilege roles** · M2 · M · STO-3, STO-5
 Documented and generated policies: backup role (put + get + list, no delete), maintenance role
@@ -1680,6 +1722,15 @@ test); `--max-unused 10%` is honoured; prune is resumable after a crash.
 (`parts.b3` only).
 **Done when:** each injected corruption type (bit flip, truncated part, missing part, missing idx,
 bad manifest hash) is detected and named.
+
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+
+- `check` finds and names each of the listed kinds of damage
+  ([tests](crates/xb-core/tests/check.rs)), with `--read-data` or `--read-data-subset`
+  for the content of parts.
+- `check --storage` needs no password. It compares every stored part with the `parts.b3`
+  lists. These are not signed, so it finds decay and not someone who changed both.
+- `check --signatures` came with SEC-4.
 
 **RET-4 — Repair** · M3 · M · RET-3
 `repair index` (from `.idx`, or by scanning parts' trailers, or by scanning tar headers),
@@ -2087,3 +2138,5 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | RES-5: `dump` writes ZIP and 7z only when built with the feature `zip`, so xxbackup stays free of libarchive by default. |
 | 2026-12-24 | RES-2: the catalog of files stores versions of entries over ranges of snapshots, not a list per snapshot. It is a cache and not part of the format. |
 | 2026-12-24 | STO-4: SFTP through the system's `ssh` with `russh-sftp`, not OpenDAL, so ssh's configuration applies and no rename replaces an object. |
+| 2026-12-24 | SEC-4: signing keys have no password, because backups run unattended. Prune leaves signed snapshots as they are: signing them again would vouch for what nobody verified. |
+| 2026-12-24 | SEC-2: `key remove` and `key passwd` delete wrapped keys, the one exception to deletion by prune only. They hold the exclusive lock and keep at least one key. |

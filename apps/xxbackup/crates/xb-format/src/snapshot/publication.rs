@@ -6,10 +6,11 @@ use super::{
 };
 use crate::hash_all;
 use crate::layers::{self, ContentKey};
+use crate::signing::MAX_SIGNATURE;
 use crate::sort::Sorter;
 use crate::{
     END, Index, IndexSource, MAX_INDEX, PartReader, PartWriter, Record, RepositoryIdentity,
-    SealedPart, invalid, padded,
+    SealedPart, SigningKey, TrustedKeys, invalid, padded,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{HashMap, HashSet};
@@ -60,6 +61,7 @@ pub struct Repository<S> {
     config: Config,
     identity: Option<RepositoryIdentity>,
     content_key: Option<ContentKey>,
+    signer: Option<SigningKey>,
 }
 
 type StoredPart = PartReader<Box<dyn Object>>;
@@ -157,7 +159,59 @@ impl<S: Store> Repository<S> {
             config,
             identity,
             content_key,
+            signer: None,
         })
+    }
+
+    /// The identity that opens everything, if the repository is encrypted.
+    pub fn identity(&self) -> Option<&RepositoryIdentity> {
+        self.identity.as_ref()
+    }
+
+    /// Sign the snapshots that are made from now on.
+    pub fn sign_with(&mut self, key: SigningKey) {
+        self.signer = Some(key);
+    }
+
+    /// Whether the snapshot says that it is signed and has a signature.
+    pub fn has_signature(&self, snapshot: &Snapshot) -> io::Result<bool> {
+        match self
+            .store
+            .open(&self.snapshot_key(&snapshot.snapshot_id, "snapshot.sig"))
+        {
+            Ok(_) => Ok(snapshot.signed),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The name of the trusted key that signed this snapshot. An error if
+    /// none did, or if what is stored is another snapshot.
+    pub fn signer<'k>(&self, snapshot: &Snapshot, trusted: &'k TrustedKeys) -> io::Result<&'k str> {
+        if !snapshot.signed {
+            return Err(invalid("the snapshot is not signed"));
+        }
+        let id = &snapshot.snapshot_id;
+        let object = match self.store.open(&self.snapshot_key(id, "snapshot.sig")) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Err(invalid("the signature is missing"));
+            }
+            object => object?,
+        };
+        let mut signature = String::new();
+        self.decrypt(object)?
+            .take(MAX_SIGNATURE)
+            .read_to_string(&mut signature)?;
+        // The bytes that are verified are the ones that are compared.
+        let mut commit = spooled_tempfile(1 << 20);
+        io::copy(&mut self.store.open(&self.commit_key(id))?, &mut commit)?;
+        let name = trusted.verify(&signature, &mut commit)?;
+        commit.rewind()?;
+        let stored: Snapshot = read_json(self.decrypt(Box::new(commit))?)?;
+        if stored != *snapshot {
+            return Err(invalid("the snapshot changed"));
+        }
+        Ok(name)
     }
 
     pub fn part_writer<F: FnMut(SealedPart) -> io::Result<()>>(
@@ -775,12 +829,26 @@ impl<S: Store> SnapshotWriter<'_, S> {
             stats,
             parts,
             hashes,
-            signed: false,
+            signed: self.repo.signer.is_some(),
         };
         let mut commit = spooled_tempfile(1 << 20);
         json_line(&mut commit, &snapshot)?;
         let mut commit = self.repo.encrypt(commit)?;
         commit.rewind()?;
+        // A signature without a commit is an incomplete snapshot. The other
+        // way around it would be a wrong one.
+        if let Some(signer) = &self.repo.signer {
+            let comment = format!(
+                "xxbackup snapshot {} of repository {}",
+                snapshot.snapshot_id.as_str(),
+                snapshot.repo_id
+            );
+            let mut bytes = spooled_tempfile(1 << 20);
+            bytes.write_all(signer.sign(&mut commit, &comment)?.as_bytes())?;
+            commit.rewind()?;
+            self.repo
+                .install(&snapshot.snapshot_id, "snapshot.sig", bytes)?;
+        }
         store.put_once(
             &self
                 .repo

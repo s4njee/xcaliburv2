@@ -222,6 +222,19 @@ def check_mutations(repo, scratch, identity):
         raise AssertionError("mutation escaped stored-part verification")
 
 
+def paper_key(page, scratch):
+    """Type the key and its checksum from the printed recovery kit."""
+    text = page.read_text()
+    key = re.search(r'<pre id="key">([A-Z0-9-]+)</pre>', text)[1]
+    checksum = re.search(r'<code id="sum">([0-9a-f]{16})</code>', text)[1]
+    path = scratch / "repository.key"
+    path.touch(mode=0o600)
+    path.write_text(key + "\n")
+    if not digest(path).startswith(checksum):
+        raise AssertionError("the checksum of the paper key is wrong")
+    return path
+
+
 def check_kit_mutations(snapshot, metadata):
     kit = snapshot / "restore-kit.tar"
     original = kit.read_bytes()
@@ -250,6 +263,8 @@ if __name__ == "__main__":
     )
     with tempfile.TemporaryDirectory(prefix="xxbackup-doomsday-") as tmp:
         scratch = Path(tmp)
+        if identity_file:
+            identity_file = paper_key(identity_file, scratch)
         verify_parts(repository, identity_file)
         compare(recover(repository, scratch, identity_file), repository, identity_file)
         check_mutations(repository, scratch, identity_file)

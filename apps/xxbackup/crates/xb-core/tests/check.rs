@@ -178,3 +178,57 @@ fn every_kind_of_damage_is_named() {
         );
     }
 }
+
+#[test]
+fn storage_is_checked_without_the_key() {
+    use xb_core::check::storage;
+    use xb_format::RepositoryIdentity;
+    use xb_format::snapshot::Compression;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("src");
+    tree(&source);
+    let place = dir.path().join("repo");
+    fs::create_dir(&place).unwrap();
+    let store: Arc<dyn Backend> = Arc::new(LocalStore::open(&place).unwrap());
+    let config = Config::encrypted(TIME, Compression::Auto).unwrap();
+    let key = RepositoryIdentity::generate();
+    let repo: Repository =
+        xb_format::snapshot::Repository::init_with_identity(Arc::clone(&store), config, key)
+            .unwrap();
+    let mut index = MemoryIndex::default();
+    let snapshot = run(&repo, &source, &mut index, None).snapshot;
+    drop(repo);
+
+    let look = || storage(&*store, None, &mut Silent).unwrap();
+    let report = look();
+    assert_eq!(report.problems, Vec::<String>::new());
+    assert_eq!((report.snapshots, report.read), (1, report.parts));
+    assert!(report.read_bytes > 0);
+
+    let list = place
+        .join("snapshots")
+        .join(snapshot.snapshot_id.as_str())
+        .join("parts.b3");
+    let text = fs::read_to_string(&list).unwrap();
+    let part = place.join(text.lines().next().unwrap().split_once("  ").unwrap().1);
+    let good = fs::read(&part).unwrap();
+    let mut bad = good.clone();
+    bad[good.len() / 2] ^= 1;
+    let put = |path: &Path, bytes: &[u8]| {
+        let _ = fs::remove_file(path);
+        fs::write(path, bytes).unwrap();
+    };
+    put(&part, &bad);
+    assert!(look().problems[0].contains("does not have its checksum"));
+    fs::remove_file(&part).unwrap();
+    assert!(look().problems[0].contains("missing"));
+    put(&part, &good);
+    // A list that leads out of the repository is not followed.
+    let digest = "0".repeat(64);
+    put(
+        &list,
+        format!("{digest}  parts/../../{digest}\n").as_bytes(),
+    );
+    let problems = look().problems;
+    assert!(problems[0].contains("a line is damaged"), "{problems:?}");
+}

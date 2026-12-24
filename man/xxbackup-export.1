@@ -8,7 +8,7 @@ xxbackup\-export \- Export a standalone snapshot to disk or tape (not yet implem
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup export\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIOPERAND\fR] 
+\fBxxbackup export\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIOPERAND\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -25,6 +25,9 @@ Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]
 .TP
 \fB\-\-password\-command\fR \fI<COMMAND>\fR
 Read the password from COMMAND\*(Aqs stdout
+.TP
+\fB\-\-identity\fR \fI<FILE>\fR
+Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]
 .TP
 \fB\-\-cache\-dir\fR \fI<DIR>\fR
 Keep caches in DIR [environment: XXB_CACHE_DIR]

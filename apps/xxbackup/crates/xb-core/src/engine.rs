@@ -7,6 +7,7 @@ use crate::files_cache::Mode as CacheMode;
 use crate::job::{
     self, Answer, Error, JobContext, JobHandle, JobPath, QuestionKind, Request, Result, Secret,
 };
+use crate::keys::{Identities, Prompts};
 use crate::lock::{Lease, Mode};
 use crate::password;
 use crate::prune::{self, PruneOptions};
@@ -14,6 +15,7 @@ use crate::repository::{self, Caches, Repository};
 use crate::restore::{self, RestoreOptions};
 use crate::scan::{InterimScanner, ScanOptions};
 use crate::select::{Excludes, Selection};
+use crate::signing;
 use crate::snapshots::{self, Filter, GroupBy, Summary};
 use crate::stdin::Input;
 use serde::{Deserialize, Serialize};
@@ -27,6 +29,10 @@ use std::time::Duration;
 pub struct Access {
     /// `None` asks a question for each attempt.
     pub password: Option<password::Source>,
+    /// A file with age identities, which open the repository without a password.
+    pub identity: Option<PathBuf>,
+    /// Lets the identities be those of age plugins.
+    pub prompts: Option<Prompts>,
     pub cache: Option<PathBuf>,
     /// How long to wait for others that use the repository.
     pub retry_lock: Duration,
@@ -60,6 +66,9 @@ pub struct BackupOptions {
     /// Back up this instead of files. There are no sources then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<Input>,
+    /// The file with the minisign secret key that signs the snapshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign: Option<JobPath>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +76,12 @@ pub struct BackupOptions {
 pub struct CheckOptions {
     /// With `read_data`, which parts to read. All unless given.
     pub subset: Option<Subset>,
+    /// Only compare the stored parts with their public checksums, without a password.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub storage: bool,
+    /// A file with public keys. One of them has to have signed each snapshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signatures: Option<JobPath>,
 }
 
 pub fn host_name() -> String {
@@ -95,6 +110,10 @@ impl Access {
         path: &Path,
         ask: &mut dyn FnMut(u32) -> Result<Option<Secret>>,
     ) -> Result<Repository> {
+        if let Some(file) = &self.identity {
+            let identities = Identities::read(file, self.prompts.as_ref())?;
+            return repository::open_with_keys(path, self.limit_upload, identities);
+        }
         repository::open(
             path,
             self.limit_upload,
@@ -137,6 +156,11 @@ impl Access {
     /// A lock for commands that are not jobs.
     pub fn lock_shared(&self, repo: &Repository) -> Result<Lease> {
         self.acquire(repo, Mode::Shared, &mut || Ok(()))
+    }
+
+    /// The same, with nobody else at work.
+    pub fn lock_exclusive(&self, repo: &Repository) -> Result<Lease> {
+        self.acquire(repo, Mode::Exclusive, &mut || Ok(()))
     }
 
     fn lock_to_read(&self, repo: &Repository, ctx: &JobContext) -> Result<Option<Lease>> {
@@ -190,10 +214,18 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
             read_data,
             options,
         } => {
+            if options.storage {
+                return check_storage(&access, &repo.0, options.subset, ctx);
+            }
+            let trusted = options
+                .signatures
+                .as_ref()
+                .map(|file| signing::trusted(&file.0))
+                .transpose()?;
             let repo = access.open_for(&repo, ctx)?;
             let _lease = access.lock_to_read(&repo, ctx)?;
             let subset = read_data.then_some(options.subset);
-            check::check(&repo, subset, ctx)?.result()
+            check::check_signed(&repo, subset, trusted.as_ref(), ctx)?.result()
         }
         Request::Prune {
             repo,
@@ -205,6 +237,28 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
         }
         _ => unreachable!("checked before the start"),
     })
+}
+
+fn check_storage(
+    access: &Access,
+    path: &Path,
+    subset: Option<Subset>,
+    ctx: &mut JobContext,
+) -> Result<()> {
+    let (store, repo_id) = repository::storage(path)?;
+    let _lease = (!access.no_lock)
+        .then(|| {
+            Lease::acquire(
+                Arc::clone(&store),
+                &repo_id,
+                &host_name(),
+                Mode::Shared,
+                access.retry_lock,
+                &mut || ctx.check_cancelled(),
+            )
+        })
+        .transpose()?;
+    check::storage(&*store, subset, ctx)?.result()
 }
 
 /// Prune a repository that is open already.
@@ -279,7 +333,16 @@ fn run_backup(
         Some(mode) => Some(mode.parse::<CacheMode>().map_err(Error::invalid_request)?),
     };
 
-    let repo = access.open_for(path, ctx)?;
+    let signer = options
+        .sign
+        .as_ref()
+        .map(|file| signing::read(&file.0))
+        .transpose()?;
+
+    let mut repo = access.open_for(path, ctx)?;
+    if let Some(signer) = signer {
+        repo.sign_with(signer);
+    }
     let lease = access.lock(&repo, Mode::Shared, ctx)?;
     let caches = access.caches(&repo)?;
     let known = snapshots::list(&repo, Some(&caches))?;

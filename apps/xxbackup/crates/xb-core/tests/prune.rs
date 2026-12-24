@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use xb_core::backup::{BackupSpec, Pace, backup};
-use xb_core::check::check;
+use xb_core::check::{check, check_signed};
 use xb_core::dedup::disk::DiskIndex;
 use xb_core::engine::{self, Access, BackupOptions};
 use xb_core::job::{ErrorKind, Request, Result, Silent, Status};
@@ -22,7 +22,7 @@ use xb_core::repository::Repository;
 use xb_core::scan::InterimScanner;
 use xb_core::snapshots::list;
 use xb_format::snapshot::{Compression, Config, EntryType, Object, Snapshot, SnapshotId, Store};
-use xb_format::{RepositoryIdentity, SecretString};
+use xb_format::{RepositoryIdentity, SecretString, SigningKey, TrustedKeys};
 use xb_store::{Backend, Capabilities, LocalStore, ObjectStat};
 
 const NOW: PruneOptions = PruneOptions {
@@ -164,7 +164,10 @@ impl Place {
     }
 
     fn backup(&self, day: u32, parent: Option<&Snapshot>) -> Snapshot {
-        let repo = self.repo();
+        self.backup_to(self.repo(), day, parent)
+    }
+
+    fn backup_to(&self, repo: Repository, day: u32, parent: Option<&Snapshot>) -> Snapshot {
         let spec = BackupSpec {
             time: format!("2026-12-{day:02}T00:00:00Z"),
             parent: parent.map(|parent| parent.snapshot_id.clone()),
@@ -735,4 +738,27 @@ fn concurrent_backups_and_prunes_lose_nothing() {
         );
     }
     assert_eq!(found, saved.into_inner().unwrap());
+}
+
+/// Whoever prunes does not have the keys of the computers that signed.
+#[test]
+fn signed_snapshots_are_not_written_again() {
+    let place = Place::new(true);
+    let key = SigningKey::generate().unwrap();
+    let secret = key.secret_text().unwrap();
+    let trusted = TrustedKeys::parse(&key.public_text("host").unwrap()).unwrap();
+    let mut all: Vec<Snapshot> = Vec::new();
+    for day in 1..=6 {
+        write_day(&place.source(), day.into());
+        let mut repo = place.repo();
+        repo.sign_with(SigningKey::parse(&secret).unwrap());
+        all.push(place.backup_to(repo, day, all.last()));
+    }
+    let repo = place.repo();
+    forget(&repo, &[&all[0], &all[1], &all[3]]);
+    let report = run_prune(&repo, TIGHT).unwrap();
+    assert_eq!((report.deleted_snapshots, report.repacked_parts), (3, 0));
+    assert_eq!(ids(&repo).len(), 3);
+    let checked = check_signed(&repo, Some(None), Some(&trusted), &mut Silent).unwrap();
+    assert_eq!(checked.problems, Vec::<String>::new());
 }

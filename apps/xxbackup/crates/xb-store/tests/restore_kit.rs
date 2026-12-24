@@ -56,8 +56,12 @@ fn fixture(
             .mode(0o600)
             .open(repo_root.with_extension("identity"))
             .unwrap();
-        identity.write_key(file).unwrap();
         let mut config = Config::encrypted(time, compression).unwrap();
+        // The recovery has nothing but the printed page (SEC-2).
+        let page = identity
+            .recovery_kit(&config.repo_id, "/fixture", time)
+            .unwrap();
+        std::io::Write::write_all(&mut &file, page.as_bytes()).unwrap();
         config.part_target_size = 16 << 20;
         Repository::init_with_identity(store, config, identity).unwrap()
     } else {

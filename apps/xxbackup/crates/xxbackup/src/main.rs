@@ -6,20 +6,21 @@ mod fake;
 mod output;
 
 use clap::{ArgMatches, FromArgMatches};
-use cli::{Options, Outcome, Select};
+use cli::{KeyCommand, Options, Outcome, Select};
 use std::ffi::OsStr;
 use std::io::{self, IsTerminal, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use xb_core::dump::{self, Archive};
 use xb_core::engine::{self, Access, BackupOptions, CheckOptions};
 use xb_core::job::{
     Answer, Error, ErrorKind, Event, JobControl, JobHandle, JobPath, QuestionKind, Reporter,
     Request, Result, Secret, Status,
 };
+use xb_core::keys::{self, Prompts};
 use xb_core::prune::PruneOptions;
 use xb_core::repository::Repository;
 use xb_core::restore::{Overwrite, RestoreOptions};
@@ -27,11 +28,13 @@ use xb_core::retention::Policy;
 use xb_core::select::{Excludes, files_from};
 use xb_core::snapshots::{self, Filter};
 use xb_core::stdin::Input;
-use xb_core::{ledger, lock, password, repository};
+use xb_core::{ledger, lock, password, repository, signing};
+use xb_format::SecretString;
 use xb_format::snapshot::Compression;
 #[cfg(feature = "fuse")]
 use xb_fuse as _;
 use xc_core::cancel::{self, CancelToken};
+use xc_core::envelope::PluginPrompts;
 
 fn main() -> ExitCode {
     let matches = match cli::command().try_get_matches() {
@@ -89,6 +92,7 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
         "check" => check(&parsed(args), options),
         "forget" => forget(&parsed(args), options),
         "prune" => prune(&parsed(args), options),
+        "key" => key(&parsed(args), options),
         "stats" => stats(&parsed(args), options),
         "unlock" => unlock(&parsed(args), options),
         "fake-job" => {
@@ -122,6 +126,11 @@ fn access(options: &Options, no_lock: bool) -> Access {
     };
     Access {
         password: given,
+        identity: options
+            .identity
+            .clone()
+            .or_else(|| std::env::var_os("XXB_IDENTITY_FILE").map(PathBuf::from)),
+        prompts: Some(Prompts(Arc::new(Terminal))),
         cache: options.cache_dir.clone(),
         retry_lock: options.retry_lock.unwrap_or_default(),
         no_lock,
@@ -174,24 +183,62 @@ fn init(args: &cli::Init, options: &Options) -> Result<ExitCode> {
         cli::Compression::Zstd => Compression::Zstd,
         cli::Compression::Off => Compression::Off,
     };
+    if args.recovery_kit.is_some() && password.is_none() {
+        return Err(Error::invalid_request(
+            "a repository without encryption has no key for a recovery kit",
+        ));
+    }
     let made = repository::create(&path, compression, password.as_ref())?;
     let config = made.config();
     if options.json {
         output::json(&serde_json::json!({
-            "repo": JobPath(path),
+            "repo": JobPath(path.clone()),
             "repo_id": config.repo_id,
             "encrypted": password.is_some(),
         }))?;
     } else if !options.quiet {
-        let path = output::clean(&path.to_string_lossy());
-        println!("Created the repository {} in {path}", config.repo_id);
+        let shown = output::clean(&path.to_string_lossy());
+        println!("Created the repository {} in {shown}", config.repo_id);
         if password.is_some() {
             println!("Keep the password safe. Without it nobody can read the backups.");
         } else {
             println!("It is not encrypted. Anyone who can read it can read the backups.");
         }
     }
+    if let Some(file) = &args.recovery_kit {
+        export(&made, &path, file, options)?;
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+/// What age plugins ask and say.
+struct Terminal;
+
+impl PluginPrompts for Terminal {
+    fn message(&self, plugin: &str, message: &str) {
+        eprintln!("{plugin}: {message}");
+    }
+
+    fn confirm(&self, plugin: &str, message: &str, yes: &str, no: Option<&str>) -> Option<bool> {
+        let no = no.unwrap_or("cancel");
+        let answer = self.text(plugin, &format!("{message} (y: {yes}, n: {no})"))?;
+        Some(answer.trim().eq_ignore_ascii_case("y"))
+    }
+
+    fn text(&self, plugin: &str, message: &str) -> Option<String> {
+        if !io::stdin().is_terminal() {
+            return None;
+        }
+        eprint!("{plugin}: {message}: ");
+        let mut line = String::new();
+        let read = io::stdin().read_line(&mut line).ok()?;
+        (read > 0).then(|| line.trim_end_matches(['\r', '\n']).to_owned())
+    }
+
+    fn secret(&self, plugin: &str, message: &str) -> Option<SecretString> {
+        let typed = prompt(&format!("{plugin}: {message}: "))?;
+        str::from_utf8(typed.expose()).ok().map(SecretString::from)
+    }
 }
 
 fn new_password() -> Result<Secret> {
@@ -256,6 +303,10 @@ fn backup(args: cli::Backup, options: &Options) -> Result<ExitCode> {
             files_cache: Some(args.files_cache),
             threads: args.threads,
             input,
+            sign: args
+                .sign
+                .or_else(|| std::env::var_os("XXB_SIGNING_KEY").map(PathBuf::from))
+                .map(Into::into),
         }),
     };
     follow(engine::start(request, access(options, false))?, options)
@@ -302,6 +353,97 @@ fn chosen(
         found.retain(|snapshot| named.contains(&snapshot.id));
     }
     Ok(found)
+}
+
+fn key(args: &cli::Key, options: &Options) -> Result<ExitCode> {
+    let new = |file: &Option<PathBuf>| match file {
+        Some(file) => password::Source::File(file.clone()).read(),
+        None => new_password(),
+    };
+    let said = |text: String| {
+        if !options.quiet {
+            println!("{text}");
+        }
+    };
+    match &args.command {
+        KeyCommand::Signing { file } => return signing_key(file),
+        KeyCommand::List => {
+            let (_, repo) = open(options)?;
+            output::keys(&keys::list(&repo)?, options.json)?;
+        }
+        KeyCommand::Add {
+            recipient,
+            new_password_file,
+        } => {
+            let (access, repo) = open(options)?;
+            let _lease = access.lock_shared(&repo)?;
+            if recipient.is_empty() {
+                let id = keys::add_password(&repo, &new(new_password_file)?)?;
+                said(format!("Added the key {id}"));
+            }
+            for recipient in recipient {
+                let id = keys::add_recipient(&repo, recipient, access.prompts.as_ref())?;
+                said(format!("Added the key {id}"));
+            }
+        }
+        KeyCommand::Remove { id } => {
+            let (access, repo) = open(options)?;
+            let _lease = access.lock_exclusive(&repo)?;
+            let id = keys::remove(&repo, id)?;
+            said(format!("Removed the key {id}"));
+        }
+        KeyCommand::Passwd { new_password_file } => {
+            let path = repo(options)?;
+            let mut access = access(options, false);
+            // The old password is needed itself, to find what it opens.
+            access.identity = None;
+            let mut old = None;
+            let source = access.password.take();
+            let repo = access.open(&path, &mut |attempt| {
+                let password = match &source {
+                    Some(_) if attempt > 1 => None,
+                    Some(source) => Some(source.read()?),
+                    None => ask(&path, attempt),
+                };
+                old = password.as_ref().map(|old| Secret::new(old.expose()));
+                Ok(password)
+            })?;
+            let _lease = access.lock_exclusive(&repo)?;
+            let old = old.ok_or_else(|| {
+                Error::invalid_request("the repository is not encrypted and has no password")
+            })?;
+            let id = keys::change_password(&repo, &old, &new(new_password_file)?)?;
+            said(format!("Changed the password. The new key is {id}"));
+        }
+        KeyCommand::Export { file } => {
+            let (_, repo) = open(options)?;
+            export(&repo, &self::repo(options)?, file, options)?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Write the recovery kit. Its text says what to do with it.
+fn export(repo: &Repository, location: &Path, file: &Path, options: &Options) -> Result<()> {
+    keys::export(repo, location, file)?;
+    if !options.quiet && !options.json {
+        println!(
+            "Wrote the recovery kit to {}. Print it, keep it safe and delete the file.",
+            output::clean(&file.to_string_lossy())
+        );
+    }
+    Ok(())
+}
+
+fn signing_key(file: &Path) -> Result<ExitCode> {
+    let key = if file.try_exists().unwrap_or(true) {
+        signing::read(file)?
+    } else {
+        signing::create(file)?
+    };
+    let name = format!("xxbackup key of {}", engine::host_name());
+    io::stdout().write_all(key.public_text(&name)?.as_bytes())?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn stats(args: &cli::Stats, options: &Options) -> Result<ExitCode> {
@@ -439,6 +581,8 @@ fn check(args: &cli::Check, options: &Options) -> Result<ExitCode> {
         read_data: args.read_data || args.read_data_subset.is_some(),
         options: CheckOptions {
             subset: args.read_data_subset,
+            storage: args.storage,
+            signatures: args.signatures.clone().map(Into::into),
         },
     };
     let access = access(options, args.no_lock);

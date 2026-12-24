@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
 use xb_core::job::{Estimate, Event, JobResult};
+use xb_core::keys::Key;
 use xb_core::prune::Report;
 use xb_core::retention::Decision;
 use xb_core::snapshots::{Group, GroupBy, Summary, parse_time};
@@ -254,6 +255,20 @@ pub fn forget(plan: &[(Group, Vec<Decision>)], dry_run: bool, as_json: bool) -> 
 pub fn count(number: u64, noun: &str) -> String {
     let s = if number == 1 { "" } else { "s" };
     format!("{number} {noun}{s}")
+}
+
+pub fn keys(keys: &[Key], as_json: bool) -> io::Result<()> {
+    if as_json {
+        return json(&keys);
+    }
+    let mut rows = vec![vec!["ID".to_owned(), "Opened by".to_owned()]];
+    rows.extend(
+        keys.iter()
+            .map(|key| vec![clean(&key.id), clean(&key.kind)]),
+    );
+    let mut text = String::new();
+    table(&rows, &mut text);
+    io::stdout().lock().write_all(text.as_bytes())
 }
 
 fn times(ratio: Option<f64>) -> String {

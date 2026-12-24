@@ -344,11 +344,12 @@ impl Pruner<'_> {
         share: u32,
     ) -> Result<Vec<String>> {
         // A standalone snapshot has its own parts, and an unfinished backup
-        // would keep the old ones.
+        // would keep the old ones. Only who signed a snapshot can sign another
+        // in its place.
         let mut fixed: HashSet<&str> = live.unfinished.keys().map(String::as_str).collect();
         for id in &live.snapshots {
             let snapshot = &self.snapshots[id];
-            if snapshot.standalone {
+            if snapshot.standalone || snapshot.signed {
                 fixed.extend(snapshot.parts.iter().map(|part| part.id.as_str()));
             }
         }

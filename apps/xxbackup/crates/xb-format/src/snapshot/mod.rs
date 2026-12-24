@@ -424,12 +424,6 @@ impl Snapshot {
         for hash in [&h.manifest, &h.parts, &h.files, &h.restore_kit] {
             check_hex(hash, 64)?;
         }
-        if self.signed {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "signature verification requires SEC-4",
-            ));
-        }
         Ok(())
     }
 }

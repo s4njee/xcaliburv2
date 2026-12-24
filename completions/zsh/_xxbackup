@@ -18,6 +18,7 @@ _xxbackup() {
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -39,29 +40,12 @@ _xxbackup() {
         (( CURRENT += 1 ))
         curcontext="${curcontext%:*:*}:xxbackup-command-$line[1]:"
         case $line[1] in
-            (key)
+            (mount)
 _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
-'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
-'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
-'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
-'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(mount)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
-'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -80,6 +64,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -98,6 +83,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -116,6 +102,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -134,6 +121,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -152,6 +140,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -170,6 +159,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -188,6 +178,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -206,6 +197,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -224,6 +216,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -242,6 +235,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -260,6 +254,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -280,9 +275,11 @@ off\:"Anyone who can read the repository can read the backups"))' \
 '--compression=[How parts are compressed]:HOW:((auto\:"Compress unless the content does not get smaller"
 zstd\:"Always compress"
 off\:""))' \
+'--recovery-kit=[Write a page to print, with the key and what to do with it, to the new FILE (HTML)]:FILE:_files' \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -300,6 +297,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--files-from=[Also back up the paths in FILE, one per line (- for standard input)]:FILE:_files' \
 '*--files-from-raw=[The same with a NUL byte after each path]:FILE:_files' \
 '--stdin-filename=[The name of that file in the snapshot]:NAME:_files' \
+'--sign=[Sign the snapshot with the key in FILE, which \`key signing\` makes \[environment\: XXB_SIGNING_KEY\]]:FILE:_files' \
 '*-e+[Leave out what matches PATTERN (gitignore syntax, or re\:REGEX)]:PATTERN:_default' \
 '*--exclude=[Leave out what matches PATTERN (gitignore syntax, or re\:REGEX)]:PATTERN:_default' \
 '*--iexclude=[The same without regard to case]:PATTERN:_default' \
@@ -318,6 +316,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -352,6 +351,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -377,6 +377,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -412,6 +413,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -437,6 +439,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -467,6 +470,7 @@ zip\:"Needs room for the files in the directory for temporary files"
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -503,6 +507,7 @@ always\:""))' \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -525,13 +530,16 @@ always\:""))' \
 (check)
 _arguments "${_arguments_options[@]}" : \
 '(--read-data)--read-data-subset=[Read only some parts\: share N of M (1/7), or a random percentage (5%)]:N/M|P%:_default' \
+'(--storage)--signatures=[Also require that a public key in FILE has signed each snapshot]:FILE:_files' \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--read-data[Also read and verify the content of all parts]' \
+'--storage[Only compare the stored parts with their public checksums. Needs no password]' \
 '--no-lock[Do not lock the repository, for one that cannot be written to]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
@@ -574,6 +582,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -598,6 +607,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -612,6 +622,150 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(key)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xxbackup__subcmd__key_commands" \
+"*::: :->key" \
+&& ret=0
+
+    case $state in
+    (key)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xxbackup-key-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+'*--recipient=[Let the owner of this public key in, instead of adding a password]:AGE1...:_default' \
+'(--recipient)--new-password-file=[Read the new password from the one line of FILE]:FILE:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id -- The ID, or how it starts:_default' \
+&& ret=0
+;;
+(passwd)
+_arguments "${_arguments_options[@]}" : \
+'--new-password-file=[Read the new password from the one line of FILE]:FILE:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(export)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':file -- The new file:_files' \
+&& ret=0
+;;
+(signing)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':file -- The secret key. If it exists, only its public key is shown:_files' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (stats)
 _arguments "${_arguments_options[@]}" : \
 '--by=[Also show a line for each of these]:WHAT:((host\:""
@@ -624,6 +778,7 @@ snapshot\:"Also shows how the repository grew"))' \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -642,6 +797,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -661,6 +817,7 @@ _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
@@ -682,7 +839,6 @@ esac
 (( $+functions[_xxbackup_commands] )) ||
 _xxbackup_commands() {
     local commands; commands=(
-'key:List, add, remove, export or rotate keys and change passwords (not yet implemented)' \
 'mount:Mount snapshots read-only with FUSE (not yet implemented)' \
 'repair:Rebuild an index or repair damaged snapshots (not yet implemented)' \
 'copy:Copy snapshots between repositories (not yet implemented)' \
@@ -706,6 +862,7 @@ _xxbackup_commands() {
 'check:Verify repository structure and stored data' \
 'forget:A snapshot stays if any of these wants it' \
 'prune:Free the space of data that no snapshot needs' \
+'key:Manage keys' \
 'stats:Show what snapshots take, save and add' \
 'unlock:Remove stale repository locks' \
 'fake-job:Simulate a backup to test progress and exit codes without accessing files' \
@@ -779,8 +936,45 @@ _xxbackup__subcmd__init_commands() {
 }
 (( $+functions[_xxbackup__subcmd__key_commands] )) ||
 _xxbackup__subcmd__key_commands() {
-    local commands; commands=()
+    local commands; commands=(
+'list:List the keys that open the repository' \
+'add:Add a password, or people who can open the repository with their own age key' \
+'remove:Remove a key. Who used it before may have kept what it opens' \
+'passwd:Replace the password' \
+'export:Write a recovery kit\: a page to print, with the key and what to do with it (HTML)' \
+'signing:Create the key with which this computer signs snapshots, and show its public key' \
+    )
     _describe -t commands 'xxbackup key commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key__subcmd__add_commands] )) ||
+_xxbackup__subcmd__key__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key add commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key__subcmd__export_commands] )) ||
+_xxbackup__subcmd__key__subcmd__export_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key export commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key__subcmd__list_commands] )) ||
+_xxbackup__subcmd__key__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key list commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key__subcmd__passwd_commands] )) ||
+_xxbackup__subcmd__key__subcmd__passwd_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key passwd commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key__subcmd__remove_commands] )) ||
+_xxbackup__subcmd__key__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key remove commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key__subcmd__signing_commands] )) ||
+_xxbackup__subcmd__key__subcmd__signing_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key signing commands' commands "$@"
 }
 (( $+functions[_xxbackup__subcmd__ls_commands] )) ||
 _xxbackup__subcmd__ls_commands() {
