@@ -9,10 +9,10 @@ Create, list, browse and extract with one command, a live progress view, and ext
 Ships with **`xct`**, a Rust port of the GNU tar command line.
 
 [![CI](https://github.com/s4njee/xcaliburv2/actions/workflows/ci.yml/badge.svg)](https://github.com/s4njee/xcaliburv2/actions/workflows/ci.yml)
-[![Rust 2024](https://img.shields.io/badge/Rust-2024%20edition-b7410e?logo=rust&logoColor=white)](Cargo.toml)
-[![MSRV 1.100](https://img.shields.io/badge/MSRV-1.100-b7410e?logo=rust&logoColor=white)](Cargo.toml)
+[![Rust 2024](https://img.shields.io/badge/Rust-2024%20edition-b7410e?logo=rust&logoColor=white)](../Cargo.toml)
+[![MSRV 1.100](https://img.shields.io/badge/MSRV-1.100-b7410e?logo=rust&logoColor=white)](../Cargo.toml)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-555?logo=linux&logoColor=white)](docs/install.md)
-[![Version](https://img.shields.io/badge/version-0.1.0-DC143C)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-0.1.0-DC143C)](../Cargo.toml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](../LICENSE-MIT)
 <br>
 [![Formats](https://img.shields.io/badge/formats-tar%20%C2%B7%20zip%20%C2%B7%207z%20%C2%B7%20rar-2ea44f)](docs/formats.md)
