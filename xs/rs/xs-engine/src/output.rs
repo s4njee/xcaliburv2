@@ -155,7 +155,7 @@ struct Line {
 /// rsync's order of two names in a transfer: a directory, then its files, then the
 /// directories in it with what they hold.
 fn name_order(left: (&[u8], bool), right: (&[u8], bool)) -> std::cmp::Ordering {
-    fn parts<'a>((path, is_dir): (&'a [u8], bool)) -> impl Iterator<Item = (bool, &'a [u8])> {
+    fn parts((path, is_dir): (&[u8], bool)) -> impl Iterator<Item = (bool, &[u8])> {
         let path = if path == b"." { &b""[..] } else { path };
         let last = path.iter().filter(|&&byte| byte == b'/').count();
         path.split(|&byte| byte == b'/')
