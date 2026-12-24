@@ -1,18 +1,17 @@
 use super::manifest::{self, AliasRoot, Checker, Checksums, Header};
 use super::restore_kit::{self, Kit, Lists};
 use super::{
-    Compression, Config, Encryption, Entry, EntryList, EntryType, FORMAT, Hashes, IndexedPart,
-    Location, PartRef, Snapshot, SnapshotId, SnapshotInfo,
+    Compression, Config, Encryption, Entry, EntryList, EntryType, FORMAT, Hashes, Location,
+    PartRef, Snapshot, SnapshotId, SnapshotInfo,
 };
 use crate::hash_all;
 use crate::layers::{self, ContentKey};
-use crate::sort::{Sorted, Sorter};
+use crate::sort::Sorter;
 use crate::{
     END, Index, IndexSource, MAX_INDEX, PartReader, PartWriter, Record, RepositoryIdentity,
     SealedPart, invalid, padded,
 };
 use serde::{Serialize, de::DeserializeOwned};
-use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -344,9 +343,7 @@ impl<S: Store> Repository<S> {
             info,
             parts: vec![],
             ids: HashSet::new(),
-            records: None,
-            records_len: 0,
-            chunks: 0,
+            records: RecordStore::default(),
         })
     }
 
@@ -523,10 +520,7 @@ pub struct SnapshotWriter<'a, S> {
     info: SnapshotInfo,
     parts: Vec<Listed>,
     ids: HashSet<String>,
-    /// The indexes of the parts. They are too much for memory together.
-    records: Option<BufWriter<File>>,
-    records_len: u64,
-    chunks: usize,
+    records: RecordStore,
 }
 
 struct Listed {
@@ -535,17 +529,6 @@ struct Listed {
     records: Range<u64>,
     sidecar: Option<Stored>,
 }
-
-/// Where a chunk is, for all snapshots that need it.
-struct ChunkAt {
-    id: [u8; 32],
-    part: u32,
-    used: bool,
-    length: u64,
-}
-
-/// What an entry needs of a part, in a sorted row.
-const SELECTED: u8 = 1;
 
 impl<S: Store> SnapshotWriter<'_, S> {
     pub fn commit_with_restore_kit(self, entries: Vec<Entry>) -> io::Result<Snapshot> {
@@ -589,19 +572,11 @@ impl<S: Store> SnapshotWriter<'_, S> {
     }
 
     fn add(&mut self, part: Part) -> io::Result<()> {
-        let out = match &mut self.records {
-            Some(out) => out,
-            none => none.insert(BufWriter::with_capacity(256 << 10, tempfile::tempfile()?)),
-        };
-        let start = self.records_len;
-        let bytes = serde_json::to_vec(&part.records)?;
-        out.write_all(&bytes)?;
-        self.records_len += bytes.len() as u64;
-        self.chunks += part.records.iter().filter(|row| is_chunk(row)).count();
+        let records = self.records.put(&part.records)?;
         self.ids.insert(part.info.id.clone());
         self.parts.push(Listed {
             info: part.info,
-            records: start..self.records_len,
+            records,
             sidecar: part.sidecar,
         });
         Ok(())
@@ -625,24 +600,17 @@ impl<S: Store> SnapshotWriter<'_, S> {
     /// publish the snapshot. Parts that no entry needs are left out: a file
     /// that changed while it was read can leave chunks behind.
     pub fn commit(mut self, entries: EntryList) -> io::Result<Snapshot> {
-        let records = match self.records.take() {
-            Some(out) => out.into_inner().map_err(|error| error.into_error())?,
-            None => tempfile::tempfile()?,
-        };
-        let records = |part: &Listed| -> io::Result<Vec<Record>> {
-            let len = part.records.end - part.records.start;
-            let mut bytes = vec![0; usize::try_from(len).map_err(io::Error::other)?];
-            records.read_exact_at(&mut bytes, part.records.start)?;
-            Ok(serde_json::from_slice(&bytes)?)
-        };
-        let mut chunks = self.chunks(&records)?;
+        let parts = self
+            .parts
+            .iter()
+            .map(|part| (part.info.id.as_str(), part.records.clone()))
+            .collect();
+        let mut references = References::new(parts, &self.records, self.info.standalone)?;
 
         let rows = entries.rows.finish()?;
         let mut sums = Checksums::new(entries.alias_root.finish());
         let mut checker = Checker::default();
         let mut lists = Lists::new();
-        // Part, member and content of each entry, to compare part by part.
-        let mut wanted = Sorter::new();
         let mut files = BufWriter::with_capacity(64 << 10, spooled_tempfile(1 << 20));
         let encoder = zstd::stream::write::Encoder::new(spooled_tempfile(1 << 20), 3)?;
         let mut manifest = BufWriter::with_capacity(64 << 10, encoder);
@@ -661,7 +629,7 @@ impl<S: Store> SnapshotWriter<'_, S> {
             manifest.write_all(&line)?;
             manifest.write_all(b"\n")?;
             lists.add(&entry)?;
-            self.want(&entry, &mut wanted, &mut chunks)?;
+            references.add(&entry)?;
         }
         let stats = checker.finish()?;
         let files = files.into_inner().map_err(|error| error.into_error())?;
@@ -671,8 +639,7 @@ impl<S: Store> SnapshotWriter<'_, S> {
             .finish()?;
 
         let mut kit = Kit::new(lists)?;
-        let used = self.members(&wanted.finish()?, &chunks, &records, &mut kit)?;
-        drop(chunks);
+        let used = references.compare(|part, names| kit.members(part, names))?;
         let mut used = used.into_iter();
         self.parts
             .retain(|_| used.next().expect("there is one for each part"));
@@ -749,60 +716,115 @@ impl<S: Store> SnapshotWriter<'_, S> {
         )?;
         Ok(snapshot)
     }
+}
 
-    /// All chunks by ID. Two hosts can store the same chunk at the same time,
-    /// so there can be several of one ID, in the order of the parts.
-    fn chunks(
-        &self,
-        records: &impl Fn(&Listed) -> io::Result<Vec<Record>>,
-    ) -> io::Result<Vec<ChunkAt>> {
-        let mut chunks = Vec::with_capacity(self.chunks);
-        if self.chunks == 0 {
-            return Ok(chunks);
-        }
-        for (i, part) in self.parts.iter().enumerate() {
-            let number = u32::try_from(i).map_err(io::Error::other)?;
-            for row in records(part)?.iter().filter(|row| is_chunk(row)) {
+/// The indexes of parts in a temporary file. They are too much for memory
+/// together.
+#[derive(Default)]
+pub struct RecordStore {
+    file: Option<File>,
+    len: u64,
+}
+
+impl RecordStore {
+    pub fn put(&mut self, records: &[Record]) -> io::Result<Range<u64>> {
+        let file = match &mut self.file {
+            Some(file) => file,
+            none => none.insert(tempfile::tempfile()?),
+        };
+        let bytes = serde_json::to_vec(records)?;
+        file.write_all_at(&bytes, self.len)?;
+        let start = self.len;
+        self.len += bytes.len() as u64;
+        Ok(start..self.len)
+    }
+
+    pub fn get(&self, range: &Range<u64>) -> io::Result<Vec<Record>> {
+        let file = self.file.as_ref().ok_or(ErrorKind::NotFound)?;
+        let len = usize::try_from(range.end - range.start).map_err(io::Error::other)?;
+        let mut bytes = vec![0; len];
+        file.read_exact_at(&mut bytes, range.start)?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+
+/// Where a chunk is.
+struct ChunkAt {
+    id: [u8; 32],
+    part: u32,
+    used: bool,
+    length: u64,
+}
+
+/// A place in the kit is wanted for the member.
+const SELECTED: u8 = 1;
+
+/// Checks that every entry finds its content in the parts of a snapshot. Only
+/// one part index is in memory at a time.
+pub struct References<'a> {
+    parts: Vec<(&'a str, Range<u64>)>,
+    records: &'a RecordStore,
+    standalone: bool,
+    /// By ID. Two hosts can store the same chunk at the same time, so there can
+    /// be several of one ID, in the order of the parts.
+    chunks: Vec<ChunkAt>,
+    /// Part, member and content of each entry, to compare part by part.
+    wanted: Sorter,
+}
+
+impl<'a> References<'a> {
+    /// `parts` are IDs in the order of the snapshot, and their records.
+    pub fn new(
+        parts: Vec<(&'a str, Range<u64>)>,
+        records: &'a RecordStore,
+        standalone: bool,
+    ) -> io::Result<Self> {
+        let mut chunks = Vec::new();
+        for (i, (_, range)) in parts.iter().enumerate() {
+            let part = u32::try_from(i).map_err(io::Error::other)?;
+            for row in records.get(range)?.iter().filter(|row| is_chunk(row)) {
                 chunks.push(ChunkAt {
                     id: id_bytes(&row.id)?,
-                    part: number,
+                    part,
                     used: false,
                     length: row.length,
                 });
             }
         }
         chunks.sort_unstable_by_key(|at| (at.id, at.part));
-        Ok(chunks)
+        Ok(Self {
+            parts,
+            records,
+            standalone,
+            chunks,
+            wanted: Sorter::new(),
+        })
     }
 
     /// Note what one entry needs.
-    fn want(&self, entry: &Entry, wanted: &mut Sorter, chunks: &mut [ChunkAt]) -> io::Result<()> {
-        let standalone = self.info.standalone;
+    pub fn add(&mut self, entry: &Entry) -> io::Result<()> {
         match &entry.loc {
             Location::Whole { part, member } => {
-                if standalone && member != &entry.path {
+                if self.standalone && member != &entry.path {
                     return Err(invalid("whole member does not match entry"));
                 }
                 // The kit makes hard links from their primary.
-                let selected = if entry.kind == EntryType::Hardlink {
-                    0
-                } else {
-                    SELECTED
-                };
+                let selected = u8::from(entry.kind != EntryType::Hardlink) * SELECTED;
                 let mut row = vec![selected];
                 row.extend_from_slice(entry.b3.as_bytes());
                 row.extend_from_slice(member.0.as_os_str().as_bytes());
-                wanted.push(part.as_bytes(), &row)
+                self.wanted.push(part.as_bytes(), &row)
             }
             Location::Chunks { chunks: ids } => {
-                if standalone {
+                if self.standalone {
                     return Err(invalid("standalone snapshot contains chunks"));
                 }
                 let mut size = 0u64;
                 for id in ids {
                     let id = id_bytes(id)?;
-                    let first = chunks.partition_point(|at| at.id < id);
-                    let at = chunks
+                    let first = self.chunks.partition_point(|at| at.id < id);
+                    let at = self
+                        .chunks
                         .get_mut(first)
                         .filter(|at| at.id == id)
                         .ok_or_else(|| invalid("missing chunk"))?;
@@ -819,33 +841,42 @@ impl<S: Store> SnapshotWriter<'_, S> {
         }
     }
 
-    /// Compare what the entries need with the index of each part, and list it
-    /// in the kit. Returns which parts are needed.
-    fn members(
-        &self,
-        wanted: &Sorted,
-        chunks: &[ChunkAt],
-        records: &impl Fn(&Listed) -> io::Result<Vec<Record>>,
-        kit: &mut Kit,
-    ) -> io::Result<Vec<bool>> {
+    /// Compare with the parts of a finished snapshot, where each part has a use.
+    pub fn check(mut self) -> io::Result<()> {
+        // A snapshot may list a part for a second copy of a chunk.
+        for i in 1..self.chunks.len() {
+            if self.chunks[i].id == self.chunks[i - 1].id {
+                self.chunks[i].used |= self.chunks[i - 1].used;
+            }
+        }
+        if self.compare(|_, _| Ok(()))?.contains(&false) {
+            return Err(invalid("the snapshot lists a part that it does not use"));
+        }
+        Ok(())
+    }
+
+    /// Give `each` the part IDs in their order with the NUL-terminated names of
+    /// the members to take. Returns which parts are needed.
+    fn compare(self, mut each: impl FnMut(&str, &[u8]) -> io::Result<()>) -> io::Result<Vec<bool>> {
         let missing = || invalid("missing whole member");
         let mut chunked = vec![false; self.parts.len()];
-        for at in chunks.iter().filter(|at| at.used) {
+        for at in self.chunks.iter().filter(|at| at.used) {
             chunked[at.part as usize] = true;
         }
         let mut order: Vec<usize> = (0..self.parts.len()).collect();
-        order.sort_unstable_by(|&a, &b| self.parts[a].info.id.cmp(&self.parts[b].info.id));
+        order.sort_unstable_by_key(|&i| self.parts[i].0);
         let mut used = vec![false; self.parts.len()];
+        let wanted = self.wanted.finish()?;
         let mut rows = wanted.iter()?.peekable();
         for i in order {
-            let part = &self.parts[i];
+            let (part, range) = &self.parts[i];
             let mut members: HashMap<Vec<u8>, (Vec<u8>, bool)> = HashMap::new();
             while let Some(row) = rows.next_if(|row| {
                 row.as_ref()
-                    .map_or(true, |(id, _)| id.as_slice() <= part.info.id.as_bytes())
+                    .map_or(true, |(id, _)| id.as_slice() <= part.as_bytes())
             }) {
                 let (id, row) = row?;
-                if id != part.info.id.as_bytes() {
+                if id != part.as_bytes() {
                     return Err(missing());
                 }
                 let (b3, member) = row[1..].split_at(64);
@@ -865,12 +896,12 @@ impl<S: Store> SnapshotWriter<'_, S> {
             }
             used[i] = true;
             let mut names = Vec::new();
-            for row in records(part)? {
+            for row in self.records.get(range)? {
                 let selected = if is_chunk(&row) {
                     let id = id_bytes(&row.id)?;
-                    chunks
+                    self.chunks
                         .binary_search_by_key(&(id, i as u32), |at| (at.id, at.part))
-                        .is_ok_and(|at| chunks[at].used)
+                        .is_ok_and(|at| self.chunks[at].used)
                 } else if let Some((b3, selected)) =
                     members.remove(row.member.as_os_str().as_bytes())
                 {
@@ -888,78 +919,13 @@ impl<S: Store> SnapshotWriter<'_, S> {
             if !members.is_empty() {
                 return Err(missing());
             }
-            kit.members(&part.info.id, &names)?;
+            each(part, &names)?;
         }
         if rows.next().transpose()?.is_some() {
             return Err(missing());
         }
         Ok(used)
     }
-}
-
-/// Check that every entry finds its content in the indexes of the parts that
-/// the snapshot lists, and that every part is needed.
-pub fn validate_references(
-    entries: &[Entry],
-    indexes: &[IndexedPart<'_>],
-    standalone: bool,
-) -> io::Result<()> {
-    let mut whole = HashMap::new();
-    let mut chunks = HashMap::new();
-    // Two hosts can store the same chunk at the same time.
-    let mut copies: HashMap<&str, Vec<&str>> = HashMap::new();
-    let mut used = HashSet::new();
-    for index in indexes {
-        let id = index.part.id.as_str();
-        for row in index.records {
-            if row.member.starts_with(".xxb/c") {
-                match chunks.entry(row.id.as_str()) {
-                    Vacant(first) => {
-                        first.insert((id, row));
-                    }
-                    Occupied(_) => copies.entry(row.id.as_str()).or_default().push(id),
-                }
-            } else {
-                whole.insert((id, row.member.as_path()), row);
-            }
-        }
-    }
-    for entry in entries {
-        match &entry.loc {
-            Location::Whole { part, member } => {
-                let row = whole
-                    .get(&(part.as_str(), member.0.as_path()))
-                    .ok_or_else(|| invalid("missing whole member"))?;
-                if row.b3 != entry.b3 || (standalone && member != &entry.path) {
-                    return Err(invalid("whole member does not match entry"));
-                }
-                used.insert(part.as_str());
-            }
-            Location::Chunks { chunks: ids } => {
-                if standalone {
-                    return Err(invalid("standalone snapshot contains chunks"));
-                }
-                let mut size = 0u64;
-                for cid in ids {
-                    let (part, row) = chunks
-                        .get(cid.as_str())
-                        .ok_or_else(|| invalid("missing chunk"))?;
-                    size = size
-                        .checked_add(row.length)
-                        .ok_or_else(|| invalid("chunk size overflow"))?;
-                    used.insert(*part);
-                    used.extend(copies.get(cid.as_str()).into_iter().flatten());
-                }
-                if size != entry.size {
-                    return Err(invalid("chunk sizes disagree with manifest"));
-                }
-            }
-        }
-    }
-    if used.len() != indexes.len() {
-        return Err(invalid("the snapshot lists a part that it does not use"));
-    }
-    Ok(())
 }
 
 fn check_index(

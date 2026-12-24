@@ -6,11 +6,11 @@ use crate::repository::Repository;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
+use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use xb_format::Record;
-use xb_format::snapshot::{IndexedPart, PartRef, SnapshotId, Store, validate_references};
+use xb_format::snapshot::{PartRef, RecordStore, References, SnapshotId, Store};
 use xb_store::Backend;
 
 /// Which parts to read in full.
@@ -87,6 +87,9 @@ pub struct Report {
     pub problems: Vec<String>,
 }
 
+/// Parts that are read at the same time.
+const READERS: usize = 6;
+
 struct Checker<'a> {
     report: Report,
     reporter: &'a mut dyn Reporter,
@@ -154,7 +157,8 @@ pub fn check(
     checker.report.parts = parts.len() as u64;
 
     // The index of a part is small, and it says what the part has to have.
-    let mut records: HashMap<&str, Vec<Record>> = HashMap::new();
+    let mut store = RecordStore::default();
+    let mut records: HashMap<&str, Range<u64>> = HashMap::new();
     let mut known = HashSet::new();
     for part in parts.values() {
         checker.reporter.cancelled()?;
@@ -170,7 +174,7 @@ pub fn check(
         if !missing.contains(&&keys[0]) {
             match repo.part_records(part) {
                 Ok(rows) => {
-                    records.insert(&part.id, rows);
+                    records.insert(&part.id, store.put(&rows)?);
                 }
                 Err(error) => checker.problem(format!("{}: {error}", keys[0]))?,
             }
@@ -205,30 +209,33 @@ pub fn check(
         checker.reporter.cancelled()?;
         let name = snapshot.snapshot_id.as_str();
         let before = checker.report.problems.len();
-        match repo.manifest(snapshot) {
-            Ok(entries) => {
-                let mut complete = true;
-                let indexes: Vec<_> = snapshot
-                    .parts
-                    .iter()
-                    .filter_map(|part| {
-                        let records = records.get(part.id.as_str());
-                        complete &= records.is_some();
-                        Some(IndexedPart {
-                            part,
-                            records: records?,
-                        })
-                    })
-                    .collect();
-                if !complete {
-                    checker.problem(format!("snapshot {name}: it needs a part that is damaged"))?;
-                } else if let Err(error) =
-                    validate_references(&entries, &indexes, snapshot.standalone)
-                {
+        let indexes: Option<Vec<_>> = snapshot
+            .parts
+            .iter()
+            .map(|part| Some((part.id.as_str(), records.get(part.id.as_str())?.clone())))
+            .collect();
+        let mut references = indexes
+            .map(|indexes| References::new(indexes, &store, snapshot.standalone))
+            .transpose()?;
+        let mut mismatch = None;
+        let manifest = repo.read_manifest(snapshot, |entry| {
+            if let (Some(references), None) = (&mut references, &mismatch) {
+                mismatch = references.add(&entry).err();
+            }
+            Ok(())
+        });
+        match (manifest, references, mismatch) {
+            (Err(error), ..) => {
+                checker.problem(format!("snapshot {name}: the manifest: {error}"))?;
+            }
+            (_, None, _) => {
+                checker.problem(format!("snapshot {name}: it needs a part that is damaged"))?;
+            }
+            (_, Some(references), mismatch) => {
+                if let Some(error) = mismatch.or_else(|| references.check().err()) {
                     checker.problem(format!("snapshot {name}: {error}"))?;
                 }
             }
-            Err(error) => checker.problem(format!("snapshot {name}: the manifest: {error}"))?,
         }
         if let Err(error) = repo.restore_kit(snapshot) {
             checker.problem(format!("snapshot {name}: the restore kit: {error}"))?;
@@ -272,7 +279,10 @@ fn read_parts(
     done: &mut u64,
 ) -> Result<()> {
     let next = AtomicUsize::new(0);
-    let threads = thread::available_parallelism().map_or(4, |n| n.get());
+    // Each has a whole index in memory, and hashing uses more threads.
+    let threads = thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(READERS);
     thread::scope(|scope| {
         let (sender, results) = mpsc::channel();
         for _ in 0..threads.min(parts.len()) {

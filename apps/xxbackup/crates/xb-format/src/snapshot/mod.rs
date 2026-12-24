@@ -9,9 +9,11 @@ pub use manifest::{
     Acl, ByteName, Device, Entry, EntryList, EntryType, Extent, Location, Stats, VerificationAlias,
     Xattr,
 };
-pub use publication::{NewPart, Object, Repository, SnapshotWriter, Store, validate_references};
+pub use publication::{
+    NewPart, Object, RecordStore, References, Repository, SnapshotWriter, Store,
+};
 
-use crate::{Record, invalid};
+use crate::invalid;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashSet;
 use std::io;
@@ -410,10 +412,4 @@ impl Snapshot {
         }
         Ok(())
     }
-}
-
-/// Decoded index rows available to recovery-kit builders.
-pub struct IndexedPart<'a> {
-    pub part: &'a PartRef,
-    pub records: &'a [Record],
 }

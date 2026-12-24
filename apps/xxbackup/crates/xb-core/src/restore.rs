@@ -14,17 +14,21 @@ use cap_std::ambient_authority;
 use cap_std::fs::{Dir, MetadataExt};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
+use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read};
+use std::iter::Peekable;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use xb_format::PartReader;
 use xb_format::snapshot::{
-    Entry, EntryType, Location, Object, PartRef, Repository, Snapshot, Store,
+    ByteName, Entry, EntryType, Location, Object, PartRef, Repository, Snapshot, Store,
 };
+use xb_format::sort::{KeyValue, Rows, Sorted, Sorter};
 use xc_core::diagnostics;
 use xc_core::job::Limitation;
 use xc_core::restore::{Owner, Permissions, RestorePolicy, Restorer};
@@ -32,6 +36,8 @@ use xc_core::stream::meta::{Keep, MemberKind, MemberMeta, Timestamp};
 
 /// A worker takes files from one part until it has this much.
 const RUN: u64 = 32 << 20;
+/// or this many.
+const MAX_ITEMS: usize = 4096;
 /// Open parts that a worker keeps for chunked files.
 const OPEN_PARTS: usize = 8;
 
@@ -83,11 +89,43 @@ pub struct Counters {
 }
 
 /// An entry to restore and where it goes.
-struct Item<'a> {
-    entry: &'a Entry,
-    path: PathBuf,
-    /// Another name of the item at this index.
-    link: Option<usize>,
+#[derive(Serialize, Deserialize)]
+struct Item {
+    entry: Entry,
+    path: ByteName,
+    /// Another name of the file here, which comes before this one.
+    link: Option<ByteName>,
+}
+
+/// Items with their number, in a temporary file.
+#[derive(Default)]
+struct List(Sorter);
+
+impl List {
+    fn push(&mut self, id: u64, item: &Item) -> Result<()> {
+        Ok(self.0.push(&id.to_be_bytes(), &serde_json::to_vec(item)?)?)
+    }
+
+    fn finish(self) -> Result<Items> {
+        Ok(Items(self.0.finish()?))
+    }
+}
+
+struct Items(Sorted);
+
+impl Items {
+    fn iter(&self) -> Result<impl Iterator<Item = Result<(u64, Item)>> + Send> {
+        Ok(self.0.iter()?.map(|row| {
+            let (key, value) = row?;
+            Ok((number(&key)?, serde_json::from_slice(&value)?))
+        }))
+    }
+}
+
+fn number(key: &[u8]) -> io::Result<u64> {
+    key.first_chunk()
+        .map(|bytes| u64::from_be_bytes(*bytes))
+        .ok_or_else(|| io::Error::other("damaged row in a temporary file"))
 }
 
 /// The pattern matchers see the absolute path that was backed up.
@@ -134,53 +172,110 @@ impl Selected {
     }
 }
 
-fn select<'a>(entries: &'a [Entry], selected: &Selected) -> Result<Vec<Item<'a>>> {
-    let mut items: Vec<Item<'a>> = Vec::new();
-    // Directories that may still be needed for something in them.
-    let mut waiting: Vec<(&Entry, PathBuf)> = Vec::new();
-    let mut groups: HashMap<u64, usize> = HashMap::new();
-    let mut found = selected.path.as_os_str().is_empty();
-    for entry in entries {
-        found |= entry.path.0 == selected.path;
-        let Some(path) = selected.place(entry) else {
-            continue;
+/// What `select` found.
+#[derive(Default)]
+struct Chosen {
+    items: List,
+    count: u64,
+    bytes: u64,
+    /// Hashes of all paths that the snapshot has. When two paths have the same
+    /// one, `delete` can only leave too much.
+    known: HashSet<u64>,
+}
+
+impl Chosen {
+    fn push(&mut self, item: &Item) -> Result<()> {
+        self.items.push(self.count, item)?;
+        self.count += 1;
+        if item.link.is_none() {
+            self.bytes += item.entry.size;
+        }
+        Ok(())
+    }
+}
+
+fn path_hash(path: &Path) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Chooses entries as they come in the order of the manifest.
+struct Select<'a> {
+    selected: &'a Selected,
+    /// Whether `Chosen::known` is needed.
+    remember: bool,
+    chosen: Chosen,
+    /// Directories that may still be needed for something in them.
+    waiting: Vec<Item>,
+    groups: HashMap<u64, ByteName>,
+    found: bool,
+}
+
+impl<'a> Select<'a> {
+    fn new(selected: &'a Selected, remember: bool) -> Self {
+        Self {
+            selected,
+            remember,
+            chosen: Chosen::default(),
+            waiting: Vec::new(),
+            groups: HashMap::new(),
+            found: selected.path.as_os_str().is_empty(),
+        }
+    }
+
+    fn add(&mut self, entry: Entry) -> Result<()> {
+        let selected = self.selected;
+        self.found |= entry.path.0 == selected.path;
+        let Some(path) = selected.place(&entry) else {
+            return Ok(());
         };
+        if self.remember {
+            self.chosen.known.insert(path_hash(&path));
+        }
+        let mut item = Item {
+            entry,
+            path: ByteName(path),
+            link: None,
+        };
+        let entry = &item.entry;
         let directory = entry.kind == EntryType::Dir;
-        waiting.retain(|(above, _)| entry.path.0.starts_with(&above.path.0));
+        self.waiting
+            .retain(|above| entry.path.0.starts_with(&above.entry.path.0));
         if !selected.takes(&entry.path.0, directory) {
             // With includes, a directory comes along when something in it does.
             if directory && !selected.exclude.covers(&absolute(&entry.path.0), true) {
-                waiting.push((entry, path));
+                self.waiting.push(item);
             }
-            continue;
+            return Ok(());
         }
-        for (entry, path) in waiting.drain(..) {
-            items.push(Item {
-                entry,
-                path,
-                link: None,
-            });
+        for above in self.waiting.drain(..) {
+            self.chosen.push(&above)?;
         }
-        let link = entry.group.and_then(|group| match groups.entry(group) {
-            std::collections::hash_map::Entry::Occupied(first) => Some(*first.get()),
-            std::collections::hash_map::Entry::Vacant(free) => {
-                free.insert(items.len());
-                None
+        if let Some(group) = entry.group {
+            match self.groups.entry(group) {
+                Occupied(first) => item.link = Some(first.get().clone()),
+                Vacant(free) => {
+                    free.insert(item.path.clone());
+                }
             }
-        });
-        items.push(Item { entry, path, link });
+        }
+        self.chosen.push(&item)
     }
-    if !found {
-        return Err(Error::no_such_member(format!(
-            "the snapshot has no {}",
-            absolute(&selected.path).display()
-        )));
+
+    fn finish(self) -> Result<Chosen> {
+        if !self.found {
+            return Err(Error::no_such_member(format!(
+                "the snapshot has no {}",
+                absolute(&self.selected.path).display()
+            )));
+        }
+        Ok(self.chosen)
     }
-    Ok(items)
 }
 
-fn member(item: &Item<'_>) -> io::Result<MemberMeta> {
-    let entry = item.entry;
+fn member(item: &Item) -> io::Result<MemberMeta> {
+    let entry = &item.entry;
     let device = || {
         entry
             .device
@@ -207,7 +302,7 @@ fn member(item: &Item<'_>) -> io::Result<MemberMeta> {
             MemberKind::BlockDevice { major, minor }
         }
     };
-    let mut meta = MemberMeta::new(&item.path, kind);
+    let mut meta = MemberMeta::new(&item.path.0, kind);
     let name = |name: &Option<xb_format::snapshot::ByteName>| {
         use std::os::unix::ffi::OsStrExt;
         let name = name.as_ref()?;
@@ -234,11 +329,11 @@ fn member(item: &Item<'_>) -> io::Result<MemberMeta> {
 }
 
 /// Whether what is in the target stays.
-fn keeps(target: Option<&Dir>, item: &Item<'_>, overwrite: Overwrite) -> bool {
-    let Some(there) = target.and_then(|dir| dir.symlink_metadata(&item.path).ok()) else {
+fn keeps(target: Option<&Dir>, item: &Item, overwrite: Overwrite) -> bool {
+    let Some(there) = target.and_then(|dir| dir.symlink_metadata(&item.path.0).ok()) else {
         return false;
     };
-    let entry = item.entry;
+    let entry = &item.entry;
     if entry.kind == EntryType::Dir && there.is_dir() {
         return false;
     }
@@ -254,7 +349,7 @@ fn keeps(target: Option<&Dir>, item: &Item<'_>, overwrite: Overwrite) -> bool {
                 there.is_file() && there.len() == entry.size && there_ns == time
             }
             EntryType::Symlink => target
-                .and_then(|dir| dir.read_link_contents(&item.path).ok())
+                .and_then(|dir| dir.read_link_contents(&item.path.0).ok())
                 .is_some_and(|link| entry.target.as_ref().is_some_and(|to| to.0 == link)),
             _ => false,
         },
@@ -284,15 +379,120 @@ fn policy(options: &RestoreOptions) -> RestorePolicy {
 struct Task {
     /// The part that has all of them, or `None` for one chunked file.
     part: Option<usize>,
-    items: Vec<usize>,
+    items: Vec<(u64, Item)>,
+}
+
+/// Files in the order of the work: the chunked ones, of which the largest come
+/// first so that none is left alone at the end, and then part by part.
+struct Files {
+    rows: Sorter,
+    parts: HashMap<String, u32>,
+    count: u64,
+    wanted: Vec<[u8; 32]>,
+}
+
+const CHUNKED: u8 = 0;
+const WHOLE: u8 = 1;
+
+impl Files {
+    fn new(parts: &[PartRef]) -> Self {
+        let parts = parts.iter().map(|part| part.id.clone());
+        Self {
+            rows: Sorter::new(),
+            parts: parts.zip(0..).collect(),
+            count: 0,
+            wanted: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, id: u64, item: &Item) -> Result<()> {
+        let size = item.entry.size;
+        // Kind, order and number, and for `Queue` the size.
+        let (kind, order) = match &item.entry.loc {
+            Location::Whole { part, .. } => {
+                let part = self.parts.get(part).ok_or_else(|| {
+                    Error::corrupt(format!("the snapshot does not list the part {part}"))
+                })?;
+                (WHOLE, u64::from(*part))
+            }
+            Location::Chunks { chunks } => {
+                for id in chunks {
+                    self.wanted.push(chunk_id(id)?);
+                }
+                (CHUNKED, !size)
+            }
+        };
+        let mut key = vec![kind];
+        for value in [order, id, size] {
+            key.extend_from_slice(&value.to_be_bytes());
+        }
+        self.count += 1;
+        Ok(self.rows.push(&key, &serde_json::to_vec(item)?)?)
+    }
+}
+
+/// Gives the workers their tasks.
+struct Queue<'a>(Mutex<Peekable<Rows<'a>>>);
+
+impl Queue<'_> {
+    fn next(&self) -> Result<Option<Task>> {
+        let split = |key: &[u8]| -> io::Result<(u8, u64, u64, u64)> {
+            let damaged = || io::Error::other("damaged row in a temporary file");
+            let rest = |at: usize| number(key.get(at..).unwrap_or_default());
+            Ok((
+                *key.first().ok_or_else(damaged)?,
+                rest(1)?,
+                rest(9)?,
+                rest(17)?,
+            ))
+        };
+        let mut rows = self.0.lock().unwrap();
+        let Some(first) = rows.next().transpose()? else {
+            return Ok(None);
+        };
+        let (kind, order, id, mut size) = split(&first.0)?;
+        let mut taken = vec![(id, first.1)];
+        while kind == WHOLE && size < RUN && taken.len() < MAX_ITEMS {
+            let same = |row: &io::Result<KeyValue>| {
+                row.as_ref().is_ok_and(|(key, _)| key[..9] == first.0[..9])
+            };
+            let Some(row) = rows.next_if(same) else { break };
+            let (key, value) = row?;
+            let (_, _, id, more) = split(&key)?;
+            size += more;
+            taken.push((id, value));
+        }
+        drop(rows);
+        let items = taken
+            .into_iter()
+            .map(|(id, value)| Ok((id, serde_json::from_slice(&value)?)))
+            .collect::<Result<_>>()?;
+        Ok(Some(Task {
+            part: (kind == WHOLE).then_some(order as usize),
+            items,
+        }))
+    }
+}
+
+fn chunk_id(id: &str) -> Result<[u8; 32]> {
+    blake3::Hash::from_hex(id)
+        .map(|hash| *hash.as_bytes())
+        .map_err(|_| Error::corrupt("a chunk has no valid ID"))
 }
 
 /// Where the snapshot's content is.
 struct Content<'a, S> {
     repo: &'a Repository<S>,
     parts: &'a [PartRef],
-    /// Part, header offset and length of each chunk.
-    chunks: HashMap<String, (usize, u64, u64)>,
+    chunks: Vec<ChunkAt>,
+}
+
+/// Where a chunk is. The list is sorted by ID and part.
+struct ChunkAt {
+    id: [u8; 32],
+    part: u32,
+    offset: u64,
+    length: u64,
 }
 
 type Part = PartReader<Box<dyn Object>>;
@@ -326,11 +526,15 @@ impl<S: Store> Chunks<'_, S> {
             self.checked = true;
             return Ok(false);
         };
-        let &(part, offset, length) = self
-            .content
-            .chunks
-            .get(id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a chunk is missing"))?;
+        let missing = || io::Error::new(io::ErrorKind::InvalidData, "a chunk is missing");
+        let id = chunk_id(id).map_err(io::Error::other)?;
+        let chunks = &self.content.chunks;
+        let first = chunks.partition_point(|at| at.id < id);
+        let at = chunks
+            .get(first)
+            .filter(|at| at.id == id)
+            .ok_or_else(missing)?;
+        let (part, offset, length) = (at.part as usize, at.offset, at.length);
         let mut reader = match self.open.iter().position(|(open, _)| *open == part) {
             Some(at) => self.open.remove(at).expect("it was found").1,
             None => self.content.open(part)?,
@@ -372,16 +576,14 @@ impl<S: Store> Read for Chunks<'_, S> {
     }
 }
 
-/// What a worker says about the file at an index.
+/// What a worker says about a file.
 enum Word {
-    Started(usize),
-    Done(usize, Result<()>, Vec<String>),
+    Started(u64, Arc<Item>),
+    Done(u64, Arc<Item>, Result<()>, Vec<String>),
 }
 
 struct Shared<'a, S> {
-    items: &'a [Item<'a>],
-    tasks: &'a [Task],
-    next: AtomicUsize,
+    queue: Queue<'a>,
     stop: AtomicBool,
     content: Content<'a, S>,
     target: &'a Path,
@@ -398,23 +600,32 @@ fn scoped<T>(work: impl FnOnce() -> T) -> (T, Vec<String>) {
     (result, notes.take())
 }
 
-fn work<S: Store>(shared: &Shared<'_, S>, words: &mpsc::Sender<Word>) -> Result<Vec<Limitation>> {
+fn work<S: Store>(
+    shared: &Shared<'_, S>,
+    words: &mpsc::SyncSender<Word>,
+) -> Result<Vec<Limitation>> {
     let mut restorer = Restorer::new(shared.target, shared.policy)?;
     let mut open = VecDeque::new();
     let mut data = Vec::new();
-    while let Some(task) = shared
-        .tasks
-        .get(shared.next.fetch_add(1, Ordering::Relaxed))
-    {
+    // The part of the last task, which the next one often needs too.
+    let mut last: Option<(usize, Part)> = None;
+    while !shared.stop.load(Ordering::Relaxed) {
+        let Some(task) = shared.queue.next()? else {
+            break;
+        };
         let mut reader = None;
         let mut offsets = HashMap::new();
         if let Some(part) = task.part {
-            match shared.content.open(part) {
+            let opened = match last.take() {
+                Some((number, reader)) if number == part => Ok(reader),
+                _ => shared.content.open(part),
+            };
+            match opened {
                 Ok(opened) => {
                     let wanted: HashSet<&Path> = task
                         .items
                         .iter()
-                        .filter_map(|&i| match &shared.items[i].entry.loc {
+                        .filter_map(|(_, item)| match &item.entry.loc {
                             Location::Whole { member, .. } => Some(member.0.as_path()),
                             Location::Chunks { .. } => None,
                         })
@@ -430,16 +641,16 @@ fn work<S: Store>(shared: &Shared<'_, S>, words: &mpsc::Sender<Word>) -> Result<
                 Err(error) => reader = Some(Err(error.to_string())),
             }
         }
-        for &i in &task.items {
+        for (i, item) in task.items {
             if shared.stop.load(Ordering::Relaxed) {
                 return Ok(Vec::new());
             }
-            let item = &shared.items[i];
-            if words.send(Word::Started(i)).is_err() {
+            let item = Arc::new(item);
+            if words.send(Word::Started(i, Arc::clone(&item))).is_err() {
                 return Ok(Vec::new());
             }
             let (result, notes) = scoped(|| -> Result<()> {
-                let meta = member(item)?;
+                let meta = member(&item)?;
                 match (&item.entry.loc, &mut reader) {
                     (Location::Whole { member, .. }, Some(Ok(reader))) => {
                         let offset = *offsets.get(&member.0).ok_or_else(|| {
@@ -453,7 +664,7 @@ fn work<S: Store>(shared: &Shared<'_, S>, words: &mpsc::Sender<Word>) -> Result<
                                 "the content does not have the digest in the manifest",
                             ));
                         }
-                        restorer.restore(&meta, &item.path, &mut data.as_slice())?;
+                        restorer.restore(&meta, &item.path.0, &mut data.as_slice())?;
                     }
                     (Location::Whole { .. }, Some(Err(error))) => {
                         return Err(Error::corrupt(error.clone()));
@@ -468,7 +679,7 @@ fn work<S: Store>(shared: &Shared<'_, S>, words: &mpsc::Sender<Word>) -> Result<
                             expected: &item.entry.b3,
                             checked: false,
                         };
-                        restorer.restore(&meta, &item.path, &mut chunks)?;
+                        restorer.restore(&meta, &item.path.0, &mut chunks)?;
                     }
                     (Location::Whole { .. }, None) => {
                         return Err(Error::corrupt("the file has no part"));
@@ -476,91 +687,46 @@ fn work<S: Store>(shared: &Shared<'_, S>, words: &mpsc::Sender<Word>) -> Result<
                 }
                 Ok(())
             });
-            if words.send(Word::Done(i, result, notes)).is_err() {
+            if words.send(Word::Done(i, item, result, notes)).is_err() {
                 return Ok(Vec::new());
             }
+        }
+        if let (Some(part), Some(Ok(reader))) = (task.part, reader) {
+            last = Some((part, reader));
         }
     }
     restorer.finish()
 }
 
-/// Group files by part. A part with much to restore feeds several workers.
-fn plan(items: &[Item<'_>], restore: &[usize], parts: &[PartRef]) -> Result<Vec<Task>> {
-    let numbers: HashMap<&str, usize> = parts
-        .iter()
-        .enumerate()
-        .map(|(i, part)| (part.id.as_str(), i))
-        .collect();
-    let mut by_part: Vec<Vec<usize>> = parts.iter().map(|_| Vec::new()).collect();
-    let mut tasks = Vec::new();
-    for &i in restore {
-        match &items[i].entry.loc {
-            Location::Whole { part, .. } => {
-                let part = numbers.get(part.as_str()).ok_or_else(|| {
-                    Error::corrupt(format!("the snapshot does not list the part {part}"))
-                })?;
-                by_part[*part].push(i);
-            }
-            Location::Chunks { .. } => tasks.push(Task {
-                part: None,
-                items: vec![i],
-            }),
-        }
-    }
-    // The largest files first, so that none is left alone at the end.
-    tasks.sort_by_key(|task| std::cmp::Reverse(items[task.items[0]].entry.size));
-    for (part, files) in by_part.into_iter().enumerate() {
-        let mut run = Vec::new();
-        let mut size = 0;
-        for i in files {
-            run.push(i);
-            size += items[i].entry.size;
-            if size >= RUN {
-                tasks.push(Task {
-                    part: Some(part),
-                    items: std::mem::take(&mut run),
-                });
-                size = 0;
-            }
-        }
-        if !run.is_empty() {
-            tasks.push(Task {
-                part: Some(part),
-                items: run,
-            });
-        }
-    }
-    Ok(tasks)
-}
-
+/// Finds the chunks that `wanted` names.
 fn chunk_places<S: Store>(
     repo: &Repository<S>,
     snapshot: &Snapshot,
-    items: &[Item<'_>],
-    restore: &[usize],
-) -> Result<HashMap<String, (usize, u64, u64)>> {
-    let mut wanted: HashSet<&str> = HashSet::new();
-    for &i in restore {
-        if let Location::Chunks { chunks } = &items[i].entry.loc {
-            wanted.extend(chunks.iter().map(String::as_str));
-        }
-    }
-    let mut places = HashMap::new();
+    mut wanted: Vec<[u8; 32]>,
+) -> Result<Vec<ChunkAt>> {
+    let mut places = Vec::new();
     if wanted.is_empty() {
         return Ok(places);
     }
-    for (number, part) in snapshot.parts.iter().enumerate() {
-        if places.len() == wanted.len() {
-            break;
-        }
+    wanted.sort_unstable();
+    wanted.dedup();
+    for (part, number) in snapshot.parts.iter().zip(0..) {
         for record in repo.part_records(part)? {
-            if record.member.starts_with(".xxb/c") && wanted.contains(record.id.as_str()) {
-                places
-                    .entry(record.id)
-                    .or_insert((number, record.header_offset, record.length));
+            if !record.member.starts_with(".xxb/c") {
+                continue;
+            }
+            let id = chunk_id(&record.id)?;
+            if wanted.binary_search(&id).is_ok() {
+                places.push(ChunkAt {
+                    id,
+                    part: number,
+                    offset: record.header_offset,
+                    length: record.length,
+                });
             }
         }
     }
+    places.sort_unstable_by_key(|at| (at.id, at.part));
     Ok(places)
 }
 
@@ -570,10 +736,10 @@ struct Progress<'r> {
 }
 
 impl Progress<'_> {
-    fn started(&mut self, i: usize, item: &Item<'_>) -> Result<()> {
+    fn started(&mut self, i: u64, item: &Item) -> Result<()> {
         self.reporter.report(Event::EntryStarted {
-            id: i as u64,
-            path: item.path.clone().into(),
+            id: i,
+            path: item.path.0.clone().into(),
             size: item.entry.is_regular().then_some(item.entry.size),
         })
     }
@@ -585,7 +751,7 @@ impl Progress<'_> {
         }))
     }
 
-    fn finished(&mut self, i: usize, item: &Item<'_>, result: Result<()>) -> Result<bool> {
+    fn finished(&mut self, i: u64, item: &Item, result: Result<()>) -> Result<bool> {
         let done = result.is_ok();
         match result {
             Ok(()) => {
@@ -601,7 +767,7 @@ impl Progress<'_> {
             Err(error) => {
                 self.counters.failed += 1;
                 // The path is in the message already.
-                self.warn(&item.path, error.message())?;
+                self.warn(&item.path.0, error.message())?;
             }
         }
         self.outcome(
@@ -615,10 +781,10 @@ impl Progress<'_> {
         Ok(done)
     }
 
-    fn outcome(&mut self, i: usize, outcome: EntryOutcome) -> Result<()> {
+    fn outcome(&mut self, i: u64, outcome: EntryOutcome) -> Result<()> {
         let counters = &self.counters;
         self.reporter.report(Event::EntryFinished {
-            id: i as u64,
+            id: i,
             outcome,
             entries_done: counters.entries + counters.kept + counters.failed,
         })
@@ -635,8 +801,8 @@ pub fn restore<S: Store + Sync>(
     reporter: &mut dyn Reporter,
 ) -> Result<Counters> {
     reporter.report(Event::Phase(Phase::Scanning))?;
-    let entries = repo.manifest(snapshot)?;
-    restore_entries(repo, snapshot, &entries, target, options, reporter)
+    let read = |each: &mut dyn FnMut(Entry) -> io::Result<()>| repo.read_manifest(snapshot, each);
+    restore_from(repo, snapshot, read, target, options, reporter)
 }
 
 /// `restore` with the entries as they are, for tests with hostile ones.
@@ -649,18 +815,46 @@ pub fn restore_entries<S: Store + Sync>(
     options: &RestoreOptions,
     reporter: &mut dyn Reporter,
 ) -> Result<Counters> {
+    let read = |each: &mut dyn FnMut(Entry) -> io::Result<()>| {
+        entries.iter().try_for_each(|entry| each(entry.clone()))
+    };
+    restore_from(repo, snapshot, read, target, options, reporter)
+}
+
+/// The manifest is read to its end, and so checked, before the first write.
+fn restore_from<S: Store + Sync>(
+    repo: &Repository<S>,
+    snapshot: &Snapshot,
+    read: impl FnOnce(&mut dyn FnMut(Entry) -> io::Result<()>) -> io::Result<()>,
+    target: &Path,
+    options: &RestoreOptions,
+    reporter: &mut dyn Reporter,
+) -> Result<Counters> {
     let selected = Selected::new(options)?;
-    let items = select(entries, &selected)?;
+    let mut select = Select::new(&selected, options.delete);
+    let mut failed = None;
+    let done = read(&mut |entry| {
+        select.add(entry).map_err(|error| {
+            let message = error.to_string();
+            failed = Some(error);
+            io::Error::other(message)
+        })
+    });
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    done?;
+    let Chosen {
+        items,
+        count,
+        bytes,
+        known,
+    } = select.finish()?;
+    let items = items.finish()?;
     let mut there = Dir::open_ambient_dir(target, ambient_authority()).ok();
     reporter.report(Event::Totals {
-        entries: Some(items.len() as u64),
-        bytes: Some(
-            items
-                .iter()
-                .filter(|item| item.link.is_none())
-                .map(|item| item.entry.size)
-                .sum(),
-        ),
+        entries: Some(count),
+        bytes: Some(bytes),
     })?;
     let mut progress = Progress {
         reporter,
@@ -668,33 +862,36 @@ pub fn restore_entries<S: Store + Sync>(
     };
 
     // Decide before the first write changes anything.
-    let mut directories = Vec::new();
-    let mut files = Vec::new();
-    let mut others = Vec::new();
-    for (i, item) in items.iter().enumerate() {
+    let mut directories = List::default();
+    let mut files = Files::new(&snapshot.parts);
+    let mut others = List::default();
+    for row in items.iter()? {
+        let (i, item) = row?;
         progress.reporter.cancelled()?;
-        if keeps(there.as_ref(), item, options.overwrite) {
+        if keeps(there.as_ref(), &item, options.overwrite) {
             progress.counters.kept += 1;
             progress.outcome(i, EntryOutcome::Skipped)?;
         } else if item.entry.kind == EntryType::Dir {
-            directories.push(i);
-        } else if item.entry.is_regular() && item.link.is_none() {
-            files.push(i);
+            directories.push(i, &item)?;
+        } else if !options.dry_run && item.entry.is_regular() && item.link.is_none() {
+            files.push(i, &item)?;
         } else {
-            others.push(i);
+            others.push(i, &item)?;
         }
     }
+    let (directories, others) = (directories.finish()?, others.finish()?);
 
     if options.dry_run {
-        for i in directories.into_iter().chain(files).chain(others) {
-            progress.started(i, &items[i])?;
-            progress.finished(i, &items[i], Ok(()))?;
+        for row in directories.iter()?.chain(others.iter()?) {
+            let (i, item) = row?;
+            progress.started(i, &item)?;
+            progress.finished(i, &item, Ok(()))?;
         }
         if let (true, Some(dir)) = (options.delete, &there) {
             delete(
                 dir,
                 snapshot,
-                entries,
+                &known,
                 &items,
                 &selected,
                 true,
@@ -707,38 +904,37 @@ pub fn restore_entries<S: Store + Sync>(
     progress.reporter.report(Event::Phase(Phase::Extracting))?;
     let policy = policy(options);
     let mut main = Restorer::new(target, policy)?;
-    let mut simple = |i: usize, progress: &mut Progress<'_>| -> Result<()> {
+    let mut simple = |row: Result<(u64, Item)>, progress: &mut Progress<'_>| -> Result<()> {
         progress.reporter.cancelled()?;
-        let item = &items[i];
+        let (i, item) = &row?;
+        let i = *i;
         progress.started(i, item)?;
-        let (result, notes) = scoped(|| match item.link {
-            Some(first) => main.link(&item.path, &items[first].path).map(drop),
+        let (result, notes) = scoped(|| match &item.link {
+            Some(first) => main.link(&item.path.0, &first.0).map(drop),
             None => main
-                .restore(&member(item)?, &item.path, &mut io::empty())
+                .restore(&member(item)?, &item.path.0, &mut io::empty())
                 .map(drop),
         });
         for note in notes {
-            progress.warn(&item.path, note)?;
+            progress.warn(&item.path.0, note)?;
         }
         progress.finished(i, item, result)?;
         Ok(())
     };
-    for &i in &directories {
-        simple(i, &mut progress)?;
+    for row in directories.iter()? {
+        simple(row, &mut progress)?;
     }
 
     let mut limits = Vec::new();
-    if !files.is_empty() {
-        let tasks = plan(&items, &files, &snapshot.parts)?;
+    if files.count > 0 {
+        let rows = files.rows.finish()?;
         let shared = Shared {
-            items: &items,
-            tasks: &tasks,
-            next: AtomicUsize::new(0),
+            queue: Queue(Mutex::new(rows.iter()?.peekable())),
             stop: AtomicBool::new(false),
             content: Content {
                 repo,
                 parts: &snapshot.parts,
-                chunks: chunk_places(repo, snapshot, &items, &files)?,
+                chunks: chunk_places(repo, snapshot, files.wanted)?,
             },
             target,
             policy,
@@ -748,8 +944,9 @@ pub fn restore_entries<S: Store + Sync>(
             n => n,
         };
         limits = thread::scope(|scope| {
-            let (sender, words) = mpsc::channel();
-            let workers: Vec<_> = (0..threads.min(tasks.len()))
+            // Bounded, because each word holds an entry.
+            let (sender, words) = mpsc::sync_channel(1024);
+            let workers: Vec<_> = (0..files.count.min(threads as u64))
                 .map(|_| {
                     let (shared, sender) = (&shared, sender.clone());
                     scope.spawn(move || work(shared, &sender))
@@ -759,18 +956,17 @@ pub fn restore_entries<S: Store + Sync>(
             let reported = (|| -> Result<()> {
                 for word in &words {
                     progress.reporter.cancelled()?;
-                    let (i, result, notes) = match word {
-                        Word::Started(i) => {
-                            progress.started(i, &items[i])?;
+                    let (i, item, result, notes) = match word {
+                        Word::Started(i, item) => {
+                            progress.started(i, &item)?;
                             continue;
                         }
-                        Word::Done(i, result, notes) => (i, result, notes),
+                        Word::Done(i, item, result, notes) => (i, item, result, notes),
                     };
-                    let item = &items[i];
                     for note in notes {
-                        progress.warn(&item.path, note)?;
+                        progress.warn(&item.path.0, note)?;
                     }
-                    progress.finished(i, item, result)?;
+                    progress.finished(i, &item, result)?;
                     let bytes = progress.counters.bytes;
                     progress.reporter.report(Event::Bytes {
                         input: bytes,
@@ -782,6 +978,8 @@ pub fn restore_entries<S: Store + Sync>(
             if reported.is_err() {
                 shared.stop.store(true, Ordering::Relaxed);
             }
+            // Nobody may wait for room in it now.
+            drop(words);
             let mut limits = Vec::new();
             for worker in workers {
                 limits.extend(worker.join().expect("a worker does not panic")?);
@@ -789,8 +987,8 @@ pub fn restore_entries<S: Store + Sync>(
             reported.map(|()| limits)
         })?;
     }
-    for &i in &others {
-        simple(i, &mut progress)?;
+    for row in others.iter()? {
+        simple(row, &mut progress)?;
     }
     progress
         .reporter
@@ -801,7 +999,7 @@ pub fn restore_entries<S: Store + Sync>(
             delete(
                 dir,
                 snapshot,
-                entries,
+                &known,
                 &items,
                 &selected,
                 false,
@@ -850,31 +1048,41 @@ fn left_out(limits: &[Limitation]) -> Vec<(String, u64)> {
 }
 
 /// Read what is in the target and compare it with the manifest.
-fn verify(dir: &Dir, items: &[Item<'_>], progress: &mut Progress<'_>) -> Result<()> {
+fn verify(dir: &Dir, items: &Items, progress: &mut Progress<'_>) -> Result<()> {
     progress.reporter.report(Event::Phase(Phase::Verifying))?;
-    let next = AtomicUsize::new(0);
+    let queue = Mutex::new(items.iter()?);
     let threads = thread::available_parallelism()
         .map_or(4, |n| n.get())
         .min(8);
     thread::scope(|scope| {
-        let (sender, results) = mpsc::channel();
+        let (sender, results) = mpsc::sync_channel(1024);
         for _ in 0..threads {
-            let (sender, next) = (sender.clone(), &next);
+            let (sender, queue) = (sender.clone(), &queue);
             scope.spawn(move || {
-                while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+                loop {
+                    // The lock ends with this statement.
+                    let next = queue.lock().unwrap().next();
+                    let item = match next {
+                        None => break,
+                        Some(Ok((_, item))) => item,
+                        Some(Err(error)) => {
+                            let _ = sender.send(Err(error));
+                            break;
+                        }
+                    };
                     if !item.entry.is_regular() {
                         continue;
                     }
                     let digest = (|| {
-                        let there = dir.symlink_metadata(&item.path)?;
+                        let there = dir.symlink_metadata(&item.path.0)?;
                         if !there.is_file() {
                             return Err(io::Error::other("it is not a regular file"));
                         }
                         let mut hasher = blake3::Hasher::new();
-                        hasher.update_reader(dir.open(&item.path)?)?;
+                        hasher.update_reader(dir.open(&item.path.0)?)?;
                         Ok(hasher.finalize().to_hex().to_string())
                     })();
-                    if sender.send((item, digest)).is_err() {
+                    if sender.send(Ok((item, digest))).is_err() {
                         break;
                     }
                 }
@@ -882,7 +1090,8 @@ fn verify(dir: &Dir, items: &[Item<'_>], progress: &mut Progress<'_>) -> Result<
         }
         drop(sender);
         let result = (|| {
-            for (item, digest) in &results {
+            for result in &results {
+                let (item, digest) = result?;
                 progress.reporter.cancelled()?;
                 let reason = match digest {
                     Ok(digest) if digest == item.entry.b3 => {
@@ -893,7 +1102,7 @@ fn verify(dir: &Dir, items: &[Item<'_>], progress: &mut Progress<'_>) -> Result<
                     Err(error) => format!("the file could not be verified: {error}"),
                 };
                 progress.counters.failed += 1;
-                progress.warn(&item.path, reason)?;
+                progress.warn(&item.path.0, reason)?;
                 progress.outcome(0, EntryOutcome::Failed)?;
             }
             Ok(())
@@ -910,23 +1119,20 @@ fn verify(dir: &Dir, items: &[Item<'_>], progress: &mut Progress<'_>) -> Result<
 fn delete(
     dir: &Dir,
     snapshot: &Snapshot,
-    entries: &[Entry],
-    items: &[Item<'_>],
+    known: &HashSet<u64>,
+    items: &Items,
     selected: &Selected,
     dry_run: bool,
     progress: &mut Progress<'_>,
 ) -> Result<()> {
-    let known: HashSet<PathBuf> = entries
-        .iter()
-        .filter_map(|entry| selected.place(entry))
-        .collect();
     let sources: Vec<PathBuf> = snapshot
         .paths
         .iter()
         .map(|path| path.0.strip_prefix("/").unwrap_or(&path.0).to_owned())
         .collect();
     let device = dir.dir_metadata()?.dev();
-    for item in items {
+    for row in items.iter()? {
+        let (_, item) = row?;
         progress.reporter.cancelled()?;
         let covered = sources
             .iter()
@@ -934,20 +1140,20 @@ fn delete(
         if item.entry.kind != EntryType::Dir || !covered {
             continue;
         }
-        let Ok(there) = dir.symlink_metadata(&item.path) else {
+        let Ok(there) = dir.symlink_metadata(&item.path.0) else {
             continue;
         };
         if !there.is_dir() || there.dev() != device {
             continue;
         }
         let names: Vec<_> = dir
-            .open_dir(&item.path)?
+            .open_dir(&item.path.0)?
             .entries()?
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<io::Result<_>>()?;
         for name in names {
-            let path = item.path.join(&name);
-            if known.contains(&path) {
+            let path = item.path.0.join(&name);
+            if known.contains(&path_hash(&path)) {
                 continue;
             }
             let Ok(extra) = dir.symlink_metadata(&path) else {

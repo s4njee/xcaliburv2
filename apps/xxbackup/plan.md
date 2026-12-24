@@ -1158,20 +1158,25 @@ throughput budget met.
   snapshots of this source tree. No repository bytes changed.
 - **Measured** (release, busy M-series Mac, no encryption), peak RSS:
 
-| Run | 80k small files | 320k small files | 320k before |
-|---|---|---|---|
-| Initial backup | 173 MB | 531 MB | 1194 MB |
-| No change | 91 MB | 195 MB | 838 MB |
-| `check` | | 498 MB | |
-| `check --read-data` | | 860 MB | |
-| Restore | | 602 MB | |
+| Run, 320k small files | Now | Before |
+|---|---|---|
+| Initial backup | 531 MB | 1194 MB |
+| No change | 195 MB | 838 MB |
+| `check` | 207 MB | 498 MB |
+| `check --read-data` | 629 MB | 860 MB |
+| Restore | 688 MB | 602 MB |
+| Restore again with `--overwrite if-changed --verify --delete` | 47 MB | not measured |
 
+- `restore` and `check` work the same way. In a full restore each thread holds the
+  index of the part it reads, which is large for parts full of small files. More
+  threads now share such a part, so this restore needs more memory than before. It
+  should not grow with the tree, but no larger tree was measured.
 - What still grows with the tree is small: hashes of paths and of directories,
   and the names of hard-linked files. The initial backup also holds the entries of
   the parts in progress, at most about 50,000 and one part's worth.
 - The temporary files need free space in `TMPDIR`, a few KB for each file.
-- **Open:** 10M files are not measured. `check` and `restore` still read the whole
-  manifest into memory. A dry run remembers all content it would store, and the
+- **Open:** 10M files are not measured, and three of the runs above are over 512 MiB
+  or close to it. A dry run remembers all content it would store, and the
   first `sync` with a snapshot of another host its member names.
 
 **BAK-3 — Dedup index** · M1 · M · FMT-2
@@ -1782,8 +1787,8 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 Current: **M1** implementation.
 
 **M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
-xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and the
-memory that `check` and `restore` need for very large trees. All tests pass on macOS except two in `xb-store` that
+xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and a
+measurement of memory with 10M files. All tests pass on macOS except two in `xb-store` that
 need file names APFS refuses. Doomsday passes on Debian and Alpine.
 
 **Review deferral · 2026-12-19.** The owner asked to defer reviews and continue
