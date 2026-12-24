@@ -225,6 +225,7 @@ pub fn run(paths: Paths) -> Result<(), String> {
     logs::private_dir(&paths.state).map_err(|e| format!("{}: {e}", paths.state.display()))?;
     // First: it forks, which needs a process of one thread.
     let guard = Guard::new(KILL_GRACE).map_err(|e| format!("the guard process: {e}"))?;
+    process::ready_to_fork();
     let (listener, activated) = listen(&paths)?;
     // Before any thread too: a process moves between cgroups as a whole.
     let tree = cgroup::Tree::open();

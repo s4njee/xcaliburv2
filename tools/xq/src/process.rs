@@ -240,6 +240,21 @@ pub(crate) fn started(pid: i32) -> Option<i64> {
     }
 }
 
+/// Readies this process to start others from several threads; call it while it has one.
+///
+/// macOS sets up its notification library at its first use (watching files is one), and each forked
+/// child uses it too. A child forked in the middle of the setup is killed before its program runs.
+pub(crate) fn ready_to_fork() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn notify_is_valid_token(token: libc::c_int) -> bool;
+        }
+        // SAFETY: it only looks a token up, after the setup that this is for.
+        unsafe { notify_is_valid_token(0) };
+    }
+}
+
 /// Signals the process group `pid` leads, or `pid` alone when it leads none.
 pub(crate) fn signal_group(pid: i32, signal: i32) {
     // SAFETY: plain system calls; the job leads its own process group.

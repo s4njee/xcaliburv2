@@ -285,6 +285,24 @@ impl Ignores {
     }
 }
 
+/// Whether an event about `path` tells of something from before the watch `began`: macOS reports what
+/// was written in the seconds before it too, which would run a job twice.
+fn late_news(path: &Path, began: std::time::SystemTime) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    const LATE: Duration = Duration::from_secs(10);
+    if began.elapsed().is_ok_and(|since| since > LATE) {
+        return false;
+    }
+    // The time of the last change of any kind, which a move or a copied date changes too.
+    let Ok(meta) = path.symlink_metadata() else {
+        return false;
+    };
+    let began = began
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    (meta.ctime(), meta.ctime_nsec()) < (began.as_secs() as i64, began.subsec_nanos() as i64)
+}
+
 /// Calls `changed` after files under `watch`'s paths change and then stay still for a moment, until
 /// `stop` is dropped or told. Blocks: for a thread of its own.
 pub fn watch(
@@ -295,6 +313,7 @@ pub fn watch(
 ) -> Result<(), String> {
     use notify::{RecursiveMode, Watcher};
     const QUIET: Duration = Duration::from_millis(200);
+    let began = std::time::SystemTime::now();
     // Events carry real paths (on macOS /var is /private/var).
     let roots = watch
         .paths
@@ -363,6 +382,9 @@ pub fn watch(
         for path in event.paths {
             let is_dir = path.is_dir();
             if ignores.has(&path, is_dir) || roots.contains(&path) && is_dir {
+                continue;
+            }
+            if cfg!(target_os = "macos") && late_news(&path, began) {
                 continue;
             }
             if is_dir && event.kind.is_create() && cfg!(target_os = "linux") {
@@ -568,5 +590,39 @@ mod tests {
             got.starts_with(b"SYSLOG_IDENTIFIER=web\nPRIORITY=3\nMESSAGE\n\x07\0\0\0\0\0\0\0one")
         );
         assert!(got.ends_with(b"two\n"));
+    }
+
+    #[test]
+    fn what_was_written_before_the_watch_is_no_change() {
+        let watches: Vec<_> = (0..40)
+            .map(|n| {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(n * 13));
+                    let dir = tempfile::tempdir().unwrap();
+                    std::fs::write(dir.path().join("a.c"), "1").unwrap();
+                    let what = Watch {
+                        paths: vec![".".into()],
+                        ignore: Vec::new(),
+                    };
+                    let (stop, stopped) = mpsc::channel();
+                    let (tell, told) = mpsc::channel();
+                    let folder = dir.path().to_path_buf();
+                    let thread = std::thread::spawn(move || {
+                        watch(&folder, &what, &stopped, |path| {
+                            let _ = tell.send(path.to_path_buf());
+                        })
+                    });
+                    let early = told.recv_timeout(Duration::from_millis(1500)).ok();
+                    drop(stop);
+                    thread.join().unwrap().unwrap();
+                    early
+                })
+            })
+            .collect();
+        let early: Vec<_> = watches
+            .into_iter()
+            .filter_map(|thread| thread.join().unwrap())
+            .collect();
+        assert!(early.is_empty(), "{} of 40: {early:?}", early.len());
     }
 }

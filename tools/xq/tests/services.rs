@@ -211,6 +211,11 @@ fn a_reload_stops_at_an_instance_that_does_not_come_up() {
         "web",
         "-i",
         "2",
+        // Without a check, one that takes a second to fail counts as up.
+        "--health-cmd",
+        "[ ! -e ../broken ]",
+        "--health-interval",
+        "10m",
         "-s",
         "--",
         "[ ! -e ../broken ] || exit 1; echo up > ../up$XQ_INSTANCE; exec sleep 60",
@@ -224,7 +229,8 @@ fn a_reload_stops_at_an_instance_that_does_not_come_up() {
     std::fs::write(q.path("broken"), "").unwrap();
     let out = q.run(&["reload", "web"]);
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("web-0 did not come up"));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("web-0 did not come up"), "{said}");
     assert_eq!(pid(&q, "web-1"), other);
     assert_eq!(status(&q, "web-1"), "online");
 }
@@ -283,7 +289,7 @@ fn a_change_runs_a_watched_job_again_but_ignored_files_do_not() {
         "echo run >> ../runs; echo x > out.o; echo x > scratch.tmp",
     ]);
     until_status(&q, "build", "watching");
-    assert_eq!(lines(&q, "runs"), 1);
+    assert_eq!(lines(&q, "runs"), 1, "{}", q.ok(&["log", "build"]));
     // The watcher starts with the job; give it time to be in place.
     std::thread::sleep(Duration::from_millis(1000));
     std::fs::write(q.path("work/a.c"), "2").unwrap();
