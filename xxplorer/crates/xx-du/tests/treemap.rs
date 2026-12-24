@@ -135,9 +135,7 @@ fn small_items_merge_and_a_zero_size_root_is_one_tile() {
     );
     assert!(small.tiles.len() < big.tiles.len());
     assert!(small.tiles.len() <= (40 * 30 / 16) + 1, "bounded by pixels");
-    let empty = tree
-        .find(&d.path().canonicalize().unwrap().join("empty"))
-        .unwrap();
+    let empty = tree.find(&tree.info.root.join("empty")).unwrap();
     let l = layout(
         &tree,
         empty,

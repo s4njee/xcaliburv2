@@ -810,8 +810,7 @@ impl Startup {
         match token {
             "session" => Some(Startup::Session),
             "home" => Some(Startup::Home),
-            path if path.starts_with('/') => Some(Startup::Folder(path.into())),
-            _ => None,
+            path => absolute(path).map(Startup::Folder),
         }
     }
 }
@@ -2581,12 +2580,10 @@ fn parse_downloads(doc: &DocumentMut, prefs: &mut DownloadPrefs) -> Option<Probl
     if let Some(value) = get("folder") {
         match value.as_str() {
             Some("") => prefs.folder = None,
-            Some("~") => prefs.folder = Some(crate::paths::home()),
-            Some(text) if text.starts_with("~/") => {
-                prefs.folder = Some(crate::paths::home().join(&text[2..]));
-            }
-            Some(text) if text.starts_with('/') => prefs.folder = Some(text.into()),
-            _ => bad("folder", "an absolute path or a ~/ path".into()),
+            text => match text.and_then(written_folder) {
+                Some(folder) => prefs.folder = Some(folder),
+                None => bad("folder", "an absolute path or a ~/ path".into()),
+            },
         }
     }
     if let Some(value) = get("clear_finished") {
@@ -2964,20 +2961,14 @@ fn parse_gallery(doc: &DocumentMut, prefs: &mut GalleryPrefs) -> Option<Problem>
             "config.toml: gallery.folders must be a list of folders".into(),
         ));
     };
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let mut folders = Vec::new();
     let mut problem = None;
     for text in array.iter() {
-        let path = match (text.as_str(), &home) {
-            (Some("~"), Some(home)) => home.clone(),
-            (Some(t), Some(home)) if t.starts_with("~/") => home.join(&t[2..]),
-            (Some(t), _) if t.starts_with('/') => std::path::PathBuf::from(t),
-            _ => {
-                problem = Some(Problem(
-                    "config.toml: gallery.folders holds absolute paths or ~/ paths".into(),
-                ));
-                continue;
-            }
+        let Some(path) = text.as_str().and_then(written_folder) else {
+            problem = Some(Problem(
+                "config.toml: gallery.folders holds absolute paths or ~/ paths".into(),
+            ));
+            continue;
         };
         if !folders.contains(&path) {
             folders.push(path);
@@ -2985,6 +2976,20 @@ fn parse_gallery(doc: &DocumentMut, prefs: &mut GalleryPrefs) -> Option<Problem>
     }
     prefs.folders = Some(folders);
     problem
+}
+
+/// `text` as an absolute path, which on Windows starts with a drive or a share.
+fn absolute(text: &str) -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(text)).filter(|path| path.is_absolute())
+}
+
+/// A folder as people write one: an absolute path, `~` or `~/…`.
+fn written_folder(text: &str) -> Option<std::path::PathBuf> {
+    match text.strip_prefix('~') {
+        Some("") => Some(crate::paths::home()),
+        Some(rest) => Some(crate::paths::home().join(rest.strip_prefix('/')?)),
+        None => absolute(text),
+    }
 }
 
 fn parse_previews(doc: &DocumentMut, prefs: &mut PreviewPrefs) -> Option<Problem> {
@@ -3192,6 +3197,11 @@ fn edit(
 mod tests {
     use super::*;
 
+    /// An absolute path: Windows wants a drive.
+    fn at(path: &str) -> String {
+        format!("{}{path}", if cfg!(windows) { "D:" } else { "" })
+    }
+
     #[test]
     fn terminal_app_round_trips_without_changing_other_settings() {
         use crate::terminal::TerminalApp;
@@ -3202,10 +3212,11 @@ mod tests {
             "[general]\nterminal_app = \"automatic\" # keep\n[custom]\nother = true\n",
         )
         .unwrap();
-        Config::save_terminal(&file, TerminalApp::Kitty).unwrap();
+        let app = *TerminalApp::OPTIONS.last().unwrap();
+        Config::save_terminal(&file, app).unwrap();
         let (config, problem) = Config::load(&file);
         assert_eq!(problem, None);
-        assert_eq!(config.terminal, TerminalApp::Kitty);
+        assert_eq!(config.terminal, app);
         assert!(
             std::fs::read_to_string(file)
                 .unwrap()
@@ -3246,7 +3257,7 @@ mod tests {
         let new = DownloadPrefs {
             per_server: 16,
             speed_limit: 2500,
-            folder: Some("/data/in".into()),
+            folder: Some(at("/data/in").into()),
             clear_finished: ClearFinished::Quit,
             ..DownloadPrefs::default()
         };
@@ -3701,12 +3712,13 @@ mod tests {
 
     #[test]
     fn general_prefs_parse_and_save_into_their_tables() {
-        let (config, problem) = Config::parse(
-            "[general]\nstartup = \"/home/u/work\"\nstartup_split = true\n\
+        let work = at("/home/u/work");
+        let (config, problem) = Config::parse(&format!(
+            "[general]\nstartup = \"{work}\"\nstartup_split = true\n\
              [files]\nnatural_sort = false\ncase_sensitive = true\nfolders_first = false\n\
              [behaviour]\ntyping = \"filter\"\n[sidebar]\nzfs_datasets = true\n\
              usage_bars = false\nsystem_mounts = true\nempty_drives = true\n",
-        );
+        ));
         assert!(problem.is_none(), "{problem:?}");
         assert!(config.general.zfs_datasets && !GeneralPrefs::default().zfs_datasets);
         // S32's three, each the other way from its default.
@@ -3715,7 +3727,7 @@ mod tests {
         let g = &config.general;
         assert!(!g.usage_bars && g.system_mounts && g.empty_drives);
         let g = &config.general;
-        assert_eq!(g.startup, Startup::Folder("/home/u/work".into()));
+        assert_eq!(g.startup, Startup::Folder(work.into()));
         assert!(g.startup_split && !g.natural_sort && g.case_sensitive && !g.folders_first);
         assert_eq!(g.typing, Typing::Filter);
         let (_, problem) = Config::parse("[general]\nstartup = \"somewhere\"\n");
@@ -4296,13 +4308,14 @@ mod tests {
     #[test]
     fn gallery_folders_parse_save_and_default_to_pictures() {
         assert_eq!(Config::parse("").0.gallery.folders, None, "unset: Pictures");
-        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
-        let (config, problem) = Config::parse(
-            "[gallery]\nfolders = [\"~/Pictures\", \"/mnt/raid6/photos\", \"~/Pictures\", \"rel\"]\n",
-        );
+        let home = crate::paths::home();
+        let mount = at("/mnt/raid6/photos");
+        let (config, problem) = Config::parse(&format!(
+            "[gallery]\nfolders = [\"~/Pictures\", \"{mount}\", \"~/Pictures\", \"rel\"]\n",
+        ));
         assert!(problem.is_some(), "rel isn't absolute");
         let folders = config.gallery.folders.clone().unwrap();
-        assert_eq!(folders, [home.join("Pictures"), "/mnt/raid6/photos".into()]);
+        assert_eq!(folders, [home.join("Pictures"), mount.into()]);
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.toml");
         Config::save_gallery(&file, &config.gallery).unwrap();

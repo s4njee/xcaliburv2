@@ -744,6 +744,8 @@ fn read_folder<F: Fs>(shared: &Shared<F>, job: &Job) -> Vec<Step> {
             && shared.opts.firmlinked.iter().any(|f| *f == full())
         {
             data.flags |= flags::FIRMLINKED;
+            data.apparent = 0;
+            data.allocated = 0;
         } else if data.flags & (flags::SYSTEM_AREA | flags::OTHER_FS) != 0 {
             // A mounted folder is opaque even when one-filesystem mode is off.
             data.apparent = 0;

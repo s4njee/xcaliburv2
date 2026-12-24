@@ -138,7 +138,8 @@ fn write_info(tree: &Tree, id: NodeId, out: &mut impl Write, ids: &mut WireIds) 
     } else if f & flags::FIRMLINKED != 0 {
         out.write_all(b",\"excluded\":\"firmlink\"")?;
     }
-    if matches!(tree.kind(id), Kind::Symlink | Kind::Other) || f & flags::ONLINE_ONLY != 0 {
+    let online_only = cfg!(windows) && f & flags::ONLINE_ONLY != 0;
+    if matches!(tree.kind(id), Kind::Symlink | Kind::Other) || online_only {
         out.write_all(b",\"notreg\":true")?;
     }
     if let Some(t) = tree.mtime(id)
