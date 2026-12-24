@@ -311,8 +311,8 @@ pub fn font_waterfall(
 }
 
 /// Decode a PNG written by an external thumbnailer and fit it to `max`.
-pub fn load_png(path: &Path, max: u32) -> anyhow::Result<RgbaImage> {
-    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
+pub fn load_png(data: &[u8], max: u32) -> anyhow::Result<RgbaImage> {
+    let mut reader = ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?;
     reader.limits(limits());
     Ok(fit(reader.decode()?, max))
 }

@@ -4,6 +4,8 @@
 pub mod cache;
 pub mod generate;
 pub mod helper;
+#[cfg(target_os = "linux")]
+pub mod sandbox;
 pub mod thumbnailers;
 
 pub use cache::{Flavor, Lookup, Source};

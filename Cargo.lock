@@ -15890,6 +15890,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "image",
+ "libc",
  "md-5 0.10.6",
  "png 0.18.1",
  "resvg",
