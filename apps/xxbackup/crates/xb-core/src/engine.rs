@@ -5,8 +5,11 @@ use crate::backup::{self, BackupSpec, Source};
 use crate::check::{self, Subset};
 use crate::dedup::MemoryIndex;
 use crate::files_cache::Mode as CacheMode;
+use crate::fs_snapshot::{self, Provider};
+use crate::hooks::Hooks;
 use crate::job::{
-    self, Answer, Error, JobContext, JobHandle, JobPath, QuestionKind, Request, Result, Secret,
+    self, Answer, Error, Event, JobContext, JobHandle, JobPath, QuestionKind, Reporter, Request,
+    Result, Secret, Warning, is_default,
 };
 use crate::keys::{Identities, Prompts};
 use crate::lock::{Lease, Mode};
@@ -67,6 +70,12 @@ pub struct BackupOptions {
     /// Back up this instead of files. There are no sources then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<Input>,
+    /// Read files from a snapshot of their file system.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fs_snapshot: Option<Provider>,
+    /// Commands around the backup. A dry run has none of them.
+    #[serde(skip_serializing_if = "is_default")]
+    pub hooks: Hooks,
     /// Store every file whole and new, for `tar -x` alone.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub standalone: bool,
@@ -223,7 +232,18 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
             sources,
             dry_run,
             options,
-        } => run_backup(&access, &repo, &sources, dry_run, &options, ctx),
+        } if dry_run => run_backup(&access, &repo, &sources, dry_run, &options, ctx).map(drop),
+        Request::Backup {
+            repo,
+            sources,
+            options,
+            ..
+        } => {
+            let hooks = options.hooks.clone();
+            hooks.around(repo.0.as_os_str(), ctx, |ctx| {
+                run_backup(&access, &repo, &sources, false, &options, ctx)
+            })
+        }
         Request::Restore {
             repo,
             snapshot,
@@ -372,6 +392,7 @@ fn run_import(
         sources: vec![Source {
             disk: "/".into(),
             tree: PathBuf::new(),
+            from: None,
         }],
         scan: ScanOptions::default(),
         numeric_ids: true,
@@ -410,6 +431,7 @@ pub fn start_export(
         let sources = snapshot.paths.iter().map(|path| Source {
             disk: path.0.clone(),
             tree: PathBuf::new(),
+            from: None,
         });
         let spec = BackupSpec {
             time: snapshot.time.clone(),
@@ -442,15 +464,16 @@ fn run_backup(
     dry_run: bool,
     options: &BackupOptions,
     ctx: &mut JobContext,
-) -> Result<()> {
+) -> Result<String> {
     // Mistakes in the options come out before anything is opened.
     let selection = Selection::new(&options.excludes)?;
-    let sources = match &options.input {
+    let mut sources = match &options.input {
         Some(input) => {
             let tree = input.tree()?;
             vec![Source {
                 disk: Path::new("/").join(&tree),
                 tree,
+                from: None,
             }]
         }
         None => sources
@@ -520,6 +543,25 @@ fn run_backup(
         .filter_map(|path| path.metadata().ok())
         .map(|meta| (meta.dev(), meta.ino()))
         .collect();
+    let mut frozen = fs_snapshot::Snapshots::default();
+    if let Some(provider) = options.fs_snapshot.filter(|_| !dry_run)
+        && options.input.is_none()
+    {
+        frozen.take(provider, &mut sources, &|| ctx.cancelled())?;
+        for missing in std::mem::take(&mut frozen.missing) {
+            let named = sources.iter().any(|source| source.disk == missing.path);
+            let wanted = !options.one_file_system && !named && !selection.covers(&missing.path);
+            if missing.message != fs_snapshot::NOT_INSIDE || wanted {
+                if missing.partial {
+                    ctx.incomplete();
+                }
+                ctx.report(Event::Warning(Warning {
+                    path: Some(missing.path.into()),
+                    message: missing.message,
+                }))?;
+            }
+        }
+    }
     let spec = BackupSpec {
         time,
         host: next.host,
@@ -541,21 +583,32 @@ fn run_backup(
         pace: backup::Pace::default(),
         sources,
     };
-    if let Some(input) = &options.input {
+    let report = if let Some(input) = &options.input {
         let (stream, _guard) = input.open()?;
-        backup::backup_stream(&repo, &spec, stream, &mut index, ctx, &mut || lease.check())?;
-        return Ok(());
+        backup::backup_stream(&repo, &spec, stream, &mut index, ctx, &mut || lease.check())
+    } else {
+        backup::backup(
+            &repo,
+            &spec,
+            &InterimScanner,
+            files.as_ref(),
+            &mut index,
+            ctx,
+            &mut || lease.check(),
+        )
+    };
+    for message in frozen.remove() {
+        // Then the backup's own result still counts.
+        ctx.incomplete();
+        let _ = ctx.report(Event::Warning(Warning {
+            path: None,
+            message,
+        }));
     }
-    backup::backup(
-        &repo,
-        &spec,
-        &InterimScanner,
-        files.as_ref(),
-        &mut index,
-        ctx,
-        &mut || lease.check(),
-    )?;
-    Ok(())
+    let snapshot = report?.snapshot;
+    Ok(snapshot.map_or_else(String::new, |snapshot| {
+        snapshot.snapshot_id.as_str().to_owned()
+    }))
 }
 
 fn run_restore(

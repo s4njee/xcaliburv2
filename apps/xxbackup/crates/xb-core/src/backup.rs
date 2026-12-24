@@ -15,15 +15,17 @@ mod stream;
 use crate::attributes::{Attributes, Names};
 use crate::dedup::{DedupIndex, MemberKey, Span};
 use crate::files_cache::{Change, FilesCache, Stable, open_for_backup};
+use crate::fs_snapshot;
 use crate::job::{self, EntryOutcome, Error, ErrorKind, Estimate, Event, Phase, Reporter};
 use crate::lock::utc_now;
-use crate::scan::{self, Item, Kind as ScanKind, ScanOptions, Scanner, Stamp, Time};
+use crate::scan::{self, Filter, Item, Kind as ScanKind, ScanOptions, Scanner, Stamp, Time};
 pub use export::export;
 use fresh::Fresh;
 pub use import::import_tar;
 use rayon::prelude::*;
 use read::{BUDGET, Chunk, Content, Done, Hashed, Pool, Reader, Task, WINDOW, cost};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -32,7 +34,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Cursor};
 use std::ops::{ControlFlow, Range};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
@@ -56,6 +58,81 @@ pub struct Source {
     /// The path in the snapshot. Empty puts the contents of a directory at
     /// the top, which is what backing up `/` does.
     pub tree: PathBuf,
+    /// Where to read it instead, which is a snapshot of its file system.
+    pub from: Option<PathBuf>,
+}
+
+/// Where to read the files of the sources that are in snapshots.
+#[derive(Default)]
+struct Places(Vec<Place>);
+
+struct Place {
+    disk: PathBuf,
+    from: PathBuf,
+    /// The device that the files are on otherwise.
+    device: u64,
+}
+
+impl Places {
+    fn new(sources: &[Source]) -> io::Result<Self> {
+        let mut places = Vec::new();
+        for source in sources {
+            if let Some(from) = &source.from {
+                places.push(Place {
+                    disk: source.disk.clone(),
+                    from: from.clone(),
+                    device: source.disk.symlink_metadata()?.dev(),
+                });
+            }
+        }
+        // The innermost comes first.
+        places.sort_by_key(|place| std::cmp::Reverse(place.disk.components().count()));
+        Ok(Self(places))
+    }
+
+    fn of(&self, path: &Path) -> Option<(&Place, PathBuf)> {
+        self.0.iter().find_map(|place| {
+            let rest = path.strip_prefix(&place.disk).ok()?;
+            Some((place, join(&place.from, rest)))
+        })
+    }
+
+    fn real<'a>(&self, path: &'a Path) -> Cow<'a, Path> {
+        self.of(path)
+            .map_or(Cow::Borrowed(path), |(_, real)| Cow::Owned(real))
+    }
+}
+
+/// Joining nothing would add a slash.
+fn join(path: &Path, rest: &Path) -> PathBuf {
+    if rest.as_os_str().is_empty() {
+        path.to_owned()
+    } else {
+        path.join(rest)
+    }
+}
+
+/// Shows a filter the paths that files have outside of a snapshot.
+#[derive(Debug)]
+struct Outside {
+    inner: Arc<dyn Filter>,
+    disk: PathBuf,
+    from: PathBuf,
+}
+
+impl Filter for Outside {
+    fn names(&self, directory: &Path, names: &mut Vec<Vec<u8>>) {
+        // It reads files there.
+        self.inner.names(directory, names);
+    }
+
+    fn keep(&self, entry: &scan::Entry) -> bool {
+        let mut entry = entry.clone();
+        if let Ok(rest) = entry.path.strip_prefix(&self.from) {
+            entry.path = join(&self.disk, rest);
+        }
+        self.inner.keep(&entry)
+    }
 }
 
 impl Source {
@@ -72,7 +149,11 @@ impl Source {
         // Without a slash at the end.
         let disk: PathBuf = disk.components().collect();
         let tree = disk.strip_prefix("/").unwrap_or(&disk).to_owned();
-        Ok(Self { disk, tree })
+        Ok(Self {
+            disk,
+            tree,
+            from: None,
+        })
     }
 }
 
@@ -1052,10 +1133,10 @@ fn scan_sources(
     for source in sources {
         if spec.scan.one_file_system
             || !kept.iter().any(|outer| {
-                source
-                    .tree
-                    .strip_prefix(&outer.tree)
-                    .is_ok_and(|rest| outer.disk.join(rest) == source.disk)
+                source.tree.strip_prefix(&outer.tree).is_ok_and(|rest| {
+                    outer.disk.join(rest) == source.disk
+                        && outer.from.as_ref().map(|from| from.join(rest)) == source.from
+                })
             })
         {
             kept.push(source);
@@ -1065,21 +1146,58 @@ fn scan_sources(
     let mut found = false;
     let (mut files, mut bytes) = (0, 0);
     let mut last = Instant::now();
+    let places = Places::new(&kept)?;
     for source in &kept {
         let mut stopped = Ok(());
-        let result = scanner.scan(&source.disk, &spec.scan, &mut |item| {
+        let root = source.from.as_ref().unwrap_or(&source.disk);
+        let outside = |path: &Path| {
+            let rest = path
+                .strip_prefix(root)
+                .expect("scan stays under the source");
+            join(&source.disk, rest)
+        };
+        let device = places.of(&source.disk).map(|(place, _)| place.device);
+        let empty_inode = match &source.from {
+            Some(from) => fs_snapshot::empty_inode(from)?,
+            None => None,
+        };
+        let options = match &source.from {
+            Some(from) => frozen_options(&spec.scan, source, from, device)?,
+            None => spec.scan.clone(),
+        };
+        let result = scanner.scan(root, &options, &mut |item| {
             match item {
-                Item::Entry(scan) => {
+                Item::Entry(mut scan) => {
                     let rest = scan
                         .path
-                        .strip_prefix(&source.disk)
+                        .strip_prefix(root)
                         .expect("scan stays under the source");
-                    // Joining nothing would add a slash.
-                    let tree = if rest.as_os_str().is_empty() {
-                        source.tree.clone()
-                    } else {
-                        source.tree.join(rest)
-                    };
+                    let tree = join(&source.tree, rest);
+                    if let Some(device) = device.filter(|_| source.from.is_some()) {
+                        // A subvolume inside is only an empty directory here.
+                        let empty = scan.kind == ScanKind::Directory
+                            && empty_inode == Some(scan.stamp.inode);
+                        let other = kept
+                            .iter()
+                            .any(|other| other.tree == tree && other != source);
+                        if other {
+                            return ControlFlow::Continue(());
+                        }
+                        let own = rest
+                            .file_name()
+                            .is_some_and(|name| name.as_bytes().starts_with(OWN));
+                        if empty && own {
+                            return ControlFlow::Continue(());
+                        }
+                        scan.path = join(&source.disk, rest);
+                        scan.stamp.device = device;
+                        if empty && !spec.scan.one_file_system {
+                            warnings.push(Warning::Skipped {
+                                path: scan.path.clone(),
+                                reason: fs_snapshot::NOT_INSIDE,
+                            });
+                        }
+                    }
                     if scan.kind == ScanKind::File {
                         files += 1;
                         bytes += scan.stamp.size;
@@ -1092,7 +1210,7 @@ fn scan_sources(
                     }
                 }
                 Item::Error { path, error } => warnings.push(Warning::Unreadable {
-                    path,
+                    path: outside(&path),
                     error: error.to_string(),
                 }),
             }
@@ -1135,6 +1253,35 @@ fn scan_sources(
         )));
     }
     Ok(Nodes::new(nodes)?)
+}
+
+const OWN: &[u8] = fs_snapshot::NAME.as_bytes();
+
+/// How to scan a source in a snapshot of its file system.
+fn frozen_options(
+    options: &ScanOptions,
+    source: &Source,
+    from: &Path,
+    device: Option<u64>,
+) -> io::Result<ScanOptions> {
+    let mut options = options.clone();
+    options.filter = options.filter.map(|inner| {
+        Arc::new(Outside {
+            inner,
+            disk: source.disk.clone(),
+            from: from.to_owned(),
+        }) as _
+    });
+    // The same directory has another device in there.
+    let inside = from.symlink_metadata()?.dev();
+    let also: Vec<_> = options
+        .skip
+        .iter()
+        .filter(|(on, _)| Some(*on) == device)
+        .map(|(_, inode)| (inside, *inode))
+        .collect();
+    options.skip.extend(also);
+    Ok(options)
 }
 
 /// Back up the sources into a new snapshot.
@@ -1247,7 +1394,9 @@ fn carry_out<S: Store + Sync>(
     });
     let hasher = repo.id_hasher();
     let keyed = hasher.finalize() != blake3::hash(b"");
+    let places = Places::new(&spec.sources)?;
     let reader = || Reader {
+        places: &places,
         chunking: &chunking,
         hasher: hasher.clone(),
         keyed,
@@ -1524,6 +1673,10 @@ fn store<S: Store, I: Iterator<Item = io::Result<Node>>>(
     let mut last = Instant::now();
     let mut reported = 0;
     for warning in &run.warnings {
+        // What the scan could not read, or did not find in a snapshot.
+        if !matches!(warning, Warning::Attribute { .. }) {
+            reporter.incomplete();
+        }
         reporter.report(event(warning))?;
         reported += 1;
     }
@@ -1590,16 +1743,18 @@ fn store<S: Store, I: Iterator<Item = io::Result<Node>>>(
                         ScanKind::Fifo => Some(Kind::Fifo),
                         ScanKind::Char { major, minor } => Some(Kind::Char { major, minor }),
                         ScanKind::Block { major, minor } => Some(Kind::Block { major, minor }),
-                        ScanKind::Symlink => match std::fs::read_link(&node.scan.path) {
-                            Ok(target) => Some(Kind::Symlink(target)),
-                            Err(error) => {
-                                run.warnings.push(Warning::Unreadable {
-                                    path: node.scan.path.clone(),
-                                    error: error.to_string(),
-                                });
-                                None
+                        ScanKind::Symlink => {
+                            match std::fs::read_link(run.reader.places.real(&node.scan.path)) {
+                                Ok(target) => Some(Kind::Symlink(target)),
+                                Err(error) => {
+                                    run.warnings.push(Warning::Unreadable {
+                                        path: node.scan.path.clone(),
+                                        error: error.to_string(),
+                                    });
+                                    None
+                                }
                             }
-                        },
+                        }
                         ScanKind::File | ScanKind::Socket => None,
                     };
                     match (hashed, content, kind) {

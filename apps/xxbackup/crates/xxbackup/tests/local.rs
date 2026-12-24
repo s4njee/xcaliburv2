@@ -1174,3 +1174,76 @@ fn a_locked_repository_keeps_what_is_deleted() {
     run(&locked, &["restore", "latest", "--target", "out"], 0);
     assert_eq!(files(&place.below("out", "src")), files(&place.path("src")));
 }
+
+#[test]
+fn commands_run_around_a_backup() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    let log = |name: &str| {
+        format!(
+            "echo \"$XXB_HOOK $XXB_STATUS $XXB_SNAPSHOT_ID $XXB_ERROR\" >> {name}; echo printed"
+        )
+    };
+    let (before, after, error) = (log("log"), log("log"), log("log"));
+    let run = |more: &[&str], code: i32| {
+        let _ = fs::remove_file(place.path("log"));
+        let mut args = vec!["backup", "src", "--json", "--run-after", &after];
+        args.extend(["--run-on-error", &error]);
+        args.extend(more);
+        let out = place.run(&args, code);
+        // Standard output is for the events.
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("printed"));
+        let log = fs::read_to_string(place.path("log")).unwrap_or_default();
+        log.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+
+    let lines = run(&["--run-before", &before], 0);
+    let id = place.json(&["snapshots", "--json"])[0]["id"].clone();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0].trim(), "before");
+    assert_eq!(
+        lines[1].trim(),
+        format!("after success {}", id.as_str().unwrap())
+    );
+
+    // A dry run has no side effects.
+    assert!(run(&["--run-before", &before, "--dry-run"], 0).is_empty());
+
+    // The first command can prevent the backup, and the others learn of it.
+    let lines = run(&["--run-before", "exit 3"], 1);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("after failed"), "{lines:?}");
+    assert!(lines[1].starts_with("error failed"), "{lines:?}");
+    assert!(
+        lines[1].contains("the command before the backup failed"),
+        "{lines:?}"
+    );
+    let started = std::time::Instant::now();
+    let slow = ["--run-before", "sleep 300 & wait", "--hook-timeout", "1s"];
+    assert!(run(&slow, 1)[1].contains("took longer than 1 s"));
+    assert!(started.elapsed().as_secs() < 60);
+    assert_eq!(
+        place
+            .json(&["snapshots", "--json"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // The snapshot is there even if a later command fails.
+    let out = place.run(&["backup", "src", "--run-after", "exit 4"], 3);
+    let shown = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        shown.contains("the command after the backup failed"),
+        "{shown}"
+    );
+    assert_eq!(
+        place
+            .json(&["snapshots", "--json"])
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}

@@ -232,6 +232,11 @@ _arguments "${_arguments_options[@]}" : \
 '*--exclude-if-present=[Leave out what is in directories with a file NAME that starts with HEADER]:NAME[:HEADER]:_default' \
 '--exclude-larger-than=[Leave out files larger than SIZE (500M, 2G)]:SIZE:_default' \
 '*--exclude-preset=[Leave out well-known names\: caches, trash or node_modules]:NAME:_default' \
+'(--stdin --stdin-from-command)--fs-snapshot=[Read the files from a snapshot of their file system, so that all are from one moment\: btrfs, zfs, lvm, or auto for what there is (Linux)]:KIND:_default' \
+'--run-before=[Run a shell command first. If it fails there is no backup]:COMMAND:_cmdstring' \
+'--run-after=[Run a shell command at the end, also after a failure. XXB_STATUS has the result]:COMMAND:_cmdstring' \
+'--run-on-error=[Run a shell command if the backup fails. XXB_ERROR has the reason]:COMMAND:_cmdstring' \
+'--hook-timeout=[How long each of these commands may take]:TIME:_default' \
 '--host=[The host in the snapshot, if not this computer'\''s name]:NAME:_default' \
 '*--tag=[Add tags]:TAG:_default' \
 '--description=[Add a description]:TEXT:_default' \

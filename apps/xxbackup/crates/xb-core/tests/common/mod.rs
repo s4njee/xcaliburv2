@@ -48,6 +48,7 @@ pub fn spec(source: &Path) -> BackupSpec {
         sources: vec![Source {
             disk: source.to_owned(),
             tree: PathBuf::new(),
+            from: None,
         }],
         time: TIME.into(),
         host: "test".into(),

@@ -313,9 +313,14 @@ impl Answer {
 pub trait Reporter {
     fn report(&mut self, event: Event) -> Result<()>;
     fn cancelled(&self) -> Result<()>;
+    /// Something is missing from the result, which a warning tells of.
+    fn incomplete(&mut self) {}
 }
 
 impl Reporter for JobContext {
+    fn incomplete(&mut self) {
+        self.mark_partial();
+    }
     fn report(&mut self, event: Event) -> Result<()> {
         self.emit(event)
     }

@@ -1357,6 +1357,24 @@ recorded as the original paths.
 **Done when:** backing up a btrfs subvolume while a writer runs yields a consistent snapshot and
 cleans up its fs snapshot on success, failure and cancel.
 
+**Status report · 2026-12-24 · btrfs and hooks done; LVM and ZFS not tried on real volumes**
+
+- `backup --fs-snapshot btrfs|zfs|lvm|auto` reads the sources from a
+  [snapshot of their file system](crates/xb-core/src/fs_snapshot.rs), one for each subvolume,
+  dataset or volume. Paths, excludes, the files cache and the repository's own place work as
+  without it. `auto` reads the files as they are where there is no snapshot, with a warning and exit code 3.
+- A subvolume or mount inside a source is not in its snapshot. That is a warning with exit code 3 until it
+  is excluded, named as a source, or left out by `--one-file-system`.
+- The snapshot is removed after success, failure and cancel. After `kill -9` it stays, and the next
+  backup names it. Nothing deletes a snapshot that this run did not make.
+- `--run-before`, `--run-after` and `--run-on-error` run shell commands with `--hook-timeout`. They get
+  `XXB_HOOK`, `XXB_REPO`, `XXB_STATUS`, `XXB_SNAPSHOT_ID` and `XXB_ERROR`. `XXB_PLAN` comes with plans (M3).
+- `scripts/test-fs-snapshot.sh` checks all of this on btrfs in an image file, with a writer running, in a
+  Linux arm64 container.
+- **Open:** ZFS has not run at all, and LVM only with stand-ins for its tools, since the container host
+  has neither. Making a btrfs snapshot changes the modification time of the subvolume's top directory.
+  The hooks take effect around the whole backup, so an application that is stopped by one waits until its end.
+
 **BAK-10 — Application integrations** · M4 · M · BAK-8, BAK-9
 Built-in recipes: PostgreSQL (`pg_basebackup` or `pg_dump -Fc` per DB), MySQL/MariaDB
 (`mariadb-backup` or `mysqldump --single-transaction`), SQLite (`.backup`), container volumes

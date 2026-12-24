@@ -181,6 +181,11 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l exclude-fil
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l exclude-if-present -d 'Leave out what is in directories with a file NAME that starts with HEADER' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l exclude-larger-than -d 'Leave out files larger than SIZE (500M, 2G)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l exclude-preset -d 'Leave out well-known names: caches, trash or node_modules' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l fs-snapshot -d 'Read the files from a snapshot of their file system, so that all are from one moment: btrfs, zfs, lvm, or auto for what there is (Linux)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l run-before -d 'Run a shell command first. If it fails there is no backup' -r -f -a "(__fish_complete_command)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l run-after -d 'Run a shell command at the end, also after a failure. XXB_STATUS has the result' -r -f -a "(__fish_complete_command)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l run-on-error -d 'Run a shell command if the backup fails. XXB_ERROR has the reason' -r -f -a "(__fish_complete_command)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l hook-timeout -d 'How long each of these commands may take' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l host -d 'The host in the snapshot, if not this computer\'s name' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l tag -d 'Add tags' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l description -d 'Add a description' -r

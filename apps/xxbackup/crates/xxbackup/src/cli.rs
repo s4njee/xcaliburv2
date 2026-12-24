@@ -6,6 +6,7 @@ use clap::{
 };
 use std::{ffi::OsString, path::PathBuf, time::Duration};
 use xb_core::check::Subset;
+use xb_core::fs_snapshot::Provider;
 use xb_core::prune::MaxUnused;
 use xb_core::retention::{Count, Within};
 use xb_core::snapshots::GroupBy;
@@ -138,6 +139,22 @@ pub struct Backup {
     /// Store the numbers of owners and not their names
     #[arg(long)]
     pub numeric_ids: bool,
+    /// Read the files from a snapshot of their file system, so that all are from one moment:
+    /// btrfs, zfs, lvm, or auto for what there is (Linux)
+    #[arg(long, value_name = "KIND", conflicts_with_all = ["stdin", "stdin_from_command"])]
+    pub fs_snapshot: Option<Provider>,
+    /// Run a shell command first. If it fails there is no backup
+    #[arg(long, value_name = "COMMAND", value_hint = ValueHint::CommandString)]
+    pub run_before: Option<String>,
+    /// Run a shell command at the end, also after a failure. XXB_STATUS has the result
+    #[arg(long, value_name = "COMMAND", value_hint = ValueHint::CommandString)]
+    pub run_after: Option<String>,
+    /// Run a shell command if the backup fails. XXB_ERROR has the reason
+    #[arg(long, value_name = "COMMAND", value_hint = ValueHint::CommandString)]
+    pub run_on_error: Option<String>,
+    /// How long each of these commands may take
+    #[arg(long, value_name = "TIME", default_value = "10m", value_parser = duration)]
+    pub hook_timeout: Duration,
     /// Store the content of named pipes and block devices
     #[arg(long)]
     pub read_special: bool,

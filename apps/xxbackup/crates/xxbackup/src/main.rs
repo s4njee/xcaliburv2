@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use xb_core::dump::{self, Archive};
 use xb_core::engine::{self, Access, BackupOptions, CheckOptions, ImportOptions};
+use xb_core::hooks::Hooks;
 use xb_core::job::{
     Answer, Error, ErrorKind, Event, JobControl, JobHandle, JobPath, QuestionKind, Reporter,
     Request, Result, Secret, Status,
@@ -325,6 +326,13 @@ fn backup(args: cli::Backup, options: &Options) -> Result<ExitCode> {
             files_cache: Some(args.files_cache),
             threads: args.threads,
             input,
+            fs_snapshot: args.fs_snapshot,
+            hooks: Hooks {
+                before: args.run_before,
+                after: args.run_after,
+                on_error: args.run_on_error,
+                timeout: Some(args.hook_timeout.as_secs().max(1)),
+            },
             standalone: args.standalone,
             sign: signing_file(args.sign),
         }),

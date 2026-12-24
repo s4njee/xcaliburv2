@@ -1,6 +1,7 @@
 //! The worker side of a backup: read files, find their holes, hash their
 //! content and collect their attributes.
 
+use super::Places;
 use crate::attributes;
 use crate::files_cache::{Stable, read_stable_special};
 use std::collections::BTreeMap;
@@ -64,6 +65,7 @@ pub(super) struct Done {
 }
 
 pub(super) struct Reader<'a> {
+    pub places: &'a Places,
     pub chunking: &'a Chunking,
     pub hasher: blake3::Hasher,
     pub keyed: bool,
@@ -83,7 +85,7 @@ impl Reader<'_> {
         let notes = if task.content.is_some_and(|content| content.special) {
             Vec::new()
         } else {
-            attributes::read(&task.path, &mut attributes)?
+            attributes::read(&self.places.real(&task.path), &mut attributes)?
         };
         Ok(Done {
             content,
@@ -95,7 +97,9 @@ impl Reader<'_> {
     /// Read and hash one file. A file at or above the chunking threshold is
     /// cut with FastCDC-2020 and each chunk gets its own ID.
     pub fn content(&self, path: &Path, content: Content) -> io::Result<Stable<Hashed>> {
-        read_stable_special(path, content.special, |file| {
+        let place = self.places.of(path);
+        let real = place.as_ref().map_or(path, |(_, real)| real);
+        let mut read = read_stable_special(real, content.special, |file| {
             // A device has no size in its inode.
             let len = file.seek(SeekFrom::End(0))?;
             let mut extents = if content.holes && !content.special {
@@ -116,7 +120,11 @@ impl Reader<'_> {
                 self.whole(&mut input, len)
             }
             .map(|hashed| hashed.with_extents(extents, len))
-        })
+        })?;
+        if let Some((place, _)) = place {
+            read.stamp.device = place.device;
+        }
+        Ok(read)
     }
 
     fn whole(&self, input: &mut impl Read, len: u64) -> io::Result<Hashed> {

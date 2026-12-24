@@ -162,7 +162,7 @@ impl<S: Store> Run<'_, S> {
         let path = &node.scan.path;
         loop {
             let mut failed = None;
-            match open_for_backup(path, content.special) {
+            match open_for_backup(&self.reader.places.real(path), content.special) {
                 Ok(file) => {
                     let mut source = Source {
                         input: file.take(len),
