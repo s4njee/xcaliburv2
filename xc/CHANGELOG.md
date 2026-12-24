@@ -22,6 +22,9 @@ These change what existing commands do.
   does, with members from files, readers and memory, PAX records of the caller's own, and a record of where
   each one is and whether its source changed meanwhile. `MemberReader` reads one from its offset.
   `xc_core::stream::meta::MemberMeta` describes a member completely and can be serialized.
+- **Engine: finding files.** `xc_core::stream::walk::Walker` gives what is in a folder in the order of the
+  bytes of its paths. It can leave out by gitignore patterns, ignore files, `CACHEDIR.TAG`, the `nodump`
+  flag, size and filesystem, and says what it left out. What can't be read is an error in its place.
 - **Engine: archives in parts.** `xc_core::stream::part::PartWriter` starts a new part between members at a
   size, adds members of the caller's own at the end of each, and publishes a part only when it is complete.
   It can divide a file that is larger than a part: `tar -xM` joins it, and so does `SpannedReader`.

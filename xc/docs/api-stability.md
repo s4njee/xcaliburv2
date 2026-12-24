@@ -23,7 +23,7 @@ supported:
 | `stream::meta` | Everything a tar can say about a member, read from a file or an archive |
 | `stream::tar` | Writing a tar member by member, and reading single members |
 | `stream::part` | An archive in parts, and files that are larger than a part |
-| `stream::walk` | Files that can go into an archive |
+| `stream::walk` | Finding files, with patterns for what to leave out |
 | `stream::tap` | Hashing what is read or written |
 | `messages` | Message IDs and English texts, for translation |
 | `error` | `Error`, `ErrorKind`, `ErrorReport`, `Result` |
