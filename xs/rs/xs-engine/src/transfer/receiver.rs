@@ -30,7 +30,7 @@ use super::hardlink::{finalize_hardlinks, HardLinks};
 use super::event::progress_ack;
 use super::moving::Moving;
 use super::msg_code;
-use super::outbox::{send_fatal, FrameOut, FrameTx};
+use super::outbox::{send_fatal, stopped_writer, FrameOut, FrameTx};
 
 pub(super) mod data;
 mod delete;
@@ -663,6 +663,18 @@ fn data_reader(r: &Receiving, lane: usize, input: DataIn, keepalive: bool) {
     }
 }
 
+/// The transfer ended with `error` once the sender had sent everything: the last write can still
+/// fail, on a full disk say. The sender hears why, as it does of an earlier one, unless it is the
+/// connection that failed.
+fn stopped(r: &Receiving, error: io::Error) -> io::Result<(i32, bool)> {
+    let of_a_file = crate::errors::FileError::of(&error).is_some();
+    if !of_a_file && (stopped_writer(&error) || super::lost_connection(&error)) {
+        return Err(error);
+    }
+    r.fail(&error);
+    Ok((r.failure().unwrap_or(2), false))
+}
+
 /// A receiving worker: half of them prefer listings, the rest files (`scan_workers`).
 fn receive_worker(r: &Receiving, prefers_dirs: bool) {
     loop {
@@ -911,7 +923,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         let readers: Vec<_> = data_in.into_iter().enumerate().map(|(index, file)| {
             crate::context::spawn_scoped(scope, move || data_reader(r, index + 1, file, keepalive))
         }).collect();
-        let received = receive(r, &mut output, input, keepalive, readers);
+        let received = receive(r, &mut output, input, keepalive, readers).or_else(|error| stopped(r, error));
         r.close();
         received
     });

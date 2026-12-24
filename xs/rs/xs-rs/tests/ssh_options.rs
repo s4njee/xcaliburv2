@@ -183,3 +183,52 @@ fn a_moved_folder_is_not_sent_again() {
         }
     }
 }
+
+/// Where on the disk the block at `offset` is.
+#[cfg(target_os = "macos")]
+fn on_disk(path: &std::path::Path, offset: i64) -> i64 {
+    use std::os::fd::AsRawFd;
+    let file = fs::File::open(path).unwrap();
+    file.sync_all().unwrap();
+    let mut at = libc::log2phys { l2p_flags: 0, l2p_contigbytes: 4096, l2p_devoffset: offset };
+    // SAFETY: the descriptor is open, and `at` is what this command reads and fills in.
+    assert_eq!(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_LOG2PHYS_EXT, &mut at) }, 0);
+    at.l2p_devoffset
+}
+
+/// A file like another in size and time is started from it, and where they differ the content
+/// is the sender's and the other keeps its own.
+#[test]
+fn a_moved_file_shares_its_storage_and_a_changed_one_is_right() {
+    let content: Vec<u8> = (0..1_000_000u32).flat_map(|n| (n.wrapping_mul(2_654_435_761) ^ n >> 7).to_le_bytes()).collect();
+    let mut changed = content.clone();
+    changed[1_500_000..1_600_000].fill(0);
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let write = |path: &std::path::Path, content: &[u8]| {
+        fs::write(path, content).unwrap();
+        fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+    };
+    for push in [true, false] {
+        for options in [&["--detect-renames"][..], &["--detect-renames", "--sparse"], &["--detect-renames", "--partial"]] {
+            let lab = Lab::new();
+            write(&lab.path("src/film"), &content);
+            assert!(lab.run(&[], push).status.success());
+            fs::rename(lab.path("src/film"), lab.path("src/same")).unwrap();
+            write(&lab.path("src/other"), &changed);
+            let output = lab.run(options, push);
+            assert!(output.status.success(), "{options:?}: {output:?}");
+            for (name, content) in [("film", &content), ("same", &content), ("other", &changed)] {
+                assert!(fs::read(lab.path(&format!("dst/{name}"))).unwrap() == *content, "push {push} {options:?}: {name}");
+            }
+            let names = fs::read_dir(lab.path("dst")).unwrap().count();
+            assert_eq!(names, 3, "nothing is left over");
+            #[cfg(target_os = "macos")]
+            {
+                let shared = |name: &str, offset| on_disk(&lab.path("dst/film"), offset) == on_disk(&lab.path(&format!("dst/{name}")), offset);
+                let clones = !options.contains(&"--sparse");
+                assert_eq!((shared("same", 0), shared("other", 0)), (clones, clones), "push {push} {options:?}");
+                assert!(!shared("other", 1_540_096));
+            }
+        }
+    }
+}
