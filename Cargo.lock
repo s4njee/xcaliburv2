@@ -15690,6 +15690,8 @@ dependencies = [
 name = "xx-meta"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
+ "flate2",
  "image",
  "imagesize",
  "jiff 0.2.46",
@@ -15710,6 +15712,7 @@ version = "0.0.1"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
+ "blake3",
  "block2 0.6.2",
  "bzip2",
  "cbc 0.1.2",
@@ -15766,6 +15769,7 @@ dependencies = [
  "jiff 0.2.46",
  "rustix 1.1.6",
  "tempfile",
+ "xx-archive",
  "xx-core",
  "xx-du",
  "xx-sys",

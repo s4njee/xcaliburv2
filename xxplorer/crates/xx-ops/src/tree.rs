@@ -426,7 +426,57 @@ impl PinnedDir {
         );
         Ok(dir)
     }
+
+    /// This folder, made again if it is gone, as the emptied folder of a merged move is. Only on
+    /// the drive it was on: where that isn't mounted, nothing is written in its place.
+    /// `history` keeps a note of the folders made, which later Undos may need as well.
+    pub fn remade(&self, history: &Path) -> anyhow::Result<Self> {
+        let path = &self.path.0;
+        if self.open().is_ok() {
+            return Ok(self.clone());
+        }
+        let notes = history.join(REMADE);
+        let mut made: Vec<Self> = match std::fs::read(&notes) {
+            Ok(text) => serde_json::from_slice(&text).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        made.retain(|dir| dir.open().is_ok());
+        if let Some(dir) = made.iter().find(|dir| dir.path.0 == *path) {
+            return Ok(dir.clone());
+        }
+        let gone = |path: &Path| {
+            std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        };
+        if !gone(path) {
+            // An empty one is as good: an Undo stopped right after making it leaves one.
+            let other = Self::resolve(path)?;
+            let empty = other.path.0 == *path && other.open()?.names()?.is_empty();
+            return Ok(if empty { other } else { self.clone() });
+        }
+        let mut missing: Vec<&Path> = path.ancestors().take_while(|path| gone(path)).collect();
+        let above = missing
+            .last()
+            .and_then(|top| top.parent())
+            .context("No folder to put items back into")?;
+        ensure!(
+            Self::resolve(above)?.inode.dev == self.inode.dev,
+            "The drive with {} isn't there",
+            path.display()
+        );
+        while let Some(folder) = missing.pop() {
+            std::fs::create_dir(folder)?;
+            made.push(Self::resolve(folder)?);
+        }
+        let mut file = tempfile::NamedTempFile::new_in(history)?;
+        file.write_all(&serde_json::to_vec(&made)?)?;
+        file.as_file().sync_data()?;
+        file.persist(&notes)?;
+        made.pop().context("No folder was made")
+    }
 }
+
+/// The folders Undo made again, in the folder of the journals.
+const REMADE: &str = "remade-folders";
 
 pub(crate) fn component(name: &Path) -> io::Result<&OsStr> {
     let mut components = name.components();
@@ -838,17 +888,29 @@ impl Dir {
 
     /// Remove a private staged copy without following directory links or mount points.
     pub fn remove_private(&self, name: &OsStr) -> io::Result<()> {
-        self.remove_tree(name, true, true)
+        self.remove_tree(name, true, true, &mut || Ok(()))
     }
 
     /// Delete `name` and everything in it. `unlock` also deletes locked items, if the user
-    /// agreed to that.
-    pub fn erase(&self, name: &OsStr, unlock: bool) -> io::Result<()> {
-        self.remove_tree(name, false, unlock)
+    /// agreed to that. `step` is called before each file and folder; its error stops there.
+    pub fn erase(
+        &self,
+        name: &OsStr,
+        unlock: bool,
+        step: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.remove_tree(name, false, unlock, step)
     }
 
     #[cfg_attr(target_os = "linux", allow(clippy::only_used_in_recursion))]
-    fn remove_tree(&self, name: &OsStr, staged: bool, unlock: bool) -> io::Result<()> {
+    fn remove_tree(
+        &self,
+        name: &OsStr,
+        staged: bool,
+        unlock: bool,
+        step: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        step()?;
         let meta = self.entry_metadata(name);
         // A staged copy can already carry its source's lock or access list.
         #[cfg(target_os = "macos")]
@@ -872,7 +934,7 @@ impl Dir {
                     set_mode(&dir.0, 0o700)?;
                 }
                 for child in dir.names()? {
-                    dir.remove_tree(&child, staged, unlock)?;
+                    dir.remove_tree(&child, staged, unlock, step)?;
                 }
                 if self.stamp(name)?.map(|stamp| stamp.inode) != Some(inode) {
                     return Err(changed());

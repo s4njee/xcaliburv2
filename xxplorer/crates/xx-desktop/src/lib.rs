@@ -6,6 +6,7 @@ pub mod apps;
 pub mod assistants;
 pub mod dolphin;
 pub mod executables;
+pub mod folder_look;
 pub mod glob;
 pub mod icons;
 pub mod kde;

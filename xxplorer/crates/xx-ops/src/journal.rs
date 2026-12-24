@@ -770,6 +770,15 @@ impl Job {
             redo.resumed();
         }
         let mut completed = 0;
+        // Folders this Undo made again, also in an earlier run that was interrupted.
+        let mut remade: Vec<PinnedDir> = Vec::new();
+        for state in &self.states {
+            if let Some(pending) = &state.undo_move
+                && let Ok(inverse) = Job::open(&history.join(component(&pending.0)?))
+            {
+                remade.push(inverse.plan.target);
+            }
+        }
         for index in (0..self.states.len()).rev() {
             let state = &self.states[index];
             if !state.can_undo() {
@@ -787,12 +796,20 @@ impl Job {
                     Job::open(&history.join(component(&pending.0)?))?
                 } else {
                     entry.require_current()?;
+                    let home = match remade.iter().find(|dir| dir.path.0 == item.source.path.0) {
+                        Some(dir) => dir.clone(),
+                        None => {
+                            let dir = item.source.remade(history)?;
+                            remade.push(dir.clone());
+                            dir
+                        }
+                    };
                     let reverse = Job::start_plan(
                         history,
                         Plan {
                             version: VERSION,
                             operation: Transfer::Move,
-                            target: item.source.clone(),
+                            target: home,
                             items: vec![Item {
                                 source: entry.parent.clone(),
                                 name: entry.name.clone(),
@@ -827,7 +844,7 @@ impl Job {
                 let back = inverse.states[0].published;
                 if let Some(stamp) = back {
                     redo.moved_back(
-                        EntryRef::new(item.source.clone(), inverse.target_name(0)?, stamp),
+                        EntryRef::new(inverse.plan.target.clone(), inverse.target_name(0)?, stamp),
                         &self.plan.target,
                         component(&entry.name.0)?,
                         item.counts,
@@ -1294,6 +1311,12 @@ impl Job {
             lock.put_back(target, self.target_name(index)?)?;
         }
         Ok(())
+    }
+
+    /// Where item `index` comes from.
+    pub fn item_source(&self, index: usize) -> Option<PathBuf> {
+        let item = self.plan.items.get(index)?;
+        Some(item.source.path.0.join(&item.name.0))
     }
 
     pub fn skip(&mut self, index: usize) -> anyhow::Result<()> {

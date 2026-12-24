@@ -19,6 +19,7 @@ url.workspace = true
 xx-archive = { workspace = true, optional = true }
 xx-core.workspace = true
 anyhow.workspace = true
+blake3.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 tempfile.workspace = true
 serde = { workspace = true, features = ["derive"] }

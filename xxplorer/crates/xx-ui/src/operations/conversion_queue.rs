@@ -194,7 +194,7 @@ impl Operations {
             destination,
             sources: request.paths.clone(),
             journal: None,
-            cleanup: None,
+            cleanup: super::After::default(),
             merged: 0,
             dialog: false,
             state: State::ConversionQueued,

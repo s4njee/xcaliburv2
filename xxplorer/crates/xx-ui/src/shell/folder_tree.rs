@@ -303,10 +303,12 @@ impl Shell {
             .when(!active && !p.panels, |d| d.hover(|s| s.bg(p.hover)))
             .when(row.hidden, |d| d.opacity(HIDDEN_OPACITY))
             .child(chevron)
-            .child(div().pl(px(2.)).child(icon(
+            .child(div().pl(px(2.)).child(crate::folder_looks::glyph(
+                (ic == "folder").then_some(row.path.as_path()),
                 ic,
                 16.,
                 if active { p.text } else { p.text_muted },
+                cx,
             )))
             .child(
                 div()

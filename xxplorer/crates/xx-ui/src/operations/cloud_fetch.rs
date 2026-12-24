@@ -248,7 +248,7 @@ mod tests {
             destination: target.clone(),
             operation,
             duplicate: false,
-            cleanup: None,
+            cleanup: crate::operations::After::default(),
         };
         assert!(
             sources(&copy(Transfer::Copy)).is_empty(),

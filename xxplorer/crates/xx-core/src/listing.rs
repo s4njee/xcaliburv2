@@ -16,6 +16,8 @@ use crate::group::{GroupBy, Grouping, Section};
 use crate::names;
 use crate::view::{Column, SortSpec};
 
+mod tree;
+
 #[derive(Debug, Default)]
 pub struct Listing {
     entries: Vec<Entry>,
@@ -29,6 +31,8 @@ pub struct Listing {
     hidden_last: bool,
     /// Groups with headings come before the sort (MAC-A14).
     grouping: Option<Grouping>,
+    /// The folders whose items are listed under them (see `tree`).
+    open: HashSet<PathBuf>,
     selected: HashSet<PathBuf>,
     /// Anchor for shift-range selection.
     anchor: Option<PathBuf>,
@@ -72,6 +76,7 @@ impl Listing {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.filtered_out.clear();
+        self.open.clear();
         self.selected.clear();
         self.anchor = None;
         self.cursor = None;
@@ -113,6 +118,9 @@ impl Listing {
         if same {
             return false;
         }
+        if by.is_some() {
+            self.close_folders();
+        }
         self.grouping = by.map(|by| Grouping::new(by, tags, now));
         self.resort();
         true
@@ -139,6 +147,7 @@ impl Listing {
     fn resort(&mut self) {
         let order = self.order();
         self.entries.sort_by(order);
+        self.arrange();
     }
 
     pub fn filter(&self) -> &str {
@@ -223,10 +232,15 @@ impl Listing {
     }
 
     fn refilter(&mut self) {
+        self.close_gone();
         let mut all = std::mem::take(&mut self.entries);
         all.append(&mut self.filtered_out);
-        let (shown, hidden): (Vec<Entry>, Vec<Entry>) =
+        let (mut shown, mut hidden): (Vec<Entry>, Vec<Entry>) =
             all.into_iter().partition(|e| self.passes(e));
+        let holders = self.holders(shown.iter());
+        if !holders.is_empty() {
+            shown.extend(hidden.extract_if(.., |e| holders.contains(&e.path)));
+        }
         for e in &hidden {
             self.selected.remove(&e.path);
         }
@@ -251,6 +265,11 @@ impl Listing {
 
     /// Merge a streamed batch (or a watcher batch of new entries).
     pub fn add_batch(&mut self, batch: Vec<Entry>) {
+        if self.has_open() {
+            self.filtered_out.extend(batch);
+            self.refilter();
+            return;
+        }
         let (shown, hidden): (Vec<Entry>, Vec<Entry>) =
             batch.into_iter().partition(|e| self.passes(e));
         self.filtered_out.extend(hidden);
@@ -282,6 +301,10 @@ impl Listing {
     /// Insert or replace one entry (watcher create/modify).
     pub fn upsert(&mut self, entry: Entry) {
         self.take(&entry.path);
+        if self.has_open() {
+            self.add_batch(vec![entry]);
+            return;
+        }
         if !self.passes(&entry) {
             self.selected.remove(&entry.path);
             self.filtered_out.push(entry);
@@ -351,7 +374,9 @@ impl Listing {
     /// Remove one entry (watcher delete / move-out). Drops it from the selection too.
     pub fn remove(&mut self, path: &Path) -> bool {
         self.forget(path);
-        self.take(path).is_some()
+        let had = self.take(path).is_some();
+        self.close_gone();
+        had
     }
 
     fn forget(&mut self, path: &Path) {

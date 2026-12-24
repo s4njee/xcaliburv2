@@ -12,6 +12,7 @@ mod doctor;
 mod downloads;
 mod drafts;
 pub mod extract;
+mod folder_looks;
 pub mod gallery;
 pub mod hidden;
 pub mod image_lru;
@@ -231,6 +232,7 @@ pub fn init(cx: &mut App) {
     settings::init(cx);
     hidden::init(cx);
     plasma::init(cx);
+    folder_looks::init(cx);
     #[cfg(target_os = "macos")]
     {
         mac_icons::init(cx);

@@ -210,6 +210,131 @@ mod tests {
         assert!(!view.read_with(cx, |v, _| v.current.changed));
     }
 
+    /// §5.6: zooming in and out grows and shrinks, and what a scan adds fades in.
+    #[gpui::test]
+    fn the_map_moves_from_one_view_to_the_next(cx: &mut TestAppContext) {
+        use super::super::{Change, model};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("sub/deep")).unwrap();
+        std::fs::write(root.join("sub/deep/a.mkv"), vec![1; 50_000]).unwrap();
+        std::fs::write(root.join("b.txt"), vec![1; 50_000]).unwrap();
+        let (view, cx) = view(&root, cx);
+        cx.run_until_parked();
+        let tile = |v: &super::super::DiskUsageView, name: &str| {
+            let s = v.snapshot.as_ref().unwrap();
+            s.tiles[s.tile_for(&root.join(name)).unwrap()].rect
+        };
+        view.update(cx, |v, cx| {
+            v.end_anim();
+            let sub = tile(v, "sub");
+            v.zoom_in(root.join("sub"), cx);
+            assert_eq!(v.anim.as_ref().unwrap().change, Change::In(sub));
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            v.zoom_out(cx);
+            assert_eq!(v.zoomed_out_of.as_deref(), Some(&*root.join("sub")));
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            let sub = tile(v, "sub");
+            assert_eq!(v.anim.as_ref().unwrap().change, Change::Out(sub));
+            assert_eq!(v.zoomed_out_of, None);
+            v.end_anim();
+            // The same view again, while a scan runs and after it.
+            let again = |v: &super::super::DiskUsageView, tree| {
+                model::build(tree, &v.request.lock().unwrap().clone())
+            };
+            let tree = v.tree.clone().unwrap();
+            let snap = again(v, &tree);
+            v.set_snapshot(snap, cx);
+            assert!(v.anim.is_none());
+            v.tree = None;
+            let snap = again(v, &tree);
+            v.set_snapshot(snap, cx);
+            assert_eq!(v.anim.as_ref().unwrap().change, Change::Fade);
+            let retired = v.retired.len();
+            v.end_anim();
+            assert_eq!(v.retired.len(), retired + 1, "the old image goes once");
+        });
+    }
+
+    #[gpui::test]
+    fn the_map_and_the_legend_have_keys(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.mkv"), vec![1; 50_000]).unwrap();
+        std::fs::write(root.join("b.txt"), vec![1; 50_000]).unwrap();
+        let (view, cx) = view(&root, cx);
+        cx.update(|_, cx| cx.bind_keys(super::super::key_bindings()));
+        cx.run_until_parked();
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |v, _| {
+                v.selected
+                    .clone()
+                    .map(|p| p.file_name().unwrap().to_owned())
+            })
+        };
+        view.update_in(cx, |v, window, cx| window.focus(&v.map_focus, cx));
+        cx.simulate_keystrokes("right");
+        assert_eq!(selected(cx).unwrap(), "a.mkv", "the first one");
+        cx.simulate_keystrokes("right down");
+        assert_eq!(selected(cx).unwrap(), "b.txt");
+        // The list's keys work here too.
+        cx.simulate_keystrokes("n n");
+        let sort = view.read_with(cx, |v, _| v.request.lock().unwrap().sort);
+        assert!(sort.descending && sort.by == super::super::model::SortBy::Name);
+
+        view.update_in(cx, |v, window, cx| window.focus(&v.legend_focus, cx));
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        let lit = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |v, _| {
+                let r = v.request.lock().unwrap();
+                (r.highlight, r.filter, r.legend_open)
+            })
+        };
+        let class = lit(cx).0.expect("lit as under the pointer");
+        cx.simulate_keystrokes("enter right");
+        assert_eq!(lit(cx), (Some(class), Some(class), Some(class)));
+        view.update_in(cx, |v, window, cx| window.focus(&v.map_focus, cx));
+        cx.run_until_parked();
+        assert_eq!(lit(cx).0, None, "the keyboard left");
+        assert_eq!(lit(cx).1, Some(class));
+    }
+
+    #[gpui::test]
+    fn a_delete_from_the_map_is_a_job(cx: &mut TestAppContext) {
+        // As below.
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/a"), b"1234").unwrap();
+        let (view, cx) = view(&root, cx);
+        let jobs = tempfile::tempdir().unwrap();
+        cx.update(|_, cx| crate::operations::init_in(jobs.path().to_owned(), cx));
+        let cards = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let operations = crate::operations::view(cx).unwrap();
+                operations.read(cx).cards()
+            })
+        };
+        let delete = |path: PathBuf, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |v, cx| v.delete(vec![path], false, cx));
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| v.notice.clone().unwrap())
+        };
+        let said = delete(root.join("sub"), cx);
+        assert!(said.starts_with("Deleted 1 item"), "{said}");
+        assert!(!root.join("sub").exists());
+        let gone = view.read_with(cx, |v, _| {
+            v.tree.as_ref().unwrap().find(&root.join("sub")).is_none()
+        });
+        assert!(gone);
+        assert!(cards(cx).is_empty(), "the map said it");
+    }
+
     #[gpui::test]
     fn trash_from_the_map_asks_when_the_setting_is_on(cx: &mut TestAppContext) {
         // A Mac's own folder for temporary files is one it won't clean.

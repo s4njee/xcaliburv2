@@ -485,7 +485,7 @@ mod tests {
         let work = Work::Existing {
             journal,
             resolution: Resolution::Conflicts(choices),
-            cleanup: None,
+            cleanup: After::default(),
         };
         let outcome = run(work, &jobs, true, &JobControl::default(), &tx);
         let outcome = outcome.unwrap().unwrap();
@@ -499,7 +499,7 @@ mod tests {
         assert_eq!([read("c"), read("d")], ["old", "old"]);
         assert_eq!([read("mixed/kept"), read("mixed (2)")], ["old", "incoming"]);
         let merges = std::iter::from_fn(|| rx.try_recv().ok())
-            .filter(|message| matches!(message, Message::Merge(_)));
+            .filter(|message| matches!(message, Message::Merge(..)));
         assert_eq!(
             merges.count(),
             1,
@@ -529,7 +529,7 @@ mod tests {
         let work = Work::Existing {
             journal: journal.clone(),
             resolution: Resolution::Conflicts(choices.collect()),
-            cleanup: None,
+            cleanup: After::default(),
         };
         assert!(run(work, &jobs, true, &JobControl::default(), &tx).is_err());
         let again = Job::open(&journal).unwrap().run(|_| Ok(())).unwrap();

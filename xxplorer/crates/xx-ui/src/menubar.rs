@@ -76,6 +76,7 @@ pub struct Files {
     pub grouped_by: Option<GroupBy>,
     /// The list and icon views can show groups.
     pub can_group: bool,
+    pub thumbnails: bool,
     pub descending: bool,
     /// `None`: this order has no folders to put first.
     pub folders_first: Option<bool>,
@@ -142,6 +143,7 @@ pub fn undo_name(last: &LastOperation) -> String {
         OperationKind::Create => "New Item",
         OperationKind::Trash => "Move to Trash",
         OperationKind::Convert => "Convert",
+        OperationKind::Edit => "Change Details",
         OperationKind::Compress => "Compress",
         OperationKind::Extract => "Extract",
     };
@@ -393,6 +395,12 @@ pub fn menus(state: &State) -> Vec<Menu> {
             any,
         ),
         item("Show Downloads", ShowDownloads, any),
+        command(
+            "Show Thumbnails",
+            "view:thumbnails",
+            files.is_some_and(|files| files.mode != ViewMode::Gallery),
+        )
+        .checked(files.is_some_and(|files| files.thumbnails)),
         item("Show Hidden Files", ToggleHidden, any)
             .checked(files.is_some_and(|files| files.hidden)),
         MenuItem::separator(),
@@ -779,6 +787,7 @@ mod tests {
             sorted_by: "sort:size".into(),
             grouped_by: None,
             can_group: true,
+            thumbnails: true,
             descending: true,
             folders_first: None,
             hidden: true,
