@@ -8,7 +8,7 @@ xq\-list \- Show the queue (what `xq` alone does)
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq list\fR [\fB\-\-json\fR] [\fB\-\-queue\-host\fR] [\fB\-a\fR|\fB\-\-all\fR] [\fB\-\-state\fR] [\fB\-\-since\fR] [\fB\-\-format\fR] [\fB\-W\fR|\fB\-\-watch\fR] [\fB\-g\fR|\fB\-\-group\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBxq list\fR [\fB\-\-json\fR] [\fB\-\-queue\-host\fR] [\fB\-a\fR|\fB\-\-all\fR] [\fB\-\-state\fR] [\fB\-\-since\fR] [\fB\-\-format\fR] [\fB\-W\fR|\fB\-\-watch\fR] [\fB\-g\fR|\fB\-\-group\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIJOBS\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -52,5 +52,8 @@ Colour: auto, always or never
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
+.TP
+[\fIJOBS\fR]
+Only these: a batch (%3) and its jobs, a range, \[u2026]
 .SH "SEE ALSO"
 .BR xq (1)

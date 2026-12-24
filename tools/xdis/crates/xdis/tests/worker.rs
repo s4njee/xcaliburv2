@@ -33,6 +33,7 @@ impl Worker {
             .env("XDIS_TOOL_AVIFENC", &enc)
             .env("XDIS_TOOL_AVIFDEC", &dec)
             .env("XDIS_FAKE_SLEEP", "0")
+            .env("XCAL_LEASES", dir.join("leases.db"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

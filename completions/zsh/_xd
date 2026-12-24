@@ -21,6 +21,7 @@ _xd() {
 '*--exec-batch=[run COMMAND once with every file\: fd runs it, here]:COMMAND:_default' \
 '*-j+[commands at once, over all workers \[default\: all workers'\'' slots\]]:N:_default' \
 '*--threads=[commands at once, over all workers \[default\: all workers'\'' slots\]]:N:_default' \
+'*--xd-files=[run for the paths in FILE (- is stdin), each ended by a NUL; no fd]:FILE:_default' \
 '*--xd-hosts=[use these workers, with this many commands each]:A=N,B=M:_default' \
 '*--xd-env=[pass VAR from here to remote commands (repeatable)]:VAR:_default' \
 '*--progress=[auto, always, never, or json\: the suite'\''s NDJSON events on stderr (docs/events.md)]:WHEN:_default' \

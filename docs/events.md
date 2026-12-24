@@ -177,7 +177,7 @@ The member names of `-v` stay where GNU tar prints them, so xct writes no `item`
 | `warning` | Each line of a command's stderr, and the note on where a failed run's errors are |
 | `question` | A fingerprint mismatch or a mixed archive to decide on, with stdin a terminal |
 | `error` | `code` `usage`, `no_workers`, `failed` or `interrupted`, `message` |
-| `done` | `exit_code`, `success`, `run` (the ledger's run id), `resumed`, `units`, `committed`, `skipped`, `failed`, `failed_before`, `already_settled`, `interrupted`, `bytes_before`, `bytes_after` |
+| `done` | `exit_code`, `success`, `run` (the ledger's run id), `resumed`, `units`, `committed`, `skipped`, `failed`, `failed_before`, `already_settled`, `interrupted`, `ended` (`finished`, `drained` or `aborted`), `units_left`, `bytes_before`, `bytes_after`. An interrupted run exits with 20, and the same command resumes it |
 
 The routine lines the display would show (a run started, an archive converted) go to the run
 log only. `item` and `progress` carry the same facts.
@@ -189,7 +189,7 @@ log only. `item` and `progress` carry the same facts.
 | `start` | `command` is `av1`. |
 | `progress` | `state`, `file`, `frames_total`, `frames_encoded`, `frames_verified`, recent fleet `fps`, `eta_ms` (encode only, or `null`), `elapsed_ms`, `chunks`, `hosts`. Chunk rows have `index`, `phase`, `host`, `frames`, `total`, and nullable `fps`. Host rows have `name`, `active`, `tasks`, `reserved`, and `slots`. |
 | `item` | For a chunk, `item: "chunk"`, `file`, `chunk`, `phase`, nullable `host`, and `frames`. For a published video, `item: "video"`, `phase: "published"`, and `path`. |
-| `done` | `exit_code`, `success`, `files_published`, `files_failed` when the run reached the file queue. |
+| `done` | `exit_code`, `success`, `files_published`, `files_failed`, `ended` (`finished` or `aborted`) when the run reached the file queue. |
 
 Planned chunks appear in snapshots. The SSH progression is `pushing`, `pushed`, `encoding`,
 `pulling`, `pulled`, then `verified`. A cache hit contributes to verified frames but not FPS.

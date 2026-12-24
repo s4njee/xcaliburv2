@@ -6,6 +6,7 @@
 //!   `fri 17:00`, `2026-12-25 09:00`, in the time zone of a given `now`.
 //! - [`parse`] and [`format`]: a [`When`]: a time, a delay (`25m`, `in 25m`) or a repeat
 //!   (`every 15m`).
+//! - [`Cron`]: `0 2 * * *`, and the next time it comes.
 //! - [`format_short`] and [`eta`]: what a progress line shows: `4m12s`, `14:05 (in 25m)`.
 //!
 //! What each form writes, its parser reads back: property tests check that for durations to the
@@ -16,9 +17,11 @@ use std::time::Duration;
 
 use jiff::Zoned;
 
+mod cron;
 mod duration;
 mod instant;
 
+pub use cron::Cron;
 pub use duration::{MAX, format_duration, format_short, parse_duration};
 pub use instant::{format_time, parse_time};
 pub use jiff;

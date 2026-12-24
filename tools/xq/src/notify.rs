@@ -197,6 +197,8 @@ pub fn rules_match(job: &Job, rules: &[String]) -> bool {
         }
         match what {
             "failed" => job.state.bad(),
+            // A service that xq gave up on.
+            "errored" => job.state.bad() && job.spec.service.is_some(),
             "succeeded" => job.state == State::Succeeded,
             "killed" => job.state == State::Killed,
             "finished" => job.state.finished(),
@@ -412,6 +414,7 @@ mod tests {
             granted: None,
             usage: None,
             reason: None,
+            progress: None,
         }
     }
 

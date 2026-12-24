@@ -4,15 +4,15 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xq\-reload \- Have the daemon read xq.toml and hosts.toml again (it notices edits to xq.toml by itself)
+xq\-reload \- Restart services one instance at a time; without NAMES, read xq.toml and hosts.toml again
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq reload\fR [\fB\-\-queue\-host\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBxq reload\fR [\fB\-\-queue\-host\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fINAMES\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-Have the daemon read xq.toml and hosts.toml again (it notices edits to xq.toml by itself)
+Restart services one instance at a time; without NAMES, read xq.toml and hosts.toml again
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
@@ -31,5 +31,8 @@ Colour: auto, always or never
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
+.TP
+[\fINAMES\fR]
+
 .SH "SEE ALSO"
 .BR xq (1)
