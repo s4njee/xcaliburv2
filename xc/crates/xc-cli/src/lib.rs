@@ -13,6 +13,7 @@ use xc_core::sandbox::Left;
 mod age_args;
 mod backup;
 mod browser;
+mod budget;
 mod cat;
 mod catalog;
 mod complete;

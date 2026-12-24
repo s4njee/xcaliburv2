@@ -604,7 +604,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__create)
-            opts="-f -C -0 -r -R -T -q -v -h --format --level --fast --balanced --smallest --overwrite --frame-size --no-seekable --dry-run --verify --no-verify --checksum --manifest --no-manifest --sign --sign-also --hash --outboard --plain-hashes --for --keep-mac-metadata --print-size-hint --reproducible --no-xattrs --directory --as --files-from --null --no-recursion --absolute-names --prefix --exclude --exclude-from --exclude-vcs --gitignore --no-xcignore --git --split-size --volume-size --encrypt --password-file --password-fd --weak-ok --recipient --recipients-file --work-factor --classic-ok --armor --pad --no-pad --threads --memory-limit --json --jsonl --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-f -C -0 -r -R -T -q -v -h --format --level --fast --balanced --smallest --overwrite --frame-size --no-seekable --dry-run --budget --verify --no-verify --checksum --manifest --no-manifest --sign --sign-also --hash --outboard --plain-hashes --for --keep-mac-metadata --print-size-hint --reproducible --no-xattrs --directory --as --files-from --null --no-recursion --absolute-names --prefix --exclude --exclude-from --exclude-vcs --gitignore --no-xcignore --git --split-size --volume-size --encrypt --password-file --password-fd --weak-ok --recipient --recipients-file --work-factor --classic-ok --armor --pad --no-pad --threads --memory-limit --json --jsonl --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -623,6 +623,10 @@ _xc() {
                     return 0
                     ;;
                 --frame-size)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --budget)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

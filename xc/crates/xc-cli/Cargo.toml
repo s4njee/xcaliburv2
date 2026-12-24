@@ -28,6 +28,7 @@ tape = ["xct/tape"]
 x-config.workspace = true
 xc-core.workspace = true
 x-term.workspace = true
+x-time.workspace = true
 xct.workspace = true
 age = { workspace = true, features = ["armor"] }
 aws-lc-rs.workspace = true

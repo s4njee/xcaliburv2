@@ -90,6 +90,7 @@ zip\t''
 rar\t''"
 complete -c xc -n "__fish_xc_using_subcommand create" -l level -d 'Override the format\'s default compression level. See xc help levels' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l frame-size -d 'Cut a .tar.zst into parts of SIZE that are compressed by themselves (default: 16M to 64M, by level)' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -l budget -d 'Choose the level that compresses best within TIME, such as 30s or 5m' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l sign -d 'Sign the manifest with a managed key name or key file prefix. Implies --manifest' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l sign-also -d 'Also sign with the selected algorithm' -r -f -a "slh-dsa\t''"
 complete -c xc -n "__fish_xc_using_subcommand create" -l hash -d 'Select manifest hashes. Repeat this option or separate values with commas' -r -f -a "blake3\t''
@@ -176,6 +177,7 @@ zip\t''
 rar\t''"
 complete -c xc -n "__fish_xc_using_subcommand c" -l level -d 'Override the format\'s default compression level. See xc help levels' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l frame-size -d 'Cut a .tar.zst into parts of SIZE that are compressed by themselves (default: 16M to 64M, by level)' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -l budget -d 'Choose the level that compresses best within TIME, such as 30s or 5m' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l sign -d 'Sign the manifest with a managed key name or key file prefix. Implies --manifest' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l sign-also -d 'Also sign with the selected algorithm' -r -f -a "slh-dsa\t''"
 complete -c xc -n "__fish_xc_using_subcommand c" -l hash -d 'Select manifest hashes. Repeat this option or separate values with commas' -r -f -a "blake3\t''

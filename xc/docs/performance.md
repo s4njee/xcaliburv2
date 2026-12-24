@@ -232,6 +232,23 @@ sizes were within the range that xc gives. Its times are rough. While other
 work kept the machine busy, most were between half of what the archive then took and twice as much, and
 archives that took a few seconds could take three times the estimate. `codec::calibrate` took 1.7 s for six zstd levels on 64 MiB.
 
+`xc create --budget TIME` measures levels of the archive's codec on up to 80 MiB from all over the
+input, faster ones first, and stops at the first that is too slow. It uses the one with the smallest
+result that fits, with 15% to spare. With `--dry-run` it shows what zstd, xz, bzip2 and gzip could do.
+Measured on 2026-12-24 on the same Mac, with 446 MB of compiled libraries and 271 MB of the Go
+distribution, while other work kept every core busy (a load above 100 on 10 cores):
+
+| Budget | zstd | xz | gzip |
+|---|---:|---:|---:|
+| 5 s, libraries | 4.7 s, 118 MiB | 5.2 s, 107 MiB | 3.3 s, 143 MiB |
+| 20 s, libraries | 26.9 s, 109 MiB | 21.3 s, 101 MiB | 3.6 s, 143 MiB |
+| 5 s, Go | 5.0 s, 56 MiB | 4.4 s, 54 MiB | 2.7 s, 65 MiB |
+| 20 s, Go | 15.1 s, 55 MiB | 16.5 s, 48 MiB | 2.4 s, 65 MiB |
+
+With xz and zstd, three of the eight took longer than allowed, by 4%, 6% and 34%: xc can't know what
+other programs will do. Sizes were within 6% of what it said. A budget of 1 s is too short for more than a
+few hundred MB, and then xc uses the fastest level and says so.
+
 ## Extraction
 
 Measured on 2026-12-23 on a 10-core Mac (macOS, APFS on the internal SSD) that was doing other work

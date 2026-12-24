@@ -169,6 +169,7 @@ Options:
       --frame-size <SIZE>       Cut a .tar.zst into parts of SIZE that are compressed by themselves (default: 16M to 64M, by level)
       --no-seekable             Write a .tar.zst as one stream, which reads a single file only by decoding all before it
       --dry-run                 Show what would go into the archive, without writing anything
+      --budget <TIME>           Choose the level that compresses best within TIME, such as 30s or 5m
       --verify                  Read back and verify every member before publishing the new archive
       --no-verify               Don't verify, even when create.verify is set
       --checksum                Write a SHA-256 checksum to ARCHIVE.sha256
@@ -310,6 +311,10 @@ Options:
 
       --dry-run
           Show what would go into the archive, without writing anything
+
+      --budget <TIME>
+          Choose the level that compresses best within TIME, such as 30s or 5m.
+          It is for compressed tars, and measures some levels on samples of the files first. With --dry-run it shows what each format could do in that time. Other work on the computer can make it take longer.
 
       --verify
           Read back and verify every member before publishing the new archive

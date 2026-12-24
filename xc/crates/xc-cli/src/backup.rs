@@ -21,6 +21,18 @@ pub(crate) struct Options {
     /// Show what would go into the archive, without writing anything.
     #[arg(long)]
     pub dry_run: bool,
+    /// Choose the level that compresses best within TIME, such as 30s or 5m.
+    #[arg(
+        long,
+        value_name = "TIME",
+        value_parser = crate::budget::parse,
+        conflicts_with_all = ["level", "preset"],
+        long_help = "Choose the level that compresses best within TIME, such as 30s or 5m.\nIt is for \
+                     compressed tars, and measures some levels on samples of the files first. With \
+                     --dry-run it shows what each format could do in that time. Other work on the \
+                     computer can make it take longer."
+    )]
+    pub budget: Option<std::time::Duration>,
     /// Read back and verify every member before publishing the new archive.
     #[arg(long, overrides_with = "no_verify")]
     pub verify: bool,
@@ -584,10 +596,12 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
         .into());
     }
     let format = resolved_format(&request)?;
-    if request.level.is_none() {
+    if options.budget.is_some() {
+        crate::budget::check(format)?;
+    } else if request.level.is_none() {
         request.level = settings.archive_level(format)?;
     }
-    if !options.manifest {
+    if !options.manifest && options.budget.is_none() {
         explain_plan(format, request.level);
     }
     let progress = progress::terminal(
@@ -686,6 +700,7 @@ fn show_sources(
     sources: &[Source],
     format: Format,
     level: Option<u32>,
+    budget: Option<std::time::Duration>,
 ) -> xc_core::Result<()> {
     if crate::report::on() {
         for source in sources {
@@ -720,7 +735,10 @@ fn show_sources(
         progress::amount(bytes)
     )?;
     out.flush()?;
-    if let Format::Tar(filter) = format
+    if let Some(budget) = budget {
+        crate::budget::compare(&mut out, sources, budget)?;
+        out.flush()?;
+    } else if let Format::Tar(filter) = format
         && filter != codec::Filter::None
         && bytes >= WORTH_ESTIMATING
     {
@@ -753,6 +771,7 @@ fn run_create(
     format: Format,
     display: &progress::Display,
 ) -> xc_core::Result<Creation> {
+    let started = std::time::Instant::now();
     let progress = display.progress();
     let named = request.archive != Path::new("-");
     let requested_hashes = options.hashes.selection();
@@ -943,12 +962,29 @@ fn run_create(
     if options.dry_run {
         display.clear_live_rows();
         crate::report::dry_run();
-        show_sources(&request.archive, &sources, format, request.level)?;
+        show_sources(
+            &request.archive,
+            &sources,
+            format,
+            request.level,
+            options.budget,
+        )?;
         return Ok(Creation {
             dry_run: true,
             ..Creation::default()
         });
     }
+    let chosen;
+    let request = if let Some(budget) = options.budget {
+        let budget = budget.saturating_sub(started.elapsed());
+        chosen = Create {
+            level: crate::budget::level(&sources, format, budget)?,
+            ..request.clone()
+        };
+        &chosen
+    } else {
+        request
+    };
     crate::report::counted(sources.len() as u64);
     progress.start(format.payload_total(&sources)?);
     if let Some(limit) = options.split_size {

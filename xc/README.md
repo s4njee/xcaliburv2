@@ -173,6 +173,7 @@ xc create backup.tar.zst project/ --manifest # write backup.tar.zst.manifest
 xc create backup.7z project/ notes.txt       # several inputs
 xc create release.zip dist/ --level 9        # compression level
 xc create backup.tar.xz project/ --smallest  # or --fast, --balanced: a level that suits the format
+xc create backup.tar.zst project/ --budget 30s  # the best level that is done in this time
 xc create - --format tar.gz project/ > out   # stream to stdout
 xc create backup.tar.xz project/ --overwrite # replace an existing archive
 ```

@@ -14,8 +14,8 @@ mod estimate;
 mod lz4;
 pub(crate) mod ordered;
 pub(crate) mod seekable;
-pub(crate) use estimate::estimate;
-pub use estimate::{Estimate, Throughput, calibrate, looks_incompressible};
+pub use estimate::{Choice, Estimate, Throughput, calibrate, looks_incompressible};
+pub(crate) use estimate::{estimate, fit};
 #[doc(hidden)]
 pub use seekable::ZstdSeekIndex;
 

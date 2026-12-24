@@ -66,6 +66,7 @@ zip\:""
 rar\:""))' \
 '--level=[Override the format'\''s default compression level. See xc help levels]:LEVEL:_default' \
 '--frame-size=[Cut a .tar.zst into parts of SIZE that are compressed by themselves (default\: 16M to 64M, by level)]:SIZE:_default' \
+'(--level --fast --balanced --smallest)--budget=[Choose the level that compresses best within TIME, such as 30s or 5m]:TIME:_default' \
 '(--no-manifest --split-size --encrypt)--sign=[Sign the manifest with a managed key name or key file prefix. Implies --manifest]:KEY:_files' \
 '--sign-also=[Also sign with the selected algorithm]:ALGORITHM:(slh-dsa)' \
 '*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \
@@ -168,6 +169,7 @@ zip\:""
 rar\:""))' \
 '--level=[Override the format'\''s default compression level. See xc help levels]:LEVEL:_default' \
 '--frame-size=[Cut a .tar.zst into parts of SIZE that are compressed by themselves (default\: 16M to 64M, by level)]:SIZE:_default' \
+'(--level --fast --balanced --smallest)--budget=[Choose the level that compresses best within TIME, such as 30s or 5m]:TIME:_default' \
 '(--no-manifest --split-size --encrypt)--sign=[Sign the manifest with a managed key name or key file prefix. Implies --manifest]:KEY:_files' \
 '--sign-also=[Also sign with the selected algorithm]:ALGORITHM:(slh-dsa)' \
 '*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \

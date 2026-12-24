@@ -293,3 +293,72 @@ fn a_dry_run_estimates_the_size() {
         assert!(!text(&dry.stdout).contains("Estimate"), "{dry:?}");
     }
 }
+
+#[test]
+fn a_budget_chooses_the_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut state = 1u64;
+    let mut contents = String::new();
+    while contents.len() < 3 << 20 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        let word = (state >> 40) % 3000;
+        contents.push_str(&format!("word{} ", word * word));
+    }
+    write(root, "many/text", &contents);
+    write(root, "many/empty", "");
+
+    // Time for every level: the last one, which takes far less than this for so little.
+    let created = xc(root, &["create", "--budget", "10m", "a.tar.gz", "many"]);
+    assert!(created.status.success(), "{created:?}");
+    assert!(
+        text(&created.stderr).contains("level 9: about"),
+        "{created:?}"
+    );
+    assert!(
+        xc(root, &["create", "--level", "9", "b.tar.gz", "many"])
+            .status
+            .success()
+    );
+    let size = |name| fs::metadata(root.join("work").join(name)).unwrap().len();
+    assert_eq!(size("a.tar.gz"), size("b.tar.gz"));
+
+    let dry = xc(
+        root,
+        &["create", "--dry-run", "--budget", "1m", "c.tar.zst", "many"],
+    );
+    let plan = text(&dry.stdout);
+    for end in [
+        "Within 1:00:",
+        ".tar.zst  level",
+        ".tar.xz   level",
+        ".tar.gz   level",
+    ] {
+        assert!(plan.contains(end), "{end}: {plan}");
+    }
+    assert!(!root.join("work/c.tar.zst").exists());
+
+    // Nothing to measure.
+    assert!(
+        xc(
+            root,
+            &["create", "--budget", "1s", "d.tar.zst", "many/empty"]
+        )
+        .status
+        .success()
+    );
+    for args in [
+        &["create", "--budget", "1m", "e.zip", "many"][..],
+        &["create", "--budget", "1m", "e.tar", "many"],
+        &[
+            "create", "--budget", "1m", "--level", "3", "e.tar.gz", "many",
+        ],
+        &["create", "--budget", "1m", "--fast", "e.tar.gz", "many"],
+        &["create", "--budget", "5", "e.tar.gz", "many"],
+        &["create", "--budget", "0s", "e.tar.gz", "many"],
+    ] {
+        assert!(!xc(root, args).status.success(), "{args:?}");
+    }
+}
