@@ -591,9 +591,22 @@ impl Coordinator {
                 continue;
             }
             let running = self.running(index)?;
-            let count = running.len();
-            for task in running {
-                self.cancel(index, lease_of(&task));
+            if !running.is_empty() {
+                // The time stays until the last one is back: a connection that breaks now would
+                // lose the request, and the next one repeats it.
+                let asked: Vec<_> = running
+                    .iter()
+                    .filter(|task| self.cancel(index, lease_of(task)))
+                    .collect();
+                if !asked.is_empty() {
+                    let message = format!("{} paused tasks go back to the pile", asked.len());
+                    self.store.event(
+                        "log",
+                        None,
+                        &json!({"host": row.name, "message": message}),
+                    )?;
+                }
+                continue;
             }
             self.store.change_hosts(&[HostEdit {
                 host: row.name.clone(),
@@ -601,9 +614,6 @@ impl Coordinator {
                 value: None,
                 until_ms: None,
             }])?;
-            let message = format!("{count} paused tasks go back to the pile");
-            self.store
-                .event("log", None, &json!({"host": row.name, "message": message}))?;
         }
         Ok(())
     }
@@ -623,17 +633,15 @@ impl Coordinator {
         Ok(tasks)
     }
 
-    /// Asks once for each connection. The agent's `Cancelled` gives the task back without
-    /// counting an attempt.
-    pub(super) fn cancel(&mut self, index: usize, lease: Lease) {
+    /// Asks once for each connection, and says whether it did now. The agent's `Cancelled` gives
+    /// the task back without counting an attempt.
+    pub(super) fn cancel(&mut self, index: usize, lease: Lease) -> bool {
         let key = (index, self.hosts[index].generation, lease);
-        if !self.cancellations.contains(&key)
+        !self.cancellations.contains(&key)
             && self.hosts[index]
                 .send(AgentRequest::Cancel { lease })
                 .is_ok()
-        {
-            self.cancellations.insert(key);
-        }
+            && self.cancellations.insert(key)
     }
 
     /// Freezes or continues every task on the host.
