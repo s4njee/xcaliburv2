@@ -28,6 +28,8 @@ use mkit::dialog::{Dialog, OpenChanged};
 use mkit::progress::Progress as Bar;
 use mkit::text_field::{InputChanged, TextField};
 use xx_core::format_size;
+use xx_image::signature::Signature;
+use xx_image::sums::Expected;
 use xx_image::targets::{Identity, Snapshot};
 use xx_image::{Image, Kind, Phase, Progress, Table};
 use xx_ops::JobControl;
@@ -69,10 +71,21 @@ enum Sum {
     Checking {
         done: u64,
     },
-    Matches,
+    /// And who signed the file it is from, if somebody did.
+    Matches(Option<Signature>),
     Differs,
     /// The image couldn't be read.
     Failed(String),
+}
+
+impl Sum {
+    /// Whether writing this image needs a second thought.
+    fn warns(&self) -> bool {
+        matches!(
+            self,
+            Self::Differs | Self::Failed(_) | Self::Matches(Some(Signature::Bad))
+        )
+    }
 }
 
 enum Source {
@@ -242,7 +255,8 @@ impl FlashView {
                         if let Some(expected) = expected
                             && crate::settings::general(cx).flash_check_sums
                         {
-                            this.check(expected.sha256, image_name(&expected.file), cx);
+                            let sum = expected.sha256.clone();
+                            this.check(sum, image_name(&expected.file), Some(expected), cx);
                         } else {
                             let typed = this.typed.read(cx).text().to_owned();
                             this.typed_sum(&typed, cx);
@@ -305,7 +319,7 @@ impl FlashView {
     fn typed_sum(&mut self, text: &str, cx: &mut Context<Self>) {
         match xx_image::sums::clean_typed(text) {
             Some(sum) if self.image().is_some() => {
-                self.check(sum, "the one you pasted".into(), cx);
+                self.check(sum, "the one you pasted".into(), None, cx);
             }
             _ => {
                 // Cleared or unfinished: a pasted sum no longer counts.
@@ -323,8 +337,15 @@ impl FlashView {
         }
     }
 
-    /// Compare the image's SHA-256 with `sha256`, in the background.
-    fn check(&mut self, sha256: String, from: String, cx: &mut Context<Self>) {
+    /// Compare the image's SHA-256 with `sha256`, in the background, and see who signed the
+    /// `sums` it is from.
+    fn check(
+        &mut self,
+        sha256: String,
+        from: String,
+        sums: Option<Expected>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(path) = self.image().map(|i| i.path.clone()) else {
             return;
         };
@@ -343,10 +364,18 @@ impl FlashView {
         self.changed(cx);
         let (tx, rx) = async_channel::unbounded();
         let read = cx.background_spawn({
-            let stop = stop.clone();
+            let (stop, sha256) = (stop.clone(), sha256.clone());
             async move {
-                xx_image::sums::sha256_file(&path, &stop, &|done| {
+                let found = xx_image::sums::sha256_file(&path, &stop, &|done| {
                     let _ = tx.try_send(done);
+                });
+                Ok::<_, std::io::Error>(match found? {
+                    Some(sum) if sum == sha256 => Sum::Matches(sums.and_then(|sums| {
+                        xx_image::signature::Checker::new(&xx_desktop::xdg::home())?
+                            .check(&sums, path.file_name()?.to_str()?)
+                    })),
+                    Some(_) => Sum::Differs,
+                    None => Sum::None,
                 })
             }
         });
@@ -365,12 +394,7 @@ impl FlashView {
                 if !Arc::ptr_eq(&this.summing, &stop) || stop.load(Ordering::Relaxed) {
                     return;
                 }
-                this.sum = match result {
-                    Ok(Some(sum)) if sum == sha256 => Sum::Matches,
-                    Ok(Some(_)) => Sum::Differs,
-                    Ok(None) => Sum::None,
-                    Err(e) => Sum::Failed(e.to_string()),
-                };
+                this.sum = result.unwrap_or_else(|e| Sum::Failed(e.to_string()));
                 this.changed(cx);
                 this.ask_if_due(cx);
             });
@@ -526,7 +550,7 @@ impl FlashView {
             format_size(drive.target.block.size),
             image_name(&image.path)
         );
-        let damaged = matches!(self.sum, Sum::Differs | Sum::Failed(_));
+        let damaged = self.sum.warns();
         let sized = image.size.is_some();
         let (parts, mounted) = (drive.parts.clone(), drive.target.mounted());
         let this = cx.weak_entity();
@@ -932,7 +956,18 @@ impl FlashView {
                     *done as f64 / image.file_size.max(1) as f64 * 100.
                 ),
             ),
-            Sum::Matches => (p.success, format!("Matches {from}")),
+            Sum::Matches(None) => (p.success, format!("Matches {from}")),
+            Sum::Matches(Some(Signature::Good { by })) => {
+                (p.success, format!("Matches {from}, signed by {by}"))
+            }
+            Sum::Matches(Some(Signature::Unknown { key })) => (
+                p.success,
+                format!("Matches {from}. It is signed with a key you don't have ({key})."),
+            ),
+            Sum::Matches(Some(Signature::Bad)) => (
+                p.danger,
+                format!("The signature of {from} is wrong: the image may not be the real one."),
+            ),
             Sum::Differs => (
                 p.danger,
                 format!("Doesn't match {from}: the download is damaged."),
@@ -1056,7 +1091,7 @@ impl FlashView {
             ),
             Err(why) => why.clone(),
         };
-        let blocked = matches!(self.sum, Sum::Differs | Sum::Failed(_));
+        let blocked = self.sum.warns();
         step("3 · Flash", "flash-flash", 240., p)
             .child(what)
             .child(self.verify.clone())
@@ -1432,7 +1467,7 @@ fn confirm_body(
             d.child("It is mounted. It will be unmounted first.")
         })
         .when(damaged, |d| {
-            d.child("The image didn't pass its checksum. What is written may not work.")
+            d.child("The image didn't pass its check. What is written may not work, or not be what it says.")
         })
         .when(!sized, |d| {
             d.child(
@@ -1710,7 +1745,7 @@ mod tests {
         };
         let (view, cx) = open(start, cx);
         view.update(cx, |view, cx| {
-            assert_eq!(view.sum, Sum::Matches);
+            assert_eq!(view.sum, Sum::Matches(None));
             assert!(view.confirm.is_some(), "asked once the sum was known");
             std::fs::write(&sums, format!("{}  test.img\n", "0".repeat(64))).unwrap();
             view.choose(path, cx);
@@ -1723,7 +1758,7 @@ mod tests {
         });
         cx.run_until_parked();
         view.update(cx, |view, cx| {
-            assert_eq!(view.sum, Sum::Matches);
+            assert_eq!(view.sum, Sum::Matches(None));
             view.typed_sum("", cx);
             assert_eq!(view.sum, Sum::None);
         });

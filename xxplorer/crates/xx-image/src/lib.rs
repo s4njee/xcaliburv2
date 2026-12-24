@@ -5,6 +5,7 @@
 pub mod detect;
 pub mod engine;
 pub mod save;
+pub mod signature;
 pub mod sums;
 pub mod targets;
 

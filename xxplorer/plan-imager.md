@@ -160,7 +160,10 @@ Shown on the source card, from the first few megabytes:
   red "doesn't match: the download is damaged".
 - **Typed sum:** a field on the source card for a SHA-256 pasted from a download page.
 - A failed check blocks Flash until the user picks "Write anyway" in a second confirmation.
-- GPG signatures (`SHA256SUMS.sign`) are out of scope for v1; the plan names it as I5+.
+- **Signed sums** (I5, built 2026-12-24): where `gpgv` is installed, a signature beside the sums file
+  (`.sign`, `.gpg`, `.asc`, `.sig`) or in it (Fedora) is checked with the user's keys and those
+  that Ubuntu and Debian install. The card adds who signed it, or that the key isn't known. A wrong
+  signature needs "Write anyway", like a wrong sum. Keys are never fetched.
 
 ## 4. Targets and safety
 
@@ -487,7 +490,7 @@ Left: "Open with" on a Linux desktop.
 
 ### I5 — Later
 
-GPG-signed sums; several targets at once; a Windows installer path, only if a safe design exists.
+Several targets at once; a Windows installer path, only if a safe design exists.
 Formatting a stick back shipped as Format….
 
 **Create Image…** (built 2026-12-24) is in a removable drive's menu, for the drives an image may be
