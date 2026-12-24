@@ -301,19 +301,30 @@ pub enum OnConflict {
     Ask,
 }
 
-/// A password or other secret. Its bytes are overwritten when it is
-/// dropped, and `Debug` does not show them.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret(Vec<u8>);
+/// A password or other secret. Its bytes are kept out of swap where the
+/// system allows it and overwritten when it is dropped, and `Debug` does
+/// not show them.
+pub struct Secret(crate::locked::Locked);
+
+impl Clone for Secret {
+    fn clone(&self) -> Self {
+        Self(crate::locked::Locked::new(&[&self.0]))
+    }
+}
+
+impl PartialEq for Secret {
+    fn eq(&self, other: &Self) -> bool {
+        *self.0 == *other.0
+    }
+}
+
+impl Eq for Secret {}
 
 impl Secret {
     /// A secret holding `bytes`.
     pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
         let bytes = zeroize::Zeroizing::new(bytes.into());
-        let mut terminated = Vec::with_capacity(bytes.len() + 1);
-        terminated.extend_from_slice(&bytes);
-        terminated.push(0);
-        Self(terminated)
+        Self(crate::locked::Locked::new(&[&bytes, &[0]]))
     }
 
     /// The secret's bytes. Do not keep copies of them.
@@ -360,13 +371,6 @@ impl Secret {
     #[cfg(feature = "libarchive")]
     pub(crate) fn as_ptr(&self) -> *const libc::c_char {
         self.0.as_ptr().cast()
-    }
-}
-
-impl Drop for Secret {
-    fn drop(&mut self) {
-        use zeroize::Zeroize;
-        self.0.zeroize();
     }
 }
 

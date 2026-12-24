@@ -70,6 +70,7 @@ fn no_command_waits_when_standard_input_is_closed() {
             "p",
             "--encrypt",
             "age",
+            "--weak-ok",
             "--password-file",
             "pass",
         ],

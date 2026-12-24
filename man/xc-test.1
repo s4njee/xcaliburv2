@@ -8,7 +8,7 @@ xc\-test \- Read every archive member and check its integrity without extracting
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc test\fR [\fB\-\-glob\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-password\-file\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-password\-fd\fR] [\fB\-\-strict\fR] [\fB\-\-identity\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-progress\fR] [\fB\-\-no\-config\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
+\fBxc test\fR [\fB\-\-glob\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-password\-file\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-password\-fd\fR] [\fB\-\-strict\fR] [\fB\-\-identity\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -35,8 +35,8 @@ Read the password from an already\-open descriptor
 \fB\-\-strict\fR
 Fail if the operation encounters any warnings
 .TP
-\fB\-\-identity\fR \fI<FILE>\fR
-Open an age\-encrypted archive with the identities in FILE: AGE\-SECRET\-KEY\-PQ\-1\[u2026] or AGE\-SECRET\-KEY\-1\[u2026] lines, as age\-keygen writes them. Repeat for more files
+\fB\-\-identity\fR \fI<NAME|FILE>\fR
+Open an age\-encrypted archive with this key: a name from xc key list, or a file of age identities as age\-keygen writes it. Repeat for more. By default xc tries its own keys
 .TP
 \fB\-\-warnings\-file\fR \fI<FILE>\fR
 Write every warning to a new file
@@ -56,6 +56,12 @@ always
 never
 .RE
 .TP
+\fB\-\-identity\-fd\fR \fI<FD>\fR
+Read age identities from an already\-open descriptor
+.TP
+\fB\-\-no\-config\fR
+Ignore the configuration file. XC_* variables still apply
+.TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)
 .br
@@ -74,9 +80,6 @@ never: Do not show progress
 .IP \(bu 2
 json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
 .RE
-.TP
-\fB\-\-no\-config\fR
-Ignore the configuration file. XC_* variables still apply
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help (see a summary with \*(Aq\-h\*(Aq)

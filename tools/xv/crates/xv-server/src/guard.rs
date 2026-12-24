@@ -6,7 +6,7 @@
 //! when two machines control each other through windows on both screens.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,13 +22,60 @@ struct LockPolicy {
     schedule: Mutex<crate::leave_lock::LeaveLock>,
 }
 
+/// Says whether a viewer's fingerprint is this computer's own.
+type ViewerCheck = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// What a session's viewer has done so far, for the server's log (BL-311).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Used(u8);
+
+impl Used {
+    pub const CONTROL: Self = Self(1);
+    pub const GAMEPAD: Self = Self(2);
+    pub const CLIPBOARD_READ: Self = Self(4);
+    pub const CLIPBOARD_WRITE: Self = Self(8);
+    pub const APPS: Self = Self(16);
+    pub const MICROPHONE: Self = Self(32);
+
+    pub fn has(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub fn and(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// A session starting or ending, in the order it happened.
+#[derive(Debug, Clone)]
+pub enum Activity {
+    Started {
+        peer: SocketAddr,
+        /// The viewer's certificate fingerprint, as hex.
+        viewer: String,
+        /// None when it only sends input.
+        format: Option<StreamFormat>,
+    },
+    Ended {
+        reason: SessionEnd,
+        used: Used,
+    },
+}
+
+#[derive(Default)]
+struct Sessions {
+    /// Who asked for the session that is starting.
+    starting: (String, Option<StreamFormat>),
+    activity: Vec<Activity>,
+}
+
 pub struct Guard {
     inner: Arc<dyn DesktopPlatform>,
     clipboard: Option<bool>,
     wake_sender: Option<WakeSender>,
     lock_policy: Option<LockPolicy>,
     service: std::sync::OnceLock<std::sync::Weak<Service>>,
-    own_viewer: Option<Box<dyn Fn(&str) -> bool + Send + Sync>>,
+    own_viewer: Option<ViewerCheck>,
     /// Input is dropped: the viewer is this machine.
     blocked: AtomicBool,
     /// A session started and nobody has said yet whether its viewer is this machine.
@@ -36,6 +83,8 @@ pub struct Guard {
     started: Instant,
     /// Milliseconds after `started` of the last event passed on, plus one; 0 for never.
     last_input: AtomicU64,
+    used: AtomicU8,
+    sessions: Mutex<Sessions>,
 }
 
 impl Guard {
@@ -51,7 +100,39 @@ impl Guard {
             undecided: AtomicBool::new(false),
             started: Instant::now(),
             last_input: AtomicU64::new(0),
+            used: AtomicU8::new(0),
+            sessions: Mutex::default(),
         }
+    }
+
+    /// Sessions that started or ended since the last call.
+    pub fn take_activity(&self) -> Vec<Activity> {
+        std::mem::take(&mut self.sessions.lock().unwrap().activity)
+    }
+
+    /// What the current session's viewer has done.
+    pub fn used(&self) -> Used {
+        Used(self.used.load(Ordering::Relaxed))
+    }
+
+    fn note(&self, used: Used) {
+        self.used.fetch_or(used.0, Ordering::Relaxed);
+    }
+
+    fn starting(&self, viewer: &str, format: Option<&StreamFormat>) {
+        self.sessions.lock().unwrap().starting = (viewer.into(), format.cloned());
+    }
+
+    fn admit(&self, event: &InputEvent) -> bool {
+        let admitted = self.admit_input();
+        if admitted {
+            self.note(if event.is_gamepad() {
+                Used::GAMEPAD
+            } else {
+                Used::CONTROL
+            });
+        }
+        admitted
     }
 
     pub fn with_clipboard(mut self, enabled: bool) -> Self {
@@ -155,6 +236,7 @@ impl Guard {
 impl DesktopPlatform for Guard {
     fn start(&self, epoch: u64, format: &StreamFormat) -> Result<(), String> {
         self.undecided.store(true, Ordering::Release);
+        self.starting(&format.viewer, Some(format));
         self.inner.start(epoch, format)
     }
 
@@ -167,6 +249,15 @@ impl DesktopPlatform for Guard {
             let enabled = (lock.should_lock)(peer);
             lock.schedule.lock().unwrap().started(epoch, enabled);
         }
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            let (viewer, format) = sessions.starting.clone();
+            sessions.activity.push(Activity::Started {
+                peer,
+                viewer,
+                format,
+            });
+        }
         self.inner.session_ready(epoch, peer);
     }
 
@@ -177,6 +268,12 @@ impl DesktopPlatform for Guard {
                 .unwrap()
                 .ended(epoch, reason, Instant::now());
         }
+        let used = Used(self.used.swap(0, Ordering::Relaxed));
+        self.sessions
+            .lock()
+            .unwrap()
+            .activity
+            .push(Activity::Ended { reason, used });
         self.inner.session_ended(epoch, reason);
     }
 
@@ -196,6 +293,30 @@ impl DesktopPlatform for Guard {
         self.inner.supports_input_only()
     }
 
+    fn supports_microphone(&self) -> bool {
+        self.inner.supports_microphone()
+    }
+
+    fn start_microphone(&self, viewer: &str) -> Result<(), String> {
+        self.inner.start_microphone(viewer)
+    }
+
+    fn microphone(&self, pcm: &[f32]) {
+        // Silence is not use: a muted microphone still sends it.
+        if pcm.iter().any(|sample| sample.abs() > 1e-3) {
+            self.note(Used::MICROPHONE);
+        }
+        self.inner.microphone(pcm);
+    }
+
+    fn stop_microphone(&self, viewer: &str) {
+        self.inner.stop_microphone(viewer);
+    }
+
+    fn supports_cursor_metadata(&self) -> bool {
+        self.inner.supports_cursor_metadata()
+    }
+
     fn start_input_only(&self, epoch: u64, fingerprint: &str) -> Result<(), String> {
         if let Some(matches) = &self.own_viewer {
             if matches(fingerprint) {
@@ -207,11 +328,12 @@ impl DesktopPlatform for Guard {
         } else {
             self.undecided.store(true, Ordering::Release);
         }
+        self.starting(fingerprint, None);
         self.inner.start_input_only(epoch, fingerprint)
     }
 
     fn input_only(&self, epoch: u64, event: InputEvent) {
-        if self.admit_input() {
+        if self.admit(&event) {
             self.inner.input_only(epoch, event);
         }
     }
@@ -254,13 +376,20 @@ impl DesktopPlatform for Guard {
         allowed: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         self.undecided.store(true, Ordering::Release);
-        self.inner.start_app(epoch, format, app, allowed)
+        self.starting(&format.viewer, Some(format));
+        self.inner.start_app(epoch, format, app, allowed)?;
+        self.note(Used::APPS);
+        Ok(())
     }
 
     fn input(&self, epoch: u64, event: InputEvent) {
-        if self.admit_input() {
+        if self.admit(&event) {
             self.inner.input(epoch, event);
         }
+    }
+
+    fn supports_text(&self) -> bool {
+        self.inner.supports_text()
     }
 
     fn accepts_gamepads(&self) -> bool {
@@ -301,6 +430,21 @@ impl DesktopPlatform for Guard {
     }
 
     fn clipboard(&self, epoch: u64, action: ClipboardAction) -> ClipboardReply {
+        let writing = action.is_write();
+        let reply = self.exchange_clipboard(epoch, action);
+        match reply {
+            ClipboardReply::Text(Some(_)) | ClipboardReply::Content(Some(_)) => {
+                self.note(Used::CLIPBOARD_READ);
+            }
+            ClipboardReply::Written if writing => self.note(Used::CLIPBOARD_WRITE),
+            _ => {}
+        }
+        reply
+    }
+}
+
+impl Guard {
+    fn exchange_clipboard(&self, epoch: u64, action: ClipboardAction) -> ClipboardReply {
         let Some(enabled) = self.clipboard else {
             return self.inner.clipboard(epoch, action);
         };
@@ -346,6 +490,8 @@ mod tests {
             displays: Vec::new(),
             layout: None,
             curtain: None,
+            cursor_metadata: false,
+            viewer: String::new(),
         };
         guard.start(1, &format).unwrap();
         let key = InputEvent::Key {
@@ -361,5 +507,20 @@ mod tests {
         guard.input(1, key);
         assert!(guard.since_input().unwrap() < Duration::from_secs(1));
         assert_eq!(fake.input().len(), 1);
+
+        assert!(guard.used().has(Used::CONTROL) && !guard.used().has(Used::GAMEPAD));
+        guard.session_ready(1, "127.0.0.1:9".parse().unwrap());
+        guard.session_ended(1, SessionEnd::Disconnected);
+        assert!(matches!(
+            guard.take_activity().as_slice(),
+            [
+                Activity::Started { .. },
+                Activity::Ended {
+                    used: Used::CONTROL,
+                    ..
+                }
+            ]
+        ));
+        assert_eq!(guard.used(), Used::default());
     }
 }

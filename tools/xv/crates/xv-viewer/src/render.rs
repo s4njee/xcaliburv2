@@ -116,19 +116,37 @@ fn sdr_output(encoded: vec3<f32>, position: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(rgb, 1.0);
 }
 
+// An image xv draws itself, at SDR brightness.
+fn drawn(rgb: vec3<f32>, position: vec2<f32>) -> vec4<f32> {
+    if (params.output.x == 1u) {
+        let linear = to_linear(rgb) / 100.0;
+        return vec4<f32>(linear_to_pq(linear.r), linear_to_pq(linear.g), linear_to_pq(linear.b), 1.0);
+    }
+    if (params.output.x == 2u) {
+        return vec4<f32>(to_linear(rgb) * 1.25, 1.0);
+    }
+    return sdr_output(rgb, position);
+}
+
 @fragment
 fn fs(in: Out) -> @location(0) vec4<f32> {
     let sample_at = params.crop.xy + in.uv * params.crop.zw;
+    // 4 is the host's pointer: premultiplied RGBA, blended over the picture.
+    if (params.planar == 4u) {
+        let shape = textureSample(y_tex, samp, sample_at);
+        let rgb = clamp(shape.rgb / max(shape.a, 0.001), vec3<f32>(0.0), vec3<f32>(1.0));
+        return vec4<f32>(drawn(rgb, in.pos.xy).rgb * shape.a, shape.a);
+    }
     let y = textureSample(y_tex, samp, sample_at).rg;
-    if (params.planar == 2u) {
-        let rgb = vec3<f32>(y.r);
-        if (params.output.x == 1u) {
-            return vec4<f32>(vec3<f32>(linear_to_pq(to_linear(rgb).r / 100.0)), 1.0);
+    // 2 is the grey menu, 3 the overlay with full-range colour. Both are at SDR brightness.
+    if (params.planar == 2u || params.planar == 3u) {
+        var rgb = vec3<f32>(y.r);
+        if (params.planar == 3u) {
+            let chroma = textureSample(u_tex, samp, sample_at).rg - vec2<f32>(128.0 / 255.0);
+            rgb = clamp(rgb + vec3<f32>(1.5748 * chroma.g, -0.1873 * chroma.r - 0.4681 * chroma.g,
+                                        1.8556 * chroma.r), vec3<f32>(0.0), vec3<f32>(1.0));
         }
-        if (params.output.x == 2u) {
-            return vec4<f32>(to_linear(rgb) * 1.25, 1.0);
-        }
-        return sdr_output(rgb, in.pos.xy);
+        return drawn(rgb, in.pos.xy);
     }
     let uv = textureSample(u_tex, samp, sample_at);
     var yy: f32;
@@ -175,6 +193,23 @@ struct Planes {
     bind: wgpu::BindGroup,
 }
 
+/// The host's pointer (P2.2), drawn over a picture that lacks it.
+struct Cursor {
+    shape: u32,
+    texture: wgpu::Texture,
+    bind: wgpu::BindGroup,
+    spot: Spot,
+}
+
+/// A pointer's size and place, in pixels of the stream's `source`.
+#[derive(Clone, Copy, Default)]
+struct Spot {
+    size: (u32, u32),
+    hotspot: (i32, i32),
+    at: (i32, i32),
+    source: (u32, u32),
+}
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -185,9 +220,16 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
     crop: Option<[f32; 4]>,
+    scaling: Scaling,
+    luminance: HdrLuminance,
     planes: Option<Planes>,
     menu: Option<Planes>,
     menu_visible: bool,
+    overlay: Option<Planes>,
+    overlay_visible: bool,
+    cursor: Option<Cursor>,
+    cursor_visible: bool,
+    cursor_pipeline: wgpu::RenderPipeline,
     present_modes: Vec<wgpu::PresentMode>,
     vsync: Option<Vsync>,
     output: OutputEncoding,
@@ -291,6 +333,48 @@ fn open_gpu(window: Arc<Window>, hdr: bool) -> Result<(wgpu::Surface<'static>, w
     Ok((surface, adapter))
 }
 
+/// How the picture fits a window of another size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scaling {
+    /// All of it, with bars where the shapes differ.
+    #[default]
+    Fit,
+    /// No bars: the edges that do not fit are cut off.
+    Fill,
+    /// One pixel for each pixel, centred.
+    Actual,
+}
+
+impl Scaling {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fit => "fit",
+            Self::Fill => "fill",
+            Self::Actual => "actual",
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Fit => Self::Fill,
+            Self::Fill => Self::Actual,
+            Self::Actual => Self::Fit,
+        }
+    }
+}
+
+impl FromStr for Scaling {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        [Self::Fit, Self::Fill, Self::Actual]
+            .into_iter()
+            .find(|scaling| scaling.name() == value)
+            .ok_or("expected fit, fill or actual")
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Vsync {
     On,
@@ -381,6 +465,7 @@ fn yuv_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("yuv"),
@@ -403,7 +488,11 @@ fn yuv_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some("fs"),
-            targets: &[Some(format.into())],
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
             compilation_options: Default::default(),
         }),
         primitive: Default::default(),
@@ -460,32 +549,13 @@ fn make_planes(
         .iter()
         .map(|t| t.create_view(&Default::default()))
         .collect();
-    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("planes"),
-        layout: plane_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&views[0]),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&views[1]),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(&views[2]),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: params.as_entire_binding(),
-            },
-        ],
-    });
+    let bind = bind_planes(
+        device,
+        plane_layout,
+        sampler,
+        params,
+        [&views[0], &views[1], &views[2]],
+    );
     // Interleaved layouts use the third texture only to complete the bind group.
     Planes {
         size,
@@ -496,6 +566,31 @@ fn make_planes(
             .collect(),
         bind,
     }
+}
+
+fn bind_planes(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    params: &wgpu::Buffer,
+    [y, u, v]: [&wgpu::TextureView; 3],
+) -> wgpu::BindGroup {
+    let entries = [
+        wgpu::BindingResource::TextureView(y),
+        wgpu::BindingResource::TextureView(u),
+        wgpu::BindingResource::TextureView(v),
+        wgpu::BindingResource::Sampler(sampler),
+        params.as_entire_binding(),
+    ];
+    let entries: Vec<_> = (0..)
+        .zip(entries)
+        .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+        .collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("planes"),
+        layout,
+        entries: &entries,
+    })
 }
 
 fn upload_planes(queue: &wgpu::Queue, planes: &Planes, picture: &Picture) {
@@ -517,6 +612,20 @@ fn upload_planes(queue: &wgpu::Queue, planes: &Planes, picture: &Picture) {
             texture.size(),
         );
     }
+}
+
+fn write_plane(queue: &wgpu::Queue, texture: &wgpu::Texture, data: &[u8]) {
+    let bpp = texture.format().block_copy_size(None).unwrap();
+    queue.write_texture(
+        texture.as_image_copy(),
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(texture.width() * bpp),
+            rows_per_image: Some(texture.height()),
+        },
+        texture.size(),
+    );
 }
 
 fn set_params(
@@ -672,7 +781,13 @@ impl Renderer {
         surface.configure(&device, &config);
 
         let layout = plane_layout(&device);
-        let pipeline = yuv_pipeline(&device, &layout, format);
+        let pipeline = yuv_pipeline(&device, &layout, format, None);
+        let cursor_pipeline = yuv_pipeline(
+            &device,
+            &layout,
+            format,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -703,9 +818,16 @@ impl Renderer {
             sampler,
             params,
             crop: None,
+            scaling: Scaling::default(),
+            luminance: HdrLuminance::default(),
             planes: None,
             menu: None,
             menu_visible: false,
+            overlay: None,
+            overlay_visible: false,
+            cursor: None,
+            cursor_visible: false,
+            cursor_pipeline,
             present_modes: caps.present_modes,
             vsync,
             output,
@@ -729,73 +851,190 @@ impl Renderer {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
+        self.write_params();
     }
 
     /// The rectangle the picture fills, in window pixels: `(x, y, w, h)`.
     pub fn video_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        Some(self.placement()?.0)
+    }
+
+    /// [`Self::video_rect`], and the part of the picture in it: `[x, y, w, h]` from 0 to 1. On a
+    /// tile of several monitors that is the whole tile.
+    pub(crate) fn placement(&self) -> Option<Placement> {
         let planes = self.planes.as_ref()?;
+        let window = (self.config.width, self.config.height);
         if self.crop.is_some() {
-            Some((
-                0.0,
-                0.0,
-                self.config.width as f32,
-                self.config.height as f32,
-            ))
-        } else {
-            Some(fit(planes.size, (self.config.width, self.config.height)))
+            let rect = (0.0, 0.0, window.0 as f32, window.1 as f32);
+            return Some((rect, WHOLE));
         }
+        Some(place(planes.size, window, self.scaling))
+    }
+
+    pub(crate) fn set_scaling(&mut self, scaling: Scaling) {
+        self.scaling = scaling;
+        self.write_params();
+    }
+
+    fn write_params(&self) {
+        let Some((planes, (_, visible))) = self.planes.as_ref().zip(self.placement()) else {
+            return;
+        };
+        set_params(
+            &self.queue,
+            &self.params,
+            planes.layout,
+            self.config.format,
+            self.crop.unwrap_or(visible),
+            self.output,
+            self.luminance,
+        );
     }
 
     pub(crate) fn set_crop(&mut self, crop: [f32; 4]) {
         self.crop = Some(crop);
     }
 
-    pub(crate) fn set_menu(&mut self, image: Option<&[u8]>) {
+    pub(crate) fn set_menu(&mut self, image: Option<((u32, u32), &[u8])>) {
         self.menu_visible = image.is_some();
-        let Some(image) = image else { return };
-        let planes = self.menu.get_or_insert_with(|| {
-            let params = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("menu params"),
-                size: PARAMS_SIZE,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
+        let Some((size, image)) = image else { return };
+        if self.menu.as_ref().is_none_or(|p| p.size != size) {
+            self.menu = Some(self.drawn_planes(2, size));
+        }
+        write_plane(&self.queue, &self.menu.as_ref().unwrap().textures[0], image);
+    }
+
+    /// Shader parameters for an image xv draws itself: `kind` is the shader's `planar`.
+    fn drawn_params(&self, kind: u32) -> wgpu::Buffer {
+        let params = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("drawn image params"),
+            size: PARAMS_SIZE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let values = [
+            kind,
+            self.config.format.has_srgb_suffix() as u32,
+            0,
+            0,
+            0,
+            0,
+            1.0f32.to_bits(),
+            1.0f32.to_bits(),
+            self.output as u32,
+            0,
+            0,
+            0,
+        ];
+        self.queue
+            .write_buffer(&params, 0, bytemuck::cast_slice(&values));
+        params
+    }
+
+    fn drawn_planes(&self, kind: u32, size: (u32, u32)) -> Planes {
+        make_planes(
+            &self.device,
+            &self.layout,
+            &self.sampler,
+            &self.drawn_params(kind),
+            size,
+            Layout::Nv12,
+        )
+    }
+
+    /// Draws the host's pointer where `snapshot` has it, or none while the host hides it.
+    pub(crate) fn set_cursor(&mut self, snapshot: &streetlight_proto::cursor::Snapshot) {
+        let at = &snapshot.position;
+        self.cursor_visible = false;
+        let Some(bitmap) = snapshot.bitmap.as_ref().filter(|bitmap| {
+            at.visible
+                && at.source_width > 0
+                && at.source_height > 0
+                && bitmap.id == at.shape_id
+                && bitmap.valid()
+        }) else {
+            return;
+        };
+        let size = (bitmap.width, bitmap.height);
+        if self.cursor.as_ref().is_none_or(|c| c.spot.size != size) {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("pointer"),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
             });
-            let values = [
-                2,
-                self.config.format.has_srgb_suffix() as u32,
-                0,
-                0,
-                0,
-                0,
-                1.0f32.to_bits(),
-                1.0f32.to_bits(),
-                self.output as u32,
-                0,
-                0,
-                0,
-            ];
-            self.queue
-                .write_buffer(&params, 0, bytemuck::cast_slice(&values));
-            make_planes(
+            let view = texture.create_view(&Default::default());
+            let bind = bind_planes(
                 &self.device,
                 &self.layout,
                 &self.sampler,
-                &params,
-                crate::menu::SIZE,
-                Layout::Nv12,
-            )
-        });
-        let texture = &planes.textures[0];
-        self.queue.write_texture(
-            texture.as_image_copy(),
-            image,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(texture.width()),
-                rows_per_image: Some(texture.height()),
-            },
-            texture.size(),
-        );
+                &self.drawn_params(4),
+                [&view; 3],
+            );
+            self.cursor = Some(Cursor {
+                shape: bitmap.id.wrapping_sub(1),
+                texture,
+                bind,
+                spot: Spot::default(),
+            });
+        }
+        let cursor = self.cursor.as_mut().unwrap();
+        if cursor.shape != bitmap.id {
+            write_plane(&self.queue, &cursor.texture, &bitmap.rgba);
+            cursor.shape = bitmap.id;
+        }
+        cursor.spot = Spot {
+            size,
+            hotspot: (bitmap.hotspot_x, bitmap.hotspot_y),
+            at: (at.x, at.y),
+            source: (at.source_width, at.source_height),
+        };
+        self.cursor_visible = true;
+    }
+
+    /// The host's pointer in window pixels, and the part of the window it may cover.
+    fn cursor_place(&self) -> Option<(&Cursor, Rect, [u32; 4])> {
+        let cursor = self.cursor.as_ref().filter(|_| self.cursor_visible)?;
+        let (picture, visible) = self.placement()?;
+        let visible = self.crop.unwrap_or(visible);
+        let window = (self.config.width, self.config.height);
+        Some((
+            cursor,
+            pointer_rect(cursor.spot, picture, visible),
+            clip(picture, window)?,
+        ))
+    }
+
+    /// Shows `canvas` over the picture, in the top left corner, or nothing.
+    pub(crate) fn set_overlay(&mut self, canvas: Option<&crate::overlay::Canvas>) {
+        self.overlay_visible = canvas.is_some();
+        let Some(canvas) = canvas else { return };
+        if self.overlay.as_ref().is_none_or(|p| p.size != canvas.size) {
+            self.overlay = Some(self.drawn_planes(3, canvas.size));
+        }
+        let planes = self.overlay.as_ref().unwrap();
+        write_plane(&self.queue, &planes.textures[0], &canvas.y);
+        write_plane(&self.queue, &planes.textures[1], &canvas.uv);
+    }
+
+    /// Where the overlay goes, in whole multiples of its size so its letters stay sharp.
+    fn overlay_rect(&self, size: (u32, u32), scale: f64) -> (f32, f32, f32, f32) {
+        let window = (self.config.width as f32, self.config.height as f32);
+        let scale = (scale.round() as f32).max(1.0);
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        let fit = scale.min(window.0 / w).min(window.1 / h);
+        let (w, h) = ((w * fit).floor(), (h * fit).floor());
+        let margin = (12.0 * scale).min(window.0 - w).min(window.1 - h).max(0.0);
+        (margin, margin, w, h)
     }
 
     /// Uploads `picture` as the one to draw.
@@ -817,19 +1056,17 @@ impl Renderer {
         }
         let planes = self.planes.as_ref().unwrap();
         upload_planes(&self.queue, planes, picture);
-        set_params(
-            &self.queue,
-            &self.params,
-            picture.layout,
-            self.config.format,
-            self.crop.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-            self.output,
-            picture.hdr_luminance,
-        );
+        self.luminance = picture.hdr_luminance;
+        self.write_params();
     }
 
     /// Draws the current picture (or black). False when the surface needs another try.
     pub fn draw(&mut self) -> bool {
+        self.draw_scaled(1.0)
+    }
+
+    /// [`Self::draw`], with the overlay sized for a screen of this scale.
+    pub(crate) fn draw_scaled(&mut self, scale: f64) -> bool {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f)
             | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -874,11 +1111,101 @@ impl Renderer {
                 pass.set_viewport(x, y, w, h, 0.0, 1.0);
                 pass.draw(0..3, 0..1);
             }
+            if !self.menu_visible
+                && let Some((cursor, (x, y, w, h), clip)) = self.cursor_place()
+            {
+                pass.set_pipeline(&self.cursor_pipeline);
+                pass.set_bind_group(0, &cursor.bind, &[]);
+                pass.set_viewport(x, y, w.max(1.0), h.max(1.0), 0.0, 1.0);
+                pass.set_scissor_rect(clip[0], clip[1], clip[2], clip[3]);
+                pass.draw(0..3, 0..1);
+                pass.set_scissor_rect(0, 0, self.config.width, self.config.height);
+            }
+            if self.overlay_visible
+                && !self.menu_visible
+                && let Some(planes) = &self.overlay
+            {
+                let (x, y, w, h) = self.overlay_rect(planes.size, scale);
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &planes.bind, &[]);
+                pass.set_viewport(x, y, w.max(1.0), h.max(1.0), 0.0, 1.0);
+                pass.draw(0..3, 0..1);
+            }
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
         true
     }
+}
+
+const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+type Rect = (f32, f32, f32, f32);
+type Placement = (Rect, [f32; 4]);
+
+/// Where the host's pointer goes on `picture`, which shows the part `visible` of the stream.
+fn pointer_rect(spot: Spot, picture: Rect, visible: [f32; 4]) -> Rect {
+    let axis =
+        |start: f32, length: f32, from: f32, part: f32, at: i32, of: u32, spot: i32, size| {
+            let scale = length / (part * of as f32);
+            let hotspot = start + (at as f32 / of as f32 - from) / part * length;
+            (hotspot - spot as f32 * scale, size as f32 * scale)
+        };
+    let (x, w) = axis(
+        picture.0,
+        picture.2,
+        visible[0],
+        visible[2],
+        spot.at.0,
+        spot.source.0,
+        spot.hotspot.0,
+        spot.size.0,
+    );
+    let (y, h) = axis(
+        picture.1,
+        picture.3,
+        visible[1],
+        visible[3],
+        spot.at.1,
+        spot.source.1,
+        spot.hotspot.1,
+        spot.size.1,
+    );
+    (x, y, w, h)
+}
+
+/// `picture` in whole pixels of a window, or `None` when it has none there.
+fn clip((x, y, w, h): Rect, window: (u32, u32)) -> Option<[u32; 4]> {
+    let axis = |start: f32, length: f32, window: u32| {
+        let from = start.max(0.0) as u32;
+        let to = ((start + length).max(0.0) as u32).min(window);
+        (from < to).then(|| (from, to - from))
+    };
+    let ((x, w), (y, h)) = (axis(x, w, window.0)?, axis(y, h, window.1)?);
+    Some([x, y, w, h])
+}
+
+/// Where `video` goes in `window`, and which part of it shows.
+fn place(video: (u32, u32), window: (u32, u32), scaling: Scaling) -> Placement {
+    let ratio = |video: u32, window: u32| window.max(1) as f32 / video.max(1) as f32;
+    let scale = match scaling {
+        Scaling::Fit => return (fit(video, window), WHOLE),
+        Scaling::Fill => ratio(video.0, window.0).max(ratio(video.1, window.1)),
+        Scaling::Actual => 1.0,
+    };
+    // One axis: start and length in the window, then in the picture.
+    let axis = |video: u32, window: u32| {
+        let (size, window) = ((video.max(1) as f32 * scale).round(), window.max(1) as f32);
+        if size <= window {
+            (((window - size) / 2.0).floor(), size, 0.0, 1.0)
+        } else {
+            // Whole pixels, so that actual size stays sharp.
+            let cut = ((size - window) / 2.0).floor();
+            (0.0, window, cut / size, window / size)
+        }
+    };
+    let (x, w, left, across) = axis(video.0, window.0);
+    let (y, h, top, down) = axis(video.1, window.1);
+    ((x, y, w, h), [left, top, across, down])
 }
 
 /// `video` fitted inside `window`, centred: `(x, y, w, h)`.
@@ -892,7 +1219,22 @@ pub fn fit(video: (u32, u32), window: (u32, u32)) -> (f32, f32, f32, f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Vsync, fit, select_present_mode};
+    use super::{Scaling, Vsync, WHOLE, fit, place, select_present_mode};
+
+    #[test]
+    fn filling_and_actual_size_cut_the_edges_evenly() {
+        assert_eq!(
+            place((1920, 1080), (1000, 1000), Scaling::Fit),
+            ((0.0, 218.0, 1000.0, 563.0), WHOLE)
+        );
+        let (rect, [x, y, w, h]) = place((2000, 1000), (1000, 1000), Scaling::Fill);
+        assert_eq!(rect, (0.0, 0.0, 1000.0, 1000.0));
+        assert_eq!([x, y, w, h], [0.25, 0.0, 0.5, 1.0]);
+        // Smaller than the window one way, larger the other.
+        let (rect, part) = place((800, 2000), (1000, 1000), Scaling::Actual);
+        assert_eq!(rect, (100.0, 0.0, 800.0, 1000.0));
+        assert_eq!(part, [0.0, 0.25, 1.0, 0.5]);
+    }
 
     #[test]
     fn explicit_sync_overrides_the_profile_and_respects_surface_support() {
@@ -911,6 +1253,25 @@ mod tests {
             select_present_mode(&[Fifo, Mailbox], true, Some(Vsync::Off)),
             Mailbox
         );
+    }
+
+    #[test]
+    fn the_host_pointer_keeps_its_place_and_scale() {
+        use super::*;
+        let spot = Spot {
+            size: (32, 32),
+            hotspot: (4, 8),
+            at: (960, 540),
+            source: (1920, 1080),
+        };
+        // Half size, letterboxed.
+        let half = (0.0, 30.0, 960.0, 540.0);
+        assert_eq!(pointer_rect(spot, half, WHOLE), (478.0, 296.0, 16.0, 16.0));
+        // Only the right half of the picture shows, at full size.
+        let right = pointer_rect(spot, (0.0, 0.0, 960.0, 1080.0), [0.5, 0.0, 0.5, 1.0]);
+        assert_eq!(right, (-4.0, 532.0, 32.0, 32.0));
+        assert_eq!(clip(half, (960, 600)), Some([0, 30, 960, 540]));
+        assert_eq!(clip((-4.0, 0.0, 4.0, 9.0), (960, 600)), None);
     }
 
     #[test]
@@ -961,6 +1322,115 @@ mod tests {
                 OutputEncoding::Pq
             )
         );
+    }
+
+    #[test]
+    #[ignore = "requires a native wgpu adapter"]
+    fn the_host_pointer_blends_over_the_picture() -> anyhow::Result<()> {
+        use super::*;
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let texture = |size, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: size,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        use wgpu::TextureUsages as Usage;
+        // Opaque red, half-clear white, and nothing, over grey: 64 pixels make one 256-byte row.
+        let shape = texture(64, Usage::TEXTURE_BINDING | Usage::COPY_DST);
+        let mut pixels = Vec::new();
+        for x in 0..64 {
+            pixels.extend_from_slice(match x {
+                0..20 => &[255, 0, 0, 255],
+                20..40 => &[128, 128, 128, 128],
+                _ => &[0, 0, 0, 0],
+            });
+        }
+        write_plane(&queue, &shape, &pixels);
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: PARAMS_SIZE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let one = 1.0f32.to_bits();
+        let values = [4, 0, 0, 0, 0, 0, one, one, 0, 0, 0, 0];
+        queue.write_buffer(&params, 0, bytemuck::cast_slice(&values));
+        let layout = plane_layout(&device);
+        let sampler = device.create_sampler(&Default::default());
+        let view = shape.create_view(&Default::default());
+        let bind = bind_planes(&device, &layout, &sampler, &params, [&view; 3]);
+        let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let pipeline = yuv_pipeline(&device, &layout, format, blend);
+        let target = texture(64, Usage::RENDER_ATTACHMENT | Usage::COPY_SRC);
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut commands = device.create_command_encoder(&Default::default());
+        {
+            let grey = wgpu::Color {
+                r: 0.2,
+                g: 0.2,
+                b: 0.2,
+                a: 1.0,
+            };
+            let mut pass = commands.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.create_view(&Default::default()),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(grey),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        commands.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(1),
+                },
+            },
+            target.size(),
+        );
+        queue.submit([commands.finish()]);
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely())?;
+        let data = slice.get_mapped_range()?;
+        for (x, want) in [(5, [255, 0, 0]), (30, [153, 153, 153]), (60, [51, 51, 51])] {
+            for (got, want) in data[x * 4..].iter().zip(want) {
+                assert!(got.abs_diff(want) <= 2, "at {x}: {got}, not {want}");
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -1040,7 +1510,7 @@ mod tests {
                     usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
-                let pipeline = yuv_pipeline(&device, &layout, format);
+                let pipeline = yuv_pipeline(&device, &layout, format, None);
                 let mut commands = device.create_command_encoder(&Default::default());
                 {
                     let mut pass = commands.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1083,8 +1553,13 @@ mod tests {
             };
         let rgb10 = render(&picture, TextureFormat::Rgb10a2Unorm, OutputEncoding::Sdr)?;
         let mut previous = None;
-        for (step, rgba) in rgb10[..(width * 4) as usize].chunks_exact(4).enumerate() {
-            let packed = u32::from_le_bytes(rgba.try_into().unwrap());
+        for (step, rgba) in rgb10[..(width * 4) as usize]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            let packed = u32::from_le_bytes(*rgba);
             let red = packed & 1023;
             let expected = step.min(876) as f32 * 1023.0 / 876.0;
             for channel in [red, (packed >> 10) & 1023, (packed >> 20) & 1023] {
@@ -1136,8 +1611,8 @@ mod tests {
             .repeat((width * height) as usize);
         red.planes[1] = neutral.repeat((width * height / 2) as usize);
         let linear = render(&red, TextureFormat::Rgba16Float, OutputEncoding::ScRgb)?;
-        for channel in linear[..6].chunks_exact(2) {
-            let value = u16::from_le_bytes(channel.try_into().unwrap());
+        for channel in linear[..6].as_chunks::<2>().0 {
+            let value = u16::from_le_bytes(*channel);
             assert!(
                 value.abs_diff(0x4a40) <= 12,
                 "unexpected scRGB highlight {value:#06x}"

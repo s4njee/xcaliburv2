@@ -133,6 +133,28 @@ pub static MAC: &[(u16, u16)] = &[
     (126, 103),
 ];
 
+/// The key, and whether Shift is held, that types `c` on a US keyboard.
+pub fn us_key(c: char) -> Option<(u16, bool)> {
+    // Each row's first key, then what its keys type without and with Shift.
+    const ROWS: [(u16, &str, &str); 5] = [
+        (2, "1234567890-=", "!@#$%^&*()_+"),
+        (16, "qwertyuiop[]", "QWERTYUIOP{}"),
+        (30, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
+        (43, "\\zxcvbnm,./", "|ZXCVBNM<>?"),
+        (57, " ", " "),
+    ];
+    match c {
+        '\n' => return Some((28, false)),
+        '\t' => return Some((15, false)),
+        _ => {}
+    }
+    ROWS.iter().find_map(|(first, plain, shifted)| {
+        [(plain, false), (shifted, true)]
+            .into_iter()
+            .find_map(|(row, shift)| Some((first + row.find(c)? as u16, shift)))
+    })
+}
+
 /// evdev → macOS virtual key code, for the macOS server (XV-603).
 pub fn evdev_to_mac(code: u16) -> Option<u16> {
     MAC.iter()
@@ -459,6 +481,16 @@ mod tests {
             assert!((1..=evdev::MAX).contains(code), "{key:?}");
             assert!(seen.insert(*code), "{key:?} reuses {code}");
         }
+    }
+
+    #[test]
+    fn a_us_keyboard_types_all_of_ascii() {
+        for c in (' '..='~').chain(['\n', '\t']) {
+            assert!(us_key(c).is_some(), "{c:?}");
+        }
+        assert_eq!(us_key('z'), Some((44, false)));
+        assert_eq!(us_key('"'), Some((40, true)));
+        assert_eq!(us_key('é'), None);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! PQ1: archives inside age files. Interoperability is checked against Go age (`age`,
-//! `age-keygen`) when it is installed; those tests say so and pass without it.
+//! `age-keygen`) and `rage` when they are installed. Those tests say so and pass without them,
+//! unless XC_REQUIRE_AGE is set, as CI does.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ fn xc(root: &Path, args: &[&str]) -> Output {
     Command::new(XC)
         .current_dir(root)
         .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("XDG_DATA_HOME", root.join("data"))
         .env("TMPDIR", root.join("tmp"))
         .arg("--no-config")
         .args(args)
@@ -57,15 +59,80 @@ fn tree(root: &Path) {
     fs::write(root.join("src/sub/noise.bin"), noise).unwrap();
 }
 
-fn go_age() -> bool {
-    let found = Command::new("age")
+fn installed(tool: &str) -> bool {
+    let found = Command::new(tool)
         .arg("--version")
         .output()
         .is_ok_and(|output| output.status.success());
     if !found {
-        eprintln!("Go age is not installed; skipping the interoperability checks");
+        assert!(
+            std::env::var_os("XC_REQUIRE_AGE").is_none(),
+            "{tool} is not installed"
+        );
+        eprintln!("{tool} is not installed; skipping its interoperability checks");
     }
     found
+}
+
+fn go_age() -> bool {
+    installed("age")
+}
+
+/// PQ2.1 and CR1.4: keys that `xc key new` makes work in the other tools, both ways, around the
+/// sizes where age's 64 KiB chunks end, with and without armour.
+#[test]
+fn keys_and_files_go_both_ways_with_other_age_tools() {
+    for tool in ["age", "rage"] {
+        if !installed(tool) {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("tmp")).unwrap();
+        ok(root, &["key", "new", "pq"]);
+        ok(root, &["key", "new", "classic", "--classic"]);
+        let other = |args: &[&str]| {
+            let output = Command::new(tool)
+                .current_dir(root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{tool} {args:?}: {output:?}");
+        };
+        for (key, sizes) in [
+            (
+                "pq",
+                &[0, 1, 62_976, 64_000, 65_536, 130_560, 1_000_000][..],
+            ),
+            ("classic", &[1, 65_536]),
+        ] {
+            let recipient = stdout(&ok(root, &["key", "show", key]));
+            let recipient = recipient.trim();
+            let identity = format!("data/xcalibur/xc/keys/encryption/{key}.key");
+            for size in sizes {
+                let content = vec![b'x'; *size];
+                fs::write(root.join("file"), &content).unwrap();
+                ok(root, &["create", "plain.tar", "file", "--overwrite"]);
+                for armor in [false, true] {
+                    let mut create =
+                        vec!["create", "ours.tar.age", "file", "--overwrite", "-r", key];
+                    let mut seal = vec!["-r", recipient, "-o", "theirs.tar.age", "plain.tar"];
+                    if armor {
+                        create.push("--armor");
+                        seal.insert(0, "-a");
+                    }
+                    ok(root, &create);
+                    other(&["-d", "-i", &identity, "-o", "opened.tar", "ours.tar.age"]);
+                    assert_eq!(ok(root, &["cat", "opened.tar", "file"]).stdout, content);
+                    other(&seal);
+                    assert_eq!(ok(root, &["cat", "theirs.tar.age", "file"]).stdout, content);
+                    for left in ["opened.tar", "theirs.tar.age"] {
+                        fs::remove_file(root.join(left)).unwrap();
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A post-quantum key pair from Go age-keygen: (identity file, recipient).
@@ -161,7 +228,7 @@ fn post_quantum_archives_open_in_go_age_and_go_age_archives_open_in_xc() {
     assert!(info.contains("1 post-quantum"), "{info}");
     assert!(info.contains("--identity"), "{info}");
     assert!(!info.contains(MARKER), "{info}");
-    fails(root, &["list", "a.tar.zst.age"], "--identity FILE");
+    fails(root, &["list", "a.tar.zst.age"], "--identity");
     // Two recipients: each opens the archive alone, from -r and from -R.
     let (second, second_recipient) = keygen(root, "second.key", true);
     fs::write(
@@ -213,6 +280,7 @@ fn a_passphrase_opens_the_archive_and_a_wrong_one_does_not() {
             "create",
             "p.tar.age",
             "src",
+            "--weak-ok",
             "--password-file",
             "pass",
             "--work-factor",
@@ -338,7 +406,13 @@ fn encrypted_archives_refuse_what_would_leave_plaintext_beside_them() {
     let root = dir.path();
     tree(root);
     fs::write(root.join("pass"), "correct horse battery\n").unwrap();
-    let pass = ["--password-file", "pass", "--work-factor", "10"];
+    let pass = [
+        "--weak-ok",
+        "--password-file",
+        "pass",
+        "--work-factor",
+        "10",
+    ];
     for (extra, words) in [
         (&["--manifest"][..], "--manifest is not available"),
         (&["--verify"][..], "--verify is not available"),
@@ -379,6 +453,7 @@ fn reading_and_writing_an_encrypted_archive_leaves_no_plaintext_on_disk() {
             "create",
             "s.tar.age",
             "src",
+            "--weak-ok",
             "--password-file",
             "pass",
             "--work-factor",
@@ -541,6 +616,7 @@ mod terminal {
                 "create",
                 "t.tar.zst.age",
                 "src",
+                "--weak-ok",
                 "--work-factor",
                 "10",
             ],
@@ -558,6 +634,22 @@ mod terminal {
         assert!(status.success());
         let listed = ok(root, &["list", "t.tar.zst"]);
         assert!(String::from_utf8_lossy(&listed.stdout).contains(MARKER));
+
+        // A key that xc protects with a passphrase opens in Go age (PQ3.2).
+        fs::write(root.join("vault"), passphrase).unwrap();
+        let protect = ["--protect", "--weak-ok", "--password-file", "vault"];
+        ok(root, &[&["key", "new", "vault"][..], &protect].concat());
+        ok(root, &["create", "v.tar.age", "src", "-r", "vault"]);
+        let key = "data/xcalibur/xc/keys/encryption/vault.key";
+        let status = run(
+            root,
+            "age",
+            &["-d", "-i", key, "-o", "v.tar", "v.tar.age"],
+            ": ",
+            passphrase,
+        );
+        assert!(status.success());
+        ok(root, &["test", "v.tar"]);
 
         // Go age asks twice to encrypt; xc reads the passphrase from a file.
         ok(root, &["create", "plain.tar", "src"]);

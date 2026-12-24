@@ -35,7 +35,9 @@ pub struct Options {
     pub keymap: Option<crate::config::KeyMap>,
     pub clipboard: bool,
     pub clipboard_background: bool,
+    pub hooks: Option<crate::hooks::Hooks>,
     pub other_presentation: Option<xv_viewer::PresentationProfile>,
+    pub scaling: xv_viewer::render::Scaling,
     pub vsync: Option<xv_viewer::render::Vsync>,
     pub display: Option<String>,
     pub match_displays: bool,
@@ -51,8 +53,12 @@ pub struct Options {
     pub display_scale: Option<f32>,
     pub app: Option<String>,
     pub view_only: bool,
+    /// Came with an invitation, whose PIN to ask for (BL-312).
+    pub invited: bool,
     pub audio: bool,
     pub audio_device: Option<String>,
+    /// Sends this computer's microphone (BL-215).
+    pub mic: Option<xv_viewer::microphone::Source>,
     pub fullscreen: bool,
     /// Exit 0 after this many frames (tests).
     pub frames: Option<u64>,
@@ -62,11 +68,32 @@ pub struct Options {
     pub software_decode: bool,
     pub kms: bool,
     pub headless: bool,
+    /// Save the stream or a picture of it instead of showing it.
+    pub capture: Option<Capture>,
+    /// Where instant replays go, when they are on.
+    pub replay_folder: Option<std::path::PathBuf>,
     /// Give up on an unanswered pairing after this long.
     pub pair_timeout: Duration,
     /// `--via`: one address, or one local interface.
     pub via: Option<String>,
     pub quiet: bool,
+}
+
+/// What `xv shot` and `xv record` save.
+#[derive(Debug, Clone)]
+pub enum Capture {
+    Shot(std::path::PathBuf),
+    Record {
+        file: std::path::PathBuf,
+        length: Option<Duration>,
+        audio: bool,
+    },
+}
+
+/// "xv" in the videos folder, or in the home folder without one.
+fn default_replay_folder() -> Option<std::path::PathBuf> {
+    let user = directories::UserDirs::new()?;
+    Some(user.video_dir().unwrap_or(user.home_dir()).join("xv"))
 }
 
 impl Options {
@@ -87,6 +114,7 @@ impl Options {
         Self {
             mode: profile.mode,
             vsync: flags.vsync,
+            scaling: flags.scaling.or(defaults.scaling).unwrap_or_default(),
             immediate: defaults.immediate.unwrap_or(false),
             gamepads: defaults.gamepads.unwrap_or(false),
             menu_buttons: defaults.menu_buttons,
@@ -95,6 +123,7 @@ impl Options {
             keymap: defaults.keymap,
             clipboard: !flags.no_clipboard && defaults.clipboard.unwrap_or(true),
             clipboard_background: defaults.clipboard_background.unwrap_or(false),
+            hooks: defaults.hooks.clone(),
             audio_buffer_ms: defaults
                 .audio_buffer_ms
                 .unwrap_or(xv_viewer::audio::DEFAULT_BUFFER_MS),
@@ -130,8 +159,17 @@ impl Options {
             display_scale: None,
             app: None,
             view_only: flags.view_only || defaults.view_only.unwrap_or(false),
+            invited: flags.invited,
             audio: !flags.no_audio && defaults.audio.unwrap_or(true),
             audio_device: flags.audio_device.clone().or(defaults.audio_device),
+            mic: ((flags.mic || defaults.mic.unwrap_or(false))
+                && !flags.view_only
+                && !defaults.view_only.unwrap_or(false))
+            .then_some(if flags.mic_tone {
+                xv_viewer::microphone::Source::Tone
+            } else {
+                xv_viewer::microphone::Source::DefaultInput
+            }),
             fullscreen: flags.fullscreen || defaults.fullscreen.unwrap_or(false),
             frames: flags.frames,
             duration: flags.duration.map(Duration::from_secs_f64),
@@ -140,6 +178,10 @@ impl Options {
             software_decode: flags.software_decode,
             kms: flags.kms,
             headless: flags.headless,
+            capture: None,
+            replay_folder: (flags.instant_replay || defaults.instant_replay.unwrap_or(false))
+                .then(|| defaults.replay_folder.or_else(default_replay_folder))
+                .flatten(),
             pair_timeout: Duration::from_secs(flags.pair_timeout.unwrap_or(60)),
             via: flags.via.clone(),
             quiet,
@@ -247,9 +289,17 @@ fn caps(opts: &Options) -> ClientCaps {
         max_width,
         max_height,
         max_fps: opts.fps.unwrap_or(120).max(120),
-        cursor_metadata: false,
+        cursor_metadata: draws_pointer(opts),
         audio_channels: if opts.audio { 8 } else { 0 },
     }
+}
+
+/// Whether the viewer draws the host's pointer itself, which tells it when a game takes the mouse
+/// (P2.2). A replay then lacks the pointer, so an ordinary desktop window leaves it in the
+/// picture. Someone who watches says yes, or could not join a player's stream.
+fn draws_pointer(opts: &Options) -> bool {
+    let window = !opts.headless && !opts.kms && !opts.match_displays && opts.capture.is_none();
+    window && (opts.mode == crate::config::Mode::Play || opts.fullscreen || opts.view_only)
 }
 
 pub fn parse_codec(text: &str) -> Result<Codec> {
@@ -373,7 +423,7 @@ pub fn parse_bitrate(text: &str) -> Result<u32> {
     }
 }
 
-fn codec_name(codec: Codec) -> &'static str {
+pub(crate) fn codec_name(codec: Codec) -> &'static str {
     match codec {
         Codec::H264 => "H.264",
         Codec::H264444 => "H.264 4:4:4",
@@ -693,7 +743,8 @@ pub fn view(
         curtain: opts.curtain,
         view_only: opts.view_only,
         quiet: opts.quiet,
-        reconnect: ticket.is_none(),
+        // A recording ends with its connection, so that it never hides a gap.
+        reconnect: ticket.is_none() && opts.capture.is_none(),
     };
     let (mut request, profile) =
         negotiate_request(&client, request, &viewer_caps, decoder_profiles)?;
@@ -723,13 +774,13 @@ pub fn view(
         Some(viewer) => show_kms(session, viewer, opts, &say),
         None => match window {
             Some(window) => show(session, window, opts, &say),
-            None => count(session, opts, &say),
+            None => headless(session, opts, &say),
         },
     };
     #[cfg(not(target_os = "linux"))]
     let result = match window {
         Some(window) => show(session, window, opts, &say),
-        None => count(session, opts, &say),
+        None => headless(session, opts, &say),
     };
     done.store(true, Ordering::Relaxed);
     if let Some(w) = watcher {
@@ -738,6 +789,7 @@ pub fn view(
     result
 }
 
+#[allow(clippy::large_enum_variant)] // One lives at a time.
 enum Dial {
     Native(Vec<route::Route>),
     Remote(crate::remote::Tunnel),
@@ -814,6 +866,7 @@ fn routes_to(
     Ok(Dial::Native(Vec::new()))
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn connect_input_only(
     paths: &Paths,
     config: &crate::config::Config,
@@ -877,6 +930,9 @@ pub(crate) fn connect_input_only(
     Ok((
         client,
         reconnect::Connection {
+            path: tunnel
+                .as_ref()
+                .map_or_else(|| target.address.clone(), crate::remote::Tunnel::path),
             address: target.address,
             tunnel,
         },
@@ -894,7 +950,11 @@ fn connect_to(
 ) -> Result<(Client, Welcome, reconnect::Connection)> {
     let connect_opts = ConnectOptions {
         host: target.address.clone(),
-        client_name: crate::this_computer(),
+        client_name: if opts.invited {
+            format!("{}{}", crate::this_computer(), crate::invites::MARK)
+        } else {
+            crate::this_computer()
+        },
         data_dir: viewer_dir.to_path_buf(),
         caps: caps(opts),
     };
@@ -919,13 +979,12 @@ fn connect_to(
     .map_err(|e| connect_error(e, target, &Hosts::load(viewer_dir)))?;
     if !welcome.paired {
         // Paired, or let in as a guest: either way the session goes on over this connection.
-        pair(
-            &client,
-            &welcome,
-            ticket.map(|t| t.pin.as_str()),
-            opts.pair_timeout,
-            say,
-        )?;
+        let known = match ticket {
+            Some(ticket) => Some((ticket.pin.clone(), Known::Ssh)),
+            None if opts.invited => Some((invitation_pin()?, Known::Invitation)),
+            None => None,
+        };
+        pair(&client, &welcome, known, opts.pair_timeout, say)?;
     }
     let mut hosts = Hosts::load(viewer_dir);
     match &route {
@@ -953,11 +1012,17 @@ fn connect_to(
     {
         tracing::debug!("routes.json: {e:#}");
     }
-    let (tunnel, description) = match route {
-        Dial::Native(_) => (None, String::new()),
+    let (tunnel, description, path) = match route {
+        Dial::Native(routes) => {
+            let path = routes.first().map_or_else(
+                || target.address.clone(),
+                |route| format!("{}, {}", target.address, route.describe()),
+            );
+            (None, String::new(), path)
+        }
         Dial::Remote(tunnel) => {
-            let description = format!(", {}", tunnel.path());
-            (Some(tunnel), description)
+            let path = tunnel.path();
+            (Some(tunnel), format!(", {path}"), path)
         }
     };
     say(format!(
@@ -970,6 +1035,7 @@ fn connect_to(
         welcome,
         reconnect::Connection {
             address: target.address.clone(),
+            path,
             tunnel,
         },
     ))
@@ -980,17 +1046,36 @@ pub enum FileExchange {
     Receive(PathBuf),
 }
 
-/// Open a desktop session for the transfer without a viewer window or input.
-pub fn exchange_files(
+/// Prints how a transfer is going, every tenth of the way.
+pub(crate) fn transfer_progress<'a>(say: &'a dyn Fn(String)) -> impl Fn(u8, u64, u64) -> bool + 'a {
+    let last = std::cell::Cell::new(None);
+    move |phase: u8, done: u64, total: u64| {
+        if crate::signal::stopping() {
+            return false;
+        }
+        let step = done.saturating_mul(100).checked_div(total).unwrap_or(100);
+        let previous = last.get();
+        if previous.is_none_or(|(old_phase, old_step)| {
+            old_phase != phase || step >= old_step + 10 || (step == 100 && step != old_step)
+        }) {
+            last.set(Some((phase, step)));
+            if phase == xv_viewer::core::FILE_WAITING_FOR_HOST {
+                say("Waiting for the host to approve the destination.".into());
+            } else {
+                say(format!("{done}/{total} bytes"));
+            }
+        }
+        true
+    }
+}
+
+/// Runs `body` in a desktop session of its own, without a window or input, and ends the session.
+pub(crate) fn brief_session<T>(
     paths: &Paths,
     host: &str,
     opts: &Options,
-    exchange: FileExchange,
-) -> Result<()> {
-    use std::cell::Cell;
-    use streetlight_proto::transfer::{Direction, FILE_TRANSFER};
-    use xv_viewer::core::FILE_WAITING_FOR_HOST;
-
+    body: impl FnOnce(&Client, u64, &dyn Fn(String)) -> Result<T>,
+) -> Result<T> {
     let say = |text: String| {
         if !opts.quiet {
             eprintln!("{text}");
@@ -1008,15 +1093,7 @@ pub fn exchange_files(
         ..Options::default()
     };
     crate::signal::install();
-    let (client, welcome, connection) =
-        connect_to(&target, &viewer_dir, routes, &options, None, &say)?;
-    anyhow::ensure!(
-        welcome
-            .capabilities
-            .as_ref()
-            .is_some_and(|caps| caps.extensions.contains(&FILE_TRANSFER)),
-        "host does not support file transfer"
-    );
+    let (client, _, connection) = connect_to(&target, &viewer_dir, routes, &options, None, &say)?;
     client.set_local_input_enabled(false);
     let mut request = client.compatible_request(build_request(&options)?, &caps(&options));
     if connection.tunnel.is_some() {
@@ -1026,30 +1103,30 @@ pub fn exchange_files(
         .start(request, Counter::default())
         .map_err(start_error)?;
     let epoch = u64::from_le_bytes(info.token[..8].try_into().unwrap()).max(1);
-    let last = Cell::new(None);
-    let progress = |phase: u8, done: u64, total: u64| {
-        if crate::signal::stopping() {
-            return false;
-        }
-        let step = if total == 0 {
-            100
-        } else {
-            done.saturating_mul(100) / total
-        };
-        let previous = last.get();
-        if previous.is_none_or(|(old_phase, old_step)| {
-            old_phase != phase || step >= old_step + 10 || (step == 100 && step != old_step)
-        }) {
-            last.set(Some((phase, step)));
-            if phase == FILE_WAITING_FOR_HOST {
-                say("Waiting for the host to approve the destination.".into());
-            } else {
-                say(format!("{done}/{total} bytes"));
-            }
-        }
-        true
-    };
-    let result = (|| {
+    let result = body(&client, epoch, &say);
+    if result.is_ok() {
+        // Time for the host to note how the transfer ended before its session does (BL-311).
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    client.stop();
+    client.disconnect();
+    result
+}
+
+/// `xv send` and `xv recv`: the person at the host approves or offers each file.
+pub fn exchange_files(
+    paths: &Paths,
+    host: &str,
+    opts: &Options,
+    exchange: FileExchange,
+) -> Result<()> {
+    use streetlight_proto::transfer::Direction;
+
+    brief_session(paths, host, opts, |client, epoch, say| {
+        anyhow::ensure!(
+            client.supports_file_transfer(),
+            "host does not support file transfer"
+        );
         let direction = match &exchange {
             FileExchange::Send(_) => Direction::ToHost,
             FileExchange::Receive(_) => Direction::ToViewer,
@@ -1063,10 +1140,9 @@ pub fn exchange_files(
         match exchange {
             FileExchange::Send(sources) => {
                 for source in sources {
-                    last.set(None);
                     let source = std::path::absolute(source)?;
                     say(format!("Offering {}", source.display()));
-                    client.send_file_at(epoch, &source, &progress)?;
+                    client.send_file_at(epoch, &source, &transfer_progress(say))?;
                     say(format!("Sent {}", source.display()));
                 }
             }
@@ -1083,7 +1159,7 @@ pub fn exchange_files(
                     std::thread::sleep(Duration::from_millis(200));
                 };
                 say(format!("Receiving {:?}", offer.manifest.name));
-                client.receive_file_at(epoch, &offer, &directory, &progress)?;
+                client.receive_file_at(epoch, &offer, &directory, &transfer_progress(say))?;
                 say(format!(
                     "Saved to {}",
                     directory.join(&offer.manifest.name).display()
@@ -1091,10 +1167,7 @@ pub fn exchange_files(
             }
         }
         Ok(())
-    })();
-    client.stop();
-    client.disconnect();
-    result
+    })
 }
 
 pub fn list_apps(paths: &Paths, host: &str, opts: &Options, json: bool) -> Result<()> {
@@ -1338,12 +1411,14 @@ fn window_options(
             .map_err(|e| fail(Code::Usage, e.to_string()))?,
         other_presentation: opts.other_presentation,
         vsync: opts.vsync,
+        scaling: opts.scaling,
         tone_map: opts.tone_map,
         fit_to_stream: opts.resize_remote,
         frames: opts.frames,
         duration: opts.duration,
         stats_every: opts.stats_every,
         stats_json: opts.stats_json.clone(),
+        replay_folder: opts.replay_folder.clone(),
         quiet: opts.quiet,
         input_hold: hold,
     })
@@ -1381,7 +1456,7 @@ fn supervised<S: MediaSink, T>(
         request,
         profile,
         display,
-        plan,
+        mut plan,
         mut connection,
     } = session;
     let info = client
@@ -1407,23 +1482,67 @@ fn supervised<S: MediaSink, T>(
         mode(&client, opts),
         selection_reason(profile, info.color),
     ));
+    // A screenshot or a recording is not a session to report on.
+    let record = opts
+        .capture
+        .is_none()
+        .then(|| crate::sessions::Recorder::start(&plan, &info, &connection.path, opts));
+    let hooks = crate::hooks::Runner::new(opts.hooks.as_ref());
+    let mut about = crate::hooks::About {
+        host: plan.label.clone(),
+        device: crate::this_computer(),
+        fingerprint: plan.fingerprint.clone(),
+        address: connection.address.clone(),
+        reason: String::new(),
+    };
+    hooks.run(crate::hooks::Event::Connect, about.clone());
+    if !opts.view_only && client.permissions().is_some_and(|p| p.control) {
+        hooks.run(crate::hooks::Event::Control, about.clone());
+    }
     let link = Link::new(client, info, true);
+    link.set_path(connection.path.clone());
+    link.set_display(opts.display.clone().unwrap_or_else(|| "main".into()));
     link.set_play(opts.mode == crate::config::Mode::Play);
     link.set_frame_rate_prompt_available(!opts.headless);
     let done = Arc::new(AtomicBool::new(false));
     let supervisor = {
         let (link, done) = (link.clone(), done.clone());
         std::thread::spawn(move || {
-            reconnect::supervise(&link, &plan, &make_sink, &mut connection, &done);
+            reconnect::supervise(&link, &mut plan, &make_sink, &mut connection, &done);
             connection
         })
     };
+    let recorder = {
+        let (link, done) = (link.clone(), done.clone());
+        std::thread::spawn(move || record.map(|record| record.follow(&link, &done)))
+    };
+    let microphone = opts.mic.map(|source| {
+        link.set_microphone(true);
+        let (link, done) = (link.clone(), done.clone());
+        let (window, quiet) = (!opts.headless && !opts.kms, opts.quiet);
+        std::thread::spawn(move || {
+            let say = |text: String| match window {
+                true => link.notify(text),
+                false if !quiet => eprintln!("{text}"),
+                false => {}
+            };
+            xv_viewer::microphone::run(&link, source, &say, &done);
+        })
+    });
     let out = run(&link);
     done.store(true, Ordering::Relaxed);
+    if let Some(microphone) = microphone {
+        let _ = microphone.join();
+    }
+    let record = recorder.join();
     let _connection = supervisor.join().ok();
+    if let Ok(Some(record)) = record {
+        about.reason = record.finish(&link);
+    }
     let client = link.client();
     client.stop();
     client.disconnect();
+    hooks.run(crate::hooks::Event::Disconnect, about);
     Ok((out, link))
 }
 
@@ -1436,7 +1555,7 @@ fn show(
 ) -> Result<()> {
     let sinks = window.sinks();
     if !opts.quiet && !opts.view_only {
-        say("Ctrl+Alt+Shift: Q quit, F fullscreen, V view only, M mute, S stats".into());
+        say("Ctrl+Alt+Shift: Q quit, F fullscreen, V view only, M mute, S connection, T type the clipboard, I save a replay".into());
     }
     let (ended, link) = supervised(
         session,
@@ -1478,6 +1597,140 @@ fn show_kms(
     }
 }
 
+fn headless(session: Session, opts: &Options, say: &dyn Fn(String)) -> Result<()> {
+    match opts.capture.clone() {
+        None => count(session, opts, say),
+        Some(Capture::Shot(file)) => shoot(session, opts, say, &file),
+        Some(Capture::Record { file, length, .. }) => record(session, opts, say, file, length),
+    }
+}
+
+/// `xv shot` and `xv record`: a session that only watches.
+pub fn capture(
+    paths: &Paths,
+    config: &crate::config::Config,
+    host: &str,
+    source: crate::cli::SourceArgs,
+    what: Capture,
+    quiet: bool,
+) -> Result<()> {
+    let (Capture::Shot(file) | Capture::Record { file, .. }) = &what;
+    let png = file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    if matches!(what, Capture::Shot(_)) && !png {
+        return Err(fail(
+            Code::Usage,
+            format!("{} should end in .png", file.display()),
+        ));
+    }
+    xv_viewer::capture::check_target(file).map_err(|e| fail(Code::Usage, e.to_string()))?;
+    let flags = crate::cli::ViewArgs {
+        display: source.display,
+        size: source.size.or(Some((3840, 2160))),
+        codec: Some(source.codec),
+        via: source.via,
+        pair_timeout: source.pair_timeout,
+        view_only: true,
+        no_clipboard: true,
+        no_audio: !matches!(what, Capture::Record { audio: true, .. }),
+        headless: true,
+        ..Default::default()
+    };
+    let mut opts = Options::new(&flags, config, host, quiet);
+    opts.capture = Some(what);
+    opts.hooks = None;
+    opts.replay_folder = None;
+    run(paths, host, &opts)
+}
+
+/// Waits until `done`, a signal, or the end of the connection. Says why if it was the last.
+fn wait_until(link: &Link, mut done: impl FnMut() -> bool) -> Option<String> {
+    loop {
+        if done() || crate::signal::stopping() {
+            return None;
+        }
+        if let Some(reason) = link.ended() {
+            return Some(reason);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+const FIRST_PICTURE: Duration = Duration::from_secs(10);
+
+fn shoot(
+    session: Session,
+    opts: &Options,
+    say: &dyn Fn(String),
+    file: &std::path::Path,
+) -> Result<()> {
+    let shot = xv_viewer::capture::Shot::default();
+    let sinks = shot.sinks(!opts.software_decode);
+    let (lost, _) = supervised(session, opts, say, sinks, |link| {
+        let started = Instant::now();
+        wait_until(link, || shot.ready() || started.elapsed() >= FIRST_PICTURE)
+    })?;
+    if let Some(reason) = lost {
+        return Err(fail(Code::ConnectionLost, reason));
+    }
+    let (file, width, height) = shot.save(file)?;
+    say(format!("saved {} ({width}×{height})", file.display()));
+    Ok(())
+}
+
+fn record(
+    session: Session,
+    opts: &Options,
+    say: &dyn Fn(String),
+    file: std::path::PathBuf,
+    length: Option<Duration>,
+) -> Result<()> {
+    let recorder = xv_viewer::capture::Recorder::start(file)
+        .map_err(|e| fail(Code::Usage, format!("{e:#}")))?;
+    let (lost, link) = supervised(session, opts, say, recorder.sinks(), |link| {
+        let asked = Instant::now();
+        let mut started = None;
+        wait_until(link, || {
+            if started.is_none() && recorder.started() {
+                started = Some(Instant::now());
+                say(match length {
+                    Some(length) => {
+                        format!(
+                            "recording for {}",
+                            crate::sessions::length(length.as_secs_f64())
+                        )
+                    }
+                    None => "recording; press Ctrl+C to stop".into(),
+                });
+            }
+            recorder.failed()
+                || match started {
+                    Some(at) => length.is_some_and(|length| at.elapsed() >= length),
+                    None => asked.elapsed() >= FIRST_PICTURE,
+                }
+        })
+    })?;
+    // The client holds the last sink, and the writer ends with it.
+    drop(link);
+    let done = recorder.finish();
+    for file in &done.files {
+        say(format!("saved {}", file.display()));
+    }
+    if let Some(error) = done.error {
+        anyhow::bail!("the recording stopped after {:.0} s: {error}", done.seconds);
+    }
+    if let Some(reason) = lost {
+        return Err(fail(Code::ConnectionLost, reason));
+    }
+    anyhow::ensure!(!done.files.is_empty(), "no picture arrived");
+    say(format!(
+        "recorded {}",
+        crate::sessions::length(done.seconds)
+    ));
+    Ok(())
+}
+
 /// Counts what arrives, without a window or decoding (`--headless`).
 fn count(session: Session, opts: &Options, say: &dyn Fn(String)) -> Result<()> {
     let frames = Arc::new(AtomicU64::new(0));
@@ -1514,17 +1767,43 @@ fn count(session: Session, opts: &Options, say: &dyn Fn(String)) -> Result<()> {
     outcome
 }
 
+/// Where a PIN that this viewer did not make itself came from.
+enum Known {
+    Ssh,
+    Invitation,
+}
+
+/// Asked for rather than taken as an argument, which other users of this computer could see.
+fn invitation_pin() -> Result<String> {
+    eprint!("PIN from the invitation: ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let pin = line.trim();
+    if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(fail(Code::Usage, "an invitation's PIN has 4 digits"));
+    }
+    Ok(pin.into())
+}
+
 fn pair(
     client: &Client,
     welcome: &Welcome,
-    preset: Option<&str>,
+    preset: Option<(String, Known)>,
     timeout: Duration,
     say: &impl Fn(String),
 ) -> Result<()> {
+    let invited = matches!(preset, Some((_, Known::Invitation)));
     let pin = match preset {
-        Some(pin) => {
+        Some((pin, Known::Ssh)) => {
             say(format!("pairing with \"{}\" over ssh…", welcome.host_name));
-            pin.to_string()
+            pin
+        }
+        Some((pin, Known::Invitation)) => {
+            say(format!(
+                "using the invitation to \"{}\"…",
+                welcome.host_name
+            ));
+            pin
         }
         None => {
             let pin = xv_viewer::core::random_pin();
@@ -1557,10 +1836,21 @@ fn pair(
     let refused = |m: String| Err(fail(Code::PairingRefused, m));
     match outcome {
         Some(Ok(PairOutcome::Paired)) => {
-            say("paired".into());
+            say(if invited {
+                "let in as a guest"
+            } else {
+                "paired"
+            }
+            .into());
             Ok(())
         }
+        Some(Ok(PairOutcome::Refused)) if invited => {
+            refused("the invitation is not open; ask for a new one".into())
+        }
         Some(Ok(PairOutcome::Refused)) => refused("the server refused to pair".into()),
+        Some(Ok(PairOutcome::WrongPin)) if invited => {
+            refused("that is not the invitation's PIN".into())
+        }
         Some(Ok(PairOutcome::WrongPin)) => refused(format!(
             "the PIN typed on the server was not {pin}; not paired"
         )),

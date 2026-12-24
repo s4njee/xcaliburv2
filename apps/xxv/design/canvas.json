@@ -1,0 +1,196 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-24T02:20:00Z"
+ },
+ "title": "xxv screens",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Machines, list and details",
+   "radius": 10,
+   "expand": "fill"
+  },
+  "Tiles.dc.html": {
+   "x": 1360,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Machines as tiles, with the context menu",
+   "radius": 10,
+   "expand": "fill"
+  },
+  "AddMachine.dc.html": {
+   "x": 2720,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Add a machine",
+   "radius": 10,
+   "expand": "fill"
+  },
+  "Connecting.dc.html": {
+   "x": 4080,
+   "y": 0,
+   "w": 1280,
+   "h": 760,
+   "title": "Connecting, pairing and what can go wrong",
+   "radius": 10,
+   "expand": "fill"
+  },
+  "Session.dc.html": {
+   "x": 0,
+   "y": 1260,
+   "w": 1280,
+   "h": 800,
+   "title": "A session in its window",
+   "radius": 10,
+   "expand": "fill"
+  },
+  "SessionFullscreen.dc.html": {
+   "x": 1360,
+   "y": 1260,
+   "w": 1280,
+   "h": 800,
+   "title": "Fullscreen: the bar and the menu",
+   "radius": 10,
+   "expand": "fill"
+  },
+  "SessionReconnecting.dc.html": {
+   "x": 2720,
+   "y": 1260,
+   "w": 1280,
+   "h": 800,
+   "title": "Reconnecting",
+   "radius": 10,
+   "expand": "fill"
+  },
+  "Split.dc.html": {
+   "x": 4080,
+   "y": 1260,
+   "w": 1280,
+   "h": 800,
+   "title": "Sessions in tabs, two side by side",
+   "radius": 10,
+   "expand": "fill"
+  },
+  "Sharing.dc.html": {
+   "x": 0,
+   "y": 2520,
+   "w": 1280,
+   "h": 800,
+   "title": "Sharing this computer",
+   "radius": 10,
+   "expand": "fill"
+  },
+  "Transfers.dc.html": {
+   "x": 1360,
+   "y": 2520,
+   "w": 1280,
+   "h": 800,
+   "title": "Files going each way",
+   "radius": 10,
+   "expand": "fill"
+  },
+  "Games.dc.html": {
+   "x": 2720,
+   "y": 2520,
+   "w": 1280,
+   "h": 800,
+   "title": "Games",
+   "radius": 10,
+   "expand": "fill"
+  },
+  "Settings.dc.html": {
+   "x": 4080,
+   "y": 2520,
+   "w": 1280,
+   "h": 800,
+   "title": "Settings",
+   "radius": 10,
+   "expand": "fill"
+  },
+  "Tray.dc.html": {
+   "x": 5440,
+   "y": 2520,
+   "w": 640,
+   "h": 480,
+   "title": "The tray menu and a request to connect",
+   "radius": 10
+  },
+  "ThemeLight.dc.html": {
+   "x": 0,
+   "y": 3780,
+   "w": 1280,
+   "h": 800,
+   "title": "Machines in Light",
+   "radius": 10,
+   "expand": "fill"
+  },
+  "ThemeBlackbird.dc.html": {
+   "x": 1360,
+   "y": 3780,
+   "w": 1280,
+   "h": 800,
+   "title": "Machines in Blackbird, with xxv’s teal",
+   "radius": 10,
+   "expand": "fill"
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "Tiles.dc.html",
+  "AddMachine.dc.html",
+  "Connecting.dc.html",
+  "Session.dc.html",
+  "SessionFullscreen.dc.html",
+  "SessionReconnecting.dc.html",
+  "Split.dc.html",
+  "Sharing.dc.html",
+  "Transfers.dc.html",
+  "Games.dc.html",
+  "Settings.dc.html",
+  "Tray.dc.html",
+  "ThemeLight.dc.html",
+  "ThemeBlackbird.dc.html"
+ ],
+ "notes": {
+  "row0": {
+   "x": 0,
+   "y": -260,
+   "text": "Finding a machine",
+   "kind": "title1",
+   "maxW": 5360
+  },
+  "row1": {
+   "x": 0,
+   "y": 1000,
+   "text": "In a session",
+   "kind": "title1",
+   "maxW": 5360
+  },
+  "row2": {
+   "x": 0,
+   "y": 2260,
+   "text": "This computer, files, games and settings",
+   "kind": "title1",
+   "maxW": 6080
+  },
+  "row3": {
+   "x": 0,
+   "y": 3520,
+   "text": "Other themes",
+   "kind": "title1",
+   "maxW": 2640
+  }
+ },
+ "designSystems": []
+}

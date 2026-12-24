@@ -8,6 +8,7 @@ use streetlight_client_core::{FrameOrigin, VideoContext};
 const WINDOW_US: u64 = 10_000_000;
 const STALL_US: u64 = 50_000;
 
+#[derive(Clone, Copy)]
 pub(crate) struct FrameTimes {
     pub received: u64,
     pub decode_started: u64,
@@ -39,7 +40,7 @@ impl FrameTimes {
         ]
     }
 
-    fn gap_from(&self, last: &Self) -> Option<Gap> {
+    pub(crate) fn gap_from(&self, last: &Self) -> Option<Gap> {
         let duration = self.submitted.saturating_sub(last.submitted);
         if duration <= STALL_US {
             return None;
@@ -71,10 +72,10 @@ impl FrameTimes {
     }
 }
 
-struct Gap {
+pub(crate) struct Gap {
     ended: u64,
-    duration: u64,
-    reason: &'static str,
+    pub(crate) duration: u64,
+    pub(crate) reason: &'static str,
 }
 
 #[derive(Default)]
@@ -84,13 +85,18 @@ pub(crate) struct Timing {
 }
 
 impl Timing {
-    pub(crate) fn record(&mut self, times: FrameTimes) {
+    /// Keeps a frame's times. Returns why it was late, if it was for a reason seen from here.
+    pub(crate) fn record(&mut self, times: FrameTimes) -> Option<&'static str> {
+        let mut stall = None;
         if let Some(gap) = self.frames.back().and_then(|last| times.gap_from(last)) {
             tracing::debug!(
                 gap_ms = gap.duration as f64 / 1000.0,
                 cause = gap.reason,
                 "viewer frame gap"
             );
+            if !matches!(gap.reason, "unchanged_screen" | "upstream_unattributed") {
+                stall = Some(gap.reason);
+            }
             self.gaps.push_back(gap);
         }
         let cutoff = times.submitted.saturating_sub(WINDOW_US);
@@ -101,6 +107,7 @@ impl Timing {
             self.gaps.pop_front();
         }
         self.frames.push_back(times);
+        stall
     }
 
     pub(crate) fn gaps(&self, now_us: u64) -> Value {

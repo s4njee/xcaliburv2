@@ -8,6 +8,7 @@ use std::sync::Arc;
 use xc_core::archive::{Container, Format};
 use xc_core::archive_secret::{self, Secret, ZipEncryption};
 use xc_core::{Error, ErrorKind};
+use zeroize::Zeroizing;
 
 #[derive(clap::Args, Default)]
 pub(crate) struct Input {
@@ -53,6 +54,17 @@ pub fn reject_argv() {
         }
     }
 }
+/// A copy of the open descriptor `fd`.
+pub(crate) fn descriptor(fd: i32) -> xc_core::Result<File> {
+    // SAFETY: F_DUPFD_CLOEXEC duplicates the supplied descriptor or fails.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    // SAFETY: a successful duplication returned a newly owned fd.
+    Ok(unsafe { File::from_raw_fd(copy) })
+}
+
 impl Input {
     /// Whether a password file or descriptor was given.
     pub(crate) fn given(&self) -> bool {
@@ -68,30 +80,32 @@ impl Input {
                     "the archive and password cannot both use stdin",
                 ));
             }
-            // SAFETY: F_DUPFD_CLOEXEC duplicates the supplied descriptor or fails.
-            let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
-            if copy < 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-            // SAFETY: a successful duplication returned a newly owned fd.
-            Some(unsafe { File::from_raw_fd(copy) })
+            Some(descriptor(fd)?)
         } else {
             None
         };
         let Some(file) = file else {
             return Ok(None);
         };
-        let mut bytes = Vec::new();
-        use std::io::BufRead;
-        io::BufReader::new(file)
-            .take(4098)
-            .read_until(b'\n', &mut bytes)?;
+        archive_secret::no_core_dumps();
+        // Read a byte at a time into one buffer: growing it, or a reader's own buffer, would leave
+        // copies that nothing wipes.
+        let mut bytes = Vec::with_capacity(4098);
+        let mut byte = Zeroizing::new([0]);
+        let mut file = file.take(4098);
+        while file.read(&mut *byte)? == 1 {
+            bytes.push(byte[0]);
+            if byte[0] == b'\n' {
+                break;
+            }
+        }
         Ok(Some(Arc::new(Secret::from_input(bytes)?)))
     }
     pub fn create(
         &self,
         archive: &Path,
         encryption: Option<Encryption>,
+        weak_ok: bool,
         run: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let password = self.read(archive)?;
@@ -107,8 +121,22 @@ impl Input {
         let password = if let Some(password) = password {
             password
         } else {
-            prompt()?
+            let first = prompt_with("Password for the new archive: ")?;
+            if first != prompt_with("The same password again: ")? {
+                return Err(Error::invalid_request("the passwords differ").into());
+            }
+            first
         };
+        // A password that is not text can't be judged by its words.
+        if let Ok(text) = std::str::from_utf8(password.expose()) {
+            crate::strength::check(text, weak_ok)?;
+        }
+        if crate::config::get().encrypt_zip_note() {
+            crate::warnings::tip(
+                "names, sizes and dates in an encrypted ZIP stay readable without the password; \
+                 an archive named .tar.zst.age hides them",
+            );
+        }
         if matches!(encryption, Encryption::Zipcrypto) {
             crate::warnings::note(
                 crate::warnings::Kind::WeakEncryption,
@@ -217,7 +245,8 @@ pub(crate) fn prompt_with(label: &str) -> Result<Arc<Secret>> {
     let _echo = Echo(saved);
     write!(io::stderr().lock(), "{label}")?;
     io::stderr().flush()?;
-    let mut bytes = Vec::new();
+    archive_secret::no_core_dumps();
+    let mut bytes = Vec::with_capacity(4098);
     loop {
         xc_core::check_interrupt()?;
         let mut input = libc::pollfd {
