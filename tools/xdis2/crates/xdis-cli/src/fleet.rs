@@ -180,6 +180,10 @@ pub(crate) fn daemon(env: &Env, args: DaemonArgs) -> Result<i32> {
     Ok(exit::OK)
 }
 
+/// How long the coordinator may take to answer. It accepts clients between other work, which a
+/// slow disk can hold up for seconds.
+const ANSWER: Duration = Duration::from_secs(30);
+
 pub(crate) struct Client {
     output: UnixStream,
     input: BufReader<UnixStream>,
@@ -189,21 +193,23 @@ impl Client {
     pub(crate) fn connect(path: &std::path::Path) -> Result<Self> {
         let output =
             UnixStream::connect(path).with_context(|| format!("connect to {}", path.display()))?;
-        Self::hello(output)
+        Self::hello(output, ANSWER)
     }
 
-    fn hello(mut output: UnixStream) -> Result<Self> {
+    fn hello(mut output: UnixStream, within: Duration) -> Result<Self> {
         output.set_write_timeout(Some(Duration::from_secs(2)))?;
         let mut input = BufReader::new(output.try_clone()?);
-        input
-            .get_ref()
-            .set_read_timeout(Some(Duration::from_secs(3)))?;
+        input.get_ref().set_read_timeout(Some(within))?;
         xdis_wire::write(&mut output, &FleetRequest::Hello { version: VERSION })?;
-        ensure!(
-            matches!(
-                xdis_wire::read(&mut input)?,
-                Some(FleetReply::Hello { version: VERSION })
+        let answer = xdis_wire::read(&mut input).map_err(|error| match error.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => anyhow::anyhow!(
+                "the coordinator runs but did not answer within {} s",
+                within.as_secs()
             ),
+            _ => error.into(),
+        })?;
+        ensure!(
+            matches!(answer, Some(FleetReply::Hello { version: VERSION })),
             "the fleet coordinator did not accept protocol {VERSION}"
         );
         input.get_ref().set_read_timeout(None)?;
@@ -241,7 +247,7 @@ pub(crate) fn subscribe(
 fn ensure_coordinator(env: &Env, args: &RunArgs) -> Result<Client> {
     let path = env.socket();
     match UnixStream::connect(&path) {
-        Ok(stream) => return Client::hello(stream),
+        Ok(stream) => return Client::hello(stream, ANSWER),
         Err(error)
             if matches!(
                 error.kind(),
@@ -279,7 +285,7 @@ fn ensure_coordinator(env: &Env, args: &RunArgs) -> Result<Client> {
             std::thread::spawn(move || {
                 let _ = child.wait();
             });
-            return Client::hello(output);
+            return Client::hello(output, ANSWER);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -1009,6 +1015,26 @@ mod tests {
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn a_busy_coordinator_has_time_to_answer() {
+        let (here, there) = UnixStream::pair().unwrap();
+        let error = Client::hello(here, Duration::from_secs(1)).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "the coordinator runs but did not answer within 1 s"
+        );
+        drop(there);
+
+        let (here, mut there) = UnixStream::pair().unwrap();
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(4));
+            xdis_wire::write(&mut there, &FleetReply::Hello { version: VERSION }).unwrap();
+            there
+        });
+        assert!(Client::hello(here, ANSWER).is_ok());
+        late.join().unwrap();
     }
 
     #[test]
