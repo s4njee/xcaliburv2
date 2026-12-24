@@ -1527,7 +1527,7 @@ if __name__=='__main__':
     try:
         sys.exit(main())
     except (InterruptedError,KeyboardInterrupt):
-        sys.exit(130)
+        sys.exit(20)
     except Exception as e:
         print(f'xdis video: {e}',file=sys.stderr)
         sys.exit(1)

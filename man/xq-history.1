@@ -1,0 +1,56 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XQ-HISTORY 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xq\-history \- Search the jobs that left the queue (xq clean, or [history] keep in xq.toml)
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxq history\fR [\fB\-\-folder\fR] [\fB\-\-queue\-host\fR] [\fB\-\-state\fR] [\fB\-\-since\fR] [\fB\-n\fR|\fB\-\-number\fR] [\fB\-\-log\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIPATTERN\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Search the jobs that left the queue (xq clean, or [history] keep in xq.toml)
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-folder\fR \fI<FOLDER>\fR
+Only jobs that ran in this folder or below it
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
+.TP
+\fB\-\-state\fR \fI<STATES>\fR
+Only these states, separated by commas
+.TP
+\fB\-\-since\fR \fI<WHEN>\fR
+Only jobs that ended since then: 7d, yesterday
+.TP
+\fB\-n\fR, \fB\-\-number\fR \fI<N>\fR [default: 50]
+The most jobs to list
+.TP
+\fB\-\-log\fR \fI<ID>\fR
+Print the end of this job\*(Aqs output, as it was kept
+.TP
+\fB\-\-json\fR
+
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print less: errors only
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print more
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR [default: auto]
+Colour: auto, always or never
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIPATTERN\fR]
+Only commands and names with this in them
+.SH "SEE ALSO"
+.BR xq (1)

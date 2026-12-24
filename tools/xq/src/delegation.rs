@@ -6,9 +6,10 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use crate::ledger::{Delegation, Job, NewJob, State};
-use crate::logs::LogWriter;
+use crate::logs::{self, LogWriter};
 use crate::proto::{self, DelegationAction, Request, Response};
 use crate::queue::{Connection, Queue};
+use crate::spec::Spec;
 
 pub(crate) enum Event {
     Control(DelegationAction),
@@ -51,7 +52,18 @@ pub(crate) fn job_for_peer(job: &Job) -> NewJob {
         priority: job.priority,
         immediate: job.immediate,
         timeout_ms: job.timeout_ms,
-        spec: job.spec.clone(),
+        // When it may start was settled here; and ids mean other jobs there.
+        spec: Spec {
+            after: Vec::new(),
+            after_exit: Vec::new(),
+            when: Vec::new(),
+            window: None,
+            window_stop: false,
+            timer: None,
+            batch: None,
+            task: None,
+            ..job.spec.clone()
+        },
         ..NewJob::default()
     }
 }
@@ -73,7 +85,7 @@ pub(crate) fn run(
     remote: &Delegation,
     job: NewJob,
     path: std::path::PathBuf,
-    log_max: u64,
+    log_rules: logs::Rules,
     events: Receiver<Event>,
     notify: Sender<Event>,
 ) -> Result<Job, String> {
@@ -102,7 +114,7 @@ pub(crate) fn run(
         std::thread::Builder::new()
             .name(format!("xq-follow-{id}"))
             .spawn(move || {
-                let _ = notify.send(Event::End(follow(peer, id, &path, log_max)));
+                let _ = notify.send(Event::End(follow(peer, id, &path, &log_rules)));
             })
             .map_err(|error| format!("start remote log follower: {error}"))?;
 
@@ -162,7 +174,7 @@ fn control(
     }
 }
 
-fn follow(peer: String, id: i64, path: &Path, log_max: u64) -> Result<Box<Job>, String> {
+fn follow(peer: String, id: i64, path: &Path, rules: &logs::Rules) -> Result<Box<Job>, String> {
     let mut stream = Queue::Peer(peer)
         .connect()
         .map_err(|(message, _)| message)?;
@@ -176,7 +188,7 @@ fn follow(peer: String, id: i64, path: &Path, log_max: u64) -> Result<Box<Job>, 
     )
     .map_err(|error| error.to_string())?;
     let mut stream = BufReader::new(stream);
-    let mut log = LogWriter::open(path, log_max).map_err(|error| error.to_string())?;
+    let mut log = LogWriter::open(path, rules).map_err(|error| error.to_string())?;
     loop {
         match proto::receive_line(&mut stream).map_err(|error| error.to_string())? {
             Response::LogStart { .. } | Response::LogState { .. } => {}

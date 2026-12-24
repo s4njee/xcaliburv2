@@ -49,6 +49,7 @@ impl Env {
             .current_dir(self.path())
             .env("XDIS_CONFIG", self.config())
             .env("XDIS_DB", self.path().join("state/xdis.db"))
+            .env("XCAL_LEASES", self.path().join("leases.db"))
             .env("XDIS_TOOL_AVIFENC", self.tool())
             .env("XDIS_TOOL_AVIFDEC", self.tool())
             .env_remove("XDG_CONFIG_HOME")

@@ -9,20 +9,33 @@ publish = false
 
 [dependencies]
 clap = { workspace = true, features = ["derive"] }
+crossterm = { workspace = true, features = ["events"] }
 getrandom.workspace = true
+# Watched files (QD-4): .gitignore's rules, and the changes themselves.
+globset.workspace = true
+ignore.workspace = true
 libc.workspace = true
+notify.workspace = true
+ratatui = { workspace = true, features = ["crossterm_0_29", "layout-cache"] }
+regex.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+signal-hook.workspace = true
 toml = { workspace = true, features = ["default"] }
 x-config.workspace = true
-x-hosts.workspace = true
+x-hosts = { workspace = true, features = ["leases"] }
 x-term.workspace = true
 x-time.workspace = true
+zstd.workspace = true
 # The ledger's rules for xq's own database (plan.md XQ-1).
 xdis-ledger = { path = "../xdis/crates/xdis-ledger" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+notify = { workspace = true, features = ["macos_fsevent"] }
+
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
 x-docs.workspace = true
 

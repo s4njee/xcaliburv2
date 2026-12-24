@@ -132,7 +132,7 @@ fn memory() -> u64 {
 
 /// An integer the kernel gives by name, of 4 or 8 bytes.
 #[cfg(not(target_os = "linux"))]
-fn sysctl(name: &std::ffi::CStr) -> Option<u64> {
+pub(crate) fn sysctl(name: &std::ffi::CStr) -> Option<u64> {
     let mut value = [0u8; 8];
     let mut size = value.len();
     // SAFETY: writes at most `size` bytes into `value`.
