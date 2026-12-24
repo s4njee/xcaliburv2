@@ -4326,6 +4326,7 @@ dependencies = [
  "libc",
  "lz4_flex",
  "lzma-sys",
+ "memchr",
  "rayon",
  "ring",
  "rustix",

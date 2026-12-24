@@ -10,19 +10,21 @@
 //! name, so there is one for an encrypted archive too.
 
 use super::Facts;
+use super::complete::Parts;
 use super::framed::SeekTable;
 use super::source::Identity;
 use super::store::{NONE, Record, Store, kind};
 use crate::archive::Format;
 use crate::codec::Filter;
 use crate::error::{Context, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufWriter, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAGIC: &[u8; 8] = b"xcindex\0";
 /// Raised when the layout or interpretation of indexed records changes.
@@ -166,6 +168,20 @@ impl IndexCache {
     ) -> Option<(Format, Store, Facts)> {
         let file = fs::File::open(self.file_for(archive)).ok()?;
         let found = find(&file, archive, identity, names).ok().flatten()?;
+        used(&file);
+        Some(found)
+    }
+
+    /// How paths in `archive` go on after `typed`, from its cached index, as
+    /// [`super::next_parts`] says. Only the names are looked at, on several threads.
+    pub(crate) fn next_parts(
+        &self,
+        archive: &Path,
+        identity: &Identity,
+        typed: &[u8],
+    ) -> Option<(Format, BTreeSet<Vec<u8>>)> {
+        let file = fs::File::open(self.file_for(archive)).ok()?;
+        let found = next_parts(&file, archive, identity, typed).ok().flatten()?;
         used(&file);
         Some(found)
     }
@@ -471,6 +487,69 @@ fn find(
         found.records.push(record);
     }
     Ok(Some((format, found, facts)))
+}
+
+fn next_parts(
+    file: &fs::File,
+    archive: &Path,
+    identity: &Identity,
+    typed: &[u8],
+) -> io::Result<Option<(Format, BTreeSet<Vec<u8>>)>> {
+    let damaged = || io::Error::from(io::ErrorKind::InvalidData);
+    let size = file.metadata()?.len();
+    let mut input = io::BufReader::new(file);
+    let Some((format, _, count)) = head(&mut input, size, archive, identity)? else {
+        return Ok(None);
+    };
+    let records = input.stream_position()?;
+    let text = records + count * RECORD;
+    let mut length = [0; 8];
+    file.read_exact_at(&mut length, text)?;
+    let length = u64::from_le_bytes(length);
+    if (text + 8).checked_add(length).is_none_or(|end| end > size) {
+        return Err(damaged());
+    }
+    const TOGETHER: u64 = 1 << 12;
+    let next = AtomicU64::new(0);
+    let work = || -> io::Result<_> {
+        let mut parts = Parts::new(typed);
+        let mut found = vec![Record::default(); TOGETHER as usize];
+        let mut names = Vec::new();
+        loop {
+            let start = next.fetch_add(TOGETHER, Ordering::Relaxed);
+            if start >= count {
+                return Ok(parts.found);
+            }
+            let found = &mut found[..(count - start).min(TOGETHER) as usize];
+            file.read_exact_at(bytes_of(found), records + start * RECORD)?;
+            // Entries that are together have their names together.
+            let from = found.iter().map(|record| record.name).min().unwrap_or(0);
+            let to = (found.iter())
+                .map(|record| u64::from(record.name) + u64::from(record.name_len))
+                .max()
+                .unwrap_or(0);
+            if to > length {
+                return Err(damaged());
+            }
+            names.resize((to - u64::from(from)) as usize, 0);
+            file.read_exact_at(&mut names, text + 8 + u64::from(from))?;
+            for record in found {
+                let name = &names[(record.name - from) as usize..][..record.name_len as usize];
+                parts.add(name, record.kind == kind::DIRECTORY);
+            }
+        }
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(count.div_ceil(TOGETHER) as usize);
+    let mut all = BTreeSet::new();
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        for worker in workers {
+            all.append(&mut worker.join().expect("the search does not panic")?);
+        }
+        Ok(Some((format, all)))
+    })
 }
 
 fn get_u64(input: &mut impl Read) -> io::Result<u64> {

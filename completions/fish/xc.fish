@@ -1319,3 +1319,10 @@ complete -c xc -n "__fish_xc_using_subcommand help" -s v -l verbose -d 'Print pr
 complete -c xc -n "__fish_xc_using_subcommand help" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand help" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand help" -s h -l help -d 'Print help (see more with \'--help\')'
+# Paths in an archive (xc __complete).
+function __fish_xc_in_archive
+    set -l words (commandline -opc)
+    set -l word (commandline -ct | string unescape)
+    set -g __fish_xc_members (command xc __complete words $words[2..-1] "$word" 2>/dev/null)
+end
+complete -c xc -n __fish_xc_in_archive -f -a '$__fish_xc_members'

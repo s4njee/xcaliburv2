@@ -21,6 +21,7 @@
 //! cancellation, like any job.
 
 mod cache;
+mod complete;
 mod encoding;
 #[cfg(feature = "libarchive")]
 pub(crate) mod exact_names;
@@ -41,6 +42,7 @@ pub mod volumes;
 mod zip;
 
 pub use cache::{IndexCache, Testing};
+pub use complete::next_parts;
 pub use encoding::{Encoding, NameEncoding, with_name_encoding};
 pub(crate) use encoding::{tar_entry, tar_path};
 pub(crate) use framed::VerificationReader;

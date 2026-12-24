@@ -118,7 +118,9 @@ cargo build --release --locked -p xc-cli
 cargo install --path xc/crates/xc-cli --locked
 ```
 
-That installs both `xc` and `xct`. Man pages are in [`man/`](man).
+That installs both `xc` and `xct`. Man pages are in [`man/`](man), and completions for bash, zsh and fish
+in [`completions/`](../completions). Tab also completes the paths in an archive, once xc has listed or opened
+it: `xc cat backup.tar.zst pro<Tab>`.
 
 ### Linux bundle
 

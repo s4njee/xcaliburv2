@@ -14,6 +14,7 @@ mod age_args;
 mod backup;
 mod browser;
 mod cat;
+mod complete;
 mod config;
 mod config_view;
 mod diagnostics;
@@ -1038,6 +1039,10 @@ pub fn fuzz_signature(bytes: &[u8]) {
 
 /// `xc`: the whole program, as the `xc` binary and the `xcalibur` multicall binary run it.
 pub fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(status) = complete::run(&args) {
+        std::process::exit(status);
+    }
     extract::CONFINE.store(true, std::sync::atomic::Ordering::Relaxed);
     passwd::reject_argv();
     let _plugins = keys::plugin::allow();
@@ -2436,7 +2441,8 @@ mod docs {
     #[test]
     fn man_pages_and_completions_follow_the_cli() {
         use clap::CommandFactory;
-        x_docs::check(super::Cli::command(), include_str!("../../../man/xc.roff"));
+        let sections = include_str!("../../../man/xc.roff");
+        x_docs::check_with(super::Cli::command(), sections, super::complete::amend);
     }
 }
 

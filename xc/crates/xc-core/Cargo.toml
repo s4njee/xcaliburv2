@@ -34,6 +34,7 @@ flate2 = { workspace = true, features = ["zlib-rs"] }
 globset.workspace = true
 ignore.workspace = true
 libc.workspace = true
+memchr.workspace = true
 lz4_flex = { workspace = true, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 rayon.workspace = true
 ring.workspace = true

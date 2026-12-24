@@ -786,7 +786,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':archive -- Archive to update:_files' \
-'*::members -- Member names and globs to remove:_default' \
+'*:members -- Member names and globs to remove: _xc_members' \
 && ret=0
 ;;
 (mv)
@@ -816,8 +816,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':archive -- Archive to update:_files' \
-':from -- Member name or glob to move:_default' \
-':to -- New member path, or a directory ending in /:_files' \
+':from -- Member name or glob to move: _xc_members' \
+':to -- New member path, or a directory ending in /: _xc_members' \
 && ret=0
 ;;
 (grep)
@@ -950,7 +950,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--strict[Fail if the operation encounters any warnings]' \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 ':archive -- Archive to list. Use - to read a tar stream from stdin:_files' \
-'*::members -- List only these members, with everything below them. With --json or --jsonl, more archives:_files' \
+'*:members -- List only these members, with everything below them. With --json or --jsonl, more archives: _xc_members' \
 && ret=0
 ;;
 (l)
@@ -997,7 +997,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--strict[Fail if the operation encounters any warnings]' \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 ':archive -- Archive to list. Use - to read a tar stream from stdin:_files' \
-'*::members -- List only these members, with everything below them. With --json or --jsonl, more archives:_files' \
+'*:members -- List only these members, with everything below them. With --json or --jsonl, more archives: _xc_members' \
 && ret=0
 ;;
 (ls)
@@ -1044,7 +1044,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--strict[Fail if the operation encounters any warnings]' \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 ':archive -- Archive to list. Use - to read a tar stream from stdin:_files' \
-'*::members -- List only these members, with everything below them. With --json or --jsonl, more archives:_files' \
+'*:members -- List only these members, with everything below them. With --json or --jsonl, more archives: _xc_members' \
 && ret=0
 ;;
 (info)
@@ -1132,7 +1132,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':archive -- Archive file to read. This command needs a named file:_files' \
-'*::members -- Member names, exactly as xc list shows them:_files' \
+'*:members -- Member names, exactly as xc list shows them: _xc_members' \
 && ret=0
 ;;
 (view)
@@ -1160,7 +1160,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':archive -- Archive to read:_files' \
-':member -- Member name, exactly as xc list shows it:_files' \
+':member -- Member name, exactly as xc list shows it: _xc_members' \
 && ret=0
 ;;
 (browse)
@@ -1257,7 +1257,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':archive -- Archive to extract, or its HTTPS address. Use - to read a tar stream from stdin:_files' \
-'*::members -- Extract only these archive members or directory subtrees:_files' \
+'*:members -- Extract only these archive members or directory subtrees: _xc_members' \
 && ret=0
 ;;
 (x)
@@ -1330,7 +1330,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':archive -- Archive to extract, or its HTTPS address. Use - to read a tar stream from stdin:_files' \
-'*::members -- Extract only these archive members or directory subtrees:_files' \
+'*:members -- Extract only these archive members or directory subtrees: _xc_members' \
 && ret=0
 ;;
 (compress)
@@ -1442,7 +1442,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':archive -- Archive to test. Use - to read a tar stream from stdin:_files' \
-'*::members -- Verify only these archive members or directory subtrees:_files' \
+'*:members -- Verify only these archive members or directory subtrees: _xc_members' \
 && ret=0
 ;;
 (t)
@@ -1477,7 +1477,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':archive -- Archive to test. Use - to read a tar stream from stdin:_files' \
-'*::members -- Verify only these archive members or directory subtrees:_files' \
+'*:members -- Verify only these archive members or directory subtrees: _xc_members' \
 && ret=0
 ;;
 (worker)
@@ -1784,6 +1784,28 @@ _xc__subcmd__view_commands() {
 _xc__subcmd__worker_commands() {
     local commands; commands=()
     _describe -t commands 'xc worker commands' commands "$@"
+}
+
+# Paths in an archive (xc __complete).
+(( $+functions[_xc_members] )) ||
+_xc_members() {
+    local answer
+    answer="$(command xc __complete words "${(@Q)words[1,CURRENT-1]}" "${(Q)PREFIX}" 2>/dev/null)" || {
+        _files
+        return
+    }
+    local -a all folders files shown
+    all=(${(f)answer})
+    folders=(${(M)all:#*/})
+    files=(${all:#*/})
+    local ret=1
+    # Only the last part of each is shown.
+    shown=(${${folders%/}##*/})
+    shown=(${^shown}/)
+    (( $#folders )) && compadd -S '' -d shown -- $folders && ret=0
+    shown=(${files##*/})
+    (( $#files )) && compadd -d shown -- $files && ret=0
+    return ret
 }
 
 if [ "$funcstack[1]" = "_xc" ]; then
