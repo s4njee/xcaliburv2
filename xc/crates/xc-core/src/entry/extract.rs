@@ -631,6 +631,11 @@ impl Extractor {
         Ok(())
     }
 
+    /// Whether nothing appears in the destination before [`Self::complete`].
+    pub(crate) fn is_out_of_sight(&self) -> bool {
+        self.staged.is_some()
+    }
+
     /// Like [`Self::transactional`], for a destination that others may be extracting to. Where no
     /// journal can be kept, extract without one.
     pub(crate) fn undoable(root: &Path, overwrite: bool, strip: usize) -> Result<Self> {

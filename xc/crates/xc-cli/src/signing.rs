@@ -712,6 +712,74 @@ fn authenticate(
     }))
 }
 
+/// Whether these are the signatures of a manifest that `xc sign` makes.
+pub(crate) fn is_manifest_signature(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"XCMFSIG\0")
+}
+
+/// The key that must have made a plain minisign signature of the file `name`: the one that `by`
+/// names, or a pinned one with the signature's key number.
+pub(crate) fn minisign_key(
+    signature: &minisign::SignatureBox,
+    name: Option<&OsStr>,
+    by: Option<&Path>,
+) -> CoreResult<minisign::PublicKey> {
+    // Such a signature has no signed name to compare with a scope.
+    let pinned = |entry: trust::Entry| {
+        if entry.allows(name, None) {
+            Ok(entry.keys.ed25519)
+        } else {
+            Err(entry.out_of_scope(name, None, false))
+        }
+    };
+    let Some(by) = by else {
+        let number = signature.keynum();
+        let mut entries = trust::entries()?.into_iter();
+        return match entries.find(|entry| entry.keys.ed25519.keynum() == number) {
+            Some(entry) => pinned(entry),
+            None => {
+                let number = number.iter().rev().map(|byte| format!("{byte:02X}"));
+                Err(trust::unknown(format!(
+                    "minisign:{}",
+                    number.collect::<String>()
+                )))
+            }
+        };
+    };
+    if let Some(entry) = trust::named(by)? {
+        return pinned(entry);
+    }
+    if let Some(files) = crate::keys::lookup(by)? {
+        return Ok(files.public()?.ed25519);
+    }
+    let invalid =
+        || Error::invalid_request(format!("{} is not a minisign public key", by.display()));
+    if let Some(file) = regular(by)? {
+        let bytes = read_limited(file, KEY_LIMIT, by)?;
+        if [PUBLIC_COMMENT, EXTENDED_PUBLIC_COMMENT]
+            .iter()
+            .any(|comment| bytes.starts_with(comment.as_bytes()))
+        {
+            return Ok(PublicKeys::from_bundle(&bytes)?.ed25519);
+        }
+        return std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|text| minisign::PublicKeyBox::from_string(text).ok())
+            .and_then(|key| key.into_public_key().ok())
+            .ok_or_else(invalid);
+    }
+    // As projects print it on their download pages.
+    match by.to_str() {
+        Some(text) if text.starts_with("RW") => {
+            minisign::PublicKey::from_base64(text).map_err(|_| invalid())
+        }
+        _ => Err(Error::invalid_request(format!(
+            "no trusted signer, key or public key file is called {}",
+            by.display()
+        ))),
+    }
+}
+
 /// Return the exact authenticated bytes for subsequent archive or tree checks.
 /// When neither signature sidecar is present, preserve unsigned verification
 /// unless the caller supplied trusted keys and therefore requires signatures.

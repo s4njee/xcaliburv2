@@ -756,6 +756,10 @@ skip\t''
 keep-newer\t''
 rename\t''
 backup\t''"
+complete -c xc -n "__fish_xc_using_subcommand extract" -l expect -d 'Extract only if the archive has this digest: sha256:HEX, sha512:HEX or blake3:HEX' -r
+complete -c xc -n "__fish_xc_using_subcommand extract" -l sums -d 'Extract only if the archive matches its line in this file, such as SHA256SUMS' -r -F
+complete -c xc -n "__fish_xc_using_subcommand extract" -l sig -d 'Extract only if this signature of the archive is good: a .minisig, or the .manifest.sig of xc' -r -F
+complete -c xc -n "__fish_xc_using_subcommand extract" -l by -d 'Who must have signed: a trusted signer, a public key file or a minisign public key' -r -F
 complete -c xc -n "__fish_xc_using_subcommand extract" -l size-hint -d 'Expected number of archive bytes when reading a pipe' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l strip-components -d 'Drop this many leading path components from each member name' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l glob -d 'Match a glob against archive paths. May be repeated' -r
@@ -807,6 +811,10 @@ skip\t''
 keep-newer\t''
 rename\t''
 backup\t''"
+complete -c xc -n "__fish_xc_using_subcommand x" -l expect -d 'Extract only if the archive has this digest: sha256:HEX, sha512:HEX or blake3:HEX' -r
+complete -c xc -n "__fish_xc_using_subcommand x" -l sums -d 'Extract only if the archive matches its line in this file, such as SHA256SUMS' -r -F
+complete -c xc -n "__fish_xc_using_subcommand x" -l sig -d 'Extract only if this signature of the archive is good: a .minisig, or the .manifest.sig of xc' -r -F
+complete -c xc -n "__fish_xc_using_subcommand x" -l by -d 'Who must have signed: a trusted signer, a public key file or a minisign public key' -r -F
 complete -c xc -n "__fish_xc_using_subcommand x" -l size-hint -d 'Expected number of archive bytes when reading a pipe' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l strip-components -d 'Drop this many leading path components from each member name' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l glob -d 'Match a glob against archive paths. May be repeated' -r

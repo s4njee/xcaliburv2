@@ -18,6 +18,7 @@ mod dupes;
 mod edit;
 mod events;
 mod exit;
+mod expect;
 mod extract;
 mod help;
 mod info;
@@ -546,6 +547,8 @@ enum Action {
         /// Extract what can be read of a damaged archive, and name what is lost.
         #[arg(long, conflicts_with_all = ["dry_run", "re_root", "size_hint"])]
         salvage: bool,
+        #[command(flatten)]
+        expect: expect::Options,
         /// Skip digest checks against a detached or embedded manifest.
         #[arg(long)]
         no_verify: bool,
@@ -1463,6 +1466,7 @@ fn run(cli: Cli) -> Result<()> {
             skip_identical,
             keep_partial,
             salvage,
+            expect,
             no_verify,
             keep_mac_metadata,
             size_hint,
@@ -1482,14 +1486,23 @@ fn run(cli: Cli) -> Result<()> {
                 directory
             };
             let automatic = directory.is_none();
+            let mut archive = archive;
+            let check = expect.begin(
+                &mut archive,
+                &expect::Plan {
+                    held_back: !keep_partial && !salvage && !dry_run,
+                    destination: directory.as_deref(),
+                },
+            )?;
             let input = archive.clone();
             let _keys = age.install(&password, &input, !no_input)?;
-            return password.access(&input, !no_input, || {
+            let result = password.access(&input, !no_input, || {
                 let options = job::ExtractOptions {
                     skip_identical,
                     size_hint,
                     verify_manifest: !no_verify,
                     undo: (!keep_partial && !salvage).then(Default::default),
+                    before_publish: check.as_ref().map(expect::Check::hook),
                     ..Default::default()
                 };
                 let request = job::Extract {
@@ -1565,6 +1578,11 @@ fn run(cli: Cli) -> Result<()> {
                     extract::explain_refusals(error, request, automatic, keep_mac_metadata)
                 })
             });
+            return match (result, check) {
+                (Ok(()), Some(check)) => check.conclude(&input),
+                (Err(error), Some(check)) => Err(check.explain(&input, error)),
+                (result, None) => result,
+            };
         }
         Action::Compress {
             files,

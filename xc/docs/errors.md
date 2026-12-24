@@ -69,6 +69,7 @@ Every `xc` command uses these. They come from the error's kind, so a script can 
 | 7 | Stopped by a warning under `--strict` |
 | 8 | The signer is unknown |
 | 9 | The signer is outside its configured archive-name scope |
+| 10 | The signature given with `--sig` is missing or not good |
 | 130 | Interrupted |
 
 `xc grep` also returns 1, without a message, when nothing matched.

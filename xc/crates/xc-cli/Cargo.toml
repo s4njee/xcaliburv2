@@ -48,6 +48,7 @@ regex.workspace = true
 rpassword.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+blake3.workspace = true
 sha2.workspace = true
 slh-dsa = { workspace = true, features = ["zeroize"] }
 shlex.workspace = true
@@ -72,7 +73,6 @@ keyring = { version = "3.6.3", features = ["windows-native"] }
 
 [dev-dependencies]
 rustix = { workspace = true, features = ["process"] }
-blake3.workspace = true
 flate2.workspace = true
 hex.workspace = true
 jsonschema = { version = "0.60.2", default-features = false }

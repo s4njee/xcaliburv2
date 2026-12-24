@@ -167,8 +167,8 @@ Aim: check an archive from the web before unpacking it.
 
 | ID | Story | Done when | P | Size | Status | Detail |
 |---|---|---|---|---|---|---|
-| DD5.1 | Refuse an archive that does not match its published digest. | `--expect sha256:…` and `--sums FILE` accept BLAKE3, SHA-256 and SHA-512 lines, hash while reading, and publish nothing before a match. | — | — | open | [daily driver DD5.1](../docs/legacy/xc/backlog-xc.md#dd5--downloads-i-can-trust), phase 5 · Needs EXT-3. |
-| DD5.2 | Check the signer before extracting. | `xc extract --sig FILE --by KEY`; a bad signature and a bad digest have different codes and messages. | — | — | open | [daily driver DD5.2](../docs/legacy/xc/backlog-xc.md#dd5--downloads-i-can-trust), phase 5 · `xc verify --key` checks signatures. `xc extract` checks digests only. |
+| DD5.1 | Refuse an archive that does not match its published digest. | `--expect sha256:…` and `--sums FILE` accept BLAKE3, SHA-256 and SHA-512 lines, hash while reading, and publish nothing before a match. | — | — | done 2026-12-23: `xc-cli/src/expect.rs`, for files and pipes, also with members, `--dry-run`, `--salvage` and raw streams ([how](docs/security.md#checking-a-download)) | [daily driver DD5.1](../docs/legacy/xc/backlog-xc.md#dd5--downloads-i-can-trust), phase 5 · Needs EXT-3. |
+| DD5.2 | Check the signer before extracting. | `xc extract --sig FILE --by KEY`; a bad signature and a bad digest have different codes and messages. | — | — | done 2026-12-23: `--sig` takes a minisign signature of the archive or the `.manifest.sig` of `xc sign`; status 10 for a missing or bad signature, 5 for a digest, 8 for an unknown signer. Left out: the old minisign kind (`-l`) | [daily driver DD5.2](../docs/legacy/xc/backlog-xc.md#dd5--downloads-i-can-trust), phase 5 · `xc verify --key` checks signatures. |
 | DD5.3 | Extract straight from a URL. | The download streams; DD5.1 and DD5.2 apply; nothing is kept on disk without `--keep`. | — | — | partial: `list` and `cat` read HTTPS ranges (FLOW-3). `extract` does not | [daily driver DD5.3](../docs/legacy/xc/backlog-xc.md#dd5--downloads-i-can-trust), phase 7 |
 
 ### Choosing what goes in and out

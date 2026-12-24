@@ -131,7 +131,13 @@ pub struct ExtractOptions<'a> {
     /// Undo everything when the extraction fails or is cancelled, and set this when that is done.
     /// It stays unset where the destination cannot hold an undo journal.
     pub undo: Option<Arc<AtomicBool>>,
+    pub before_publish: Option<BeforePublish>,
 }
+
+/// Called once, before anything is written where others can see it: with `true` when everything was
+/// extracted out of sight, and with `false` when extraction has yet to begin.
+#[doc(hidden)]
+pub type BeforePublish = Arc<dyn Fn(bool) -> Result<()> + Send + Sync>;
 
 #[doc(hidden)]
 #[derive(Default)]
@@ -1600,6 +1606,20 @@ fn restore_entries(
         // A planned job reports each entry that fails, so it can't learn of one later.
         extractor.publish_at_once(selection.undoable.then_some(destination))?;
     }
+    let before_publish = frontend
+        .as_mut()
+        .and_then(|options| options.before_publish.take());
+    if !extractor.is_out_of_sight()
+        && let Some(check) = &before_publish
+        && let Err(error) = check(false)
+    {
+        if extractor.rollback()?
+            && let Some(undone) = frontend.as_ref().and_then(|options| options.undo.as_ref())
+        {
+            undone.store(true, Ordering::Relaxed);
+        }
+        return Err(error);
+    }
     extractor.protect_archive(identity);
     let compare = frontend
         .as_ref()
@@ -1808,7 +1828,11 @@ fn restore_entries(
     if extractor.has_deferred_work() {
         progress.phase(Phase::FinishingExtraction);
     }
-    if let Err(error) = extractor.complete() {
+    let checked = match before_publish {
+        Some(check) if extractor.is_out_of_sight() => check(true),
+        _ => Ok(()),
+    };
+    if let Err(error) = checked.and_then(|()| extractor.complete()) {
         return Err(undo(&mut extractor, error, ledger));
     }
     if entries > 0 {

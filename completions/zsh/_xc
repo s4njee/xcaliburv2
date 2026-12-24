@@ -976,6 +976,10 @@ skip\:""
 keep-newer\:""
 rename\:""
 backup\:""))' \
+'--expect=[Extract only if the archive has this digest\: sha256\:HEX, sha512\:HEX or blake3\:HEX]:DIGEST:_default' \
+'--sums=[Extract only if the archive matches its line in this file, such as SHA256SUMS]:FILE:_files' \
+'--sig=[Extract only if this signature of the archive is good\: a .minisig, or the .manifest.sig of xc]:FILE:_files' \
+'--by=[Who must have signed\: a trusted signer, a public key file or a minisign public key]:KEY:_files' \
 '--size-hint=[Expected number of archive bytes when reading a pipe]:BYTES:_default' \
 '--strip-components=[Drop this many leading path components from each member name]:STRIP_COMPONENTS:_default' \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
@@ -1036,6 +1040,10 @@ skip\:""
 keep-newer\:""
 rename\:""
 backup\:""))' \
+'--expect=[Extract only if the archive has this digest\: sha256\:HEX, sha512\:HEX or blake3\:HEX]:DIGEST:_default' \
+'--sums=[Extract only if the archive matches its line in this file, such as SHA256SUMS]:FILE:_files' \
+'--sig=[Extract only if this signature of the archive is good\: a .minisig, or the .manifest.sig of xc]:FILE:_files' \
+'--by=[Who must have signed\: a trusted signer, a public key file or a minisign public key]:KEY:_files' \
 '--size-hint=[Expected number of archive bytes when reading a pipe]:BYTES:_default' \
 '--strip-components=[Drop this many leading path components from each member name]:STRIP_COMPONENTS:_default' \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \

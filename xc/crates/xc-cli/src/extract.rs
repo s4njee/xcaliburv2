@@ -84,6 +84,7 @@ pub fn run(
     let undo = options.undo.clone();
     let size_hint = options.size_hint;
     let skip_identical = options.skip_identical;
+    let before_publish = options.before_publish.clone();
     let archive = request.archive.clone();
     let named = archive != Path::new("-");
     if interactive(&archive, no_input) {
@@ -130,6 +131,7 @@ pub fn run(
                 // The tar reader rejected the stream before restoring any entry.
                 drop(display);
                 file.rewind()?;
+                check_before(before_publish.as_ref(), &archive)?;
                 return unpack_raw(&request, file, stream.0, false, mode, skip_identical);
             }
         }
@@ -214,6 +216,7 @@ pub fn run(
             }
             drop(planning);
             file.rewind()?;
+            check_before(before_publish.as_ref(), &archive)?;
             return unpack_raw(&request, file, stream.0, true, mode, skip_identical);
         }
     };
@@ -479,6 +482,7 @@ fn run_with_prompt<T>(
         size_hint: options.size_hint,
         verify_manifest: options.verify_manifest,
         undo: options.undo,
+        before_publish: options.before_publish,
         decision: (progress::verbose() >= 2)
             .then_some(&mut decision as &mut job::RestoreDecision<'_>),
         prompt: if request.conflicts == OnConflict::Ask {
@@ -636,6 +640,13 @@ fn spool(mut input: impl Read) -> Result<File> {
     xc_core::copy(&mut input, &mut file).context("copying archive stream to temporary storage")?;
     file.rewind()?;
     Ok(file)
+}
+
+fn check_before(check: Option<&job::BeforePublish>, archive: &Path) -> Result<()> {
+    match check {
+        Some(check) => check(false).map_err(|error| diagnostics::archive_error(archive, error)),
+        None => Ok(()),
+    }
 }
 
 fn verify_unchanged(file: &File, before: &fs::Metadata) -> Result<()> {

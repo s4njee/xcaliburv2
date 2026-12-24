@@ -32,6 +32,39 @@ the members you want.
 
 Device nodes, sockets and named pipes are not extracted. xc stops there with status 4.
 
+
+## Checking a download
+
+These options of `xc extract` refuse an archive that is not the one you were promised:
+
+| Option | The archive must |
+|---|---|
+| `--expect sha256:HEX` | have this digest; also `sha512:` and `blake3:` |
+| `--sums FILE` | match its line in a file by `sha256sum`, `sha512sum`, `b3sum`, or one of them with `--tag` |
+| `--sig FILE --by KEY` | have a good signature by this key |
+
+They can be combined, and all must hold. A digest that comes from the same page as the archive shows
+that the download is complete, not who made it; a signature shows that as well, if you got the key
+from somewhere else.
+
+The digest covers the whole file. It is worked out while the archive is extracted out of sight, so
+there is no second pass, and nothing appears in the destination before it matches. Where files
+can't be held back, because the destination is not empty or with `--keep-partial`, `--salvage` or
+`--dry-run`, the archive is checked first. A pipe is copied to a temporary file for that. If extraction
+fails, xc still finishes the check, so that a saved error page is reported as another file and not
+as a damaged archive.
+
+`--sums` looks for the archive's file name. A line for the same name in some folder counts if only
+one folder has it, and a file with a single digest needs no name. An unnamed digest of 64 digits may
+be SHA-256 or BLAKE3.
+
+`--sig` takes a `.minisig` of the archive by minisign (its default kind; the older one made with
+`minisign -l` is refused), or the `.manifest.sig` that `xc sign` makes, whose manifest must be next to
+it. `KEY` is a signer that `xc key trust` pinned, one of your keys, a public key file, or the
+`RW…` text of a minisign key. Without `--by`, any pinned signer will do.
+
+A wrong digest ends with status 5, a missing or bad signature with 10, and an unknown signer with 8.
+
 ## How it is enforced
 
 - **Names are checked, and then not trusted.** xc opens the destination once and reaches every file

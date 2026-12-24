@@ -1951,6 +1951,14 @@ Options:
           After an error or Ctrl-C, keep what was extracted instead of undoing it
       --salvage
           Extract what can be read of a damaged archive, and name what is lost
+      --expect <DIGEST>
+          Extract only if the archive has this digest: sha256:HEX, sha512:HEX or blake3:HEX
+      --sums <FILE>
+          Extract only if the archive matches its line in this file, such as SHA256SUMS
+      --sig <FILE>
+          Extract only if this signature of the archive is good: a .minisig, or the .manifest.sig of xc
+      --by <KEY>
+          Who must have signed: a trusted signer, a public key file or a minisign public key
       --no-verify
           Skip digest checks against a detached or embedded manifest
       --keep-mac-metadata
@@ -2079,6 +2087,20 @@ Options:
       --salvage
           Extract what can be read of a damaged archive, and name what is lost
 
+      --expect <DIGEST>
+          Extract only if the archive has this digest: sha256:HEX, sha512:HEX or blake3:HEX
+
+      --sums <FILE>
+          Extract only if the archive matches its line in this file, such as SHA256SUMS
+
+      --sig <FILE>
+          Extract only if this signature of the archive is good: a .minisig, or the .manifest.sig of xc
+
+      --by <KEY>
+          Who must have signed: a trusted signer, a public key file or a minisign public key.
+
+          Without it, any signer that `xc key trust` pinned will do.
+
       --no-verify
           Skip digest checks against a detached or embedded manifest
 
@@ -2157,7 +2179,7 @@ Options:
 Examples:
   xc extract backup.tar.zst -C restored/
   xc extract backup.tar.gz --here --skip-existing --dry-run
-  xc extract backup.tar.gz --strip-components 1 -C contents/
+  xc extract backup.tar.gz --strip-components 1 --sums backup.tar.gz.sha256 -C contents/
   xc extract backup.tar.zst project/src --glob '**/*.md' -C selected/
 
 See also: man xc.

@@ -65,12 +65,17 @@ New options for `xc create`:
 
 New elsewhere:
 
+- **Checked downloads.** `xc extract` can check the archive first. `--expect sha256:…` (or `sha512:`, `blake3:`) and
+  `--sums SHA256SUMS` refuse an archive with another digest, with status 5. `--sig FILE --by KEY`
+  refuses one without a good minisign or xc signature, with the new status 10. Pipes work too, and
+  nothing appears in the destination before the check
+  ([details](docs/security.md#checking-a-download)).
 - **`xc extract` is all or nothing.** After an error, Ctrl-C or a crash, the destination goes back to
   what it was, replaced files included. Use `--keep-partial` in scripts that count on partial results.
   Engine `Extract` jobs do the same unless they keep going.
 - Extracting many small files to an empty folder is three to four times as fast, with up to four
-  threads writing them, and faster than `tar -xf` ([measurements](docs/performance.md)). An empty destination is filled at the end, in one
-  step, unless `--keep-partial` is given.
+  threads writing them, and faster than `tar -xf` ([measurements](docs/performance.md)). An empty
+  destination is filled at the end, in one step, unless `--keep-partial` is given.
 - **`xc extract --salvage`** recovers what can be read of a damaged archive and names what is lost.
   Engines have the `Salvage` job.
 - The summary of `xc extract` says how many entries lost setuid, setgid or sticky bits, extended

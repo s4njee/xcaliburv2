@@ -99,7 +99,7 @@ pub const BROWSE_EXAMPLES: &str = examples!(
 pub const EXTRACT_EXAMPLES: &str = examples!(
     "xc extract backup.tar.zst -C restored/",
     "xc extract backup.tar.gz --here --skip-existing --dry-run",
-    "xc extract backup.tar.gz --strip-components 1 -C contents/",
+    "xc extract backup.tar.gz --strip-components 1 --sums backup.tar.gz.sha256 -C contents/",
     "xc extract backup.tar.zst project/src --glob '**/*.md' -C selected/",
 );
 pub const COMPRESS_EXAMPLES: &str = examples!(
