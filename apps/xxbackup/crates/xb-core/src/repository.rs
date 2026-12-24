@@ -9,7 +9,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use xb_format::snapshot::{Compression, Config, Encryption, Store, random_id};
+use xb_format::snapshot::{
+    Compression, Config, Encryption, ObjectLock, SPECIFICATION, SPECIFICATION_KEY, Store, random_id,
+};
 use xb_format::{RepositoryIdentity, SecretString};
 use xb_store::{Backend, Limited, LocalStore};
 
@@ -122,20 +124,43 @@ fn new_store(path: &Path) -> Result<Arc<dyn Backend>> {
 
 /// Create a repository in a new or empty directory, or at an unused address.
 /// With a password it is encrypted, and the password opens the wrapped key in
-/// `keys/`.
+/// `keys/`. `lock` makes storage refuse deletion for a time, if it can.
 pub fn create(
     path: &Path,
     compression: Compression,
     password: Option<&Secret>,
+    lock: Option<ObjectLock>,
 ) -> Result<Repository> {
     let store = new_store(path)?;
+    if let Some(lock) = lock {
+        let failed = |error| Error::io(error, "lock objects in", path);
+        store.lock_objects(lock).map_err(failed)?;
+        // A server without this can say so, or say nothing. The specification
+        // is there in any case, and nothing of the repository is yet.
+        store
+            .put_once(SPECIFICATION_KEY, &mut SPECIFICATION.as_bytes())
+            .and_then(|()| store.extend_lock(SPECIFICATION_KEY))
+            .and_then(|missing| {
+                if missing {
+                    Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "the server ignores the time it was given",
+                    ))
+                } else {
+                    Ok(())
+                }
+            })
+            .map_err(failed)?;
+    }
     let time = timestamp();
     let Some(password) = password else {
         let mut config = Config::plain(&time)?;
         config.compression = compression;
+        config.object_lock = lock;
         return Ok(Repository::init(store, config)?);
     };
-    let config = Config::encrypted(&time, compression)?;
+    let mut config = Config::encrypted(&time, compression)?;
+    config.object_lock = lock;
     let identity = RepositoryIdentity::generate();
     let wrapped = identity.wrap(&passphrase(password)?)?;
     store.put_once(
@@ -182,8 +207,19 @@ fn limited(path: &Path, limit_upload: Option<u64>) -> Result<(Arc<dyn Backend>, 
     if let Some(rate) = limit_upload {
         store = Arc::new(Limited::new(store, rate));
     }
-    let config = Config::read(&store).map_err(|error| missing(error, path))?;
+    let config = configured(&store, path)?;
     Ok((store, config))
+}
+
+/// Read the config, and lock objects from now on if it says so.
+fn configured(store: &Arc<dyn Backend>, path: &Path) -> Result<Config> {
+    let config = Config::read(store).map_err(|error| missing(error, path))?;
+    if let Some(lock) = config.object_lock {
+        store
+            .lock_objects(lock)
+            .map_err(|error| Error::io(error, "lock objects in", path))?;
+    }
+    Ok(config)
 }
 
 /// Open the repository at `path`. `passwords` is asked only if it is encrypted.
@@ -234,7 +270,7 @@ pub fn unlock(path: &Path, all: bool) -> Result<Vec<crate::lock::Holder>> {
 /// The storage of a repository and its ID, for work that needs no password.
 pub(crate) fn storage(path: &Path) -> Result<(Arc<dyn Backend>, String)> {
     let store = store(path)?;
-    let config = Config::read(&store).map_err(|error| missing(error, path))?;
+    let config = configured(&store, path)?;
     Ok((store, config.repo_id))
 }
 

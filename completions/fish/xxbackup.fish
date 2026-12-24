@@ -179,6 +179,9 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l compression -
 zstd\t'Always compress'
 off\t''"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l recovery-kit -d 'Write a page to print, with the key and what to do with it, to the new FILE (HTML)' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l object-lock -d 'Make S3 refuse to delete what a restore needs. The bucket must have Object Lock' -r -f -a "governance\t'People with a special permission can still delete'
+compliance\t'Nobody can delete, not even the owner of the account'"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l retain -d 'For how many days after an upload, or after the last `prune` for what is still in use (30d)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX or sftp://USER@HOST/PATH [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l password-command -d 'Read the password from COMMAND\'s stdout' -r

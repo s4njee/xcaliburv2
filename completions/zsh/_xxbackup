@@ -238,6 +238,9 @@ off\:"Anyone who can read the repository can read the backups"))' \
 zstd\:"Always compress"
 off\:""))' \
 '--recovery-kit=[Write a page to print, with the key and what to do with it, to the new FILE (HTML)]:FILE:_files' \
+'--object-lock=[Make S3 refuse to delete what a restore needs. The bucket must have Object Lock]:MODE:((governance\:"People with a special permission can still delete"
+compliance\:"Nobody can delete, not even the owner of the account"))' \
+'--retain=[For how many days after an upload, or after the last \`prune\` for what is still in use (30d)]:DAYS:_default' \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \

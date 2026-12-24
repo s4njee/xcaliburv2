@@ -1,13 +1,14 @@
 //! Object storage over the network, through OpenDAL.
 
+use crate::object_lock::{self, Credentials, Locking};
 use crate::window::{CountAndHash, Window, holds, read_chunk};
-use crate::{Backend, Capabilities, Object, ObjectStat, Store, key};
+use crate::{Backend, Capabilities, Object, ObjectLock, ObjectStat, Store, key};
 use opendal::layers::{RetryEvent, RetryLayer, TimeoutLayer};
-use opendal::{Buffer, Operator, services};
+use opendal::{Buffer, HttpTransporter, OperationContext, Operator, services};
 use std::io::{self, ErrorKind, Read};
 use std::ops::Range;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 use tokio::runtime::Runtime;
 use url::Url;
@@ -27,6 +28,15 @@ pub struct RemoteStore {
     operator: Operator,
     retry: RetryLayer,
     runtime: Arc<Runtime>,
+    /// For objects that storage has to keep.
+    locked: Option<Locked>,
+}
+
+struct Locked {
+    /// Without the retry layer. It adds a date once `lock` is set.
+    operator: Operator,
+    credentials: Credentials,
+    lock: Arc<OnceLock<ObjectLock>>,
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -112,6 +122,10 @@ fn s3(address: &str) -> io::Result<services::S3> {
     })
 }
 
+fn timeout() -> TimeoutLayer {
+    TimeoutLayer::new().with_io_timeout(CHUNK_TIMEOUT)
+}
+
 impl RemoteStore {
     /// Whether an address names remote storage. Everything else is a path.
     pub fn is_address(address: &str) -> bool {
@@ -125,7 +139,27 @@ impl RemoteStore {
             return Err(invalid("the address does not start with s3://"));
         }
         opendal::install_default();
-        Self::with_operator(Operator::new(s3(address)?).map_err(failed)?)
+        let mut store = Self::with_operator(Operator::new(s3(address)?).map_err(failed)?)?;
+        let credentials = Credentials::new();
+        let lock = Arc::default();
+        let locking = Locking {
+            credentials: credentials.clone(),
+            lock: Arc::clone(&lock),
+        };
+        let operator = Operator::new(
+            s3(address)?
+                .credential_provider(credentials.clone())
+                // S3 locks nothing that came without a checksum.
+                .checksum_algorithm("crc32c"),
+        )
+        .map_err(failed)?
+        .with_context(OperationContext::new().with_http_transport(HttpTransporter::new(locking)));
+        store.locked = Some(Locked {
+            operator: operator.layer(timeout()),
+            credentials,
+            lock,
+        });
+        Ok(store)
     }
 
     /// Use another OpenDAL service. It needs `write_with_if_not_exists`.
@@ -144,12 +178,13 @@ impl RemoteStore {
             .enable_all()
             .build()?;
         Ok(Self {
-            operator: operator.layer(TimeoutLayer::new().with_io_timeout(CHUNK_TIMEOUT)),
+            operator: operator.layer(timeout()),
             retry: RetryLayer::new()
                 .with_jitter()
                 .with_max_times(RETRIES)
                 .with_max_delay(Duration::from_secs(30)),
             runtime: Arc::new(runtime),
+            locked: None,
         })
     }
 
@@ -162,6 +197,41 @@ impl RemoteStore {
 
     fn operator(&self) -> Operator {
         self.operator.clone().layer(self.retry.clone())
+    }
+
+    /// The versions of an object that storage has, also of a hidden one.
+    pub fn versions(&self, name: &str) -> io::Result<Vec<String>> {
+        key::check(name)?;
+        let operator = self.operator();
+        let entries = self
+            .runtime
+            .block_on(async { operator.list_with(name).versions(true).await })
+            .map_err(failed)?;
+        Ok(entries
+            .iter()
+            .filter(|entry| entry.path() == name)
+            .filter_map(|entry| entry.metadata().version().map(str::to_owned))
+            .collect())
+    }
+
+    pub fn read_version(&self, name: &str, version: &str) -> io::Result<Vec<u8>> {
+        key::check(name)?;
+        let operator = self.operator();
+        let read = async { operator.read_with(name).version(version).await };
+        Ok(self.runtime.block_on(read).map_err(failed)?.to_vec())
+    }
+
+    pub fn delete_version(&self, name: &str, version: &str) -> io::Result<()> {
+        key::check(name)?;
+        let operator = self.operator();
+        let delete = async { operator.delete_with(name).version(version).await };
+        self.runtime.block_on(delete).map_err(failed)
+    }
+
+    /// What locks objects, if this repository does.
+    fn locked(&self) -> Option<(&Locked, ObjectLock)> {
+        let locked = self.locked.as_ref()?;
+        Some((locked, *locked.lock.get()?))
     }
 
     fn open_object(&self, name: &str) -> io::Result<Window> {
@@ -190,7 +260,11 @@ impl Store for RemoteStore {
             .retry
             .clone()
             .with_notify(move |_: RetryEvent<'_>| seen.store(true, Ordering::Relaxed));
-        let operator = self.operator.clone().layer(retry);
+        let operator = match self.locked() {
+            Some((locked, _)) if object_lock::applies(name) => &locked.operator,
+            _ => &self.operator,
+        };
+        let operator = operator.clone().layer(retry);
         let mut writer = self
             .runtime
             .block_on(async {
@@ -271,8 +345,8 @@ impl Backend for RemoteStore {
         Capabilities {
             atomic_create: true,
             range_read: true,
-            // STO-3 and STO-8 use these.
-            object_lock: false,
+            object_lock: self.locked.is_some(),
+            // STO-8 uses this.
             storage_classes: false,
         }
     }
@@ -300,10 +374,54 @@ impl Backend for RemoteStore {
 
     fn delete(&self, name: &str) -> io::Result<()> {
         // S3 does not say whether there was something to delete.
-        self.stat(name)?;
+        key::check(name)?;
+        let operator = self.operator();
+        let stat = self.runtime.block_on(operator.stat(name));
+        let metadata = stat.map_err(failed)?;
+        // Without the version S3 only hides an object that has versions, and
+        // so also one that is locked.
+        let version = metadata.version().filter(|_| self.locked().is_some());
         self.runtime
-            .block_on(self.operator().delete(name))
+            .block_on(async {
+                match version {
+                    Some(version) => operator.delete_with(name).version(version).await,
+                    None => operator.delete(name).await,
+                }
+            })
             .map_err(failed)
+    }
+
+    fn lock_objects(&self, lock: ObjectLock) -> io::Result<()> {
+        let Some(locked) = &self.locked else {
+            return Err(io::Error::new(
+                ErrorKind::Unsupported,
+                "this storage cannot lock objects",
+            ));
+        };
+        if *locked.lock.get_or_init(|| lock) == lock {
+            Ok(())
+        } else {
+            Err(invalid("the lock is set already"))
+        }
+    }
+
+    fn extend_lock(&self, name: &str) -> io::Result<bool> {
+        key::check(name)?;
+        let Some((locked, lock)) = self.locked().filter(|_| object_lock::applies(name)) else {
+            return Ok(false);
+        };
+        let operator = locked.operator.clone().layer(self.retry.clone());
+        self.runtime.block_on(async {
+            // Not every time, because it costs more than to ask.
+            let enough =
+                SystemTime::now() + Duration::from_secs(u64::from(lock.days) * 86400 / 4 * 3);
+            let until = object_lock::retained(&operator, name).await?;
+            if until.is_some_and(|until| SystemTime::from(until) >= enough) {
+                return Ok(false);
+            }
+            object_lock::extend(&operator, &locked.credentials, lock, name).await?;
+            Ok(true)
+        })
     }
 
     fn stat(&self, name: &str) -> io::Result<ObjectStat> {

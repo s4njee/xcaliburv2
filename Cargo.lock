@@ -14853,10 +14853,14 @@ version = "0.0.1"
 name = "xb-store"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "cap-std",
  "futures-util",
  "getrandom 0.3.4",
+ "http",
+ "jiff 0.2.46",
+ "md-5 0.10.6",
  "opendal",
  "russh-sftp",
  "rustix 1.1.6",

@@ -60,7 +60,7 @@ mkdir "$work/restic-tar"
 tar -xpf "$work/restic.tar" -C "$work/restic-tar"
 "$xxbackup" import-tar "$work/restic.tar" --host restic
 "$xxbackup" restore latest --host restic --target "$work/restic-out"
-same "$work/restic-tar" "$work/restic-out" restic
+same "$work/restic-tar/tree" "$work/restic-out/tree" restic
 
 "$xxbackup" check --read-data
 echo 'Imports passed.'

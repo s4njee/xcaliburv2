@@ -242,7 +242,7 @@ pending-deletes/D.json[.age]             immutable deletion candidates
 
 ### Configuration
 
-Example `config.json` for §10 (schema `config`). All fields are required.
+Example `config.json` for §10 (schema `config`). All fields shown are required.
 
 ```json
 {
@@ -266,6 +266,11 @@ split in logical file order, with only the last chunk allowed below min.
 The manifest defines the actual boundaries. Readers never rechunk to recover.
 Only data parts and sidecars follow the compression setting. Even in an
 uncompressed repository the manifest is always zstd.
+
+The optional field `"object_lock":{"mode":"governance","days":30}` (or
+`compliance`) says that writers store every object with this S3 Object Lock,
+except in `locks/` and `pending-deletes/` and checkpoints. A writer that
+cannot do so MUST NOT write. Readers need nothing for it.
 
 ## 3. Layers, keys and trust
 

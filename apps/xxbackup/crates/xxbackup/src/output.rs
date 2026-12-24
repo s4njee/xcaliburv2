@@ -410,7 +410,15 @@ fn pruned(report: &Report) -> String {
         count(report.deleted_parts, "part"),
         size(report.deleted_bytes)
     );
-    if let Some(until) = &report.waiting_until {
+    if report.deferred > 0 {
+        let _ = writeln!(
+            text,
+            "{} more, {}, and {} in all that storage does not let go yet. Run prune again later",
+            count(report.waiting_parts, "part"),
+            size(report.waiting_bytes),
+            count(report.deferred, "object"),
+        );
+    } else if let Some(until) = &report.waiting_until {
         let until = until.parse().map_or_else(
             |_| until.clone(),
             |time: jiff::Timestamp| {
@@ -432,6 +440,10 @@ fn pruned(report: &Report) -> String {
         count(report.parts, "part"),
         size(report.bytes)
     );
+    if report.extended > 0 {
+        let locked = count(report.extended, "object");
+        let _ = writeln!(text, "Extended the lock of {locked}");
+    }
     text
 }
 

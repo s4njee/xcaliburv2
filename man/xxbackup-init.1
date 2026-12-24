@@ -8,7 +8,7 @@ xxbackup\-init \- Create a repository
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup init\fR [\fB\-\-encryption\fR] [\fB\-\-compression\fR] [\fB\-\-recovery\-kit\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] 
+\fBxxbackup init\fR [\fB\-\-encryption\fR] [\fB\-\-compression\fR] [\fB\-\-recovery\-kit\fR] [\fB\-\-object\-lock\fR] [\fB\-\-retain\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -47,6 +47,22 @@ off
 .TP
 \fB\-\-recovery\-kit\fR \fI<FILE>\fR
 Write a page to print, with the key and what to do with it, to the new FILE (HTML)
+.TP
+\fB\-\-object\-lock\fR \fI<MODE>\fR
+Make S3 refuse to delete what a restore needs. The bucket must have Object Lock
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+governance: People with a special permission can still delete
+.IP \(bu 2
+compliance: Nobody can delete, not even the owner of the account
+.RE
+.TP
+\fB\-\-retain\fR \fI<DAYS>\fR
+For how many days after an upload, or after the last `prune` for what is still in use (30d)
 .TP
 \fB\-\-repo\fR \fI<REPO>\fR
 Repository: a directory, s3://BUCKET/PREFIX or sftp://USER@HOST/PATH [environment: XXB_REPO]

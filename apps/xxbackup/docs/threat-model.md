@@ -51,6 +51,7 @@ helps against that.
 | Objects are written once and never replaced. Only prune deletes data, after a grace period, alone, and it stops when in doubt. | RET-2, RET-8 | `doubt_stops_the_deletion` and `concurrent_backups_and_prunes_lose_nothing` in [prune](../crates/xb-core/tests/prune.rs) |
 | `forget` refuses to remove everything by accident. | RET-1 | `tags_and_groups` in [retention](../crates/xb-core/tests/retention.rs) |
 | The recovery kit opens the repository with stock tools when the password or xxbackup is gone. | SEC-2, FMT-6 | [doomsday](../scripts/doomsday.sh) |
+| With Object Lock, nobody deletes what a restore needs before its time, also with all credentials. | STO-3 | `locked_objects_stay_in_s3` in [backend](../crates/xb-store/tests/backend.rs), run by `scripts/test-s3.sh` |
 | Credentials that can add and not delete. | SEC-5 | planned |
 | Object lock, which keeps even the owner from deleting. | STO-3 | planned |
 
@@ -65,8 +66,15 @@ helps against that.
 
 ## What we do not protect
 
-- **Until SEC-5 and STO-3 are done, a compromised client can delete the repository** if its storage
-  credentials allow it. Use storage that keeps versions or snapshots of its own.
+- **A compromised client can delete the repository** if its storage credentials allow it, unless
+  the repository has locks. Credentials that only add wait for SEC-5.
+- **Locks protect versions, not the view.** With locks, someone with the credentials can still hide
+  objects behind delete markers or newer versions, and change the config for later backups.
+  Nothing is lost, but the old versions have to be brought back with the tools of the storage.
+  Governance locks also end for credentials with the permission to bypass them. The dates
+  come from the clock of the client.
+- **Locks run out.** Only `prune` extends them for old parts that new snapshots use. Run it more
+  often than the time you keep, from a computer that you trust.
 - **Rollback.** Storage can hide the newest snapshots or bring back old ones. A signature shows who
   made a snapshot, not that it is the latest. Compare with what `snapshots` listed before.
 - **Restore and signatures.** `restore` does not look at signatures yet. Run

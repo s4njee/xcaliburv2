@@ -1410,7 +1410,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__init)
-            opts="-q -v -h --encryption --compression --recovery-kit --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --encryption --compression --recovery-kit --object-lock --retain --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1437,6 +1437,14 @@ _xxbackup() {
                     if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
                         compopt -o filenames
                     fi
+                    return 0
+                    ;;
+                --object-lock)
+                    COMPREPLY=($(compgen -W "governance compliance" -- "${cur}"))
+                    return 0
+                    ;;
+                --retain)
+                    COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --repo)

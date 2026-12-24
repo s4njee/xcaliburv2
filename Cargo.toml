@@ -252,6 +252,7 @@ grep-searcher = { version = "0.1" }
 if-addrs = { version = "0.15" }
 ignore = { version = "0.4" }
 hex = { version = "0.4" }
+http = { version = "1.6" }
 image = { version = "0.25.10", default-features = false }
 imagesize = { version = "0.14" }
 insta = { version = "1", default-features = false }

@@ -12,7 +12,8 @@ pub use manifest::{
     VerificationAlias, Xattr,
 };
 pub use publication::{
-    NewPart, Object, RecordStore, References, Repository, SnapshotWriter, Store,
+    NewPart, Object, RecordStore, References, Repository, SPECIFICATION, SPECIFICATION_KEY,
+    SnapshotWriter, Store,
 };
 
 use crate::invalid;
@@ -193,6 +194,23 @@ impl Default for Chunking {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LockMode {
+    /// Someone with a special permission can end it.
+    Governance,
+    /// Nobody can end it.
+    Compliance,
+}
+
+/// How long storage has to refuse the deletion of an object.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectLock {
+    pub mode: LockMode,
+    pub days: u32,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -204,6 +222,8 @@ pub struct Config {
     pub chunking: Chunking,
     pub part_target_size: u64,
     id_hash: IdHash,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_lock: Option<ObjectLock>,
 }
 
 impl Config {
@@ -218,6 +238,7 @@ impl Config {
             chunking: Chunking::default(),
             part_target_size: 128 << 20,
             id_hash: IdHash::Blake3,
+            object_lock: None,
         })
     }
 
@@ -262,6 +283,7 @@ impl Config {
             || c.min > c.avg
             || c.avg > c.max
             || c.max > c.threshold
+            || self.object_lock.is_some_and(|lock| lock.days == 0)
             || (self.encryption == Encryption::Age) != (self.id_hash == IdHash::Blake3Keyed)
         {
             return Err(invalid("invalid or unsupported repository config"));

@@ -3,6 +3,7 @@
 mod key;
 mod limit;
 mod local;
+mod object_lock;
 mod remote;
 mod sftp;
 mod window;
@@ -11,7 +12,7 @@ pub use limit::Limited;
 pub use local::LocalStore;
 pub use remote::RemoteStore;
 pub use sftp::SftpStore;
-pub use xb_format::snapshot::{Object, Store};
+pub use xb_format::snapshot::{Object, ObjectLock, Store};
 
 use std::io::{self, ErrorKind, Read, SeekFrom};
 use std::ops::Range;
@@ -70,6 +71,21 @@ pub trait Backend: Store + Send + Sync {
 
     fn stat(&self, key: &str) -> io::Result<ObjectStat>;
 
+    /// From now on store what a restore needs so that nobody can delete it
+    /// for a time, and delete the only version of an object when prune does.
+    fn lock_objects(&self, _lock: ObjectLock) -> io::Result<()> {
+        Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "this storage cannot lock objects; S3 can",
+        ))
+    }
+
+    /// Lock an object for the full time again, if some of it is over.
+    /// Returns whether that was so.
+    fn extend_lock(&self, _key: &str) -> io::Result<bool> {
+        Ok(false)
+    }
+
     /// Remove what is no object: temporary files of writers that ended before
     /// the given time, and empty directories in `snapshots/`. Nobody else may
     /// write meanwhile. Returns the number of files.
@@ -96,6 +112,12 @@ impl<T: Backend + ?Sized> Backend for Arc<T> {
     }
     fn stat(&self, key: &str) -> io::Result<ObjectStat> {
         (**self).stat(key)
+    }
+    fn lock_objects(&self, lock: ObjectLock) -> io::Result<()> {
+        (**self).lock_objects(lock)
+    }
+    fn extend_lock(&self, key: &str) -> io::Result<bool> {
+        (**self).extend_lock(key)
     }
     fn clean(&self, before: SystemTime) -> io::Result<u64> {
         (**self).clean(before)

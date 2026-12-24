@@ -21,7 +21,7 @@ use crate::restore::RestoreOptions;
 use crate::snapshots::Filter;
 use serde::{Deserialize, Serialize};
 
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 

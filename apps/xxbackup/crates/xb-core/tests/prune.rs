@@ -39,6 +39,7 @@ struct Fragile {
     inner: LocalStore,
     left: AtomicUsize,
     protected: AtomicBool,
+    extended: Mutex<Vec<String>>,
 }
 
 impl Fragile {
@@ -87,6 +88,10 @@ impl Backend for Fragile {
     }
     fn stat(&self, key: &str) -> io::Result<ObjectStat> {
         self.inner.stat(key)
+    }
+    fn extend_lock(&self, key: &str) -> io::Result<bool> {
+        self.extended.lock().unwrap().push(key.to_owned());
+        Ok(true)
     }
     fn clean(&self, before: SystemTime) -> io::Result<u64> {
         self.inner.clean(before)
@@ -148,6 +153,7 @@ impl Place {
             inner: LocalStore::open(self.root.join("repo")).unwrap(),
             left: AtomicUsize::new(left),
             protected: AtomicBool::new(false),
+            extended: Mutex::default(),
         });
         (self.with(Arc::clone(&store) as _), store)
     }
@@ -601,6 +607,43 @@ fn doubt_stops_the_deletion() {
     assert_eq!(done.deferred, 0);
     assert!(done.deleted_parts > 0);
     contents(&repo);
+}
+
+#[test]
+fn locks_are_extended_for_what_is_in_use() {
+    let place = Place::new(false);
+    let only = place.source().join("only-once");
+    fs::create_dir(place.source()).unwrap();
+    fs::write(&only, noise(999, 40 << 20)).unwrap();
+    let mut all = days(&place, 1);
+    fs::remove_file(only).unwrap();
+    all.push(place.backup(2, None));
+    let repo = place.repo();
+    forget(&repo, &[&all[0]]);
+    let old = all[0].snapshot_id.as_str();
+    let config = place.root.join("repo/config.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    json["object_lock"] = serde_json::json!({"mode": "governance", "days": 30});
+    fs::write(&config, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let (locked, store) = place.fragile(usize::MAX);
+    store.protected.store(true, Ordering::SeqCst);
+    let report = run_prune(&locked, NOW).unwrap();
+    assert!(report.deferred > 0);
+    let mut extended = store.extended.lock().unwrap().clone();
+    assert_eq!(report.extended, extended.len() as u64);
+    extended.sort_unstable();
+    let used: HashSet<String> = all[1]
+        .parts
+        .iter()
+        .flat_map(|part| [part.tar_key().unwrap(), part.index_key().unwrap()])
+        .collect();
+    let (parts, rest): (Vec<_>, Vec<_>) = extended
+        .into_iter()
+        .partition(|key| key.starts_with("parts/"));
+    assert_eq!(parts.into_iter().collect::<HashSet<_>>(), used);
+    assert!(rest.contains(&"config.json".to_owned()));
+    assert!(!rest.iter().any(|key| key.contains(old)));
 }
 
 #[test]

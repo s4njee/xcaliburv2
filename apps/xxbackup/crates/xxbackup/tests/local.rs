@@ -1060,3 +1060,38 @@ fn a_snapshot_goes_out_for_tar_and_a_tar_comes_in() {
     fs::write(place.path("cut.tar"), &dumped.stdout[..5000]).unwrap();
     place.run(&["import-tar", "cut.tar"], 1);
 }
+
+/// `scripts/test-s3.sh` makes one bucket with Object Lock and one without.
+#[test]
+#[ignore = "needs an S3 server with Object Lock"]
+fn a_locked_repository_keeps_what_is_deleted() {
+    let place = Place::new();
+    let [locked, unlocked] = ["XXB_TEST_LOCKED", "XXB_TEST_UNLOCKED"]
+        .map(|name| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set")));
+    let run = |repo: &str, args: &[&str], code: i32| {
+        let out = place.cli().env("XXB_REPO", repo).args(args).output();
+        let out = out.unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let init = ["init", "--object-lock", "governance", "--retain", "30d"];
+    run(&unlocked, &init, 1);
+    run(&unlocked, &["snapshots"], 1);
+    run(&locked, &init, 0);
+    run(&locked, &["backup", "src"], 0);
+    fs::write(place.path("src/docs/new"), "new").unwrap();
+    run(&locked, &["backup", "src"], 0);
+    let prune = ["forget", "-l", "1", "--prune", "--grace", "0s"];
+    let shown = run(&locked, &prune, 0);
+    assert!(shown.contains("Deleted 0 snapshots and 0 parts"), "{shown}");
+    assert!(shown.contains("does not let go yet"), "{shown}");
+    // It stays that way, and nothing that is there breaks.
+    let shown = run(&locked, &["prune", "--grace", "0s"], 0);
+    assert!(shown.contains("does not let go yet"), "{shown}");
+    let listed = run(&locked, &["snapshots", "--json"], 0);
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    run(&locked, &["check", "--read-data"], 0);
+    run(&locked, &["restore", "latest", "--target", "out"], 0);
+    assert_eq!(files(&place.below("out", "src")), files(&place.path("src")));
+}

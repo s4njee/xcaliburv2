@@ -22,7 +22,9 @@ use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 use tempfile::{SpooledTempFile, spooled_tempfile};
 
-const SPEC: &str = include_str!("../../../../docs/format.md");
+/// The text of the format, which every repository contains.
+pub const SPECIFICATION: &str = include_str!("../../../../docs/format.md");
+pub const SPECIFICATION_KEY: &str = "XXBACKUP-FORMAT.md";
 const RECOVERY: &str = include_str!("../../../../docs/RECOVERY.md");
 const MAX_STORED_INDEX: u64 = MAX_INDEX + (MAX_INDEX >> 4);
 
@@ -116,10 +118,10 @@ impl<S: Store> Repository<S> {
             );
         put_reusable(
             store,
-            "XXBACKUP-FORMAT.md",
-            &mut SPEC.as_bytes(),
-            SPEC.len() as u64,
-            &blake3::hash(SPEC.as_bytes()).to_string(),
+            SPECIFICATION_KEY,
+            &mut SPECIFICATION.as_bytes(),
+            SPECIFICATION.len() as u64,
+            &blake3::hash(SPECIFICATION.as_bytes()).to_string(),
         )?;
         put_reusable(
             store,

@@ -30,7 +30,7 @@ use xb_core::snapshots::{self, Filter};
 use xb_core::stdin::Input;
 use xb_core::{ledger, lock, password, repository, signing};
 use xb_format::SecretString;
-use xb_format::snapshot::Compression;
+use xb_format::snapshot::{Compression, LockMode, ObjectLock};
 #[cfg(feature = "fuse")]
 use xb_fuse as _;
 use xc_core::cancel::{self, CancelToken};
@@ -185,7 +185,17 @@ fn init(args: &cli::Init, options: &Options) -> Result<ExitCode> {
             "a repository without encryption has no key for a recovery kit",
         ));
     }
-    let made = repository::create(&path, args.compression.into(), password.as_ref())?;
+    let lock = args
+        .object_lock
+        .zip(args.retain)
+        .map(|(mode, days)| ObjectLock {
+            mode: match mode {
+                cli::ObjectLock::Governance => LockMode::Governance,
+                cli::ObjectLock::Compliance => LockMode::Compliance,
+            },
+            days,
+        });
+    let made = repository::create(&path, args.compression.into(), password.as_ref(), lock)?;
     let config = made.config();
     if options.json {
         output::json(&serde_json::json!({
@@ -359,7 +369,12 @@ fn copy_out(args: &cli::Export, options: &Options) -> Result<ExitCode> {
             (cli::Encryption::Age, Some(source)) => Some(source.read()?),
             (cli::Encryption::Age, None) => Some(new_password()?),
         };
-        repository::create(destination, args.compression.into(), password.as_ref())?;
+        repository::create(
+            destination,
+            args.compression.into(),
+            password.as_ref(),
+            None,
+        )?;
         // Now with the limit for uploads.
         to_access.open(destination, &mut |_| {
             Ok(password

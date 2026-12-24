@@ -72,6 +72,20 @@ pub struct Init {
     /// Write a page to print, with the key and what to do with it, to the new FILE (HTML)
     #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub recovery_kit: Option<PathBuf>,
+    /// Make S3 refuse to delete what a restore needs. The bucket must have Object Lock
+    #[arg(long, value_name = "MODE", requires = "retain")]
+    pub object_lock: Option<ObjectLock>,
+    /// For how many days after an upload, or after the last `prune` for what is still in use (30d)
+    #[arg(long, value_name = "DAYS", requires = "object_lock", value_parser = days)]
+    pub retain: Option<u32>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ObjectLock {
+    /// People with a special permission can still delete
+    Governance,
+    /// Nobody can delete, not even the owner of the account
+    Compliance,
 }
 
 #[derive(Args)]
@@ -643,6 +657,14 @@ fn duration(text: &str) -> Result<Duration, String> {
     seconds
         .map(Duration::from_secs)
         .ok_or_else(|| "this is not a time such as 90s, 5m or 2h".into())
+}
+
+fn days(text: &str) -> Result<u32, String> {
+    // S3 takes no more than 100 years.
+    text.strip_suffix('d')
+        .and_then(|digits| digits.parse().ok())
+        .filter(|days| (1..=36_500).contains(days))
+        .ok_or_else(|| "this is not a number of days such as 30d".into())
 }
 
 fn size(text: &str) -> Result<u64, String> {

@@ -1539,6 +1539,18 @@ date; prune skips locked objects and records them in the deferred-delete ledger.
 **Done when:** a client with full credentials cannot delete or overwrite a locked part (tested
 on MinIO); prune completes correctly with deferred deletes.
 
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
+
+- The [layer for S3](crates/xb-store/src/object_lock.rs) adds the date to the request that
+  uploads an object and signs it again, because OpenDAL cannot ask for it. `init` fails if
+  the storage does not confirm the lock.
+- `prune` deletes exact versions, counts what is locked and tries again next time. It also
+  extends the locks of what snapshots still use once a quarter of the time is over.
+- `scripts/test-s3.sh` shows on Versity Gateway that full credentials can hide a locked part
+  and not delete it, and that backup, prune, check and restore work.
+- **Open:** a run on AWS, which needs an account, and compliance mode, which the tests do not
+  use. Bringing back hidden versions has no command of its own.
+
 **STO-4 — SFTP** · M2 · S · STO-1
 Via OpenDAL or `russh-sftp`, with known-hosts checking and ssh-agent.
 **Done when:** conformance suite passes against OpenSSH in CI.
@@ -2168,3 +2180,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | SEC-4: signing keys have no password, because backups run unattended. Prune leaves signed snapshots as they are: signing them again would vouch for what nobody verified. |
 | 2026-12-24 | SEC-2: `key remove` and `key passwd` delete wrapped keys, the one exception to deletion by prune only. They hold the exclusive lock and keep at least one key. |
 | 2026-12-24 | FMT-8: `export` always writes standalone snapshots and accepts `--standalone` as a word for it. The manifest gives a hard link the place of its primary, so one name alone can be restored. |
+| 2026-12-24 | STO-3: the config gets the optional `object_lock`, a change to the unreleased v1 draft. Leases, checkpoints and ledgers are not locked, because running commands delete them and no restore needs them. |

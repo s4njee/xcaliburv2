@@ -104,6 +104,9 @@ pub struct Report {
     pub rewritten_snapshots: u64,
     /// Objects that could not be deleted now.
     pub deferred: u64,
+    /// Objects whose lock was extended, because snapshots still need them.
+    #[serde(default, skip_serializing_if = "job::is_default")]
+    pub extended: u64,
 }
 
 /// Delete one object. `false` if it was gone.
@@ -190,6 +193,7 @@ pub fn prune(
     }
     if !dry_run {
         pruner.clean()?;
+        pruner.keep_locked()?;
     }
     let report = pruner.report;
     reporter.report(Event::Pruned(report.clone()))?;
@@ -568,8 +572,11 @@ impl Pruner<'_> {
             }
         }
         let dead: Vec<SnapshotId> = dying.into_iter().cloned().collect();
+        // With locks this is what should happen, and to many objects.
+        let expected = repo.config().object_lock.is_some();
         let messages: Vec<_> = deferred
             .iter()
+            .filter(|(_, error)| !expected || error.kind() != io::ErrorKind::PermissionDenied)
             .map(|(path, error)| format!("{path} stays for now: {error}"))
             .collect();
         for message in messages {
@@ -593,6 +600,31 @@ impl Pruner<'_> {
             snapshots: live,
             unfinished,
         })
+    }
+
+    /// Lock again what is still needed. New snapshots use old parts, whose
+    /// time would otherwise be over first.
+    fn keep_locked(&mut self) -> Result<()> {
+        let repo = self.repo;
+        if repo.config().object_lock.is_none() {
+            return Ok(());
+        }
+        let ledgers = Ledger::names(repo)?;
+        let mut waiting = HashSet::new();
+        for name in ledgers {
+            let ledger = Ledger::read(repo, &name)?;
+            waiting.extend(ledger.objects.into_iter().map(|object| object.path));
+        }
+        let mut keys = repo.store().list("")?;
+        keys.retain(|key| !waiting.contains(key));
+        for batch in keys.chunks(BATCH) {
+            self.reporter.cancelled()?;
+            self.lease.check()?;
+            for extended in parallel(batch, |key| repo.store().extend_lock(key)) {
+                self.report.extended += u64::from(extended?);
+            }
+        }
+        Ok(())
     }
 
     /// Remove records and files that ended leases and writers left.

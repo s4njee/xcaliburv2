@@ -288,6 +288,67 @@ fn s3_backend_conforms() {
     }
 }
 
+/// The same script makes a bucket with Object Lock.
+#[test]
+#[ignore = "needs an S3 server with Object Lock"]
+fn locked_objects_stay_in_s3() {
+    use xb_format::snapshot::{LockMode, ObjectLock};
+    let address = std::env::var("XXB_TEST_S3_LOCK").expect("XXB_TEST_S3_LOCK names the repository");
+    let open = |days| {
+        let backend = RemoteStore::open(&address).unwrap();
+        let mode = LockMode::Governance;
+        backend.lock_objects(ObjectLock { mode, days }).unwrap();
+        backend
+    };
+    let backend = open(4);
+    // One is sent whole, the other in chunks.
+    let large = vec![7; 9 << 20];
+    for (key, data) in [
+        ("parts/aa/1.tar", b"small".as_slice()),
+        ("keys/a.age", &large),
+    ] {
+        backend.put_once(key, &mut &*data).unwrap();
+        expect_error(backend.delete(key), ErrorKind::PermissionDenied);
+        expect_error(
+            backend.put_once(key, &mut b"other".as_slice()),
+            ErrorKind::AlreadyExists,
+        );
+        assert!(bytes(backend.get(key).unwrap()) == data);
+        // The time is new, and later most of it is over.
+        assert!(!backend.extend_lock(key).unwrap());
+        assert!(open(8).extend_lock(key).unwrap());
+        assert!(!open(8).extend_lock(key).unwrap());
+        expect_error(backend.delete(key), ErrorKind::PermissionDenied);
+    }
+    // Running commands remove their own records.
+    for key in [
+        "locks/a.json",
+        "pending-deletes/a.json",
+        "snapshots/a.1.checkpoint.zst",
+    ] {
+        backend.put_once(key, &mut b"{}".as_slice()).unwrap();
+        assert!(!backend.extend_lock(key).unwrap());
+        backend.delete(key).unwrap();
+        expect_error(backend.get(key), ErrorKind::NotFound);
+    }
+
+    // Someone with the same credentials and other software: what they delete
+    // or replace is hidden, and the version from before is still there.
+    let plain = RemoteStore::open(&address).unwrap();
+    plain.delete("parts/aa/1.tar").unwrap();
+    expect_error(plain.get("parts/aa/1.tar"), ErrorKind::NotFound);
+    let versions = plain.versions("parts/aa/1.tar").unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(
+        plain.read_version("parts/aa/1.tar", &versions[0]).unwrap(),
+        b"small"
+    );
+    expect_error(
+        plain.delete_version("parts/aa/1.tar", &versions[0]),
+        ErrorKind::PermissionDenied,
+    );
+}
+
 const CRASH_KEY: &str = "parts/a0/object.tar";
 const CRASH_BYTES: &[u8] = b"original object bytes";
 

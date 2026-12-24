@@ -1,6 +1,6 @@
 //! Uploads that take only part of a line.
 
-use crate::{Backend, Capabilities, Object, ObjectStat, Store};
+use crate::{Backend, Capabilities, Object, ObjectLock, ObjectStat, Store};
 use std::io::{self, Read};
 use std::ops::Range;
 use std::sync::Mutex;
@@ -82,6 +82,14 @@ impl<B: Backend> Backend for Limited<B> {
     fn list(&self, prefix: &str) -> io::Result<Vec<String>> {
         self.inner.list(prefix)
     }
+    fn lock_objects(&self, lock: ObjectLock) -> io::Result<()> {
+        self.inner.lock_objects(lock)
+    }
+
+    fn extend_lock(&self, key: &str) -> io::Result<bool> {
+        self.inner.extend_lock(key)
+    }
+
     fn delete(&self, key: &str) -> io::Result<()> {
         self.inner.delete(key)
     }
