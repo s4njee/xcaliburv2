@@ -206,6 +206,7 @@ const MENU_ACTIONS: &[(&str, &str)] = &[
     ("hidden", "ToggleHidden"),
     ("select-all", "SelectAll"),
     ("invert-selection", "InvertSelection"),
+    ("select-matching", "SelectMatching"),
     ("settings", "OpenSettings"),
     ("shortcuts", "ShowShortcuts"),
     ("paste-files", "PasteFiles"),

@@ -1,21 +1,65 @@
-//! The Disk Imager on a Mac (MAC-D6): the drives an image may go to, judged by
-//! `xx_image::targets` from what `diskutil` says ([`crate::diskutil`]), and the raw device
-//! (`/dev/rdiskN`) opened for writing.
+//! The Disk Imager's side of the system (plan-imager.md §4, §6; MAC-D6): the drives an image
+//! may go to, judged by `xx_image::targets` from the snapshot Format uses, and one confirmed
+//! write from the last checks to the read back.
 //!
-//! Rights: a device the user owns (a disk image they attached) is opened directly. Any other
-//! goes through `/usr/libexec/authopen -stdoutpipe`, which asks for an administrator in the
-//! system's own dialog and hands back the open descriptor over a socket; no root helper, and
-//! the password never passes through here. That path couldn't be tried over ssh (spike notes in
-//! `spikes/mac-imager/RESULTS.md`).
+//! On a Mac the raw device (`/dev/rdiskN`) is written ([`mac`]). Rights: a device the user owns
+//! (a disk image they attached) is opened directly. Any other goes through
+//! `/usr/libexec/authopen -stdoutpipe`, which asks for an administrator in the system's own
+//! dialog and hands back the open descriptor over a socket; no root helper, and the password
+//! never passes through here. That path couldn't be tried over ssh (spike notes in
+//! `spikes/mac-imager/RESULTS.md`). On Linux udisks2 opens it ([`linux`]).
 
-use std::fs::File;
-use std::io;
-use std::os::fd::{FromRawFd, OwnedFd};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use xx_image::targets::{Block, Drive, Snapshot};
+use xx_image::targets::{self, Block, Changed, Drive, Identity, Snapshot, Target};
+
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod mac;
+
+/// Whether images can be written here. The app offers nothing where they can't. On Linux it is
+/// off until someone has run it on a real desktop: `XXPLORER_IMAGER=1`, or the test folder,
+/// turns it on.
+pub fn available() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(target_os = "macos")
+        || *ON.get_or_init(|| {
+            std::env::var_os("XXPLORER_IMAGER").is_some_and(|v| v == "1")
+                || allowed_loop_folder().is_some()
+        })
+}
+
+/// Open the drive's device for writing and reading back, unmounted, with the size every write
+/// must be a multiple of.
+#[cfg(target_os = "macos")]
+fn open(_: &Snapshot, target: &Target) -> Result<(mac::RawDisk, usize), String> {
+    let disk = mac::open(&target.block.device).map_err(|e| match e.kind() {
+        std::io::ErrorKind::PermissionDenied => "macOS didn't give access to the drive.".into(),
+        _ => e.to_string(),
+    })?;
+    let align = disk.block_size();
+    Ok((disk, align))
+}
+
+#[cfg(target_os = "linux")]
+fn open(snapshot: &Snapshot, target: &Target) -> Result<(linux::BlockDisk, usize), String> {
+    let disk = crate::udisks::UDisks::system()
+        .map_err(|e| e.to_string())?
+        .open_for_writing(snapshot, target)?;
+    let align = disk.block_size();
+    Ok((disk, align))
+}
+
+/// Once the device is closed: have the system see what is on it now.
+fn rescan(_target: &Target) {
+    // macOS looks by itself when the raw device closes.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = crate::udisks::UDisks::system().and_then(|u| u.rescan(&_target.block.object)) {
+        tracing::warn!("imager: couldn't rescan the drive: {e}");
+    }
+}
 
 /// The imager's view of the disks, from Format's: whole disks, their partitions, and APFS
 /// volumes as cleartext on the partition that holds their container (so their mounts count).
@@ -61,240 +105,113 @@ pub fn snapshot(disks: &crate::format::Snapshot) -> Snapshot {
 
 /// Every disk, read now.
 pub fn read_snapshot() -> Result<Snapshot, String> {
-    crate::diskutil::read_snapshot().map(|s| snapshot(&s))
+    #[cfg(target_os = "macos")]
+    let disks = crate::diskutil::read_snapshot()?;
+    #[cfg(target_os = "linux")]
+    let disks = crate::udisks::UDisks::system()
+        .map_err(|e| e.to_string())?
+        .format_snapshot()
+        .map_err(|e| e.to_string())?;
+    Ok(snapshot(&disks))
 }
 
-/// `/dev/rdisk4` for `/dev/disk4`: the raw device, without the buffer cache (spike: 4× faster).
-pub fn raw_device(device: &Path) -> PathBuf {
-    let name = device
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    match name.strip_prefix("disk") {
-        Some(rest) => device.with_file_name(format!("rdisk{rest}")),
-        None => device.to_path_buf(),
-    }
+/// The one folder whose disk images count as drives (`XXPLORER_IMAGER_ALLOW_LOOP`), for tests;
+/// never set in normal use.
+pub fn allowed_loop_folder() -> Option<PathBuf> {
+    static FOLDER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOLDER
+        .get_or_init(|| {
+            let folder = PathBuf::from(std::env::var_os("XXPLORER_IMAGER_ALLOW_LOOP")?);
+            tracing::warn!("disk images in the test folder can be written to");
+            folder.is_absolute().then_some(folder)
+        })
+        .clone()
 }
 
-/// A raw disk for `xx_image::write`. Synced with `fsync`: `File::sync_all` asks for
-/// `F_FULLFSYNC`, which a raw device refuses with ENOTTY (measured).
-pub struct RawDisk(pub File);
-
-impl io::Read for RawDisk {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.read(buf)
-    }
+/// The drives `image` may go to: every rule of plan-imager.md §4.1.
+pub fn drives_for(
+    snapshot: &Snapshot,
+    image: Option<&xx_image::Image>,
+) -> (Vec<Target>, Vec<(PathBuf, targets::Refusal)>) {
+    let on = image.and_then(|i| targets::holding(snapshot, &i.path));
+    targets::sort(
+        snapshot,
+        on.as_deref(),
+        image.and_then(|i| i.size),
+        allowed_loop_folder().as_deref(),
+    )
 }
 
-impl io::Write for RawDisk {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
+/// One image to write to one drive, as the user confirmed them.
+pub struct Job {
+    pub image: xx_image::Image,
+    pub drive: Identity,
+    pub verify: bool,
 }
 
-impl io::Seek for RawDisk {
-    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
-        self.0.seek(pos)
-    }
+/// How a write ended early.
+#[derive(Debug)]
+pub enum Failed {
+    /// Before the first byte: the drive is as it was.
+    Untouched(String),
+    Write(xx_image::engine::Error),
 }
 
-impl xx_image::Device for RawDisk {
-    fn sync(&mut self) -> io::Result<()> {
-        rustix::fs::fsync(&self.0).map_err(io::Error::from)
+/// Check, open, write, sync and read back (§4.4, §5). The drive is checked against a fresh
+/// snapshot before it is unmounted, and once more while it is held open and before the first
+/// byte, so a stick swapped during the password prompt is caught.
+pub fn flash(
+    job: &Job,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(xx_image::Progress) + Sync),
+) -> Result<xx_image::Report, Failed> {
+    let image = xx_image::inspect(&job.image.path).map_err(|e| Failed::Untouched(e.to_string()))?;
+    if image != job.image {
+        return Err(Failed::Untouched(
+            "The image changed since you chose it. Choose it again.".into(),
+        ));
     }
-}
-
-/// Unmount every volume on the disk, then open its raw device for reading and writing.
-pub fn open(device: &Path) -> io::Result<RawDisk> {
-    let device_text = device.to_string_lossy().into_owned();
-    crate::drives::diskutil_run(&["unmountDisk", &device_text], None)
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    let raw = raw_device(device);
-    let file = match File::options().read(true).write(true).open(&raw) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => authopen(&raw)?,
-        Err(e) => return Err(e),
-    };
-    // Skip the cache for what is written and read back, so verify reads the stick.
-    // SAFETY: a plain fcntl on a descriptor this function owns.
-    unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&file), libc::F_NOCACHE, 1) };
-    Ok(RawDisk(file))
-}
-
-/// `authopen -stdoutpipe -o O_RDWR DEVICE`: macOS asks for an administrator, then passes the
-/// descriptor back as `SCM_RIGHTS` on our end of a socket pair.
-fn authopen(raw: &Path) -> io::Result<File> {
-    let (ours, theirs) = UnixStream::pair()?;
-    let mut child = Command::new("/usr/libexec/authopen")
-        .arg("-stdoutpipe")
-        .args(["-o", &libc::O_RDWR.to_string()])
-        .arg(raw)
-        .stdin(Stdio::null())
-        .stdout(OwnedFd::from(theirs))
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let fd = receive_fd(&ours);
-    let status = child.wait()?;
-    match fd {
-        Some(fd) => Ok(File::from(fd)),
-        None if status.code() == Some(255) || status.code() == Some(1) => Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "macOS didn't give access to the drive",
-        )),
-        None => Err(io::Error::other(format!("authopen ended with {status}"))),
-    }
-}
-
-/// One descriptor sent as `SCM_RIGHTS` on `socket`.
-fn receive_fd(socket: &UnixStream) -> Option<OwnedFd> {
-    use std::os::fd::AsRawFd;
-    let mut data = [0u8; 16];
-    let mut iov = libc::iovec {
-        iov_base: data.as_mut_ptr().cast(),
-        iov_len: data.len(),
-    };
-    // Room for one int's control message.
-    let mut control = [0u64; 4];
-    // SAFETY: zeroed msghdr is valid; every pointer set below outlives the call.
-    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-    msg.msg_iov = &mut iov;
-    msg.msg_iovlen = 1;
-    msg.msg_control = control.as_mut_ptr().cast();
-    msg.msg_controllen = std::mem::size_of_val(&control) as libc::socklen_t;
-    // SAFETY: msg points at buffers owned by this frame.
-    let n = unsafe { libc::recvmsg(socket.as_raw_fd(), &mut msg, 0) };
-    if n < 0 {
-        return None;
-    }
-    // SAFETY: walking the control buffer the kernel filled, with its own macros.
-    unsafe {
-        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
-        while !cmsg.is_null() {
-            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
-                let fd = std::ptr::read_unaligned(libc::CMSG_DATA(cmsg).cast::<i32>());
-                return (fd >= 0).then(|| OwnedFd::from_raw_fd(fd));
-            }
-            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
-        }
-    }
-    None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::AtomicBool;
-
-    #[test]
-    fn raw_devices() {
-        assert_eq!(
-            raw_device(Path::new("/dev/disk4")),
-            Path::new("/dev/rdisk4")
-        );
-        assert_eq!(
-            raw_device(Path::new("/dev/rdisk4")),
-            Path::new("/dev/rdisk4")
-        );
-    }
-
-    /// MAC-D6 on a Mac, with disk images standing in for USB sticks: an ISO made by hdiutil is
-    /// written to a blank attached image's raw device and verified; the Mac's own disks and an
-    /// image outside the test folder are refused.
-    /// `cargo test -p xx-sys --lib writes_an_iso -- --ignored`.
-    #[test]
-    #[ignore = "attaches disk images it makes and writes to one"]
-    fn writes_an_iso_to_an_image_and_verifies() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().canonicalize().unwrap();
-        let content = folder.join("content");
-        std::fs::create_dir(&content).unwrap();
-        std::fs::write(content.join("hello.txt"), vec![b'x'; 3 << 20]).unwrap();
-        let iso = folder.join("test.iso");
-        let made = Command::new("/usr/bin/hdiutil")
-            .args(["makehybrid", "-quiet", "-iso", "-joliet", "-o"])
-            .arg(&iso)
-            .arg(&content)
-            .status()
-            .unwrap();
-        assert!(made.success());
-        let blank = folder.join("stick.dmg");
-        let made = Command::new("/usr/bin/hdiutil")
-            .args(["create", "-quiet", "-size", "32m", "-layout", "NONE"])
-            .arg(&blank)
-            .status()
-            .unwrap();
-        assert!(made.success());
-        let out = Command::new("/usr/bin/hdiutil")
-            .args(["attach", "-nomount", "-noverify"])
-            .arg(&blank)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        let device = PathBuf::from(
-            String::from_utf8_lossy(&out.stdout)
-                .split_whitespace()
-                .next()
-                .unwrap(),
-        );
-        struct Detach(PathBuf);
-        impl Drop for Detach {
-            fn drop(&mut self) {
-                let _ = Command::new("/usr/bin/hdiutil")
-                    .arg("detach")
-                    .arg("-force")
-                    .arg(&self.0)
-                    .output();
-            }
-        }
-        let _detach = Detach(device.clone());
-
-        let image = xx_image::inspect(&iso).unwrap();
-        let snapshot = read_snapshot().unwrap();
-        let (targets, refused) =
-            xx_image::targets::sort(&snapshot, None, image.size, Some(&folder));
-        assert_eq!(targets.len(), 1, "{targets:#?} {refused:#?}");
-        let target = &targets[0];
-        assert_eq!(target.block.device, device);
-        let disk0 = refused.iter().find(|(d, _)| d == Path::new("/dev/disk0"));
-        assert!(disk0.is_some(), "the internal disk is refused: {refused:?}");
-        // Outside the test folder the same image is refused.
-        let (none, _) = xx_image::targets::sort(&snapshot, None, image.size, None);
-        assert!(none.is_empty());
-
-        let again = xx_image::targets::recheck(
-            &target.identity(),
-            &read_snapshot().unwrap(),
-            None,
+    let check = || -> Result<(Snapshot, Target), Failed> {
+        let snapshot = read_snapshot().map_err(Failed::Untouched)?;
+        let on = targets::holding(&snapshot, &image.path);
+        let target = targets::recheck(
+            &job.drive,
+            &snapshot,
+            on.as_deref(),
             image.size,
-            Some(&folder),
+            allowed_loop_folder().as_deref(),
         )
-        .unwrap();
-        let mut file = open(&again.block.device).unwrap();
-        let report = xx_image::write(
-            &image,
-            &mut file,
-            &xx_image::Options {
-                align: 512,
-                ..Default::default()
-            },
-            &AtomicBool::new(false),
-            &|_| {},
-        )
-        .unwrap();
-        assert!(report.verified);
-        assert_eq!(report.written, std::fs::metadata(&iso).unwrap().len());
-        // What the stick holds now is the ISO, byte for byte.
-        drop(file);
-        let written = std::fs::read(&iso).unwrap();
-        let mut back = vec![0u8; written.len()];
-        use std::io::Read;
-        File::open(raw_device(&device))
-            .unwrap()
-            .read_exact(&mut back)
-            .unwrap();
-        assert!(back == written);
+        .map_err(|why| {
+            Failed::Untouched(match why {
+                Changed::Gone => {
+                    "The drive is no longer there, or another one took its place.".into()
+                }
+                Changed::Refused(why) => format!("The drive can't be written to now: {why}."),
+            })
+        })?;
+        Ok((snapshot, target))
+    };
+    let (snapshot, target) = check()?;
+    let (mut disk, align) = open(&snapshot, &target).map_err(Failed::Untouched)?;
+    if check()?.1.block.device != target.block.device {
+        return Err(Failed::Untouched(
+            "The drive changed while it was opened.".into(),
+        ));
     }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Failed::Write(xx_image::engine::Error::Cancelled {
+            written: 0,
+        }));
+    }
+    let options = xx_image::Options {
+        align,
+        verify: job.verify,
+        ..Default::default()
+    };
+    tracing::info!(device = %target.block.device.display(), "imager: writing");
+    let result = xx_image::write(&image, &mut disk, &options, cancel, progress);
+    tracing::info!(ok = result.is_ok(), "imager: finished");
+    drop(disk);
+    rescan(&target);
+    result.map_err(Failed::Write)
 }

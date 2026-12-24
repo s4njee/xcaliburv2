@@ -11,7 +11,7 @@ pub(crate) struct Moving {
     left: Entity<Shell>,
     right: Option<(Entity<Shell>, f32)>,
     right_active: bool,
-    disk_usage: Option<Entity<crate::diskusage::DiskUsageView>>,
+    page: Option<PageView>,
     pinned: bool,
     in_step: Option<(PathBuf, PathBuf)>,
 }
@@ -49,9 +49,7 @@ impl Workspace {
             left,
             split,
             right_active: tab.right_active,
-            disk_usage: tab
-                .disk_usage
-                .map(|view| Self::watch_disk_usage(view, window, cx)),
+            page: tab.page.map(|view| Self::watch_page(view, window, cx)),
             pinned: tab.pinned,
             in_step: tab.in_step,
         }
@@ -91,7 +89,7 @@ impl Workspace {
                 .map(|s| (s.right.browser.clone(), s.divider.read(cx).ratio())),
             left: tab.left.browser.clone(),
             right_active: tab.right_active,
-            disk_usage: tab.disk_usage().cloned(),
+            page: tab.page.as_ref().map(|page| page.view.clone()),
             pinned: tab.pinned,
             in_step: tab.in_step.clone(),
         }
@@ -125,20 +123,34 @@ impl Workspace {
     /// Duplicate tab: the same folders, view and history, beside it and in front.
     pub(super) fn duplicate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let tab = &self.tabs[ix];
+        let view = tab.page.as_ref().map(|page| &page.view);
+        if let Some(PageView::Flash(_)) = view {
+            // One view of a write is enough: the copy starts from nothing.
+            self.add_flash_tab(crate::imager::Start::default(), window, cx);
+            return;
+        }
         let histories: Vec<_> = (tab.panes())
             .map(|pane| pane.browser.read(cx).history().clone())
             .collect();
         let in_step = tab.in_step.clone();
-        let root = tab.disk_usage().map(|du| du.read(cx).root().to_path_buf());
-        let mut copy = Self::make_tab(tab.save(cx), true, Vec::new(), window, cx);
+        let root = match view {
+            Some(PageView::DiskUsage(du)) => Some(du.read(cx).root().to_path_buf()),
+            _ => None,
+        };
+        // Its page is made below: a copy may scan, a restored tab doesn't by itself.
+        let state = TabState {
+            disk_usage: false,
+            ..tab.save(cx)
+        };
+        let mut copy = Self::make_tab(state, true, Vec::new(), window, cx);
         for (pane, history) in copy.panes().zip(histories) {
             pane.browser
                 .update(cx, |shell, _| shell.set_history(history));
         }
         copy.in_step = in_step;
-        copy.disk_usage = root.map(|root| {
+        copy.page = root.map(|root| {
             let view = cx.new(|cx| crate::diskusage::DiskUsageView::new(root, cx));
-            Self::watch_disk_usage(view, window, cx)
+            Self::watch_page(PageView::DiskUsage(view), window, cx)
         });
         self.tabs.insert(ix + 1, copy);
         if ix < self.selected {

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use xs_download::{Client, Download, Error, Request, Settings, StreamState, ValidatorKind};
+use xs_download::{Client, Download, Error, Request, Settings, SpeedLimit, StreamState, ValidatorKind};
 
 const SIZE: usize = 4 << 20;
 const PIECE: usize = SIZE / 4;
@@ -233,4 +233,39 @@ fn a_server_without_ranges_shows_one_stream() {
     assert_eq!(snapshot.total, Some(3));
     assert_eq!(snapshot.streams.len(), 1);
     assert_eq!(snapshot.streams[0].state, StreamState::Done);
+}
+
+#[test]
+fn two_downloads_share_one_speed_limit_until_it_is_lifted() {
+    let server = Server::new(fixture());
+    let dir = tempfile::tempdir().unwrap();
+    let rate = SIZE as u64 * 2;
+    let speed = Arc::new(SpeedLimit::new(Some(rate)));
+    let client = Client::new(Settings { speed: Some(speed.clone()), ..Settings::default() });
+    let run = |names: [&str; 2]| {
+        let start = Instant::now();
+        std::thread::scope(|s| {
+            for name in names {
+                let (client, request) = (&client, server.request(name, dir.path()));
+                s.spawn(move || Download::new(request).run(client).unwrap());
+            }
+        });
+        for name in names {
+            assert!(std::fs::read(dir.path().join(name)).unwrap() == fixture());
+        }
+        start.elapsed()
+    };
+    // Both together are a second's worth. /whole comes over one stream, without ranges.
+    let took = run(["one", "whole"]);
+    assert!(took > Duration::from_millis(800), "{took:?}");
+
+    // At a crawl, then with no limit: the waiting streams go on at once.
+    speed.set(Some(SIZE as u64 / 100));
+    let lift = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        speed.set(None);
+    });
+    let took = run(["two", "three"]);
+    lift.join().unwrap();
+    assert!((Duration::from_millis(250)..Duration::from_secs(20)).contains(&took), "{took:?}");
 }

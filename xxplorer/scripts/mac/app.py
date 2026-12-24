@@ -66,7 +66,7 @@ def run(*command):
 class App:
     """One run of xxplorer. `home` holds everything it reads and writes."""
 
-    def __init__(self, binary, home, *args, theme=None, log=None):
+    def __init__(self, binary, home, *args, theme=None, log=None, variables=None):
         self.log = Path(log or home / "xxplorer.log")
         # A socket's path may have 104 characters at most.
         self.sockets = tempfile.mkdtemp(prefix="xx", dir="/tmp")
@@ -76,6 +76,7 @@ class App:
         env |= {"HOME": str(home), "CFFIXED_USER_HOME": str(home), "XXPLORER_TEST_SOCKET": path}
         if theme:
             env["XXPLORER_THEME"] = theme
+        env |= variables or {}
         self.started = time.monotonic()
         self.process = subprocess.Popen(
             [str(binary), *map(str, args)], env=env, cwd=home,
