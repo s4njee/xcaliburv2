@@ -20,6 +20,7 @@ static SCHEMAS: LazyLock<HashMap<&str, jsonschema::Validator>> = LazyLock::new(|
         ("info", include_str!("../../../docs/info.schema.json")),
         ("key", include_str!("../../../docs/key.schema.json")),
         ("config", include_str!("../../../docs/config.schema.json")),
+        ("doctor", include_str!("../../../docs/doctor.schema.json")),
         ("error", include_str!("../../../docs/error.schema.json")),
     ]
     .into_iter()
@@ -324,6 +325,18 @@ fn info_keys_and_settings_match_their_schemas() {
         document(schema, text)
     };
     whole("config", &["config", "--json"]);
+    let doctor = whole("doctor", &["doctor", "--json"]);
+    // It goes into public bug reports.
+    let text = doctor.to_string();
+    for private in [std::env::temp_dir(), std::env::home_dir().unwrap()] {
+        let private = private.to_str().unwrap().trim_end_matches('/').to_owned();
+        assert!(private.is_empty() || !text.contains(&private), "{text}");
+    }
+    let libarchive = &doctor["features"][0];
+    assert_eq!(libarchive["on"], cfg!(feature = "libarchive"));
+    for feature in doctor["features"].as_array().unwrap() {
+        assert!(!feature["detail"].as_str().unwrap().is_empty(), "{feature}");
+    }
     whole("key", &["key", "new", "me", "--json"]);
     whole("key", &["key", "new", "sign", "--sign", "--json"]);
     whole("key", &["key", "show", "me", "--json"]);

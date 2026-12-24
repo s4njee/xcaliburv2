@@ -28,6 +28,7 @@ Commands:
   test        Read every archive member and check its integrity without extracting it [alias: t]
   worker      Run one job for a GUI using the JSON worker protocol
   config      Show the settings in effect and where each one comes from
+  doctor      Show what this xc can do on this computer, and what is missing
   help        Show help for a command or a topic such as formats, levels, or presets
 
 Options:
@@ -74,6 +75,7 @@ Commands:
   test        Read every archive member and check its integrity without extracting it [alias: t]
   worker      Run one job for a GUI using the JSON worker protocol
   config      Show the settings in effect and where each one comes from
+  doctor      Show what this xc can do on this computer, and what is missing
   help        Show help for a command or a topic such as formats, levels, or presets
 
 Options:
@@ -3244,13 +3246,76 @@ Examples:
 
 See also: man xc.
 
+[xc doctor -h]
+Show what this xc can do on this computer, and what is missing
+
+Usage: xc doctor [OPTIONS]
+
+Options:
+      --json                   Print it as JSON, without paths
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --strict                 Fail if the operation encounters any warnings
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+  -h, --help                   Print help (see more with '--help')
+
+See also: man xc.
+
+[xc doctor --help]
+Show what this xc can do on this computer, and what is missing.
+
+Lists every optional part with the reason if it is off, what xc knows about the terminal, and where it keeps files. For a bug report use --json, which names no file or folder.
+
+Usage: xc doctor [OPTIONS]
+
+Options:
+      --json
+          Print it as JSON, without paths
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc doctor
+  xc doctor --json
+
+See also: man xc.
+
 [xc help -h]
 Show help for a command or a topic such as formats, levels, or presets
 
 Usage: xc help [OPTIONS] [TOPIC]
 
 Arguments:
-  [TOPIC]  Command or topic to explain. Omit to show top-level help [possible values: create, verify, sign, key, rekey, manifest, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, help, formats, levels, presets]
+  [TOPIC]  Command or topic to explain. Omit to show top-level help [possible values: create, verify, sign, key, rekey, manifest, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, doctor, help, formats, levels, presets]
 
 Options:
   -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
@@ -3273,7 +3338,7 @@ Arguments:
   [TOPIC]
           Command or topic to explain. Omit to show top-level help
 
-          [possible values: create, verify, sign, key, rekey, manifest, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, help, formats, levels, presets]
+          [possible values: create, verify, sign, key, rekey, manifest, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, doctor, help, formats, levels, presets]
 
 Options:
   -q, --quiet

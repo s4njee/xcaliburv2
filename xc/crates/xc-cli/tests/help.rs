@@ -33,6 +33,7 @@ const COMMANDS: &[&str] = &[
     "test",
     "worker",
     "config",
+    "doctor",
     "help",
 ];
 

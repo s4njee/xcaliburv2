@@ -603,6 +603,14 @@ pub fn of_archive(path: &Path) -> Result<ArchiveSupport> {
     })
 }
 
+/// The version of libarchive in use, and of the libraries inside it. None in a build without it.
+pub fn libarchive_version() -> Option<String> {
+    #[cfg(feature = "libarchive")]
+    return Some(crate::native::version());
+    #[cfg(not(feature = "libarchive"))]
+    None
+}
+
 /// Look for RARLAB `rar` on `PATH` and ask its version.
 fn find_rar() -> HelperState {
     rar_on_path().map_or(HelperState::Missing, rar_version)

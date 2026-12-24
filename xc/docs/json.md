@@ -10,6 +10,7 @@ What xc writes for people can change. What it writes for programs has a version 
 | `verify` | `--json` | [verify](verify.schema.json), [verify --tree](verify-tree.schema.json) |
 | `key` | `--json` | [key](key.schema.json) |
 | `config` | `--json` | [config](config.schema.json) |
+| `doctor` | `--json` | [doctor](doctor.schema.json) |
 | every command | `--error-format=json` | [error](error.schema.json) |
 
 Each document has a `schema_version`. A field that is added, removed or changed raises it.

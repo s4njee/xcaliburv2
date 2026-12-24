@@ -134,6 +134,7 @@ pub const WORKER_EXAMPLES: &str = examples!(
 );
 pub const CONFIG_EXAMPLES: &str =
     examples!("xc config", "xc config --json", "xc config --example",);
+pub const DOCTOR_EXAMPLES: &str = examples!("xc doctor", "xc doctor --json",);
 pub const HELP_EXAMPLES: &str = examples!("xc help extract", "xc help formats", "xc help presets",);
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -167,6 +168,7 @@ pub enum Topic {
     Test,
     Worker,
     Config,
+    Doctor,
     Help,
     Formats,
     Levels,

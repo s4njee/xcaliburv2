@@ -15,6 +15,9 @@ These change what existing commands do.
   a YubiKey, a TPM or another device with an age plugin. Archives can also go to `age1NAME1…` recipients
   themselves, with `--classic-ok`, and `--identity` reads a plugin's identity file. See
   [Hardware keys](docs/encryption.md#hardware-keys).
+- **`xc doctor`** lists the optional parts of this xc, on or off and why, what it knows about the terminal, and
+  where it keeps files. `--json` has no paths, for bug reports. `xc --version` now says that encryption is a
+  preview; `xc -V` has only the version.
 - **Tested archives.** After `xc test` found a whole archive in order, `xc info` says when, until the file
   changes. The index cache now deletes what was not used for the longest time when it passes 512 MiB.
 - **One file of a tar.xz or tar.bz2.** `xc cat`, `view`, `browse` and extraction of a selection read a member

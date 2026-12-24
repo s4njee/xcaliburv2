@@ -216,6 +216,7 @@ shows what `--fast`, `--balanced` and `--smallest` choose.
 xc list backup.7z                          # detected by content, not by name
 xc info backup.7z                          # format, solid, sizes, encryption, comment
 xc info backup.tar.zst                     # "tar.zst, seekable (16 frames)"
+xc doctor                                  # what this xc can do here, and what is missing
 xc extract backup.tar.zst                  # keep its top-level folder or make backup/
 xc extract backup.7z -C restored           # into a directory
 xc extract backup.tar.gz --here            # directly into this directory

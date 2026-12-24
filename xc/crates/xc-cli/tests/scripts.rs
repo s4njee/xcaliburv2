@@ -122,6 +122,7 @@ fn no_command_waits_when_standard_input_is_closed() {
         &["test", "s.tar.age"],
         &["worker"],
         &["config"],
+        &["doctor"],
         &["help"],
         &["help", "formats"],
     ];

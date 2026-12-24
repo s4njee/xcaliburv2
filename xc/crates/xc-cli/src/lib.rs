@@ -17,6 +17,7 @@ mod cat;
 mod config;
 mod config_view;
 mod diagnostics;
+mod doctor;
 mod dupes;
 mod edit;
 mod events;
@@ -62,6 +63,10 @@ use progress::{Job, Kind, Mode};
 #[command(
     name = "xc",
     version,
+    long_version = concat!(
+        env!("CARGO_PKG_VERSION"),
+        "\nEncryption is a preview: nobody outside the project has reviewed it yet."
+    ),
     about = "Archive files with live compression progress",
     disable_help_subcommand = true,
     after_help = help::SEE_ALSO,
@@ -833,6 +838,17 @@ enum Action {
         #[arg(long)]
         example: bool,
     },
+    /// Show what this xc can do on this computer, and what is missing.
+    ///
+    /// Lists every optional part with the reason if it is off, what xc knows
+    /// about the terminal, and where it keeps files. For a bug report use
+    /// --json, which names no file or folder.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::DOCTOR_EXAMPLES)]
+    Doctor {
+        /// Print it as JSON, without paths.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show help for a command or a topic such as formats, levels, or presets.
     #[command(after_help = help::SEE_ALSO, after_long_help = help::HELP_EXAMPLES)]
     Help {
@@ -1029,7 +1045,7 @@ pub fn main() {
     if cli.progress.progress.is_some()
         && matches!(
             cli.command,
-            Action::Worker | Action::Help { .. } | Action::Config { .. }
+            Action::Worker | Action::Help { .. } | Action::Config { .. } | Action::Doctor { .. }
         )
     {
         end_usage(&Cli::command().error(
@@ -1114,7 +1130,7 @@ fn end_usage(error: &clap::Error) -> ! {
 fn wants_events(cli: &Cli) -> bool {
     if matches!(
         cli.command,
-        Action::Worker | Action::Help { .. } | Action::Config { .. }
+        Action::Worker | Action::Help { .. } | Action::Config { .. } | Action::Doctor { .. }
     ) {
         return false;
     }
@@ -1207,6 +1223,7 @@ fn run(cli: Cli) -> Result<()> {
             path,
             example,
         } => return config_view::run(json, path, example).map_err(Into::into),
+        Action::Doctor { json } => return doctor::run(json).map_err(Into::into),
         Action::Worker => {
             return xc_core::worker::serve(
                 std::io::BufReader::new(std::io::stdin()),

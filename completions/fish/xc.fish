@@ -71,6 +71,7 @@ complete -c xc -n "__fish_xc_needs_command" -f -a "test" -d 'Read every archive 
 complete -c xc -n "__fish_xc_needs_command" -f -a "t" -d 'Read every archive member and check its integrity without extracting it'
 complete -c xc -n "__fish_xc_needs_command" -f -a "worker" -d 'Run one job for a GUI using the JSON worker protocol'
 complete -c xc -n "__fish_xc_needs_command" -f -a "config" -d 'Show the settings in effect and where each one comes from'
+complete -c xc -n "__fish_xc_needs_command" -f -a "doctor" -d 'Show what this xc can do on this computer, and what is missing'
 complete -c xc -n "__fish_xc_needs_command" -f -a "help" -d 'Show help for a command or a topic such as formats, levels, or presets'
 complete -c xc -n "__fish_xc_using_subcommand create" -s f -l format -d 'Choose a format instead of inferring it from the archive suffix' -r -f -a "tar\t''
 tar.gz\t''
@@ -1243,6 +1244,18 @@ complete -c xc -n "__fish_xc_using_subcommand config" -s v -l verbose -d 'Print 
 complete -c xc -n "__fish_xc_using_subcommand config" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand config" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand config" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand doctor" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand doctor" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand doctor" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand doctor" -l json -d 'Print it as JSON, without paths'
+complete -c xc -n "__fish_xc_using_subcommand doctor" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand doctor" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand doctor" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand doctor" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand doctor" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand help" -l warnings-file -d 'Write every warning to a new file' -r -F
 complete -c xc -n "__fish_xc_using_subcommand help" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
 always\t''

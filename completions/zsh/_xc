@@ -1450,6 +1450,22 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
+(doctor)
+_arguments "${_arguments_options[@]}" : \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
+'--json[Print it as JSON, without paths]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
@@ -1463,7 +1479,7 @@ _arguments "${_arguments_options[@]}" : \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-'::topic -- Command or topic to explain. Omit to show top-level help:(create verify sign key rekey manifest convert recompress append add rm mv grep list info cat view browse extract compress decompress test worker config help formats levels presets)' \
+'::topic -- Command or topic to explain. Omit to show top-level help:(create verify sign key rekey manifest convert recompress append add rm mv grep list info cat view browse extract compress decompress test worker config doctor help formats levels presets)' \
 && ret=0
 ;;
         esac
@@ -1504,6 +1520,7 @@ _xc_commands() {
 't:Read every archive member and check its integrity without extracting it' \
 'worker:Run one job for a GUI using the JSON worker protocol' \
 'config:Show the settings in effect and where each one comes from' \
+'doctor:Show what this xc can do on this computer, and what is missing' \
 'help:Show help for a command or a topic such as formats, levels, or presets' \
     )
     _describe -t commands 'xc commands' commands "$@"
@@ -1552,6 +1569,11 @@ _xc__subcmd__create_commands() {
 _xc__subcmd__decompress_commands() {
     local commands; commands=()
     _describe -t commands 'xc decompress commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__doctor_commands] )) ||
+_xc__subcmd__doctor_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc doctor commands' commands "$@"
 }
 (( $+functions[_xc__subcmd__extract_commands] )) ||
 _xc__subcmd__extract_commands() {

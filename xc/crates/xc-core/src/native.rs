@@ -34,6 +34,20 @@ struct ArchiveEntry {
     _opaque: [u8; 0],
 }
 
+/// The version of libarchive in use and of the libraries that it was built with, such as
+/// `libarchive 3.8.1 zlib/1.2.12 liblzma/5.4.3 bz2lib/1.0.8`.
+pub(crate) fn version() -> String {
+    // SAFETY: it returns a string that stays, or null.
+    let text = unsafe { archive_version_details() };
+    if text.is_null() {
+        return "libarchive".into();
+    }
+    // SAFETY: as above, and it ends with NUL.
+    unsafe { CStr::from_ptr(text) }
+        .to_string_lossy()
+        .into_owned()
+}
+
 type SimpleCb = unsafe extern "C" fn(*mut Archive, *mut c_void) -> c_int;
 type WriteCb = unsafe extern "C" fn(*mut Archive, *mut c_void, *const c_void, usize) -> isize;
 type ReadCb = unsafe extern "C" fn(*mut Archive, *mut c_void, *mut *const c_void) -> isize;
@@ -41,6 +55,7 @@ type SkipCb = unsafe extern "C" fn(*mut Archive, *mut c_void, i64) -> i64;
 type SeekCb = unsafe extern "C" fn(*mut Archive, *mut c_void, i64, c_int) -> i64;
 
 unsafe extern "C" {
+    fn archive_version_details() -> *const c_char;
     fn archive_error_string(a: *mut Archive) -> *const c_char;
     fn archive_errno(a: *mut Archive) -> c_int;
     fn archive_read_new() -> *mut Archive;

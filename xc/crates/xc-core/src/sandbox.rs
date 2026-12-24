@@ -114,6 +114,11 @@ impl Plan {
     }
 }
 
+/// Whether [`Plan::confine`] can work here. It confines nothing.
+pub fn available() -> bool {
+    system::available()
+}
+
 /// Whether libarchive starts a program to decode `archive`: `lz4`, `lzop`, `lrzip` or `grzip`.
 /// What can't be looked at in advance may need one.
 pub fn needs_program(archive: &Path) -> bool {
@@ -248,6 +253,11 @@ mod system {
             );
         }
         Some(profile)
+    }
+
+    pub(super) fn available() -> bool {
+        // SAFETY: without an operation this only tells whether the process is in one.
+        unsafe { sandbox_check(libc::getpid(), std::ptr::null(), 0) == 0 }
     }
 
     pub(super) fn confine(plan: &Plan) -> io::Result<bool> {
@@ -421,6 +431,11 @@ mod system {
         }
     }
 
+    pub(super) fn available() -> bool {
+        // Making the rules changes nothing for this process until they are applied.
+        Rules::new().is_ok_and(|rules| rules.is_some())
+    }
+
     pub(super) fn confine(plan: &Plan) -> io::Result<bool> {
         let Some(rules) = Rules::new()? else {
             return Ok(false);
@@ -550,6 +565,10 @@ mod system {
     )
 )))]
 mod system {
+    pub(super) fn available() -> bool {
+        false
+    }
+
     pub(super) fn confine(_: &super::Plan) -> std::io::Result<bool> {
         Ok(false)
     }
