@@ -265,11 +265,8 @@ fn install_puts_a_local_release_at_local_bin_and_respects_newer_versions() {
     assert_eq!(fs::read(&target).unwrap(), before);
 
     // A version string is insufficient when the staged program fails.
-    fs::write(
-        releases.join(asset),
-        format!("#!/bin/sh\necho 'xs {} (protocol 4, git x)'\nexit 1\n", env!("CARGO_PKG_VERSION")),
-    )
-    .unwrap();
+    fs::write(releases.join(asset), format!("#!/bin/sh\necho 'xs {} (protocol 4, git x)'\nexit 1\n", env!("CARGO_PKG_VERSION")))
+        .unwrap();
     let output = install(&["--force"]);
     assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
     assert!(stderr(&output).contains("does not run on this host"));

@@ -28,6 +28,8 @@ done
 # pkexec runs this one as root, by the path in its policy (N16).
 put 755 "$BUILT/xxplorer-mount-helper" "$USR/lib/xxplorer"
 put 644 "$ROOT/assets/dev.xxplorer.mount-helper.policy" "$USR/share/polkit-1/actions"
+# The administrator helper (PLAN-ADMIN) isn't part of a package: it can change any file, so each
+# owner installs it themself, with install-admin-helper.sh.
 
 for app in Xxplorer DiskUsage; do
   put 644 "$ROOT/assets/dev.xxplorer.$app.desktop" "$USR/share/applications"

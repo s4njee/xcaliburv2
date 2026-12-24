@@ -3,13 +3,20 @@
 //! scan in progress can be shown.
 
 use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::chunk::{ChunkVec, NameArena};
 use crate::classes::Class;
+use crate::native_name;
+
+#[cfg(unix)]
+pub type DeviceId = u64;
+#[cfg(unix)]
+pub type FileId = u64;
+#[cfg(windows)]
+pub use xx_winapi::directory::disk_usage::{Identity as FileId, Volume as DeviceId};
 
 pub type NodeId = u32;
 pub const ROOT: NodeId = 0;
@@ -17,7 +24,7 @@ const NO_DIR: u32 = u32::MAX;
 const NO_PARENT: u32 = u32::MAX;
 
 /// Seconds since 2000-01-01, so a `u32` reaches 2136. Zero: unknown or earlier.
-const EPOCH_2000: i64 = 946_684_800;
+pub(crate) const EPOCH_2000: i64 = 946_684_800;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
@@ -72,11 +79,18 @@ pub mod flags {
     /// An APFS clone: only the blocks it doesn't share are counted (or, for whole copies, the
     /// first one found counts them all; MAC-D8).
     pub const CLONE: u16 = 1 << 12;
-    /// An iCloud Drive file whose data is only in the cloud.
+    /// A file whose data is only in the cloud: evicted from iCloud Drive, or on Windows offline or
+    /// recalled when read. A Windows folder can be one too. Never read or entered.
     pub const DATALESS: u16 = 1 << 13;
+    /// [`DATALESS`], as Windows calls it.
+    pub const ONLINE_ONLY: u16 = DATALESS;
+    /// A Windows boot or volume metadata area: shown but not entered.
+    pub const SYSTEM_AREA: u16 = 1 << 14;
+    /// The installed Windows folder, or a scan root already inside it. Read only.
+    pub const WINDOWS_INSTALLATION: u16 = 1 << 15;
 
     /// Not entered on purpose (the UI shows these as boxes that can be scanned on request).
-    pub const SKIPPED: u16 = EXCLUDED | OTHER_FS | KERNEL_FS | STALLED | FIRMLINKED;
+    pub const SKIPPED: u16 = EXCLUDED | OTHER_FS | KERNEL_FS | STALLED | FIRMLINKED | SYSTEM_AREA;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -110,8 +124,8 @@ pub(crate) struct DirInfo {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Link {
-    pub dev: u64,
-    pub ino: u64,
+    pub dev: DeviceId,
+    pub ino: FileId,
     pub nlink: u32,
 }
 
@@ -153,7 +167,7 @@ pub struct ScanInfo {
     pub complete: bool,
     pub cancelled: bool,
     pub errors: u64,
-    /// Read from an ncdu export rather than scanned.
+    /// Restored from a cache or an ncdu export rather than scanned live.
     pub imported: bool,
 }
 
@@ -169,32 +183,36 @@ pub struct Tree {
     /// Files with more than one link.
     pub(crate) links: HashMap<NodeId, Link>,
     /// Each hard-linked inode: its size, its links, and the folders that count it.
-    pub(crate) groups: HashMap<(u64, u64), Group>,
+    pub(crate) groups: HashMap<(DeviceId, FileId), Group>,
     /// The root's device, and each folder whose device differs from its parent's.
-    pub(crate) devs: HashMap<NodeId, u64>,
+    pub(crate) devs: HashMap<NodeId, DeviceId>,
+    /// Identity observed before scanning, never inferred from the name when saving a cache.
+    #[cfg(windows)]
+    pub(crate) root_id: Option<FileId>,
     pub errors: Vec<ScanError>,
     pub info: ScanInfo,
 }
 
 pub(crate) fn mtime_u32(secs: i64) -> u32 {
-    (secs - EPOCH_2000).clamp(0, i64::from(u32::MAX)) as u32
+    secs.saturating_sub(EPOCH_2000)
+        .clamp(0, i64::from(u32::MAX)) as u32
 }
 
 impl Tree {
     /// A tree whose root is `path` (bytes, as given).
-    pub fn new(path: &[u8], data: NodeData, dev: u64) -> Self {
+    pub fn new(path: &[u8], data: NodeData, dev: DeviceId) -> Self {
         let mut t = Tree::default();
         let id = t.alloc();
         t.write(id, NO_PARENT, path, data);
         t.devs.insert(id, dev);
-        t.info.root = PathBuf::from(OsStr::from_bytes(path));
+        t.info.root = PathBuf::from(&*native_name::decode(path));
         t
     }
 
     /// The same scan at another path: a share mounted somewhere new (N19). Only the root's
     /// name changes; the names below it are the tree's own.
     pub fn reroot(&mut self, path: &Path) {
-        let bytes = path.as_os_str().as_bytes();
+        let bytes = &*native_name::encode(path.as_os_str());
         let name_off = self.names.push(bytes);
         let root = self.nodes.get_mut(ROOT);
         root.name_off = name_off;
@@ -292,7 +310,7 @@ impl Tree {
 
     /// Record link `id` (written, with [`flags::HARDLINK`]) of inode (`dev`, `ino`), and
     /// count the inode in every folder above it that doesn't count it yet.
-    pub(crate) fn add_link(&mut self, id: NodeId, dev: u64, ino: u64, nlink: u32) {
+    pub(crate) fn add_link(&mut self, id: NodeId, dev: DeviceId, ino: FileId, nlink: u32) {
         self.links.insert(id, Link { dev, ino, nlink });
         let n = self.nodes.get(id);
         let group = self.groups.entry((dev, ino)).or_default();
@@ -317,6 +335,20 @@ impl Tree {
         }
     }
 
+    #[cfg(windows)]
+    pub(crate) fn promote_observed_link(&mut self, id: NodeId, (dev, ino): (DeviceId, FileId)) {
+        let node = self.nodes.get(id);
+        self.set_flags(id, flags::HARDLINK);
+        self.add_totals(
+            node.parent,
+            -i128::from(node.apparent),
+            -i128::from(node.allocated),
+            0,
+            0,
+        );
+        self.add_link(id, dev, ino, 0);
+    }
+
     /// Change one folder's totals (not its ancestors').
     fn bump(&mut self, id: NodeId, apparent: i128, allocated: i128) {
         let n = self.nodes.get(id);
@@ -327,7 +359,7 @@ impl Tree {
         }
     }
 
-    pub(crate) fn set_dev(&mut self, id: NodeId, dev: u64) {
+    pub(crate) fn set_dev(&mut self, id: NodeId, dev: DeviceId) {
         self.devs.insert(id, dev);
     }
 
@@ -352,6 +384,11 @@ impl Tree {
     pub fn name(&self, id: NodeId) -> &[u8] {
         let n = self.nodes.get(id);
         self.names.get(n.name_off, n.name_len)
+    }
+
+    /// The exact native name, including any unpaired Windows UTF-16 units.
+    pub fn name_os(&self, id: NodeId) -> OsString {
+        native_name::decode(self.name(id)).into_owned()
     }
 
     pub fn kind(&self, id: NodeId) -> Kind {
@@ -381,13 +418,22 @@ impl Tree {
     }
 
     /// The device a node's folder is on, if it was recorded (the root, and mount points).
-    pub fn dev(&self, id: NodeId) -> Option<u64> {
+    pub fn dev(&self, id: NodeId) -> Option<DeviceId> {
         self.devs.get(&id).copied()
     }
 
-    /// A hard-linked file's inode and link count.
-    pub fn hardlink(&self, id: NodeId) -> Option<(u64, u32)> {
-        self.links.get(&id).map(|l| (l.ino, l.nlink))
+    /// The identity and link count (the number observed in this scan on Windows).
+    pub fn hardlink(&self, id: NodeId) -> Option<(FileId, u32)> {
+        let l = self.links.get(&id)?;
+        #[cfg(unix)]
+        let count = l.nlink;
+        #[cfg(windows)]
+        let count = if l.nlink != 0 {
+            l.nlink
+        } else {
+            self.groups.get(&(l.dev, l.ino))?.members.len() as u32
+        };
+        Some((l.ino, count))
     }
 
     pub fn mtime(&self, id: NodeId) -> Option<SystemTime> {
@@ -478,7 +524,7 @@ impl Tree {
         }
         let mut p = PathBuf::new();
         for &c in parts.iter().rev() {
-            p.push(OsStr::from_bytes(self.name(c)));
+            p.push(&*native_name::decode(self.name(c)));
         }
         p
     }
@@ -491,9 +537,10 @@ impl Tree {
             let Component::Normal(name) = comp else {
                 return None;
             };
+            let name = native_name::encode(name);
             cur = self
                 .children(cur)
-                .find(|&c| self.name(c) == name.as_bytes())?;
+                .find(|&c| self.name(c) == name.as_ref())?;
         }
         Some(cur)
     }
@@ -557,7 +604,7 @@ impl Tree {
             return false;
         }
         // Links inside what's going, by inode.
-        let mut inside: HashMap<(u64, u64), Vec<NodeId>> = HashMap::new();
+        let mut inside: HashMap<(DeviceId, FileId), Vec<NodeId>> = HashMap::new();
         let mut stack = vec![id];
         while let Some(c) = stack.pop() {
             if let Some(l) = self.links.get(&c) {
@@ -631,6 +678,7 @@ impl Tree {
     /// folder). The old nodes stay in the arena, unreachable. Totals are recomputed for the
     /// whole tree (O(nodes)), so hard links across the boundary come out right. The folder's
     /// own size and modified time, whether it was read, and the errors below it are the new scan's.
+    #[cfg(unix)]
     pub fn graft(&mut self, id: NodeId, sub: &Tree) {
         if !self.is_dir(id) || sub.is_empty() || !sub.is_dir(ROOT) {
             return;
@@ -761,7 +809,7 @@ fn to_time(t: u32) -> Option<SystemTime> {
         .then(|| SystemTime::UNIX_EPOCH + Duration::from_secs((i64::from(t) + EPOCH_2000) as u64))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
 

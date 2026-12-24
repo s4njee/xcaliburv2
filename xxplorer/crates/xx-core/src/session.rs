@@ -1,10 +1,15 @@
 //! Persistent window and tab layout, and each pane's selection and scroll (B19). Paths use
-//! SQLite BLOBs so filenames stay byte-exact; a selection is its paths joined by NUL, which no
-//! path contains.
+//! SQLite BLOBs. Legacy Unix data stays byte-exact, including NUL-delimited selections. Windows
+//! uses tagged native path tokens in a separate versioned database (WIN-C01).
 
+#[cfg(unix)]
+use std::borrow::Cow;
+#[cfg(unix)]
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::time::Duration;
 
 use rusqlite::{Connection, params};
@@ -83,15 +88,7 @@ impl WindowState {
 
 pub struct SessionStore(Connection);
 
-impl SessionStore {
-    pub fn open(path: &Path) -> anyhow::Result<Self> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_secs(2))?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS session_window (
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS session_window (
                  position INTEGER PRIMARY KEY, active_tab INTEGER NOT NULL,
                  sidebar_visible INTEGER NOT NULL, x INTEGER, y INTEGER, width INTEGER,
                  height INTEGER, mode INTEGER NOT NULL
@@ -109,20 +106,38 @@ impl SessionStore {
              );
              CREATE TABLE IF NOT EXISTS session_native (
                  window_position INTEGER PRIMARY KEY, display BLOB, state BLOB
-             );",
-        )?;
-        // A table of its own, so a session saved before pinning still loads unchanged.
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS session_pinned (
+             );
+             -- Tables of their own, so a session saved before pinning still loads unchanged.
+             CREATE TABLE IF NOT EXISTS session_pinned (
                  window_position INTEGER NOT NULL, tab_position INTEGER NOT NULL,
                  PRIMARY KEY (window_position, tab_position)
              );
              CREATE TABLE IF NOT EXISTS session_disk_usage (
                  window_position INTEGER NOT NULL, tab_position INTEGER NOT NULL,
                  PRIMARY KEY (window_position, tab_position)
-             );",
-        )?;
+             );";
+
+impl SessionStore {
+    #[cfg(unix)]
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(2))?;
+        conn.execute_batch(SCHEMA)?;
         Ok(Self(conn))
+    }
+
+    /// Open or create Windows' own database, without opening the legacy Linux basename.
+    #[cfg(windows)]
+    pub fn open_in(state_dir: &Path) -> anyhow::Result<Self> {
+        windows::open(&state_dir.join("state.windows-v1.sqlite"))
+    }
+
+    #[cfg(windows)]
+    pub fn open_default() -> anyhow::Result<Self> {
+        Self::open_in(&crate::dirs::windows::local_app_dir()?)
     }
 
     pub fn load(&self) -> rusqlite::Result<Vec<WindowState>> {
@@ -180,8 +195,11 @@ impl SessionStore {
             let (position, active_tab, sidebar_visible, geometry, native) = window?;
             let mut tabs = tabs
                 .query_map([position], |row| {
-                    let left = decode_path(row.get(0)?);
-                    let right = row.get::<_, Option<Vec<u8>>>(1)?.map(decode_path);
+                    let left = decode_path(row.get(0)?, 0)?;
+                    let right = row
+                        .get::<_, Option<Vec<u8>>>(1)?
+                        .map(|bytes| decode_path(bytes, 1))
+                        .transpose()?;
                     let right_active = right.is_some() && row.get(2)?;
                     let split_ratio = row.get::<_, f32>(3)?;
                     Ok((
@@ -213,7 +231,7 @@ impl SessionStore {
                 let views = panes.query_map(params![position, *tab_position], |row| {
                     let view = PaneView {
                         scroll: row.get::<_, f32>(1)?.max(0.),
-                        selection: decode_selection(&row.get::<_, Vec<u8>>(2)?),
+                        selection: decode_selection(&row.get::<_, Vec<u8>>(2)?, 2)?,
                     };
                     Ok((row.get::<_, i64>(0)?, view))
                 })?;
@@ -242,7 +260,14 @@ impl SessionStore {
 
     /// One transaction makes the ordered workspace visible as a unit after a crash.
     pub fn save(&mut self, windows: &[WindowState]) -> rusqlite::Result<()> {
+        #[cfg(unix)]
         let tx = self.0.transaction()?;
+        #[cfg(windows)]
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        #[cfg(windows)]
+        self::windows::verify_format(&tx)?;
         tx.execute_batch(
             "DELETE FROM session_pane; DELETE FROM session_tab; DELETE FROM session_window;
              DELETE FROM session_native;",
@@ -297,8 +322,8 @@ impl SessionStore {
                     tab_stmt.execute(params![
                         position as i64,
                         index as i64,
-                        tab.left.as_os_str().as_bytes(),
-                        tab.right.as_deref().map(|p| p.as_os_str().as_bytes()),
+                        encode_path(&tab.left)?,
+                        tab.right.as_deref().map(encode_path).transpose()?,
                         tab.right_active,
                         tab.split_ratio,
                     ])?;
@@ -326,7 +351,7 @@ impl SessionStore {
                                 index as i64,
                                 side,
                                 view.scroll,
-                                encode_selection(&view.selection),
+                                encode_selection(&view.selection)?,
                             ])?;
                         }
                     }
@@ -337,27 +362,41 @@ impl SessionStore {
     }
 }
 
-fn decode_path(bytes: Vec<u8>) -> PathBuf {
-    PathBuf::from(OsString::from_vec(bytes))
+#[cfg(unix)]
+fn encode_path(path: &Path) -> rusqlite::Result<Cow<'_, [u8]>> {
+    Ok(Cow::Borrowed(path.as_os_str().as_bytes()))
 }
 
-fn encode_selection(paths: &[PathBuf]) -> Vec<u8> {
-    paths
+#[cfg(unix)]
+fn decode_path(bytes: Vec<u8>, _: usize) -> rusqlite::Result<PathBuf> {
+    Ok(OsString::from_vec(bytes).into())
+}
+
+#[cfg(unix)]
+fn encode_selection(paths: &[PathBuf]) -> rusqlite::Result<Vec<u8>> {
+    Ok(paths
         .iter()
         .map(|p| p.as_os_str().as_bytes())
         .collect::<Vec<_>>()
-        .join(&0)
+        .join(&0))
 }
 
-fn decode_selection(bytes: &[u8]) -> Vec<PathBuf> {
+#[cfg(unix)]
+fn decode_selection(bytes: &[u8], column: usize) -> rusqlite::Result<Vec<PathBuf>> {
     bytes
         .split(|b| *b == 0)
         .filter(|p| !p.is_empty())
-        .map(|p| decode_path(p.to_vec()))
+        .map(|p| decode_path(p.to_vec(), column))
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(windows)]
+#[path = "session_windows.rs"]
+mod windows;
+#[cfg(windows)]
+use windows::{decode_path, decode_selection, encode_path, encode_selection};
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -365,7 +404,7 @@ mod tests {
     fn round_trip_preserves_windows_order_split_and_byte_paths() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite");
-        let weird = decode_path(b"/tmp/tab\t\n\xff".to_vec());
+        let weird = decode_path(b"/tmp/tab\t\n\xff".to_vec(), 0).unwrap();
         let mut first = WindowState::single("/one".into());
         first.tabs.push(TabState {
             left: weird.clone(),

@@ -400,6 +400,18 @@ mod tests {
     }
 }
 
+/// The program that answers `org.freedesktop.FileManager1` now, by its process name (S38). It
+/// isn't started by asking. Blocking.
+#[cfg(target_os = "linux")]
+pub fn file_manager_owner() -> Option<String> {
+    let conn = crate::session_bus()?;
+    let bus = zbus::blocking::fdo::DBusProxy::new(&conn).ok()?;
+    let name = zbus::names::BusName::try_from(FM1_NAME).ok()?;
+    let pid = bus.get_connection_unix_process_id(name).ok()?;
+    let program = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(program.trim().to_owned()).filter(|program| !program.is_empty())
+}
+
 /// Ask whichever file manager owns `org.freedesktop.FileManager1` to show `paths` selected in
 /// their folders (`ShowItems`), or their Properties (`ShowItemProperties`). Used where xxplorer
 /// isn't the caller's own process: the standalone Disk Usage app (plan-ncdu.md §9.2).

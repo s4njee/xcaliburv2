@@ -33,10 +33,7 @@ impl Sender {
 
     /// The `F_IDMAP` frame for a directory and its entries, if any id is new.
     pub fn describe(&mut self, opts: &Options, features: u64, attrs: &Attrs, entries: &[SourceEntry]) -> Option<Frame> {
-        if opts.numeric_ids
-            || (!opts.owner && !opts.group && !opts.ownership.requested())
-            || features & feature::IDMAP == 0
-        {
+        if opts.numeric_ids || (!opts.owner && !opts.group && !opts.ownership.requested()) || features & feature::IDMAP == 0 {
             return None;
         }
         let users = opts.owner || opts.ownership.user_set;
@@ -92,7 +89,8 @@ impl Receiver {
             let name = self.names.get(&(kind, id)).filter(|_| !opts.numeric_ids);
             mapped(rules, id, name.map_or(b"".as_slice(), Vec::as_slice))
         };
-        let (user, group) = (ruled(&owners.user_rules, idmap::USER, attrs.uid), ruled(&owners.group_rules, idmap::GROUP, attrs.gid));
+        let (user, group) =
+            (ruled(&owners.user_rules, idmap::USER, attrs.uid), ruled(&owners.group_rules, idmap::GROUP, attrs.gid));
         if opts.maps_names() {
             if let Some(&id) = self.uid.get(&attrs.uid) {
                 attrs.uid = id;
@@ -223,7 +221,11 @@ fn owned(found: &Metadata, uid: Option<u32>, gid: Option<u32>) -> bool {
 /// As rsync: said for this file, and the transfer is partial (exit 23).
 fn failed(path: &Path, owner: bool, error: &std::io::Error) {
     let what = if owner { "chown" } else { "chgrp" };
-    crate::errors::attribute_failed(path, error, &format!("{what} \"{}\" failed: {}", path.display(), crate::errors::describe(error)));
+    crate::errors::attribute_failed(
+        path,
+        error,
+        &format!("{what} \"{}\" failed: {}", path.display(), crate::errors::describe(error)),
+    );
 }
 
 #[cfg(test)]
@@ -232,7 +234,8 @@ mod tests {
 
     #[test]
     fn numeric_names_resolve_without_libc() {
-        let mut ownership = Ownership { user: b"1234".to_vec(), group: b"5678".to_vec(), user_set: true, group_set: true, ..Default::default() };
+        let mut ownership =
+            Ownership { user: b"1234".to_vec(), group: b"5678".to_vec(), user_set: true, group_set: true, ..Default::default() };
         ownership.init().unwrap();
         assert_eq!(ownership.uid_for(1), 1234);
         assert_eq!(ownership.gid_for(2), 5678);
@@ -243,7 +246,10 @@ mod tests {
     fn the_first_rule_that_matches_decides() {
         let rules = super::rules(b"0-99:7,wayne:8,:9,w*:10", "usermap", |_| None).unwrap();
         let mapped = |id, name: &str| super::mapped(&rules, id, name.as_bytes());
-        assert_eq!([mapped(99, "wayne"), mapped(100, "wayne"), mapped(100, ""), mapped(100, "will")], [Some(7), Some(8), Some(9), Some(10)]);
+        assert_eq!(
+            [mapped(99, "wayne"), mapped(100, "wayne"), mapped(100, ""), mapped(100, "will")],
+            [Some(7), Some(8), Some(9), Some(10)]
+        );
         assert_eq!(mapped(100, "bob"), None);
         for bad in ["1", "a:", "1x:2", "1-:2", "5-4294967296:1"] {
             assert!(super::rules(bad.as_bytes(), "usermap", |_| None).is_err(), "{bad}");

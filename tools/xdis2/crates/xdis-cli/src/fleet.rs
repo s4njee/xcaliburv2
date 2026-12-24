@@ -664,7 +664,7 @@ fn done(reply: Result<FleetReply>) -> Result<Vec<String>> {
     }
 }
 
-/// How the clean-up of a removed machine ended, if that is a matter of seconds.
+/// How the clean-up of a removed machine ended, or after 15 seconds how far it is.
 fn cleaned(
     client: &mut Client,
     store: &xdis_store::Store,
@@ -672,7 +672,7 @@ fn cleaned(
     name: &str,
 ) -> Result<Option<String>> {
     let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
+    loop {
         for event in store.events(since, 1000)? {
             since = event.seq;
             let text = event.body["message"].as_str().unwrap_or_default();
@@ -689,15 +689,17 @@ fn cleaned(
             .and_then(|host| host.leaving.as_ref())
             .is_some_and(|leaving| leaving.chunks + leaving.episodes > 0);
         // One that cannot be reached says so at once.
-        let away = notes.iter().find(|note| {
-            note.starts_with(&format!("{name} has left")) && note.contains("can be reached")
-        });
-        if working || away.is_some() {
-            return Ok(away.cloned());
+        let note = notes
+            .into_iter()
+            .find(|note| note.starts_with(&format!("{name} has left")));
+        let away = note
+            .as_ref()
+            .is_some_and(|note| note.contains("can be reached"));
+        if working || away || Instant::now() >= deadline {
+            return Ok(note);
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    Ok(None)
 }
 
 /// A machine's line in `xdis2 fleet`: its state, then every setting that is not the usual one.

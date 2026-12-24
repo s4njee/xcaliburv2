@@ -182,7 +182,7 @@ fn named_dir(name: &str, home: &Path, user_dirs: Option<&str>) -> Option<PathBuf
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -84,8 +84,7 @@ fn sent_data_bytes(log: &Path, direction: &str) -> u64 {
         .lines()
         .filter_map(|line| {
             let fields: Vec<_> = line.split_whitespace().collect();
-            (fields.len() == 4 && fields[0] == direction && fields[1] == "4")
-                .then(|| fields[2].parse::<u64>().unwrap())
+            (fields.len() == 4 && fields[0] == direction && fields[1] == "4").then(|| fields[2].parse::<u64>().unwrap())
         })
         .sum()
 }
@@ -94,7 +93,12 @@ fn check(root: &Path, log: &Path, direction: &str, source: &Path, dest: &Path, b
     assert_eq!(fs::read(dest.join("large.bin")).unwrap(), bytes);
     let sent = sent_data_bytes(log, direction);
     assert!(sent > 0, "the delta was sent");
-    assert!(sent < (bytes.len() / 2) as u64, "delta DATA stays below half the file: {sent} of {} (source {})", bytes.len(), source.display());
+    assert!(
+        sent < (bytes.len() / 2) as u64,
+        "delta DATA stays below half the file: {sent} of {} (source {})",
+        bytes.len(),
+        source.display()
+    );
     assert_eq!(
         fs::read_dir(dest)
             .unwrap()
@@ -155,10 +159,14 @@ fn modern_push_and_pull_use_fresh_seeds_and_reuse_the_delta_basis() {
         let (source, dest, bytes) = make_case(&root);
         let log = root.join("frames.log");
         transfer(program, program, &log, &source, &dest, pull);
-        let seed_frames: Vec<_> = fs::read_to_string(&log).unwrap().lines().filter_map(|line| {
-            let detail = line.strip_prefix("client 71 8 ")?;
-            Some(detail.parse::<u64>().unwrap())
-        }).collect();
+        let seed_frames: Vec<_> = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter_map(|line| {
+                let detail = line.strip_prefix("client 71 8 ")?;
+                Some(detail.parse::<u64>().unwrap())
+            })
+            .collect();
         assert_eq!(seed_frames.len(), 1);
         assert_ne!(seed_frames[0], 0);
         seeds.push(seed_frames[0]);

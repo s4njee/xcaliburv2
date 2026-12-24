@@ -506,7 +506,7 @@ pub fn menus(state: &State) -> Vec<Menu> {
 }
 
 /// Folders by name, with the parent's name where two are called the same.
-fn named(paths: &[PathBuf]) -> Vec<(String, PathBuf)> {
+pub(crate) fn named(paths: &[PathBuf]) -> Vec<(String, PathBuf)> {
     let name = |path: &PathBuf| {
         path.file_name()
             .unwrap_or(path.as_os_str())
@@ -607,7 +607,7 @@ fn in_front(cx: &mut App, act: impl FnOnce(&mut gpui::Window)) {
     }
 }
 
-fn open(folder: PathBuf, cx: &mut App) {
+pub(crate) fn open(folder: PathBuf, cx: &mut App) {
     match crate::open_window(folder, cx) {
         Ok(_) => cx.activate(true),
         Err(error) => tracing::warn!("opening a window: {error}"),

@@ -16,6 +16,7 @@ xx-thumb.workspace = true
 xx-ui.workspace = true
 xx-sys.workspace = true
 xx-du.workspace = true
+xx-ops.workspace = true
 xx-core.workspace = true
 async-channel.workspace = true
 url.workspace = true

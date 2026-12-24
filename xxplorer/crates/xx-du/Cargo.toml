@@ -9,12 +9,22 @@ publish = false
 [dependencies]
 zstd.workspace = true
 xx-core.workspace = true
-rustix = { workspace = true, features = ["fs"] }
 glob.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+xx-ops.workspace = true
+xx-winapi.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }
+
+[target.'cfg(unix)'.dev-dependencies]
 rustix = { workspace = true, features = ["fs", "process"] }
 
 [[bench]]

@@ -77,8 +77,9 @@ pub struct Remote {
     /// The name it is shown by.
     pub label: String,
     pub transfers: Transfers,
-    /// Whether xs shows the folder too, read-only. Else SFTP does, and can copy where xs can't.
-    pub browses: bool,
+    /// The mount takes no changes: an `xs://` folder of a server whose xs is too old for them.
+    /// Only xs transfers can put anything there. Else the job engine does what they can't.
+    pub read_only: bool,
 }
 
 impl Remote {

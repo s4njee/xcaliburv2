@@ -10,73 +10,73 @@ macro_rules! eprintln {
     };
 }
 
-pub mod api;
-pub mod inbox;
-mod context;
 mod acls;
+mod after;
+pub mod api;
+mod awake;
 mod backup;
 mod buffers;
 mod ciphers;
 mod cli;
+mod complete;
 mod compression;
 mod config;
+mod confirm;
+mod context;
+mod defaults;
 mod delta;
+mod describe;
 mod device;
-mod disk_image;
-mod download;
-mod job_display;
+mod diff;
 mod direct;
 mod direct_secret;
+mod disk_image;
+mod download;
+mod eject;
 mod errors;
+mod explain;
 mod fake_super;
-mod after;
-mod awake;
 mod fallback;
-mod places;
-mod help;
 mod ffi;
 mod filter;
 /// What the fuzz targets call (`xs/rs/fuzz`); only `cargo fuzz` and `fuzz.sh` build it.
 #[cfg(fuzzing)]
 pub mod fuzz;
+mod help;
+mod hints;
 mod idmap;
+pub mod inbox;
+mod job_display;
 mod journal;
 mod listing;
 mod logfile;
-mod memory;
 mod many;
+mod memory;
 mod mv;
 mod output;
 mod parallel;
-mod complete;
-mod confirm;
-mod defaults;
-mod describe;
-mod diff;
-mod eject;
-mod explain;
-mod hints;
-mod plan;
 mod perms;
+mod places;
+mod plan;
 mod progress;
 mod protocol;
+mod receiver_sandbox;
 mod reconnect;
 mod registry;
 mod relay;
 mod release;
-mod receiver_sandbox;
+mod remote;
 mod remote_glob;
 mod resume;
 mod s3;
 mod scan;
-mod remote;
-mod source_guard;
 mod select;
 mod signals;
+mod source_guard;
 mod sparse;
 mod transfer;
-mod trash;
 mod transport;
+mod trash;
 mod watch;
 mod xattr;
 
@@ -95,8 +95,8 @@ use xs_wire::{Decoder, Encoder, Frame};
 
 use crate::config::read_configuration;
 use crate::protocol::{feature, frame_type, msg_kind, Options};
-use xs_wire::consts::extended;
 use crate::transfer::{run_receiver, run_sender, DataIn, DataOut, DataOutputs};
+use xs_wire::consts::extended;
 
 pub use crate::transfer::DataLaneLimit;
 
@@ -181,9 +181,16 @@ impl DataStreams {
         if list_only {
             return Ok(());
         }
-        let count = cli.xsh_lanes.unwrap_or_else(|| {
-            if cli.options.dry_run { 0 } else { parallel::sender_jobs(cli.options.jobs).min(16) }
-        });
+        let count =
+            cli.xsh_lanes.unwrap_or_else(
+                || {
+                    if cli.options.dry_run {
+                        0
+                    } else {
+                        parallel::sender_jobs(cli.options.jobs).min(16)
+                    }
+                },
+            );
         Self::make_client(count)?;
         if cli.xsh_lanes.is_some() || count < 2 || !cli.options.pushing {
             return Ok(());
@@ -202,8 +209,7 @@ impl DataStreams {
                     Err(_) => break,
                 };
                 for &active in &counts[..n] {
-                    if let Some(active) = std::num::NonZeroUsize::new(usize::from(active))
-                        .filter(|active| active.get() <= count)
+                    if let Some(active) = std::num::NonZeroUsize::new(usize::from(active)).filter(|active| active.get() <= count)
                     {
                         limit.set(active);
                     }
@@ -234,10 +240,17 @@ impl DataStreams {
             if let Some(limit) = &streams.peer_limit {
                 command.env("XS_XSH_LANE_LIMIT_FD", limit.as_raw_fd().to_string());
             }
-            let fds: Vec<_> = streams.peer_send.iter().chain(&streams.peer_recv)
-                .chain(streams.peer_limit.iter()).map(AsRawFd::as_raw_fd).collect();
+            let fds: Vec<_> = streams
+                .peer_send
+                .iter()
+                .chain(&streams.peer_recv)
+                .chain(streams.peer_limit.iter())
+                .map(AsRawFd::as_raw_fd)
+                .collect();
             // SAFETY: the child only calls fcntl on descriptors the parent keeps open until spawn returns.
-            unsafe { command.pre_exec(move || fds.iter().try_for_each(|&fd| ffi::inheritable(fd, true))); }
+            unsafe {
+                command.pre_exec(move || fds.iter().try_for_each(|&fd| ffi::inheritable(fd, true)));
+            }
             Ok(())
         })
     }
@@ -257,9 +270,27 @@ impl DataStreams {
 const VERSION: u64 = 4;
 const MAGIC: &[u8; 6] = b"XSYNC\x01";
 /// The `extended` feature bits this build has (`feature::EXTENDED`).
-pub(crate) const EXTENDED_SUPPORTED: u64 =
-    extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY | extended::KEEP_LARGE
-        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS | extended::FIT_DISK | extended::GITIGNORE | extended::AGE | extended::BLOCK_SIZE | extended::FUZZY | extended::RENAMES | extended::ID_MAPS | extended::SUPER | extended::NO_SUPER | extended::FAKE_SUPER | extended::TRASH | extended::VERIFY;
+pub(crate) const EXTENDED_SUPPORTED: u64 = extended::ERROR_RECORDS
+    | extended::FILE_DIGESTS
+    | extended::LOCAL_COPY
+    | extended::DIRECT_NEW
+    | extended::MEMORY
+    | extended::KEEP_LARGE
+    | extended::DEVICE_NUMBERS
+    | extended::FREE_SPACE
+    | extended::MAKE_PARENTS
+    | extended::FIT_DISK
+    | extended::GITIGNORE
+    | extended::AGE
+    | extended::BLOCK_SIZE
+    | extended::FUZZY
+    | extended::RENAMES
+    | extended::ID_MAPS
+    | extended::SUPER
+    | extended::NO_SUPER
+    | extended::FAKE_SUPER
+    | extended::TRASH
+    | extended::VERIFY;
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
@@ -342,7 +373,11 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
 /// The `extended` bits a server has. Only a local copy's peer reads the paths it is told to,
 /// and not from inside a sandbox, which hides them.
 fn server_extended(local_peer: bool, sandboxed: bool) -> u64 {
-    if local_peer && !sandboxed { EXTENDED_SUPPORTED } else { EXTENDED_SUPPORTED & !extended::LOCAL_COPY }
+    if local_peer && !sandboxed {
+        EXTENDED_SUPPORTED
+    } else {
+        EXTENDED_SUPPORTED & !extended::LOCAL_COPY
+    }
 }
 
 /// Starts of large files that wait for the next run (`Options::keeps_large`) are neither sent
@@ -748,10 +783,7 @@ fn read_hello(payload: &[u8]) -> io::Result<(u64, Hello)> {
     let version = d.var().map_err(protocol::decode_err)?;
     let role = d.byte().map_err(protocol::decode_err)?;
     if version != VERSION {
-        return Ok((
-            version,
-            Hello { role, features: 0, options: Options::default(), paths: Vec::new() },
-        ));
+        return Ok((version, Hello { role, features: 0, options: Options::default(), paths: Vec::new() }));
     }
     let features = d.var().map_err(protocol::decode_err)?;
     let mut flags = [false; 32];
@@ -769,7 +801,9 @@ fn read_hello(payload: &[u8]) -> io::Result<(u64, Hello)> {
     let mut filters = crate::filter::FilterList::default();
     for _ in 0..rules {
         let rule = d.str().map_err(protocol::decode_err)?.to_vec();
-        filters.add_filter(&rule).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("protocol error: bad filter rule from client: {error}")))?;
+        filters.add_filter(&rule).map_err(|error| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("protocol error: bad filter rule from client: {error}"))
+        })?;
     }
     let count = d.var().map_err(protocol::decode_err)?;
     if count > 1024 {
@@ -1009,7 +1043,11 @@ fn server<R: Read, W: Write + Send + 'static>(
     }
     let list_only = features & feature::LIST != 0;
     if list_only && (hello.role != b'S' || features & acls::NATIVE_ACL != 0) {
-        let text = if hello.role != b'S' { "protocol error: listing requires sender role" } else { "protocol error: ACL metadata is not valid for listing" };
+        let text = if hello.role != b'S' {
+            "protocol error: listing requires sender role"
+        } else {
+            "protocol error: ACL metadata is not valid for listing"
+        };
         write_message(&mut writer, msg_kind::FATAL, 2, text)?;
         writer.flush()?;
         return Ok(2);
@@ -1082,9 +1120,7 @@ fn server<R: Read, W: Write + Send + 'static>(
             return Ok(1);
         }
     }
-    let dest = (hello.role == b'R').then(|| {
-        cli::expand_home(hello.paths.first().map_or(b".".as_slice(), Vec::as_slice))
-    });
+    let dest = (hello.role == b'R').then(|| cli::expand_home(hello.paths.first().map_or(b".".as_slice(), Vec::as_slice)));
     let sandbox = if let Some(root) = sandbox_root {
         match receiver_sandbox::prepare(root, dest.as_deref().expect("validated sandbox receiver")) {
             Ok(prepared) => Some(prepared),
@@ -1425,9 +1461,8 @@ fn helper_command(host: &[u8]) -> Command {
 }
 
 fn xsh_command(host: &[u8], cli: &cli::Cli, automatic: bool) -> Command {
-    let beside = std::env::current_exe().ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("xsh")))
-        .filter(|path| path.is_file());
+    let beside =
+        std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("xsh"))).filter(|path| path.is_file());
     let program = std::env::var_os("XS_XSH_BIN")
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
@@ -1563,10 +1598,9 @@ fn start_xsh(cli: &cli::Cli, host: &[u8], automatic: bool) -> io::Result<Started
     let child = start_peer(&mut command, automatic);
     DataStreams::close_peer_ends();
     match child {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(io::Error::new(
-            error.kind(),
-            "xsh transfers need xsh beside xs or on PATH, or named in XS_XSH_BIN",
-        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(io::Error::new(error.kind(), "xsh transfers need xsh beside xs or on PATH, or named in XS_XSH_BIN"))
+        }
         result => result.map(|child| (child, Some(reader))),
     }
 }
@@ -2086,11 +2120,20 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         // Nor this one's.
         let wanted = if *server_extended & extended::BLOCK_SIZE != 0 { wanted } else { wanted & !extended::BLOCK_SIZE };
         let block = (wanted & extended::BLOCK_SIZE != 0).then_some(u64::from(cli.options.block_size));
-        let maps = (wanted & extended::ID_MAPS != 0).then(|| (cli.options.ownership.user_map.clone(), cli.options.ownership.group_map.clone()));
+        let maps = (wanted & extended::ID_MAPS != 0)
+            .then(|| (cli.options.ownership.user_map.clone(), cli.options.ownership.group_map.clone()));
         // Of --trash and xs mv, the peer has what is asked for: checked above.
         let trash = cli.options.trash_request.as_ref().filter(|_| wanted & extended::TRASH != 0);
         let run = cli.options.verify.as_ref().or(trash).map(|run| run.text().into_bytes());
-        let config = Config::Extended { word: wanted, memory, age: cli.options.age.filter(|_| wanted & extended::AGE != 0), block, maps, run }.encode();
+        let config = Config::Extended {
+            word: wanted,
+            memory,
+            age: cli.options.age.filter(|_| wanted & extended::AGE != 0),
+            block,
+            maps,
+            run,
+        }
+        .encode();
         xs_wire::write_frame(output, config.kind, &config.payload)?;
         output.flush()?;
         control.note_write(true);
@@ -2299,18 +2342,27 @@ fn host_direct(host: &x_hosts::Host) -> io::Result<bool> {
 fn host_transport(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], remote: &[usize]) -> io::Result<HostTransport> {
     // A specified shell or remote program keeps its existing behavior. An SSH user,
     // IP literal with colons, or rsync daemon address is not an xsh peer alias.
-    if cli.remote_sudo || cli.rsh.is_some() || cli.rsync_path.is_some() || cli.ssh_port.is_some() || cli.ip_version != 0
-        || std::env::var_os("XSYNC_RSH").is_some() || std::env::var_os("RSYNC_RSH").is_some()
+    if cli.remote_sudo
+        || cli.rsh.is_some()
+        || cli.rsync_path.is_some()
+        || cli.ssh_port.is_some()
+        || cli.ip_version != 0
+        || std::env::var_os("XSYNC_RSH").is_some()
+        || std::env::var_os("RSYNC_RSH").is_some()
     {
         return Ok(HostTransport::Ssh);
     }
     let host = specs[remote[0]].host.as_slice();
-    if host.is_empty() || host.starts_with(b"-")
+    if host.is_empty()
+        || host.starts_with(b"-")
         || !host.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
         || remote.iter().any(|&i| {
-            specs[i].host != host || !cli.paths[i].as_bytes().strip_prefix(host)
-                .and_then(|suffix| suffix.strip_prefix(b":"))
-                .is_some_and(|path| !path.starts_with(b":"))
+            specs[i].host != host
+                || !cli.paths[i]
+                    .as_bytes()
+                    .strip_prefix(host)
+                    .and_then(|suffix| suffix.strip_prefix(b":"))
+                    .is_some_and(|path| !path.starts_with(b":"))
         })
     {
         return Ok(HostTransport::Ssh);
@@ -2686,11 +2738,23 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
             let _ = child.wait();
             return Ok(1);
         }
+        if cli.options.cvs_exclude {
+            cli.options.filters.keep_cvs_ignored();
+        }
     }
 
     if cli.verbose > 0 {
         let line: &[u8] = if push { b"sending incremental file list\n" } else { b"receiving incremental file list\n" };
         progress::ui_write(false, line);
+        if cli.verbose > 1 {
+            let delta = features & feature::DELTA != 0;
+            let line = if delta {
+                "delta-transmission enabled\n"
+            } else {
+                "delta-transmission disabled for local transfer or --whole-file\n"
+            };
+            progress::ui_write(false, line.as_bytes());
+        }
     }
     let mut events = output::Output::new(&cli.options, cli.verbose);
     if !push {
@@ -2733,7 +2797,8 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     if own_terminal {
         let dest_given = cli.paths.last().unwrap().as_bytes();
         let local_dest_path = (local || !push).then(|| std::path::Path::new(OsStr::from_bytes(&local_dest)));
-        if let Some(folder) = top_folder(source_path.as_deref(), local || push, cli.paths.len() > 2, dest_given, local_dest_path) {
+        if let Some(folder) = top_folder(source_path.as_deref(), local || push, cli.paths.len() > 2, dest_given, local_dest_path)
+        {
             progress::written_into(folder);
         }
     }
@@ -2745,7 +2810,10 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         progress::ui_write(false, text.as_bytes());
         logfile::totals(&progress::summary(cli.stats, cli.verbose_given, cli.options.dry_run, cli.human > 0));
     }
-    if matches!(result, Ok(0)) && !progress::json() && context::with(|context| context.synced.load(std::sync::atomic::Ordering::Relaxed)) {
+    if matches!(result, Ok(0))
+        && !progress::json()
+        && context::with(|context| context.synced.load(std::sync::atomic::Ordering::Relaxed))
+    {
         output::info("Synced. Safe to unplug.");
     }
     result
@@ -2773,9 +2841,7 @@ pub fn main() {
         std::process::exit(trash::keeper::serve(&args[1..]));
     }
     let flags = || args.iter().take_while(|arg| *arg != "--");
-    let sandbox_requested = flags().any(|arg| {
-        arg == "--receiver-sandbox" || arg.as_bytes().starts_with(b"--receiver-sandbox=")
-    });
+    let sandbox_requested = flags().any(|arg| arg == "--receiver-sandbox" || arg.as_bytes().starts_with(b"--receiver-sandbox="));
     let server_mode = args.iter().any(|arg| arg == "--server");
     // The sandbox receiver installs its signal thread after joining its namespace.
     // Other modes keep signal handling even while options read from a pipe.
@@ -2825,10 +2891,11 @@ pub fn main() {
     if sandbox_requested && parsed.as_ref().is_ok_and(|cli| cli.receiver_sandbox.is_none()) {
         signals::install(server_mode);
     }
-    let http = flags().any(|arg| arg == "--download") || match &parsed {
-        Ok(cli) => !cli.server && download::has_url(&cli.paths),
-        Err(_) => download::has_url(&args),
-    };
+    let http = flags().any(|arg| arg == "--download")
+        || match &parsed {
+            Ok(cli) => !cli.server && download::has_url(&cli.paths),
+            Err(_) => download::has_url(&args),
+        };
     if http && flags().any(|arg| arg == "--help") {
         println!("{HELP}");
         return;
@@ -2975,7 +3042,13 @@ fn nested_copy_warning(source: &[u8], source_local: bool, dest: &[u8]) -> Option
 /// The folder a transfer wrote into, as the user named it, for the closing line (UX-U1): the
 /// source's own folder inside the destination, or the destination when the contents went
 /// there. None for one file copied to a file.
-fn top_folder(source: Option<&[u8]>, source_local: bool, many: bool, dest: &[u8], local_dest: Option<&std::path::Path>) -> Option<String> {
+fn top_folder(
+    source: Option<&[u8]>,
+    source_local: bool,
+    many: bool,
+    dest: &[u8],
+    local_dest: Option<&std::path::Path>,
+) -> Option<String> {
     let dest_text = String::from_utf8_lossy(dest);
     let base = dest_text.trim_end_matches('/');
     let join = |name: &str| match base {
@@ -2986,7 +3059,10 @@ fn top_folder(source: Option<&[u8]>, source_local: bool, many: bool, dest: &[u8]
     };
     let dest_is_dir = match local_dest {
         Some(path) => path.is_dir(),
-        None => many || dest.ends_with(b"/") || source.is_some_and(|source| source_local && std::path::Path::new(OsStr::from_bytes(source)).is_dir()),
+        None => {
+            many || dest.ends_with(b"/")
+                || source.is_some_and(|source| source_local && std::path::Path::new(OsStr::from_bytes(source)).is_dir())
+        }
     };
     if !many {
         if let Some(name) = source.and_then(named_component) {
@@ -3279,6 +3355,48 @@ const DOWNLOAD_OPTIONS: &[x_docs::Opt] = &[
 mod docs_tests {
     use super::{DOWNLOAD_OPTIONS, HELP, OPTIONS};
 
+    /// docs/features.md says what works: the parser takes those options, and refuses those the
+    /// document's last section names (XS-N2).
+    #[test]
+    fn the_feature_list_follows_the_parser() {
+        let text = include_str!("../../../docs/features.md");
+        let (works, refused) = text.split_once("## 17. Not supported").unwrap();
+        let options = |cell: &str| -> Vec<String> {
+            let quoted = cell.split('`').skip(1).step_by(2).map(str::to_string);
+            quoted.filter(|word| word.starts_with('-')).collect()
+        };
+        let known = |word: &str| {
+            let parse = |args: &[&str]| crate::cli::parse(args.iter().map(Into::into).collect());
+            let bare = word.split(['=', '[', ' ']).next().unwrap();
+            let tries: [&[&str]; 3] = [&[bare, "src/", "dst/"], &[bare, "1", "src/", "dst/"], &[word, "src/", "dst/"]];
+            // Left out on this platform is not unknown.
+            tries.iter().any(|args| match parse(args) {
+                Err(error) => !error.contains("unknown option") && !error.contains("is not supported by"),
+                Ok(_) => true,
+            })
+        };
+        let mut seen = 0;
+        for row in works.lines().filter(|line| line.starts_with("| ")) {
+            let cells: Vec<&str> = row.split(" | ").collect();
+            let works = cells.get(2).is_some_and(|status| status.starts_with("Available") || status.starts_with("Partial"));
+            // Options of the suite's other commands are not xs's.
+            if !works || cells[1].contains("`xs backup") || cells[1].contains("`xs-helper") {
+                continue;
+            }
+            for option in options(cells[1]) {
+                assert!(known(&option), "{option} does not work: {row}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 80, "only {seen} options found");
+        let (table, _) = refused.split_once("Accepted and without effect").unwrap();
+        for option in
+            table.lines().filter(|line| line.starts_with("| `")).flat_map(|row| options(row.split(" | ").next().unwrap()))
+        {
+            assert!(!known(&option), "{option} is said not to be supported");
+        }
+    }
+
     /// The man page and completions follow [`OPTIONS`], and the parser and `--help` agree with it.
     #[test]
     fn man_page_and_completions_follow_the_options() {
@@ -3291,7 +3409,10 @@ mod docs_tests {
                 }
             }
             let long = format!("--{}", opt.long.unwrap());
-            assert!(HELP.contains(&long) || opt.short.is_some_and(|s| HELP.contains(&format!("-{s} "))), "{long} is not in --help");
+            assert!(
+                HELP.contains(&long) || opt.short.is_some_and(|s| HELP.contains(&format!("-{s} "))),
+                "{long} is not in --help"
+            );
         }
         let all = [OPTIONS, DOWNLOAD_OPTIONS].concat();
         for opt in DOWNLOAD_OPTIONS {
@@ -3371,10 +3492,7 @@ mod worker_tests {
 
     #[test]
     fn the_client_hello_carries_jobs_in_the_cpp_int_slot() {
-        let cli = cli::parse(
-            ["-a", "--jobs=3", "src", "dst"].iter().map(OsString::from).collect(),
-        )
-        .unwrap();
+        let cli = cli::parse(["-a", "--jobs=3", "src", "dst"].iter().map(OsString::from).collect()).unwrap();
         let bytes = client_hello(&cli, b'R', &[OsString::from("dst")], client_advertised(&cli.options, cli.verbose, b'R'));
         let mut d = Decoder::new(&bytes);
         assert_eq!(d.raw(MAGIC.len()).unwrap(), MAGIC);

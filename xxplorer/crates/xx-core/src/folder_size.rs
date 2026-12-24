@@ -97,6 +97,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_real_folders_are_measured() {
         let dir = tempfile::tempdir().unwrap();

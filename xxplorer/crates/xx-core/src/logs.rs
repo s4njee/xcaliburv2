@@ -3,10 +3,12 @@
 //! Warnings go to `xxplorer.log`, which starts over at [`MAX_LOG`] bytes with the last
 //! [`OLD_LOGS`] kept beside it. A panic writes `crash-<time>-<pid>-<n>.txt` with its message and
 //! backtrace. A signal (a crash in a system library, say) is left to the system's own reports.
-//! Both name files the user worked with, so nobody else may read them.
+//! Both name files the user worked with, so nobody else may read them. On Windows that is what
+//! the user's own folder already sees to.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
@@ -51,12 +53,18 @@ pub fn crash_reports(folder: &Path) -> usize {
 }
 
 pub fn make_folder(folder: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(folder)
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(folder)
 }
 
 fn private() -> OpenOptions {
     let mut options = OpenOptions::new();
-    options.create(true).mode(0o600);
+    options.create(true);
+    #[cfg(unix)]
+    options.mode(0o600);
     options
 }
 
@@ -201,7 +209,6 @@ fn drop_old_reports(folder: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn names(folder: &Path) -> Vec<String> {
         let mut names: Vec<_> = fs::read_dir(folder)
@@ -237,9 +244,13 @@ mod tests {
         assert_eq!(read("xxplorer.log"), "line 008\nagain\n");
         let all = read_all(&folder);
         assert!(all.starts_with("line 004\n") && all.ends_with("again\n"));
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&folder), 0o700);
-        assert_eq!(mode(&folder.join("xxplorer.log")), 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&folder), 0o700);
+            assert_eq!(mode(&folder.join("xxplorer.log")), 0o600);
+        }
     }
 
     #[test]
@@ -305,7 +316,7 @@ mod tests {
         let first = fs::read_to_string(folder.join(&reports[0])).unwrap();
         assert!(first.starts_with("xxplorer 1.2.3 (abc1234)\n"), "{first}");
         assert!(first.contains("fault 0"), "{first}");
-        assert!(first.contains("src/logs.rs:"), "{first}");
+        assert!(first.contains("logs.rs:"), "{first}");
         assert!(
             first.contains("logs::tests::panics"),
             "no backtrace: {first}"

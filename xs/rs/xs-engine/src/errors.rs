@@ -238,6 +238,15 @@ pub fn read_failed(path: &Path, rel: Option<&[u8]>, error: &io::Error) {
     report_detail(PARTIAL, &format!("read errors mapping \"{}\": {}", path.display(), describe(error)), &detail);
 }
 
+/// A source file of which less than its `size` could be read, so that what was read is not
+/// taken for the file. Mostly it was cut or written anew meanwhile.
+pub fn read_short(path: &Path, rel: Option<&[u8]>, size: u64) {
+    let detail = Detail::new(Side::Sender, rel, None);
+    let shorter = std::fs::metadata(path).is_ok_and(|now| now.len() < size);
+    let why = if shorter { "it became shorter while it was read" } else { "it could not be read to its end" };
+    report_detail(PARTIAL, &format!("read errors mapping \"{}\": {why}, so it is left out", path.display()), &detail);
+}
+
 /// A source directory that could not be listed: it is sent, empty.
 pub fn opendir_failed(path: &Path, rel: Option<&[u8]>, error: &io::Error) {
     let detail = Detail::new(Side::Sender, rel, Some(error));

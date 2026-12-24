@@ -258,8 +258,8 @@ impl InFile {
     pub(super) fn keep(&mut self, length: i64, opts: &Options) -> bool {
         let keep_at = partial_path(opts, &self.final_path);
         let _alone = settling();
-        let kept = self.file.set_len(length as u64).is_ok()
-            && keep_partial(&self.temp, keep_at.as_deref().unwrap_or(&self.final_path));
+        let kept =
+            self.file.set_len(length as u64).is_ok() && keep_partial(&self.temp, keep_at.as_deref().unwrap_or(&self.final_path));
         self.notes.end();
         kept
     }
@@ -565,13 +565,24 @@ impl DestDir {
 
     pub(super) fn open_inplace(&self, name: &[u8], path: &Path, before: &Stat, read: bool) -> io::Result<File> {
         let result = (|| {
-            let file = match self.fd.as_ref() {
-                Some(fd) => ffi::open_output_at(fd, name, read)?,
-                None => OpenOptions::new()
-                    .read(read)
-                    .write(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(path)?,
+            let open = || match self.fd.as_ref() {
+                Some(fd) => ffi::open_output_at(fd, name, read),
+                None => OpenOptions::new().read(read).write(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path),
+            };
+            let file = match open() {
+                // As rsync, a read-only file of this user's is opened up to be written; it ends
+                // with the mode this transfer gives it.
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    let now = fs::symlink_metadata(path)?;
+                    let same = now.is_file() && (now.dev(), now.ino()) == (before.dev(), before.ino());
+                    if !same || now.mode() & 0o600 == 0o600 {
+                        return Err(error);
+                    }
+                    let mode = now.mode() & 0o7777 | 0o600;
+                    fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|_| error)?;
+                    open()?
+                }
+                result => result?,
             };
             let metadata = file.metadata()?;
             if !metadata.is_file() || (metadata.dev(), metadata.ino()) != (before.dev(), before.ino()) {
@@ -744,12 +755,14 @@ pub(super) fn backup(opts: &Options, path: &Path, copy: bool) -> io::Result<bool
         }
     }
     let copied = |kept: &Path| -> io::Result<()> {
+        // An earlier backup may be read-only.
+        let _ = fs::remove_file(kept);
         if metadata.is_symlink() {
-            let _ = fs::remove_file(kept);
             std::os::unix::fs::symlink(fs::read_link(path)?, kept)
         } else {
             fs::copy(path, kept)?;
-            File::options().write(true).open(kept)?.set_modified(metadata.modified()?)
+            // The copy is read-only if the file is.
+            File::open(kept)?.set_modified(metadata.modified()?)
         }
     };
     if copy {
@@ -775,7 +788,11 @@ pub(super) fn note_added(opts: &Options, path: &Path, folder: bool) -> io::Resul
 /// `--trash`: keep what a rename over `path` replaces. (`-b` has never kept what a hard link
 /// replaces, as rsync does not.)
 pub(super) fn keep_replaced(opts: &Options, path: &Path) -> io::Result<()> {
-    if opts.trash.is_some() { backup(opts, path, false).map(|_| ()) } else { Ok(()) }
+    if opts.trash.is_some() {
+        backup(opts, path, false).map(|_| ())
+    } else {
+        Ok(())
+    }
 }
 
 /// Remove a non-directory, or with `-b` keep it ([`backup`]).
@@ -1078,7 +1095,16 @@ pub(super) fn write_whole(
 /// A just-created file `written` in `dir`: its contents, then owner, mode, times (last, so a
 /// file cut short never carries the source's), xattrs and ACLs. Closes it.
 #[allow(clippy::too_many_arguments)]
-fn fill(dir: &DestDir, written: &[u8], final_path: &Path, file: File, created: u32, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
+fn fill(
+    dir: &DestDir,
+    written: &[u8],
+    final_path: &Path,
+    file: File,
+    created: u32,
+    attrs: &Attrs,
+    bytes: &[u8],
+    opts: &Options,
+) -> io::Result<()> {
     write_contents(&file, bytes, opts)?;
     let (uid, gid) = idmap::targets(opts, attrs);
     let uid = uid.filter(|&id| opts.fake_super || id != ffi::effective_uid());
@@ -1104,7 +1130,14 @@ fn fill(dir: &DestDir, written: &[u8], final_path: &Path, file: File, created: u
     Ok(())
 }
 
-fn write_whole_by_path(path_dir: &Path, name: &[u8], final_path: &Path, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
+fn write_whole_by_path(
+    path_dir: &Path,
+    name: &[u8],
+    final_path: &Path,
+    attrs: &Attrs,
+    bytes: &[u8],
+    opts: &Options,
+) -> io::Result<()> {
     let (temp, file) = create_temp(opts.temp_dir.as_deref().unwrap_or(path_dir), name)?;
     let _guard = TempGuard::new(&temp, final_path);
     let result = (|| {

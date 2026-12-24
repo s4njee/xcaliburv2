@@ -143,8 +143,9 @@ impl Shell {
             recent: Vec::new(),
             loaded: false,
         });
-        let load = cx.background_spawn(async {
-            let all = crate::recents::all();
+        let by_activity = crate::recents::by_activity(cx);
+        let load = cx.background_spawn(async move {
+            let all = crate::recents::all(by_activity);
             xx_desktop::recent::files(&all, RECENT_LIMIT)
         });
         cx.spawn(async move |this, cx| {

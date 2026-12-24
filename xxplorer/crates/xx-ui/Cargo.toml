@@ -42,12 +42,9 @@ mkit = { workspace = true, features = ["segmented-control", "search-field", "bre
 anyhow.workspace = true
 url.workspace = true
 unicode-segmentation.workspace = true
-
-[target.'cfg(target_os = "macos")'.dependencies]
 tempfile.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 
 [lints.rust]

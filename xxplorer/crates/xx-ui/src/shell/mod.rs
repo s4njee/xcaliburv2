@@ -6,6 +6,8 @@
 //! properties, sorting, columns, zoom, rubber-band and keyboard selection, filter-as-you-type,
 //! content-sniffed kinds and optional system icons.
 
+#[cfg(target_os = "linux")]
+mod activities;
 pub(crate) mod alias;
 pub(crate) mod archives;
 mod cloud;
@@ -31,7 +33,9 @@ mod library;
 mod look_set;
 pub(crate) use file_ops::DragFiles;
 pub(crate) use mutations::{AcceptFileOperation, CONTEXT as FORM_CONTEXT};
-pub(crate) use mutations::{cloud_note, locked_note, rename_finished, trash_changed, undo_notice};
+pub(crate) use mutations::{
+    cloud_note, locked_note, rename_finished, trash_changed, trash_emptied_some, undo_notice,
+};
 pub(crate) use properties::overlay;
 mod computer;
 pub(crate) use computer::tilde;
@@ -569,6 +573,8 @@ pub struct Shell {
     notice: Option<String>,
     /// The notice offers Undo while this is still the latest operation (UI-32).
     notice_undo: Option<xx_ops::LastOperation>,
+    /// What the notice says was refused, for its Try as Administrator (PLAN-ADMIN).
+    notice_admin: Option<crate::operations::admin::Again>,
     /// The rename this pane started last and what to say when it's done (UI-32).
     rename_note: Option<(PathBuf, String)>,
     /// Items that appeared or changed while shown, glowing for a moment (UI-25).
@@ -735,6 +741,7 @@ impl Shell {
             notice_generation: 0,
             notice: None,
             notice_undo: None,
+            notice_admin: None,
             rename_note: None,
             fresh: Default::default(),
             tree: Default::default(),
@@ -954,8 +961,35 @@ impl Shell {
     pub(crate) fn status_notice(&mut self, message: String, cx: &mut Context<Self>) {
         self.notice = Some(message);
         self.notice_undo = None;
+        self.notice_admin = None;
         self.notice_generation += 1;
         cx.notify();
+    }
+
+    /// A notice that something was refused, which offers to try `again` as administrator where
+    /// that can be done.
+    pub(crate) fn status_refused(
+        &mut self,
+        message: String,
+        again: Option<crate::operations::admin::Again>,
+        cx: &mut Context<Self>,
+    ) {
+        self.status_notice(message, cx);
+        self.notice_admin = again.filter(|_| crate::operations::admin::available());
+        if self.notice_admin.is_none() {
+            return;
+        }
+        let generation = self.notice_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REFUSED_NOTICE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.notice_generation == generation && this.notice.take().is_some() {
+                    this.notice_admin = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// A notice with an Undo link for a few seconds (UI-32), for what Ctrl+Z would take back
@@ -3379,6 +3413,8 @@ impl Shell {
                 }
             }
             organise.push(self.tags_menu(&targets, cx));
+            #[cfg(target_os = "linux")]
+            organise.extend(self.activities_menu(&targets));
             if !organise.is_empty() {
                 items.push(MenuItem::separator());
                 items.extend(organise);
@@ -3867,6 +3903,10 @@ impl Shell {
                 self.open_alias(targets.into_iter().next().unwrap(), window, cx)
             }
             _ if id.starts_with("cloud-") => self.run_cloud_item(id, cx),
+            #[cfg(target_os = "linux")]
+            _ if id.starts_with("activity-") => {
+                self.run_activity_item(&id["activity-".len()..], targets, cx)
+            }
             "share-files" => self.share_files(targets, window.mouse_position(), window, cx),
             "make-alias" => self.make_aliases(targets, self.location.clone(), cx),
             "folder-with-selection" => self.folder_with_selection(window, cx),
@@ -5970,6 +6010,21 @@ impl Shell {
                                 })),
                         )
                     })
+                    .when(self.notice.is_some() && self.notice_admin.is_some(), |d| {
+                        d.child("·").child(
+                            div()
+                                .id("notice-admin")
+                                .debug_selector(|| "notice-admin".into())
+                                .role(Role::Button)
+                                .aria_label("Try as Administrator")
+                                .text_color(p.link)
+                                .cursor_pointer()
+                                .child("Try as Administrator")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.admin_from_notice(window, cx)
+                                })),
+                        )
+                    })
                     // A server slow to answer: stop waiting for it.
                     .when(self.notice.is_some() && self.network_connecting, |d| {
                         d.child("·").child(
@@ -6135,6 +6190,8 @@ fn status_text_width(window: &Window, text: &str) -> f32 {
 const CONFIRMATION: Duration = Duration::from_secs(4);
 /// How long a notice offers Undo (UI-32); Ctrl+Z works after that too.
 const UNDO_NOTICE: Duration = Duration::from_secs(8);
+/// The same for one that offers to try again as administrator, which takes longer to read.
+const REFUSED_NOTICE: Duration = Duration::from_secs(20);
 /// B18: how long a folder may take to list before the busy strip shows.
 const SLOW_LOAD: Duration = Duration::from_millis(300);
 
@@ -6759,7 +6816,10 @@ impl Render for Shell {
                     }
                     // A notice that offers Undo stays for its few seconds (UI-32): clearing it
                     // here would move the link from under the pointer before the click lands.
-                    if this.notice_undo.is_none() && this.notice.take().is_some() {
+                    if this.notice_undo.is_none()
+                        && this.notice_admin.is_none()
+                        && this.notice.take().is_some()
+                    {
                         cx.notify();
                     }
                 }),

@@ -15685,6 +15685,7 @@ name = "xx-core"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "glob",
  "jiff 0.2.46",
  "libc",
@@ -15701,6 +15702,7 @@ dependencies = [
  "tempfile",
  "toml_edit 0.25.21+spec-1.1.0",
  "unicode-normalization",
+ "xx-winapi",
 ]
 
 [[package]]
@@ -15717,6 +15719,7 @@ dependencies = [
  "tempfile",
  "url",
  "xx-core",
+ "xx-winapi",
 ]
 
 [[package]]
@@ -15726,8 +15729,11 @@ dependencies = [
  "glob",
  "image",
  "rustix 1.1.6",
+ "serde_json",
  "tempfile",
  "xx-core",
+ "xx-ops",
+ "xx-winapi",
  "zstd 0.13.6",
 ]
 
@@ -15809,6 +15815,7 @@ dependencies = [
  "xs-download",
  "xx-archive",
  "xx-core",
+ "xx-winapi",
  "zip",
  "zstd 0.13.6",
 ]
@@ -15902,6 +15909,7 @@ dependencies = [
  "russh-sftp",
  "rustix 1.1.6",
  "security-framework",
+ "serde",
  "serde_json",
  "ssh2-config",
  "tempfile",
@@ -15917,6 +15925,7 @@ dependencies = [
  "xx-core",
  "xx-image",
  "xx-ops",
+ "xx-winapi",
  "zbus 5.19.0",
 ]
 
@@ -15944,6 +15953,7 @@ dependencies = [
  "xx-core",
  "xx-desktop",
  "xx-sys",
+ "xx-winapi",
 ]
 
 [[package]]
@@ -15995,6 +16005,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xx-winapi"
+version = "0.0.1"
+dependencies = [
+ "tempfile",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "xxbackup"
 version = "0.0.1"
 dependencies = [
@@ -16042,10 +16062,30 @@ dependencies = [
  "url",
  "xx-core",
  "xx-du",
+ "xx-ops",
  "xx-sys",
  "xx-thumb",
  "xx-ui",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "xxplorer-windows"
+version = "0.0.1"
+dependencies = [
+ "async-channel",
+ "blackbird",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "mkit",
+ "raw-window-handle",
+ "tempfile",
+ "url",
+ "xx-core",
+ "xx-desktop",
+ "xx-ops",
+ "xx-sys",
+ "xx-winapi",
 ]
 
 [[package]]

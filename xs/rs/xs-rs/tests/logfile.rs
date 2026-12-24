@@ -52,7 +52,10 @@ fn log(root: &Path) -> Vec<String> {
     text.lines()
         .map(|line| {
             let (stamp, rest) = line.split_at(line.find("] ").expect(line) + 2);
-            assert!(stamp.len() > 22 && stamp.as_bytes()[4] == b'/' && stamp.as_bytes()[19] == b' ' && stamp.as_bytes()[20] == b'[', "{line}");
+            assert!(
+                stamp.len() > 22 && stamp.as_bytes()[4] == b'/' && stamp.as_bytes()[19] == b' ' && stamp.as_bytes()[20] == b'[',
+                "{line}"
+            );
             if rest.starts_with("sent ") {
                 let total = rest.rsplit(' ').next().unwrap();
                 format!("sent N bytes  received N bytes  total size {total}")
@@ -109,7 +112,11 @@ fn the_log_reads_as_rsyncs_in_every_direction() {
         let output = sync(&root, way, &["-anv", "--log-file-format=%o %n %l"]);
         assert!(output.status.success(), "{way:?}: {}", String::from_utf8_lossy(&output.stderr));
         let created = format!("created directory {}/dst", root.display());
-        assert!(String::from_utf8_lossy(&output.stdout).contains(&format!("\n{created}\n")), "{way:?}: {}", String::from_utf8_lossy(&output.stdout));
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(&format!("\n{created}\n")),
+            "{way:?}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
         let text = log(&root);
         assert_eq!(text[..2], [first.to_string(), created], "{way:?}");
         assert!(text.iter().any(|line| line.starts_with("send ./ ") || line.starts_with("recv ./ ")), "{way:?}: {text:?}");
@@ -125,7 +132,11 @@ fn the_log_reads_as_rsyncs_in_every_direction() {
 fn a_log_that_cannot_be_opened_is_reported_and_ignored() {
     let root = fixture("bad");
     let mut command = Command::new(xs_rs());
-    command.env("XSYNC_CONFIG", "").env("XSYNC_FALLBACK", "0").arg("-a").arg(format!("--log-file={}/missing/log", root.display()));
+    command
+        .env("XSYNC_CONFIG", "")
+        .env("XSYNC_FALLBACK", "0")
+        .arg("-a")
+        .arg(format!("--log-file={}/missing/log", root.display()));
     let output = command.arg(format!("{}/src/", root.display())).arg(format!("{}/dst/", root.display())).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let stderr = String::from_utf8_lossy(&output.stderr);

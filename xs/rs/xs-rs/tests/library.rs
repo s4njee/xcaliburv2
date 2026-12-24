@@ -96,7 +96,10 @@ fn runs_at_the_same_time_keep_their_own_counts_and_errors() {
         same(src, dst, &names.iter().map(String::as_str).collect::<Vec<_>>());
         if i % 2 == 1 {
             assert_ne!(report.exit_code, 0, "run {i}: {report:?}");
-            assert!(report.errors.iter().any(|m| m.stream == Stream::Stderr && m.text.contains("missing")), "run {i}: {report:?}");
+            assert!(
+                report.errors.iter().any(|m| m.stream == Stream::Stderr && m.text.contains("missing")),
+                "run {i}: {report:?}"
+            );
         } else {
             assert!(report.success(), "run {i}: {report:?}");
             assert!(report.errors.is_empty(), "run {i}: {report:?}");

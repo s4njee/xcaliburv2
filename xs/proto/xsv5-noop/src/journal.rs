@@ -52,7 +52,10 @@ pub fn volume_uuid(_root: &Path, _dev: i64) -> Option<[u8; 16]> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn replay(_root: &Path, _cache: &Path, _since: Option<u64>) -> io::Result<Replay> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "no change journal on this platform"))
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "no change journal on this platform",
+    ))
 }
 
 #[cfg(target_os = "macos")]
@@ -70,7 +73,8 @@ mod mac {
     use std::time::{Duration, Instant};
 
     type CFRef = *const c_void;
-    type Callback = extern "C" fn(*const c_void, *mut c_void, usize, *mut c_void, *const u32, *const u64);
+    type Callback =
+        extern "C" fn(*const c_void, *mut c_void, usize, *mut c_void, *const u32, *const u64);
 
     #[repr(C)]
     struct StreamContext {
@@ -115,8 +119,19 @@ mod mac {
 
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
-        fn CFStringCreateWithBytes(alloc: CFRef, bytes: *const u8, n: isize, enc: u32, external: u8) -> CFRef;
-        fn CFArrayCreate(alloc: CFRef, vals: *const CFRef, n: isize, cb: *const CFArrayCallBacks) -> CFRef;
+        fn CFStringCreateWithBytes(
+            alloc: CFRef,
+            bytes: *const u8,
+            n: isize,
+            enc: u32,
+            external: u8,
+        ) -> CFRef;
+        fn CFArrayCreate(
+            alloc: CFRef,
+            vals: *const CFRef,
+            n: isize,
+            cb: *const CFArrayCallBacks,
+        ) -> CFRef;
         static kCFTypeArrayCallBacks: CFArrayCallBacks;
         fn CFRelease(r: CFRef);
         fn CFUUIDGetUUIDBytes(u: CFRef) -> CFUUIDBytes;
@@ -156,12 +171,25 @@ mod mac {
         cv: Condvar,
     }
 
-    extern "C" fn callback(_s: *const c_void, info: *mut c_void, n: usize, paths: *mut c_void, flags: *const u32, ids: *const u64) {
+    extern "C" fn callback(
+        _s: *const c_void,
+        info: *mut c_void,
+        n: usize,
+        paths: *mut c_void,
+        flags: *const u32,
+        ids: *const u64,
+    ) {
         let st = unsafe { &*(info as *const State) };
         let paths = paths as *const *const c_char;
         let mut g = st.inner.lock().unwrap();
         for i in 0..n {
-            let (p, f, id) = unsafe { (CStr::from_ptr(*paths.add(i)).to_bytes(), *flags.add(i), *ids.add(i)) };
+            let (p, f, id) = unsafe {
+                (
+                    CStr::from_ptr(*paths.add(i)).to_bytes(),
+                    *flags.add(i),
+                    *ids.add(i),
+                )
+            };
             if f & EV_HISTORY_DONE != 0 {
                 g.history_done.get_or_insert_with(Instant::now);
                 continue;
@@ -178,19 +206,28 @@ mod mac {
                 g.must_rebuild.get_or_insert("event IDs wrapped".into());
             }
             if f & EV_ROOT_CHANGED != 0 {
-                g.must_rebuild.get_or_insert("tree root moved or was replaced".into());
+                g.must_rebuild
+                    .get_or_insert("tree root moved or was replaced".into());
             }
             let inside = super::relative(&st.root, p).is_some();
-            let ancestor = st.root.starts_with(p) && (p.ends_with(b"/") || st.root.get(p.len()) == Some(&b'/'));
+            let ancestor = st.root.starts_with(p)
+                && (p.ends_with(b"/") || st.root.get(p.len()) == Some(&b'/'));
             if f & (EV_MOUNT | EV_UNMOUNT) != 0 && inside {
-                g.must_rebuild.get_or_insert("mount point inside the tree".into());
+                g.must_rebuild
+                    .get_or_insert("mount point inside the tree".into());
             }
             let scan = f & (EV_MUST_SCAN_SUBDIRS | EV_USER_DROPPED | EV_KERNEL_DROPPED) != 0;
             if scan && ancestor && !inside {
                 // Coalesced above the tree: everything under the root is suspect.
-                g.events.push(Event { path: st.root.clone(), must_scan_subdirs: true });
+                g.events.push(Event {
+                    path: st.root.clone(),
+                    must_scan_subdirs: true,
+                });
             } else if inside {
-                g.events.push(Event { path: p.to_vec(), must_scan_subdirs: scan });
+                g.events.push(Event {
+                    path: p.to_vec(),
+                    must_scan_subdirs: scan,
+                });
             }
         }
         if g.fence_id.is_some() {
@@ -202,7 +239,9 @@ mod mac {
         // Only local volumes keep an FSEvents history.
         let c = std::ffi::CString::new(root.as_os_str().as_bytes()).ok()?;
         let mut sfs: libc::statfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statfs(c.as_ptr(), &mut sfs) } != 0 || sfs.f_flags & libc::MNT_LOCAL as u32 == 0 {
+        if unsafe { libc::statfs(c.as_ptr(), &mut sfs) } != 0
+            || sfs.f_flags & libc::MNT_LOCAL as u32 == 0
+        {
             return None;
         }
         let u = unsafe { FSEventsCopyUUIDForDevice(dev as i32) };
@@ -224,12 +263,21 @@ mod mac {
         let fence_dir = cache.join("fence");
         std::fs::create_dir_all(&fence_dir)?;
         let fence_dir = std::fs::canonicalize(&fence_dir)?;
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let fence = fence_dir.join(format!("f-{}-{}", std::process::id(), nanos));
         let state = Box::new(State {
             root: root.as_os_str().as_bytes().to_vec(),
             fence: fence.as_os_str().as_bytes().to_vec(),
-            inner: Mutex::new(Inner { history_done: None, fence_at: None, events: Vec::new(), fence_id: None, must_rebuild: None }),
+            inner: Mutex::new(Inner {
+                history_done: None,
+                fence_at: None,
+                events: Vec::new(),
+                fence_id: None,
+                must_rebuild: None,
+            }),
             cv: Condvar::new(),
         });
         let ctx = StreamContext {
@@ -242,7 +290,8 @@ mod mac {
         let s_root = cfstr(&state.root);
         let s_fence = cfstr(fence_dir.as_os_str().as_bytes());
         let vals = [s_root, s_fence];
-        let paths = unsafe { CFArrayCreate(std::ptr::null(), vals.as_ptr(), 2, &kCFTypeArrayCallBacks) };
+        let paths =
+            unsafe { CFArrayCreate(std::ptr::null(), vals.as_ptr(), 2, &kCFTypeArrayCallBacks) };
         unsafe {
             CFRelease(s_root);
             CFRelease(s_fence);
@@ -271,7 +320,10 @@ mod mac {
             let t_start = Instant::now();
             let made = std::fs::File::create(&fence).map(drop);
             let t_made = Instant::now();
-            let secs = std::env::var("XSV5_FENCE_TIMEOUT").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(10.0);
+            let secs = std::env::var("XSV5_FENCE_TIMEOUT")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(10.0);
             let deadline = Instant::now() + Duration::from_secs_f64(secs);
             let mut g = state.inner.lock().unwrap();
             while made.is_ok() && g.fence_id.is_none() {
@@ -283,7 +335,15 @@ mod mac {
             }
             let fence_id = g.fence_id;
             if std::env::var_os("XSV5_DEBUG").is_some() {
-                let rel = |t: Option<Instant>| t.map(|t| format!("{:.1}ms", t.saturating_duration_since(t_start).as_secs_f64() * 1e3)).unwrap_or("-".into());
+                let rel = |t: Option<Instant>| {
+                    t.map(|t| {
+                        format!(
+                            "{:.1}ms",
+                            t.saturating_duration_since(t_start).as_secs_f64() * 1e3
+                        )
+                    })
+                    .unwrap_or("-".into())
+                };
                 eprintln!(
                     "replay: fence written {:.1}ms, history done {}, fence arrived {}",
                     t_made.duration_since(t_start).as_secs_f64() * 1e3,
@@ -294,7 +354,10 @@ mod mac {
             drop(g);
             match (made, fence_id) {
                 (Err(e), _) => Err(e),
-                (Ok(()), None) => Err(io::Error::new(io::ErrorKind::TimedOut, "FSEvents fence did not arrive")),
+                (Ok(()), None) => Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "FSEvents fence did not arrive",
+                )),
                 (Ok(()), Some(_)) => Ok(()),
             }
         };
@@ -309,6 +372,10 @@ mod mac {
         // The stream is stopped and invalidated, so the callback no longer runs.
         let State { inner, .. } = *state;
         let inner = inner.into_inner().unwrap();
-        Ok(Replay { events: inner.events, fence_id: inner.fence_id.unwrap(), must_rebuild: inner.must_rebuild })
+        Ok(Replay {
+            events: inner.events,
+            fence_id: inner.fence_id.unwrap(),
+            must_rebuild: inner.must_rebuild,
+        })
     }
 }

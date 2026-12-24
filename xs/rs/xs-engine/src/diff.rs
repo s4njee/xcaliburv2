@@ -72,8 +72,15 @@ impl Kind {
 
 /// What differs about an entry, by the letters of rsync's code.
 pub(crate) fn attributes(code: &str) -> Vec<&'static str> {
-    const NAMES: [(usize, char, &str); 7] =
-        [(4, 't', "time"), (5, 'p', "permissions"), (6, 'o', "owner"), (7, 'g', "group"), (9, 'a', "ACL"), (10, 'x', "attributes"), (4, 'T', "time")];
+    const NAMES: [(usize, char, &str); 7] = [
+        (4, 't', "time"),
+        (5, 'p', "permissions"),
+        (6, 'o', "owner"),
+        (7, 'g', "group"),
+        (9, 'a', "ACL"),
+        (10, 'x', "attributes"),
+        (4, 'T', "time"),
+    ];
     NAMES.iter().filter(|(at, letter, _)| code.as_bytes().get(*at) == Some(&(*letter as u8))).map(|(_, _, name)| *name).collect()
 }
 
@@ -148,7 +155,8 @@ impl Differences {
         for (kind, names) in &self.of {
             let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
             names.values().flatten().for_each(|what| *counts.entry(what).or_default() += 1);
-            let counts: Vec<String> = counts.iter().map(|(what, count)| format!("{what} {}", crate::output::fmt_num(*count as u64))).collect();
+            let counts: Vec<String> =
+                counts.iter().map(|(what, count)| format!("{what} {}", crate::output::fmt_num(*count as u64))).collect();
             let counts = if counts.is_empty() { String::new() } else { format!(": {}", counts.join(", ")) };
             let _ = writeln!(out, "{} ({}{counts})", kind.words(), crate::output::fmt_num(names.len() as u64));
             let shown = if all { names.len() } else { SHOWN };
@@ -167,13 +175,22 @@ impl Differences {
         let mut out = format!("{{\"same\":{},\"complete\":{complete}", self.of.is_empty() && complete);
         for kind in Kind::ALL {
             let empty = BTreeMap::new();
-            let entries: Vec<String> = self.of.get(&kind).unwrap_or(&empty).iter().map(|(name, what)| {
-                let path = crate::progress::json_string(name);
-                match kind {
-                    Kind::Metadata => format!("{{\"path\":{path},\"differs\":[{}]}}", what.iter().map(|what| format!("\"{}\"", what.to_lowercase())).collect::<Vec<_>>().join(",")),
-                    _ => path,
-                }
-            }).collect();
+            let entries: Vec<String> = self
+                .of
+                .get(&kind)
+                .unwrap_or(&empty)
+                .iter()
+                .map(|(name, what)| {
+                    let path = crate::progress::json_string(name);
+                    match kind {
+                        Kind::Metadata => format!(
+                            "{{\"path\":{path},\"differs\":[{}]}}",
+                            what.iter().map(|what| format!("\"{}\"", what.to_lowercase())).collect::<Vec<_>>().join(",")
+                        ),
+                        _ => path,
+                    }
+                })
+                .collect();
             let _ = write!(out, ",\"{}\":[{}]", kind.field(), entries.join(","));
         }
         out + "}"
@@ -188,7 +205,10 @@ fn refuse(cli: &Cli) -> Result<(), Failure> {
         (o.update || o.ignore_existing || o.existing, "looks at every file, so it takes no -u, --existing or --ignore-existing"),
         (o.relative || o.files_from_set || cli.files_from.is_some(), "does not work with -R or --files-from"),
         (o.alt_dest != 0 || o.append != 0, "does not work with --link-dest and its like, or --append"),
-        (o.remove_source || o.trash_request.is_some() || cli.mirror || cli.log_file.is_some() || cli.eject, "copies nothing, so it takes no options about what follows a copy"),
+        (
+            o.remove_source || o.trash_request.is_some() || cli.mirror || cli.log_file.is_some() || cli.eject,
+            "copies nothing, so it takes no options about what follows a copy",
+        ),
         (crate::after::asked(cli) && !cli.remote_sudo, "copies nothing, so it takes no options about what follows a copy"),
     ];
     match refused.iter().find(|(refused, _)| *refused) {
@@ -201,7 +221,9 @@ fn refuse(cli: &Cli) -> Result<(), Failure> {
 fn sides(paths: &[OsString]) -> Result<Vec<OsString>, Failure> {
     let mut lone = false;
     for path in paths.iter().filter(|path| !cli::parse_remote(path).remote) {
-        let found = Path::new(path).metadata().map_err(|error| usage(format!("{}: {}", path.to_string_lossy(), crate::errors::describe(&error))))?;
+        let found = Path::new(path)
+            .metadata()
+            .map_err(|error| usage(format!("{}: {}", path.to_string_lossy(), crate::errors::describe(&error))))?;
         lone |= !found.is_dir();
     }
     let folder = |path: &OsString| {

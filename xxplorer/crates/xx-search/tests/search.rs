@@ -31,7 +31,10 @@ fn tree() -> tempfile::TempDir {
         b"fn main() { /* total due */ }",
     )
     .unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink("docs", root.join("docs-link")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir("docs", root.join("docs-link")).unwrap();
     dir
 }
 
@@ -51,7 +54,7 @@ fn run(root: &Path, query: &str, options: &Options) -> BTreeSet<String> {
                 .strip_prefix(root)
                 .unwrap()
                 .to_string_lossy()
-                .into_owned()
+                .replace(std::path::MAIN_SEPARATOR, "/")
         })
         .collect();
     assert_eq!(names.len(), hits.len(), "no hit twice");
@@ -161,6 +164,7 @@ fn content_is_case_insensitive_text_only() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn tags_come_from_the_xattr() {
     let dir = tree();
@@ -379,8 +383,8 @@ fn search_defaults_look_inside_files_and_pass_over_names() {
                 hit.path
                     .strip_prefix(dir.path())
                     .unwrap()
-                    .display()
-                    .to_string()
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/")
             })
             .collect();
         names.sort();
@@ -422,6 +426,7 @@ fn items_the_mac_hides_are_skipped_like_dot_files() {
 }
 
 /// S35: an archive is a result for the names in it, only when asked to look.
+#[cfg(unix)]
 #[test]
 fn names_inside_archives() {
     let dir = tempfile::tempdir().unwrap();

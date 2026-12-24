@@ -4,6 +4,7 @@
 //!
 //! Regenerate the golden images after an intended change with `XX_DU_BLESS=1 cargo test -p
 //! xx-du --test render`, and look at them before committing.
+#![cfg(unix)]
 
 use std::path::PathBuf;
 

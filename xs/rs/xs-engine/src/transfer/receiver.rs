@@ -25,9 +25,9 @@ use crate::xattr;
 
 use crate::parallel::WritePool;
 
+use super::event::progress_ack;
 use super::file::{DestDir, Stat, WRITE_FAILED};
 use super::hardlink::{finalize_hardlinks, HardLinks};
-use super::event::progress_ack;
 use super::moving::Moving;
 use super::msg_code;
 use super::outbox::{send_fatal, stopped_writer, FrameOut, FrameTx};
@@ -39,8 +39,8 @@ pub(super) mod index;
 mod similar;
 
 use data::{
-    apply_write, cleanup_partial, data_charge, data_job, drain_writes, finish_ready, process_delta_request, settle,
-    write_job, DataState,
+    apply_write, cleanup_partial, data_charge, data_job, drain_writes, finish_ready, process_delta_request, settle, write_job,
+    DataState,
 };
 use dir::{
     apply_final, file_requests, generate, parse_dir, remaining_finals, settle_finals, DirTable, DirectoryBudget, DirectoryCharge,
@@ -295,6 +295,8 @@ pub(super) struct Receiving<'a> {
     failed: Mutex<Option<i32>>,
     /// `--delete` with merge files: each directory's rules (`Receiving::rules_in`).
     rules: Mutex<HashMap<Vec<u8>, Arc<crate::filter::FilterList>>>,
+    /// The destination itself stands for a folder of the source, so its own merge file counts.
+    root_sent: AtomicBool,
     control: Arc<IoControl>,
     /// Decoding state the reader keeps and DATA records read: xattr values by stream id, and
     /// the sender's id map. (Locked after `data` and `table`.)
@@ -315,7 +317,6 @@ pub(super) struct Receiving<'a> {
     /// The second pass of `xs mv`: what this end does for it.
     moving: Option<Moving>,
 }
-
 
 /// REMOVE frames: a count, then a listing id and an index for each entry.
 fn send_removals(tx: &FrameTx, entries: &[(u32, u32)]) -> io::Result<()> {
@@ -445,10 +446,7 @@ impl Receiving<'_> {
         let charge = data_charge(&payload).max(payload.capacity());
         let Some(credit) = self.data_budgets[lane].reserve(charge) else { return };
         let mut lanes = self.lanes.lock().unwrap();
-        while !lanes.closed
-            && lanes.write_bytes != 0
-            && charge > self.sizes.receive_queue.saturating_sub(lanes.write_bytes)
-        {
+        while !lanes.closed && lanes.write_bytes != 0 && charge > self.sizes.receive_queue.saturating_sub(lanes.write_bytes) {
             lanes = self.wait_settled(lanes);
         }
         if !lanes.closed {
@@ -510,7 +508,9 @@ impl Receiving<'_> {
                 // the fatal message that ends the transfer then carries only the code.
                 // A pulling client says it here, rather than have the sender echo it on its stderr.
                 let text = match crate::errors::FileError::of(error) {
-                    Some(file) if crate::errors::forward_record(code, &text, &self.detail(&file.path, file.errno)) => String::new(),
+                    Some(file) if crate::errors::forward_record(code, &text, &self.detail(&file.path, file.errno)) => {
+                        String::new()
+                    }
                     Some(file) if !self.opts.am_server => {
                         crate::progress::eprint_detail(code, &format!("xs: {text}"), &self.detail(&file.path, file.errno));
                         String::new()
@@ -545,7 +545,11 @@ impl Receiving<'_> {
     fn detail(&self, path: &std::path::Path, errno: Option<i32>) -> crate::errors::Detail {
         let rel = path.strip_prefix(self.dest).unwrap_or(path);
         let rel = crate::errors::path_bytes(rel);
-        crate::errors::Detail { side: crate::errors::Side::Receiver, path: Some(if rel.is_empty() { b".".to_vec() } else { rel.to_vec() }), errno }
+        crate::errors::Detail {
+            side: crate::errors::Side::Receiver,
+            path: Some(if rel.is_empty() { b".".to_vec() } else { rel.to_vec() }),
+            errno,
+        }
     }
 
     /// A line for the client to print: printed here when this side is the client, sent
@@ -596,8 +600,7 @@ struct Room {
 
 impl Room {
     fn new(opts: &Options, dest: &std::path::Path) -> Option<Room> {
-        let wanted =
-            if opts.am_server { opts.extended & xs_wire::consts::extended::FREE_SPACE != 0 } else { opts.free_space };
+        let wanted = if opts.am_server { opts.extended & xs_wire::consts::extended::FREE_SPACE != 0 } else { opts.free_space };
         let free = crate::device::free_space(dest).filter(|_| wanted)?;
         Some(Room { free, needs: AtomicI64::new(0), said: AtomicBool::new(false) })
     }
@@ -732,7 +735,11 @@ fn receive_worker(r: &Receiving, prefers_dirs: bool) {
                 (result, charge)
             }
         };
-        // Before the job counts as done, so the end pass never runs beside it.
+        // Both before the job counts as done: the reader takes idle workers without a failure
+        // for a transfer that is complete, and the end pass never runs beside this one.
+        if let Err(error) = result {
+            r.fail(&error);
+        }
         settle_finals(r);
         {
             let mut lanes = r.lanes.lock().unwrap();
@@ -741,9 +748,6 @@ fn receive_worker(r: &Receiving, prefers_dirs: bool) {
             lanes.listed = lanes.listed.saturating_sub(listed);
         }
         r.wake_settled();
-        if let Err(error) = result {
-            r.fail(&error);
-        }
     }
 }
 
@@ -810,12 +814,23 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
             }
             changed.temp_dir = Some(full);
         }
+        if !base.exists() && !dest.ends_with(b"/") && !opts.alt_dirs.is_empty() {
+            let parent = base.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            changed.beside = Some(Arc::new(protocol::Beside {
+                renamed: AtomicBool::new(false),
+                alt_dirs: opts.alt_dirs.iter().map(|dir| parent.join(dir)).filter(|dir| dir.is_dir()).collect(),
+            }));
+        }
+        let beside = changed.beside.clone().unwrap_or_default();
         // One that does not exist is left out, with rsync's warning.
         changed.alt_dirs.retain_mut(|dir| {
             *dir = base.join(&*dir);
-            // A destination still to be made cannot be walked through yet: `dst/../prev`
-            // is looked for as `prev`, and found through `dst` once it is made.
-            let found = dir.is_dir() || (!base.exists() && without_parents(dir).is_dir());
+            // A destination still to be made (or in a dry run, not made) cannot be walked
+            // through: `dst/../prev` is `prev`.
+            if !base.exists() {
+                *dir = without_parents(dir);
+            }
+            let found = dir.is_dir() || !beside.alt_dirs.is_empty();
             if !found {
                 let name = crate::cli::ALT_DESTS[usize::from(opts.alt_dest.max(1) - 1)];
                 crate::progress::eprint(&format!("--{name} arg does not exist: {}", dir.display()));
@@ -833,7 +848,8 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     // Before anything is written: this run changes the destination, so whatever was
     // recorded about it no longer holds (registry.rs). A journal run gets the mark to
     // compare, and an indexed one its index.
-    let want_index = !opts.list_only && !opts.fake_super && ((opts.dest_index && !opts.am_server) || features & feature::DEST_INDEX != 0);
+    let want_index =
+        !opts.list_only && !opts.fake_super && ((opts.dest_index && !opts.am_server) || features & feature::DEST_INDEX != 0);
     let begin = crate::registry::begin(&dest_path, opts, want_index);
     if features & feature::JOURNAL != 0 {
         output.send(frame_type::JOURNAL, &begin.mark.clone().unwrap_or_default())?;
@@ -890,6 +906,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         settle_waiters: AtomicUsize::new(0),
         failed: Mutex::new(None),
         rules: Mutex::default(),
+        root_sent: AtomicBool::new(false),
         control,
         streams: Mutex::new(xattr::Incoming::new()),
         ids: Mutex::new(idmap::Receiver::default()),
@@ -920,9 +937,11 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
             let prefers_dirs = worker < (jobs / 2).max(1);
             crate::context::spawn_scoped(scope, move || receive_worker(r, prefers_dirs));
         }
-        let readers: Vec<_> = data_in.into_iter().enumerate().map(|(index, file)| {
-            crate::context::spawn_scoped(scope, move || data_reader(r, index + 1, file, keepalive))
-        }).collect();
+        let readers: Vec<_> = data_in
+            .into_iter()
+            .enumerate()
+            .map(|(index, file)| crate::context::spawn_scoped(scope, move || data_reader(r, index + 1, file, keepalive)))
+            .collect();
         let received = receive(r, &mut output, input, keepalive, readers).or_else(|error| stopped(r, error));
         r.close();
         received
@@ -1017,7 +1036,11 @@ fn receive<R: Read, W: Write + Send + 'static>(
                 abandon();
                 // A pulling client says why it stopped; a server has no one to tell.
                 let code = failure.unwrap_or_else(|| {
-                    if opts.am_server { super::CONNECTION_CLOSED } else { super::connection_closed("receiver") }
+                    if opts.am_server {
+                        super::CONNECTION_CLOSED
+                    } else {
+                        super::connection_closed("receiver")
+                    }
                 });
                 return Ok((code, false));
             }
@@ -1204,7 +1227,10 @@ fn receive<R: Read, W: Write + Send + 'static>(
     let mut skipped = std::mem::take(&mut *r.skipped.lock().unwrap());
     skipped.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     for (name, _charge) in skipped {
-        r.notice(format!("skipping non-regular file \"{}\"", String::from_utf8_lossy(&crate::output::escape_name(&name, opts.raw_names))));
+        r.notice(format!(
+            "skipping non-regular file \"{}\"",
+            String::from_utf8_lossy(&crate::output::escape_name(&name, opts.raw_names))
+        ));
     }
     if let Some(plain) = opts.plain_disk {
         let mut lost = Vec::new();
@@ -1224,7 +1250,9 @@ fn receive<R: Read, W: Write + Send + 'static>(
     let mut hardlinks = r.hardlinks.lock().unwrap();
     if hardlinks.enabled {
         let local = r.local.lock().unwrap().take();
-        finalize_hardlinks(&mut hardlinks, output, features, opts, &mut created_files, local, &|path, error| r.write_refused(path, error))?;
+        finalize_hardlinks(&mut hardlinks, output, features, opts, &mut created_files, local, &|path, error| {
+            r.write_refused(path, error)
+        })?;
         let linked = std::mem::take(&mut hardlinks.linked);
         r.confirm(&linked)?;
     }
@@ -1280,10 +1308,11 @@ fn receive<R: Read, W: Write + Send + 'static>(
     } else if write_failed {
         // rsync's RERR_FILEIO.
         11
+    } else if partial_failure {
+        // Before the limit, as rsync's.
+        23
     } else if r.delete_limited.load(Ordering::Relaxed) {
         delete::DELETE_LIMIT
-    } else if partial_failure {
-        23
     } else {
         0
     };

@@ -23,8 +23,7 @@ pub fn now_ns() -> u64 {
 
 /// Parse `--bwlimit`, matching `parse_rate` in `src/main.cpp` byte for byte.
 pub fn parse_rate(value: &str) -> Result<u64, String> {
-    let (number, suffix) = number_prefix(value)
-        .ok_or_else(|| format!("--bwlimit requires a nonnegative rate: {value}"))?;
+    let (number, suffix) = number_prefix(value).ok_or_else(|| format!("--bwlimit requires a nonnegative rate: {value}"))?;
     if !number.is_finite() || number < 0.0 {
         return Err(format!("--bwlimit requires a nonnegative rate: {value}"));
     }
@@ -49,10 +48,7 @@ pub fn parse_rate(value: &str) -> Result<u64, String> {
         base.powi(power as i32 + 1)
     };
     let kib = ((number * multiplier + 512.0) / 1024.0).floor();
-    if !kib.is_finite()
-        || kib > (i64::MAX as f64 / 1024.0)
-        || (number > 0.0 && kib < 1.0)
-    {
+    if !kib.is_finite() || kib > (i64::MAX as f64 / 1024.0) || (number > 0.0 && kib < 1.0) {
         return Err(format!("--bwlimit rate is out of range: {value}"));
     }
     Ok((kib as u64) * 1024)
@@ -187,9 +183,7 @@ impl Default for RateLimiter {
 
 impl RateLimiter {
     pub fn new() -> Self {
-        Self {
-            bucket: Mutex::new(Bucket { rate: 0, capacity: 1.0, tokens: 1.0, last: now_ns() }),
-        }
+        Self { bucket: Mutex::new(Bucket { rate: 0, capacity: 1.0, tokens: 1.0, last: now_ns() }) }
     }
 
     pub fn configure(&self, bytes_per_second: u64) {
@@ -348,8 +342,7 @@ impl IoControl {
 
     pub fn heartbeat_due(&self) -> bool {
         self.keepalive.load(Ordering::Relaxed)
-            && now_ns().saturating_sub(self.last_send.load(Ordering::Relaxed))
-                >= self.heartbeat_ns.load(Ordering::Relaxed)
+            && now_ns().saturating_sub(self.last_send.load(Ordering::Relaxed)) >= self.heartbeat_ns.load(Ordering::Relaxed)
     }
 
     pub fn set_writer_active(&self, active: bool) {
@@ -366,10 +359,10 @@ impl IoControl {
             return false;
         }
         let now = now_ns();
-        let read = self.reading.load(Ordering::Relaxed)
-            && now.saturating_sub(self.last_activity.load(Ordering::Relaxed)) >= deadline;
-        let write = self.writer_active.load(Ordering::Relaxed)
-            && now.saturating_sub(self.last_write.load(Ordering::Relaxed)) >= deadline;
+        let read =
+            self.reading.load(Ordering::Relaxed) && now.saturating_sub(self.last_activity.load(Ordering::Relaxed)) >= deadline;
+        let write =
+            self.writer_active.load(Ordering::Relaxed) && now.saturating_sub(self.last_write.load(Ordering::Relaxed)) >= deadline;
         read || write
     }
 }
@@ -387,10 +380,7 @@ impl Watchdog {
             while !shared.done.load(Ordering::Relaxed) {
                 if shared.expired() && !shared.timed_out.swap(true, Ordering::Relaxed) {
                     let seconds = shared.timeout_seconds.load(Ordering::Relaxed);
-                    eprintln!(
-                        "xs: I/O timeout after {seconds} second{}",
-                        if seconds == 1 { "" } else { "s" }
-                    );
+                    eprintln!("xs: I/O timeout after {seconds} second{}", if seconds == 1 { "" } else { "s" });
                     std::process::exit(30);
                 }
                 std::thread::park_timeout(Duration::from_millis(50));

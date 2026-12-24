@@ -74,22 +74,36 @@ impl xx_image::Device for RawDisk {
 
 /// Unmount every volume on the disk, then open its raw device for reading and writing.
 pub fn open(device: &Path) -> io::Result<RawDisk> {
+    open_for(device, true)
+}
+
+/// The same for reading only: nothing on the drive can be changed through what this gives.
+pub fn open_for_reading(device: &Path) -> io::Result<RawDisk> {
+    open_for(device, false)
+}
+
+/// Mount what is on the disk again.
+pub fn mount_again(device: &Path) -> Result<(), String> {
+    crate::drives::diskutil_run(&["mountDisk", &device.to_string_lossy()], None)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn open_for(device: &Path, write: bool) -> io::Result<RawDisk> {
     let device_text = device.to_string_lossy().into_owned();
     crate::drives::diskutil_run(&["unmountDisk", &device_text], None)
         .map_err(|e| io::Error::other(e.to_string()))?;
     let raw = raw_device(device);
-    let file = match File::options().read(true).write(true).open(&raw) {
+    let file = match File::options().read(true).write(write).open(&raw) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => authopen(&raw)?,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => authopen(&raw, write)?,
         Err(e) => return Err(e),
     };
     // Another copy of the app may be writing to it: Disk Imager runs beside xxplorer. Linux has
     // `O_EXCL` for this.
     match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
         Err(rustix::io::Errno::WOULDBLOCK) => {
-            return Err(io::Error::other(
-                "Another program is writing to this drive.",
-            ));
+            return Err(io::Error::other("Another program is using this drive."));
         }
         Err(e) => tracing::warn!("no lock on {}: {e}", raw.display()),
         Ok(()) => {}
@@ -100,13 +114,14 @@ pub fn open(device: &Path) -> io::Result<RawDisk> {
     Ok(RawDisk(file))
 }
 
-/// `authopen -stdoutpipe -o O_RDWR DEVICE`: macOS asks for an administrator, then passes the
+/// `authopen -stdoutpipe -o FLAGS DEVICE`: macOS asks for an administrator, then passes the
 /// descriptor back as `SCM_RIGHTS` on our end of a socket pair.
-fn authopen(raw: &Path) -> io::Result<File> {
+fn authopen(raw: &Path, write: bool) -> io::Result<File> {
+    let flags = if write { libc::O_RDWR } else { libc::O_RDONLY };
     let (ours, theirs) = UnixStream::pair()?;
     let mut child = Command::new("/usr/libexec/authopen")
         .arg("-stdoutpipe")
-        .args(["-o", &libc::O_RDWR.to_string()])
+        .args(["-o", &flags.to_string()])
         .arg(raw)
         .stdin(Stdio::null())
         .stdout(OwnedFd::from(theirs))
@@ -175,6 +190,74 @@ mod tests {
             raw_device(Path::new("/dev/rdisk4")),
             Path::new("/dev/rdisk4")
         );
+    }
+
+    /// IMG-I5 on a Mac: an attached image that stands in for a stick is saved byte for byte,
+    /// and what was mounted is mounted again.
+    /// `cargo test -p xx-sys --lib saves_a_drive -- --ignored`.
+    #[test]
+    #[ignore = "attaches a disk image it makes"]
+    fn saves_a_drive_to_an_image() {
+        use super::super::{Failed, Save, save};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let stick = folder.join("stick.dmg");
+        let stick = stick.to_str().unwrap();
+        let hdiutil = |args: &[&str]| {
+            let out = Command::new("/usr/bin/hdiutil").args(args).output();
+            let out = out.unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        hdiutil(&[
+            "create", "-quiet", "-size", "40m", "-fs", "MS-DOS", "-volname", "XXSAVE", stick,
+        ]);
+        let mounts = folder.to_str().unwrap();
+        let said = hdiutil(&["attach", "-nobrowse", "-mountroot", mounts, stick]);
+        let device = PathBuf::from(said.split_whitespace().next().unwrap());
+        struct Detach(PathBuf);
+        impl Drop for Detach {
+            fn drop(&mut self) {
+                let _ = Command::new("/usr/bin/hdiutil")
+                    .args(["detach", "-force"])
+                    .arg(&self.0)
+                    .output();
+            }
+        }
+        let _detach = Detach(device.clone());
+        std::fs::write(folder.join("XXSAVE/hello.txt"), "hello from the stick").unwrap();
+
+        let snapshot = read_snapshot().unwrap();
+        let (targets, refused) = xx_image::targets::sort(&snapshot, None, None, Some(&folder));
+        let target = targets.iter().find(|t| t.block.device == device);
+        let target = target.unwrap_or_else(|| panic!("{refused:?}"));
+        assert!(target.mounted());
+        let out = folder.join("out.img");
+        let go = AtomicBool::new(false);
+        let to = |folder: PathBuf| Save {
+            drive: target.identity(),
+            folder,
+            tests_in: Some(dir.path().canonicalize().unwrap()),
+        };
+        // Somewhere on the drive itself is no place for its image.
+        let file = File::create_new(&out).unwrap();
+        let refused = save(&to(folder.join("XXSAVE")), file, &go, &|_| {}).unwrap_err();
+        assert!(matches!(refused, Failed::Untouched(_)), "{refused:?}");
+
+        let file = File::options().read(true).write(true).open(&out).unwrap();
+        let report = save(&to(folder.clone()), file, &go, &|_| {}).unwrap();
+        assert_eq!(report.written, target.block.size);
+        assert_eq!(std::fs::metadata(&out).unwrap().len(), target.block.size);
+        let mounted = |snapshot: &xx_image::Snapshot| {
+            snapshot.blocks.iter().any(|b| {
+                b.partition_of.as_deref() == Some(target.block.object.as_str())
+                    && !b.mount_points.is_empty()
+            })
+        };
+        assert!(mounted(&read_snapshot().unwrap()), "it is mounted again");
+        let saved = std::fs::read(&out).unwrap();
+        let text = b"hello from the stick";
+        assert!(saved.windows(text.len()).any(|part| part == text));
     }
 
     /// MAC-D6 on a Mac, with disk images standing in for USB sticks: an ISO made by hdiutil is

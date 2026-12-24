@@ -43,11 +43,11 @@ enum Direction {
 fn sync(root: &Path, args: &[&str], direction: &Direction) -> Output {
     let mut command = Command::new(xs_rs());
     // The mode and time assertions compare exact itemized output across different user accounts.
-    command
-        .env("XSYNC_CONFIG", "")
-        .env("XSYNC_FALLBACK", "0")
-        .args(args)
-        .args(["--no-owner", "--no-group", "--out-format=%i|%n"]);
+    command.env("XSYNC_CONFIG", "").env("XSYNC_FALLBACK", "0").args(args).args([
+        "--no-owner",
+        "--no-group",
+        "--out-format=%i|%n",
+    ]);
     let (src, dst) = (format!("{}/src/", root.display()), format!("{}/dst/", root.display()));
     match direction {
         Direction::Local => {
@@ -187,7 +187,11 @@ fn bad_rules_and_crtimes_are_refused_before_any_write() {
             .output()
             .unwrap();
         assert!(!output.status.success(), "{args:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains(message), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(!root.join("dst").exists(), "{args:?}");
     }
     let _ = fs::remove_dir_all(&root);

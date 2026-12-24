@@ -4,7 +4,6 @@
 pub mod batch;
 
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 
 /// Suffixes that belong together, so `backup.tar.gz` preselects `backup`.
 const COMPOUND: &[&str] = &[
@@ -20,8 +19,7 @@ const COMPOUND: &[&str] = &[
 /// The name as editable text, or `None` when it isn't plain UTF-8 without control characters;
 /// those names keep the escaped rename dialog so no byte is lost.
 pub fn editable(name: &OsStr) -> Option<&str> {
-    std::str::from_utf8(name.as_bytes())
-        .ok()
+    name.to_str()
         .filter(|text| !text.contains(char::is_control))
 }
 
@@ -63,7 +61,6 @@ pub fn problem(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::ffi::OsStrExt;
 
     #[test]
     fn preselects_the_name_without_its_extension() {
@@ -99,7 +96,16 @@ mod tests {
     #[test]
     fn only_plain_text_names_are_edited_in_place() {
         assert_eq!(editable(OsStr::new("notes.md")), Some("notes.md"));
-        assert_eq!(editable(OsStr::from_bytes(b"bad-\xff")), None);
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert_eq!(editable(OsStr::from_bytes(b"bad-\xff")), None);
+        }
+        #[cfg(windows)]
+        {
+            use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+            assert_eq!(editable(&OsString::from_wide(&[0x62, 0xd800])), None);
+        }
         assert_eq!(editable(OsStr::new("tab\there")), None);
     }
 

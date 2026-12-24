@@ -17,6 +17,7 @@ use mkit::text_field::TextField;
 
 use super::Shell;
 use super::pairs::{self, Then};
+use crate::operations::admin::{self, Again};
 use crate::theme::Palette;
 use xx_core::access::Need;
 use xx_sys::feedback::Sound;
@@ -148,6 +149,12 @@ impl Global for TrashChanged {}
 
 /// Trash's contents changed (an undo moved things in or out): Trash views reload.
 pub(crate) fn trash_changed(cx: &mut App) {
+    cx.set_global(TrashChanged);
+    crate::trash_limits::apply(cx);
+}
+
+/// Items past Dolphin's limits are gone (S9): only the listings change.
+pub(crate) fn trash_emptied_some(cx: &mut App) {
     cx.set_global(TrashChanged);
 }
 
@@ -723,6 +730,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let location = self.location.clone();
+        let asked = paths.clone().filter(|_| !in_trash).unwrap_or_default();
         let task = cx.background_spawn(async move {
             if in_trash {
                 let trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
@@ -765,7 +773,8 @@ impl Shell {
                         Ok(intent) if Self::asks(&intent, cx) => this.prompt(intent, window, cx),
                         Ok(intent) => this.submit(&intent, &[], window, cx),
                         Err(error) => {
-                            this.status_notice(format!("Cannot delete items · {error:#}"), cx)
+                            let notice = format!("Cannot delete items · {error:#}");
+                            this.status_refused(notice, still_there(&asked, &[error]), cx)
                         }
                     }
                 });
@@ -2186,7 +2195,7 @@ impl Shell {
         }
     }
 
-    fn create_entry(
+    pub(super) fn create_entry(
         &mut self,
         directory: PathBuf,
         name: OsString,
@@ -2202,6 +2211,10 @@ impl Shell {
             return;
         }
         let source = directory.clone();
+        let again = folder.then(|| Again::NewFolder {
+            folder: directory.clone(),
+            name: name.clone(),
+        });
         let task = cx.background_spawn(async move {
             let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
             if folder {
@@ -2215,8 +2228,40 @@ impl Shell {
             let _ = this.update(cx, |shell, cx| match result {
                 Ok(path) if shell.location == directory => shell.load(directory, vec![path], cx),
                 Ok(_) => {}
-                Err(error) => shell.status_notice(format!("Could not create item · {error:#}"), cx),
+                Err(error) => {
+                    let again = again.filter(|_| admin::refused(&error));
+                    shell.status_refused(format!("Could not create item · {error:#}"), again, cx)
+                }
             });
+        })
+        .detach();
+    }
+
+    /// The notice's Try as Administrator (PLAN-ADMIN). A deletion asks first: it is for good,
+    /// even where the Trash was meant.
+    pub(super) fn admin_from_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(again) = self.notice_admin.take() else {
+            return;
+        };
+        self.notice = None;
+        cx.notify();
+        let Again::Delete(paths) = &again else {
+            drop(admin::enqueue_admin(again, cx));
+            return;
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &delete_question(paths),
+            Some(
+                "It is deleted for good. It doesn't go to the Trash, and Undo can't bring it back.",
+            ),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            if answer.await == Ok(0) {
+                cx.update(|cx| drop(admin::enqueue_admin(again, cx)));
+            }
         })
         .detach();
     }
@@ -2311,8 +2356,15 @@ impl Shell {
             _ => None,
         };
         let put = trashed.is_some();
+        // Items in the Trash itself aren't tried again.
+        let asked: Vec<PathBuf> = match &command {
+            TrashCommand::Put(paths) => paths.clone(),
+            TrashCommand::Erase(plans) => plans.iter().map(xx_ops::ErasePlan::path).collect(),
+            _ => Vec::new(),
+        };
         let task = cx.background_spawn(async move {
             let result = command.run(unlock);
+            let left = still_there(&asked, &result.1);
             if let Some(sound) = sound.filter(|_| result.0 > 0) {
                 xx_sys::feedback::play(sound);
             }
@@ -2325,10 +2377,10 @@ impl Shell {
                         .flatten()
                 })
                 .flatten();
-            (result, last)
+            (result, last, left)
         });
         cx.spawn(async move |shell, cx| {
-            let ((completed, errors), last) = task.await;
+            let ((completed, errors), last, left) = task.await;
             let _ = shell.update(cx, |shell, cx| {
                 let done = match (&trashed, completed) {
                     (Some(words), n) if n > 0 => words(n),
@@ -2339,13 +2391,36 @@ impl Shell {
                     None => done,
                 };
                 match last {
-                    Some(last) => shell.status_undoable(notice, last, cx),
-                    None => shell.status_notice(notice, cx),
+                    Some(last) if left.is_none() => shell.status_undoable(notice, last, cx),
+                    _ => shell.status_refused(notice, left, cx),
                 }
-                cx.set_global(TrashChanged);
+                trash_changed(cx);
             });
         })
         .detach();
+    }
+}
+
+/// What a removal was refused, to try again as administrator: every error must be a refusal.
+fn still_there(asked: &[PathBuf], errors: &[anyhow::Error]) -> Option<Again> {
+    let left: Vec<PathBuf> = (asked.iter())
+        .filter(|path| std::fs::symlink_metadata(path).is_ok())
+        .cloned()
+        .collect();
+    (!left.is_empty() && !errors.is_empty() && errors.iter().all(admin::refused))
+        .then_some(Again::Delete(left))
+}
+
+fn delete_question(paths: &[PathBuf]) -> String {
+    match paths {
+        [path] => format!(
+            "Delete “{}” as administrator?",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ),
+        _ => format!(
+            "Delete {} items as administrator?",
+            xx_core::format_count(paths.len() as u64)
+        ),
     }
 }
 
