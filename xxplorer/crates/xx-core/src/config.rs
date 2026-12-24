@@ -57,6 +57,7 @@
 //! default_list_icon_size = 16  # the list and column views' icons, 16 to 96 px
 //! default_columns = ["modified", "size", "kind"] # the list view's columns after Name
 //! icon_label_lines = 1         # lines an icon's name may wrap to, 1 to 4 (S18)
+//! icon_spacing = "normal"      # between the icon view's icons: normal, close or wide (MAC-A14)
 //! expandable_folders = false   # arrows that open folders in place in the list view (S17)
 //! match_contents = false       # folders with no view of their own that are mostly pictures,
 //!                              # music or videos open in that type's view (V21)
@@ -567,6 +568,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("view", "default_list_icon_size"),
             ("view", "default_columns"),
             ("view", "icon_label_lines"),
+            ("view", "icon_spacing"),
             ("view", "expandable_folders"),
             ("view", "match_contents"),
             ("files", "natural_sort"),
@@ -938,6 +940,10 @@ token_enum!(
     }
 );
 token_enum!(
+    /// How far apart the icon view's icons are (`[view] icon_spacing`, MAC-A14).
+    IconSpacing { Normal = "normal", Close = "close", Wide = "wide" }
+);
+token_enum!(
     /// Middle-clicking a folder (`[general] middle_click`, S12).
     MiddleClick {
         BackgroundTab = "background-tab",
@@ -1238,6 +1244,7 @@ pub struct GeneralPrefs {
     pub default_columns: Vec<crate::view::Column>,
     /// How many lines an icon's name may wrap to, 1 to 4 (S18).
     pub icon_label_lines: u8,
+    pub icon_spacing: IconSpacing,
     /// Arrows in the list view that open a folder in place (S17, PLAN-TREE).
     pub expandable_folders: bool,
     /// Folders with no view of their own that are mostly pictures, music or videos open in
@@ -1325,6 +1332,7 @@ impl Default for GeneralPrefs {
             default_list_zoom: crate::view::NewFolderView::default().list_zoom,
             default_columns: crate::view::NewFolderView::default().columns,
             icon_label_lines: 1,
+            icon_spacing: IconSpacing::Normal,
             expandable_folders: false,
             match_contents: false,
             preview_fields: PreviewField::ALL.to_vec(),
@@ -1403,7 +1411,7 @@ impl GeneralPrefs {
     }
 
     /// The keys with a word for a value: table, key, the value now.
-    fn words(&self) -> [(&'static str, &'static str, String); 24] {
+    fn words(&self) -> [(&'static str, &'static str, String); 25] {
         [
             ("general", "startup", self.startup.token()),
             ("behaviour", "typing", self.typing.token().into()),
@@ -1452,6 +1460,7 @@ impl GeneralPrefs {
             ("general", "middle_click", self.middle_click.token().into()),
             ("general", "split_close", self.split_close.token().into()),
             ("statusbar", "mode", self.status_bar.token().into()),
+            ("view", "icon_spacing", self.icon_spacing.token().into()),
             (
                 "view",
                 "default_mode",
@@ -1489,6 +1498,7 @@ impl GeneralPrefs {
             "middle_click" => set(&mut self.middle_click, MiddleClick::from_token(text)),
             "split_close" => set(&mut self.split_close, SplitClose::from_token(text)),
             "mode" => set(&mut self.status_bar, StatusBar::from_token(text)),
+            "icon_spacing" => set(&mut self.icon_spacing, IconSpacing::from_token(text)),
             "default_mode" if text == "last" => {
                 self.default_mode = None;
                 true
@@ -2969,6 +2979,7 @@ fn word_list(key: &str) -> String {
         "tab_bar" => TabBar::ALL.iter().map(|v| v.token()).collect(),
         "middle_click" => MiddleClick::ALL.iter().map(|v| v.token()).collect(),
         "split_close" => SplitClose::ALL.iter().map(|v| v.token()).collect(),
+        "icon_spacing" => IconSpacing::ALL.iter().map(|v| v.token()).collect(),
         "mode" => StatusBar::ALL.iter().map(|v| v.token()).collect(),
         "default_mode" => std::iter::once("last")
             .chain(crate::view::ViewMode::ALL.iter().map(|v| v.token()))
@@ -3866,6 +3877,26 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("[statusbar]\nmode = \"hidden\""), "{text}");
         assert_eq!(Config::parse(&text).0.general, hidden);
+    }
+
+    #[test]
+    fn icon_spacing_parses_saves_and_names_its_words() {
+        assert_eq!(Config::default().general.icon_spacing, IconSpacing::Normal);
+        let (_, problem) = Config::parse("[view]\nicon_spacing = \"far\"\n");
+        assert_eq!(
+            problem.unwrap().0,
+            "config.toml: view.icon_spacing must be \"normal\", \"close\" or \"wide\""
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let wide = GeneralPrefs {
+            icon_spacing: IconSpacing::Wide,
+            ..GeneralPrefs::default()
+        };
+        Config::save_general(&file, &GeneralPrefs::default(), &wide).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("[view]\nicon_spacing = \"wide\""), "{text}");
+        assert_eq!(Config::parse(&text).0.general, wide);
     }
 
     #[test]

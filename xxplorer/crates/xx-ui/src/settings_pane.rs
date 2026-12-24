@@ -477,6 +477,8 @@ struct GeneralControls {
     new_list_size: Entity<Select>,
     /// Lines an icon's name may wrap to (S18).
     icon_lines: Entity<Select>,
+    /// How far apart the icons are (MAC-A14).
+    icon_spacing: Entity<Select>,
     /// Folders mostly of pictures, music or videos open in that type's view (V21).
     match_contents: Entity<Switch>,
     /// Their columns (S17): the header menu's, then its media ones.
@@ -673,6 +675,12 @@ impl GeneralControls {
                     ("4", "Up to four lines"),
                 ],
                 level_token(prefs.icon_label_lines),
+                cx,
+            ),
+            icon_spacing: select(
+                "Icon spacing",
+                &[("close", "Close"), ("normal", "Normal"), ("wide", "Wide")],
+                prefs.icon_spacing.token(),
                 cx,
             ),
             new_list_size: select(
@@ -1142,6 +1150,12 @@ impl GeneralControls {
             select(&self.icon_lines, cx, |p, v| {
                 word(&mut p.icon_label_lines, v.parse().ok())
             }),
+            select(&self.icon_spacing, cx, |p, v| {
+                word(
+                    &mut p.icon_spacing,
+                    xx_core::config::IconSpacing::from_token(v),
+                )
+            }),
             select(&self.new_list_size, cx, |p, v| {
                 word(&mut p.default_list_zoom, v.parse().ok())
             }),
@@ -1311,6 +1325,7 @@ impl GeneralControls {
             (&self.new_icon_size, level_token(prefs.default_icon_zoom)),
             (&self.new_list_size, level_token(prefs.default_list_zoom)),
             (&self.icon_lines, level_token(prefs.icon_label_lines)),
+            (&self.icon_spacing, prefs.icon_spacing.token()),
             (&self.rename_select, prefs.rename_select.token()),
             (&self.drop, prefs.drop.token()),
             (&self.spring_loading, prefs.spring_loading.token()),
@@ -2087,6 +2102,7 @@ const KEYWORDS: &[(&str, &str)] = &[
         "Icon names",
         "icon label name lines wrap long names truncate",
     ),
+    ("Icon spacing", "icon grid gap distance close wide apart"),
     (
         "New folders",
         "default view mode new folder icons list columns gallery zoom icon size folder type \
@@ -4426,6 +4442,15 @@ impl SettingsPane {
                         .child(self.general.icon_lines.clone()),
                 )
                 .description("In the icon view. The selected item shows its whole name."),
+            )
+            .row(
+                Row::new(
+                    "Icon spacing",
+                    div()
+                        .debug_selector(|| "settings-icon-spacing".into())
+                        .child(self.general.icon_spacing.clone()),
+                )
+                .description("Between the icons in the icon view."),
             )
             .row(
                 Row::new(

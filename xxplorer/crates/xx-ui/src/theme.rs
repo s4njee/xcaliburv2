@@ -839,7 +839,7 @@ pub fn refresh(cx: &mut App) {
     if !cfg!(test) {
         crate::scale::set(crate::settings::scale(cx));
         crate::settings::apply_size_units(cx);
-        crate::settings::apply_icon_label_lines(cx);
+        crate::settings::apply_icon_grid(cx);
         let compact = crate::settings::density(cx) == xx_core::config::Density::Compact;
         COMPACT.store(compact, Ordering::Relaxed);
     }
