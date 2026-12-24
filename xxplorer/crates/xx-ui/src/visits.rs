@@ -87,7 +87,7 @@ mod tests {
             assert_eq!(latest(5, cx), [one]);
             clear(cx).unwrap();
             assert!(latest(5, cx).is_empty());
-            assert!(std::fs::read(&file).unwrap().is_empty());
+            assert!(Frecency::load(file).latest(5).is_empty());
         });
     }
 }

@@ -634,9 +634,20 @@ pub fn open_window_selecting(
 pub(crate) fn centered(opens: gpui::Size<gpui::Pixels>, cx: &App) -> Bounds<gpui::Pixels> {
     let bounds = Bounds::centered(None, opens, cx);
     match cx.primary_display() {
-        Some(display) => fit(bounds, display.visible_bounds()),
+        Some(display) => fit(bounds, room(&*display)),
         None => bounds,
     }
+}
+
+/// Where a window's contents can be on `display`. A window on Windows has its title bar and edges
+/// around them, which GPUI counts half above and half below.
+fn room(display: &dyn gpui::PlatformDisplay) -> Bounds<gpui::Pixels> {
+    let space = display.visible_bounds();
+    if !cfg!(windows) {
+        return space;
+    }
+    let edge = point(gpui::px(8.), gpui::px(20.));
+    Bounds::from_corners(space.origin + edge, space.bottom_right() - edge)
 }
 
 /// `window` moved and shrunk as little as it takes to be all on a display's `space`.
@@ -713,7 +724,7 @@ pub(crate) fn open_window_with(
             (cx.displays().into_iter())
                 .find(|display| display.bounds().intersects(&bounds))
                 .or_else(|| cx.primary_display())
-                .map_or(bounds, |display| fit(bounds, display.visible_bounds()))
+                .map_or(bounds, |display| fit(bounds, room(&*display)))
         } else {
             bounds
         };

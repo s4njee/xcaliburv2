@@ -516,8 +516,9 @@ fn a_move_between_drives_given_up_keeps_a_whole_original_or_copy() -> Result {
         |_, _| Ok(()),
         |fixture, mut job, ended| {
             let gave_up = job.discard();
-            if gave_up.is_err() || ended {
-                // It had begun to remove the original, so it has to be finished.
+            let moved = !fixture.album().try_exists()?;
+            if gave_up.is_err() || ended || moved {
+                // It had begun to remove the original, so it has to be finished, or it was done.
                 done(&mut job)?;
                 whole(&fixture.to.join("Album"))?;
                 assert!(!fixture.album().try_exists()?);

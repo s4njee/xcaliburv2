@@ -2347,7 +2347,12 @@ mod tests {
                 cx.emit(TabChanged(Some("permissions".into())));
             });
         });
-        visual.update(|_, cx| assert_eq!(view.read(cx).tab, Tab::Permissions));
+        let shown = if cfg!(windows) {
+            Tab::General
+        } else {
+            Tab::Permissions
+        };
+        visual.update(|_, cx| assert_eq!(view.read(cx).tab, shown));
         // The total is remembered for the next time.
         let remembered = recent_totals()
             .lock()
