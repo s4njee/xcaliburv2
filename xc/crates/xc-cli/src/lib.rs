@@ -17,6 +17,7 @@ mod cat;
 mod config;
 mod config_view;
 mod diagnostics;
+mod diff;
 mod doctor;
 mod dupes;
 mod edit;
@@ -24,6 +25,7 @@ mod events;
 mod exit;
 mod expect;
 mod extract;
+mod find;
 mod help;
 mod info;
 mod keys;
@@ -557,6 +559,42 @@ enum Action {
         #[command(flatten)]
         progress: ProgressOptions,
     },
+    /// Show what changed between two archives, or between an archive and a folder.
+    ///
+    /// The formats can differ. What only one of them records, such as owners, is not
+    /// compared. The exit status is 0 without differences and 1 with some.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::DIFF_EXAMPLES)]
+    Diff {
+        /// The older archive, or its .manifest file.
+        old: PathBuf,
+        /// The newer archive or its .manifest file, or the folder that OLD was extracted into or
+        /// made from. In a folder only what has a name from the top level of OLD is compared.
+        new: PathBuf,
+        #[command(flatten)]
+        options: diff::Options,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
+        #[command(flatten)]
+        names: select::Names,
+        #[command(flatten)]
+        progress: ProgressOptions,
+    },
+    /// Find which archives hold a file, by its contents or its name.
+    ///
+    /// Only manifests are read, never the archives' contents: ARCHIVE.manifest, or the one inside a
+    /// tar.zst. The exit status is 1 when nothing was found.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::FIND_EXAMPLES)]
+    Find {
+        #[command(flatten)]
+        wanted: find::Wanted,
+        /// Folders to look in, with everything below them, and archives or .manifest files.
+        #[arg(default_value = ".")]
+        places: Vec<PathBuf>,
+        #[command(flatten)]
+        options: find::Options,
+    },
     /// List entries in an archive, detecting the format from its contents.
     ///
     /// Progress goes to stderr and is hidden when the listing goes directly
@@ -878,6 +916,7 @@ impl Action {
             | Self::Extract { select, .. }
             | Self::Test { select, .. } => select.names.encoding(),
             Self::Grep { names, .. }
+            | Self::Diff { names, .. }
             | Self::Info { names, .. }
             | Self::Cat { names, .. }
             | Self::View { names, .. }
@@ -1087,7 +1126,10 @@ pub fn main() {
             }
             exit(exit::INTERRUPTED);
         }
-        if error.error.is::<logs::NoMatches>() {
+        if error.error.is::<logs::NoMatches>()
+            || error.error.is::<diff::Different>()
+            || error.error.is::<find::NotFound>()
+        {
             exit(exit::FAILURE);
         }
         if stdout::is_stdout_closed(&error.error) {
@@ -1437,6 +1479,30 @@ fn run(cli: Cli) -> Result<()> {
             progress,
             ..
         } => return logs::append(archive, &paths, level, progress.mode(root)),
+        Action::Find {
+            wanted,
+            places,
+            options,
+        } => return find::run(&wanted, &places, &options),
+        Action::Diff {
+            old,
+            new,
+            options,
+            password,
+            open,
+            progress,
+            ..
+        } => {
+            let _old_keys = open.install(&password, &old, true)?;
+            let _new_keys = if new.is_dir() {
+                None
+            } else {
+                open.install(&password, &new, true)?
+            };
+            return password.access(&old, true, || {
+                diff::run(&old, &new, &options, progress.mode(root))
+            });
+        }
         Action::Grep {
             pattern,
             archives,

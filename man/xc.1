@@ -222,6 +222,12 @@ Rename an archive member or directory
 xc\-grep(1)
 Search the contents of archived files
 .TP
+xc\-diff(1)
+Show what changed between two archives, or between an archive and a folder
+.TP
+xc\-find(1)
+Find which archives hold a file, by its contents or its name
+.TP
 xc\-list(1)
 List entries in an archive, detecting the format from its contents
 .TP
@@ -895,7 +901,11 @@ The signature given with \-\-sig is missing or not good.
 Interrupted.
 .PP
 .B xc grep
-also returns 1, without a message, when nothing matched.
+and
+.B xc find
+also return 1, without a message, when nothing matched, and
+.B xc diff
+when the two are not the same.
 A second interrupt exits immediately.
 Bytes already delivered on stdout cannot be recalled after an error.
 .SH EXAMPLES

@@ -100,6 +100,8 @@ fn no_command_waits_when_standard_input_is_closed() {
         &["rm", "b.tar.zst", "pass"],
         &["mv", "b.tar.zst", "p/a", "p/b"],
         &["grep", "contents", "a.tar.zst"],
+        &["diff", "a.tar.zst", "a.tar.zst"],
+        &["find", "--name", "a"],
         &["list", "a.tar.zst"],
         &["list", "-"],
         &["list", "s.tar.age"],

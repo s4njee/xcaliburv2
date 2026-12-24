@@ -1,5 +1,6 @@
 //! The line-oriented archive manifest specified in `xc/docs/manifest.md`.
 
+mod compare;
 mod dupes;
 mod export;
 mod extraction;
@@ -9,7 +10,8 @@ mod sealed;
 mod tap;
 mod tree;
 mod verify;
-pub use dupes::{DuplicateGroup, Duplicates, Source, duplicates, read_members};
+pub use compare::{Changed, Comparison, Difference, Renamed, compare};
+pub use dupes::{DuplicateGroup, Duplicates, Source, duplicates, read_members, stored_members};
 pub use export::{ExportFormat, export_archive, export_manifest, write_checksum_line};
 #[doc(hidden)]
 pub use extraction::{ExtractionDigest, reject_manifest_for_raw_stream};

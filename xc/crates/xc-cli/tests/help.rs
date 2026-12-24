@@ -22,6 +22,8 @@ const COMMANDS: &[&str] = &[
     "rm",
     "mv",
     "grep",
+    "diff",
+    "find",
     "list",
     "info",
     "cat",
@@ -234,6 +236,13 @@ fn every_help_example_runs_as_printed() {
                     .output()
                     .unwrap(),
             );
+        }
+        if name == Some("find") {
+            fs::copy(root.join("notes.txt"), root.join("project/renamed.txt")).unwrap();
+            for archive in ["backup.tar.zst", "backup.tar.gz"] {
+                let args = ["create", archive, "project", "--manifest", "--overwrite"];
+                text(command().current_dir(root).args(args).output().unwrap());
+            }
         }
         if matches!(name, Some("rekey" | "convert" | "verify")) {
             fs::create_dir(root.join("backups")).unwrap();

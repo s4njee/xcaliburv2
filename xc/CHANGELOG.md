@@ -25,6 +25,10 @@ These change what existing commands do.
 - **Formats that xc only reads.** `.tar.lzma` and `.tar.Z` open too. A single `.lzma`, `.Z` or `.lz` file is
   refused as no archive; before, it could look like a damaged list of files. The complete list is in
   [Formats](docs/formats.md#what-each-format-can-do).
+- **`xc diff`** compares two archives in any formats, or an archive and a folder: what was added, removed,
+  renamed and changed, and with `--content` the lines of text. Manifests make it instant. **`xc find`** says which
+  archives below a folder hold a file, by its contents or name, from their manifests. See
+  [Comparing and finding](docs/compare.md).
 - **Split archives.** `backup.7z.001`, `backup.z01` with its `backup.zip`, and `backup.part1.rar` open from any of
   their volumes, and a missing one is named. `xc create --volume-size 2G` writes volumes that 7-Zip opens too.
   See [Split archives](docs/formats.md#split-archives).

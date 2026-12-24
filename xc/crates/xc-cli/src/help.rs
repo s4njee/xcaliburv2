@@ -81,6 +81,14 @@ pub const GREP_EXAMPLES: &str = examples!(
     "xc grep readme backup.tar.zst",
     "xc grep -in 'fn main' backup.tar.gz"
 );
+pub const FIND_EXAMPLES: &str = examples!(
+    "xc find --hash notes.txt .",
+    "xc find --name '*.md' backup.tar.zst",
+);
+pub const DIFF_EXAMPLES: &str = examples!(
+    "xc diff backup.tar.gz backup.tar.zst",
+    "xc diff backup.tar.zst . --content",
+);
 pub const ADD_EXAMPLES: &str = examples!(
     "xc add backup.tar.zst notes.txt --dry-run",
     "xc add backup.tar.gz input.log --dry-run"
@@ -153,6 +161,8 @@ pub enum Topic {
     Rm,
     Mv,
     Grep,
+    Diff,
+    Find,
     #[value(aliases = ["l", "ls"])]
     List,
     #[value(alias = "i")]

@@ -17,6 +17,8 @@ Commands:
   rm          Remove selected members from an existing archive
   mv          Rename an archive member or directory
   grep        Search the contents of archived files
+  diff        Show what changed between two archives, or between an archive and a folder
+  find        Find which archives hold a file, by its contents or its name
   list        List entries in an archive, detecting the format from its contents [aliases: l, ls]
   info        Show an archive's format, entry counts, sizes, and metadata [alias: i]
   cat         Write one or more archive members to stdout
@@ -64,6 +66,8 @@ Commands:
   rm          Remove selected members from an existing archive
   mv          Rename an archive member or directory
   grep        Search the contents of archived files
+  diff        Show what changed between two archives, or between an archive and a folder
+  find        Find which archives hold a file, by its contents or its name
   list        List entries in an archive, detecting the format from its contents [aliases: l, ls]
   info        Show an archive's format, entry counts, sizes, and metadata [alias: i]
   cat         Write one or more archive members to stdout
@@ -1859,6 +1863,207 @@ Examples:
 
 See also: man xc.
 
+[xc diff -h]
+Show what changed between two archives, or between an archive and a folder
+
+Usage: xc diff [OPTIONS] <OLD> <NEW>
+
+Arguments:
+  <OLD>  The older archive, or its .manifest file
+  <NEW>  The newer archive or its .manifest file, or the folder that OLD was extracted into or made from. In a folder only what has a name from the top level of OLD is compared
+
+Options:
+      --content                Show which lines of text files changed
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --read                   Read both archives, even where a manifest says what is in them
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --json                   Write one JSON document on stdout
+      --strict                 Fail if the operation encounters any warnings
+      --password-file <FILE>   Read one password from a file. A final newline is optional
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --password-fd <FD>       Read the password from an already-open descriptor
+      --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
+
+See also: man xc.
+
+[xc diff --help]
+Show what changed between two archives, or between an archive and a folder.
+
+The formats can differ. What only one of them records, such as owners, is not compared. The exit status is 0 without differences and 1 with some.
+
+Usage: xc diff [OPTIONS] <OLD> <NEW>
+
+Arguments:
+  <OLD>
+          The older archive, or its .manifest file
+
+  <NEW>
+          The newer archive or its .manifest file, or the folder that OLD was extracted into or made from. In a folder only what has a name from the top level of OLD is compared
+
+Options:
+      --content
+          Show which lines of text files changed
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --read
+          Read both archives, even where a manifest says what is in them
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --json
+          Write one JSON document on stdout
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc diff backup.tar.gz backup.tar.zst
+  xc diff backup.tar.zst . --content
+
+See also: man xc.
+
+[xc find -h]
+Find which archives hold a file, by its contents or its name
+
+Usage: xc find [OPTIONS] <--hash <FILE>|--name <GLOB>> [PLACES]...
+
+Arguments:
+  [PLACES]...  Folders to look in, with everything below them, and archives or .manifest files [default: .]
+
+Options:
+      --hash <FILE>            Find files with the same contents as FILE, whatever they are called
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --name <GLOB>            Find members by path. Without a / in it, GLOB matches the last part of the path
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+  -i, --ignore-case            With --name, ignore case
+      --strict                 Fail if the operation encounters any warnings
+      --json                   Write one JSON document on stdout
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+  -h, --help                   Print help (see more with '--help')
+
+See also: man xc.
+
+[xc find --help]
+Find which archives hold a file, by its contents or its name.
+
+Only manifests are read, never the archives' contents: ARCHIVE.manifest, or the one inside a tar.zst. The exit status is 1 when nothing was found.
+
+Usage: xc find [OPTIONS] <--hash <FILE>|--name <GLOB>> [PLACES]...
+
+Arguments:
+  [PLACES]...
+          Folders to look in, with everything below them, and archives or .manifest files
+
+          [default: .]
+
+Options:
+      --hash <FILE>
+          Find files with the same contents as FILE, whatever they are called
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --name <GLOB>
+          Find members by path. Without a / in it, GLOB matches the last part of the path
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+  -i, --ignore-case
+          With --name, ignore case
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --json
+          Write one JSON document on stdout
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc find --hash notes.txt .
+  xc find --name '*.md' backup.tar.zst
+
+See also: man xc.
+
 [xc list --help]
 List entries in an archive, detecting the format from its contents.
 
@@ -3325,7 +3530,7 @@ Show help for a command or a topic such as formats, levels, or presets
 Usage: xc help [OPTIONS] [TOPIC]
 
 Arguments:
-  [TOPIC]  Command or topic to explain. Omit to show top-level help [possible values: create, verify, sign, key, rekey, manifest, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, doctor, help, formats, levels, presets]
+  [TOPIC]  Command or topic to explain. Omit to show top-level help [possible values: create, verify, sign, key, rekey, manifest, convert, recompress, append, add, rm, mv, grep, diff, find, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, doctor, help, formats, levels, presets]
 
 Options:
   -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
@@ -3348,7 +3553,7 @@ Arguments:
   [TOPIC]
           Command or topic to explain. Omit to show top-level help
 
-          [possible values: create, verify, sign, key, rekey, manifest, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, doctor, help, formats, levels, presets]
+          [possible values: create, verify, sign, key, rekey, manifest, convert, recompress, append, add, rm, mv, grep, diff, find, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, doctor, help, formats, levels, presets]
 
 Options:
   -q, --quiet

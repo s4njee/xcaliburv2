@@ -51,6 +51,7 @@ blake3.workspace = true
 sha2.workspace = true
 slh-dsa = { workspace = true, features = ["zeroize"] }
 shlex.workspace = true
+similar.workspace = true
 strsim.workspace = true
 tempfile.workspace = true
 ureq = { workspace = true, features = ["rustls"] }

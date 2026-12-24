@@ -855,6 +855,57 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '*::archives -- Archives to search:_files' \
 && ret=0
 ;;
+(diff)
+_arguments "${_arguments_options[@]}" : \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
+'(--json)--content[Show which lines of text files changed]' \
+'--read[Read both archives, even where a manifest says what is in them]' \
+'--json[Write one JSON document on stdout]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':old -- The older archive, or its .manifest file:_files' \
+':new -- The newer archive or its .manifest file, or the folder that OLD was extracted into or made from. In a folder only what has a name from the top level of OLD is compared:_files' \
+&& ret=0
+;;
+(find)
+_arguments "${_arguments_options[@]}" : \
+'--hash=[Find files with the same contents as FILE, whatever they are called]:FILE:_files' \
+'--name=[Find members by path. Without a / in it, GLOB matches the last part of the path]:GLOB:_default' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
+'-i[With --name, ignore case]' \
+'--ignore-case[With --name, ignore case]' \
+'--json[Write one JSON document on stdout]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'*::places -- Folders to look in, with everything below them, and archives or .manifest files:_files' \
+&& ret=0
+;;
 (list)
 _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
@@ -1491,7 +1542,7 @@ _arguments "${_arguments_options[@]}" : \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-'::topic -- Command or topic to explain. Omit to show top-level help:(create verify sign key rekey manifest convert recompress append add rm mv grep list info cat view browse extract compress decompress test worker config doctor help formats levels presets)' \
+'::topic -- Command or topic to explain. Omit to show top-level help:(create verify sign key rekey manifest convert recompress append add rm mv grep diff find list info cat view browse extract compress decompress test worker config doctor help formats levels presets)' \
 && ret=0
 ;;
         esac
@@ -1516,6 +1567,8 @@ _xc_commands() {
 'rm:Remove selected members from an existing archive' \
 'mv:Rename an archive member or directory' \
 'grep:Search the contents of archived files' \
+'diff:Show what changed between two archives, or between an archive and a folder' \
+'find:Find which archives hold a file, by its contents or its name' \
 'list:List entries in an archive, detecting the format from its contents' \
 'l:List entries in an archive, detecting the format from its contents' \
 'ls:List entries in an archive, detecting the format from its contents' \
@@ -1582,6 +1635,11 @@ _xc__subcmd__decompress_commands() {
     local commands; commands=()
     _describe -t commands 'xc decompress commands' commands "$@"
 }
+(( $+functions[_xc__subcmd__diff_commands] )) ||
+_xc__subcmd__diff_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc diff commands' commands "$@"
+}
 (( $+functions[_xc__subcmd__doctor_commands] )) ||
 _xc__subcmd__doctor_commands() {
     local commands; commands=()
@@ -1591,6 +1649,11 @@ _xc__subcmd__doctor_commands() {
 _xc__subcmd__extract_commands() {
     local commands; commands=()
     _describe -t commands 'xc extract commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__find_commands] )) ||
+_xc__subcmd__find_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc find commands' commands "$@"
 }
 (( $+functions[_xc__subcmd__grep_commands] )) ||
 _xc__subcmd__grep_commands() {

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "xc find --json, version 1",
+  "description": "Which archives hold a file, from their manifests. Paths are written as in a manifest: a name that is not UTF-8 is in base64 after a prefix.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "found", "not_searched"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "found": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["archive", "member", "size"],
+        "properties": {
+          "archive": {"type": "string"},
+          "member": {"type": "string"},
+          "size": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "not_searched": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["archive", "error"],
+        "properties": {
+          "archive": {"type": "string"},
+          "error": {"type": ["string", "null"], "description": "Null when it has no manifest."}
+        }
+      }
+    }
+  }
+}

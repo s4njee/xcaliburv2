@@ -17,6 +17,8 @@ static SCHEMAS: LazyLock<HashMap<&str, jsonschema::Validator>> = LazyLock::new(|
     [
         ("report", include_str!("../../../docs/report.schema.json")),
         ("list", include_str!("../../../docs/list.schema.json")),
+        ("diff", include_str!("../../../docs/diff.schema.json")),
+        ("find", include_str!("../../../docs/find.schema.json")),
         ("info", include_str!("../../../docs/info.schema.json")),
         ("key", include_str!("../../../docs/key.schema.json")),
         ("config", include_str!("../../../docs/config.schema.json")),
@@ -370,4 +372,46 @@ fn info_keys_and_settings_match_their_schemas() {
     );
     whole("info", &["info", "a.tar.age", "--json"]);
     whole("info", &["info", "a.tar.age", "--json", "--identity=me"]);
+}
+
+#[test]
+fn diff_and_find_match_their_schemas() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let create = |name: &str, more: &[&str]| {
+        let output = run(root, &[&["create", name, "p"][..], more].concat());
+        assert!(output.status.success(), "{output:?}");
+    };
+    fs::create_dir(root.join("p")).unwrap();
+    fs::write(root.join("p/gone"), "gone").unwrap();
+    fs::write(root.join("p/changed"), "one").unwrap();
+    fs::write(root.join("p/moved"), "moved").unwrap();
+    create("a.tar", &[]);
+    fs::remove_file(root.join("p/gone")).unwrap();
+    fs::write(root.join("p/changed"), "three").unwrap();
+    fs::rename(root.join("p/moved"), root.join("p/there")).unwrap();
+    fs::write(root.join("p/new"), "new").unwrap();
+    create("b.tar", &["--manifest"]);
+    let whole = |schema: &str, args: &[&str], status: i32| {
+        let output = run(root, args);
+        assert_eq!(output.status.code(), Some(status), "{args:?}: {output:?}");
+        document(schema, std::str::from_utf8(&output.stdout).unwrap())
+    };
+    let same = whole("diff", &["diff", "a.tar", "a.tar", "--json"], 0);
+    assert_eq!(same["is_same"], true);
+    let diff = whole("diff", &["diff", "a.tar", "b.tar", "--json"], 1);
+    assert_eq!(diff["added"][0], "p/new");
+    assert_eq!(diff["removed"][0], "p/gone");
+    assert_eq!(diff["renamed"][0]["to"], "p/there");
+    let files = diff["changed"].as_array().unwrap();
+    let file = files
+        .iter()
+        .find(|file| file["path"] == "p/changed")
+        .unwrap();
+    assert_eq!(file["differences"][0]["what"], "contents");
+
+    let found = whole("find", &["find", "--name", "new", "--json"], 0);
+    assert_eq!(found["found"][0]["member"], "p/new");
+    assert_eq!(found["not_searched"][0]["archive"], "./a.tar");
+    whole("find", &["find", "--name", "absent", "--json"], 1);
 }

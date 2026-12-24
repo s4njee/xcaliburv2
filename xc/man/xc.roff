@@ -732,7 +732,11 @@ The signature given with \-\-sig is missing or not good.
 Interrupted.
 .PP
 .B xc grep
-also returns 1, without a message, when nothing matched.
+and
+.B xc find
+also return 1, without a message, when nothing matched, and
+.B xc diff
+when the two are not the same.
 A second interrupt exits immediately.
 Bytes already delivered on stdout cannot be recalled after an error.
 .SH EXAMPLES

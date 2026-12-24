@@ -375,6 +375,24 @@ In the browser, press Enter to open a folder or nested archive, `/` to search, S
 and `x` to extract the marked paths. Long terminal listings and reports use `XC_PAGER` or `PAGER`.
 Use `--no-pager` to show them directly. Piped output is never paged.
 
+### Compare and find
+
+`xc diff` says what was added, removed, renamed and changed between two archives, in any two formats, or
+between an archive and a folder. `--content` shows the lines of text that changed:
+
+```bash
+xc diff monday.tar.zst tuesday.zip --content
+```
+
+`xc find` says which archives hold a file, by its contents or its name. It reads only their
+[manifests](docs/manifest.md), which `xc create --manifest` writes:
+
+```bash
+xc find --hash photo.jpg ~/backups
+```
+
+[More about both](docs/compare.md).
+
 ### Progress
 
 Progress and summaries go to stderr, never into archive data, listings, or JSON. The default
@@ -659,6 +677,7 @@ bench/            progress and streaming benchmarks
 - **[Shared archive interface](docs/archive-engine.md)**, **[jobs](docs/jobs.md)**, **[progress events](docs/events.md)**, **[JSON for scripts](docs/json.md)**, **[errors](docs/errors.md)** and the **[worker protocol](docs/worker.md)**
 - **[Architecture decisions](docs/adr/README.md)** for the embeddable engine and the GUI
 - **[Extracting safely](docs/security.md)**: what is refused, and what is not protected
+- **[Comparing and finding](docs/compare.md)**: `xc diff` and `xc find`
 - **[Browsing archives](docs/browsing.md)** without extracting them
 - **[Embedding xc-core](docs/integration.md)** and its **[API stability policy](docs/api-stability.md)**
 - **[Installation](docs/install.md)**
