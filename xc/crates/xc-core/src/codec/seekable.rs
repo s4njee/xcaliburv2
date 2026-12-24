@@ -59,6 +59,10 @@ pub struct ZstdSeekIndex {
 }
 
 impl ZstdSeekIndex {
+    pub(crate) fn frames(&self) -> &[FrameSizes] {
+        &self.frames
+    }
+
     pub(crate) fn new(frames: Vec<FrameSizes>) -> Self {
         Self {
             frames,
@@ -175,6 +179,7 @@ pub(crate) fn skipped(output: &mut dyn Write, size: u32) -> io::Result<()> {
 /// every frame checks itself when decoded.
 struct Compressor {
     context: NonNull<zstd_sys::ZSTD_CCtx>,
+    level: Option<i32>,
     /// How much of a frame zstd takes between two checks.
     piece: usize,
 }
@@ -183,37 +188,55 @@ struct Compressor {
 unsafe impl Send for Compressor {}
 
 impl Compressor {
-    fn new(level: i32) -> io::Result<Self> {
+    fn new() -> io::Result<Self> {
         // SAFETY: it has no preconditions, and returns null when there is no memory.
         let context = NonNull::new(unsafe { zstd_sys::ZSTD_createCCtx() })
             .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
-        // Tens of milliseconds of work at the slowest level of each group, where a whole frame can
-        // take most of a minute. The fast levels get through their frames in that time. In one
-        // piece a frame is up to 0.3% smaller, because zstd then splits its blocks anywhere.
-        let piece = match level {
-            ..=5 => usize::MAX,
-            6..=12 => 1 << 20,
-            _ => 128 << 10,
+        let compressor = Self {
+            context,
+            level: None,
+            piece: usize::MAX,
         };
-        let compressor = Self { context, piece };
         for (parameter, value) in [
-            (zstd_sys::ZSTD_cParameter::ZSTD_c_compressionLevel, level),
             (zstd_sys::ZSTD_cParameter::ZSTD_c_checksumFlag, 1),
             // ZSTD_c_stableInBuffer: zstd reads the frame where it is. Otherwise it copies every
             // piece, which costs up to a tenth of the time and makes the output larger.
             (zstd_sys::ZSTD_cParameter::ZSTD_c_experimentalParam9, 1),
         ] {
-            // SAFETY: the context is valid until drop.
-            check_code(unsafe {
-                zstd_sys::ZSTD_CCtx_setParameter(compressor.context.as_ptr(), parameter, value)
-            })?;
+            compressor.set(parameter, value)?;
         }
         Ok(compressor)
+    }
+
+    fn set(&self, parameter: zstd_sys::ZSTD_cParameter, value: i32) -> io::Result<()> {
+        // SAFETY: the context is valid until drop.
+        check_code(unsafe {
+            zstd_sys::ZSTD_CCtx_setParameter(self.context.as_ptr(), parameter, value)
+        })
+        .map(drop)
+    }
+
+    /// Use `level` from here on. No frame is open.
+    fn set_level(&mut self, level: i32) -> io::Result<()> {
+        if self.level != Some(level) {
+            self.set(zstd_sys::ZSTD_cParameter::ZSTD_c_compressionLevel, level)?;
+            self.level = Some(level);
+            // Tens of milliseconds of work at the slowest level of each group, where a whole frame
+            // can take most of a minute. The fast levels get through their frames in that time. In
+            // one piece a frame is up to 0.3% smaller, because zstd then splits its blocks anywhere.
+            self.piece = match level {
+                ..=5 => usize::MAX,
+                6..=12 => 1 << 20,
+                _ => 128 << 10,
+            };
+        }
+        Ok(())
     }
 
     /// Compress `input` as one frame, asking `check` between pieces whether to go on.
     fn compress(
         &mut self,
+        level: i32,
         input: &[u8],
         mut check: impl FnMut() -> io::Result<()>,
     ) -> io::Result<Vec<u8>> {
@@ -225,11 +248,10 @@ impl Compressor {
                 context,
                 zstd_sys::ZSTD_ResetDirective::ZSTD_reset_session_only,
             ))?;
-            check_code(zstd_sys::ZSTD_CCtx_setPledgedSrcSize(
-                context,
-                input.len() as u64,
-            ))?;
         }
+        self.set_level(level)?;
+        // SAFETY: as above.
+        check_code(unsafe { zstd_sys::ZSTD_CCtx_setPledgedSrcSize(context, input.len() as u64) })?;
         // Room for any result, so zstd never has to wait for more.
         // SAFETY: it only computes a number.
         let bound = check_code(unsafe { zstd_sys::ZSTD_compressBound(input.len()) })?;
@@ -297,11 +319,12 @@ fn check_code(code: usize) -> io::Result<usize> {
 /// [`finish`]: Writer::finish
 pub(crate) struct Writer<W: Write> {
     output: W,
+    level: i32,
     frame_size: usize,
     input: Vec<u8>,
     frames: Vec<FrameSizes>,
-    /// Compressed frames, with the size of their input.
-    work: Ordered<Vec<u8>, (Vec<u8>, usize)>,
+    /// Frames with their level, and compressed ones with the size of their input.
+    work: Ordered<(Vec<u8>, i32), (Vec<u8>, usize)>,
 }
 
 impl<W: Write> Writer<W> {
@@ -318,13 +341,14 @@ impl<W: Write> Writer<W> {
             ));
         }
         let work = Ordered::new(threads, move || {
-            let mut compressor = Compressor::new(level)?;
-            Ok(Box::new(move |input: Vec<u8>, check| {
-                Ok((compressor.compress(&input, check)?, input.len()))
+            let mut compressor = Compressor::new()?;
+            Ok(Box::new(move |(input, level): (Vec<u8>, i32), check| {
+                Ok((compressor.compress(level, &input, check)?, input.len()))
             }))
         });
         Ok(Self {
             output,
+            level,
             frame_size,
             input: Vec::with_capacity(frame_size),
             frames: Vec::new(),
@@ -345,6 +369,25 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
+    /// The level of the frames that start from now on, and of the one that is filling.
+    pub(crate) fn set_level(&mut self, level: i32) {
+        self.level = level;
+    }
+
+    /// End the frame that is filling, unless it is empty.
+    pub(crate) fn end_frame(&mut self) -> io::Result<()> {
+        if self.input.is_empty() {
+            return Ok(());
+        }
+        let input = std::mem::replace(&mut self.input, Vec::with_capacity(self.frame_size));
+        self.cut(input, false)
+    }
+
+    /// The sizes of the frames written so far.
+    pub(crate) fn frames(&self) -> &[FrameSizes] {
+        &self.frames
+    }
+
     /// Compress the frame `input`.
     fn cut(&mut self, input: Vec<u8>, last: bool) -> io::Result<()> {
         while self.work.is_full()
@@ -352,7 +395,7 @@ impl<W: Write> Writer<W> {
         {
             self.put(frame)?;
         }
-        self.work.give(input, last)?;
+        self.work.give((input, self.level), last)?;
         while let Some(frame) = self.work.ready() {
             self.put(frame?)?;
         }

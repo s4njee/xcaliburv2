@@ -19,6 +19,8 @@ supported:
 | `cancel` | `CancelToken`, `scope`, `check`, `Cancelled` |
 | `diagnostics` | `Warning` and `scope` |
 | `envelope::{Seal, Sealer, Unsealer, Recipient, Identity}` | Files inside age: write them, and read them from the start or at any offset |
+| `stream::frame` | Compressing in independent frames, and reading from the middle |
+| `stream::tap` | Hashing what is read or written |
 | `messages` | Message IDs and English texts, for translation |
 | `error` | `Error`, `ErrorKind`, `ErrorReport`, `Result` |
 | `archive::Format` | Formats, with `from_path`, `detect`, `support` and `check_create` |

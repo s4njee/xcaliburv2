@@ -1,4 +1,17 @@
-//! Incremental digests for bytes read or written by the archive engine.
+//! Hashing what passes through a reader or a writer.
+//!
+//! ```
+//! use std::io::Read;
+//! use xc_core::stream::tap::{Blake3, Tap, TapReader};
+//!
+//! # fn main() -> std::io::Result<()> {
+//! let mut hash = Blake3::new();
+//! let mut text = String::new();
+//! TapReader::new(&b"contents"[..], &mut hash).read_to_string(&mut text)?;
+//! assert_eq!(Tap::finish(hash), blake3::hash(b"contents"));
+//! # Ok(())
+//! # }
+//! ```
 
 use std::io::{self, Read, Write};
 

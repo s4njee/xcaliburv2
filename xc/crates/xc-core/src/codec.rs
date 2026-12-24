@@ -7,7 +7,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-mod blocks;
+pub(crate) mod blocks;
 #[cfg(feature = "experimental-bzip3")]
 mod bzip3;
 mod estimate;
@@ -97,6 +97,31 @@ impl<D: Read> Read for Decoded<D> {
     }
 }
 
+/// A decoder of any filter, which can go to another thread when its input can.
+pub(crate) enum Decoder<R: Read> {
+    None(R),
+    Gzip(flate2::read::MultiGzDecoder<R>),
+    Bzip2(bzip2::read::MultiBzDecoder<R>),
+    #[cfg(feature = "experimental-bzip3")]
+    Bzip3(bzip3::Reader<R>),
+    Xz(xz2::read::XzDecoder<R>),
+    Zstd(zstd::stream::read::Decoder<'static, io::BufReader<R>>),
+}
+
+impl<R: Read> Read for Decoder<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::None(reader) => reader.read(buf),
+            Self::Gzip(reader) => reader.read(buf),
+            Self::Bzip2(reader) => reader.read(buf),
+            #[cfg(feature = "experimental-bzip3")]
+            Self::Bzip3(reader) => reader.read(buf),
+            Self::Xz(reader) => reader.read(buf),
+            Self::Zstd(reader) => reader.read(buf),
+        }
+    }
+}
+
 impl Filter {
     /// Compression codecs for raw streams, excluding uncompressed input.
     pub const STREAMS: [Self; 5] = [Self::Gzip, Self::Bzip2, Self::Bzip3, Self::Xz, Self::Zstd];
@@ -157,15 +182,15 @@ impl Filter {
         Ok(Box::new(Decoded(self.decoder(Source(reader))?)))
     }
 
-    pub(crate) fn decoder<'a, R: Read + 'a>(self, reader: R) -> Result<Box<dyn Read + 'a>> {
+    pub(crate) fn decoder<R: Read>(self, reader: R) -> Result<Decoder<R>> {
         Ok(match self {
-            Self::None => Box::new(reader),
-            Self::Gzip => Box::new(flate2::read::MultiGzDecoder::new(reader)),
-            Self::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(reader)),
+            Self::None => Decoder::None(reader),
+            Self::Gzip => Decoder::Gzip(flate2::read::MultiGzDecoder::new(reader)),
+            Self::Bzip2 => Decoder::Bzip2(bzip2::read::MultiBzDecoder::new(reader)),
             Self::Bzip3 => {
                 #[cfg(feature = "experimental-bzip3")]
                 {
-                    Box::new(bzip3::Reader::new(reader)?)
+                    Decoder::Bzip3(bzip3::Reader::new(reader)?)
                 }
                 #[cfg(not(feature = "experimental-bzip3"))]
                 fail!(ErrorKind::UnsupportedFormat, "{BZIP3_DISABLED}")
@@ -175,12 +200,12 @@ impl Filter {
                     crate::job::DECODER_MEMORY,
                     xz2::stream::CONCATENATED,
                 )?;
-                Box::new(xz2::read::XzDecoder::new_stream(reader, stream))
+                Decoder::Xz(xz2::read::XzDecoder::new_stream(reader, stream))
             }
             Self::Zstd => {
                 let mut decoder = zstd::stream::read::Decoder::new(reader)?;
                 decoder.window_log_max(27)?;
-                Box::new(decoder)
+                Decoder::Zstd(decoder)
             }
         })
     }

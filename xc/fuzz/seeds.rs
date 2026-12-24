@@ -9,6 +9,7 @@ use xc_core::browse::{IndexCache, OpenOptions};
 use xc_core::codec::Filter;
 use xc_core::job::{self, Create, Request};
 use xc_core::progress::Progress;
+use xc_core::stream::frame::{FrameSettings, FramedEncoder};
 
 #[path = "fuzz_targets/common.rs"]
 mod common;
@@ -71,6 +72,15 @@ fn main() {
         let mut encoder = filter.encoder(vec![choice as u8], None).unwrap();
         encoder.write_all(&b"text to compress ".repeat(20)).unwrap();
         save("codec", &choice.to_string(), &encoder.finish().unwrap());
+    }
+    for (choice, filter) in [Filter::Zstd, Filter::Xz].into_iter().enumerate() {
+        let mut settings = FrameSettings::new(filter);
+        settings.frame_size = Some(1000);
+        let mut encoder = FramedEncoder::new(vec![choice as u8, 0x80], settings).unwrap();
+        encoder
+            .write_all(&b"text to compress ".repeat(200))
+            .unwrap();
+        save("frames", &choice.to_string(), &encoder.finish().unwrap().0);
     }
 
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");

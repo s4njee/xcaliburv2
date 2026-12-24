@@ -16,6 +16,7 @@ It needs the pinned toolchain and libarchive; `cargo fuzz` is not required.
 |---|---|
 | `manifest` | Manifests. What parses must be written back as the same bytes |
 | `codec` | gzip, bzip2, xz and Zstandard streams |
+| `frames` | The list of frames at the end of a Zstandard or xz stream, and single frames |
 | `index` | Format detection and the index: tar with PAX and sparse records, seek tables, ZIP, and 7z and RAR through libarchive. Then every member, the tree and the archive's facts |
 | `cache` | An index read back from the cache |
 | `stream` | An archive from its start to its end, as `xc list` and `xc test` read it |

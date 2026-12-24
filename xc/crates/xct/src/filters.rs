@@ -38,7 +38,7 @@ pub(super) enum Written {
 }
 
 pub(super) enum Encoder<W: Write> {
-    Native(codec::Encoder<W>, Padding),
+    Native(Box<codec::Encoder<W>>, Padding),
     External(pipeline::Encoder<W>, Running, Padding),
 }
 
@@ -302,7 +302,7 @@ impl Compression {
     pub fn encoder<W: Write>(&self, records: W) -> Result<Encoder<W>> {
         if let Self::Native(filter) = self {
             return Ok(Encoder::Native(
-                filter.encoder(records, None)?,
+                Box::new(filter.encoder(records, None)?),
                 (*filter).into(),
             ));
         }

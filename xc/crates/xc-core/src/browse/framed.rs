@@ -133,11 +133,11 @@ impl SeekTable {
         Ok(true)
     }
 
-    pub(super) fn compressed_range(&self, frame: usize) -> Range<u64> {
+    pub(crate) fn compressed_range(&self, frame: usize) -> Range<u64> {
         self.compressed[frame]..self.compressed[frame + 1]
     }
 
-    pub(super) fn decoded_range(&self, frame: usize) -> Range<u64> {
+    pub(crate) fn decoded_range(&self, frame: usize) -> Range<u64> {
         self.decoded[frame]..self.decoded[frame + 1]
     }
 
@@ -430,13 +430,13 @@ impl Ahead {
 }
 
 /// Decodes frames, each by itself.
-struct Decoder {
+pub(crate) struct Decoder {
     compressed: Vec<u8>,
     decoder: zstd::bulk::Decompressor<'static>,
 }
 
 impl Decoder {
-    fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         Ok(Self {
             compressed: Vec::new(),
             decoder: zstd::bulk::Decompressor::new()?,
@@ -455,9 +455,23 @@ impl Decoder {
         at: usize,
         decoded: &mut Vec<u8>,
     ) -> io::Result<()> {
-        let start = table.compressed[at];
-        let packed = (table.compressed[at + 1] - start) as usize;
-        let size = (table.decoded[at + 1] - table.decoded[at]) as usize;
+        let decoded_range = table.decoded_range(at);
+        let size = (decoded_range.end - decoded_range.start) as usize;
+        self.decode_range(source, table.compressed_range(at), size, decoded)?;
+        table.decodes.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Decode the one frame in `compressed`, which must make `size` bytes, into `decoded`.
+    pub(crate) fn decode_range(
+        &mut self,
+        source: &dyn Source,
+        compressed: Range<u64>,
+        size: usize,
+        decoded: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        let start = compressed.start;
+        let packed = (compressed.end - start) as usize;
         self.compressed.resize(packed, 0);
         if read_at_most(source, &mut self.compressed, start)? < packed {
             return Err(io::Error::new(
@@ -488,7 +502,6 @@ impl Decoder {
                 "a zstd frame decodes to a size other than its seek table says",
             ));
         }
-        table.decodes.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 }

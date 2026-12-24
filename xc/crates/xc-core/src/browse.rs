@@ -24,7 +24,7 @@ mod cache;
 mod encoding;
 #[cfg(feature = "libarchive")]
 pub(crate) mod exact_names;
-mod framed;
+pub(crate) mod framed;
 mod nested;
 mod probe;
 #[cfg(feature = "libarchive")]

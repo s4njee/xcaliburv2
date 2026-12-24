@@ -15,6 +15,9 @@ These change what existing commands do.
   what was done, and `--jsonl` for a line per entry. `list` has `--jsonl`, `--format '{path}\t{size}'`
   and `-0`. `--error-format=json` writes the error that ends any command as JSON. Every document has a
   `schema_version` and a schema; see [JSON for scripts](docs/json.md).
+- **Engine: frames and hashes for other programs.** `xc_core::stream::frame` compresses in independent
+  zstd frames or xz blocks, with a level for each, and `SeekableDecoder` reads from anywhere in the result
+  and decodes only what it touches. `xc_core::stream::tap` hashes what is read or written.
 - **Engine: a reference client.** `examples/reference_client` does what a file manager does with
   archives, in process or through `xc worker`, and `docs/integration.md` links each section to it.
 - **Engine: message IDs for translation.** `xc_core::messages` lists every error, warning, question,

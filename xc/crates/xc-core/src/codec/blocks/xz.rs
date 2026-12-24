@@ -9,8 +9,10 @@ use xz2::stream::{Action, Check as Checksum, Status, Stream};
 
 /// The stream's flags: a CRC64 for each block.
 const FLAGS: [u8; 2] = [0, 4];
-const HEADER: usize = 12;
-const FOOTER: usize = 12;
+pub(crate) const HEADER: usize = 12;
+/// What every stream that is made here starts with.
+pub(crate) const STREAM_HEADER: [u8; HEADER] = *b"\xfd7zXZ\0\0\x04\xe6\xd6\xb4\x46";
+pub(crate) const FOOTER: usize = 12;
 
 /// Blocks of three times the dictionary, as `xz -T` cuts them, unless the memory is short.
 pub(super) fn cut(level: u32) -> Cut {
@@ -47,10 +49,7 @@ pub(super) struct Xz {
 
 impl Format for Xz {
     fn begin(&mut self) -> Vec<u8> {
-        let mut bytes = b"\xfd7zXZ\0".to_vec();
-        bytes.extend(FLAGS);
-        bytes.extend(crc32fast::hash(&FLAGS).to_le_bytes());
-        bytes
+        STREAM_HEADER.to_vec()
     }
 
     fn join(&mut self, packed: Packed) -> io::Result<Vec<u8>> {
@@ -88,7 +87,7 @@ fn put(bytes: &mut Vec<u8>, mut value: u64) {
     bytes.push(value as u8);
 }
 
-fn take(bytes: &mut &[u8]) -> Option<u64> {
+pub(crate) fn take(bytes: &mut &[u8]) -> Option<u64> {
     let mut value = 0;
     for shift in (0..63).step_by(7) {
         let (&byte, rest) = bytes.split_first()?;
@@ -112,10 +111,10 @@ fn block_of(stream: &[u8]) -> Option<(&[u8], u64)> {
     (size.next_multiple_of(4) == block.len() as u64).then_some((block, size))
 }
 
-pub(super) fn pack(level: u32) -> Pack {
-    Box::new(move |block: Block, check: Check<'_>| {
+pub(super) fn pack() -> Pack {
+    Box::new(|block: Block, check: Check<'_>| {
         let mut stream =
-            Stream::new_easy_encoder(level, Checksum::Crc64).map_err(io::Error::from)?;
+            Stream::new_easy_encoder(block.level, Checksum::Crc64).map_err(io::Error::from)?;
         let mut bytes = Vec::with_capacity(block.data.len() / 3 + 1024);
         loop {
             check()?;
