@@ -1,4 +1,5 @@
-//! Reading a zstd file in the seekable format: the seek table at its end,
+//! Reading compressed files whose parts decode on their own: the blocks of an xz file, which its
+//! index lists, those of a bzip2 file, which [`super::scan`] finds, and a zstd file in the seekable format: the seek table at its end,
 //! and a reader of the decoded stream that decodes only the frames it
 //! touches. The writer is `codec::seekable`.
 //!
@@ -9,26 +10,41 @@
 
 use super::source::{Source, read_at_most};
 use crate::Error;
+use crate::codec::Filter;
+use crate::codec::blocks::{self, unbzip2};
 use crate::codec::ordered::Ordered;
 use crate::codec::seekable::{
     FOOTER_LEN, FrameSizes, MANIFEST_MAGIC, MANIFEST_PREFIX_LEN, MANIFEST_TAG, MAX_FRAME_SIZE,
     MAX_FRAMES, PADDING_MAGIC, SEEKABLE_MAGIC, SKIPPABLE_MAGIC, seek_table,
 };
+use crate::stream::frame::FrameRecord;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Where each frame of a seekable zstd file starts, compressed and decoded.
+/// The most that a block of xz may hold for this. `xz -T` at the highest level makes 192 MiB.
+const MAX_XZ_BLOCK: u64 = 256 << 20;
+
+/// Where each frame starts, compressed and decoded. For xz and bzip2 a frame is a block.
 #[derive(Debug)]
 pub(crate) struct SeekTable {
-    /// The compressed start of each frame, then the end of the last.
+    filter: Filter,
+    /// The compressed start of each frame, then the end of the last. For bzip2 it counts bits.
     compressed: Vec<u64>,
     /// The decoded start of each frame, then the end of the last.
     decoded: Vec<u64>,
     /// Frames decoded through this table, for tests of what a read costs.
     decodes: AtomicU64,
 }
+
+impl PartialEq for SeekTable {
+    fn eq(&self, other: &Self) -> bool {
+        self.filter == other.filter && self.offsets().eq(other.offsets())
+    }
+}
+
+impl Eq for SeekTable {}
 
 fn le32(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(bytes[..4].try_into().expect("four bytes"))
@@ -87,16 +103,65 @@ impl SeekTable {
             return Ok(None);
         }
         Ok(Some(Self {
+            filter: Filter::Zstd,
             compressed,
             decoded,
             decodes: AtomicU64::new(0),
         }))
     }
 
-    /// A table of the frames that start at these compressed and decoded offsets.
+    /// The table of the blocks of an xz file of one stream, if it has several, of a size that can be
+    /// decoded whole.
+    pub fn read_xz(source: &dyn Source) -> io::Result<Option<Self>> {
+        let Some(sizes) = crate::stream::frame::xz_index(source)? else {
+            return Ok(None);
+        };
+        if sizes.len() < 2 || sizes.iter().any(|&(_, size)| size > MAX_XZ_BLOCK) {
+            return Ok(None);
+        }
+        let (mut packed, mut decoded) = (blocks::xz::HEADER as u64, 0);
+        let mut starts = vec![(packed, decoded)];
+        for (size, holds) in sizes {
+            packed += size;
+            decoded += holds;
+            starts.push((packed, decoded));
+        }
+        Ok(Self::from_offsets(Filter::Xz, &starts))
+    }
+
+    /// The table of what was read of a bzip2 file.
+    pub fn of_bzip2(pieces: &[unbzip2::Piece]) -> Option<Self> {
+        let mut decoded = 0;
+        let mut starts = vec![(32, 0)];
+        for piece in pieces {
+            decoded += piece.size;
+            starts.push((piece.end, decoded));
+        }
+        Self::from_offsets(Filter::Bzip2, &starts)
+    }
+
+    /// The compressed and decoded offsets of each frame, and at last those of the end.
+    pub fn offsets(&self) -> impl ExactSizeIterator<Item = (u64, u64)> {
+        (0..self.compressed.len()).map(|at| (self.compressed[at], self.decoded[at]))
+    }
+
+    /// The table with these [`Self::offsets`].
+    pub fn from_offsets(filter: Filter, offsets: &[(u64, u64)]) -> Option<Self> {
+        let rising = offsets
+            .windows(2)
+            .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 <= pair[1].1);
+        let (&end, starts) = offsets.split_last()?;
+        (rising && !starts.is_empty()).then(|| Self {
+            filter,
+            ..Self::from_starts(starts, end)
+        })
+    }
+
+    /// A table of the zstd frames that start at these compressed and decoded offsets.
     pub(super) fn from_starts(starts: &[(u64, u64)], end: (u64, u64)) -> Self {
         let (compressed, decoded) = starts.iter().copied().chain([end]).unzip();
         Self {
+            filter: Filter::Zstd,
             compressed,
             decoded,
             decodes: AtomicU64::new(0),
@@ -144,6 +209,13 @@ impl SeekTable {
     /// The number of frames.
     pub fn frames(&self) -> usize {
         self.compressed.len() - 1
+    }
+
+    /// How many of these frames hold something. What is between two bzip2 streams doesn't.
+    pub fn holding(&self, frames: Range<usize>) -> usize {
+        frames
+            .filter(|&frame| self.decoded[frame] < self.decoded[frame + 1])
+            .count()
     }
 
     /// Range of the manifest records, after checking both indexes against the wire layout.
@@ -265,10 +337,15 @@ impl SeekTable {
     /// Where the frame holding decoded offset `at` starts in the file,
     /// for progress.
     pub fn compressed_at(&self, at: u64) -> u64 {
-        if at >= self.decoded_len() {
-            return self.compressed[self.frames()];
+        let frame = if at >= self.decoded_len() {
+            self.frames()
+        } else {
+            self.frame_at(at)
+        };
+        match self.filter {
+            Filter::Bzip2 => self.compressed[frame] / 8,
+            _ => self.compressed[frame],
         }
-        self.compressed[self.frame_at(at)]
     }
 
     /// The frames holding decoded bytes `start..start + len`, as a range
@@ -306,7 +383,7 @@ fn matches_at(source: &dyn Source, mut offset: u64, expected: &[u8]) -> io::Resu
     Ok(true)
 }
 
-/// The decoded stream of a seekable zstd file, read and seeked anywhere.
+/// The decoded stream of a file with a [`SeekTable`], read and seeked anywhere.
 /// It keeps the last frame it decoded.
 pub(crate) struct FramedReader {
     source: Arc<dyn Source>,
@@ -457,7 +534,20 @@ impl Decoder {
     ) -> io::Result<()> {
         let decoded_range = table.decoded_range(at);
         let size = (decoded_range.end - decoded_range.start) as usize;
-        self.decode_range(source, table.compressed_range(at), size, decoded)?;
+        let packed = table.compressed_range(at);
+        match table.filter {
+            Filter::Xz => {
+                let block = FrameRecord {
+                    compressed_offset: packed.start,
+                    compressed_size: packed.end - packed.start,
+                    uncompressed_offset: decoded_range.start,
+                    uncompressed_size: size as u64,
+                };
+                crate::stream::frame::decode_xz(source, &block, decoded)?;
+            }
+            Filter::Bzip2 => unbzip2::decode(source, packed, size, decoded)?,
+            _ => self.decode_range(source, packed, size, decoded)?,
+        }
         table.decodes.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }

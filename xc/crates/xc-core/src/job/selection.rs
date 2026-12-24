@@ -818,15 +818,20 @@ impl Selected {
         } else {
             None
         };
+        let mut decoded = 0u64;
         let indexed = self.rows.iter().all(|row| {
             !row.sparse
-                && row.contents.is_none_or(|id| {
-                    matches!(
-                        self.index.access(id),
-                        Ok(Access::Direct | Access::Decoded { .. } | Access::Framed { .. })
-                    )
+                && row.contents.is_none_or(|id| match self.index.access(id) {
+                    Ok(Access::Direct | Access::Decoded { .. }) => true,
+                    Ok(Access::Framed { decoded: more, .. }) => {
+                        decoded = decoded.saturating_add(more);
+                        true
+                    }
+                    _ => false,
                 })
         });
+        // Each member decodes its frames again, so for many small ones, reading everything is less.
+        let indexed = indexed && self.index.framed_size().is_none_or(|size| decoded <= size);
         if indexed {
             progress.begin(None, Phase::Extracting);
             for row in &self.rows {

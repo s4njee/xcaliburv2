@@ -7,6 +7,7 @@
 //! of them still match.
 
 use super::Facts;
+use super::framed::SeekTable;
 use super::source::Identity;
 use super::store::{NONE, Record, Store, kind};
 use crate::archive::Format;
@@ -18,10 +19,11 @@ use std::io::{self, BufWriter, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const MAGIC: &[u8; 8] = b"xcindex\0";
 /// Raised when the layout or interpretation of indexed records changes.
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 /// Records and the name table are stored in this machine's byte order.
 const ORDER: u32 = 0x0102_0304;
 
@@ -189,6 +191,13 @@ fn write(
     put_bytes(out, facts.comment.as_deref())?;
     put_bytes(out, facts.creator.as_deref().map(str::as_bytes))?;
     put_bytes(out, facts.format_name.as_deref().map(str::as_bytes))?;
+    let blocks = facts.blocks.as_ref().map(|table| table.offsets());
+    let count = blocks.as_ref().map_or(0, |offsets| offsets.len() as u64);
+    out.write_all(&count.to_le_bytes())?;
+    for (packed, decoded) in blocks.into_iter().flatten() {
+        out.write_all(&packed.to_le_bytes())?;
+        out.write_all(&decoded.to_le_bytes())?;
+    }
     out.write_all(&(store.records.len() as u64).to_le_bytes())?;
     // SAFETY: Record is repr(C), all integers and without padding (its
     // size is asserted), so its bytes are fully initialized.
@@ -394,7 +403,7 @@ fn head(
     let prefix = get_u64(input)?;
     let text =
         |bytes: Option<Vec<u8>>| bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-    let facts = Facts {
+    let mut facts = Facts {
         encrypted_headers: codes[1] != 0,
         solid: match codes[2] {
             1 => Some(false),
@@ -406,7 +415,19 @@ fn head(
         comment: get_bytes(input)?,
         creator: text(get_bytes(input)?),
         format_name: text(get_bytes(input)?),
+        blocks: None,
     };
+    let count = get_u64(input)?;
+    if count.checked_mul(16).is_none_or(|bytes| bytes > file_size) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if count > 0 {
+        let offsets = (0..count)
+            .map(|_| Ok((get_u64(input)?, get_u64(input)?)))
+            .collect::<io::Result<Vec<_>>>()?;
+        let table = SeekTable::from_offsets(Filter::Bzip2, &offsets);
+        facts.blocks = Some(Arc::new(table.ok_or(io::ErrorKind::InvalidData)?));
+    }
     // The records are allocated at once, so a damaged count must not ask for more than the file has.
     let count = get_u64(input)?;
     if count

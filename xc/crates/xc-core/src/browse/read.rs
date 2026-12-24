@@ -22,8 +22,8 @@ use std::thread;
 ///
 /// It seeks. A member the archive stores as it is ([`Access::Direct`])
 /// seeks anywhere at the cost of one positioned read, and a member of a
-/// `.tar.zst` with a seek table ([`Access::Framed`]) at the cost of
-/// decoding one frame. Any other member
+/// `.tar.zst` with a seek table, a `.tar.xz` of several blocks or a `.tar.bz2`
+/// ([`Access::Framed`]) at the cost of decoding one frame or block. Any other member
 /// is decoded as it is read, so it seeks forward only, by decoding and
 /// discarding; seeking back fails with [`io::ErrorKind::Unsupported`].
 /// The CRC-32 is checked only when a read runs from the start to the end.
@@ -37,7 +37,7 @@ pub struct MemberReader {
 enum Inner {
     /// Stored bytes, read straight from the archive.
     Direct(zip::Checked<Cursor>),
-    /// Decoded from the frames of a seekable `.tar.zst` that hold it.
+    /// Decoded from the frames or blocks that hold it.
     Framed(zip::Checked<Window>),
     /// Decoded here, or on a producer thread that stops when this is
     /// dropped.
@@ -73,7 +73,7 @@ impl MemberReader {
     }
 
     /// Whether it seeks backwards as well as forwards: a member stored as
-    /// it is, or in a `.tar.zst` with a seek table.
+    /// it is, or in frames or blocks ([`super::Access::Framed`]).
     pub fn seeks_anywhere(&self) -> bool {
         matches!(self.inner, Inner::Direct(_) | Inner::Framed(_))
     }

@@ -228,7 +228,7 @@ impl FrameTable {
 
 /// The sizes of the blocks that the index of an xz file lists. `None` unless the file is one stream
 /// that is just those blocks.
-fn xz_index(source: &dyn Source) -> io::Result<Option<Vec<(u64, u64)>>> {
+pub(crate) fn xz_index(source: &dyn Source) -> io::Result<Option<Vec<(u64, u64)>>> {
     let Some(footer_at) = source.len().checked_sub(xz::FOOTER as u64) else {
         return Ok(None);
     };
@@ -816,7 +816,11 @@ impl Seek for SeekableDecoder {
 }
 
 /// Decode one block of an xz stream, with the check that its header names.
-fn decode_xz(source: &dyn Source, frame: &FrameRecord, bytes: &mut Vec<u8>) -> io::Result<()> {
+pub(crate) fn decode_xz(
+    source: &dyn Source,
+    frame: &FrameRecord,
+    bytes: &mut Vec<u8>,
+) -> io::Result<()> {
     let corrupt = |what: String| io::Error::new(io::ErrorKind::InvalidData, Error::corrupt(what));
     let mut stream = [0; xz::HEADER];
     read_at_most(source, &mut stream, 0)?;

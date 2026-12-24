@@ -11,6 +11,7 @@ mod bzip2;
 #[cfg(feature = "experimental-bzip3")]
 mod bzip3;
 mod gzip;
+pub(crate) mod unbzip2;
 pub(crate) mod xz;
 
 /// Input for one thread.

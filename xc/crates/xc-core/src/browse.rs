@@ -137,8 +137,8 @@ pub struct ArchiveInfo {
     pub ratio: Option<f64>,
     /// The program or system that made the archive, where it says.
     pub creator: Option<String>,
-    /// For a `.tar.zst` with a seek table, its number of independent
-    /// frames: any member is read by decoding only the frames that hold
+    /// For a `.tar.zst` with a seek table, a `.tar.xz` of several blocks and a `.tar.bz2`, the number
+    /// of parts that decode on their own: any member is read by decoding only those that hold
     /// it. None for anything else.
     #[serde(default)]
     pub frames: Option<u64>,
@@ -223,8 +223,8 @@ pub enum Access {
         packed: Option<u64>,
     },
     /// Decoded from the frames that hold it, and nothing before them: a
-    /// member of a `.tar.zst` with a seek table, as `xc create` writes
-    /// them. It seeks anywhere, decoding at most one frame per seek.
+    /// member of a `.tar.zst` with a seek table or a `.tar.xz` of several blocks, as `xc create`
+    /// writes them, or of a `.tar.bz2`. It seeks anywhere, decoding at most one frame per seek.
     Framed {
         /// How many frames hold its contents.
         frames: u32,
@@ -392,6 +392,8 @@ pub(crate) struct Facts {
     pub multi_volume: bool,
     /// Bytes before the archive proper, such as a self-extractor's program.
     pub prefix: u64,
+    /// Where the blocks of a bzip2 file are. It says so nowhere, so this is kept with the index.
+    pub blocks: Option<Arc<framed::SeekTable>>,
 }
 
 impl Facts {
@@ -792,6 +794,11 @@ impl ArchiveIndex {
                 .ok()
                 .flatten()
                 .map(Arc::new),
+            Format::Tar(Filter::Xz) => framed::SeekTable::read_xz(&*source)
+                .ok()
+                .flatten()
+                .map(Arc::new),
+            Format::Tar(Filter::Bzip2) => facts.blocks.clone(),
             _ => None,
         };
         Self {
@@ -907,6 +914,11 @@ impl ArchiveIndex {
         indexed_entry(info, self.path_on_disk(info), target)
     }
 
+    /// The size of the tar in frames or blocks.
+    pub(crate) fn framed_size(&self) -> Option<u64> {
+        self.frames.as_ref().map(|table| table.decoded_len())
+    }
+
     #[doc(hidden)]
     pub fn names_are_decoded(&self) -> bool {
         self.format == Format::Zip || self.chosen.is_some()
@@ -969,7 +981,10 @@ impl ArchiveIndex {
             archive_size: self.source.len(),
             ratio: None,
             creator: self.facts.creator.clone(),
-            frames: self.frames.as_ref().map(|table| table.frames() as u64),
+            frames: (self.frames.as_ref()).map(|table| match self.format {
+                Format::Tar(Filter::Bzip2) => table.holding(0..table.frames()),
+                _ => table.frames(),
+            } as u64),
             largest_frame_size: self.frames.as_ref().map(|table| table.largest_frame()),
         };
         for record in &self.store.records {
@@ -1216,7 +1231,7 @@ impl ArchiveIndex {
                 };
                 let (frames, decoded) = table.span(start, record.size);
                 Access::Framed {
-                    frames: frames.len() as u32,
+                    frames: table.holding(frames) as u32,
                     decoded,
                 }
             }
@@ -1766,6 +1781,115 @@ mod tests {
             assert_eq!(four, big[900_000..900_004]);
             let reads = recording.take();
             assert_eq!(reads.len(), 1, "{format:?}: {reads:?}");
+        }
+    }
+
+    /// The blocks of xz and bzip2 decode on their own, whoever wrote them.
+    #[test]
+    fn members_of_a_tar_xz_and_tar_bz2_are_read_from_their_own_blocks() {
+        use std::io::{Seek, SeekFrom, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let mut tar = ::tar::Builder::new(Vec::new());
+        let mut state = 7u64;
+        let mut contents = Vec::new();
+        for name in ["one", "two", "three"] {
+            let mut data = Vec::new();
+            while data.len() < 4 << 20 {
+                state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+                data.extend_from_slice(format!("{} ", (state >> 40) % 5000).as_bytes());
+                // Runs, which bzip2 counts another way.
+                data.resize(data.len() + (state >> 62) as usize * 9, b'-');
+            }
+            let mut header = ::tar::Header::new_ustar();
+            header.set_mode(0o644);
+            header.set_size(data.len() as u64);
+            tar.append_data(&mut header, name, &data[..]).unwrap();
+            contents.push(data);
+        }
+        let tar = tar.into_inner().unwrap();
+        let stock = |data: &[u8]| {
+            let mut writer =
+                ::bzip2::write::BzEncoder::new(Vec::new(), ::bzip2::Compression::best());
+            writer.write_all(data).unwrap();
+            writer.finish().unwrap()
+        };
+        let ours = |filter: Filter| {
+            let mut writer = filter.encoder(Vec::new(), Some(1)).unwrap();
+            writer.write_all(&tar).unwrap();
+            writer.finish().unwrap()
+        };
+        let mut joined = stock(&tar[..5_000_001]);
+        joined.extend(stock(b""));
+        joined.extend(stock(&tar[5_000_001..]));
+        let cases = [
+            ("xz", ours(Filter::Xz)),
+            ("bz2", ours(Filter::Bzip2)),
+            ("stock.bz2", stock(&tar)),
+            ("joined.bz2", joined),
+        ];
+        for (name, bytes) in cases {
+            let path = dir.path().join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let options = OpenOptions::new().cache(IndexCache::new(dir.path().join("cache")));
+            for cached in [false, true] {
+                let index = ArchiveIndex::open_with(&path, &options).unwrap();
+                assert_eq!(index.is_cached(), cached);
+                let table = index.frames.clone().expect(name);
+                assert_eq!(table.decoded_len(), tar.len() as u64, "{name}");
+                assert_eq!(index.info().solid, Some(false));
+                for (entry, wanted) in index.entries().zip(&contents) {
+                    let Access::Framed { frames, .. } = index.access(entry.id).unwrap() else {
+                        panic!("{name}");
+                    };
+                    let before = table.decodes();
+                    let mut reader = index.read(entry.id).unwrap();
+                    let mut all = Vec::new();
+                    reader.read_to_end(&mut all).unwrap();
+                    assert!(all == *wanted, "{name} {}", entry.name);
+                    assert_eq!(table.decodes() - before, u64::from(frames), "{name}");
+                    assert!((frames as usize) < table.frames());
+                    let before = table.decodes();
+                    let mut few = [0; 8];
+                    reader.seek(SeekFrom::Start(1 << 20)).unwrap();
+                    reader.read_exact(&mut few).unwrap();
+                    assert_eq!(few, wanted[1 << 20..][..8]);
+                    assert!(table.decodes() - before <= 1);
+                }
+            }
+
+            // Damage near the end leaves the first member alone once there is a list of blocks.
+            let index = ArchiveIndex::open_with(&path, &options).unwrap();
+            let (format, store, facts) = (index.format, index.store, index.facts);
+            let mut damaged = bytes.clone();
+            let at = damaged.len() * 9 / 10;
+            damaged[at] ^= 0x55;
+            let source: Arc<dyn Source> = Recording::new(damaged);
+            let index = ArchiveIndex::assemble(path.clone(), format, source, store, facts);
+            let read = |id| {
+                let mut all = Vec::new();
+                let mut reader = index.read(EntryId(id)).unwrap();
+                reader.read_to_end(&mut all).map(|_| all)
+            };
+            assert!(read(0).unwrap() == contents[0], "{name}");
+            assert!(read(2).is_err(), "{name}");
+        }
+
+        // What isn't just bzip2 is read as before, and says the same.
+        for (extra, reads) in [(&b"BZ junk"[..], false), (b"", true)] {
+            let path = dir.path().join("odd.tar.bz2");
+            let mut bytes = stock(&tar[..100_000]);
+            bytes.extend_from_slice(extra);
+            std::fs::write(&path, &bytes).unwrap();
+            let new = ArchiveIndex::open(&path)
+                .err()
+                .map(|error| error.to_string());
+            let mut old = Vec::new();
+            let result = Filter::Bzip2
+                .reader(&bytes[..])
+                .unwrap()
+                .read_to_end(&mut old);
+            assert_eq!(result.is_ok(), reads);
+            assert!(new.is_some(), "the tar itself is cut off");
         }
     }
 
