@@ -4,9 +4,10 @@
 use super::{Block, Check, Format, Pack, Packed};
 use bzip2::{Action, Compress, Compression, Status};
 use std::io;
+use std::ops::Range;
 
-const BLOCK_MAGIC: u64 = 0x3141_5926_5359;
-const END_MAGIC: u64 = 0x1772_4538_5090;
+pub(super) const BLOCK_MAGIC: u64 = 0x3141_5926_5359;
+pub(super) const END_MAGIC: u64 = 0x1772_4538_5090;
 
 /// What fits in one of bzip2's blocks, less a few bytes that it keeps free.
 fn room(level: u32) -> usize {
@@ -101,8 +102,28 @@ impl Format for Bzip2 {
     }
 }
 
+/// The block in these bits of `bytes` as a stream of its own.
+pub(super) fn alone(bytes: &[u8], bits: Range<usize>) -> io::Result<Vec<u8>> {
+    // The level only says how large blocks can be.
+    let mut stream = Bzip2::new(9);
+    stream.checksum = number(bytes, bits.start + 48, 32) as u32;
+    let mut whole = stream.begin();
+    let mut block: Vec<u8> = (bits.clone().step_by(8))
+        .map(|at| number(bytes, at, 8) as u8)
+        .collect();
+    let bits = bits.len();
+    if !bits.is_multiple_of(8)
+        && let Some(last) = block.last_mut()
+    {
+        *last &= 0xff << (8 - bits % 8);
+    }
+    whole.extend(stream.append(block, bits));
+    whole.extend(stream.end()?);
+    Ok(whole)
+}
+
 /// `count` bits of `bytes`, at most 56, from bit `at`.
-fn number(bytes: &[u8], at: usize, count: usize) -> u64 {
+pub(super) fn number(bytes: &[u8], at: usize, count: usize) -> u64 {
     let mut value = 0u64;
     for index in 0..8 {
         value = value << 8 | u64::from(bytes.get(at / 8 + index).copied().unwrap_or(0));

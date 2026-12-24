@@ -2,7 +2,7 @@
 
 Every public engine function returns `xc_core::Result`, whose error is an
 `xc_core::Error`. A frontend picks its dialog from the error's kind and shows
-the English message, or translates the kind's code. This page is the contract
+the English message, or translates it by its [message ID](messages.md). This page is the contract
 for consumers.
 
 ## What an error carries

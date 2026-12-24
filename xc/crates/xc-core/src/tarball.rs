@@ -1,7 +1,9 @@
 pub mod input;
-mod metadata;
+pub(crate) mod member;
+pub(crate) mod metadata;
 mod pax_options;
 pub(crate) mod reader;
+mod sample;
 mod source;
 mod sparse;
 pub mod volume;
@@ -14,6 +16,7 @@ pub use reader::{
     index_stream, index_volumes, parse_time,
 };
 pub use reader::{Pax, Payload};
+pub use sample::estimate;
 pub use sparse::{HoleDetection, SparseOptions};
 pub use volume::Label as ArchiveLabel;
 pub use wire::{FilterEvent, FilterIo};
@@ -95,18 +98,21 @@ pub fn create(
         progress,
         verbose,
         CreateSettings {
-            style,
             record_size,
-            metadata: &CreateMetadata::default(),
-            dumpdirs: None,
-            names: NameWriting::default(),
-            metadata_error: None,
-            read_failure: None,
-            completed_source: None,
-            label: None,
-            manifest_member: None,
+            ..CreateSettings::new(style, &CreateMetadata::default())
         },
     )
+}
+
+/// Write a tar that keeps what [`CreateMetadata::everyday`] does.
+pub(crate) fn create_everyday(
+    output: &mut dyn Write,
+    sources: &[Source],
+    progress: &Progress,
+) -> Result<()> {
+    let metadata = CreateMetadata::everyday(true);
+    let settings = CreateSettings::new(Style::Pax, &metadata);
+    create_with(output, sources, progress, None, settings)
 }
 
 pub struct CreateSettings<'a> {
@@ -124,6 +130,24 @@ pub struct CreateSettings<'a> {
     pub label: Option<&'a ArchiveLabel>,
     /// Record successfully written members of a GNU tar archive.
     pub manifest_member: Option<ManifestMembers<'a>>,
+}
+
+impl<'a> CreateSettings<'a> {
+    /// A plain archive in `style`, from sources that have to be read without a failure.
+    pub fn new(style: Style, metadata: &'a CreateMetadata) -> Self {
+        Self {
+            style,
+            record_size: None,
+            metadata,
+            dumpdirs: None,
+            names: NameWriting::default(),
+            metadata_error: None,
+            read_failure: None,
+            completed_source: None,
+            label: None,
+            manifest_member: None,
+        }
+    }
 }
 
 pub struct ManifestMembers<'a> {
@@ -210,8 +234,9 @@ pub fn create_streaming<S: Borrow<Source>>(
             .map_or(1, |recorder| recorder.hash_threads),
     );
     ensure!(
-        manifest_member.is_none() || style == Style::Gnu && read_failure.is_none(),
-        "manifest recording requires GNU tar with strict source reads"
+        manifest_member.is_none()
+            || matches!(style, Style::Gnu | Style::Pax) && read_failure.is_none(),
+        "manifest recording requires GNU or PAX tar with strict source reads"
     );
     let mut output = Meter {
         inner: output,
@@ -222,7 +247,7 @@ pub fn create_streaming<S: Borrow<Source>>(
     }
     let mut archive = Builder::new(&mut output);
     let mut links: HashMap<Inode, (PathBuf, bool)> = HashMap::new();
-    let mut tapped_buffer = Vec::new();
+    let mut copy_buffer = Vec::new();
     for (index, source) in sources.into_iter().enumerate() {
         crate::check_interrupt()?;
         let source = source?;
@@ -331,8 +356,8 @@ pub fn create_streaming<S: Borrow<Source>>(
         }
         // Discover sparse payloads before publishing any name records too.
         let sparse = match &mut file {
-            Some((file, _)) if style.has_gnu_extensions() => {
-                match metadata.sparse.discover(file, size) {
+            Some((file, opened)) if style.has_gnu_extensions() => {
+                match metadata.sparse.discover(file, opened, size) {
                     Ok(sparse) => sparse,
                     Err(error) => {
                         if !recover {
@@ -522,9 +547,8 @@ pub fn create_streaming<S: Borrow<Source>>(
             .map(|recorder| member_hashing.start(size, recorder.options))
             .transpose()?;
         if let Some((mut file, opened)) = file.take() {
-            let is_sparse = sparse.is_some();
+            progress.file(&entry.path, Some(size));
             let failure = if let Some((sparse, prefix)) = sparse.zip(prefix) {
-                progress.phase(crate::progress::Phase::WritingSparseMember);
                 let stored = header
                     .entry_size()?
                     .checked_add(if header.entry_type() == EntryType::GNUSparse {
@@ -534,10 +558,13 @@ pub fn create_streaming<S: Borrow<Source>>(
                     })
                     .context("sparse archive size overflow")?;
                 let mut extents = sparse.read_from(&mut file, member_tap.as_mut());
-                let data = prefix.as_slice().chain(&mut extents);
+                let holes = size.saturating_sub(stored.saturating_sub(prefix.len() as u64));
+                let data = prefix.as_slice().chain(progress.reader(&mut extents));
                 let failure = append_source(&mut archive, &header, data, stored, recover)?;
                 if failure.is_none() {
                     extents.finish()?;
+                    // They count as read, so that the total is reached.
+                    progress.add_input(holes);
                 }
                 match failure {
                     Some(SourceFailure::Read { error, offset, .. })
@@ -556,20 +583,28 @@ pub fn create_streaming<S: Borrow<Source>>(
                     outcome => outcome,
                 }
             } else {
-                progress.file(&entry.path, Some(size));
                 let reader = progress.reader(&mut file);
                 if let Some(tap) = member_tap.as_mut() {
                     let chunk_size = tap.preferred_buffer();
-                    append_tapped(
+                    append_buffered(
                         archive.get_mut(),
                         &header,
                         TapReader::new(reader, tap),
                         size,
-                        &mut tapped_buffer,
+                        &mut copy_buffer,
                         chunk_size,
                     )?
-                } else {
+                } else if recover {
                     append_source(&mut archive, &header, reader, size, recover)?
+                } else {
+                    append_buffered(
+                        archive.get_mut(),
+                        &header,
+                        reader,
+                        size,
+                        &mut copy_buffer,
+                        COPY_BUFFER,
+                    )?
                 }
             };
             match failure.or_else(|| {
@@ -581,8 +616,7 @@ pub fn create_streaming<S: Borrow<Source>>(
                     report_source_failure(&mut read_failure, source, failure)?;
                     source_intact = false;
                 }
-                None if !is_sparse => progress.file_done(),
-                None => {}
+                None => progress.file_done(),
             }
         } else if let Some(data) = gnu_dumpdir {
             archive.append(&header, data.as_slice())?;
@@ -597,7 +631,11 @@ pub fn create_streaming<S: Borrow<Source>>(
                 Kind::Hardlink(_) => manifest::Kind::Hardlink,
                 Kind::Unsupported => unreachable!(),
             };
-            let mtime = header_timestamp(&header)?;
+            let mtime = if style == Style::Pax {
+                metadata.effective_time(source)
+            } else {
+                header_timestamp(&header)?
+            };
             let integrity = member_tap.map(Tap::finish).transpose()?.unwrap_or_default();
             (recorder.visit)(manifest::Member {
                 atime: None,
@@ -677,7 +715,10 @@ fn append_source(
     }
 }
 
-fn append_tapped(
+/// Enough to read most files at once.
+const COPY_BUFFER: usize = 128 << 10;
+
+fn append_buffered(
     output: &mut dyn Write,
     header: &Header,
     reader: impl Read,
@@ -746,6 +787,63 @@ fn long_field(
     header.set_mode(0o644);
     header.set_cksum();
     archive.append(&header, bytes.chain(&[0][..]))
+}
+
+/// Write the extended header of a member that goes from one archive to another: the part of its time
+/// below a second, and its attributes.
+pub(crate) fn append_kept<W: Write>(
+    archive: &mut Builder<W>,
+    entry: &Entry,
+    attributes: Pax,
+) -> Result<()> {
+    let mut fields = Vec::new();
+    if let Some(time) = entry
+        .mtime
+        .filter(|time| time.nanoseconds() != 0 || time.unix_seconds() < 0)
+    {
+        fields.push((b"mtime".to_vec(), metadata::pax_time(time)));
+    }
+    let mut pax = Pax::from_fields(fields);
+    pax.extend(attributes);
+    let time = entry.mtime.map_or(0, |time| time.unix_seconds());
+    append_pax(archive, &pax, &PaxOptions::default(), &entry.path, time)
+}
+
+/// A file to add to an archive, with the attributes that `xc create` would store.
+#[doc(hidden)]
+pub struct NewMember<'a> {
+    input: &'a mut dyn Read,
+    attributes: Pax,
+}
+
+impl<'a> NewMember<'a> {
+    /// The contents of `source` from `input`. `file` is it opened, unless it is a folder or a link.
+    pub fn new(
+        source: &Source,
+        file: Option<&std::fs::File>,
+        input: &'a mut dyn Read,
+    ) -> Result<Self> {
+        let mut fields = Vec::new();
+        if matches!(source.entry.kind, Kind::File | Kind::Directory) {
+            Attributes::everyday(true, true).gather(source, file, false, &mut fields)?;
+        }
+        Ok(Self {
+            input,
+            attributes: Pax::from_fields(fields),
+        })
+    }
+}
+
+impl Read for NewMember<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.input.read(buffer)
+    }
+}
+
+impl crate::entry::EntryContent for NewMember<'_> {
+    fn take_attributes(&mut self) -> Pax {
+        std::mem::take(&mut self.attributes)
+    }
 }
 
 fn append_pax<W: Write>(

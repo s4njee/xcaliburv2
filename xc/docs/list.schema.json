@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "xc list, version 1",
+  "description": "xc list --json writes an array of archives, and --jsonl one line for each entry. A compressed file that is not an archive has one entry with only its name and sizes.",
+  "oneOf": [
+    {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schema_version", "archive", "format", "entries"],
+        "properties": {
+          "schema_version": {"const": 1},
+          "archive": {"type": "string"},
+          "format": {"type": "string"},
+          "entries": {
+            "type": "array",
+            "items": {"oneOf": [{"$ref": "#/$defs/entry"}, {"$ref": "#/$defs/stream"}]}
+          }
+        }
+      }
+    },
+    {"$ref": "#/$defs/line"},
+    {"$ref": "#/$defs/stream_line"}
+  ],
+  "$defs": {
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "raw_name",
+        "name",
+        "kind",
+        "size",
+        "packed_size",
+        "method",
+        "crc32",
+        "encrypted",
+        "mode",
+        "uid",
+        "gid",
+        "user",
+        "group",
+        "modified",
+        "accessed",
+        "changed",
+        "created",
+        "link_target",
+        "sparse",
+        "comment"
+      ],
+      "properties": {
+        "id": {"type": "integer", "minimum": 0},
+        "raw_name": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+        "name": {"type": "string"},
+        "kind": {"enum": ["file", "directory", "symlink", "hardlink", "other"]},
+        "size": {"type": "integer", "minimum": 0},
+        "packed_size": {"type": ["integer", "null"], "minimum": 0},
+        "method": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/method"}]},
+        "crc32": {"type": ["integer", "null"], "minimum": 0},
+        "encrypted": {"type": "boolean"},
+        "weak_encryption": {"type": "boolean"},
+        "mode": {"type": ["integer", "null"], "minimum": 0},
+        "uid": {"type": ["integer", "null"], "minimum": 0},
+        "gid": {"type": ["integer", "null"], "minimum": 0},
+        "user": {"type": ["string", "null"]},
+        "group": {"type": ["string", "null"]},
+        "modified": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/time"}]},
+        "accessed": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/time"}]},
+        "changed": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/time"}]},
+        "created": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/time"}]},
+        "link_target": {"type": ["string", "null"]},
+        "sparse": {"type": "boolean"},
+        "comment": {"type": ["string", "null"]}
+      }
+    },
+    "stream": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "kind", "size", "packed_size"],
+      "properties": {
+        "name": {"type": "string"},
+        "kind": {"const": "file"},
+        "size": {"type": "integer", "minimum": 0},
+        "packed_size": {"type": "integer", "minimum": 0}
+      }
+    },
+    "line": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "archive",
+        "format",
+        "id",
+        "raw_name",
+        "name",
+        "kind",
+        "size",
+        "packed_size",
+        "method",
+        "crc32",
+        "encrypted",
+        "mode",
+        "uid",
+        "gid",
+        "user",
+        "group",
+        "modified",
+        "accessed",
+        "changed",
+        "created",
+        "link_target",
+        "sparse",
+        "comment"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "archive": {"type": "string"},
+        "format": {"type": "string"},
+        "id": {"type": "integer", "minimum": 0},
+        "raw_name": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+        "name": {"type": "string"},
+        "kind": {"enum": ["file", "directory", "symlink", "hardlink", "other"]},
+        "size": {"type": "integer", "minimum": 0},
+        "packed_size": {"type": ["integer", "null"], "minimum": 0},
+        "method": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/method"}]},
+        "crc32": {"type": ["integer", "null"], "minimum": 0},
+        "encrypted": {"type": "boolean"},
+        "weak_encryption": {"type": "boolean"},
+        "mode": {"type": ["integer", "null"], "minimum": 0},
+        "uid": {"type": ["integer", "null"], "minimum": 0},
+        "gid": {"type": ["integer", "null"], "minimum": 0},
+        "user": {"type": ["string", "null"]},
+        "group": {"type": ["string", "null"]},
+        "modified": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/time"}]},
+        "accessed": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/time"}]},
+        "changed": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/time"}]},
+        "created": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/time"}]},
+        "link_target": {"type": ["string", "null"]},
+        "sparse": {"type": "boolean"},
+        "comment": {"type": ["string", "null"]}
+      }
+    },
+    "stream_line": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "archive", "format", "name", "kind", "size", "packed_size"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "archive": {"type": "string"},
+        "format": {"type": "string"},
+        "name": {"type": "string"},
+        "kind": {"const": "file"},
+        "size": {"type": "integer", "minimum": 0},
+        "packed_size": {"type": "integer", "minimum": 0}
+      }
+    },
+    "method": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["method"],
+          "properties": {
+            "method": {"enum": ["stored", "deflate", "deflate64", "bzip2", "lzma", "ppmd", "xz", "zstd"]}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["method", "id"],
+          "properties": {"method": {"const": "other"}, "id": {"type": "integer", "minimum": 0}}
+        }
+      ]
+    },
+    "time": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seconds", "nanoseconds"],
+      "properties": {"seconds": {"type": "integer"}, "nanoseconds": {"type": "integer", "minimum": 0}}
+    }
+  }
+}

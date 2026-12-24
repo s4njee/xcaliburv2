@@ -1,6 +1,6 @@
 use super::{
-    Algorithm, Archive, DEFAULT_ALGORITHMS, Digests, MemberOptions, PARALLEL_MEMBER_THRESHOLD,
-    outboard,
+    Algorithm, Archive, DEFAULT_ALGORITHMS, DigestKey, Digests, MemberOptions,
+    PARALLEL_MEMBER_THRESHOLD, outboard,
 };
 use crate::stream::tap::{Blake3, Sha256, Tap, TapWriter};
 use rayon::{ThreadPool, ThreadPoolBuilder};
@@ -10,6 +10,8 @@ use std::io::{self, Write};
 
 pub(crate) struct Hashers {
     blake3: Option<Blake3>,
+    /// Whether that one takes a key.
+    is_keyed: bool,
     sha256: Option<Sha256>,
     sha3_256: Option<Sha3_256>,
     sha512: Option<Sha512>,
@@ -17,10 +19,20 @@ pub(crate) struct Hashers {
 
 impl Hashers {
     pub(crate) fn new(algorithms: &[Algorithm]) -> Self {
+        Self::keyed(algorithms, None)
+    }
+
+    /// Without the key, the digest that needs one is left out.
+    pub(crate) fn keyed(algorithms: &[Algorithm], key: Option<&DigestKey>) -> Self {
+        let key = key.filter(|_| {
+            algorithms.contains(&Algorithm::Blake3Keyed) && !algorithms.contains(&Algorithm::Blake3)
+        });
         Self {
             blake3: algorithms
                 .contains(&Algorithm::Blake3)
-                .then(Blake3::default),
+                .then(Blake3::default)
+                .or_else(|| key.map(DigestKey::hasher)),
+            is_keyed: key.is_some(),
             sha256: algorithms
                 .contains(&Algorithm::Sha256)
                 .then(Sha256::default),
@@ -59,7 +71,12 @@ impl Tap for Hashers {
     fn finish(self) -> Digests {
         let mut digests = Digests::new();
         if let Some(hash) = self.blake3 {
-            digests.insert(Algorithm::Blake3, hash.finalize().to_hex().to_string());
+            let algorithm = if self.is_keyed {
+                Algorithm::Blake3Keyed
+            } else {
+                Algorithm::Blake3
+            };
+            digests.insert(algorithm, hash.finalize().to_hex().to_string());
         }
         if let Some(hash) = self.sha256 {
             digests.insert(
@@ -107,7 +124,7 @@ impl MemberHashing {
     ) -> io::Result<MemberTap<'_>> {
         let outboard =
             (options.outboard && size > outboard::THRESHOLD).then(|| outboard::Builder::new(size));
-        let mut hashes = Hashers::new(options.algorithms);
+        let mut hashes = Hashers::keyed(options.algorithms, options.key);
         if outboard.is_some() {
             hashes.blake3 = None;
         }
@@ -262,6 +279,12 @@ impl<W> ArchiveWriter<W> {
         Self(TapWriter::new(inner, Hashers::new(algorithms)))
     }
 
+    /// Start hashing at byte zero with the algorithms and the key of `options`.
+    pub fn with_options(inner: W, options: MemberOptions<'_>) -> Self {
+        let hashers = Hashers::keyed(options.algorithms, options.key);
+        Self(TapWriter::new(inner, hashers))
+    }
+
     /// Return the unwrapped writer and the digest and length computed so far.
     pub fn finish(self) -> (W, Archive) {
         let (inner, digests, bytes) = self.0.finish();
@@ -293,7 +316,8 @@ mod tests {
                     PARALLEL_MEMBER_THRESHOLD,
                     MemberOptions {
                         algorithms: &algorithms,
-                        outboard: false
+                        outboard: false,
+                        key: None,
                     }
                 )
                 .unwrap()
@@ -306,7 +330,8 @@ mod tests {
                     PARALLEL_MEMBER_THRESHOLD + 1,
                     MemberOptions {
                         algorithms: &[Algorithm::Sha256],
-                        outboard: false
+                        outboard: false,
+                        key: None,
                     }
                 )
                 .unwrap()
@@ -328,6 +353,7 @@ mod tests {
                     MemberOptions {
                         algorithms: &algorithms,
                         outboard: false,
+                        key: None,
                     },
                 )
                 .unwrap();

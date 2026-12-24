@@ -8,7 +8,7 @@ xc\-sign \- Sign an archive manifest with Ed25519 and ML\-DSA\-65
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc sign\fR <\fB\-\-key\fR> [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-sign\-also\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-password\-file\fR] [\fB\-\-strict\fR] [\fB\-\-password\-fd\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-progress\fR] [\fB\-\-no\-config\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+\fBxc sign\fR <\fB\-\-key\fR> [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-sign\-also\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-password\-file\fR] [\fB\-\-strict\fR] [\fB\-\-password\-fd\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-progress\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -85,6 +85,19 @@ json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
 .TP
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help (see a summary with \*(Aq\-h\*(Aq)

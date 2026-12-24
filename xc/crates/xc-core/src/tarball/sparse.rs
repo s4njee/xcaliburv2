@@ -1,10 +1,12 @@
 //! Discover filesystem holes and encode GNU and POSIX/PAX sparse maps.
 use super::Style;
 use super::metadata::Fields;
-use crate::error::{Context, Result, bail, ensure};
+use crate::ErrorKind;
+use crate::error::{Context, Result, bail, ensure, require};
 use crate::stream::tap::Tap;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use tar::{EntryType, GnuExtSparseHeader, GnuSparseHeader, Header};
@@ -38,8 +40,13 @@ pub(super) struct SparseMap {
 }
 
 impl SparseOptions {
-    pub(super) fn discover(&self, file: &mut File, size: u64) -> Result<Option<SparseMap>> {
-        if !self.enabled || size == 0 || file.metadata()?.blocks().saturating_mul(512) >= size {
+    pub(super) fn discover(
+        &self,
+        file: &mut File,
+        opened: &Metadata,
+        size: u64,
+    ) -> Result<Option<SparseMap>> {
+        if !self.enabled || size == 0 || opened.blocks().saturating_mul(512) >= size {
             return Ok(None);
         }
         let mut extents = match self.detection {
@@ -182,6 +189,53 @@ fn raw_extents(file: &mut File, size: u64) -> Result<Vec<Extent>> {
 }
 
 impl SparseMap {
+    /// A map of a file of `size` bytes with data in `ranges`. GNU tar misreads a range that doesn't
+    /// have whole blocks, unless it is the last, so some zeros are stored after such a range.
+    pub(super) fn of(size: u64, ranges: &[Range<u64>]) -> Result<Self> {
+        let mut extents: Vec<Extent> = Vec::new();
+        let mut end = 0;
+        for range in ranges {
+            require!(
+                range.start >= end && range.end > range.start && range.end <= size,
+                ErrorKind::InvalidRequest,
+                "the ranges with data are not in order, or not in the file"
+            );
+            end = range.end;
+            if let Some(last) = extents.last_mut() {
+                let stored = last.offset + last.length.next_multiple_of(BLOCK as u64);
+                if range.start <= stored {
+                    last.length = range.end.max(stored) - last.offset;
+                    continue;
+                }
+                last.length = stored - last.offset;
+            }
+            push_extent(&mut extents, range.start, range.end - range.start)?;
+        }
+        if let Some(last) = extents.last_mut() {
+            let stored = last.length.next_multiple_of(BLOCK as u64);
+            last.length = stored.min(size - last.offset);
+        }
+        if extents
+            .last()
+            .is_none_or(|last| last.offset + last.length < size)
+        {
+            push_extent(&mut extents, size, 0)?;
+        }
+        Ok(Self {
+            logical: size,
+            extents,
+        })
+    }
+
+    /// Where the data is that the member holds.
+    pub(super) fn ranges(&self) -> Vec<Range<u64>> {
+        self.extents
+            .iter()
+            .filter(|extent| extent.length != 0)
+            .map(|extent| extent.offset..extent.offset + extent.length)
+            .collect()
+    }
+
     pub(super) fn prepare(
         &self,
         header: &mut Header,

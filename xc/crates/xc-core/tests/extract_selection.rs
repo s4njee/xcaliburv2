@@ -42,6 +42,8 @@ fn request(archive: &Path, destination: &Path, selection: Vec<MemberSelector>) -
         },
         selection,
         re_root: false,
+        flatten: false,
+        special_permissions: Default::default(),
         matching: Default::default(),
     }
 }
@@ -151,4 +153,65 @@ fn unmatched_selector_fails_before_creating_the_destination() {
         result.error.unwrap().kind,
         xc_core::ErrorKind::InvalidRequest
     );
+}
+
+#[test]
+fn flattens_folders_and_treats_equal_names_as_conflicts() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("data.tar");
+    let mut archive = tar::Builder::new(fs::File::create(&source).unwrap());
+    let mut add = |path: &str, data: &str| {
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o644);
+        header.set_size(data.len() as u64);
+        archive
+            .append_data(&mut header, path, data.as_bytes())
+            .unwrap();
+    };
+    add("a/deep/one", "first");
+    add("b/two", "2");
+    add("b/one", "second");
+    let mut header = tar::Header::new_gnu();
+    header.set_size(0);
+    header.set_mode(0o644);
+    header.set_entry_type(tar::EntryType::Link);
+    archive
+        .append_link(&mut header, "c/linked", "a/deep/one")
+        .unwrap();
+    header.set_mode(0o755);
+    header.set_entry_type(tar::EntryType::Directory);
+    archive
+        .append_data(&mut header, "empty/", &b""[..])
+        .unwrap();
+    archive.finish().unwrap();
+
+    let flat = |name: &str, conflicts| {
+        let everything = vec![MemberSelector::Glob("**".into())];
+        let mut request = request(&source, &temp.path().join(name), everything);
+        request.flatten = true;
+        request.extract.conflicts = conflicts;
+        Request::ExtractSelected(request)
+    };
+    let engine = Engine::new();
+    let both = engine.run(flat("both", OnConflict::KeepBoth));
+    assert!(matches!(
+        both.into_outcome().unwrap(),
+        Outcome::Extracted { entries: 4 }
+    ));
+    let read = |name: &str| fs::read_to_string(temp.path().join(name)).unwrap();
+    assert_eq!(fs::read_dir(temp.path().join("both")).unwrap().count(), 4);
+    assert_eq!(read("both/one"), "first");
+    assert_eq!(read("both/one (1)"), "second");
+    assert_eq!(read("both/two"), "2");
+    // Not what took the name of the file that it links to.
+    assert_eq!(read("both/linked"), "first");
+    let replaced = engine.run(flat("replaced", OnConflict::Replace));
+    replaced.into_outcome().unwrap();
+    assert_eq!(read("replaced/one"), "second");
+    assert_eq!(read("replaced/linked"), "first");
+
+    let refused = engine.run(flat("refused", OnConflict::Fail));
+    assert_eq!(refused.error.unwrap().kind, xc_core::ErrorKind::Conflict);
+    let plan = engine.plan(flat("both", OnConflict::Skip)).unwrap();
+    assert_eq!(plan.preview().conflicts.len(), 4);
 }

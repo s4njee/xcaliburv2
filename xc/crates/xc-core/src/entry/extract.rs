@@ -9,6 +9,8 @@ use crate::Error;
 use crate::ErrorKind;
 use crate::downloaded::Mark;
 use crate::error::{Context, Result, fail, require};
+#[cfg(target_os = "macos")]
+use crate::macos_metadata::Last;
 use crate::manifest::{ExtractionDigest, VerifiedContent};
 use crate::times::set_file_handle_times;
 use cap_std::ambient_authority;
@@ -18,6 +20,8 @@ use std::collections::HashSet;
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read};
+#[cfg(target_os = "macos")]
+use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -95,6 +99,7 @@ pub struct Extractor {
     /// that folder and `transaction` is not used.
     /// Dropped before the folder that they write to is removed.
     writers: Option<Writers>,
+    keep_set_id: bool,
     staged: Option<Transaction>,
     /// The folder of the last entry. Opening every folder on the way to each file again took more
     /// time than writing small files.
@@ -102,6 +107,23 @@ pub struct Extractor {
     mark: Option<Mark>,
     /// The device and inode of the archive being read, which no entry may replace.
     archive: Option<(u64, u64)>,
+    /// How many entries the destination could not give all their attributes.
+    without_attributes: std::cell::Cell<u64>,
+    /// How many should have gone to another owner, or kept their setuid or setgid bit, and could not.
+    without_owner: std::cell::Cell<u64>,
+    without_set_id: std::cell::Cell<u64>,
+    /// What gets an ACL or flags against changes at the end.
+    #[cfg(target_os = "macos")]
+    last: std::collections::BTreeMap<PathBuf, PutOff>,
+}
+
+#[cfg(target_os = "macos")]
+struct PutOff {
+    device: u64,
+    inode: u64,
+    directory: bool,
+    mode: u32,
+    last: Last,
 }
 
 struct DeferredLink {
@@ -173,6 +195,33 @@ impl Replacement {
         self.staging
             .open_with("member", &options)
             .map(cap_std::fs::File::into_std)
+    }
+
+    /// Make a pipe or a device where a file would be.
+    fn make_node(&self, mode: libc::mode_t, device: libc::dev_t) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        // SAFETY: the folder is open, and the name ends in a zero.
+        let made =
+            unsafe { libc::mknodat(self.staging.as_raw_fd(), c"member".as_ptr(), mode, device) };
+        // Nobody else can get into this folder, so its path leads to it.
+        #[cfg(not(target_os = "linux"))]
+        let made = {
+            let mut path = rustix::fs::getpath(&self.staging)?.into_bytes();
+            path.extend_from_slice(b"/member");
+            let path = CString::new(path)?;
+            // SAFETY: the path ends in a zero.
+            unsafe {
+                if mode & libc::S_IFMT == libc::S_IFIFO {
+                    libc::mkfifo(path.as_ptr(), mode & 0o7777)
+                } else {
+                    libc::mknod(path.as_ptr(), mode, device)
+                }
+            }
+        };
+        if made != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     fn publish(&self, leaf: &Path, original: Option<&Metadata>) -> io::Result<()> {
@@ -254,6 +303,13 @@ impl Destination {
             Self::Ambient(base) => {
                 fs::symlink_metadata(base.join(path)).map(Metadata::from_just_metadata)
             }
+        }
+    }
+
+    pub(crate) fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        match self {
+            Self::Confined(dir) => dir.read_link_contents(path),
+            Self::Ambient(base) => fs::read_link(base.join(path)),
         }
     }
 
@@ -547,7 +603,11 @@ impl DirectoryQueue {
 
 #[derive(Default)]
 pub struct Restore {
+    /// Go on when the destination can't hold an attribute or an owner, and count the entry.
+    pub(crate) lenient: bool,
     pub owner: Option<(u32, u32)>,
+    /// Make a pipe or a device instead of a file, of this type and number.
+    pub(crate) node: Option<(libc::mode_t, libc::dev_t)>,
     pub xattrs: Vec<(OsString, Vec<u8>)>,
     pub clear_xattrs: Vec<OsString>,
     #[cfg(target_os = "linux")]
@@ -556,6 +616,13 @@ pub struct Restore {
     pub(crate) macos_metadata: Option<Vec<u8>>,
     #[cfg(target_os = "macos")]
     pub(crate) bsd_flags: Option<u32>,
+    /// Take away the ACL that the folder gave it.
+    #[cfg(target_os = "macos")]
+    pub(crate) clear_acl: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) created: Option<FileTime>,
+    #[cfg(target_os = "macos")]
+    pub(crate) last: Last,
 }
 
 impl Restore {
@@ -570,10 +637,17 @@ impl Restore {
             return false;
         }
         #[cfg(target_os = "macos")]
-        if self.bsd_flags.is_some() {
+        if self.bsd_flags.is_some()
+            || self.clear_acl
+            || self.created.is_some()
+            || !self.last.is_empty()
+        {
             return false;
         }
-        self.owner.is_none() && self.xattrs.is_empty() && self.clear_xattrs.is_empty()
+        self.owner.is_none()
+            && self.node.is_none()
+            && self.xattrs.is_empty()
+            && self.clear_xattrs.is_empty()
     }
 }
 
@@ -679,6 +753,17 @@ impl Extractor {
         Ok(())
     }
 
+    /// The entries that were extracted without all of their attributes, because the destination
+    /// doesn't take them.
+    pub(crate) fn without_attributes(&self) -> u64 {
+        self.without_attributes.get()
+    }
+
+    /// Entries that could not get their owner, and those that lost a setuid or setgid bit for it.
+    pub(crate) fn without_owner(&self) -> (u64, u64) {
+        (self.without_owner.get(), self.without_set_id.get())
+    }
+
     pub fn destination(&self) -> (&Destination, usize) {
         (&self.root, self.policy.strip)
     }
@@ -693,8 +778,14 @@ impl Extractor {
         self.archive = archive;
     }
 
-    pub(crate) fn keep_backups(&mut self) {
-        self.policy.backup = Some(backup::Policy::keep_previous());
+    /// Whether what the next entries replace is kept under a backup name.
+    pub(crate) fn keep_backups(&mut self, keep: bool) {
+        self.policy.backup = keep.then(backup::Policy::keep_previous);
+    }
+
+    /// Whether the next entries keep their setuid and setgid bits.
+    pub(crate) fn keep_set_id(&mut self, keep: bool) {
+        self.keep_set_id = keep;
     }
 
     pub fn new(
@@ -790,10 +881,16 @@ impl Extractor {
             checked_links: Vec::new(),
             transaction: None,
             writers: None,
+            keep_set_id: false,
             staged: None,
             folder: None,
             mark: None,
             archive: None,
+            without_attributes: Default::default(),
+            without_owner: Default::default(),
+            without_set_id: Default::default(),
+            #[cfg(target_os = "macos")]
+            last: Default::default(),
         })
     }
 
@@ -1092,7 +1189,20 @@ impl Extractor {
         } else {
             None
         };
-        match self.write_entry(&path, &visible, entry, data, restore, hardlink) {
+        #[cfg(target_os = "macos")]
+        let (last, restore) = {
+            let mut restore = restore;
+            (std::mem::take(&mut restore.last), restore)
+        };
+        let written = self.write_entry(&path, &visible, entry, data, restore, hardlink);
+        #[cfg(target_os = "macos")]
+        if let Ok(outcome) = &written
+            && !outcome.newer
+            && !outcome.skipped_existing
+        {
+            self.put_off(&path, entry, last)?;
+        }
+        match written {
             Ok(mut outcome) => {
                 outcome.backed_up = saved.map(|saved| {
                     (
@@ -1168,7 +1278,7 @@ impl Extractor {
         }
         // Verified entries and replacements of regular files are written
         // in private until their bytes and metadata are ready to publish.
-        let checked = data.extraction_digest().is_some()
+        let checked = (data.extraction_digest().is_some() || restore.node.is_some())
             && (self.staged.is_none() || hardlink.is_some())
             && (existing.is_none() || self.policy.existing == Existing::Replace);
         let replace_file = self.policy.existing == Existing::Replace
@@ -1210,6 +1320,10 @@ impl Extractor {
                     operation,
                 )?;
                 digest.verify_reader(file)?;
+            } else if let Some((kind, device)) = restore.node {
+                let made = workspace.make_node(kind | (entry.mode & 0o777) as libc::mode_t, device);
+                at_destination(made, visible, "Cannot mknod")?;
+                self.node_metadata(&workspace.staging, entry, &restore)?;
             } else {
                 let file = at_destination(workspace.open(entry.mode & 0o777), visible, operation)?;
                 self.write_file_contents(file, entry, data, restore, visible)?;
@@ -1364,6 +1478,7 @@ impl Extractor {
             Kind::File => {
                 self.forget_links(path);
                 if self.writers.is_some()
+                    && !self.keep_set_id
                     && existing.is_none()
                     && entry.size <= writers::LARGEST
                     && restore.is_plain()
@@ -1642,26 +1757,55 @@ impl Extractor {
             crate::macos_metadata::unpack(&metadata, &file)
                 .context("restoring AppleDouble metadata")?;
         }
-        // Before the permissions, which can take away the right to do it.
+        // ACLs change the permissions, and so come after them. The other attributes come before,
+        // because permissions can take away the right to set them. A new file has its final
+        // permissions already, so a read-only one is made writable meanwhile.
+        let (acls, xattrs): (Vec<_>, Vec<_>) = restore
+            .xattrs
+            .into_iter()
+            .partition(|(name, _)| name.as_encoded_bytes().starts_with(b"system."));
+        let failed = std::cell::Cell::new(false);
+        let set = |name: &std::ffi::OsStr, value: &[u8]| match file.set_xattr(name, value) {
+            Err(_) if restore.lenient => {
+                failed.set(true);
+                Ok(())
+            }
+            result => result.with_context(|| format!("setting xattr {}", name.to_string_lossy())),
+        };
+        let read_only = if xattrs.is_empty() && self.mark.is_none() {
+            None
+        } else {
+            let mode = file.metadata()?.mode() & 0o7777;
+            (mode & 0o200 == 0).then_some(mode)
+        };
+        if let Some(mode) = read_only {
+            file.set_permissions(fs::Permissions::from_mode(mode | 0o200))?;
+        }
+        for (name, value) in xattrs {
+            // The mark of the archive itself says more than one that came in it.
+            if self.mark.is_none() || name != "com.apple.quarantine" {
+                set(&name, &value)?;
+            }
+        }
         if let Some(mark) = &self.mark
             && matches!(entry.kind, Kind::File)
         {
             mark.put(&file)?;
         }
+        if let Some(mode) = read_only {
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+        let mut own_set_id = true;
         if let Some((uid, gid)) = restore.owner {
             let current = file.metadata()?;
             if (current.uid(), current.gid()) != (uid, gid) {
                 // SAFETY: file remains open and the descriptor identifies the extracted inode.
-                if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } != 0 {
-                    return Err(io::Error::last_os_error()).context("restoring ownership");
-                }
+                own_set_id = self.change_owner(restore.lenient, (uid, gid), |uid, gid| unsafe {
+                    libc::fchown(file.as_raw_fd(), uid, gid)
+                })?;
             }
         }
-        let mask = if self.policy.special_permissions {
-            0o7777
-        } else {
-            0o777
-        };
+        let mask = self.mode_mask(entry, own_set_id);
         if self.policy.preserve_permissions {
             file.set_permissions(fs::Permissions::from_mode(entry.mode & mask))?;
         } else if let Some(umask) = self.policy.umask {
@@ -1669,13 +1813,22 @@ impl Extractor {
         } else {
             // Do not add permissions that were removed by the process umask.
             let current = file.metadata()?.mode();
-            let mode = current & entry.mode & 0o777;
+            let set_id = if self.keep_set_id { 0o6000 } else { 0 };
+            let mode = current & entry.mode & 0o777 | entry.mode & set_id;
             if current & 0o7777 != mode {
                 file.set_permissions(fs::Permissions::from_mode(mode))?;
+            }
+            // A sandbox can leave them out without an error.
+            if self.keep_set_id && file.metadata()?.mode() & 0o6000 != entry.mode & 0o6000 {
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "the system did not let the file keep its setuid or setgid bit",
+                ));
             }
         }
         for name in restore.clear_xattrs {
             if let Err(error) = file.remove_xattr(&name)
+                && !restore.lenient
                 && error.raw_os_error() != Some(no_xattr_error())
                 && error.kind() != io::ErrorKind::Unsupported
             {
@@ -1683,9 +1836,12 @@ impl Extractor {
                     .with_context(|| format!("removing xattr {}", name.to_string_lossy()));
             }
         }
-        for (name, value) in restore.xattrs {
-            file.set_xattr(&name, &value)
-                .with_context(|| format!("setting xattr {}", name.to_string_lossy()))?;
+        for (name, value) in acls {
+            set(&name, &value)?;
+        }
+        if failed.get() {
+            self.without_attributes
+                .set(self.without_attributes.get() + 1);
         }
         if self.policy.restore_times
             && let Some(mtime) = entry.mtime
@@ -1696,8 +1852,21 @@ impl Extractor {
             }
         }
         #[cfg(target_os = "macos")]
-        if let Some(flags) = restore.bsd_flags {
-            crate::macos_metadata::restore_flags(&file, flags)?;
+        {
+            let refused = restore.created.is_some_and(|time| {
+                crate::macos_metadata::set_created(file.as_fd(), None, time).is_err()
+            });
+            if refused {
+                self.without_attributes
+                    .set(self.without_attributes.get() + 1);
+            }
+            if restore.clear_acl {
+                // Not every filesystem has them.
+                let _ = crate::macos_acl::clear(&file);
+            }
+            if let Some(flags) = restore.bsd_flags {
+                crate::macos_metadata::restore_flags(&file, flags)?;
+            }
         }
         #[cfg(target_os = "linux")]
         if let Some(label) = restore.selinux {
@@ -1708,15 +1877,90 @@ impl Extractor {
         Ok(())
     }
 
+    /// Give something its owner. If that is not allowed and `lenient`, give it as much of that as is, and
+    /// count it. False if it then belongs to someone else than its setuid and setgid bits were meant for.
+    fn change_owner(
+        &self,
+        lenient: bool,
+        (uid, gid): (u32, u32),
+        mut change: impl FnMut(u32, u32) -> libc::c_int,
+    ) -> Result<bool> {
+        if change(uid, gid) == 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        if !lenient
+            || !matches!(
+                error.raw_os_error(),
+                Some(libc::EPERM | libc::EINVAL | libc::EOPNOTSUPP)
+            )
+        {
+            return Err(error).context("restoring ownership");
+        }
+        // Anyone can give a file to another group that they are in.
+        change(u32::MAX, gid);
+        self.without_owner.set(self.without_owner.get() + 1);
+        Ok(false)
+    }
+
+    /// Which bits of the mode count.
+    fn mode_mask(&self, entry: &Entry, own_set_id: bool) -> u32 {
+        if !self.policy.special_permissions {
+            return 0o777;
+        }
+        if own_set_id {
+            return 0o7777;
+        }
+        if entry.mode & 0o6000 != 0 {
+            self.without_set_id.set(self.without_set_id.get() + 1);
+        }
+        0o1777
+    }
+
+    /// Give the pipe or device in `folder`, where nobody else can get, its owner, mode and time. It
+    /// can't be opened for that, which could wait or do something.
+    fn node_metadata(&self, folder: &Dir, entry: &Entry, restore: &Restore) -> Result<()> {
+        let (folder, name) = (folder.as_raw_fd(), c"member".as_ptr());
+        let mut own_set_id = true;
+        // SAFETY: for these three, the folder is open and the name ends in a zero.
+        if let Some(owner) = restore.owner {
+            own_set_id = self.change_owner(restore.lenient, owner, |uid, gid| unsafe {
+                libc::fchownat(folder, name, uid, gid, libc::AT_SYMLINK_NOFOLLOW)
+            })?;
+        }
+        if self.policy.preserve_permissions {
+            let mode = (entry.mode & self.mode_mask(entry, own_set_id)) as libc::mode_t;
+            if unsafe { libc::fchmodat(folder, name, mode, 0) } != 0 {
+                return Err(io::Error::last_os_error()).context("restoring permissions");
+            }
+        }
+        if self.policy.restore_times
+            && let Some(mtime) = entry.mtime
+        {
+            let times = only_modified(mtime);
+            if unsafe { libc::utimensat(folder, name, times.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) }
+                != 0
+            {
+                return Err(io::Error::last_os_error()).context("restoring the time");
+            }
+        }
+        Ok(())
+    }
+
     fn symlink_metadata(&mut self, path: &Path, entry: &Entry, restore: &Restore) -> Result<()> {
         #[cfg(target_os = "linux")]
         let has_security_label = restore.selinux.is_some();
         #[cfg(not(target_os = "linux"))]
         let has_security_label = false;
         // Resolve only the parent directory. Act on the directory entry itself.
+        #[cfg(target_os = "macos")]
+        let has_created = restore.created.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let has_created = false;
         if restore.owner.is_none()
             && (!self.policy.restore_times || entry.mtime.is_none())
             && !has_security_label
+            && !has_created
         {
             return Ok(());
         }
@@ -1731,30 +1975,22 @@ impl Extractor {
         // SAFETY: parent and name live for each call, and AT_SYMLINK_NOFOLLOW
         // ensures these calls cannot change a symlink target.
         unsafe {
-            if let Some((uid, gid)) = restore.owner
-                && libc::fchownat(
-                    parent.as_raw_fd(),
-                    name.as_ptr(),
-                    uid,
-                    gid,
-                    libc::AT_SYMLINK_NOFOLLOW,
-                ) != 0
-            {
-                return Err(io::Error::last_os_error()).context("restoring symlink ownership");
+            if let Some(owner) = restore.owner {
+                self.change_owner(restore.lenient, owner, |uid, gid| {
+                    libc::fchownat(
+                        parent.as_raw_fd(),
+                        name.as_ptr(),
+                        uid,
+                        gid,
+                        libc::AT_SYMLINK_NOFOLLOW,
+                    )
+                })
+                .context("restoring symlink ownership")?;
             }
             if self.policy.restore_times
                 && let Some(mtime) = entry.mtime
             {
-                let times = [
-                    libc::timespec {
-                        tv_sec: 0,
-                        tv_nsec: libc::UTIME_OMIT,
-                    },
-                    libc::timespec {
-                        tv_sec: mtime.unix_seconds() as _,
-                        tv_nsec: mtime.nanoseconds().into(),
-                    },
-                ];
+                let times = only_modified(mtime);
                 if libc::utimensat(
                     parent.as_raw_fd(),
                     name.as_ptr(),
@@ -1768,6 +2004,13 @@ impl Extractor {
                     report(&self.display_path(path), mtime);
                 }
             }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(time) = restore.created
+            && crate::macos_metadata::set_created(parent.as_fd(), Some(&name), time).is_err()
+        {
+            self.without_attributes
+                .set(self.without_attributes.get() + 1);
         }
         #[cfg(target_os = "linux")]
         if let Some(label) = &restore.selinux {
@@ -1784,10 +2027,12 @@ impl Extractor {
 
     #[cfg(target_os = "linux")]
     fn set_selinux(&self, path: &Path, is_link: bool, set: impl FnOnce() -> io::Result<()>) {
-        if let Err(error) = set()
-            && self.policy.report_xattr_write
-        {
-            selinux::report_set_error(path, is_link, &error);
+        if let Err(error) = set() {
+            self.without_attributes
+                .set(self.without_attributes.get() + 1);
+            if self.policy.report_xattr_write {
+                selinux::report_set_error(path, is_link, &error);
+            }
         }
     }
 
@@ -1795,6 +2040,17 @@ impl Extractor {
         !self.links.is_empty()
             || !self.checked_links.is_empty()
             || !self.directories.queue.is_empty()
+            || self.has_last()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn has_last(&self) -> bool {
+        !self.last.is_empty()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn has_last(&self) -> bool {
+        false
     }
 
     pub fn finish(mut self) -> Result<()> {
@@ -1855,7 +2111,64 @@ impl Extractor {
             );
             self.links = pending;
         }
-        self.restore_directories(None)
+        self.restore_directories(None)?;
+        #[cfg(target_os = "macos")]
+        self.finish_last()?;
+        Ok(())
+    }
+
+    /// Remember what `path` gets last, now that it is there.
+    #[cfg(target_os = "macos")]
+    fn put_off(&mut self, path: &Path, entry: &Entry, last: Last) -> Result<()> {
+        if last.is_empty() {
+            self.last.remove(path);
+            return Ok(());
+        }
+        let metadata = self.root.symlink_metadata(path)?;
+        let put_off = PutOff {
+            device: cap_std::fs::MetadataExt::dev(&metadata),
+            inode: cap_std::fs::MetadataExt::ino(&metadata),
+            directory: metadata.is_dir(),
+            mode: entry.mode,
+            last,
+        };
+        self.last.insert(path.to_owned(), put_off);
+        Ok(())
+    }
+
+    /// Set the ACLs and the flags against changes, from the deepest folder up.
+    #[cfg(target_os = "macos")]
+    fn finish_last(&mut self) -> Result<()> {
+        // A folder sorts before what is in it.
+        for (path, put_off) in std::mem::take(&mut self.last).into_iter().rev() {
+            crate::check_interrupt()?;
+            let opened = match &self.root {
+                Destination::Confined(root) if !put_off.directory => {
+                    open_comparison_file(root, &path)
+                }
+                _ => self.root.open_directory(&path),
+            };
+            let applied = match opened {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                // It may not even be readable.
+                Err(_) => false,
+                Ok(file) => {
+                    let metadata = file.metadata()?;
+                    require!(
+                        (metadata.dev(), metadata.ino()) == (put_off.device, put_off.inode),
+                        ErrorKind::Conflict,
+                        "{} changed before restoring its ACL and flags",
+                        self.display_path(&path).display()
+                    );
+                    put_off.last.apply(&file, put_off.mode)
+                }
+            };
+            if !applied {
+                self.without_attributes
+                    .set(self.without_attributes.get() + 1);
+            }
+        }
+        Ok(())
     }
 
     fn finish_checked_links(&mut self, required: bool) -> Result<()> {
@@ -1882,6 +2195,20 @@ impl Extractor {
         }
         Ok(())
     }
+}
+
+/// For `utimensat`: this modification time, and the access time as it is.
+fn only_modified(time: FileTime) -> [libc::timespec; 2] {
+    [
+        libc::timespec {
+            tv_sec: 0,
+            tv_nsec: libc::UTIME_OMIT,
+        },
+        libc::timespec {
+            tv_sec: time.unix_seconds() as _,
+            tv_nsec: time.nanoseconds().into(),
+        },
+    ]
 }
 
 fn transaction_io(error: Error) -> io::Error {

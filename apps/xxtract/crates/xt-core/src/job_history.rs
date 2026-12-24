@@ -115,6 +115,7 @@ impl JobHistory {
             match warning {
                 Warning::ArchiveContainsItself { path }
                 | Warning::OtherFilesystem { path }
+                | Warning::AttributeNotStored { path, .. }
                 | Warning::SelinuxRead { path, .. }
                 | Warning::SelinuxWrite { path, .. } => map(path)?,
                 _ => {}
@@ -280,6 +281,8 @@ mod tests {
                 MemberSelector::Tree(raw(b"folder-\xfc")),
             ],
             re_root: false,
+            flatten: false,
+            special_permissions: Default::default(),
             matching: Default::default(),
         });
         let selected_file = temp.path().join("selected.json");

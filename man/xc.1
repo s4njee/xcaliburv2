@@ -8,7 +8,7 @@ xc \- Archive files with live compression progress
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc\fR [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-strict\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+\fBxc\fR [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-strict\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
 .SH DESCRIPTION
 .B xc
 creates, lists, and extracts tar, ZIP, 7z, and RAR archives.
@@ -142,6 +142,19 @@ never
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
 .TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
+.TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)
 .br
@@ -181,6 +194,9 @@ Sign an archive manifest with Ed25519 and ML\-DSA\-65
 .TP
 xc\-key(1)
 Manage named keys for encryption and signing, and other people\*(Aqs public keys
+.TP
+xc\-rekey(1)
+Change who can open an archive that is encrypted with age
 .TP
 xc\-manifest(1)
 Generate an archive and member manifest on stdout
@@ -506,8 +522,10 @@ Supported ranges are 0\(en9 for gzip, xz, ZIP, and 7z (default 6),
 and 0\(en5 for RAR (default 3).
 Plain tar has no level.
 ZIP level zero stores entries without compression.
-For experimental bzip3 the level is the block size in MiB (1\(en32,
-default 16). Reading bzip3 streams with blocks larger than 32 MiB is unsupported.
+For experimental bzip3 the level is the block size in MiB (1\(en511,
+default 16). A thread needs about seven blocks of memory, also to read them, so the
+largest ones need a higher
+.BR \-\-memory\-limit .
 .TP
 .BR \-o ", " \-\-output =\fIOUTPUT\fP
 Write raw compression or decompression of a single input to
@@ -728,8 +746,9 @@ build and its installed helpers.
 Show valid compression levels, defaults, and measured size and time trade-offs.
 .TP
 .B xc help presets
-Show measured tar settings and example commands for fast, balanced, and
-smallest outputs. These names are recommendations, not flags.
+Show the levels that
+.BR \-\-fast ", " \-\-balanced " and " \-\-smallest
+choose for each format, with measured size and time.
 .SH FORMAT LIMITS
 .B xc
 uses libarchive for ZIP and 7z and for reading RAR.

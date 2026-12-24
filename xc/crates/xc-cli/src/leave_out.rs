@@ -1,13 +1,12 @@
 //! What `xc create` leaves out of an archive (backlog SEL-2).
 use crate::select::Exclude;
 use clap::Args;
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::collections::BTreeMap;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use xc_core::entry::WalkMember;
 use xc_core::error::Context;
 use xc_core::job::Exclusions;
+use xc_core::stream::walk::Patterns;
 use xc_core::{Error, Result};
 
 /// Read in every folder that goes into an archive, without an option.
@@ -60,7 +59,7 @@ struct Rules {
     /// The folder on disk that the walk entered, and the path to it from the file's folder.
     base: PathBuf,
     above: PathBuf,
-    matcher: Gitignore,
+    matcher: Patterns,
 }
 
 pub struct Filter {
@@ -130,11 +129,11 @@ impl Filter {
         let directory = disk.symlink_metadata().is_ok_and(|found| found.is_dir());
         for rules in self.rules.iter().rev() {
             let below = disk.strip_prefix(&rules.base).expect("checked above");
-            let found = rules.matcher.matched(rules.above.join(below), directory);
-            if found.is_ignore() {
-                return Some(rules.file);
-            } else if found.is_whitelist() {
-                return None;
+            if let Some(out) = rules
+                .matcher
+                .leaves_out(&rules.above.join(below), directory)
+            {
+                return out.then_some(rules.file);
             }
         }
         None
@@ -193,18 +192,10 @@ impl Filter {
         let text = std::fs::read(&path).map_err(|error| {
             Error::invalid_request(format!("cannot read {}: {error}", path.display()))
         })?;
-        let mut rules = GitignoreBuilder::new("");
-        for line in text.split(|&byte| byte == b'\n') {
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
-            let line = std::ffi::OsStr::from_bytes(line).to_string_lossy();
-            // Like git, go on past a pattern that makes no sense, but say so.
-            if let Err(error) = rules.add_line(None, &line) {
-                crate::warnings::tip(format!("{}: {error}", path.display()));
-            }
+        let (matcher, wrong) = Patterns::parse(&text);
+        for wrong in wrong {
+            crate::warnings::tip(format!("{}: {wrong}", path.display()));
         }
-        let matcher = rules
-            .build()
-            .map_err(|error| Error::invalid_request(format!("{}: {error}", path.display())))?;
         if !matcher.is_empty() {
             self.rules.push(Rules {
                 file,

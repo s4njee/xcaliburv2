@@ -37,6 +37,8 @@ fn extract(bytes: &[u8], salvage: bool) {
             extract,
             selection: Vec::new(),
             re_root: false,
+            flatten: false,
+            special_permissions: Default::default(),
             matching: Default::default(),
         })
     } else {

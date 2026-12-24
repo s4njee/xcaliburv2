@@ -252,3 +252,44 @@ fn a_creation_does_what_its_dry_run_says() {
     let taken = xc(root, &[&args("taken.tar")[..], &["--dry-run"]].concat());
     assert_eq!(taken.status.code(), Some(6), "{taken:?}");
 }
+
+#[test]
+fn a_dry_run_estimates_the_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // 12 MiB in files of many sizes. The later ones compress less.
+    let mut state = 1u64;
+    for number in 0..60u64 {
+        let mut contents = String::new();
+        while contents.len() < (number as usize % 7 + 1) * 50_000 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let word = (state >> 40) % (100 + number * 50);
+            contents.push_str(&format!("word{} ", word * word));
+        }
+        write(root, &format!("many/{number}.txt"), &contents);
+    }
+    write(root, "small/one.txt", "too small to wait for");
+    for (archive, level) in [("a.tar.zst", "3"), ("a.tar.gz", "6"), ("a.tar.xz", "1")] {
+        let args = ["create", "--level", level, archive, "many"];
+        let dry = xc(root, &[&args[..], &["--dry-run"]].concat());
+        assert!(dry.status.success(), "{dry:?}");
+        let plan = text(&dry.stdout);
+        let line = plan.lines().last().unwrap();
+        assert!(line.starts_with("Estimate: about "), "{line}");
+        assert!(xc(root, &args).status.success());
+        let size = fs::metadata(root.join("work").join(archive)).unwrap().len() as f64;
+        let words: Vec<&str> = line.split(' ').collect();
+        assert_eq!(words[3], "MiB", "{line}");
+        let guess = words[2].parse::<f64>().unwrap() * f64::from(1 << 20);
+        assert!((0.9..1.1).contains(&(guess / size)), "{line}, not {size}");
+    }
+    for args in [
+        ["create", "a.tar", "many"],
+        ["create", "b.tar.zst", "small"],
+    ] {
+        let dry = xc(root, &[&args[..], &["--dry-run"]].concat());
+        assert!(!text(&dry.stdout).contains("Estimate"), "{dry:?}");
+    }
+}
