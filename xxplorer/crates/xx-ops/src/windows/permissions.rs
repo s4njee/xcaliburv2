@@ -29,12 +29,19 @@ pub struct EntryAttributes {
 
 impl From<&fs::Metadata> for EntryAttributes {
     fn from(meta: &fs::Metadata) -> Self {
+        // The kind of item is part of the mode, as on Unix.
+        let kind = match meta.file_type() {
+            kind if kind.is_symlink() => 0o120000,
+            kind if kind.is_dir() => 0o040000,
+            _ => 0o100000,
+        };
+        let access = if meta.permissions().readonly() {
+            0o444
+        } else {
+            0o666
+        };
         Self {
-            mode: if meta.permissions().readonly() {
-                0o444
-            } else {
-                0o666
-            },
+            mode: kind | access,
             uid: 0,
             gid: 0,
         }
