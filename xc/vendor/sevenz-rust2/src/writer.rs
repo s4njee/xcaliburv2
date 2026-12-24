@@ -219,6 +219,52 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         Ok(self.files.last().unwrap())
     }
 
+    /// XC: adds a block that `encode` compresses itself, and its files. The last content method says
+    /// how, and the ones before it are applied here. Without data for any file, `entries` has only
+    /// empty files and folders, and there is no block.
+    ///
+    /// `encode` returns the entries. Those with a stream need their size and CRC.
+    pub fn push_encoded<E: From<Error>>(
+        &mut self,
+        encode: impl FnOnce(&mut dyn Write) -> std::result::Result<Vec<ArchiveEntry>, E>,
+    ) -> std::result::Result<&mut Self, E> {
+        let methods = Arc::clone(&self.content_methods);
+        let (_, outer) = methods.split_last().expect("there is always a method");
+        let mut packed = 0;
+        let mut more_sizes: Vec<Rc<Cell<usize>>> = Vec::new();
+        let mut compressed = CompressWrapWriter::new(&mut self.output, &mut packed);
+        let (entries, encoded) = {
+            let encoder = Self::create_writer(outer, &mut compressed, &mut more_sizes)?;
+            let mut encoder = CountingWriter::new(encoder);
+            let size = encoder.counting();
+            let entries = encode(&mut encoder)?;
+            encoder
+                .flush()
+                .and_then(|()| encoder.write(&[]))
+                .map_err(|error| Error::io_msg(error, "Encode block"))?;
+            (entries, size.get())
+        };
+        let crc = compressed.crc_value();
+        let (sizes, crcs): (Vec<_>, Vec<_>) = entries
+            .iter()
+            .filter(|entry| entry.has_stream)
+            .map(|entry| (entry.size, entry.crc as u32))
+            .unzip();
+        if !sizes.is_empty() {
+            self.pack_info.add_stream(packed as u64, crc);
+            // What each method takes in, from the outside in.
+            let mut taken: Vec<u64> = more_sizes.iter().map(|size| size.get() as u64).collect();
+            if !outer.is_empty() {
+                taken.push(encoded as u64);
+            }
+            taken.push(sizes.iter().sum());
+            self.unpack_info
+                .add_multiple(methods, taken, 0, sizes.len() as u64, sizes, crcs);
+        }
+        self.files.extend(entries);
+        Ok(self)
+    }
+
     /// Solid compression - packs `entries` into one pack.
     ///
     /// # Panics
@@ -403,7 +449,15 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         if self.encrypt_header {
             for conf in self.content_methods.iter() {
                 if conf.method.id() == EncoderMethod::AES256_SHA256.id() {
-                    methods.push(conf.clone());
+                    let mut conf = conf.clone();
+                    #[cfg(feature = "aes256")]
+                    if let Some(crate::encoder_options::EncoderOptions::Aes(options)) =
+                        &mut conf.options
+                    {
+                        // XC: the contents have used the other one with this key.
+                        options.renew_iv();
+                    }
+                    methods.push(conf);
                     must_encrypt_header = true;
                     break;
                 }
@@ -522,6 +576,8 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         }
         if has_empty {
             header.write_u8(K_EMPTY_FILE)?;
+            // XC: a bit for each, also when the last ones are not set.
+            bitset.reserve_len_exact(empty_stream_counter);
 
             let mut temp: Vec<u8> = Vec::with_capacity(bitset.len() / 8 + 1);
             write_bit_set(&mut temp, &bitset)?;
@@ -547,6 +603,8 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         }
         if has_anti {
             header.write_u8(K_ANTI)?;
+            // XC: a bit for each, also when the last ones are not set.
+            bitset.reserve_len_exact(counter);
 
             let mut temp: Vec<u8> = Vec::with_capacity(bitset.len() / 8 + 1);
             write_bit_set(&mut temp, &bitset)?;

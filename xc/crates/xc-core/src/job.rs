@@ -108,7 +108,7 @@ pub use preflight::{
 #[doc(hidden)]
 pub use rewrite::{
     Changes, check_editable, check_not_age, clean_name, clean_names, conversion_losses,
-    emit_member, kept_comment,
+    emit_member, encrypted, kept_comment,
 };
 pub use rewrite::{Loss, Renaming};
 #[doc(hidden)]
@@ -1633,13 +1633,16 @@ fn authenticate_archive(archive: &Path, file: &File, selection: &Selection<'_>) 
         return Ok(());
     }
     let index = ArchiveIndex::open_file(archive, file.try_clone()?, &OpenOptions::new())?;
-    for info in index.entries().filter(|info| info.encrypted) {
-        let entry = index.extraction_entry(&info);
-        if matches!(entry.kind, Kind::File) && selection.includes(&entry.path) {
-            index.authenticate(info.id)?;
-        }
-    }
-    Ok(())
+    let ids = index
+        .entries()
+        .filter(|info| info.encrypted)
+        .filter(|info| {
+            let entry = index.extraction_entry(info);
+            matches!(entry.kind, Kind::File) && selection.includes(&entry.path)
+        })
+        .map(|info| info.id)
+        .collect();
+    index.authenticate_all(ids)
 }
 
 type RestoreVisitor<'a> = dyn FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()> + 'a;

@@ -92,7 +92,6 @@ unsafe extern "C" {
     fn archive_write_fail(a: *mut Archive) -> c_int;
     fn archive_write_close(a: *mut Archive) -> c_int;
     fn archive_write_set_format_zip(a: *mut Archive) -> c_int;
-    fn archive_write_set_format_7zip(a: *mut Archive) -> c_int;
     fn archive_write_set_format_option(
         a: *mut Archive,
         module: *const c_char,
@@ -1208,6 +1207,9 @@ pub(crate) fn create_members(
     progress: &Progress,
     feed: impl FnOnce(&mut crate::archive::MemberSink<'_>) -> Result<()>,
 ) -> Result<()> {
+    if format == Format::SevenZip {
+        return crate::seven_zip::create_members(output, level, progress, feed);
+    }
     let _locale = Utf8Locale::select()?;
     let mut sink = Sink {
         writer: output,
@@ -1235,18 +1237,7 @@ fn write_archive(
     unsafe {
         match format {
             Format::Zip => status(a, archive_write_set_format_zip(a.as_ptr()))?,
-            Format::SevenZip => {
-                status(a, archive_write_set_format_7zip(a.as_ptr()))?;
-                status(
-                    a,
-                    archive_write_set_format_option(
-                        a.as_ptr(),
-                        ptr::null(),
-                        c"compression".as_ptr(),
-                        c"lzma2".as_ptr(),
-                    ),
-                )?;
-            }
+            Format::SevenZip => unreachable!("crate::seven_zip writes these"),
             Format::ReadOnly => {
                 return Err(Error::unsupported_format(
                     "this archive family is read-only",

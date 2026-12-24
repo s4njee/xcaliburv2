@@ -104,7 +104,15 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
         return Err(Error::invalid_request("editing needs a regular archive file").into());
     }
     let sealed = sealed::Sealed::new(&dest, &opts)?;
-    let index = ArchiveIndex::open(&dest).map_err(|e| diagnostics::archive_error(&path, e))?;
+    let index = ArchiveIndex::open(&dest).map_err(|error| {
+        // A 7z with hidden names; the others are refused below.
+        let error = if matches!(error.kind(), xc_core::ErrorKind::PasswordRequired) {
+            xc_core::job::encrypted()
+        } else {
+            error
+        };
+        diagnostics::archive_error(&path, error)
+    })?;
     let target = index.format();
     xc_core::job::check_editable(&index)?;
     let excludes = opts.exclude.resolve(opts.ignore_case)?;

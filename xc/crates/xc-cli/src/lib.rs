@@ -1760,8 +1760,10 @@ fn run(cli: Cli) -> Result<()> {
                 (_, true) => info::Form::FirstEntries,
                 _ => info::Form::Report,
             };
-            let count = info::run(&archive, form, &display, no_pager)
-                .map_err(|error| diagnostics::archive_error(&archive, error))?;
+            let count = password.access_names(&archive, || {
+                info::run(&archive, form, &display, no_pager)
+                    .map_err(|error| diagnostics::archive_error(&archive, error))
+            })?;
             display.finish(Some(count));
             return Ok(());
         }

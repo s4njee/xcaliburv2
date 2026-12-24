@@ -13,7 +13,7 @@ metadata preservation across formats.
 | RAR | A separately installed RARLAB `rar` writes the archive. The adapter verifies it with `rar t` before publishing. Only regular files and directories can be staged for creation, and not all Unix metadata are copied. | Libarchive reads legacy RAR (the RAR4 generation) and RAR5 without the external tool. Validated cases include directories, regular files and a legacy symlink. |
 
 Encrypted ZIP and 7z archives open with a password, and `xc create --encrypt aes`
-writes an encrypted ZIP; see [encryption](encryption.md). Encrypted RAR is not
+writes an encrypted ZIP or 7z; see [encryption](encryption.md). Encrypted RAR is not
 supported. For archives in several volumes see [split archives](formats.md#split-archives).
 
 ## Why use libarchive for 7z?

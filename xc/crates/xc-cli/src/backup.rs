@@ -86,7 +86,7 @@ pub(crate) struct Options {
     #[arg(long, value_parser = crate::shards::parse, value_name = "SIZE",
           conflicts_with_all = ["split_size", "manifest", "checksum", "sign"])]
     pub volume_size: Option<u64>,
-    /// Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an
+    /// Encrypt a ZIP or 7z with AES, or a ZIP with the legacy ZipCrypto method, or put the whole archive in an
     /// age file (age, a preview), as a name ending in .age does.
     #[arg(long, value_enum)]
     pub encrypt: Option<crate::passwd::Encryption>,
@@ -441,17 +441,27 @@ pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> R
             "The hashes of other archives are plain already.",
         ));
     }
-    if options.encrypt.is_some() {
-        if request
-            .format
-            .or_else(|| Format::from_path(&request.archive))
-            != Some(Format::Zip)
-        {
-            return Err(Error::invalid_request("encryption is available for ZIP creation").into());
+    let format = request
+        .format
+        .or_else(|| Format::from_path(&request.archive));
+    if let Some(encryption) = options.encrypt {
+        match (format, encryption) {
+            (Some(Format::Zip), _) | (Some(Format::SevenZip), crate::passwd::Encryption::Aes) => {}
+            (Some(Format::SevenZip), _) => {
+                return Err(
+                    Error::invalid_request("7z archives are encrypted with --encrypt aes").into(),
+                );
+            }
+            _ => {
+                return Err(diagnostics::Diagnostic::with_hint(
+                    Error::invalid_request("--encrypt aes is for ZIP and 7z archives"),
+                    "Any tar can be encrypted with age: name the archive NAME.tar.zst.age.",
+                ));
+            }
         }
         if options.reproducible || options.profile.is_some() || options.split_size.is_some() {
             return Err(Error::invalid_request(
-                "ZIP encryption cannot be combined with reproducible, portable or sharded output",
+                "ZIP and 7z encryption cannot be combined with reproducible, portable or sharded output",
             )
             .into());
         }
@@ -462,7 +472,9 @@ pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> R
     }
     let password = std::mem::take(&mut options.password);
     let destination = request.archive.clone();
-    password.create(&destination, options.encrypt, options.weak.weak_ok, || {
+    let hides_names = format == Some(Format::SevenZip);
+    let weak_ok = options.weak.weak_ok;
+    password.create(&destination, options.encrypt, hides_names, weak_ok, || {
         create_inner(request, options, mode)
     })
 }

@@ -42,7 +42,7 @@ rustix = { workspace = true, features = ["fs", "process"] }
 tar = { workspace = true, features = ["default"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-sevenz-rust2 = { package = "xc-sevenz-rust2", version = "0.21.6", path = "../../vendor/sevenz-rust2", optional = true, default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd", "zstd"] }
+sevenz-rust2 = { package = "xc-sevenz-rust2", version = "0.21.6", path = "../../vendor/sevenz-rust2", optional = true, default-features = false, features = ["aes256", "bzip2", "compress", "deflate", "ppmd", "zstd"] }
 sha2.workspace = true
 sha3.workspace = true
 unicode-normalization.workspace = true

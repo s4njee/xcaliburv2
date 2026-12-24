@@ -333,3 +333,135 @@ fn encrypted_rar5_reports_the_backend_gap() {
     );
     assert!(!output.exists());
 }
+
+/// ENC-2: the names are hidden too, and empty files and links between the others change nothing.
+#[test]
+fn writes_7z_archives_that_only_the_password_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("s");
+    fs::create_dir_all(source.join("b/empty folder")).unwrap();
+    let text: String = (0..200_000).map(|n| format!("{n} zanzibar\n")).collect();
+    fs::write(source.join("a"), &text).unwrap();
+    fs::write(source.join("b/none"), "").unwrap();
+    std::os::unix::fs::symlink("../a", source.join("b/zanzibar link")).unwrap();
+    fs::write(source.join("c"), "short").unwrap();
+    fs::write(source.join("d"), "").unwrap();
+    let password = Arc::new(archive_secret::Secret::from_input(PASSWORD.to_vec()).unwrap());
+    for (name, encryption) in [("locked.7z", Some(ZipEncryption::Aes)), ("open.7z", None)] {
+        let archive = dir.path().join(name);
+        let made = archive_secret::with(
+            encryption.is_some().then(|| Arc::clone(&password)),
+            encryption,
+            || {
+                job::run(
+                    &Request::CreateMapped(CreateMapped {
+                        archive: archive.clone(),
+                        sources: vec![SourceMapping {
+                            source: source.clone(),
+                            member: "s".into(),
+                        }],
+                        excludes: vec![],
+                        follow_symlinks: false,
+                        one_file_system: false,
+                        encoding: Default::default(),
+                        overwrite: Default::default(),
+                    }),
+                    None,
+                    &Progress::default(),
+                )
+            },
+        );
+        made.unwrap();
+        let locked = encryption.is_some();
+        let bytes = fs::read(&archive).unwrap();
+        let hidden: Vec<u8> = "none".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let shows = |what: &[u8]| bytes.windows(what.len()).any(|part| part == what);
+        assert!(!locked || !shows(&hidden) && !shows(b"zanzibar"));
+
+        let engine = Engine::new();
+        let output = dir.path().join(name.strip_suffix(".7z").unwrap());
+        let extracted = if locked {
+            assert_eq!(
+                ArchiveIndex::open(&archive).unwrap_err().kind(),
+                &ErrorKind::PasswordRequired
+            );
+            let wrong = engine.run_with_password(extract(&archive, &output), Secret::new(b"no"));
+            assert_eq!(wrong.error.unwrap().kind, ErrorKind::WrongPassword);
+            assert!(!output.exists());
+            engine.run_with_password(extract(&archive, &output), Secret::new(PASSWORD))
+        } else {
+            engine.run(extract(&archive, &output))
+        };
+        assert!(extracted.succeeded(), "{extracted:?}");
+        let root = output.join("s");
+        assert!(fs::read_to_string(root.join("a")).unwrap() == text);
+        assert_eq!(fs::read(root.join("c")).unwrap(), b"short");
+        assert_eq!(fs::metadata(root.join("b/none")).unwrap().len(), 0);
+        assert_eq!(fs::metadata(root.join("d")).unwrap().len(), 0);
+        assert!(root.join("b/empty folder").is_dir());
+        assert_eq!(
+            fs::read_link(root.join("b/zanzibar link")).unwrap(),
+            Path::new("../a")
+        );
+
+        let options = OpenOptions::new().password(Secret::new(PASSWORD)).unwrap();
+        let index = ArchiveIndex::open_with(&archive, &options).unwrap();
+        for info in index.entries().filter(|info| info.size > 0) {
+            let expected = match info.name.as_str() {
+                "s/a" => text.as_bytes(),
+                "s/c" => b"short",
+                _ => continue,
+            };
+            assert_eq!(info.encrypted, locked);
+            let mut contents = Vec::new();
+            index
+                .read(info.id)
+                .unwrap()
+                .read_to_end(&mut contents)
+                .unwrap();
+            assert!(contents == expected, "{}", info.name);
+        }
+    }
+}
+
+/// The whole block is unpacked once, not once for each file.
+#[test]
+fn many_files_in_an_encrypted_7z_take_no_longer_than_their_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("s");
+    fs::create_dir(&source).unwrap();
+    for n in 0..1500 {
+        fs::write(source.join(n.to_string()), format!("{n} ").repeat(500)).unwrap();
+    }
+    let archive = dir.path().join("many.7z");
+    let password = Arc::new(archive_secret::Secret::from_input(PASSWORD.to_vec()).unwrap());
+    archive_secret::with(Some(password), Some(ZipEncryption::Aes), || {
+        job::run(
+            &Request::CreateMapped(CreateMapped {
+                archive: archive.clone(),
+                sources: vec![SourceMapping {
+                    source,
+                    member: "s".into(),
+                }],
+                excludes: vec![],
+                follow_symlinks: false,
+                one_file_system: false,
+                encoding: Default::default(),
+                overwrite: Default::default(),
+            }),
+            None,
+            &Progress::default(),
+        )
+    })
+    .unwrap();
+    let output = dir.path().join("out");
+    let started = std::time::Instant::now();
+    let done = Engine::new().run_with_password(extract(&archive, &output), Secret::new(PASSWORD));
+    assert!(done.succeeded(), "{done:?}");
+    // Deriving the key once takes seconds without optimization; 1500 times took an hour.
+    assert!(started.elapsed() < Duration::from_secs(120));
+    assert_eq!(
+        fs::read_to_string(output.join("s/1499")).unwrap(),
+        "1499 ".repeat(500)
+    );
+}

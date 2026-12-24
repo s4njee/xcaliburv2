@@ -12,7 +12,7 @@
 | tar.zst | Built-in Zstandard filter | Built in | stdin and stdout |
 | tar.lz4, tlz4 | Built-in LZ4 filter, which takes no level | Built in | stdin and stdout |
 | ZIP and ZIP64 | Libarchive with Deflate or stored entries | Libarchive | stdout creation only |
-| 7z | Libarchive with solid LZMA2 | Libarchive, including non-solid LZMA2 | stdout creation only. Output may be staged |
+| 7z | Solid LZMA2 on several threads, and AES-256 | Libarchive, including non-solid LZMA2 | stdout creation only. Output may be staged |
 | RAR | Optional RARLAB `rar` executable writes RAR5 | Libarchive reads legacy RAR and RAR5 | stdout creation only. Inputs and output are staged |
 | Raw gz, bz2, xz, zst, lz4 | `xc compress` | `xc decompress`, not archive listing | stdin and stdout |
 | Raw bz3 | Experimental `xc compress --format bz3` | `xc decompress`, not archive listing | stdin and stdout |
@@ -81,8 +81,8 @@ These are only read, through libarchive, and need a seekable file:
 | tar.grz | `.tar.grz` | The program `grzip`, unless libarchive has it built in |
 <!-- capabilities:end -->
 
-A job reads encrypted ZIP and 7z archives and writes encrypted ZIP. Encrypted
-RAR and writing encrypted 7z (ENC-2) are not supported. Any tar can be
+A job reads encrypted ZIP and 7z archives and writes both. Encrypted RAR is
+not supported. Any tar can be
 encrypted as a whole with age; see [encryption](encryption.md).
 
 ## Split archives

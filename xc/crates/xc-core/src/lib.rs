@@ -64,6 +64,8 @@ pub mod resources;
 pub mod restore;
 #[doc(hidden)]
 pub mod sandbox;
+#[cfg(feature = "libarchive")]
+mod seven_zip;
 pub mod stream;
 #[doc(hidden)]
 pub mod tarball;

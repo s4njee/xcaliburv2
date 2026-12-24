@@ -201,7 +201,7 @@ Options:
       --git                     Archive tracked working-tree files, ignoring untracked files
       --split-size <SIZE>       Write independent tar shards of at most this size (for example 1G)
       --volume-size <SIZE>      Cut the archive into files of this size, named .001, .002 and on, which 7-Zip opens too. All of them are needed to read it. The last can be smaller
-      --encrypt <ENCRYPT>       Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does [possible values: aes, zipcrypto, age]
+      --encrypt <ENCRYPT>       Encrypt a ZIP or 7z with AES, or a ZIP with the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does [possible values: aes, zipcrypto, age]
       --password-file <FILE>    Read one password from a file. A final newline is optional
       --password-fd <FD>        Read the password from an already-open descriptor
       --weak-ok                 Accept a new passphrase or password that is easy to guess
@@ -418,7 +418,7 @@ Options:
           Cut the archive into files of this size, named .001, .002 and on, which 7-Zip opens too. All of them are needed to read it. The last can be smaller
 
       --encrypt <ENCRYPT>
-          Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does
+          Encrypt a ZIP or 7z with AES, or a ZIP with the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does
 
           Possible values:
           - aes

@@ -673,7 +673,8 @@ fn split() -> Error {
     )
 }
 
-fn encrypted() -> Error {
+#[doc(hidden)]
+pub fn encrypted() -> Error {
     Error::unsupported_format(
         "an encrypted archive cannot be changed, because the new one would not be encrypted",
     )

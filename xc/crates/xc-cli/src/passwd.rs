@@ -127,6 +127,7 @@ impl Input {
         &self,
         archive: &Path,
         encryption: Option<Encryption>,
+        hides_names: bool,
         weak_ok: bool,
         run: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
@@ -153,7 +154,7 @@ impl Input {
         if let Ok(text) = std::str::from_utf8(password.expose()) {
             crate::strength::check(text, weak_ok)?;
         }
-        if crate::config::get().encrypt_zip_note() {
+        if !hides_names && crate::config::get().encrypt_zip_note() {
             crate::warnings::tip(
                 "names, sizes and dates in an encrypted ZIP stay readable without the password; \
                  an archive named .tar.zst.age hides them",

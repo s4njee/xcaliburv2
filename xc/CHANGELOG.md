@@ -33,6 +33,11 @@ These change what existing commands do.
   name the option and the value that are wrong.
 - `xct` writes and restores incremental archives with `--transform` and `--one-top-level`, and moves
   directories with `--strip-components`. It refuses names with which a restore would delete files.
+- `xc create a.7z DIR --encrypt aes` writes encrypted 7z archives, with the names hidden too.
+- Creating a 7z uses all processors.
+- Extracting a large encrypted 7z decodes it once instead of once for each file. Its links are
+  restored, and files next to an empty one no longer get each other's contents or an error.
+- `xc info` takes the password of a 7z with hidden names.
 - `xc create --long` makes a `.tar.zst` smaller by finding repetitions up to 128 MiB apart: 16% to 32%
   on the source code and programs that were measured.
 - `xc add`, `rm` and `mv` change archives that are encrypted with age, and the same people or the same

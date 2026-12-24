@@ -369,8 +369,14 @@ impl AesEncoderOptions {
             password,
             iv,
             salt,
-            num_cycles_power: 8,
+            // XC: what 7-Zip uses. 8 made guessing passwords 2,000 times as fast.
+            num_cycles_power: 19,
         }
+    }
+
+    /// Another initialization vector, for another stream under the same key.
+    pub(crate) fn renew_iv(&mut self) {
+        getrandom::fill(&mut self.iv).expect("Can't generate IV");
     }
 
     pub(crate) fn properties(&self) -> [u8; 34] {

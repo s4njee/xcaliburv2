@@ -910,6 +910,9 @@ fn visit_container(
                     )?;
                 }
             }
+            if index.has_protected_7z() && !past_damage {
+                return crate::browse::visit_protected_7z(&index, include, visitor);
+            }
             if index.has_protected_7z() {
                 let mut include = include;
                 let mut visitor = visitor;

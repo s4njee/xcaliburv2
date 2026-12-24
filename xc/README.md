@@ -144,12 +144,12 @@ verifying and installing it, and the runtime libraries it needs.
 | `.tar` | ✅ built in | ✅ built in | both |
 | `.tar.gz` `.tar.bz2` `.tar.xz` `.tar.zst` | ✅ built in; `.tar.zst` is written seekable | ✅ built in | both |
 | `.zip` (including ZIP64) | ✅ Deflate or stored, via libarchive | ✅ libarchive | write to stdout |
-| `.7z` | ✅ solid LZMA2, via libarchive | ✅ solid and non-solid LZMA2 | write to stdout |
+| `.7z` | ✅ solid LZMA2, on several threads | ✅ solid and non-solid LZMA2 | write to stdout |
 | `.rar` (RAR4 and RAR5) | ✅ with RARLAB `rar` installed, verified before publishing | ✅ libarchive, no helper needed | write to stdout |
 | Raw `.gz` `.bz2` `.xz` `.zst` | ✅ `xc compress` | ✅ `xc decompress` | both |
 | `.tar.bz3`, raw `.bz3` | 🧪 experimental build | 🧪 experimental build | both |
 
-ZIP and 7z archives with a password open, and xc can write an encrypted ZIP or put a whole tar inside
+ZIP and 7z archives with a password open, and xc can write an encrypted ZIP or 7z, or put a whole tar inside
 [age](docs/encryption.md). [Split archives](docs/formats.md#split-archives) open from any of their volumes, and
 `--volume-size` writes them. Encrypted RAR is not supported yet; see the [roadmap](#roadmap).
 Formats differ in what metadata they can hold. The [format matrix](docs/formats.md) and

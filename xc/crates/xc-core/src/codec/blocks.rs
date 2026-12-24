@@ -172,6 +172,14 @@ impl<W: Write> Writer<W> {
         writer
     }
 
+    /// Bare LZMA2, as 7z archives have it.
+    #[cfg(feature = "libarchive")]
+    pub(crate) fn lzma2(output: W, level: u32) -> Self {
+        let mut writer = Self::new(output, xz::Lzma2, xz::cut(level), || Ok(xz::pack()));
+        writer.level = level;
+        writer
+    }
+
     /// An xz stream whose blocks have `size` bytes of input, or the level's usual size.
     pub(crate) fn xz_blocks(output: W, level: u32, size: Option<usize>, threads: usize) -> Self {
         let mut writer = Self::xz(output, level).at_most(Some(threads));
@@ -272,7 +280,7 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    pub(super) fn finish(self) -> io::Result<W> {
+    pub(crate) fn finish(self) -> io::Result<W> {
         self.finish_sized().map(|(output, _)| output)
     }
 

@@ -80,7 +80,7 @@ rar\:""))' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '--split-size=[Write independent tar shards of at most this size (for example 1G)]:SIZE:_default' \
 '(--split-size --manifest --checksum --sign)--volume-size=[Cut the archive into files of this size, named .001, .002 and on, which 7-Zip opens too. All of them are needed to read it. The last can be smaller]:SIZE:_default' \
-'--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does]:ENCRYPT:((aes\:""
+'--encrypt=[Encrypt a ZIP or 7z with AES, or a ZIP with the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does]:ENCRYPT:((aes\:""
 zipcrypto\:""
 age\:"The whole archive inside an age file, as a name ending in .age chooses"))' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
@@ -184,7 +184,7 @@ rar\:""))' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '--split-size=[Write independent tar shards of at most this size (for example 1G)]:SIZE:_default' \
 '(--split-size --manifest --checksum --sign)--volume-size=[Cut the archive into files of this size, named .001, .002 and on, which 7-Zip opens too. All of them are needed to read it. The last can be smaller]:SIZE:_default' \
-'--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does]:ENCRYPT:((aes\:""
+'--encrypt=[Encrypt a ZIP or 7z with AES, or a ZIP with the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does]:ENCRYPT:((aes\:""
 zipcrypto\:""
 age\:"The whole archive inside an age file, as a name ending in .age chooses"))' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \

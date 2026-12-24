@@ -30,6 +30,8 @@ mod nested;
 mod probe;
 #[cfg(feature = "libarchive")]
 mod protected_7z;
+#[cfg(feature = "libarchive")]
+pub(crate) use protected_7z::visit as visit_protected_7z;
 mod read;
 pub(crate) mod salvage;
 mod scan;
@@ -1196,6 +1198,18 @@ impl ArchiveIndex {
     ) -> Result<MemberReader> {
         let password = password.into_archive_password()?;
         crate::archive_secret::with(Some(password), None, || self.read_entry(id))
+    }
+
+    /// Check the password of `ids`, and ask for it. A 7z has one for each block, so the first of
+    /// them in a block is read; the others are checked as they are extracted.
+    pub(crate) fn authenticate_all(&self, ids: Vec<EntryId>) -> Result<()> {
+        #[cfg(feature = "libarchive")]
+        let ids = if !ids.is_empty() && self.has_protected_7z() {
+            protected_7z::first_in_blocks(self, ids)?
+        } else {
+            ids
+        };
+        ids.into_iter().try_for_each(|id| self.authenticate(id))
     }
 
     pub(crate) fn authenticate(&self, id: EntryId) -> Result<()> {
