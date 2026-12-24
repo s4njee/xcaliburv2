@@ -6,6 +6,8 @@
 //!   Kate, Okular and other Plasma apps feed.
 //!
 //! Both are merged by path, newest use first. Nothing is written to either.
+//!
+//! Windows keeps a folder of shortcuts instead, one for each file or folder used.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -204,6 +206,49 @@ pub fn all(data_home: &Path, activity: Option<&str>) -> Vec<Recent> {
         xbel.retain(|recent| !elsewhere.contains(&recent.path));
     }
     merge([xbel, kde])
+}
+
+/// What Windows' own list has, or nothing if it is turned off there.
+#[cfg(windows)]
+pub fn all_windows() -> Vec<Recent> {
+    use xx_winapi::known_folders::{KnownFolder, keeps_recent};
+    let folder = KnownFolder::Recent.path().ok();
+    folder
+        .filter(|_| keeps_recent())
+        .map_or_else(Vec::new, |folder| from_shortcuts(&folder))
+}
+
+/// Where the newest shortcuts in `folder` lead. A shortcut is written again with each use, so its
+/// date is that of the last one. No item is looked at: some are on computers that are off.
+#[cfg(windows)]
+pub fn from_shortcuts(folder: &Path) -> Vec<Recent> {
+    /// More than any view shows.
+    const NEWEST: usize = 600;
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut links: Vec<(SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| {
+            let name = PathBuf::from(entry.file_name());
+            (name.extension()).is_some_and(|extension| extension.eq_ignore_ascii_case("lnk"))
+        })
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .collect();
+    links.sort_by(|a, b| b.cmp(a));
+    links.truncate(NEWEST);
+    let (dates, files): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+    let targets = xx_winapi::shortcut::targets(&files).unwrap_or_default();
+    let recent = (dates.into_iter().zip(targets))
+        .filter_map(|(used, target)| Some((used, target?)))
+        // Nobody can tell later that this was a folder without asking the other computer.
+        .filter(|(_, target)| !target.directory || !xx_winapi::volumes::is_remote(&target.path))
+        .map(|(used, target)| Recent {
+            path: target.path,
+            used,
+            app: None,
+        });
+    merge([recent.collect()])
 }
 
 /// Recent files that still exist, newest first, at most `limit`.
@@ -461,5 +506,42 @@ mod tests {
             [home.join("docs"), home.join("docs/2026")],
             "a file's folder, a recorded folder; home itself is left out"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_newest_first_and_each_place_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let there = tempfile::tempdir().unwrap();
+        let at = |seconds| UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds);
+        let link = |name: &str, target: &Path, used: u64| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, xx_winapi::shortcut::encode(target).unwrap()).unwrap();
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(at(used)).unwrap();
+        };
+        let (old, new) = (there.path().join("old.txt"), there.path().join("new.txt"));
+        std::fs::write(&old, b"").unwrap();
+        std::fs::write(&new, b"").unwrap();
+        link("old.lnk", &old, 10);
+        link("new.LNK", &new, 20);
+        link("old (2).lnk", &old, 5);
+        link("folder.lnk", there.path(), 1);
+        std::fs::write(folder.path().join("desktop.ini"), b"").unwrap();
+        std::fs::write(folder.path().join("broken.lnk"), b"no").unwrap();
+        let found: Vec<_> = (from_shortcuts(folder.path()).into_iter())
+            .map(|recent| (recent.path, recent.used))
+            .collect();
+        let folder = there.path().to_owned();
+        assert_eq!(found, [(new, at(20)), (old, at(10)), (folder, at(1))]);
+    }
+
+    #[test]
+    fn the_real_list_can_be_read() {
+        all_windows();
     }
 }

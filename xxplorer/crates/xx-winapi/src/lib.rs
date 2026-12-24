@@ -21,7 +21,7 @@ pub mod shares;
 pub mod shell_item;
 pub mod shell_new;
 mod shell_recycle;
-mod shortcut;
+pub mod shortcut;
 pub mod ui_preferences;
 pub mod volumes;
 pub mod window_chrome;

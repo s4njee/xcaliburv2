@@ -777,11 +777,15 @@ impl Shell {
         let load = cx.background_spawn(async move {
             let all = crate::recents::all(by_activity);
             // Files on a share that isn't mounted stay listed: opening one mounts it (N15).
-            let unmounted =
-                |path: &std::path::Path| super::network::unmounted_share(path).is_some();
+            let unmounted = |path: &std::path::Path| {
+                crate::recents::unread(path) || super::network::unmounted_share(path).is_some()
+            };
             let list = match kind {
                 Recents::Files => xx_desktop::recent::files_or(&all, 200, unmounted),
-                Recents::Locations => xx_desktop::recent::folders(&all, &home, 100),
+                Recents::Locations => {
+                    let all = crate::recents::readable(all);
+                    xx_desktop::recent::folders(&all, &home, 100)
+                }
                 Recents::Library => Vec::new(),
             };
             list.into_iter()

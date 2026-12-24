@@ -1,5 +1,7 @@
-//! Files used lately, by any app: what Linux desktops record, and on a Mac what Spotlight knows
-//! (MAC-S9). Newest first. Reads files or asks the index; not for the UI thread.
+//! Files used lately, by any app: what Linux desktops record, on a Mac what Spotlight knows
+//! (MAC-S9), and Windows' own list (WIN-Q05). Newest first. Reads files or asks the index; not for the UI thread.
+
+use std::path::Path;
 
 use xx_desktop::recent::Recent;
 
@@ -12,10 +14,25 @@ pub fn all(by_activity: bool) -> Vec<Recent> {
     xx_desktop::recent::all(&xx_desktop::xdg::data_home(), activity.as_deref())
 }
 
-/// Windows keeps its own list, which xxplorer doesn't read yet (WIN-Q05).
 #[cfg(windows)]
 pub fn all(_: bool) -> Vec<Recent> {
-    Vec::new()
+    let recent = xx_desktop::recent::all_windows();
+    if let Ok(mut last) = LAST.lock() {
+        last.clone_from(&recent);
+    }
+    recent
+}
+
+/// Whether to list `path` without looking at it: Windows lists files on other computers too, and
+/// waits long for one that is off.
+pub fn unread(path: &Path) -> bool {
+    cfg!(windows) && xx_core::fs::on_network_mount(path)
+}
+
+/// Without what is [`unread`], for where each one is looked at.
+pub fn readable(mut recent: Vec<Recent>) -> Vec<Recent> {
+    recent.retain(|recent| !unread(&recent.path));
+    recent
 }
 
 /// What [`all`] needs to know from the settings: whether to follow Plasma's current activity.
@@ -24,19 +41,19 @@ pub fn by_activity(cx: &gpui::App) -> bool {
 }
 
 /// For where the user is waiting: what was found last time, while it is asked for again.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub fn quick(cx: &gpui::App) -> Vec<Recent> {
     use gpui::AppContext;
     cx.background_spawn(async { drop(all(false)) }).detach();
-    LAST.lock().map(|last| last.clone()).unwrap_or_default()
+    readable(LAST.lock().map(|last| last.clone()).unwrap_or_default())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub fn quick(cx: &gpui::App) -> Vec<Recent> {
     all(by_activity(cx))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 static LAST: std::sync::Mutex<Vec<Recent>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(target_os = "macos")]
