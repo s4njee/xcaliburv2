@@ -24,7 +24,7 @@ and honest about its progress.
 | xs (rsync work-alike) | `xs/` — `README.md`, [`backlog.md`](xs/backlog.md), `plan-xdo.md`; the Rust engine in `xs/rs/` (`README.md`, `HANDOFF.md`); old backlogs in `docs/legacy/xs/` |
 | xc, xct (archiver, GNU tar port) | `xc/` — [`backlog.md`](xc/backlog.md), `plan.md`, `plan-library.md`; old backlogs in `docs/legacy/xc/` |
 | xdis, xd (distributed batch runner) | `tools/xdis/` — `plan.md`, `backlog-parallel.md`, `backlog-ffmpeg.md`, `plan-windows.md` |
-| xv (remote desktop) | `tools/xv/` — `plan.md`, `backlog*.md`; the GPUI app in [backlog-xv.md](backlog-xv.md) |
+| xv (remote desktop) | `tools/xv/` — `plan.md`, `backlog*.md` |
 | xsh (per-machine daemon, ssh-free transport and remote shell) | `tools/xsh/` — `backlog-daemon.md` |
 | xdu (disk usage in the terminal) | `tools/xdu/` — `README.md`; stories in E5 below |
 | xon (fleet command runner) | `tools/xon/` — `README.md`; stories in E6.3 below |
@@ -37,6 +37,7 @@ and honest about its progress.
 | xxplorer (file manager) | `xxplorer/` — [`backlog.md`](xxplorer/backlog.md), `plan.md`, `plan-ncdu.md` (xxdu), `plan-extract.md`, `plan-imager.md`, `docs/` |
 | xxtract (archive manager) | `apps/xxtract/` — `plan.md` |
 | xxbackup (backup system) | `apps/xxbackup/` — `plan.md`, `design/` |
+| xxv (desktop app for xv; planned) | `apps/xxv/` — [`plan.md`](apps/xxv/plan.md), `design/`; earlier reasoning in [backlog-xv.md](backlog-xv.md) |
 | Pre-monorepo repositories, with full history, branches and worktrees | `~/Projects/.pre-xcalibur/<name>` on the owner's machine (§3.2) |
 
 ---
@@ -78,7 +79,7 @@ and honest about its progress.
 | Prefix | Means | Examples |
 |---|---|---|
 | `x` + 1–4 letters | A command-line or terminal tool | `xs`, `xc`, `xct`, `xd`, `xt`, `xq`, `xdu`, `xtop` |
-| `xx` + word | A desktop (GPUI) app | `xxplorer`, `xxtract`, `xxbackup`, `xxdu` |
+| `xx` + word | A desktop (GPUI) app | `xxplorer`, `xxtract`, `xxbackup`, `xxdu`, `xxv` |
 | `x-` + word | A shared library crate, never a binary | `x-term`, `x-hosts`, `x-time` |
 | `<tool>-core`, `<tool>-<part>` | An engine crate owned by one tool | `xc-core`, `xs-wire`, `xdis-ledger`, `xx-du` |
 
@@ -169,7 +170,7 @@ xcalibur/
   Cargo.toml            one workspace, one Cargo.lock, one target/
   rust-toolchain.toml   one pinned toolchain; each crate keeps its own rust-version (MSRV)
   xs/  xc/  xxplorer/   the main apps, each with its crates, docs, backlogs and plans
-  apps/                 the other desktop apps: xxtract, xxbackup, xview
+  apps/                 the other desktop apps: xxtract, xxbackup, xview, xxv (plan only)
   tools/                the other tools: xdis, xdis2, xdisk, xdu, xnet, xon, xq, xsend, xsh, xsum,
                         xt, xtop, xv
   crates/
@@ -210,6 +211,7 @@ CI enforces this with `cargo deny` bans or a small check of `cargo metadata`.
 | `xxplorer` | `xxplorer/` | Dolphin with a Finder look | Rust, GPUI | M6 current |
 | `xxtract` | `apps/xxtract/` | Ark, 7-Zip, WinRAR | Rust, GPUI | M4 (desktop and polish) |
 | `xxbackup` | `apps/xxbackup/` | restic, borg | Rust, GPUI | plan and design |
+| `xxv` | `apps/xxv/` | Remote desktop apps, as the window to `xv` | Rust, GPUI | plan and design |
 
 ### 4.2 Tools this plan adds
 
@@ -1169,6 +1171,7 @@ dependencies do.
 | 2026-12-15 | xc encrypts with stock age (owner's choice), through the upstream `age` crate 0.13.0 with its `legacy` feature for X25519. Post-quantum recipients (`age1pq1…`) are the ones to use. X25519 works with a warning; a mix is refused, because the classical key would undo the post-quantum one. The whole tar goes inside the age file, so names and sizes are hidden; other formats inside age, manifests, signing and splitting wait. Keys reach the engine through a thread-local scope, like ZIP passwords, so engine jobs such as xxtract can't take one yet (API-6). Encryption is a preview until CR1.5's outside review. | Stock recovery with `age -d \| tar -x`, and xxbackup already chose age. The thread-local keeps keys out of serialized job requests. See [xc/docs/encryption.md](xc/docs/encryption.md). |
 | 2026-12-20 | MONO-7: the C++ xs is retired to `legacy/xs-cpp/`, its file manager contract (`xs --app`) and the SFTP plan (SF-*) with it, and C++ work stops. The Rust engine is the only `xs`; `xs-rs` remains as a link and a release-asset name for compatibility. |
 | 2026-12-22 | xs, xc and xxplorer are the main apps and stay at the top of the repository. The other desktop apps move to `apps/`, the other tools to `tools/` (§3.3). This replaces the `crates/engine`, `cli`, `gui` target. |
+| 2026-12-23 | New desktop app `xxv`, a GPUI app for xv with xxplorer's design, in `apps/xxv/`. Its plan takes over from `backlog-xv.md` under the same story IDs. |
 
 ### Open questions
 
