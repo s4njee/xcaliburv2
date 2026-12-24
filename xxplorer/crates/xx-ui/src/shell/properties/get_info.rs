@@ -641,16 +641,6 @@ impl PropertiesView {
         })
         .detach();
     }
-
-    /// An access list is part of what makes an item "changed since this was opened".
-    fn refresh_attributes(&mut self, cx: &mut Context<Self>) {
-        if let (Some(info), Ok(meta)) = (self.info.as_mut(), std::fs::symlink_metadata(&self.path))
-        {
-            info.attributes = xx_ops::EntryAttributes::from(&meta);
-            info.entry.mode = info.attributes.mode;
-        }
-        cx.notify();
-    }
 }
 
 #[cfg(test)]

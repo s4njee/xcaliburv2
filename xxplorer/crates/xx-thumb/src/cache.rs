@@ -337,7 +337,7 @@ pub fn lookup(root: &Path, flavor: Flavor, src: &Source) -> Lookup {
     Lookup::Missing
 }
 
-fn ensure_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn ensure_dir(dir: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .mode(0o700)
         .recursive(true)

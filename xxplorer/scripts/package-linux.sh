@@ -23,12 +23,14 @@ name="xxplorer-linux-$(uname -m)"
 staging="$(mktemp -d)"
 trap 'rm -rf -- "$staging"' EXIT
 package="$staging/$name"
-mkdir -p "$package/bin" "$package/scripts" "$package/assets/icons"
-for program in xxplorer xxplorer-thumbnailer xxdu; do
+mkdir -p "$package/bin" "$package/scripts" "$package/assets/icons" "$package/docs/man"
+for program in xxplorer xxplorer-thumbnailer xxdu xximg; do
   install -m755 "$target/release/$program" "$package/bin/$program"
 done
 install -m755 "$root/xxplorer/scripts/install-local.sh" "$package/scripts/"
-install -m644 "$root"/xxplorer/assets/*.desktop "$root"/xxplorer/assets/*.service "$package/assets/"
+install -m644 "$root"/xxplorer/assets/*.desktop "$root"/xxplorer/assets/*.service \
+  "$root"/xxplorer/assets/*.metainfo.xml "$package/assets/"
+install -m644 "$root"/xxplorer/docs/man/*.1 "$package/docs/man/"
 cp -R "$root/xxplorer/assets/icons/hicolor" "$package/assets/icons/"
 install -m644 "$root/LICENSE-APACHE" "$root/LICENSE-MIT" "$package/"
 tar -C "$staging" --owner=0 --group=0 --sort=name -czf "$output/$name.tar.gz" "$name"

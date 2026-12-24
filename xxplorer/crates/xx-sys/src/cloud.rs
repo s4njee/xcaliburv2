@@ -12,8 +12,17 @@ use xx_core::cloud::{CloudStatus, pretended_status};
 /// Threads worth asking from at once: more weren't faster.
 pub const READERS: usize = 4;
 
-/// Whether this system has cloud items at all.
+/// Whether this system has cloud items at all: on Linux, while a sync client runs (V19).
 pub fn available() -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::sync_clients::session().any() {
+        return true;
+    }
+    can_be_online_only()
+}
+
+/// Whether items here can be without contents, and downloaded when read.
+pub fn can_be_online_only() -> bool {
     cfg!(target_os = "macos") || xx_core::cloud::pretending()
 }
 
@@ -34,7 +43,7 @@ const PROVIDERS: &str = "Library/CloudStorage";
 /// The cloud folders in `home`: iCloud Drive first, then the other providers by name. Reads
 /// nothing inside them, which macOS would ask the user's permission for.
 pub fn places(home: &Path) -> Vec<CloudPlace> {
-    if !available() {
+    if !can_be_online_only() {
         return Vec::new();
     }
     let mut providers: Vec<(String, String, PathBuf)> = std::fs::read_dir(home.join(PROVIDERS))
@@ -127,7 +136,7 @@ fn container_name(folder: &Path) -> String {
 
 /// The cloud folder `path` is in, by its path alone.
 pub fn place_of(path: &Path, home: &Path) -> Option<CloudPlace> {
-    if !available() {
+    if !can_be_online_only() {
         return None;
     }
     let drive = home.join(DRIVE_FOLDER);
@@ -178,12 +187,18 @@ pub fn below_a_root(path: &Path) -> bool {
             return true;
         }
     }
+    #[cfg(target_os = "linux")]
+    if crate::sync_clients::session().has(path) {
+        return true;
+    }
     pretended_status(path, false).is_some()
 }
 
 /// Whether what is in `folder` belongs to a cloud provider, as iCloud Drive and a synced Desktop
 /// do.
 pub fn is_cloud_folder(folder: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    crate::sync_clients::session().refresh();
     if below_a_root(folder) || pretended_status(folder, true).is_some() {
         return true;
     }
@@ -195,7 +210,7 @@ pub fn is_cloud_folder(folder: &Path) -> bool {
             .is_ok_and(|folder| below_a_root(&folder) || status(&folder).is_some())
     }
     #[cfg(not(target_os = "macos"))]
-    false
+    std::fs::canonicalize(folder).is_ok_and(|folder| below_a_root(&folder))
 }
 
 /// The provider that has any of `paths`, so that deleting them deletes them everywhere. Asks
@@ -210,6 +225,10 @@ pub fn provider_of(paths: &[PathBuf], home: &Path) -> Option<String> {
     let folder = folders.into_iter().find(|folder| is_cloud_folder(folder))?;
     let _local = xx_core::cloud::no_downloads();
     let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
+    #[cfg(target_os = "linux")]
+    if let Some(client) = crate::sync_clients::session().name_of(&folder) {
+        return Some(client.to_owned());
+    }
     // So are an app's folder and a synced Desktop, whatever their paths say.
     let provider =
         place_of(&folder, home).filter(|place| place.path.starts_with(home.join(PROVIDERS)));
@@ -226,7 +245,7 @@ pub fn status(path: &Path) -> Option<CloudStatus> {
         macos::facts(path).map(xx_core::cloud::CloudFacts::status)
     }
     #[cfg(not(target_os = "macos"))]
-    None
+    crate::sync_clients::session().status(path)
 }
 
 /// Who has an iCloud item that is shared (MAC-C6). macOS names the owner and the last editor

@@ -2,6 +2,10 @@
 //! start Import Photos…, as chosen for that device in its sidebar menu or in Settings. Nothing
 //! happens for a device without a choice, and nothing for what was plugged in before the app
 //! started.
+//!
+//! A Linux desktop may mount a new device itself, or only offer to in its own notifier. One
+//! with a choice that isn't mounted after a moment is mounted here. One that someone else
+//! mounts later than that was handled in the notifier, and is left alone (V23).
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -13,6 +17,11 @@ use xx_sys::mounts::{Volume, VolumeKind};
 /// How long a device that arrived unmounted may take to be mounted and still count as just
 /// plugged in: macOS and Plasma mount it a moment later.
 const MOUNT_WAIT: Duration = Duration::from_secs(30);
+/// How long a desktop that mounts devices itself takes. A mount after that was somebody's click.
+const DESKTOP_WAIT: Duration = match cfg!(target_os = "linux") {
+    true => Duration::from_secs(2),
+    false => MOUNT_WAIT,
+};
 
 struct State {
     choices: Plugged,
@@ -27,7 +36,20 @@ pub(crate) struct Arrivals {
     /// The devices in the last list; None before the first, whose devices were already there.
     seen: Option<HashSet<String>>,
     /// Arrived, not yet mounted.
-    waiting: HashMap<String, Instant>,
+    waiting: HashMap<String, Waiting>,
+}
+
+struct Waiting {
+    since: Instant,
+    /// We are mounting it.
+    ours: bool,
+}
+
+impl Waiting {
+    fn is_over(&self, now: Instant) -> bool {
+        let wait = if self.ours { MOUNT_WAIT } else { DESKTOP_WAIT };
+        now.duration_since(self.since) >= wait
+    }
 }
 
 /// A device with a UUID that can be plugged in: a drive that can be ejected, not a disk image
@@ -55,10 +77,14 @@ impl Arrivals {
             return Vec::new();
         };
         for id in ids.difference(&seen) {
-            self.waiting.insert(id.clone(), now);
+            let new = Waiting {
+                since: now,
+                ours: false,
+            };
+            self.waiting.insert(id.clone(), new);
         }
         self.waiting
-            .retain(|id, since| ids.contains(id) && now.duration_since(*since) < MOUNT_WAIT);
+            .retain(|id, waiting| ids.contains(id) && !waiting.is_over(now));
         let mut ready = Vec::new();
         for v in list {
             if let Some(id) = device_id(v)
@@ -69,6 +95,18 @@ impl Arrivals {
             }
         }
         ready
+    }
+
+    /// The desktop has had its time: whether `id` still waits, and so is ours to mount.
+    #[cfg(any(target_os = "linux", test))]
+    fn take_on(&mut self, id: &str) -> bool {
+        match self.waiting.get_mut(id) {
+            Some(waiting) if !waiting.ours => {
+                waiting.ours = true;
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -115,18 +153,73 @@ pub(crate) fn choose(id: &str, name: &str, plugged: OnPlug, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Mount the new devices with a choice that the desktop doesn't mount.
+#[cfg(target_os = "linux")]
+fn mount_soon(list: &[Volume], cx: &mut App) {
+    for volume in list.iter().filter(|v| v.mount_point.is_none()) {
+        let (Some(id), Some(block)) = (device_id(volume), volume.block.clone()) else {
+            continue;
+        };
+        let arrivals = &cx.global::<State>().arrivals;
+        let new = arrivals.waiting.get(id).is_some_and(|w| !w.ours);
+        if !new || !matches!(choice(volume, cx), Some(OnPlug::Open | OnPlug::Import)) {
+            continue;
+        }
+        let (id, label) = (id.to_owned(), volume.label.clone());
+        cx.spawn(async move |cx| {
+            // Just before the wait is over, or a list that comes then lets it go.
+            let wait = DESKTOP_WAIT - Duration::from_millis(200);
+            cx.background_executor().timer(wait).await;
+            let ours = cx.update(|cx| {
+                let still =
+                    |v: &Volume| device_id(v) == Some(id.as_str()) && v.mount_point.is_none();
+                crate::volumes::list(cx).iter().any(still)
+                    && cx.global_mut::<State>().arrivals.take_on(&id)
+            });
+            if !ours {
+                return;
+            }
+            let mount = move || {
+                let udisks = xx_sys::udisks::UDisks::system()?;
+                udisks.mount_quietly(&block)
+            };
+            // The next list has it.
+            if let Err(error) = cx.background_spawn(async move { mount() }).await {
+                tracing::info!("{label} was plugged in, but not mounted: {error}");
+                cx.update(|cx| cx.global_mut::<State>().arrivals.waiting.remove(&id));
+            }
+        })
+        .detach();
+    }
+}
+
+/// Whether a tab shows the device already.
+fn is_open(volume: &Volume, cx: &App) -> bool {
+    let Some(at) = &volume.mount_point else {
+        return false;
+    };
+    (cx.windows().into_iter())
+        .filter_map(|window| window.downcast::<crate::workspace::Workspace>())
+        .filter_map(|window| window.read(cx).ok())
+        .any(|workspace| workspace.shows(at, cx))
+}
+
 /// The volume list changed: act on the devices just plugged in.
 pub(crate) fn volumes_changed(list: &[Volume], cx: &mut App) {
     if !cx.has_global::<State>() {
         return;
     }
     let arrived = (cx.global_mut::<State>().arrivals).update(list, Instant::now());
+    #[cfg(target_os = "linux")]
+    mount_soon(list, cx);
     for volume in arrived {
         let Some(plugged) = choice(&volume, cx) else {
             continue;
         };
         let import = match plugged {
             OnPlug::Nothing => continue,
+            // The notifier's "open" came here first.
+            OnPlug::Open if is_open(&volume, cx) => continue,
             OnPlug::Open => false,
             // A card without photos this time is only opened.
             OnPlug::Import => crate::shell::photo_import::has_photos(&volume),
@@ -211,8 +304,8 @@ mod tests {
             labels(arrivals.update(&[stick("OLD", true), stick("NEW", true)], t)),
             ["NEW"]
         );
-        // Mounted too late: by hand, later, it doesn't open by itself.
-        let late = t + MOUNT_WAIT;
+        // Mounted too late, in the desktop's notifier or by hand: it doesn't open by itself.
+        let late = t + DESKTOP_WAIT;
         assert!(
             arrivals
                 .update(&[stick("NEW", true), stick("SLOW", false)], t)
@@ -223,6 +316,28 @@ mod tests {
                 .update(&[stick("NEW", true), stick("SLOW", true)], late)
                 .is_empty()
         );
+    }
+
+    /// V23: one that nobody mounts is ours to mount, once, and then it counts.
+    #[test]
+    fn a_device_the_desktop_leaves_alone_is_mounted_here() {
+        let mut arrivals = Arrivals::default();
+        let t = Instant::now();
+        arrivals.update(&[], t);
+        assert!(!arrivals.take_on("NEW"), "not here yet");
+        arrivals.update(&[stick("NEW", false)], t);
+        assert!(arrivals.take_on("NEW"));
+        assert!(!arrivals.take_on("NEW"), "once");
+        let later = t + DESKTOP_WAIT;
+        if later < t + MOUNT_WAIT {
+            arrivals.update(&[stick("NEW", false)], later);
+            let ready = arrivals.update(&[stick("NEW", true)], later);
+            assert_eq!(labels(ready), ["NEW"]);
+        }
+        // Mounted by the desktop in time: not ours.
+        arrivals.update(&[], t);
+        arrivals.update(&[stick("NEW", true)], t);
+        assert!(!arrivals.take_on("NEW"));
     }
 
     #[test]

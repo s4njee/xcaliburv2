@@ -156,7 +156,7 @@ jobs:
           mkdir "$HOME"
           "$RUNNER_TEMP/try/xxplorer-linux-${{ matrix.arch }}/scripts/install-local.sh"
           "$HOME/.local/bin/xxplorer" --version
-          for program in xxplorer xxplorer-thumbnailer xxdu; do
+          for program in xxplorer xxplorer-thumbnailer xxdu xximg; do
             ldd "$HOME/.local/bin/$program"
             if ldd "$HOME/.local/bin/$program" | grep 'not found'; then exit 1; fi
           done

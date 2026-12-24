@@ -70,6 +70,9 @@ struct Inner {
     /// Per MIME type: the `;`-joined type and ancestors if something can thumbnail it.
     supported: HashMap<Arc<str>, Option<String>>,
     states: HashMap<Key, State>,
+    /// The thumbnail files seen, and which date of their item each is of. A changed item's new
+    /// thumbnail has the name of the old one.
+    made: HashMap<PathBuf, i64>,
     /// Items being drawn now; served first, newest first.
     queue: Vec<Request>,
     /// One screen ahead of the scroll position; served when nothing visible is waiting.
@@ -121,6 +124,18 @@ fn helper_path() -> Option<PathBuf> {
     helper.is_file().then_some(helper)
 }
 
+/// The helper, if thumbnails are on: it plays media too.
+#[cfg(target_os = "linux")]
+pub(crate) fn helper(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<Thumbs>()?.0.borrow().helper.clone()
+}
+
+/// For tests: a stand-in for the helper.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn set_helper(helper: PathBuf, cx: &App) {
+    cx.global::<Thumbs>().0.borrow_mut().helper = Some(helper);
+}
+
 pub fn init(cx: &mut App) {
     let enabled = std::env::var("XXPLORER_THUMBNAILS").as_deref() != Ok("0");
     let helper = helper_path();
@@ -136,6 +151,7 @@ pub fn init(cx: &mut App) {
         registry_ready: false,
         supported: HashMap::new(),
         states: HashMap::new(),
+        made: HashMap::new(),
         queue: Vec::new(),
         lookahead: Vec::new(),
         bulk: Default::default(),
@@ -569,6 +585,25 @@ fn next(inner: &mut Inner) -> Option<(Request, Lane)> {
     None
 }
 
+impl Inner {
+    /// A request's answer. Returns the file whose decoded picture is an old one now, if any.
+    fn finished(&mut self, key: Key, result: Option<PathBuf>) -> Option<PathBuf> {
+        let Some(file) = result else {
+            self.states.insert(key, State::Unavailable);
+            return None;
+        };
+        let before = self.made.insert(file.clone(), key.1);
+        let changed = before.is_some_and(|date| date != key.1);
+        if changed {
+            self.states.retain(|other, state| {
+                other.1 == key.1 || !matches!(state, State::Ready(p) if *p == file)
+            });
+        }
+        self.states.insert(key, State::Ready(file.clone()));
+        changed.then_some(file)
+    }
+}
+
 enum Outcome {
     Done(Option<PathBuf>),
     /// Not in the cache: back in line for a helper.
@@ -644,6 +679,7 @@ fn pump(cx: &App) {
             // A thread that couldn't start, or ended without an answer, made nothing.
             let outcome = rx.recv().await.unwrap_or(Outcome::Done(None));
             cx.update(|cx| {
+                let mut old = None;
                 if let Some(t) = cx.try_global::<Thumbs>() {
                     let mut inner = t.0.borrow_mut();
                     // Let go of when its share dropped: its lane is already free.
@@ -662,13 +698,7 @@ fn pump(cx: &App) {
                             if lane == Lane::Bulk(inner.bulk_set) {
                                 inner.bulk_done += 1;
                             }
-                            inner.states.insert(
-                                key,
-                                match result {
-                                    Some(p) => State::Ready(p),
-                                    None => State::Unavailable,
-                                },
-                            );
+                            old = inner.finished(key, result);
                         }
                         // Unless the user navigated away meanwhile (`forget_pending`), or
                         // stopped the set.
@@ -687,6 +717,10 @@ fn pump(cx: &App) {
                             }
                         }
                     }
+                }
+                if let Some(old) = old {
+                    crate::image_lru::LruImageCache::shared(cx)
+                        .update(cx, |cache, cx| cache.forget(old, cx));
                 }
                 pump(cx);
                 cx.refresh_windows();
@@ -897,6 +931,7 @@ mod tests {
             registry_ready: true,
             supported: HashMap::new(),
             states: HashMap::new(),
+            made: HashMap::new(),
             queue: Vec::new(),
             lookahead: Vec::new(),
             bulk: Default::default(),
@@ -944,6 +979,23 @@ mod tests {
         assert!(next(&mut inner).is_none(), "the draw waits for a helper");
         inner.running -= 1;
         assert_eq!(name(next(&mut inner).unwrap()), screen("waiting"));
+    }
+
+    /// A changed picture's new thumbnail has the old one's name, and so has the old one again
+    /// after Undo.
+    #[test]
+    fn a_new_thumbnail_replaces_the_one_of_the_older_file() {
+        let mut inner = inner();
+        let key = |date| ("a.jpg".into(), date, Size::Shared(Flavor::Normal), false);
+        let file = || Some(PathBuf::from("cache/a.png"));
+        assert_eq!(inner.finished(key(1), file()), None);
+        assert_eq!(inner.finished(key(1), file()), None, "the same one");
+        assert_eq!(inner.finished(key(2), file()), file());
+        assert!(!inner.states.contains_key(&key(1)), "asked for again");
+        assert_eq!(inner.finished(key(1), file()), file());
+        assert!(!inner.states.contains_key(&key(2)));
+        assert_eq!(inner.finished(key(3), None), None);
+        assert!(inner.states.contains_key(&key(1)));
     }
 
     /// A Gallery made all at once goes behind the screen, in order, and skips what is made.

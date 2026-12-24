@@ -27,6 +27,8 @@ mod header_fit;
 mod icon_view;
 mod inline_rename;
 mod item_tip;
+mod library;
+mod look_set;
 pub(crate) use file_ops::DragFiles;
 pub(crate) use mutations::{AcceptFileOperation, CONTEXT as FORM_CONTEXT};
 pub(crate) use mutations::{cloud_note, locked_note, rename_finished, trash_changed, undo_notice};
@@ -39,6 +41,8 @@ mod gallery;
 mod gallery_view;
 mod list_view;
 pub(crate) use list_view::DraggedColumn;
+#[cfg(target_os = "linux")]
+mod media;
 mod mutations;
 pub(crate) mod network;
 mod pairs;
@@ -47,7 +51,7 @@ mod paste_from;
 pub(crate) mod photo_import;
 mod preview;
 mod xview;
-pub use preview::{TogglePreview, ToggleQuickLook};
+pub use preview::{Slideshow, TogglePreview, ToggleQuickLook};
 #[cfg(target_os = "macos")]
 mod batch_rename;
 mod gestures;
@@ -57,7 +61,6 @@ mod image_text;
 mod mac_services;
 #[cfg(target_os = "macos")]
 mod native_look;
-#[cfg(target_os = "macos")]
 mod pictures;
 mod problems;
 pub(crate) mod properties;
@@ -483,6 +486,8 @@ pub struct Shell {
     _search_sub: Subscription,
     /// A recursive search of the current folder (M7), while its results are shown.
     searching: Option<search::SearchRun>,
+    /// The library this pane shows or searches (V18).
+    library: Option<library::InLibrary>,
     /// The My Computer page while it covers the listing (2026-12-03).
     computer: Option<computer::Page>,
     /// The Gallery while it covers the listing (2026-12-03).
@@ -629,7 +634,7 @@ impl Shell {
         // N15: only when no notification could say it).
         network::tell_login_failures(cx);
 
-        let (search, search_sub) = Self::make_search(&location, cx);
+        let (search, search_sub) = Self::make_search(&folder_label(&location), cx);
         let settings = cx
             .try_global::<Views>()
             .map(|v| folder_settings(&v.0, &location, &crate::settings::general(cx)))
@@ -686,6 +691,7 @@ impl Shell {
             search,
             _search_sub: search_sub,
             searching: None,
+            library: None,
             computer: None,
             gallery: None,
             typed_search: 0,
@@ -761,6 +767,7 @@ impl Shell {
         }
         Self::observe_remote_changes(cx);
         Self::observe_drafts(cx);
+        Self::observe_libraries(cx);
         if attached {
             Self::observe_trash(cx);
             Self::observe_renames(cx);
@@ -849,6 +856,7 @@ impl Shell {
         Visit {
             path: self.location.clone(),
             view: self.view_state(),
+            library: self.library_name().map(str::to_owned),
         }
     }
 
@@ -873,6 +881,19 @@ impl Shell {
     fn load_restoring(&mut self, location: PathBuf, view: PaneView, cx: &mut Context<Self>) {
         self.load(location, view.selection, cx);
         self.pending_scroll = (view.scroll > 0.).then_some(view.scroll);
+    }
+
+    /// A step in the history: the folder as it was left, or the library.
+    fn load_visit(&mut self, visit: Visit, cx: &mut Context<Self>) {
+        self.library = None;
+        let library = (visit.library.as_deref()).and_then(|name| crate::libraries::get(name, cx));
+        let Some(library) = library else {
+            self.load_restoring(visit.path, visit.view, cx);
+            return;
+        };
+        self.load(library.save_to.clone(), Vec::new(), cx);
+        self.open_library(library, visit.view.selection, cx);
+        self.pending_scroll = (visit.view.scroll > 0.).then_some(visit.view.scroll);
     }
 
     fn apply_pending_scroll(&mut self) {
@@ -1040,6 +1061,8 @@ impl Shell {
             self.watch_task = None;
             self.forget_cloud();
             self.forget_git();
+            #[cfg(target_os = "linux")]
+            self.stop_media();
         }
     }
 
@@ -1058,6 +1081,9 @@ impl Shell {
                 .map(|(_, label, _)| label.clone())
                 .unwrap_or_default();
         }
+        if let Some(name) = self.library_name() {
+            return name.to_owned();
+        }
         if let Some((root, label)) = &self.share_root
             && *root == self.location
         {
@@ -1071,8 +1097,7 @@ impl Shell {
     }
 
     /// The header's search field filters the current folder as you type (plan §5 "Search").
-    fn make_search(location: &Path, cx: &mut Context<Self>) -> (Entity<SearchField>, Subscription) {
-        let name = folder_label(location);
+    fn make_search(name: &str, cx: &mut Context<Self>) -> (Entity<SearchField>, Subscription) {
         // The trailing inset keeps a long placeholder clear of the "Ctrl+F" hint that
         // `render_search` draws over the field's end.
         let search = cx.new(|_| {
@@ -1083,7 +1108,7 @@ impl Shell {
         let sub = cx.subscribe(&search, |this, _, ev: &SearchChanged, cx| {
             // While results are shown, typing edits the next query (Enter runs it); clearing
             // the field (Escape) goes back to the folder.
-            if this.is_searching() {
+            if this.field_searches() {
                 if ev.query.is_empty() {
                     this.end_search(cx);
                 }
@@ -1200,6 +1225,24 @@ impl Shell {
 
     /// Start streaming `location`. `select` is applied as soon as those items arrive.
     fn load(&mut self, location: PathBuf, select: Vec<PathBuf>, cx: &mut Context<Self>) {
+        // The folder a library sits in is the library's, until the pane goes to it by itself.
+        if let Some(library) = self.library.take().filter(|_| location == self.location) {
+            if (self.searching.as_ref())
+                .is_some_and(|run| run.recent == Some(search::Recents::Library))
+            {
+                self.library = Some(library);
+                let unlisted = |path: &PathBuf| self.listing.find(path).is_none();
+                self.pending_select = select.into_iter().filter(unlisted).collect();
+                self.read_library(cx);
+                return;
+            }
+            let library = library.library;
+            if library.save_to != location {
+                self.load(library.save_to.clone(), Vec::new(), cx);
+            }
+            self.open_library(library, select, cx);
+            return;
+        }
         self.cancel.store(true, Ordering::Relaxed);
         self.scrollbar.cancel();
         self.parent_row = false;
@@ -1277,7 +1320,7 @@ impl Shell {
         // A new folder gets a new field (its placeholder names the folder). After a search in
         // the same folder the field stays, so it keeps the keyboard.
         if !same_place {
-            let (search, sub) = Self::make_search(&location, cx);
+            let (search, sub) = Self::make_search(&folder_label(&location), cx);
             self.search = search;
             self.search_mounted.set(false);
             self._search_sub = sub;
@@ -1662,6 +1705,9 @@ impl Shell {
         let mut changes: BTreeMap<PathBuf, Vec<(PathBuf, Option<Entry>)>> = BTreeMap::new();
         for u in updates {
             match u {
+                Update::Rescan(dir) if self.library_lists(&dir) => {
+                    self.read_library_folder(dir, cx);
+                }
                 Update::Rescan(dir) if dir == self.location => {
                     let keep = self.selected_paths();
                     self.load(self.location.clone(), keep, cx);
@@ -1671,6 +1717,9 @@ impl Shell {
                     if self.listing.is_open(&dir) || self.changed_while_listing(&dir) {
                         self.open_in_place(dir, cx);
                     }
+                }
+                Update::Entry(path, None) if self.library_lists(&path) => {
+                    self.read_library_folder(path, cx);
                 }
                 Update::Entry(path, entry) => {
                     if path == self.location && entry.is_none() {
@@ -2112,6 +2161,10 @@ impl Shell {
         }
         // Going to the folder a search or Recent view sits in shows the folder itself.
         if dir == self.location && (self.is_searching() || self.covered()) {
+            if self.library.is_some() {
+                self.history.leave(self.visit());
+                self.library = None;
+            }
             self.load(dir, items, cx);
             return;
         }
@@ -2158,14 +2211,13 @@ impl Shell {
             return;
         }
         let came_from = self.location.clone();
-        if let Some(prev) = self.history.back(self.visit()) {
-            let mut view = prev.view;
-            if view.selection.is_empty() {
+        if let Some(mut prev) = self.history.back(self.visit()) {
+            if prev.view.selection.is_empty() {
                 // Nothing was selected there: select the folder we came out of, as Dolphin
                 // does.
-                view.selection = vec![came_from];
+                prev.view.selection = vec![came_from];
             }
-            self.load_restoring(prev.path, view, cx);
+            self.load_visit(prev, cx);
         }
     }
 
@@ -2177,13 +2229,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let visits: Vec<PathBuf> = if back {
-            self.history.back_visits().map(|v| v.path.clone()).collect()
+        let (visits, libraries): (Vec<PathBuf>, Vec<Option<String>>) = if back {
+            (self.history.back_visits())
+                .map(|v| (v.path.clone(), v.library.clone()))
+                .unzip()
         } else {
-            self.history
-                .forward_visits()
-                .map(|v| v.path.clone())
-                .collect()
+            (self.history.forward_visits())
+                .map(|v| (v.path.clone(), v.library.clone()))
+                .unzip()
         };
         if visits.is_empty() {
             return;
@@ -2195,10 +2248,15 @@ impl Shell {
         };
         let items = history_labels(&visits, &xx_desktop::xdg::home())
             .into_iter()
+            .zip(libraries)
             .take(HISTORY_MENU)
             .enumerate()
-            .map(|(i, label)| {
-                MenuItem::new(format!("{prefix}:{}", i + 1), label).icon("icons/folder.svg")
+            .map(|(i, (folder, library))| {
+                let (label, icon) = match library {
+                    Some(name) => (name, "icons/folder-tree.svg"),
+                    None => (folder, "icons/folder.svg"),
+                };
+                MenuItem::new(format!("{prefix}:{}", i + 1), label).icon(icon)
             })
             .collect();
         self.show_menu(items, Vec::new(), position, window, cx);
@@ -2214,19 +2272,18 @@ impl Shell {
         } else {
             self.history.jump_forward(visit, steps)
         };
-        if let Some(to) = to {
-            let mut view = to.view;
-            if back && view.selection.is_empty() && came_from.parent() == Some(&to.path) {
+        if let Some(mut to) = to {
+            if back && to.view.selection.is_empty() && came_from.parent() == Some(&to.path) {
                 // As Back does: select the folder we came out of.
-                view.selection = vec![came_from];
+                to.view.selection = vec![came_from];
             }
-            self.load_restoring(to.path, view, cx);
+            self.load_visit(to, cx);
         }
     }
 
     fn go_forward(&mut self, _: &GoForward, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(next) = self.history.forward(self.visit()) {
-            self.load_restoring(next.path, next.view, cx);
+            self.load_visit(next, cx);
         }
     }
 
@@ -2240,7 +2297,10 @@ impl Shell {
         if self.is_gallery() {
             self.can_go_up_in_gallery()
         } else {
-            !self.is_computer() && !self.is_trash() && self.location.parent().is_some()
+            !self.is_computer()
+                && !self.is_trash()
+                && self.library.is_none()
+                && self.location.parent().is_some()
         }
     }
 
@@ -2714,7 +2774,7 @@ impl Shell {
         }
         // S20: typing can go to the header field (filter), and on to a search.
         if crate::settings::general(cx).typing != xx_core::config::Typing::Select
-            && !self.is_searching()
+            && !self.field_searches()
         {
             let text = format!("{}{ch}", self.search.read(cx).query());
             self.search
@@ -2891,10 +2951,13 @@ impl Shell {
             self.group_menu(),
             toolbar,
         ];
-        if self.is_searching() {
+        if self.field_searches() {
             items.insert(
                 0,
-                MenuItem::new("save-search", "Save search…").icon("icons/search.svg"),
+                MenuItem::new("save-search", "Save search…")
+                    .icon("icons/search.svg")
+                    // A saved search looks in one folder.
+                    .disabled(self.searches_library(cx)),
             );
             let options = self.search_options_menu(cx);
             items.insert(
@@ -3137,6 +3200,7 @@ impl Shell {
                     .icon("icons/grid.svg")
                     .submenu(apps),
             );
+            items.extend(self.mount_menu(&targets));
             items.extend(self.flash_menu(&targets, cx));
             items.push(MenuItem::new("terminal", "Open Terminal Here").icon("icons/terminal.svg"));
             let mut tools = Self::assistant_items(cx);
@@ -3161,6 +3225,17 @@ impl Shell {
             // Extract Here and Extract ▸ next to the other ways in (plan-extract §2.1).
             items.extend(archives::extract_menu(&self.listing.selected_entries()));
             items.extend(conversion::menu(&self.listing.selected_entries(), cx));
+            // A Mac has it in Quick Actions.
+            #[cfg(target_os = "linux")]
+            if !self.is_trash()
+                && self
+                    .listing
+                    .selected_entries()
+                    .iter()
+                    .all(|e| !e.online_only)
+            {
+                items.extend(pictures::menu(&targets));
+            }
             #[cfg(target_os = "linux")]
             items.extend(self.wallpaper_print_items(&targets, cx));
             items.push(MenuItem::separator());
@@ -3299,6 +3374,9 @@ impl Shell {
                 } else {
                     MenuItem::new("place-add", "Add to Places").icon("icons/folder.svg")
                 });
+                if !self.is_trash() {
+                    organise.push(Self::libraries_menu(&targets[0], cx));
+                }
             }
             organise.push(self.tags_menu(&targets, cx));
             if !organise.is_empty() {
@@ -3675,6 +3753,12 @@ impl Shell {
             }));
             return;
         }
+        if id == "mount-image" {
+            if let Some(image) = targets.first() {
+                self.open_disk_image(image.clone(), None, window, cx);
+            }
+            return;
+        }
         if id == "flash-drive" {
             cx.emit(PaneEvent::Flash(crate::imager::Start::default()));
             return;
@@ -3700,6 +3784,15 @@ impl Shell {
         {
             self.folded_crumbs.clear();
             self.navigate(path, cx);
+            return;
+        }
+        if let Some(library) = id.strip_prefix("library:") {
+            if let Some(folder) = targets.first().cloned() {
+                match library.parse() {
+                    Ok(ix) => self.toggle_in_library(ix, &folder, cx),
+                    Err(_) => self.prompt_new_library(folder, window, cx),
+                }
+            }
             return;
         }
         if let Some(folder_type) = id
@@ -3837,7 +3930,6 @@ impl Shell {
                     self.prompt_uninstall(app, window, cx);
                 }
             }
-            #[cfg(target_os = "macos")]
             _ if id.starts_with("picture:") => {
                 self.run_picture_item(&id["picture:".len()..], &targets, cx)
             }
@@ -4859,6 +4951,15 @@ impl Shell {
                 width,
             }];
         }
+        if let Some(name) = self.library_name() {
+            let width = text_width(window, name, FontWeight::SEMIBOLD) + 16. + 20.;
+            return vec![Crumb {
+                path: self.location.clone(),
+                label: name.to_owned(),
+                icon: Some("folder-tree"),
+                width,
+            }];
+        }
         let (base, base_label, base_icon) = if let Some((root, label, icon)) = self.named_root() {
             (root, label, Some(icon))
         } else if self.location.starts_with(&home) {
@@ -5031,8 +5132,10 @@ impl Shell {
                         let scope =
                             (path.as_os_str() != gallery::GALLERY_CRUMB).then(|| path.clone());
                         this.gallery_scope(scope, cx);
-                    } else {
+                    } else if this.library.is_none() {
                         this.navigate(path.clone(), cx)
+                    } else if !this.showing_library() {
+                        this.end_search(cx);
                     }
                 }))
                 .when_some(ic, |d, ic| d.child(icon(ic, 14., p.text_muted)))
@@ -5299,10 +5402,8 @@ impl Shell {
             Some(duration) if self.view_fades > 0 => view_fade(body, self.view_fades, duration),
             _ => body,
         };
-        // F11: the inspector beside the list and icon views. Columns and Gallery have previews.
-        let body = if self.preview.inspector
-            && matches!(self.settings.mode, ViewMode::List | ViewMode::Icons)
-        {
+        // F11: the inspector beside the view. Columns has one, and Gallery its picture (V7).
+        let body = if self.preview.inspector && self.settings.mode != ViewMode::Columns {
             div()
                 .flex()
                 .flex_1()
@@ -5399,6 +5500,9 @@ impl Shell {
             .on_action(cx.listener(Self::open_keyboard_item_menu))
             .on_action(
                 cx.listener(|this, _: &preview::TogglePreview, _, cx| this.toggle_inspector(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Slideshow, window, cx| this.start_slideshow(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ToggleQuickLook, window, cx| {
                 this.toggle_quick_look(window, cx)
@@ -6632,6 +6736,8 @@ impl Render for Shell {
         self.sync_preview(cx);
         #[cfg(target_os = "macos")]
         self.sync_image_text(cx);
+        #[cfg(target_os = "linux")]
+        self.sync_media(cx);
         self.sync_rich(window, cx);
         self.sync_zoom_slider(cx);
         self.prepare_problem_alert(window, cx);
@@ -6781,7 +6887,7 @@ impl Render for Shell {
             .into_any_element();
         // Every image this window draws (thumbnails, theme icons) goes through the shared,
         // byte-bounded cache.
-        let root = gpui::image_cache(crate::image_lru::LruImageCache::shared(cx))
+        let root = crate::image_lru::within(cx)
             .size_full()
             .child(root)
             .into_any_element();

@@ -92,7 +92,7 @@ impl Shell {
 
     /// Whether changes in `folder` are changes to what is listed.
     pub(super) fn lists_folder(&self, folder: &Path) -> bool {
-        folder == self.location || self.listing.is_open(folder)
+        folder == self.location || self.listing.is_open(folder) || self.library_lists(folder)
     }
 
     /// Something changed in `folder` while it was being listed. False if it isn't.

@@ -679,6 +679,104 @@ mod tests {
         });
     }
 
+    /// DL-04.4: a download into an SFTP folder, on a mount as Connect to Server makes it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "mounts a folder of this computer over loopback SFTP"]
+    fn a_download_goes_into_a_mounted_folder() {
+        use std::io::{Read, Write};
+        use xx_ops::downloads::*;
+        let data: Vec<u8> = (0..3_000_000_u32).map(|i| (i * 7 / 3) as u8).collect();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/film.mkv", listener.local_addr().unwrap());
+        let body = data.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&[head.as_bytes(), &body].concat());
+            }
+        });
+        let scratch = tempfile::tempdir().unwrap();
+        let share = std::fs::canonicalize(scratch.path()).unwrap().join("share");
+        std::fs::create_dir(&share).unwrap();
+        std::fs::write(share.join("film.mkv"), "mine").unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let export = runtime.block_on(async {
+            let mut child = tokio::process::Command::new(sftp_server().unwrap())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let stream = tokio::io::join(child.stdout.take().unwrap(), child.stdin.take().unwrap());
+            let sftp = SftpSession::new(stream).await.unwrap();
+            let me = std::fs::metadata(&share).unwrap();
+            let owner = Owner {
+                remote: (me.uid(), me.gid()),
+                local: (me.uid(), me.gid()),
+            };
+            let far = SftpRemote::new(sftp, SymlinkOrder::OpenSsh, Box::new(child));
+            Export::new(far, share.as_os_str().as_bytes().to_vec(), owner, [9; 16])
+        });
+        let mount = crate::network::nfs_bridge::mount(
+            runtime,
+            export,
+            "test",
+            &scratch.path().join("mounts"),
+        )
+        .unwrap();
+        for apart in [false, true] {
+            let mut options = DownloadOptions::default();
+            if apart {
+                options.can_stage = |_| Ok(false);
+            } else {
+                let beside = (options.can_stage)(&mount.path().join("other"));
+                eprintln!("the mount holds a partial file: {beside:?}");
+            }
+            let database = scratch.path().join(format!("{apart}/list.sqlite"));
+            let queue = DownloadQueue::open(&database, options).unwrap();
+            queue
+                .add(vec![NewDownload {
+                    url: parse_url(&url).unwrap(),
+                    folder: mount.path().to_owned(),
+                    name: None,
+                    paused: false,
+                    streams: None,
+                    check: None,
+                }])
+                .unwrap();
+            let started = std::time::Instant::now();
+            while queue.rows()[0].state != DownloadState::Done {
+                let row = &queue.rows()[0];
+                assert!(!matches!(row.state, DownloadState::Failed(_)), "{row:?}");
+                assert!(started.elapsed() < Duration::from_secs(30), "{row:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            queue.close(Duration::from_secs(5));
+        }
+        mount.disconnect().unwrap();
+        let mut names: Vec<_> = std::fs::read_dir(&share)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        eprintln!("{names:?}");
+        assert_eq!(std::fs::read(share.join("film.mkv")).unwrap(), b"mine");
+        for name in ["film (1).mkv", "film (2).mkv"] {
+            assert!(std::fs::read(share.join(name)).unwrap() == data, "{name}");
+        }
+        let left = |name: &std::ffi::OsString| {
+            let name = name.to_string_lossy();
+            name.contains(".xs-download") || name.contains(".xxpart")
+        };
+        assert!(!names.iter().any(left), "{names:?}");
+    }
+
     #[test]
     fn a_server_that_goes_away_fails_calls_instead_of_hanging() {
         let Some(server) = sftp_server() else {

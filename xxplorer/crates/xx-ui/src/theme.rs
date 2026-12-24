@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use blackbird::theme::{self as kit, Accent, Scheme};
-use gpui::{App, Global, Hsla, WindowAppearance, rgb};
+use gpui::{App, Global, Hsla, Rgba, WindowAppearance, rgb};
 use xx_core::config::BackgroundTint;
 
 /// The theme setting: System (mkit dark or Metal Light, following the desktop), Blackbird
@@ -132,6 +132,31 @@ impl ConsoleColors {
 }
 
 impl Global for Palette {}
+
+/// `top`, which may be see-through, laid over `under`.
+fn laid(top: Hsla, under: Rgba) -> Rgba {
+    let top = Rgba::from(top);
+    let mix = |a: f32, b: f32| a * top.a + b * (1. - top.a);
+    Rgba {
+        r: mix(top.r, under.r),
+        g: mix(top.g, under.g),
+        b: mix(top.b, under.b),
+        a: 1.,
+    }
+}
+
+/// WCAG's contrast ratio of `top` on `under`.
+fn contrast(top: Hsla, under: Rgba) -> f32 {
+    let light = |c: Rgba| {
+        let part = |v: f32| match v {
+            v if v <= 0.040_45 => v / 12.92,
+            v => ((v + 0.055) / 1.055).powf(2.4),
+        };
+        0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)
+    };
+    let (a, b) = (light(laid(top, under)), light(under));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
 
 impl Palette {
     /// The kit's `tokens` as xxplorer paints them. `desktop_accent`: the accent is the
@@ -290,7 +315,120 @@ impl Palette {
             palette.folder_fill = h(t.text_ghost);
             palette.item_selected = palette.selected;
         }
+        let high = t.scheme == Scheme::HighContrast;
+        if high {
+            // The kit's fills are black on black here: a selected row, the view switcher's
+            // pressed button and what is under the pointer need one that shows.
+            let fill = h(t.bg_control_selected);
+            palette.muted = fill;
+            palette.selected = fill;
+            palette.item_selected = fill;
+            palette.capsule = fill;
+            palette.hover = fill;
+            palette.row_hover = fill.opacity(0.6);
+        }
+        if high || !t.dark {
+            palette.make_readable(high);
+        }
         palette
+    }
+
+    /// What text and icons are painted on, first the content.
+    fn backs(&self) -> Vec<(&'static str, Rgba)> {
+        let window = Rgba::from(self.window);
+        let content = laid(self.background, window);
+        let surface = laid(self.surface, window);
+        vec![
+            ("content", content),
+            ("window", window),
+            ("surface", surface),
+            ("pane", laid(self.pane, window)),
+            ("elevated", laid(self.elevated_surface, window)),
+            ("other rows", laid(self.row_alt, content)),
+            ("row under the pointer", laid(self.row_hover, content)),
+            ("hover", laid(self.hover, window)),
+            ("selected", laid(self.selected, content)),
+            ("selected place", laid(self.selected, surface)),
+            ("toolbar", laid(self.toolbar.0, window)),
+            ("toolbar's foot", laid(self.toolbar.1, window)),
+            ("chrome", laid(self.chrome.0, window)),
+            ("chrome's foot", laid(self.chrome.1, window)),
+        ]
+    }
+
+    /// Darken (or lighten, on black) the colours that would be too faint somewhere, only as far
+    /// as it takes (PLAN-CONTRAST): text to 4.5:1 and marks to 3:1, or 7:1 and 4.5:1 in high
+    /// contrast. An accent from the desktop is held to it too.
+    fn make_readable(&mut self, high: bool) {
+        let backs = self.backs();
+        let step = if self.dark { 0.005 } else { -0.005 };
+        let reach = |colour: &mut Hsla, want: f32| {
+            let faint = |c: Hsla| backs.iter().any(|(_, back)| contrast(c, *back) < want);
+            while faint(*colour) && (0. ..=1.).contains(&(colour.l + step)) {
+                colour.l += step;
+            }
+        };
+        let places_are_muted = self.place_icon == self.text_muted;
+        let (text, mark) = if high { (7., 4.5) } else { (4.5, 3.) };
+        for colour in [
+            &mut self.text_muted,
+            &mut self.text_faint,
+            &mut self.name,
+            &mut self.link,
+            &mut self.danger,
+            &mut self.warning,
+        ] {
+            reach(colour, text);
+        }
+        for colour in [
+            &mut self.icon,
+            &mut self.folder,
+            &mut self.place_icon,
+            &mut self.success,
+            &mut self.focus,
+        ] {
+            reach(colour, mark);
+        }
+        if places_are_muted {
+            self.place_icon = self.text_muted;
+        }
+    }
+
+    /// The 16 colours programs in the terminal use, in the order ANSI has them: the theme's own
+    /// where it has one, the rest as strong as those. Each reads on the background, but for the
+    /// black and white that stand for it.
+    pub fn terminal(&self) -> [Hsla; 16] {
+        let back = Rgba::from(self.background);
+        let reads = |mut colour: Hsla| {
+            let step = if self.dark { 0.005 } else { -0.005 };
+            while contrast(colour, back) < 4.5 && (0. ..=1.).contains(&(colour.l + step)) {
+                colour.l += step;
+            }
+            colour
+        };
+        let hue = |degrees: f32| Hsla {
+            h: degrees / 360.,
+            s: self.danger.s.clamp(0.45, 0.8),
+            ..self.danger
+        };
+        let (red, green, yellow) = (self.danger, self.success, self.warning);
+        let plain = [red, green, yellow, hue(215.), hue(300.), hue(185.)].map(reads);
+        let bright = plain.map(|mut colour| {
+            colour.l += if self.dark { 0.1 } else { -0.08 };
+            colour.l = colour.l.clamp(0., 1.);
+            colour
+        });
+        let (black, white) = if self.dark {
+            (self.muted, self.text)
+        } else {
+            (self.text, self.muted)
+        };
+        let [r, g, y, b, m, c] = plain;
+        let [lr, lg, ly, lb, lm, lc] = bright;
+        let grey = reads(self.text_muted);
+        [
+            black, r, g, y, b, m, c, white, grey, lr, lg, ly, lb, lm, lc, self.text,
+        ]
     }
 
     /// A corner of `radius` px at the UI scale, or none when corners are sharp. Circles (dots,
@@ -793,6 +931,122 @@ pub fn palette(cx: &App) -> Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The colours are nudged, not replaced: the same hue, and those that read stay as they are.
+    #[test]
+    fn only_faint_colours_change() {
+        let hue = |c: Hsla| (c.h * 360.).round();
+        let raw = kit::Palette::new(Scheme::MkitLight, Accent::Amber);
+        let p = Palette::from_tokens(&raw, false);
+        assert_eq!(p.text, Hsla::from(raw.text_primary));
+        assert_eq!(p.accent, Hsla::from(raw.accent));
+        let was = Hsla::from(raw.status_error);
+        assert!(p.danger.l < was.l && p.danger.l > 0.25, "{:?}", p.danger);
+        assert_eq!(hue(p.danger), hue(was));
+        assert!((p.text_muted.l - Hsla::from(raw.text_dim).l).abs() < 0.05);
+    }
+
+    /// Text needs 4.5:1 on what is behind it (WCAG AA) and icons and marks 3:1; high contrast
+    /// promises 7:1 (AAA) and 4.5:1 (PLAN-CONTRAST).
+    #[test]
+    fn everything_reads_in_light_and_high_contrast() {
+        let mut faint = Vec::new();
+        for choice in ThemeChoice::ALL {
+            for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+                let p = palette_for(choice, appearance);
+                let high = choice == ThemeChoice::HighContrast;
+                if p.dark && !high {
+                    // Their quiet greys are the design's; the kit tests their text.
+                    continue;
+                }
+                let backs = p.backs();
+                let texts = [
+                    ("text", p.text),
+                    ("muted text", p.text_muted),
+                    ("faint text", p.text_faint),
+                    ("names", p.name),
+                    ("links", p.link),
+                    ("danger", p.danger),
+                    ("warnings", p.warning),
+                ];
+                let marks = [
+                    ("icons", p.icon),
+                    ("folders", p.folder),
+                    ("places", p.place_icon),
+                    ("success", p.success),
+                    ("focus", p.focus),
+                ];
+                let mut check = |what: &str, on: &str, got: f32, want: f32| {
+                    if got < want {
+                        faint.push(format!("{choice:?}: {what} on {on}: {got:.2} < {want}"));
+                    }
+                };
+                for (on, back) in &backs {
+                    for (what, colour) in texts {
+                        check(
+                            what,
+                            on,
+                            contrast(colour, *back),
+                            if high { 7. } else { 4.5 },
+                        );
+                    }
+                    for (what, colour) in marks {
+                        check(
+                            what,
+                            on,
+                            contrast(colour, *back),
+                            if high { 4.5 } else { 3. },
+                        );
+                    }
+                }
+                let picked = laid(p.item_selected, backs[0].1);
+                let name = p.item_selected_text.unwrap_or(p.text);
+                let detail = p.item_selected_detail.unwrap_or(p.text_faint);
+                let want = if high { 7. } else { 4.5 };
+                check("a selected name", "its row", contrast(name, picked), want);
+                check(
+                    "a selected detail",
+                    "its row",
+                    contrast(detail, picked),
+                    want,
+                );
+                check(
+                    "button text",
+                    "the accent",
+                    contrast(p.accent_text, p.accent.into()),
+                    want,
+                );
+                let c = p.console;
+                for (what, colour) in [
+                    ("text", c.text),
+                    ("muted", c.muted),
+                    ("ok", c.ok),
+                    ("warn", c.warn),
+                    ("error", c.error),
+                ] {
+                    check(
+                        what,
+                        "the console",
+                        contrast(colour, c.background.into()),
+                        want,
+                    );
+                }
+            }
+        }
+        // Fills show too, if only just in most themes; high contrast had none.
+        let p = palette_for(ThemeChoice::HighContrast, WindowAppearance::Dark);
+        for (what, fill) in [
+            ("selected", p.selected),
+            ("hover", p.hover),
+            ("pressed", p.muted),
+        ] {
+            let shown = contrast(fill, p.background.into());
+            assert!(shown > 1.3, "high contrast: {what} {shown:.2}:1");
+        }
+        faint.sort();
+        faint.dedup();
+        assert!(faint.is_empty(), "\n{}", faint.join("\n"));
+    }
 
     /// S31: compact rows are about a fifth shorter, and keep room round their icon. The
     /// default theme's become Blackbird's.
