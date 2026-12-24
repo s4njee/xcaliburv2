@@ -275,6 +275,8 @@ pub(super) struct ChildRow {
     /// What the destination had there, when it was a directory this transfer keeps.
     before: Option<Stat>,
     mode: u32,
+    /// `--no-implied-dirs`: only passed through, so its attributes are its own.
+    implied: bool,
     /// Not made (--existing, --ignore-existing): its listing is ignored.
     skipped: bool,
     _charge: DirectoryCharge,
@@ -300,7 +302,17 @@ fn save_child_rows(
         let charge = r.directory_budget.reserve(std::mem::size_of::<ChildRow>() * 2 + path.capacity() + child_rel.capacity())?;
         table.children.insert(
             (id, index as u32),
-            ChildRow { path, rel: child_rel, created, deferred, before, mode: entry.attrs.mode, skipped, _charge: charge },
+            ChildRow {
+                path,
+                rel: child_rel,
+                created,
+                deferred,
+                before,
+                mode: if entry.rdev == protocol::IMPLIED_DIR { 0o777 } else { entry.attrs.mode },
+                implied: entry.rdev == protocol::IMPLIED_DIR,
+                skipped,
+                _charge: charge,
+            },
         );
     }
     Ok(())
@@ -824,13 +836,13 @@ pub(in crate::transfer) fn parse_dir(
     let _scratch = budget.reserve(scratch)?;
     let body = protocol::unpack_body(input, compressed, features, protocol::MAX_DIR_BODY)?;
     let mut d = Decoder::new(&body);
-    let rel = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec();
+    let rel = crate::charset::from_wire(opts, protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec());
     let mut attrs = protocol::get_dir_attrs(&mut d, features)?;
     let mut attr_source = Vec::new();
     if features & feature::DIR_OUTPUT != 0 {
         attrs.size = i64::try_from(d.var().map_err(decode_err)?)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "protocol error: negative directory size"))?;
-        attr_source = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec();
+        attr_source = crate::charset::from_wire(opts, protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec());
     }
     if features & feature::XATTRS != 0 {
         attrs.xattrs = xattr::get_xattrs(&mut d, features, streams)?.into();
@@ -1428,7 +1440,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 (dest_arg.to_path_buf(), None, flags & protocol::DF_ATTRS != 0, before, created, exists)
             }
         } else {
-            let ChildRow { path, rel: expected, created, deferred, before, mode, skipped, .. } = {
+            let ChildRow { path, rel: expected, created, deferred, before, mode, implied, skipped, .. } = {
                 let mut table = r.table.lock().unwrap();
                 if !table.generated(parent_plus1 - 1) {
                     return bad("protocol error: DIR frame before its parent");
@@ -1501,7 +1513,11 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     r.created_dirs.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            (path, None, true, before, created, metadata)
+            if implied && created && !opts.dry_run {
+                // Made with rsync's defaults, not the working mode a described one gets.
+                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o777 & !crate::ffi::current_umask()));
+            }
+            (path, None, !implied, before, created, metadata)
         };
     // A later part's frame repeats the directory's attributes; the first part's are used.
     let attrs = match &split {
@@ -1620,6 +1636,13 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             existing_entries.push(None);
             continue;
         }
+        // --iconv: a name this side has no way to write, which is said already.
+        if matches!(entry.kind, T_DIR | T_NONE) && entry.rdev == protocol::UNWRITABLE {
+            r.partial_failure.store(true, Ordering::Relaxed);
+            skipped[index] = true;
+            existing_entries.push(None);
+            continue;
+        }
         if top && entry.kind == T_DIR && is_trash(&entry.name) {
             if split.is_none() {
                 r.notice(format!("leaving out the source's trash folder, {}", crate::trash::DIR));
@@ -1636,7 +1659,8 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         }
         // -K: a symlink to a directory stands for the directory the sender has, and what is
         // sent into it is written where it points.
-        if opts.keep_dirlinks && entry.kind == T_DIR && before.as_ref().is_some_and(|m| m.is_symlink()) {
+        let implied = entry.kind == T_DIR && entry.rdev == protocol::IMPLIED_DIR;
+        if (opts.keep_dirlinks || implied) && entry.kind == T_DIR && before.as_ref().is_some_and(|m| m.is_symlink()) {
             if let Some(referent) = fs::metadata(&target).ok().filter(|m| m.is_dir()) {
                 before = Some(Stat::of(opts, &target, &referent));
             }
@@ -1731,6 +1755,10 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     false
                 };
                 dir_created[index] = made;
+                if leaf && !implied {
+                    let before = existing.filter(|_| keep);
+                    report_directory(r, &event_path, &entry.output_source, &entry.attrs, before, !keep)?;
+                }
                 if leaf && !opts.dry_run {
                     finals.push(charge_final(r, leaf_final(opts, &target, &entry.attrs, existing.filter(|_| keep)))?);
                 }
@@ -2088,6 +2116,21 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 }
                 keep_acls(&target, &target, entry.kind, &entry.attrs, opts);
                 placed.push(index as u32);
+            }
+            // --delete-missing-args: a source argument that is not there.
+            T_NONE if opts.missing_args == 2 => {
+                if let Some(m) = existing {
+                    let is_dir = m.is_dir();
+                    let holds = is_dir && fs::read_dir(&target).is_ok_and(|mut items| items.next().is_some());
+                    if holds && !(opts.del || opts.force) {
+                        let shown = String::from_utf8_lossy(&event_path);
+                        crate::progress::eprint(&format!("xs: cannot delete non-empty directory: {shown}"));
+                    } else if super::delete::remove_tree(r, &target, is_dir, &event_path, true, true) {
+                        dir_modified = true;
+                    }
+                }
+                existing_entries.push(None);
+                continue;
             }
             _ => {}
         }

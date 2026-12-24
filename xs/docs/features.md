@@ -56,6 +56,8 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | rsync's trailing-slash rules | `src/` copies contents, `src` copies the directory | Available | |
 | Several sources into one destination | `xs-rs -a a/ b/ dst/` | Available | Same-named directories from several sources are merged, as rsync does |
 | Recursion and single directories | `-r`, `-d` | Available | Without `-r` or `-d`, a directory is skipped with rsync's message |
+| Sources that are not there | `--ignore-missing-args`, `--delete-missing-args` | Available | Goes on without them; the second also deletes them at the destination, a folder with things in it only with `--force` or `--delete` |
+| Parent folders of `-R` | `--no-implied-dirs` | Available | They keep their own attributes at the destination |
 | Keep path components | `-R`, with `/./` to mark where they start | Available | |
 | Copy a list of paths | `--files-from=FILE`, `-0` | Available | The list may be on the remote host (`--files-from=host:list`) |
 | Dry run | `-n`, `--dry-run` | Available | Ends with `would transfer N files (SIZE), delete M`. Pushing one needs a receiver that confirms it honours `-n`; xs-rs refuses to push to one that doesn't (exit 4) |
@@ -214,9 +216,10 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 | Works with the C++ `xs` | | Available | Either can be client or server; feature bits decide what is used |
 | Server mode | `--server` | Available | Started by the client through ssh |
 | Idle timeout | `--timeout=SECONDS` | Available | |
+| Stop at a time | `--stop-after=MINUTES`, `--stop-at=TIME` | Available | Stops as Ctrl-C does, with exit code 30 |
 | ssh options | `-4`, `-6`, `--port`, `--contimeout` | Available | Given to ssh |
 | Options for the other end | `-M` | Available | `--fake-super` and `--super` only |
-| Filename conversion | `--iconv` | Planned (P2-9) | |
+| Filename conversion | `--iconv=LOCAL,REMOTE`, `$RSYNC_ICONV` | Available | Names and link targets travel in UTF-8. One that a side has no way to write is an error and is left out, and `--delete` leaves its folder alone. Both ends need this version; not for `s3://` or between two remote hosts. Filter rules are not converted, as in rsync |
 | Serve a tree to file managers | `--browse` | Available | xxplorer uses it. Read-only |
 | Over iroh, without ssh | `iroh:ID/PATH` | Available | Dials by key, through NAT, with `xs-helper` at both ends ([transports.md](transports.md)) |
 | Data beside the ssh connection | `--direct`, `--no-direct` | Available | ssh signs in, and file data goes over encrypted TCP connections of its own |
@@ -230,6 +233,7 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 |---|---|---|---|
 | Progress bars | on when stderr is a terminal; `--progress`, `--no-progress` | Available | Per file and for the whole transfer, in Evangelion NERV colours; `NO_COLOR` turns colour off |
 | Whole-transfer progress | `--info=progress2` | Available | |
+| What is said | `--info=NAME[N],...`, `--stderr=all` | Available | Takes every name rsync has; `NAME`, `DEL`, `FLIST`, `STATS` and `PROGRESS` have an effect. `--info=help` lists them |
 | Machine-readable progress | `--progress=json` | Available | The suite's events (`docs/events.md`). Each failed file is an `error` event with its path, side and errno, from either end; `done` always comes last with the real exit code, after a signal or a lost connection too (XDO-02) |
 | Digest of each written file | `-i --progress=json` | Available | `item` events carry `xxh3_128`, as `xxh128sum` prints it, computed from the file as written; on a push by the remote receiver (XDO-05.1) |
 | Pin the remote build | `--require-same-version`, `--require-version=COMMIT` | Available | Exit 15, before anything is written, for a remote of another build; `start` names both builds (XDO-05.2, 05.3) |
@@ -317,10 +321,11 @@ or are planned above.
 |---|---|
 | `rsync://`, `host::module`, `--daemon` | rsync's daemon protocol. Such an address goes to rsync itself, where it is installed |
 | `--write-batch`, `--read-batch`, `--only-write-batch` | Batch files |
-| `--iconv` | Planned (P2-9) |
-| `--stop-after`, `--stop-at`, `--max-alloc`, `--outbuf`, `--early-input`, `--copy-as`, `--trust-sender` | Rarely used |
-| `--delete-missing-args`, `--ignore-missing-args`, `--implied-dirs`, `--checksum-seed` | Not implemented |
-| `--debug`, `--msgs2stderr`, `--old-args`, `--no-protect-args`, `--inc-recursive`, `--old-compress`, `--new-compress` | rsync internals |
+| `--copy-as` | Rarely used |
 
-Accepted and without effect: `--protect-args`, `--blocking-io` and `--no-motd`, because xs always behaves
-this way, and `--address`, `--sockopts` and `--password-file`, which only rsync's daemon uses.
+Accepted and without effect, because xs always behaves this way or does without: `--protect-args`,
+`--blocking-io`, `--no-motd`, `--inc-recursive`, `--trust-sender`, `--qsort`, `--checksum-seed`,
+`--max-alloc` and `--outbuf` (their values are still checked), `--early-input`, and `--address`,
+`--sockopts` and `--password-file`, which only rsync's daemon uses. `--old-args` is refused with a remote
+path: xs gives the other side its paths as they are. `--debug` takes every name rsync has, and only
+`FILTER` and `DELTASUM` say anything.

@@ -71,6 +71,9 @@ cargo build -p xs
 python3 tests/difftest.py --rsync "$(command -v rsync)"   # tests target/debug/xs
 ```
 
+`tests/options_test.py` gives both of them every option rsync has, one at a time and in combination, 464
+in all, and compares the exit code and the result. What differs on purpose is listed in it, with why.
+
 ## Development
 
 ```sh

@@ -52,6 +52,17 @@ const LONG_WITH_VALUE: &[&str] = &[
     "chmod",
     "info",
     "direct-port",
+    "stderr",
+    "debug",
+    "max-alloc",
+    "outbuf",
+    "checksum-seed",
+    "stop-after",
+    "time-limit",
+    "stop-at",
+    "protocol",
+    "early-input",
+    "iconv",
 ];
 
 /// Long options rsync does not have: dropped, with their value.
@@ -112,7 +123,7 @@ pub fn wants_value(arg: &OsStr) -> bool {
     ];
     match bytes.strip_prefix(b"--") {
         Some(long) => std::str::from_utf8(long).is_ok_and(|long| LONG_WITH_VALUE.contains(&long) || more.contains(&long)),
-        None => bytes.starts_with(b"-") && bytes.last().is_some_and(|flag| b"efjBMT".contains(flag)),
+        None => bytes.starts_with(b"-") && bytes.last().is_some_and(|flag| b"efjBMT@".contains(flag)),
     }
 }
 

@@ -7,12 +7,15 @@ use std::io;
 use xs_wire::algorithms::ChecksumSuite;
 use xs_wire::{Decoder, Encoder};
 
+use crate::rsync_options::Topic;
+
 pub use xs_wire::consts::dir_flag;
 pub use xs_wire::consts::feature;
 pub use xs_wire::consts::frame_type;
 pub use xs_wire::consts::msg_kind;
 pub use xs_wire::consts::record as rec;
 
+/// A source that is not there, which `--delete-missing-args` deletes at the receiver.
 pub const T_NONE: u8 = 0;
 pub const T_REG: u8 = 1;
 pub const T_DIR: u8 = 2;
@@ -268,6 +271,11 @@ pub fn get_hlink(d: &mut Decoder<'_>) -> Res<(u64, u64, u64, i64, u32)> {
     Ok((hdev, ino, nlink, ctime, ctime_ns))
 }
 
+/// A directory's `rdev` under `--no-implied-dirs`: one a path only passes through.
+pub const IMPLIED_DIR: u64 = 2;
+/// Set by a receiver on an entry whose name it cannot write (`--iconv`); not on the wire.
+pub const UNWRITABLE: u64 = 3;
+
 #[derive(Clone, Debug)]
 pub struct EntryMeta {
     pub name: Vec<u8>,
@@ -276,7 +284,7 @@ pub struct EntryMeta {
     pub size: i64,
     pub link: Vec<u8>,
     /// A device's number ([`ffi::device_number`]); of a directory, 1 for a mount point that -x
-    /// does not descend into.
+    /// does not descend into, or [`IMPLIED_DIR`].
     pub rdev: u64,
     /// The sender's source path, carried by every entry when `PF_OUTPUT` is negotiated. Only
     /// a receiver fills it (from the wire): a sender encodes `SourceEntry::path` instead, so it
@@ -313,7 +321,13 @@ pub fn get_dir_attrs(d: &mut Decoder<'_>, features: u64) -> Res<Attrs> {
 /// `source` is the entry's source path, sent as its output and filter source when those are
 /// negotiated.
 pub fn put_entry(e: &mut Encoder, entry: &EntryMeta, source: &[u8], opts: &Options, features: u64) {
-    e.str(&entry.name).byte(entry.kind).var(entry.attrs.mode as u64).svar(entry.attrs.mtime).var(entry.attrs.mtime_ns as u64);
+    let wire = |text| crate::charset::to_wire_or_same(opts, text);
+    let source = &wire(source)[..];
+    e.str(wire(&entry.name))
+        .byte(entry.kind)
+        .var(entry.attrs.mode as u64)
+        .svar(entry.attrs.mtime)
+        .var(entry.attrs.mtime_ns as u64);
     if opts.owner || features & feature::CHOWN != 0 {
         e.var(entry.attrs.uid as u64);
     }
@@ -334,14 +348,14 @@ pub fn put_entry(e: &mut Encoder, entry: &EntryMeta, source: &[u8], opts: &Optio
             }
         }
         T_DIR => {
-            // 1 marks a mount point that -x does not descend into.
-            e.var(u64::from(entry.rdev == 1));
+            // Only 1 and 2 mean something.
+            e.var(if entry.rdev <= IMPLIED_DIR { entry.rdev } else { 0 });
             if features & (feature::RELATIVE | feature::FILES_FROM) != 0 {
                 e.byte(u8::from(entry.selected));
             }
         }
         T_LNK => {
-            e.str(&entry.link);
+            e.str(wire(&entry.link));
         }
         T_CHR | T_BLK => {
             let portable = opts.extended & xs_wire::consts::extended::DEVICE_NUMBERS != 0;
@@ -364,7 +378,9 @@ pub fn put_entry(e: &mut Encoder, entry: &EntryMeta, source: &[u8], opts: &Optio
 }
 
 pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<EntryMeta> {
-    let name = path_field(d, MAX_COMPONENT_BYTES)?.to_vec();
+    let wire_name = path_field(d, MAX_COMPONENT_BYTES)?.to_vec();
+    let mut writable = crate::charset::writable(opts, "filename", &wire_name, &wire_name);
+    let name = crate::charset::from_wire(opts, wire_name);
     if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') || name.contains(&0) {
         return bad("protocol error: unsafe file name from sender");
     }
@@ -408,7 +424,9 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
             }
         }
         T_LNK => {
-            link = path_field(d, MAX_PATH_BYTES)?.to_vec();
+            let target = path_field(d, MAX_PATH_BYTES)?.to_vec();
+            writable = writable && crate::charset::writable(opts, "symlink data for", &name, &target);
+            link = crate::charset::from_wire(opts, target);
             if link.contains(&0) {
                 return bad("protocol error: NUL in symlink target");
             }
@@ -431,7 +449,7 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
             size = i64::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("entry size"))?;
         }
         attrs.size = size;
-        output_source = path_field(d, MAX_PATH_BYTES)?.to_vec();
+        output_source = crate::charset::from_wire(opts, path_field(d, MAX_PATH_BYTES)?.to_vec());
     }
     // `FilterList::absolute_path` of the source, sent when filters, relative paths or
     // files-from are negotiated. Nothing here uses it, so it is checked and not kept.
@@ -441,6 +459,15 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
             return bad("protocol error: NUL in filter source path");
         }
     }
+    if kind == T_DIR && rdev > IMPLIED_DIR {
+        return bad("protocol error: bad directory flag");
+    }
+    // It keeps its place in the listing, and nothing is made of it.
+    let (kind, rdev) = match (writable, kind) {
+        (true, _) => (kind, rdev),
+        (false, T_DIR) => (T_DIR, UNWRITABLE),
+        (false, _) => (T_NONE, UNWRITABLE),
+    };
     Ok(EntryMeta { name, kind, attrs, size, link, rdev, output_source, selected, sum })
 }
 
@@ -647,6 +674,16 @@ pub struct Options {
     pub output_unchanged: bool,
     /// `-vv`: files left as they are get a line too.
     pub name_unchanged: bool,
+    /// `--ignore-missing-args` (1) and `--delete-missing-args` (2).
+    pub missing_args: u8,
+    /// `--iconv`: this side's charset, when names must be converted. They travel in UTF-8.
+    pub iconv: Option<Vec<u8>>,
+    /// `--iconv`'s charset for the far side, at the client.
+    pub peer_iconv: Option<Vec<u8>>,
+    /// `--no-implied-dirs`, which only `-R` makes use of.
+    pub no_implied_dirs: bool,
+    /// `--info` and `--debug`.
+    pub info: crate::rsync_options::Info,
     pub mkpath: bool,
     pub prune_empty: bool,
     pub delete_before: bool,
@@ -854,6 +891,11 @@ impl Default for Options {
             output_attrs: false,
             output_unchanged: false,
             name_unchanged: false,
+            missing_args: 0,
+            iconv: None,
+            peer_iconv: None,
+            no_implied_dirs: false,
+            info: Default::default(),
             mkpath: false,
             prune_empty: false,
             delete_before: false,
@@ -1055,9 +1097,14 @@ impl Options {
         self.stdout_events(verbose) || self.log_format.is_some()
     }
 
-    /// Whether items are printed on stdout (`-i`, `-v` or `--out-format`).
+    /// Whether items or deletions are printed on stdout.
     pub fn stdout_events(&self, verbose: i64) -> bool {
-        self.itemize_level > 0 || verbose > 0 || self.out_format_set
+        self.names_shown(verbose) || verbose >= 0 && self.info.at(Topic::Del, verbose) > 0
+    }
+
+    /// Whether items are printed on stdout (`-i`, `-v`, `--info=name` or `--out-format`).
+    pub fn names_shown(&self, verbose: i64) -> bool {
+        self.itemize_level > 0 || self.out_format_set || verbose >= 0 && self.info.at(Topic::Name, verbose) > 0
     }
 
     /// `output_configure`: `-i` and a format with `%i` need attributes, `-ii` and `-vv` unchanged rows.

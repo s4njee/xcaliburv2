@@ -1345,8 +1345,14 @@ pub fn restore_cursor() {
     x_term::live::restore_cursor();
 }
 
+/// `--stderr=all`, on the client: nothing goes to stdout.
+pub fn all_to_stderr() -> bool {
+    crate::context::with(|context| context.all_to_stderr.load(Relaxed))
+}
+
 /// Print `text` on stdout or stderr above the live region.
 pub fn ui_write(to_stderr: bool, text: &[u8]) {
+    let to_stderr = to_stderr || all_to_stderr();
     if to_sink(if to_stderr { Stream::Stderr } else { Stream::Stdout }, text, None) {
         return;
     }
@@ -1532,7 +1538,7 @@ pub(crate) fn json_string(value: &[u8]) -> String {
 // ---------------------------------------------------------------- the summary
 
 /// `--stats`, the `-v` summary and the dry-run plan, as `print_summary` prints them.
-pub fn summary(stats: bool, verbose: i64, dry_run: bool, human: bool) -> String {
+pub fn summary((stats, verbose): (bool, i64), dry_run: bool, human: bool) -> String {
     let s = self::stats();
     let load = |counter: &AtomicU64| counter.load(Relaxed);
     let elapsed = start_time().elapsed().as_secs_f64().max(1e-6);

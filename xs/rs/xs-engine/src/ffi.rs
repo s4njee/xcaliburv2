@@ -229,6 +229,38 @@ pub fn from_local([year, month, day, hour, minute, second]: [i32; 6]) -> Option<
     (same && time != -1).then_some(time)
 }
 
+/// A local date and time, with `struct tm`'s year (from 1900) and month (from 0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fields {
+    pub year: i32,
+    pub month: i32,
+    pub day: i32,
+    pub hour: i32,
+    pub minute: i32,
+    pub second: i32,
+}
+
+/// Local time's fields at `seconds` since 1970 (all zero if it cannot be represented).
+pub fn broken_down(seconds: i64) -> Fields {
+    // SAFETY: zeroed is a valid tm.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are valid for the call.
+    if unsafe { libc::localtime_r(&seconds, &mut tm) }.is_null() {
+        return Fields::default();
+    }
+    Fields { year: tm.tm_year, month: tm.tm_mon, day: tm.tm_mday, hour: tm.tm_hour, minute: tm.tm_min, second: tm.tm_sec }
+}
+
+/// Seconds since 1970 at a local date and time; fields past their range carry over.
+pub fn seconds_at(fields: &Fields) -> Option<i64> {
+    // SAFETY: zeroed is a valid tm, and mktime changes only it.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    (tm.tm_year, tm.tm_mon, tm.tm_mday) = (fields.year, fields.month, fields.day);
+    (tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_isdst) = (fields.hour, fields.minute, fields.second, -1);
+    let seconds = unsafe { libc::mktime(&mut tm) };
+    (seconds != -1).then_some(seconds)
+}
+
 /// `render`'s `%t`: local time as `%Y/%m/%d %H:%M:%S`, or `?` when it is not representable.
 pub fn local_time(seconds: i64) -> String {
     let mut tm = Tm {

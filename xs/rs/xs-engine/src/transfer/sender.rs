@@ -580,7 +580,8 @@ fn walk_rest(s: &Sending, mut rest: DirRest) -> io::Result<()> {
 /// them, and not under `-m`, whose receiver prunes the whole tree's listings at once.
 fn splits_listings(s: &Sending) -> bool {
     let wanted = feature::DIR_PARTS | feature::DIR_CHILDREN;
-    s.features & wanted == wanted && s.features & feature::PRUNE_EMPTY == 0
+    // A part that leaves a name out for --iconv keeps --delete from the whole directory.
+    s.opts.iconv.is_none() && s.features & wanted == wanted && s.features & feature::PRUNE_EMPTY == 0
 }
 
 /// Send one DIR frame of `head`'s listing, with `entries` (all of it, or one part), and
@@ -596,6 +597,25 @@ fn send_part(
     let (opts, features, selection) = (s.opts, s.features, s.selection);
     let DirHead { rel, path, attrs, walking, filters, .. } = head;
     let (rel, path, walking) = (&rel[..], path.as_path(), *walking);
+    let (mut entries, mut flags) = (entries, flags);
+    if opts.iconv.is_some() {
+        // --iconv: what cannot be named on the wire is left out and said, and what the
+        // destination has of it is not --delete's.
+        let all = entries.len();
+        entries.retain(|entry| {
+            let full = || scan::join_rel(rel, &entry.meta.name);
+            let name = crate::charset::to_wire(opts, &entry.meta.name).map_err(|error| ("filename", error));
+            let link = crate::charset::to_wire(opts, &entry.meta.link).map_err(|error| ("symlink data for", error));
+            let error = name.err().or(link.err());
+            if let Some((what, error)) = &error {
+                crate::charset::cannot("sender", what, &full(), error);
+            }
+            error.is_none()
+        });
+        if entries.len() < all {
+            flags |= protocol::DF_NODELETE;
+        }
+    }
     let mut entries: Vec<SourceEntry> = if !walking {
         entries
     } else {
@@ -645,7 +665,7 @@ fn send_part(
         .map(|(index, _)| index as u32)
         .collect();
     let mut body = Encoder::new();
-    body.str(rel);
+    body.str(crate::charset::to_wire_or_same(opts, rel));
     protocol::put_dir_attrs(&mut body, attrs, features);
     if features & feature::DIR_OUTPUT != 0 {
         body.var(attrs.size.max(0) as u64);
@@ -653,7 +673,7 @@ fn send_part(
         if rel.is_empty() && !source.ends_with(b"/.") {
             source.extend_from_slice(b"/.");
         }
-        body.str(&source);
+        body.str(crate::charset::to_wire_or_same(opts, &source));
     }
     {
         // Decided and queued under one lock, so the names reach the wire before any DIR
@@ -1714,7 +1734,7 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
                     let digests = s.opts.extended & xs_wire::consts::extended::FILE_DIGESTS != 0;
                     OutputEvent::decode_with(&frame.payload, features, digests).map_err(decode_err).map(|event| {
                         if let Some(local) = local_output.as_deref_mut() {
-                            local.push(event);
+                            local.push(crate::charset::event_from_wire(s.opts, event));
                         }
                         None
                     })

@@ -338,6 +338,7 @@ impl Receiving<'_> {
             if self.features & feature::OUTPUT != 0 {
                 // The field is there whenever it was agreed: null in a dry run.
                 let digests = self.opts.extended & xs_wire::consts::extended::FILE_DIGESTS != 0;
+                let event = crate::charset::event_to_wire(self.opts, event);
                 self.tx.send(frame_type::OUTPUT, event.encode_with(self.features, digests).payload)?;
             }
         } else if let Some(local) = self.local.lock().unwrap().as_deref_mut() {

@@ -312,8 +312,9 @@ impl Transfer {
                 return 1;
             }
         };
-        if cli.server || cli.help || cli.version || cli.install.is_some() || cli.watch {
-            eprintln!("xs: --server, --help, --version, --install and --watch are for the xs program");
+        // --stop-at ends the whole program.
+        if cli.server || cli.help || cli.version || cli.install.is_some() || cli.watch || cli.stop_at.is_some() {
+            eprintln!("xs: --server, --help, --version, --install, --watch, --stop-at and --stop-after are for the xs program");
             return 1;
         }
         if let Some(content) = &self.files {

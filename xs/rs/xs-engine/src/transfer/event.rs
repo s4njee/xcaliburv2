@@ -23,7 +23,7 @@ pub(super) fn report_event<W: Write + Send + 'static>(
 ) -> io::Result<()> {
     if opts.am_server {
         if features & feature::OUTPUT != 0 {
-            output.send(frame_type::OUTPUT, &event.encode(features).payload)?;
+            output.send(frame_type::OUTPUT, &crate::charset::event_to_wire(opts, event).encode(features).payload)?;
         }
     } else if let Some(local) = local {
         local.push(event);

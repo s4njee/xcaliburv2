@@ -343,18 +343,19 @@ pub fn serve<W: Write + Send + 'static>(
     output.route_records(opts);
     let tx = output.tx();
     let mut count = 0u64;
+    let wire = |text: &[u8]| crate::charset::to_wire_or_same(opts, text).into_owned();
     let code = walk(sources, opts, &mut |event| {
         match event {
             Event::Item(item) => {
                 let mut e = Encoder::new();
-                e.str(&item.path)
+                e.str(wire(&item.path))
                     .byte(item.kind)
                     .var(u64::from(item.mode))
                     .var(item.size as u64)
                     .svar(item.mtime)
-                    .str(&item.target);
+                    .str(wire(&item.target));
                 if carries_source(features) {
-                    e.str(&item.source);
+                    e.str(wire(&item.source));
                 }
                 tx.send_bounded(frame_type::LIST_ENTRY, e.bytes)?;
                 count += 1;
@@ -385,7 +386,7 @@ pub fn path_valid(path: &[u8]) -> bool {
         .all(|part| !part.is_empty() && part.len() <= protocol::MAX_COMPONENT_BYTES && part != b"." && part != b"..")
 }
 
-pub(crate) fn decode(payload: &[u8], features: u64) -> Option<Item> {
+pub(crate) fn decode(payload: &[u8], opts: &Options, features: u64) -> Option<Item> {
     let mut d = Decoder::new(payload);
     let path = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES).ok()?;
     let kind = d.byte().ok()?;
@@ -402,14 +403,15 @@ pub(crate) fn decode(payload: &[u8], features: u64) -> Option<Item> {
         && !target.contains(&0)
         && !source.contains(&0)
         && (kind == T_LNK || target.is_empty());
+    let own = |text: &[u8]| crate::charset::from_wire(opts, text.to_vec());
     valid.then(|| Item {
-        path: path.to_vec(),
+        path: own(path),
         kind,
         mode: mode as u32,
         size: size as i64,
         mtime,
-        target: target.to_vec(),
-        source: source.to_vec(),
+        target: own(target),
+        source: own(source),
     })
 }
 
@@ -468,7 +470,7 @@ pub fn receive<R: Read>(input: &mut R, opts: &Options, features: u64, printer: &
                 return Ok(code as i32);
             }
             frame_type::LIST_ENTRY => {
-                let Some(mut item) = decode(&frame.payload, features) else {
+                let Some(mut item) = decode(&frame.payload, opts, features) else {
                     return protocol::bad("protocol error: malformed listing entry");
                 };
                 item.mode = crate::perms::apply(&opts.chmod_rules, item.mode, item.kind) & 0o7777;
@@ -528,7 +530,7 @@ mod tests {
             if features == 0 {
                 expected.source.clear();
             }
-            assert_eq!(decode(&e.bytes, features), Some(expected));
+            assert_eq!(decode(&e.bytes, &Options::default(), features), Some(expected));
         }
         for path in [&b"../x"[..], b"/x", b"a//b", b"a/./b", b"", b"a/"] {
             assert!(!path_valid(path), "{path:?}");
@@ -536,6 +538,6 @@ mod tests {
         assert!(path_valid(b".") && path_valid(b"a/b c"));
         let mut e = Encoder::new();
         e.str(b"f").byte(T_REG).var(0o644).var(1).svar(0).str(b"target");
-        assert_eq!(decode(&e.bytes, 0), None, "a target on a regular file");
+        assert_eq!(decode(&e.bytes, &Options::default(), 0), None, "a target on a regular file");
     }
 }

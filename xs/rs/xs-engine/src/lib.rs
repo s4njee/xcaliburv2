@@ -16,6 +16,7 @@ pub mod api;
 mod awake;
 mod backup;
 mod buffers;
+mod charset;
 mod ciphers;
 mod cli;
 mod complete;
@@ -68,6 +69,7 @@ mod release;
 mod remote;
 mod remote_glob;
 mod resume;
+mod rsync_options;
 mod s3;
 mod scan;
 mod select;
@@ -291,6 +293,10 @@ pub(crate) const EXTENDED_SUPPORTED: u64 = extended::ERROR_RECORDS
     | extended::FAKE_SUPER
     | extended::TRASH
     | extended::VERIFY
+    | extended::IGNORE_MISSING
+    | extended::DELETE_MISSING
+    | extended::NO_IMPLIED_DIRS
+    | extended::ICONV
     | if cfg!(target_os = "macos") { extended::MAC_ACLS } else { 0 };
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
@@ -367,6 +373,18 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     }
     if cli.options.verify.is_some() {
         wanted |= extended::VERIFY;
+    }
+    if !push && cli.options.missing_args == 1 {
+        wanted |= extended::IGNORE_MISSING;
+    }
+    if cli.options.missing_args == 2 {
+        wanted |= extended::DELETE_MISSING;
+    }
+    if cli.options.no_implied_dirs && cli.options.relative {
+        wanted |= extended::NO_IMPLIED_DIRS;
+    }
+    if cli.options.iconv.is_some() {
+        wanted |= extended::ICONV;
     }
     if cli.options.want_mac_acls {
         // The other end tells from this which sort of ACL it is sent.
@@ -634,6 +652,9 @@ fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), S
     }
     if cli.options.filters.has_gitignore() && (objects[0] || cli.options.del) {
         return Err("--gitignore does not work with a copy from s3://, or with --delete there".into());
+    }
+    if cli.iconv.is_some() {
+        return Err("--iconv does not work with an s3:// address: names there are UTF-8".into());
     }
     if cli.options.relative || cli.options.files_from_set {
         return Err("--relative and --files-from do not work with an s3:// address yet".into());
@@ -1113,6 +1134,15 @@ fn server<R: Read, W: Write + Send + 'static>(
     // Whatever the client asked for, only what was offered.
     hello.options.extended &= server_extended(server_options.local_peer, sandbox_root.is_some());
     hello.options.direct_new = hello.options.extended & extended::DIRECT_NEW != 0;
+    if let Some(charset) = hello.options.iconv.take() {
+        let charset = charset::resolve(&charset);
+        if let Err(text) = charset::check(&charset) {
+            write_message(&mut writer, msg_kind::FATAL, 4, &text)?;
+            writer.flush()?;
+            return Ok(4);
+        }
+        hello.options.iconv = Some(charset);
+    }
     if hello.options.verify.is_some() && !(hello.options.dry_run && features & feature::REMOVE_SOURCE != 0) {
         write_message(&mut writer, msg_kind::FATAL, 2, "protocol error: a check that is not one")?;
         writer.flush()?;
@@ -1748,9 +1778,9 @@ fn listing_printer(cli: &cli::Cli) -> listing::Printer {
 
 /// After a listing: `--stats` and `-v` totals, which count what was listed and nothing sent.
 fn listing_summary(cli: &cli::Cli) {
-    let text = progress::summary(cli.stats, cli.verbose, false, cli.human > 0);
+    let text = progress::summary(cli.summary_level(cli.verbose), false, cli.human > 0);
     progress::ui_write(false, text.as_bytes());
-    logfile::totals(&progress::summary(cli.stats, cli.verbose_given, false, cli.human > 0));
+    logfile::totals(&progress::summary(cli.summary_level(cli.verbose_given), false, cli.human > 0));
 }
 
 /// One server this client talks to, once it has answered the HELLO.
@@ -2096,6 +2126,10 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         (push && cli.options.age.is_some(), extended::AGE, "--newer-than and --older-than"),
         (push && cli.options.ownership.maps(), extended::ID_MAPS, "--usermap and --groupmap"),
         (cli.remote_fake_super, extended::FAKE_SUPER, "--fake-super"),
+        (!push && cli.options.missing_args == 1, extended::IGNORE_MISSING, "--ignore-missing-args"),
+        (cli.options.iconv.is_some(), extended::ICONV, "--iconv"),
+        (cli.options.missing_args == 2, extended::DELETE_MISSING, "--delete-missing-args"),
+        (cli.options.no_implied_dirs && cli.options.relative, extended::NO_IMPLIED_DIRS, "--no-implied-dirs"),
         (push && cli.options.super_user.is_some(), extended::SUPER | extended::NO_SUPER, "--super"),
     ];
     if let Some((_, _, what)) = needs.iter().find(|(wanted, bit, _)| *wanted && peer.extended & bit == 0) {
@@ -2152,6 +2186,7 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
             block,
             maps,
             run,
+            charset: cli.options.peer_iconv.clone().filter(|_| wanted & extended::ICONV != 0),
         }
         .encode();
         xs_wire::write_frame(output, config.kind, &config.payload)?;
@@ -2288,6 +2323,9 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
                 }
             }
             // A push sends what the list names.
+            if let Some((own, far)) = charset::far(&cli.options) {
+                content = charset::between(far, own, &content);
+            }
             let mut record = Vec::new();
             let mut names = Vec::new();
             crate::config::parse_names(&content, frame.payload[0] == 1, &mut names, &mut record);
@@ -2406,6 +2444,23 @@ fn peer_timeout() -> i32 {
 }
 
 pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
+    if cli.old_args && cli.paths.iter().any(|path| cli::parse_remote(path).remote) {
+        progress::stderr_line("xs: --old-args: xs gives the remote side its paths as they are; use one argument for each path");
+        return Ok(1);
+    }
+    context::with(|context| context.all_to_stderr.store(cli.all_to_stderr, std::sync::atomic::Ordering::Relaxed));
+    if let Some(when) = cli.stop_at {
+        signals::stop_at(when);
+    }
+    if let Some((own, far)) = &cli.iconv {
+        let own = charset::resolve(own);
+        if let Err(text) = charset::check(&own) {
+            eprintln!("xs: {text}");
+            return Ok(4);
+        }
+        cli.options.iconv = Some(own);
+        cli.options.peer_iconv = Some(far.clone());
+    }
     if cli.watch && !cli.watch_child {
         return watch::run(cli);
     }
@@ -2578,6 +2633,10 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         cli.fallback = Some(false);
     }
     if between_hosts {
+        if cli.iconv.is_some() {
+            eprintln!("xs: --iconv needs one side on this computer");
+            return Ok(1);
+        }
         if cli.xsh_lanes.is_some() {
             eprintln!("xs: --lanes needs one local endpoint and one xsh peer");
             return Ok(1);
@@ -2699,7 +2758,13 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     } else if !matches!(selected, PeerTransport::Local | PeerTransport::Xsh | PeerTransport::ConnectedXsh(_)) {
         DataStreams::for_client()?;
     }
-    let hello_paths: Vec<OsString> = remote_paths.iter().map(|p| OsString::from_vec(p.clone())).collect();
+    // Paths and the list go to the far side whole, in its charset.
+    let to_far = |text: &[u8]| match charset::far(&cli.options).filter(|_| !local) {
+        Some((own, far)) => charset::between(own, far, text),
+        None => text.to_vec(),
+    };
+    let hello_paths: Vec<OsString> = remote_paths.iter().map(|p| OsString::from_vec(to_far(p))).collect();
+    let files_content = if push { files_content } else { to_far(&files_content) };
 
     let advertised = client_advertised(&cli.options, cli.verbose, role);
     let mut peer = match open_peer(cli, &host, selected, role, &hello_paths, advertised, &files_content)? {
@@ -2766,18 +2831,19 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         }
     }
 
-    if cli.verbose > 0 {
+    let shows = |topic| cli.verbose >= 0 && cli.options.info.at(topic, cli.verbose) > 0;
+    if shows(rsync_options::Topic::Flist) {
         let line: &[u8] = if push { b"sending incremental file list\n" } else { b"receiving incremental file list\n" };
         progress::ui_write(false, line);
-        if cli.verbose > 1 {
-            let delta = features & feature::DELTA != 0;
-            let line = if delta {
-                "delta-transmission enabled\n"
-            } else {
-                "delta-transmission disabled for local transfer or --whole-file\n"
-            };
-            progress::ui_write(false, line.as_bytes());
-        }
+    }
+    if shows(rsync_options::Topic::DebugDeltasum) {
+        let delta = features & feature::DELTA != 0;
+        let line = if delta {
+            "delta-transmission enabled\n"
+        } else {
+            "delta-transmission disabled for local transfer or --whole-file\n"
+        };
+        progress::ui_write(false, line.as_bytes());
     }
     let mut events = output::Output::new(&cli.options, cli.verbose);
     if !push {
@@ -2829,9 +2895,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         progress::stop(finished, exit_code(&result));
     }
     if finished {
-        let text = progress::summary(cli.stats, cli.verbose, cli.options.dry_run, cli.human > 0);
+        let text = progress::summary(cli.summary_level(cli.verbose), cli.options.dry_run, cli.human > 0);
         progress::ui_write(false, text.as_bytes());
-        logfile::totals(&progress::summary(cli.stats, cli.verbose_given, cli.options.dry_run, cli.human > 0));
+        logfile::totals(&progress::summary(cli.summary_level(cli.verbose_given), cli.options.dry_run, cli.human > 0));
     }
     if matches!(result, Ok(0))
         && !progress::json()
@@ -2929,13 +2995,17 @@ pub fn main() {
     let mut cli = match parsed {
         Ok(cli) => cli,
         Err(message) => {
-            let code = if message.starts_with(cli::OPEN_FAILED) { 11 } else { 1 };
+            let code = cli::error_code(&message);
             eprintln!("xs: {}", with_suggestion(message));
             std::process::exit(code);
         }
     };
     if cli.help {
         println!("{HELP}");
+        return;
+    }
+    if let Some(text) = &cli.help_text {
+        print!("{text}");
         return;
     }
     if cli.version {
@@ -3159,6 +3229,16 @@ usage: xs [options] SRC... DEST
   -4, --ipv4; -6, --ipv6    connect over IPv4 or IPv6 only (ssh)
       --port=PORT           the port of the remote ssh server
       --contimeout=SECONDS  give up connecting over ssh after this long
+      --stop-after=MINUTES  stop the copy after so long, as Ctrl-C does (exit 30); the same
+                            command goes on from there
+      --stop-at=TIME        stop it at a time of day (23:30) or a date (2026-12-31T23:59)
+      --ignore-missing-args  go on without a source that is not there, rather than fail;
+                            --delete-missing-args also deletes it at the destination
+      --no-implied-dirs     with -R, leave the folders on the way to a source as they are at
+                            the destination, or make them with default attributes
+      --iconv=LOCAL,REMOTE  convert file names between two charsets, such as utf-8,latin1
+      --info=NAME[N],...    choose what is said; --info=help lists the names
+      --stderr=MODE         errors or all: write everything to standard error
       --newer-than=WHEN     copy only files changed since WHEN: an age (90min, 12h, 7d, 2w,
                             6mo, 1y) or a date (2026-12-01)
       --older-than=WHEN     copy only files last changed before WHEN
@@ -3286,6 +3366,14 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(Some('6'), "ipv6", "connect over IPv6 only (ssh)"),
     x_docs::Opt::value(None, "port", "PORT", "the port of the remote ssh server"),
     x_docs::Opt::value(None, "contimeout", "SECONDS", "give up connecting over ssh after this long"),
+    x_docs::Opt::value(None, "stop-after", "MINUTES", "stop the copy after so long, as Ctrl-C does (exit 30); the same command goes on from there"),
+    x_docs::Opt::value(None, "stop-at", "TIME", "stop the copy at a time of day such as 23:30, or a date such as 2026-12-31T23:59"),
+    x_docs::Opt::flag(None, "ignore-missing-args", "go on without a source that is not there, rather than fail"),
+    x_docs::Opt::flag(None, "delete-missing-args", "as --ignore-missing-args, and delete it at the destination"),
+    x_docs::Opt::flag(None, "no-implied-dirs", "with -R, leave the folders on the way to a source as they are at the destination"),
+    x_docs::Opt::value(None, "iconv", "LOCAL,REMOTE", "convert file names between two charsets, such as utf-8,latin1"),
+    x_docs::Opt::value(None, "info", "NAME[N],...", "choose what is said; `help` lists the names"),
+    x_docs::Opt::value(None, "stderr", "MODE", "errors, or all to write everything to standard error"),
     x_docs::Opt::value(None, "newer-than", "WHEN", "copy only files changed since WHEN: an age such as 7d, or a date"),
     x_docs::Opt::value(None, "older-than", "WHEN", "copy only files last changed before WHEN"),
     x_docs::Opt { optional: true, ..x_docs::Opt::value(None, "snapshot-dest", "NAME", "after a copy without errors, take a snapshot of the ZFS dataset that received it, called NAME and the time") },

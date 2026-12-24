@@ -25,6 +25,11 @@ _xs() {
 '*--checksum-choice=[xxh128, xxh3 or auto, which all mean what xs uses]:NAME:_default' \
 '*--port=[the port of the remote ssh server]:PORT:_default' \
 '*--contimeout=[give up connecting over ssh after this long]:SECONDS:_default' \
+'*--stop-after=[stop the copy after so long, as Ctrl-C does (exit 30); the same command goes on from there]:MINUTES:_default' \
+'*--stop-at=[stop the copy at a time of day such as 23\:30, or a date such as 2026-12-31T23\:59]:TIME:_default' \
+'*--iconv=[convert file names between two charsets, such as utf-8,latin1]:LOCAL,REMOTE:_default' \
+'*--info=[choose what is said; \`help\` lists the names]:NAME[N],...:_default' \
+'*--stderr=[errors, or all to write everything to standard error]:MODE:_default' \
 '*--newer-than=[copy only files changed since WHEN\: an age such as 7d, or a date]:WHEN:_default' \
 '*--older-than=[copy only files last changed before WHEN]:WHEN:_default' \
 '*--snapshot-dest=[after a copy without errors, take a snapshot of the ZFS dataset that received it, called NAME and the time]::NAME:_default' \
@@ -85,6 +90,9 @@ _xs() {
 '--ipv4[connect over IPv4 only (ssh)]' \
 '-6[connect over IPv6 only (ssh)]' \
 '--ipv6[connect over IPv6 only (ssh)]' \
+'--ignore-missing-args[go on without a source that is not there, rather than fail]' \
+'--delete-missing-args[as --ignore-missing-args, and delete it at the destination]' \
+'--no-implied-dirs[with -R, leave the folders on the way to a source as they are at the destination]' \
 '--notify[say on the desktop when the run has ended, or run COMMAND]' \
 '--allow-sleep[let this computer sleep during a long copy]' \
 '--remote-sudo[run the other end as root, where sudo needs no password for it]' \

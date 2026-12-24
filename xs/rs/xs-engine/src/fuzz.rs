@@ -273,7 +273,7 @@ pub fn payload(input: &[u8]) {
             }
         }
         3 => {
-            if let Some(item) = crate::listing::decode(bytes, features) {
+            if let Some(item) = crate::listing::decode(bytes, &Options::default(), features) {
                 assert!(crate::listing::path_valid(&item.path) && (T_REG..=T_BLK).contains(&item.kind));
             }
         }
