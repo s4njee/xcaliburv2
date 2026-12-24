@@ -12,6 +12,8 @@ pub(super) struct PlatformStats {
     pub has_iowait: bool,
     pub memory: MemoryStats,
     pub frequency: Option<u64>,
+    /// The clock is what the maker says, not what was measured.
+    pub nominal: bool,
     pub temperature: Option<f64>,
     pub sensor_status: String,
     pub battery: Option<(u64, String)>,
@@ -127,7 +129,7 @@ impl Resources {
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let raw = PlatformStats::default();
         snapshot.system.frequency_mhz = raw.frequency;
-        snapshot.system.frequency_nominal = cfg!(target_os = "macos");
+        snapshot.system.frequency_nominal = raw.nominal;
         snapshot.system.temperature_c = raw.temperature;
         snapshot.system.sensor_status = raw.sensor_status;
         snapshot.system.battery = raw.battery;

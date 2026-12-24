@@ -625,7 +625,12 @@ pub(super) fn resource_stats() -> super::resources::PlatformStats {
         }
         .into()
     });
+    // Only Intel Macs have this, and it never changes.
     stats.frequency = sysctl_u64(c"hw.cpufrequency").map(|hz| hz / 1_000_000);
+    stats.nominal = stats.frequency.is_some();
+    if stats.frequency.is_none() {
+        stats.frequency = super::macos_clock::clock();
+    }
     stats.temperature = super::macos_sensors::temperature();
     stats.sensor_status = if stats.temperature.is_some() {
         "SMC / IOHID CPU sensor"
@@ -747,7 +752,12 @@ fn battery() -> Option<(u64, String)> {
                 if charging {
                     "Charging"
                 } else if on_ac {
-                    "Full / AC"
+                    if percentages.iter().all(|percent| *percent >= 100) {
+                        "Full / AC"
+                    } else {
+                        // Held below full to spare the battery, or a weak charger.
+                        "On AC"
+                    }
                 } else {
                     "Discharging"
                 }

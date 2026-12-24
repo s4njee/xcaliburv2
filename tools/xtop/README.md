@@ -260,7 +260,7 @@ The background sampler owns collection and timestamped histories, and publishes 
 | Metric | Source and meaning |
 | --- | --- |
 | System/core CPU | sysinfo 0.37.2; native user/system/idle splits use Linux `/proc/stat` or macOS `host_processor_info`. Linux iowait is separate; macOS leaves it unavailable. Needs separated samples |
-| CPU sensors and battery | Linux cpufreq/cpuinfo current frequency, CPU hwmon temperature, power_supply battery. macOS nominal `hw.cpufrequency` where exposed, read-only SMC/optional IOHID CPU temperature and IOPowerSources battery. Apple Silicon live frequency remains unimplemented |
+| CPU sensors and battery | Linux cpufreq/cpuinfo current frequency, CPU hwmon temperature, power_supply battery. macOS: on Intel the nominal `hw.cpufrequency`; on Apple silicon the mean clock of the performance cores while they work, from IOReport. The temperature is the hottest core's, from SMC or IOHID; the battery is IOPowerSources' |
 | Process list | macOS: libproc directly (`proc_listallpids`, `PROC_PIDTBSDINFO`, `PROC_PIDTASKINFO` for threads); path and arguments are read once per process identity. Protected macOS processes retain name/owner/parent via `PROC_PIDT_SHORTBSDINFO` and a kernel unique ID when full BSD metadata is denied. Linux: sysinfo without per-thread tasks, thread counts from `/proc/PID/stat` |
 | Process CPU | macOS `proc_pid_rusage`, user + system Mach ticks converted through `mach_timebase_info`, divided by actual monotonic elapsed time; 100% equals one core and values can exceed 100% |
 | Process RSS | macOS `proc_pid_rusage` resident bytes; this is RSS, not Activity Monitor physical footprint |
@@ -307,6 +307,20 @@ A container shows few processes and no GPU, temperature or battery, so those rea
 
 `scripts/smoke-terminals.sh` uses xtop in tmux, and in a shell over ssh if given one: start, `Ctrl+Z`, `fg`, help, resize and quit at 80 × 24 and 120 × 40, in full colour, in 256 colours with ASCII and no mouse, and without colour. It also closes the connection under a running xtop. A key pressed at the very moment of a resize can wait for the next key; that is crossterm's.
 
+### Which readings were checked
+
+Checked means that the reading followed a load that was put on, or agreed with another source.
+
+| Reading | Checked on | Not checked |
+| --- | --- | --- |
+| CPU, memory, drives, network, processes | Apple silicon, Intel Mac, Linux on AMD | |
+| CPU clock | M1 Max against counted cycles; Linux on AMD | other Apple chips; an Intel Mac only has a nominal clock |
+| CPU temperature | M1 Max: 95 to 105 °C with every core busy; Linux on AMD | other Apple chips, Intel Macs (none was readable) |
+| Battery | M1 Max on its charger, held at 80% | charging and running down, Linux |
+| GPU use | M1 Max and an AMD card on a Mac under a Metal load; AMD on Linux | NVIDIA and Intel on Linux: only made-up readings |
+| GPU memory | M1 Max and AMD: shown | how exact it is |
+| Drives screen: busy, wait, users, files | one drive in a Linux container | a machine with ZFS, encrypted or many drives |
+
 ### What it costs
 
 `scripts/bench.py` runs xtop and btop side by side at 120 × 40 with a sample every second, and measures how long a key takes to show with 5,000 made-up processes:
@@ -317,6 +331,8 @@ A container shows few processes and no GPU, temperature or battery, so those rea
 | Mac: memory | 28 MiB | 18 MiB |
 | Container, 5 processes: CPU | 0.9% of one core | 0.5% |
 | Container: memory | 7 MiB | 6 MiB |
+
+In 30 minutes on that Mac xtop's memory did not grow: 32 MiB in the first ten minutes and 30 MiB in the last.
 
 Key to redraw, p95: 25 to 45 ms on the Mac; 34 to 74 ms in the container, and 134 ms for switching the tree. Both ran on a Mac that was very busy with other work (a load of 245 on 10 cores), so a quiet machine should do better. On the Mac a sample's time goes to reading the processes, 12 ms at the median, and to the temperature sensors, which are read every three seconds because asking all of them takes 50 ms or more.
 
@@ -335,7 +351,7 @@ cargo run --locked --example sample_live -- 24
 ./target/gpu-workload
 ```
 
-During that development run, collection took roughly 22–41 ms with about 1,050 processes and 850 readable native queries. This is a measurement on a busy Mac, not an idle overhead guarantee; performance targets and a 30-minute soak remain M5 work.
+During that development run, collection took roughly 22–41 ms with about 1,050 processes and 850 readable native queries. This is a measurement on a busy Mac, not an idle overhead guarantee; a 30-minute run came later, see [What it costs](#what-it-costs).
 
 Tier 1 was verified on November 9, 2026 using `hackintosh.local`: Intel MacPro7,1, 32 logical CPUs, 64 GiB RAM, an AMD Navi14 accelerator, macOS 26.6.2, and Rust 1.99.1. Twenty release samples measured **4–5 ms collection after warm-up** (18 ms first sample), with 677 processes and 406 readable native counters. Before the protected-process fix, only 405 processes appeared and collection took 3–4 ms. The older 22–41 ms measurement above used a different, busier Mac and is not a matched speedup comparison.
 
@@ -356,7 +372,7 @@ Tier 2 verification on November 9, 2026 passed **72 tests on Linux and 72 on Int
 
 Live Linux collection found about 1,170 processes, 18 physical block devices, 62 interfaces and ten readable AMD DRM clients; six release samples took 37–38 ms warm (98 ms first sample). The Intel Mac's six samples took 5 ms warm (39 ms first sample), with five physical devices and 13 interfaces. A 20-interval idle UI run on that Mac averaged **0.66% of one core**, with a 2.1% peak; mount refresh and startup/discovery cost more than ordinary samples. These short runs do not replace the deferred soak test. Logs and cell-buffer exports are under ignored `target/tier2/`.
 
-Remaining platform work: Apple Silicon **live CPU frequency** is unimplemented. SMC/IOHID temperature, batteries, NVIDIA/NVML and Intel PMUs need checks on appropriate hardware; the current Intel Mac exposes nominal frequency but no readable CPU temperature. NVML's compiled C fixture validates ABI/units and PCI identity, not real NVIDIA hardware. macOS GPU collection still uses the first readable accelerator, while Linux enumerates all devices. Sources: [Linux DRM accounting](https://www.kernel.org/doc/html/latest/gpu/drm-usage-stats.html), [NVML queries](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html), [Apple VM statistics](https://developer.apple.com/documentation/kernel/1502863-host_statistics64), and the [IOHID ABI used by Chromium](https://chromium.googlesource.com/chromium/src/+/112.0.5615.165/components/power_metrics/m1_sensors_mac.mm).
+Remaining platform work: batteries, NVIDIA/NVML and Intel PMUs need checks on appropriate hardware; the current Intel Mac exposes nominal frequency but no readable CPU temperature. NVML's compiled C fixture validates ABI/units and PCI identity, not real NVIDIA hardware. macOS GPU collection still uses the first readable accelerator, while Linux enumerates all devices. Sources: [Linux DRM accounting](https://www.kernel.org/doc/html/latest/gpu/drm-usage-stats.html), [NVML queries](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html), [Apple VM statistics](https://developer.apple.com/documentation/kernel/1502863-host_statistics64), and the [IOHID ABI used by Chromium](https://chromium.googlesource.com/chromium/src/+/112.0.5615.165/components/power_metrics/m1_sensors_mac.mm).
 
 Theme checks render all 18 bundled palettes across four layouts in RGB, indexed, and monochrome modes. They verify YAML inheritance, token validation, CLI precedence, custom selection styles, and switching without losing process state. A PTY test checks `t`/`T` redraws and terminal cleanup. The HoloCSS importer also supports `--check` for reproducible extraction.
 

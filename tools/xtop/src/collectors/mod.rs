@@ -13,6 +13,8 @@ mod linux_users;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "macos")]
+mod macos_clock;
+#[cfg(target_os = "macos")]
 mod macos_sensors;
 #[cfg(target_os = "macos")]
 mod macos_system;
