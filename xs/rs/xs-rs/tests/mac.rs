@@ -31,7 +31,9 @@ fn age(path: &Path) {
 
 /// The ACL entries of `path`, as `ls` shows them.
 fn acl(path: &Path) -> Vec<String> {
-    run("/bin/ls", &["-lde"], path).lines().skip(1).map(|line| line.trim().to_string()).collect()
+    // On a busy Mac ls may fail to look up a name, and then gives nobody's identifier.
+    let named = |line: &str| line.trim().replace("FFFFEEEE-DDDD-CCCC-BBBB-AAAAFFFFFFFE", "user:nobody");
+    run("/bin/ls", &["-lde"], path).lines().skip(1).map(named).collect()
 }
 
 fn source(root: &Path) {
