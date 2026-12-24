@@ -1,9 +1,10 @@
 //! Release archive input selection and normalized tar metadata.
 use clap::builder::TypedValueParser as _;
 use filetime::FileTime;
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -71,12 +72,55 @@ pub(crate) struct Names {
     /// Add SRC under the name DST. Repeat for more inputs. The last = separates the two.
     #[arg(long = "as", value_name = "SRC=DST", value_parser = clap::builder::OsStringValueParser::new().try_map(renamed), conflicts_with = "git")]
     pub stored_as: Vec<Renamed>,
+    /// Also add the names in this file, one on each line. Use - to read them from standard input.
+    #[arg(long, value_name = "FILE", conflicts_with = "git")]
+    pub files_from: Option<PathBuf>,
+    /// The names in --files-from end with a NUL byte instead of a line break.
+    #[arg(short = '0', long, requires = "files_from")]
+    pub null: bool,
+    /// Add folders without what is in them.
+    #[arg(long, conflicts_with = "git")]
+    pub no_recursion: bool,
     /// Store absolute inputs under their whole path, without the leading /.
     #[arg(long)]
     pub absolute_names: bool,
     /// Prepend this relative path to member names.
     #[arg(long, value_name = "PATH")]
     pub prefix: Option<PathBuf>,
+}
+
+impl Names {
+    /// The inputs that `--files-from` lists.
+    pub(crate) fn listed(&self) -> Result<Vec<PathBuf>> {
+        let Some(file) = &self.files_from else {
+            return Ok(Vec::new());
+        };
+        let mut text = Vec::new();
+        if file == Path::new("-") {
+            std::io::stdin()
+                .lock()
+                .read_to_end(&mut text)
+                .map_err(|error| Error::from(error).context("reading names from standard input"))?;
+        } else {
+            text = std::fs::read(file)
+                .map_err(|error| Error::io(error, "reading names from", file))?;
+        }
+        let end = if self.null { 0 } else { b'\n' };
+        if !self.null && text.contains(&0) {
+            return Err(Error::invalid_request(
+                "the names in --files-from end with NUL bytes; add --null",
+            ));
+        }
+        let names: Vec<_> = text
+            .split(|&byte| byte == end)
+            .filter(|name| !name.is_empty())
+            .map(|name| PathBuf::from(OsStr::from_bytes(name)))
+            .collect();
+        if names.is_empty() {
+            crate::warnings::tip("--files-from lists no names");
+        }
+        Ok(names)
+    }
 }
 
 /// One `--as SRC=DST`.
@@ -182,12 +226,18 @@ pub(crate) fn roots(paths: &[PathBuf], names: &Names) -> Result<Vec<(PathBuf, Pa
     Ok(roots)
 }
 
-/// Refuse inputs whose files would take each other's place when the archive is extracted.
-pub(crate) fn check_collisions(sources: &[Source]) -> Result<()> {
+/// Refuse inputs whose files would take each other's place when the archive is extracted, and take
+/// out what is there twice, such as a file that is named beside its folder.
+pub(crate) fn check_collisions(sources: &mut Vec<Source>) -> Result<()> {
     let mut seen = HashMap::with_capacity(sources.len());
-    for source in sources {
-        let Some(first) = seen.insert(clean(&source.entry.path), source) else {
-            continue;
+    let mut again = HashSet::new();
+    for (at, source) in sources.iter().enumerate() {
+        let first = match seen.entry(clean(&source.entry.path)) {
+            Entry::Vacant(place) => {
+                place.insert(source);
+                continue;
+            }
+            Entry::Occupied(first) => *first.get(),
         };
         let same = |a: &Source, b: &Source| {
             (a.metadata.dev(), a.metadata.ino()) == (b.metadata.dev(), b.metadata.ino())
@@ -196,6 +246,12 @@ pub(crate) fn check_collisions(sources: &[Source]) -> Result<()> {
         if !directories && !same(first, source) {
             return Err(collision(&first.disk, &source.disk, &source.entry.path));
         }
+        again.insert(at);
+    }
+    drop(seen);
+    if !again.is_empty() {
+        let mut at = 0..;
+        sources.retain(|_| !again.contains(&at.next().expect("endless")));
     }
     Ok(())
 }

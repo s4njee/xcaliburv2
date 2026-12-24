@@ -276,7 +276,7 @@ enum Action {
         /// Archive to write. Use - for stdout.
         archive: PathBuf,
         /// Files or directories to add to the archive.
-        #[arg(required_unless_present_any = ["git", "stored_as"])]
+        #[arg(required_unless_present_any = ["git", "stored_as", "files_from"])]
         paths: Vec<PathBuf>,
         /// Choose a format instead of inferring it from the archive suffix.
         #[arg(

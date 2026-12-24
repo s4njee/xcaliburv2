@@ -130,6 +130,11 @@ fn a_tree_comes_back_as_it_was() {
         }
         fs::remove_dir_all(root.join("one")).unwrap();
     }
+    // A hole counts as read, so that the total is reached.
+    let said = xc(root, &["create", "c.tar", "tree", "--progress=json"]);
+    let done: serde_json::Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+    assert_eq!(done["input_bytes"], HOLE + 3 + 4 + 9);
+    assert_eq!(done["entries"], 3);
     // The same archive each time.
     xc(root, &["create", "b.tar", "tree"]);
     assert_eq!(

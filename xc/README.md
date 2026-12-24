@@ -335,6 +335,14 @@ stays out of it. On Linux it also stores ACLs. `xc extract` puts them back, ACLs
 `--no-xattrs` leaves attributes and ACLs out, in either command. A `--reproducible` archive has none of
 them, and one time for all files. ZIP and 7z don't store them.
 
+`--files-from` reads the names from a file, or with `-` from standard input: one on each line, or with
+`-0` separated by NUL bytes, as `find -print0` and `git ls-files -z` write them. `--no-recursion` adds
+folders without what is in them, so the archive holds exactly what the list says:
+
+```sh
+find project -newer last-backup -print0 | xc create new.tar.zst --files-from - -0 --no-recursion
+```
+
 See [Backing up with xc](docs/backups.md) for dated archives, verification, scheduling, and restore drills.
 See [Reproducible release archives](docs/release-archives.md) for tracked files and release prefixes,
 and [Send and inspect archives across hosts](docs/remote-archives-xc.md) for SSH streams and HTTPS ranges.

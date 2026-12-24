@@ -558,6 +558,7 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
         request.sources =
             crate::release::tracked(&request.sources, options.names.directory.as_deref())?;
     }
+    request.sources.extend(options.names.listed()?);
     let roots = crate::release::roots(&request.sources, &options.names)?;
     request.sources = roots.iter().map(|(disk, _)| disk.clone()).collect();
     if options.split_size.is_some()
@@ -840,7 +841,11 @@ fn run_create(
         roots,
         &avoid,
         WalkSettings {
-            depth_limit: usize::MAX,
+            depth_limit: if options.names.no_recursion {
+                0
+            } else {
+                usize::MAX
+            },
             report_output: true,
             archive_inode: (!named)
                 .then(|| xc_core::file_identity(io::stdout().as_fd()))
@@ -858,6 +863,8 @@ fn run_create(
                     .is_some_and(|output| crate::shards::own_output(member.disk, output, format));
             let finder_metadata = format == Format::Zip
                 && !options.keep_mac_metadata
+                // A list says exactly what goes in.
+                && (member.depth > 0 || options.names.files_from.is_none())
                 && member.path.file_name() == Some(OsStr::new(".DS_Store"));
             let why = if own_shard {
                 Some("excluded as an output shard".to_owned())
@@ -883,7 +890,7 @@ fn run_create(
     leave_out.report();
     let mut sources = sources?;
     crate::warnings::check()?;
-    crate::release::check_collisions(&sources)?;
+    crate::release::check_collisions(&mut sources)?;
     if let Some(epoch) = epoch {
         crate::release::normalize(&mut sources, epoch);
     }

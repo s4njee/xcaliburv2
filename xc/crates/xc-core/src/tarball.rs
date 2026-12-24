@@ -546,9 +546,8 @@ pub fn create_streaming<S: Borrow<Source>>(
             .map(|recorder| member_hashing.start(size, recorder.options))
             .transpose()?;
         if let Some((mut file, opened)) = file.take() {
-            let is_sparse = sparse.is_some();
+            progress.file(&entry.path, Some(size));
             let failure = if let Some((sparse, prefix)) = sparse.zip(prefix) {
-                progress.phase(crate::progress::Phase::WritingSparseMember);
                 let stored = header
                     .entry_size()?
                     .checked_add(if header.entry_type() == EntryType::GNUSparse {
@@ -558,10 +557,13 @@ pub fn create_streaming<S: Borrow<Source>>(
                     })
                     .context("sparse archive size overflow")?;
                 let mut extents = sparse.read_from(&mut file, member_tap.as_mut());
-                let data = prefix.as_slice().chain(&mut extents);
+                let holes = size.saturating_sub(stored.saturating_sub(prefix.len() as u64));
+                let data = prefix.as_slice().chain(progress.reader(&mut extents));
                 let failure = append_source(&mut archive, &header, data, stored, recover)?;
                 if failure.is_none() {
                     extents.finish()?;
+                    // They count as read, so that the total is reached.
+                    progress.add_input(holes);
                 }
                 match failure {
                     Some(SourceFailure::Read { error, offset, .. })
@@ -580,7 +582,6 @@ pub fn create_streaming<S: Borrow<Source>>(
                     outcome => outcome,
                 }
             } else {
-                progress.file(&entry.path, Some(size));
                 let reader = progress.reader(&mut file);
                 if let Some(tap) = member_tap.as_mut() {
                     let chunk_size = tap.preferred_buffer();
@@ -614,8 +615,7 @@ pub fn create_streaming<S: Borrow<Source>>(
                     report_source_failure(&mut read_failure, source, failure)?;
                     source_intact = false;
                 }
-                None if !is_sparse => progress.file_done(),
-                None => {}
+                None => progress.file_done(),
             }
         } else if let Some(data) = gnu_dumpdir {
             archive.append(&header, data.as_slice())?;

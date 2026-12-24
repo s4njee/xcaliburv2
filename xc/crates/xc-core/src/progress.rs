@@ -162,8 +162,6 @@ pub enum Phase {
     FinishingCompression,
     /// Writing indexes, headers or trailers after the last entry.
     FinalizingArchive,
-    /// Writing a sparse member's data after its map.
-    WritingSparseMember,
     /// Extracting input members to a temporary directory before encoding them.
     StagingConversion,
     /// Copying inputs to a staging directory for RARLAB's `rar`.
@@ -190,7 +188,6 @@ impl Phase {
             Self::Compressing => "Compressing",
             Self::FinishingCompression => "Finishing compression",
             Self::FinalizingArchive => "Finalizing archive",
-            Self::WritingSparseMember => "Writing sparse member",
             Self::StagingConversion => "Extracting files for conversion",
             Self::StagingForRar => "Staging inputs for rar",
             Self::CompressingWithRar => "Compressing with rar",
@@ -344,7 +341,7 @@ impl Progress {
         });
     }
 
-    fn add_input(&self, bytes: u64) {
+    pub(crate) fn add_input(&self, bytes: u64) {
         if bytes != 0 {
             self.with(|s| {
                 s.input.fetch_add(bytes, Ordering::Relaxed);

@@ -92,6 +92,7 @@ mac\t''
 portable\t''"
 complete -c xc -n "__fish_xc_using_subcommand create" -s C -l directory -d 'Resolve the inputs from this directory. The archive\'s own path is not affected' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l as -d 'Add SRC under the name DST. Repeat for more inputs. The last = separates the two' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -l files-from -d 'Also add the names in this file, one on each line. Use - to read them from standard input' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l prefix -d 'Prepend this relative path to member names' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
@@ -132,6 +133,8 @@ complete -c xc -n "__fish_xc_using_subcommand create" -l keep-mac-metadata -d 'I
 complete -c xc -n "__fish_xc_using_subcommand create" -l print-size-hint -d 'Print the exact encoded byte count for the receiver of a pipe'
 complete -c xc -n "__fish_xc_using_subcommand create" -l reproducible -d 'Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS'
 complete -c xc -n "__fish_xc_using_subcommand create" -l no-xattrs -d 'Leave extended attributes and ACLs out of a tar'
+complete -c xc -n "__fish_xc_using_subcommand create" -s 0 -l null -d 'The names in --files-from end with a NUL byte instead of a line break'
+complete -c xc -n "__fish_xc_using_subcommand create" -l no-recursion -d 'Add folders without what is in them'
 complete -c xc -n "__fish_xc_using_subcommand create" -l absolute-names -d 'Store absolute inputs under their whole path, without the leading /'
 complete -c xc -n "__fish_xc_using_subcommand create" -l exclude-vcs -d 'Leave out the files and folders of version control systems, such as .git'
 complete -c xc -n "__fish_xc_using_subcommand create" -l gitignore -d 'Leave out what the .gitignore files in and above the inputs say'
@@ -169,6 +172,7 @@ mac\t''
 portable\t''"
 complete -c xc -n "__fish_xc_using_subcommand c" -s C -l directory -d 'Resolve the inputs from this directory. The archive\'s own path is not affected' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l as -d 'Add SRC under the name DST. Repeat for more inputs. The last = separates the two' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -l files-from -d 'Also add the names in this file, one on each line. Use - to read them from standard input' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l prefix -d 'Prepend this relative path to member names' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
@@ -209,6 +213,8 @@ complete -c xc -n "__fish_xc_using_subcommand c" -l keep-mac-metadata -d 'Includ
 complete -c xc -n "__fish_xc_using_subcommand c" -l print-size-hint -d 'Print the exact encoded byte count for the receiver of a pipe'
 complete -c xc -n "__fish_xc_using_subcommand c" -l reproducible -d 'Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS'
 complete -c xc -n "__fish_xc_using_subcommand c" -l no-xattrs -d 'Leave extended attributes and ACLs out of a tar'
+complete -c xc -n "__fish_xc_using_subcommand c" -s 0 -l null -d 'The names in --files-from end with a NUL byte instead of a line break'
+complete -c xc -n "__fish_xc_using_subcommand c" -l no-recursion -d 'Add folders without what is in them'
 complete -c xc -n "__fish_xc_using_subcommand c" -l absolute-names -d 'Store absolute inputs under their whole path, without the leading /'
 complete -c xc -n "__fish_xc_using_subcommand c" -l exclude-vcs -d 'Leave out the files and folders of version control systems, such as .git'
 complete -c xc -n "__fish_xc_using_subcommand c" -l gitignore -d 'Leave out what the .gitignore files in and above the inputs say'

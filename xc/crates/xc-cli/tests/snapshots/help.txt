@@ -165,6 +165,9 @@ Options:
       --no-xattrs               Leave extended attributes and ACLs out of a tar
   -C, --directory <DIR>         Resolve the inputs from this directory. The archive's own path is not affected
       --as <SRC=DST>            Add SRC under the name DST. Repeat for more inputs. The last = separates the two
+      --files-from <FILE>       Also add the names in this file, one on each line. Use - to read them from standard input
+  -0, --null                    The names in --files-from end with a NUL byte instead of a line break
+      --no-recursion            Add folders without what is in them
       --absolute-names          Store absolute inputs under their whole path, without the leading /
       --prefix <PATH>           Prepend this relative path to member names
       --exclude <PATTERN>       Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
@@ -333,6 +336,15 @@ Options:
 
       --as <SRC=DST>
           Add SRC under the name DST. Repeat for more inputs. The last = separates the two
+
+      --files-from <FILE>
+          Also add the names in this file, one on each line. Use - to read them from standard input
+
+  -0, --null
+          The names in --files-from end with a NUL byte instead of a line break
+
+      --no-recursion
+          Add folders without what is in them
 
       --absolute-names
           Store absolute inputs under their whole path, without the leading /

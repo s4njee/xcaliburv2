@@ -81,6 +81,9 @@ New options for `xc create`:
   same form, counts without an option; `--no-xcignore` turns that off. A note says how much was
   left out and why, and `-vv` names each one.
 
+- `--files-from FILE` adds the names in a list, or from standard input with `-`; `-0` for names that end
+  with NUL bytes. `--no-recursion` adds folders without what is in them.
+- A file that is named twice, or beside its folder, is stored once.
 - `--dry-run` shows what would go into the archive, without writing anything.
 
 New elsewhere:

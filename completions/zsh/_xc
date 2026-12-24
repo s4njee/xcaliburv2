@@ -70,6 +70,7 @@ rar\:""))' \
 '-C+[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
 '--directory=[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
 '(--git)*--as=[Add SRC under the name DST. Repeat for more inputs. The last = separates the two]:SRC=DST:_default' \
+'(--git)--files-from=[Also add the names in this file, one on each line. Use - to read them from standard input]:FILE:_files' \
 '--prefix=[Prepend this relative path to member names]:PATH:_files' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
@@ -111,6 +112,9 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
 '--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
 '--no-xattrs[Leave extended attributes and ACLs out of a tar]' \
+'-0[The names in --files-from end with a NUL byte instead of a line break]' \
+'--null[The names in --files-from end with a NUL byte instead of a line break]' \
+'(--git)--no-recursion[Add folders without what is in them]' \
 '--absolute-names[Store absolute inputs under their whole path, without the leading /]' \
 '--exclude-vcs[Leave out the files and folders of version control systems, such as .git]' \
 '(--git)--gitignore[Leave out what the .gitignore files in and above the inputs say]' \
@@ -162,6 +166,7 @@ rar\:""))' \
 '-C+[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
 '--directory=[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
 '(--git)*--as=[Add SRC under the name DST. Repeat for more inputs. The last = separates the two]:SRC=DST:_default' \
+'(--git)--files-from=[Also add the names in this file, one on each line. Use - to read them from standard input]:FILE:_files' \
 '--prefix=[Prepend this relative path to member names]:PATH:_files' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
@@ -203,6 +208,9 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
 '--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
 '--no-xattrs[Leave extended attributes and ACLs out of a tar]' \
+'-0[The names in --files-from end with a NUL byte instead of a line break]' \
+'--null[The names in --files-from end with a NUL byte instead of a line break]' \
+'(--git)--no-recursion[Add folders without what is in them]' \
 '--absolute-names[Store absolute inputs under their whole path, without the leading /]' \
 '--exclude-vcs[Leave out the files and folders of version control systems, such as .git]' \
 '(--git)--gitignore[Leave out what the .gitignore files in and above the inputs say]' \
