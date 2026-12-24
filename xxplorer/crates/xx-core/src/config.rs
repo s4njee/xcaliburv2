@@ -65,6 +65,7 @@
 //! [general]                    # settings backlog S10
 //! startup = "session"          # session (reopen the last windows), home, or a folder's path
 //! startup_split = false        # begin new windows in split view
+//! menu_bar_item = false        # on a Mac: jobs, free space and recent folders in the menu bar (MAC-H10)
 //! new_window_size = "last"     # last (that of the window used last) or default (S13)
 //! title_full_path = false      # the window's title is the folder's whole path (S11)
 //! location_editable = false    # the location bar is always a field, not breadcrumbs (S11)
@@ -529,6 +530,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("general", "startup"),
             ("general", "startup_split"),
+            ("general", "menu_bar_item"),
             ("general", "external_open"),
             ("general", "tab_bar"),
             ("general", "terminal_app"),
@@ -1142,6 +1144,8 @@ token_enum!(
 pub struct GeneralPrefs {
     pub startup: Startup,
     pub startup_split: bool,
+    /// An item in the Mac's menu bar with jobs, free space and recent folders (MAC-H10).
+    pub menu_bar_item: bool,
     pub natural_sort: bool,
     pub case_sensitive: bool,
     /// Folders first for folders without view settings of their own.
@@ -1267,6 +1271,7 @@ impl Default for GeneralPrefs {
         Self {
             startup: Startup::Session,
             startup_split: false,
+            menu_bar_item: false,
             natural_sort: true,
             case_sensitive: false,
             folders_first: true,
@@ -1356,9 +1361,10 @@ impl GeneralPrefs {
     }
 
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 41] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 42] {
         [
             ("general", "startup_split", &mut self.startup_split),
+            ("general", "menu_bar_item", &mut self.menu_bar_item),
             ("files", "natural_sort", &mut self.natural_sort),
             ("files", "case_sensitive", &mut self.case_sensitive),
             ("files", "folders_first", &mut self.folders_first),

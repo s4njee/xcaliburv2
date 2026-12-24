@@ -25,6 +25,8 @@ pub mod mac_frame;
 pub mod mac_icons;
 #[cfg(target_os = "macos")]
 mod mac_services;
+#[cfg(target_os = "macos")]
+mod menu_bar_item;
 mod menu_choices;
 pub mod menubar;
 pub mod motion;
@@ -332,7 +334,10 @@ pub fn init(cx: &mut App) {
     preview_width::init(cx);
     send_to::init(cx);
     #[cfg(target_os = "macos")]
-    mac_services::init(cx);
+    {
+        mac_services::init(cx);
+        menu_bar_item::init(cx);
+    }
     recents::quick(cx);
     shell::service_menus::init(cx);
     let style = std::env::var("XXPLORER_ICONS")

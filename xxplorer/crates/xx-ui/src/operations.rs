@@ -133,6 +133,8 @@ pub(crate) fn sync_system(cx: &mut App) {
             this.system.downloads = downloads;
             this.system.sync(&this.jobs);
         });
+        #[cfg(target_os = "macos")]
+        crate::menu_bar_item::refresh(cx);
     }
 }
 
@@ -142,6 +144,43 @@ pub(crate) fn undo_from_notice(undo: crate::notices::Undo, cx: &mut App) {
     if let Some(ui) = view(cx) {
         ui.update(cx, |ui, cx| ui.undo_noticed(undo, cx));
     }
+}
+
+/// What each running job does and how far it is, and how far all are, for the Mac's menu bar
+/// (MAC-H10). Downloads count as one.
+#[cfg(target_os = "macos")]
+pub(crate) fn menu_bar_jobs(cx: &App) -> (Vec<(String, Option<f64>)>, Option<f64>) {
+    let Some(ui) = view(cx) else {
+        return Default::default();
+    };
+    let ui = ui.read(cx);
+    let mut jobs: Vec<_> = (ui.jobs.values())
+        .filter_map(|card| {
+            let State::Running {
+                progress, paused, ..
+            } = &card.state
+            else {
+                return None;
+            };
+            let mut text = card.operation.running().to_owned();
+            if matches!(card.operation, CardOperation::Transfer(_))
+                && let Some(folder) = card.destination.file_name()
+            {
+                text = format!("{text} to “{}”", folder.to_string_lossy());
+            }
+            if *paused {
+                text.push_str(" (paused)");
+            }
+            Some((text, progress.fraction().map(f64::from)))
+        })
+        .collect();
+    let (downloads, done) = ui.system.downloads;
+    if downloads > 0 {
+        let files = if downloads == 1 { "file" } else { "files" };
+        jobs.push((format!("Downloading {downloads} {files}"), done));
+    }
+    let all = system::summary(&ui.jobs, ui.system.downloads).fraction;
+    (jobs, all)
 }
 
 /// How many jobs are running or paused (MAC-H5).

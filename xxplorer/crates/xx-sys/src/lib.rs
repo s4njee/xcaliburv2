@@ -68,6 +68,8 @@ pub mod link_dnd;
 pub mod login_servers;
 #[cfg(target_os = "macos")]
 pub mod media;
+#[cfg(target_os = "macos")]
+pub mod menu_bar_item;
 pub mod mounts;
 pub mod nearby;
 pub mod network;

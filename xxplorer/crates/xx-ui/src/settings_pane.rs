@@ -511,6 +511,7 @@ struct GeneralControls {
     empty_drives: Entity<Switch>,
     cloud_section: Entity<Switch>,
     airdrop: Entity<Switch>,
+    menu_bar_item: Entity<Switch>,
     search_for: Entity<Switch>,
     flash_verify: Entity<Switch>,
     flash_eject: Entity<Switch>,
@@ -795,6 +796,8 @@ impl GeneralControls {
                 Switch::controlled("Match pictures, music and videos", prefs.match_contents)
             }),
             airdrop: cx.new(|_| Switch::controlled("Show AirDrop", prefs.airdrop)),
+            menu_bar_item: cx
+                .new(|_| Switch::controlled("Show in the menu bar", prefs.menu_bar_item)),
             search_for: cx.new(|_| Switch::controlled("Show Search for", prefs.search_for)),
             flash_verify: cx
                 .new(|_| Switch::controlled("Verify after writing", prefs.flash_verify)),
@@ -1027,6 +1030,7 @@ impl GeneralControls {
             switch(&self.match_contents, cx, |p, on| p.match_contents = on),
             switch(&self.cloud_section, cx, |p, on| p.cloud_section = on),
             switch(&self.airdrop, cx, |p, on| p.airdrop = on),
+            switch(&self.menu_bar_item, cx, |p, on| p.menu_bar_item = on),
             switch(&self.search_for, cx, |p, on| p.search_for = on),
             switch(&self.flash_verify, cx, |p, on| p.flash_verify = on),
             switch(&self.flash_eject, cx, |p, on| p.flash_eject = on),
@@ -1357,6 +1361,7 @@ impl GeneralControls {
             (&self.match_contents, prefs.match_contents),
             (&self.cloud_section, prefs.cloud_section),
             (&self.airdrop, prefs.airdrop),
+            (&self.menu_bar_item, prefs.menu_bar_item),
             (&self.search_for, prefs.search_for),
             (&self.flash_verify, prefs.flash_verify),
             (&self.flash_eject, prefs.flash_eject),
@@ -2058,6 +2063,11 @@ const KEYWORDS: &[(&str, &str)] = &[
         "write iso image usb stick sd card verify eject checksum sha256 disk imager burn",
     ),
     ("Tab bar", "tabs"),
+    #[cfg(target_os = "macos")]
+    (
+        "Menu bar",
+        "status item icon jobs progress free space recent folders",
+    ),
     (
         "Terminal application",
         "console shell konsole terminal command line",
@@ -3828,6 +3838,21 @@ impl SettingsPane {
                 "Tab bar",
                 row("settings-tab-bar", g.tab_bar.clone().into_any_element()),
             ))
+            .when(cfg!(target_os = "macos"), |form| {
+                form.row(
+                    Row::new(
+                        "Menu bar",
+                        row(
+                            "settings-menu-bar-item",
+                            g.menu_bar_item.clone().into_any_element(),
+                        ),
+                    )
+                    .description(
+                        "A folder at the right of the menu bar, with the jobs, free space and \
+                         recent folders.",
+                    ),
+                )
+            })
             .row(
                 Row::new(
                     "Terminal application",
