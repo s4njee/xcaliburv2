@@ -1,0 +1,53 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XQ-LOGS 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xq\-logs \- Print the output of services together, each line with its service\*(Aqs name
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxq logs\fR [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-\-queue\-host\fR] [\fB\-n\fR|\fB\-\-lines\fR] [\fB\-t\fR|\fB\-\-timestamps\fR] [\fB\-\-stderr\fR] [\fB\-\-since\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fINAMES\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Print the output of services together, each line with its service\*(Aqs name
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-f\fR, \fB\-\-follow\fR
+Keep printing what they write
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
+.TP
+\fB\-n\fR, \fB\-\-lines\fR \fI<N>\fR [default: 15]
+The last N lines of each
+.TP
+\fB\-t\fR, \fB\-\-timestamps\fR
+Put the time before each line
+.TP
+\fB\-\-stderr\fR
+Only what a service wrote to stderr
+.TP
+\fB\-\-since\fR \fI<WHEN>\fR
+Only what was written since: 10m, 6h, yesterday 18:00
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print less: errors only
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print more
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR [default: auto]
+Colour: auto, always or never
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fINAMES\fR]
+Only these (default: every service)
+.SH "SEE ALSO"
+.BR xq (1)

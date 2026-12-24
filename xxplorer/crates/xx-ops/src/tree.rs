@@ -15,6 +15,8 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, ensure};
 use rustix::fs::{self as rfs, AtFlags, Mode, OFlags, SeekFrom, Timespec, Timestamps, XattrFlags};
 use rustix::io::Errno;
+#[cfg(target_os = "linux")]
+use rustix::process::{Gid, Uid};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::quirks;
@@ -405,11 +407,46 @@ pub(crate) struct PinnedDir {
     pub inode: Inode,
 }
 
+thread_local! {
+    static ELEVATED: std::cell::Cell<Option<Elevated>> = const { std::cell::Cell::new(None) };
+}
+
+/// What this thread does as administrator (`admin`), which holds the engine to stricter rules:
+/// no symbolic link is followed on the way to a folder, a copy leaves behind what would run a
+/// program as its owner, and a move to another disk keeps the owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Elevated {
+    Copy,
+    Move,
+}
+
+/// Until this is dropped.
+pub(crate) struct ElevatedScope(Option<Elevated>);
+
+impl Elevated {
+    pub fn begin(self) -> ElevatedScope {
+        ElevatedScope(ELEVATED.replace(Some(self)))
+    }
+
+    pub fn now() -> Option<Self> {
+        ELEVATED.get()
+    }
+}
+
+impl Drop for ElevatedScope {
+    fn drop(&mut self) {
+        ELEVATED.set(self.0);
+    }
+}
+
 impl PinnedDir {
     pub fn resolve(path: &Path) -> anyhow::Result<Self> {
-        let path = path
-            .canonicalize()
-            .with_context(|| format!("Resolving {}", path.display()))?;
+        let path = if Elevated::now().is_some() {
+            path.to_owned()
+        } else {
+            path.canonicalize()
+                .with_context(|| format!("Resolving {}", path.display()))?
+        };
         let dir = Dir::open_absolute(&path)?;
         Ok(Self {
             path: Bytes(path),
@@ -1471,8 +1508,14 @@ fn apply_metadata(
     relative: &Path,
     hooks: &mut CopyHooks<'_>,
 ) -> io::Result<Option<Seal>> {
+    let elevated = Elevated::now();
+    let bits = if elevated == Some(Elevated::Copy) {
+        0o1777
+    } else {
+        0o7777
+    };
     if let Some(file) = file
-        && !set_mode(file, meta.mode() & 0o7777)?
+        && !set_mode(file, meta.mode() & bits)?
     {
         hooks.dropped.modes = true;
     }
@@ -1515,6 +1558,12 @@ fn copy_xattrs(
     to: &OsStr,
     _: &mut CopyHooks<'_>,
 ) -> io::Result<()> {
+    if Elevated::now() == Some(Elevated::Move) {
+        // Before these and the mode: a new owner clears file capabilities and some mode bits.
+        let meta = src.entry_metadata(from)?;
+        let (uid, gid) = (Uid::from_raw(meta.uid()), Gid::from_raw(meta.gid()));
+        rfs::chownat(&dst.0, to, Some(uid), Some(gid), AtFlags::SYMLINK_NOFOLLOW)?;
+    }
     let source = src.path(from);
     let target = dst.path(to);
     match rfs::llistxattr_query(&source) {
@@ -1528,6 +1577,9 @@ fn copy_xattrs(
                 .filter(|name| !name.is_empty())
             {
                 let name = OsStr::from_bytes(name);
+                if name == "security.capability" && Elevated::now() == Some(Elevated::Copy) {
+                    continue;
+                }
                 let mut value = vec![0; rfs::lgetxattr_query(&source, name)?];
                 let count = rfs::lgetxattr(&source, name, value.as_mut_slice())?;
                 match rfs::lsetxattr(&target, name, &value[..count], XattrFlags::empty()) {

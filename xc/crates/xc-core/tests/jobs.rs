@@ -67,6 +67,7 @@ fn every_request(dir: &Path) -> Vec<Request> {
         Request::TestSelected(xc_core::job::TestSelected {
             archive: p("a.tar.xz"),
             selection: vec![xc_core::job::MemberSelector::Glob("**/*.txt".into())],
+            matching: Default::default(),
         }),
         Request::Edit(Edit {
             archive: p("a.tar"),

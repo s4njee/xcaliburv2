@@ -183,3 +183,30 @@ fn kill_child_waiting_on_second_member() {
     }
     panic!("child exits only when the parent kills it");
 }
+
+#[test]
+fn a_plain_job_is_undone_unless_it_keeps_going() {
+    for keep_going in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fixture(&root.join("fixture.tar"), &["replace", "second", "third"]);
+        let out = root.join("out");
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("replace"), "old").unwrap();
+        let Request::Extract(mut extract) = request(root, OnConflict::Replace) else {
+            unreachable!()
+        };
+        extract.limits.members = Some(2);
+        extract.keep_going = keep_going;
+        let result = Engine::new().run(Request::Extract(extract));
+        let error = result.error.unwrap();
+        assert!(matches!(error.kind, ErrorKind::LimitExceeded { .. }));
+        let (contents, count) = if keep_going {
+            (&b"new"[..], 2)
+        } else {
+            (&b"old"[..], 1)
+        };
+        assert_eq!(fs::read(out.join("replace")).unwrap(), contents);
+        assert_eq!(fs::read_dir(&out).unwrap().count(), count);
+    }
+}

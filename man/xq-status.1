@@ -1,0 +1,41 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XQ-STATUS 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xq\-status \- Say in a line how the queue is, for a prompt or a status bar
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxq status\fR [\fB\-\-queue\-host\fR] [\fB\-\-short\fR] [\fB\-\-waybar\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Say in a line how the queue is, for a prompt or a status bar
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
+.TP
+\fB\-\-short\fR
+As short as it gets (2\[u25B6] 5\[u2026] 1\[u2717]), and nothing when there is nothing to say
+.TP
+\fB\-\-waybar\fR
+JSON for waybar\*(Aqs custom module ("return\-type": "json")
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print less: errors only
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print more
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR [default: auto]
+Colour: auto, always or never
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "SEE ALSO"
+.BR xq (1)

@@ -1,6 +1,7 @@
 //! Headless file operations for xxplorer.
 
 mod acl;
+mod admin;
 #[cfg(feature = "archives")]
 pub mod archive;
 #[cfg(not(feature = "archives"))]
@@ -25,6 +26,7 @@ mod remove;
 #[cfg(test)]
 mod share_tests;
 mod trash;
+mod trash_limits;
 mod tree;
 mod undo;
 
@@ -35,6 +37,10 @@ fn test_tempdir() -> tempfile::TempDir {
 }
 
 pub use acl::{Acl, AclChange, AclEntry, AclLevel, AclLists, AclWho, acl_lists};
+pub use admin::{
+    AdminItem, AdminName, AdminReport, AdminRequest, admin_available, admin_helper_main,
+    run_as_admin,
+};
 pub use attributes::{
     AttributeFailure, AttributeJob, AttributeOutcome, PendingAttributeJob, pending_attribute_jobs,
 };
@@ -57,6 +63,7 @@ pub use native::rules::{
 pub use publish::{finish_publications, publish_complete, publish_noreplace};
 pub use remove::{RemoveProgress, Removed, erase_items, trash_items};
 pub use trash::{NoTrash, Trash, TrashEntry, TrashHidden, without_trash};
+pub use trash_limits::{Expired, TrashLimits, WhenFull, expire_trash};
 pub use tree::without_companions;
 pub use undo::{
     AclReport, ConversionUndo, EditBatch, LastOperation, OperationKind, TrashSnapshot, UndoHistory,

@@ -29,14 +29,14 @@ Ignore case when matching member names
 \fB\-v\fR, \fB\-\-verbose\fR
 Print processed entries to stderr. Repeat to explain decisions
 .TP
-\fB\-\-exclude\fR \fI<GLOB>\fR
-Exclude members matching this glob (repeatable)
+\fB\-\-exclude\fR \fI<PATTERN>\fR
+Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 .TP
 \fB\-\-strict\fR
 Fail if the operation encounters any warnings
 .TP
 \fB\-\-exclude\-from\fR \fI<FILE>\fR
-Read excludes from a newline\-delimited file
+Read exclusions from a file, one on each line
 .TP
 \fB\-\-warnings\-file\fR \fI<FILE>\fR
 Write every warning to a new file

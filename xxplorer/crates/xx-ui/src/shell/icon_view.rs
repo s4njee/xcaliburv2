@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::gestures::up_and_down;
-use super::views::{GRID_GAP, GRID_PAD, GlyphSize, Grid, LABEL_LINE, Line, Lines};
+use super::views::{GRID_PAD, GlyphSize, Grid, LABEL_LINE, Line, Lines};
 use super::{Shell, ViewMode};
 use crate::theme::Palette;
 
@@ -86,7 +86,7 @@ impl Shell {
             .h(px(g.row_h))
             .flex()
             .items_start()
-            .gap(px(GRID_GAP));
+            .gap(px(g.gap));
         for ix in items {
             r = r.child(self.render_tile(ix, g, p, cx));
         }

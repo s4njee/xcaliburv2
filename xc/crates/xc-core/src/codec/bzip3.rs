@@ -1,8 +1,9 @@
 //! Streaming BZ3v1 file format (the upstream CLI's 9-byte header, without a block count).
 
+use super::ordered::Ordered;
 use super::{BZIP3_MAGIC, BZIP3_MAX_BLOCK_MIB};
 use std::ffi::{CStr, c_char, c_void};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::ptr::NonNull;
 
 const MIB: usize = 1024 * 1024;
@@ -25,9 +26,20 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-struct Block {
+/// One thread's state, with the buffer it works in.
+pub(super) struct Codec {
     state: NonNull<c_void>,
     bytes: Vec<u8>,
+}
+
+// SAFETY: the state may be used from any thread, by one at a time, which `&mut self` ensures.
+unsafe impl Send for Codec {}
+
+/// Threads for blocks of `block_size`, whose state takes some five blocks. Each thread also has a
+/// block in and one out, and three more are on the way.
+pub(super) fn threads(block_size: usize) -> usize {
+    let block = block_size as u64;
+    crate::resources::threads_for(8 * block + (4 << 20), 3 * block)
 }
 
 fn bound(block_size: usize) -> usize {
@@ -35,8 +47,8 @@ fn bound(block_size: usize) -> usize {
     unsafe { bz3_bound(block_size) }
 }
 
-impl Block {
-    fn new(block_size: usize) -> io::Result<Self> {
+impl Codec {
+    pub(super) fn new(block_size: usize) -> io::Result<Self> {
         let capacity = bound(block_size);
         let mut bytes = Vec::new();
         bytes
@@ -50,6 +62,52 @@ impl Block {
         Ok(Self { state, bytes })
     }
 
+    /// `input`, at most the block size, as a block with its header.
+    pub(super) fn encode(&mut self, input: &[u8]) -> io::Result<Vec<u8>> {
+        self.bytes[..input.len()].copy_from_slice(input);
+        // SAFETY: the input is within the block size, and the buffer holds bz3_bound of that. The
+        // state and buffer are exclusively borrowed.
+        let encoded = unsafe {
+            bz3_encode_block(
+                self.state.as_ptr(),
+                self.bytes.as_mut_ptr(),
+                input.len() as i32,
+            )
+        };
+        if encoded < 0 || encoded as usize > self.bytes.len() {
+            return Err(self.error(io::ErrorKind::Other));
+        }
+        let mut block = Vec::with_capacity(8 + encoded as usize);
+        block.extend(encoded.to_le_bytes());
+        block.extend((input.len() as u32).to_le_bytes());
+        block.extend(&self.bytes[..encoded as usize]);
+        Ok(block)
+    }
+
+    fn decode(&mut self, block: &Encoded) -> io::Result<Vec<u8>> {
+        self.bytes[..block.bytes.len()].copy_from_slice(&block.bytes);
+        // SAFETY: both lengths were checked against the state size when they were read, and the
+        // initialized buffer holds bz3_bound(block_size) bytes. The state is exclusively borrowed.
+        let result = unsafe {
+            bz3_decode_block(
+                self.state.as_ptr(),
+                self.bytes.as_mut_ptr(),
+                self.bytes.len(),
+                block.bytes.len() as i32,
+                block.decoded as i32,
+            )
+        };
+        if result < 0 {
+            return Err(self.error(io::ErrorKind::InvalidData));
+        }
+        if result as usize != block.decoded {
+            return Err(invalid(
+                "bzip3 decoded length does not match the block header",
+            ));
+        }
+        Ok(self.bytes[..block.decoded].to_vec())
+    }
+
     fn error(&self, kind: io::ErrorKind) -> io::Error {
         // SAFETY: the state is live and bz3_strerror returns a static C string.
         let detail = unsafe { CStr::from_ptr(bz3_strerror(self.state.as_ptr())) };
@@ -57,96 +115,31 @@ impl Block {
     }
 }
 
-impl Drop for Block {
+impl Drop for Codec {
     fn drop(&mut self) {
-        // SAFETY: this Block owns the state returned by bz3_new and frees it once.
+        // SAFETY: this Codec owns the state returned by bz3_new and frees it once.
         unsafe { bz3_free(self.state.as_ptr()) };
     }
 }
 
-pub struct Writer<W> {
-    output: W,
-    block: Block,
-    block_size: usize,
-    pending: usize,
-    failed: bool,
+/// A block as it is in the stream.
+struct Encoded {
+    bytes: Vec<u8>,
+    decoded: usize,
 }
 
-impl<W: Write> Writer<W> {
-    pub(super) fn new(mut output: W, block_mib: u32) -> io::Result<Self> {
-        let block_size = block_mib as usize * MIB;
-        let block = Block::new(block_size)?;
-        output.write_all(BZIP3_MAGIC)?;
-        output.write_all(&(block_size as u32).to_le_bytes())?;
-        Ok(Self {
-            output,
-            block,
-            block_size,
-            pending: 0,
-            failed: false,
-        })
-    }
-
-    fn write_block(&mut self) -> io::Result<()> {
-        if self.failed {
-            return Err(io::Error::other("bzip3 writer failed"));
-        }
-        if self.pending == 0 {
-            return Ok(());
-        }
-        crate::check_interrupt()?;
-        let block = &mut self.block;
-        // SAFETY: pending initialized bytes are within block_size, and the buffer holds
-        // bz3_bound(block_size) bytes. The state and buffer are exclusively borrowed.
-        let encoded = unsafe {
-            bz3_encode_block(
-                block.state.as_ptr(),
-                block.bytes.as_mut_ptr(),
-                self.pending as i32,
-            )
-        };
-        let result = if encoded < 0 || encoded as usize > block.bytes.len() {
-            Err(block.error(io::ErrorKind::Other))
-        } else {
-            self.output
-                .write_all(&encoded.to_le_bytes())
-                .and_then(|()| self.output.write_all(&(self.pending as u32).to_le_bytes()))
-                .and_then(|()| self.output.write_all(&block.bytes[..encoded as usize]))
-        };
-        self.failed = result.is_err();
-        self.pending = 0;
-        result
-    }
-
-    pub(super) fn finish(mut self) -> io::Result<W> {
-        self.write_block()?;
-        Ok(self.output)
-    }
-}
-
-impl<W: Write> Write for Writer<W> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self.failed || self.pending == self.block_size {
-            self.write_block()?;
-        }
-        let len = bytes.len().min(self.block_size - self.pending);
-        self.block.bytes[self.pending..self.pending + len].copy_from_slice(&bytes[..len]);
-        self.pending += len;
-        Ok(len)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.write_block()?;
-        self.output.flush()
-    }
-}
-
+/// Decodes on several threads, reading a few blocks ahead.
 pub(super) struct Reader<R> {
     input: R,
     block_size: usize,
-    block: Option<Block>,
+    /// The block read last, until it is known whether it is the last one.
+    pending: Option<Encoded>,
+    /// What ended the input, if not its end. It is reported after the blocks before it.
+    failed: Option<io::Error>,
+    ended: bool,
+    work: Ordered<Encoded, Vec<u8>>,
+    block: Vec<u8>,
     next: usize,
-    end: usize,
 }
 
 impl<R: Read> Reader<R> {
@@ -163,21 +156,27 @@ impl<R: Read> Reader<R> {
         if block_size < MIN_BLOCK {
             return Err(invalid("invalid bzip3 block size"));
         }
+        let work = Ordered::new(threads(block_size), move || {
+            let mut codec = Codec::new(block_size)?;
+            Ok(Box::new(move |block: Encoded, _| codec.decode(&block)))
+        });
         Ok(Self {
             input,
             block_size,
-            block: None,
+            pending: None,
+            failed: None,
+            ended: false,
+            work,
+            block: Vec::new(),
             next: 0,
-            end: 0,
         })
     }
 
-    fn read_block(&mut self) -> io::Result<bool> {
-        crate::check_interrupt()?;
+    fn read_encoded(&mut self) -> io::Result<Option<Encoded>> {
         let mut header = [0; 8];
         // Clean EOF is legal between blocks, but not partway through a header.
         if self.input.read(&mut header[..1])? == 0 {
-            return Ok(false);
+            return Ok(None);
         }
         read_part(&mut self.input, &mut header[1..], "block header")?;
         let encoded = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
@@ -185,37 +184,30 @@ impl<R: Read> Reader<R> {
         if !(8..=bound(self.block_size)).contains(&encoded) || decoded > self.block_size {
             return Err(invalid("invalid bzip3 block lengths"));
         }
-        if self.block.is_none() {
-            self.block = Some(Block::new(self.block_size)?);
+        // Only what is there takes memory, whatever the header says.
+        let mut bytes = Vec::new();
+        (&mut self.input)
+            .take(encoded as u64)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() < encoded {
+            return Err(truncated("block payload"));
         }
-        let block = self.block.as_mut().unwrap();
-        read_part(
-            &mut self.input,
-            &mut block.bytes[..encoded],
-            "block payload",
-        )?;
-        // SAFETY: both lengths were checked against the state size and the initialized
-        // buffer holds bz3_bound(block_size) bytes. The state is exclusively borrowed.
-        let result = unsafe {
-            bz3_decode_block(
-                block.state.as_ptr(),
-                block.bytes.as_mut_ptr(),
-                block.bytes.len(),
-                encoded as i32,
-                decoded as i32,
-            )
-        };
-        if result < 0 {
-            return Err(block.error(io::ErrorKind::InvalidData));
+        Ok(Some(Encoded { bytes, decoded }))
+    }
+
+    fn fill(&mut self) -> io::Result<()> {
+        while !self.ended && !self.work.is_full() {
+            crate::check_interrupt()?;
+            let next = self.read_encoded().unwrap_or_else(|error| {
+                self.failed = Some(error);
+                None
+            });
+            self.ended = next.is_none();
+            if let Some(block) = std::mem::replace(&mut self.pending, next) {
+                self.work.give(block, self.ended)?;
+            }
         }
-        if result as usize != decoded {
-            return Err(invalid(
-                "bzip3 decoded length does not match the block header",
-            ));
-        }
-        self.next = 0;
-        self.end = decoded;
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -224,14 +216,15 @@ impl<R: Read> Read for Reader<R> {
         if output.is_empty() {
             return Ok(0);
         }
-        while self.next == self.end {
-            if !self.read_block()? {
-                return Ok(0);
-            }
+        while self.next == self.block.len() {
+            self.fill()?;
+            let Some(block) = self.work.next()? else {
+                return self.failed.take().map_or(Ok(0), Err);
+            };
+            (self.block, self.next) = (block, 0);
         }
-        let len = output.len().min(self.end - self.next);
-        let block = self.block.as_ref().unwrap();
-        output[..len].copy_from_slice(&block.bytes[self.next..self.next + len]);
+        let len = output.len().min(self.block.len() - self.next);
+        output[..len].copy_from_slice(&self.block[self.next..self.next + len]);
         self.next += len;
         Ok(len)
     }
@@ -240,11 +233,18 @@ impl<R: Read> Read for Reader<R> {
 fn read_part(input: &mut impl Read, bytes: &mut [u8], part: &str) -> io::Result<()> {
     input.read_exact(bytes).map_err(|err| {
         if err.kind() == io::ErrorKind::UnexpectedEof {
-            io::Error::new(err.kind(), format!("truncated bzip3 {part}"))
+            truncated(part)
         } else {
             err
         }
     })
+}
+
+fn truncated(part: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        format!("truncated bzip3 {part}"),
+    )
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -256,7 +256,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bzip3_flushes_a_partial_block_and_handles_fragmented_input() -> io::Result<()> {
+    fn bzip3_blocks_are_decoded_in_order_with_errors_in_their_place() -> io::Result<()> {
         struct ByteReader<'a>(&'a [u8]);
 
         impl Read for ByteReader<'_> {
@@ -266,23 +266,30 @@ mod tests {
             }
         }
 
-        let mut writer = Writer::new(Vec::new(), 1)?;
-        writer.write_all(b"first")?;
-        writer.flush()?;
-        let boundary = writer.output.len();
-        writer.flush()?;
-        assert_eq!(writer.output.len(), boundary);
-        writer.write_all(b"second")?;
-        let stream = writer.finish()?;
-        let mut reader = Reader::new(ByteReader(&stream))?;
-        assert_eq!(reader.read(&mut [])?, 0);
-        let mut first = [0; 5];
-        reader.read_exact(&mut first)?;
-        assert_eq!(&first, b"first");
-        assert_eq!(reader.input.0, &stream[boundary..]);
-        let mut second = Vec::new();
-        reader.read_to_end(&mut second)?;
-        assert_eq!(second, b"second");
+        let mut codec = Codec::new(MIB)?;
+        let mut stream = BZIP3_MAGIC.to_vec();
+        stream.extend((MIB as u32).to_le_bytes());
+        let parts: Vec<Vec<u8>> = (0..40).map(|n| vec![n; 100 + n as usize]).collect();
+        for part in &parts {
+            stream.extend(codec.encode(part)?);
+        }
+        let whole = parts.concat();
+        for threads in [1, 4] {
+            let read = |stream: &[u8]| -> (Vec<u8>, io::Result<usize>) {
+                let mut reader = Reader::new(ByteReader(stream)).unwrap();
+                reader.work.limit_threads(threads);
+                let mut decoded = Vec::new();
+                let result = reader.read_to_end(&mut decoded);
+                (decoded, result)
+            };
+            let (decoded, result) = read(&stream);
+            result?;
+            assert_eq!(decoded, whole);
+            // Everything before the damage comes out first.
+            let (decoded, result) = read(&stream[..stream.len() - 1]);
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+            assert_eq!(decoded, whole[..whole.len() - 139]);
+        }
         Ok(())
     }
 }

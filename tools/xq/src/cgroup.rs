@@ -158,6 +158,11 @@ impl Group {
         })
     }
 
+    /// Memory in use now.
+    pub fn memory(&self) -> Option<u64> {
+        self.read("memory.current")?.trim().parse().ok()
+    }
+
     pub fn remove(&self) {
         let _ = fs::remove_dir(&self.path);
     }

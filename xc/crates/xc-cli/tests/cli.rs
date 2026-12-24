@@ -2,6 +2,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use tempfile::tempdir;
@@ -56,6 +57,14 @@ fn raw_name(name: &[u8]) -> std::ffi::OsString {
         byte => std::slice::from_ref(byte),
     });
     std::ffi::OsString::from_vec(name.copied().collect())
+}
+
+/// An output whose reader has gone. Dropping the other end is not enough: a program that another test
+/// starts at that moment can inherit it.
+fn closed_output() -> UnixStream {
+    let (closed, _reader) = UnixStream::pair().unwrap();
+    closed.shutdown(std::net::Shutdown::Both).unwrap();
+    closed
 }
 
 /// Whether GNU tar can open files here without changing their access times.
@@ -1993,7 +2002,6 @@ fn gnu_tar_stdout_extracts_payloads_in_archive_order_without_creating_files() {
 #[test]
 fn gnu_tar_stdout_reports_unbuffered_write_failures_and_pipe_signals() {
     use std::os::fd::OwnedFd;
-    use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
 
     let tmp = tempdir().unwrap();
@@ -2034,8 +2042,7 @@ fn gnu_tar_stdout_reports_unbuffered_write_failures_and_pipe_signals() {
         }
     }
     for exe in ["tar", XCT] {
-        let (closed, peer) = UnixStream::pair().unwrap();
-        drop(peer);
+        let closed = closed_output();
         let out = base(exe)
             .args(["-xOf", "seed"])
             .stdout(Stdio::from(OwnedFd::from(closed)))
@@ -3860,7 +3867,6 @@ fn gnu_tar_empty_and_large_members_interoperate() {
 #[test]
 fn xc_ends_quietly_by_sigpipe_when_stdout_closes() {
     use std::os::fd::OwnedFd;
-    use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
 
     let tmp = tempdir().unwrap();
@@ -3883,8 +3889,7 @@ fn xc_ends_quietly_by_sigpipe_when_stdout_closes() {
         &["compress", "tree/file-00", "-", "--format=xz"],
     ] {
         // Every write meets a reader that has already gone, as with `| head`.
-        let (closed, peer) = UnixStream::pair().unwrap();
-        drop(peer);
+        let closed = closed_output();
         let out = Command::new(XC)
             .args(["--progress=never"])
             .args(args)

@@ -22,8 +22,8 @@ pub mod exit {
     pub const USAGE: u8 = 2;
     /// Every worker was excluded because its fingerprint differs (E8.4).
     pub const NO_WORKERS: u8 = 3;
-    /// Ctrl-C stopped the run; rerunning resumes it.
-    pub const INTERRUPTED: u8 = 130;
+    /// Ctrl-C stopped the run; rerunning resumes it. The suite's code (`x_term::exit`).
+    pub const INTERRUPTED: u8 = x_term::exit::INTERRUPTED as u8;
 }
 
 /// A mistake on the command line or in a job file: exit 2.

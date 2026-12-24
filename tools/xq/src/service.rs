@@ -42,7 +42,11 @@ pub fn service_unit(exe: &str) -> String {
          KillMode=control-group\n\
          # Each job gets a cgroup of its own below this unit, for its limits and its accounting.\n\
          Delegate=yes\n\
-         Restart=on-failure\n"
+         Restart=on-failure\n\
+         \n\
+         # Enabled while there are services, so that they start again after a reboot.\n\
+         [Install]\n\
+         WantedBy=default.target\n"
     )
 }
 
@@ -68,6 +72,84 @@ pub(crate) fn run(paths: &Paths, action: ServiceAction, out: &Out) -> Outcome {
     } else {
         systemd(paths, action, out)
     }
+}
+
+/// Without a login, the user's systemd (and so services) runs only for users who "linger". That is
+/// a setting of the system: it is changed only when asked.
+fn linger(out: &Out) {
+    let user = std::env::var("USER").unwrap_or_default();
+    if std::path::Path::new("/var/lib/systemd/linger")
+        .join(&user)
+        .exists()
+    {
+        return;
+    }
+    let command = format!("loginctl enable-linger {user}");
+    if crate::apps::confirm(&format!(
+        "Start services at boot, without a login? This runs {command}."
+    )) {
+        let ran = Command::new("loginctl")
+            .args(["enable-linger", &user])
+            .status();
+        if ran.is_ok_and(|status| status.success()) {
+            out.say("services start at boot");
+            return;
+        }
+        eprintln!("xq: {command} failed");
+    }
+    out.say(&format!(
+        "services start when you log in; for at boot, without a login: {command}"
+    ));
+}
+
+/// The unit or agent that `xq service install` wrote for this queue, if there is one.
+pub(crate) fn installed(paths: &Paths) -> Option<PathBuf> {
+    let (file, socket) = if cfg!(target_os = "macos") {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        let file = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
+        let text = std::fs::read_to_string(&file).ok()?;
+        let ours = xml(paths.socket.to_str()?).ok()?;
+        let has = text.contains(&format!("<key>SockPathName</key><string>{ours}</string>"));
+        (file, has)
+    } else {
+        let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        let has = paths.socket == runtime.join("xcalibur/xq.sock");
+        (unit_dir().ok()?.join("xq.service"), has)
+    };
+    (socket && file.exists()).then_some(file)
+}
+
+const AT_LOGIN: [&str; 2] = [
+    "<key>RunAtLoad</key><false/>",
+    "<key>RunAtLoad</key><true/>",
+];
+
+/// Has the daemon started with the session, not only on first use, while `wanted` (QD-8).
+pub(crate) fn at_boot(paths: &Paths, wanted: bool) -> Result<(), (String, i32)> {
+    let Some(file) = installed(paths) else {
+        return Ok(());
+    };
+    let cannot = |e: std::io::Error| (format!("{}: {e}", file.display()), exit::CANT_CREATE);
+    if cfg!(target_os = "macos") {
+        // launchd reads the file at the next login.
+        let text = std::fs::read_to_string(&file).map_err(cannot)?;
+        let new = text.replace(AT_LOGIN[!wanted as usize], AT_LOGIN[wanted as usize]);
+        if new != text {
+            let temporary = file.with_extension("new");
+            std::fs::write(&temporary, new).map_err(cannot)?;
+            std::fs::rename(&temporary, &file).map_err(cannot)?;
+        }
+        return Ok(());
+    }
+    let enabled = file.with_file_name("default.target.wants/xq.service");
+    if enabled.is_symlink() == wanted {
+        return Ok(());
+    }
+    systemctl(&[
+        if wanted { "enable" } else { "disable" },
+        "-q",
+        "xq.service",
+    ])
 }
 
 fn systemd(paths: &Paths, action: ServiceAction, out: &Out) -> Outcome {
@@ -117,6 +199,7 @@ fn systemd(paths: &Paths, action: ServiceAction, out: &Out) -> Outcome {
             out.say(
                 "xq.socket is enabled: the daemon starts when xq is first used, and after a reboot",
             );
+            linger(out);
             Ok(exit::OK)
         }
         ServiceAction::Uninstall => {
@@ -191,10 +274,11 @@ pub fn agent(
          <key>SockPathMode</key><integer>{}</integer>\n\
          </dict></dict>\n\
          <key>ThrottleInterval</key><integer>1</integer>\n\
+         {}\n\
          <key>StandardOutPath</key><string>{log}</string>\n\
          <key>StandardErrorPath</key><string>{log}</string>\n\
          </dict></plist>\n",
-        0o600
+        0o600, AT_LOGIN[0]
     ))
 }
 

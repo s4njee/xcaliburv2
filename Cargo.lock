@@ -14299,6 +14299,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "nix 0.32.0",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -14565,6 +14566,7 @@ dependencies = [
  "futures-lite",
  "globset",
  "hex",
+ "ignore",
  "jsonschema",
  "keyring",
  "libc",
@@ -15089,11 +15091,19 @@ name = "xq"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "crossterm",
  "getrandom 0.3.4",
+ "globset",
+ "ignore",
  "libc",
+ "notify",
+ "proptest",
+ "ratatui",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
+ "signal-hook 0.4.6",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "x-config",
@@ -15102,6 +15112,7 @@ dependencies = [
  "x-term",
  "x-time",
  "xdis-ledger",
+ "zstd 0.13.6",
 ]
 
 [[package]]
@@ -16021,6 +16032,7 @@ dependencies = [
  "url",
  "xx-core",
  "xx-du",
+ "xx-ops",
  "xx-sys",
  "xx-thumb",
  "xx-ui",

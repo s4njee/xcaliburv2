@@ -33,6 +33,7 @@ or on an ssh worker in a mirror of the file's path. Files a remote command creat
 under that mirror come back; writes anywhere else (absolute paths, /tmp, the network) do not.
 
   -j, --threads N         commands at once, over all workers [default: all workers' slots]
+  --xd-files FILE         run for the paths in FILE (- is stdin), each ended by a NUL; no fd
   --xd-hosts A=N,B=M      use these workers, with this many commands each
   --xd-local-only         run plain fd
   --xd-fresh              do not resume an interrupted run
@@ -49,6 +50,8 @@ under that mirror come back; writes anywhere else (absolute paths, /tmp, the net
 pub struct XdArgs {
     /// For fd, in order.
     pub fd_args: Vec<OsString>,
+    /// The paths come from this file (`-`: stdin), not from fd.
+    pub files: Option<PathBuf>,
     /// The `-x` command.
     pub exec: Option<Vec<OsString>>,
     /// `-X` was given: fd runs everything (E13.7).
@@ -143,6 +146,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<XdArgs, St
             {
                 out.threads = Some(text[2..].parse().expect("digits"));
             }
+            "--xd-files" => out.files = Some(value(&mut args, inline, flag)?.into()),
             "--xd-hosts" => out.hosts = Some(parse_hosts(&value(&mut args, inline, flag)?)?),
             "--xd-local-only" => out.local_only = true,
             "--xd-fresh" => out.fresh = true,
@@ -155,6 +159,14 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<XdArgs, St
                 return Err(format!("unknown option {flag} (see xd --xd-help)"))
             }
             _ => out.fd_args.push(arg),
+        }
+    }
+    if out.files.is_some() {
+        if out.exec.is_none() || out.batch || out.local_only {
+            return Err("--xd-files goes with -x, and without --xd-local-only".into());
+        }
+        if !out.fd_args.is_empty() {
+            return Err("--xd-files takes the place of fd: no patterns or fd options".into());
         }
     }
     if out.threads == Some(0) {
@@ -309,13 +321,31 @@ fn find(fd: &Path, args: &[OsString]) -> anyhow::Result<(Vec<OsString>, i32)> {
         .stderr(std::process::Stdio::inherit())
         .output()
         .with_context(|| format!("run {}", fd.display()))?;
-    let paths = out
-        .stdout
-        .split(|b| *b == 0)
+    Ok((split_paths(&out.stdout), out.status.code().unwrap_or(1)))
+}
+
+fn split_paths(list: &[u8]) -> Vec<OsString> {
+    list.split(|b| *b == 0)
         .filter(|p| !p.is_empty())
         .map(|p| OsString::from_vec(p.to_vec()))
-        .collect();
-    Ok((paths, out.status.code().unwrap_or(1)))
+        .collect()
+}
+
+/// The paths in `file`, each once: a run has one unit for a path.
+fn listed(file: &Path) -> anyhow::Result<Vec<OsString>> {
+    use std::io::Read;
+    let mut list = Vec::new();
+    if file == Path::new("-") {
+        std::io::stdin()
+            .read_to_end(&mut list)
+            .context("--xd-files: read stdin")?;
+    } else {
+        list = std::fs::read(file).with_context(|| format!("--xd-files: read {}", file.display()))?;
+    }
+    let mut paths = split_paths(&list);
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|p| seen.insert(p.clone()));
+    Ok(paths)
 }
 
 /// Gives each worker its share of `-j N` (E13.6): the local worker first, the rest in proportion
@@ -432,7 +462,10 @@ fn run(xa: XdArgs) -> anyhow::Result<u8> {
         let e = cmd.exec();
         bail!("run {}: {e}", fd.display());
     };
-    let (paths, fd_status) = find(&fd, &xa.fd_args)?;
+    let (paths, fd_status) = match &xa.files {
+        Some(file) => (listed(file)?, 0),
+        None => find(&fd, &xa.fd_args)?,
+    };
     if fd_status == 2 {
         return Ok(2);
     }
@@ -504,11 +537,18 @@ fn run(xa: XdArgs) -> anyhow::Result<u8> {
             .map(|a| a.to_string_lossy().into_owned())
             .collect::<Vec<_>>()
     };
+    let mut options = serde_json::json!({ "fd": lossy(&xa.fd_args), "exec": lossy(&template) });
+    if xa.files.is_some() {
+        // The same list resumes the run, wherever it is read from.
+        let list = paths.join(OsStr::new("\0"));
+        let hash = xxhash_rust::xxh3::xxh3_128(list.as_bytes());
+        options["files"] = format!("{hash:032x}").into();
+    }
     let spec = RunSpec {
         job: "xd".into(),
         input: cwd,
         output: None,
-        options: serde_json::json!({ "fd": lossy(&xa.fd_args), "exec": lossy(&template) }),
+        options,
     };
     if let Some(parent) = db.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
@@ -544,6 +584,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::value(Some('x'), "exec", "COMMAND", "run COMMAND for each file, on xdis's workers (ends at ;)"),
     x_docs::Opt::value(Some('X'), "exec-batch", "COMMAND", "run COMMAND once with every file: fd runs it, here"),
     x_docs::Opt::value(Some('j'), "threads", "N", "commands at once, over all workers [default: all workers' slots]"),
+    x_docs::Opt::value(None, "xd-files", "FILE", "run for the paths in FILE (- is stdin), each ended by a NUL; no fd"),
     x_docs::Opt::value(None, "xd-hosts", "A=N,B=M", "use these workers, with this many commands each"),
     x_docs::Opt::flag(None, "xd-local-only", "run plain fd"),
     x_docs::Opt::flag(None, "xd-fresh", "do not resume an interrupted run"),
@@ -566,6 +607,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_list_takes_the_place_of_fd() {
+        let args = |line: &str| parse_args(line.split(' ').map(OsString::from));
+        let ok = args("--xd-files list -j2 -x gzip {}").unwrap();
+        assert_eq!(ok.files.as_deref(), Some(Path::new("list")));
+        assert!(args("--xd-files list").is_err());
+        assert!(args("--xd-files list -e txt -x gzip").is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("list");
+        std::fs::write(&file, b"a b\0c\nd\0a b\0").unwrap();
+        assert_eq!(listed(&file).unwrap(), ["a b", "c\nd"]);
+    }
+
+    #[test]
     fn man_page_and_completions_follow_the_options() {
         for opt in OPTIONS {
             let mut spellings = opt.spellings(match opt.long {
@@ -576,6 +630,12 @@ mod tests {
             if let Some(long @ ("exec" | "exec-batch")) = opt.long {
                 // The command is the words after it, up to `;`.
                 spellings = vec![vec![format!("--{long}"), "true".into()], vec![format!("-{}", opt.short.unwrap()), "true".into()]];
+            }
+            if opt.long == Some("xd-files") {
+                // It needs a command.
+                for spelling in &mut spellings {
+                    spelling.extend(["-x".into(), "true".into()]);
+                }
             }
             for spelling in spellings {
                 let parsed = parse_args(spelling.iter().map(OsString::from));

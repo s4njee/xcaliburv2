@@ -62,6 +62,14 @@ fn checks_each_file_before_publishing_and_preserves_replacements() {
         xc(root, &["extract", "test.tar", "-C", "fresh"]),
         "digest mismatch for bad",
     );
+    assert!(!root.join("fresh").exists());
+    failed(
+        xc(
+            root,
+            &["extract", "test.tar", "-C", "fresh", "--keep-partial"],
+        ),
+        "digest mismatch for bad",
+    );
     assert_eq!(fs::read(root.join("fresh/good")).unwrap(), b"yes");
     assert_eq!(fs::read_dir(root.join("fresh")).unwrap().count(), 1);
 
@@ -75,7 +83,7 @@ fn checks_each_file_before_publishing_and_preserves_replacements() {
         "digest mismatch for bad",
     );
     assert_eq!(fs::read(root.join("replace/bad")).unwrap(), b"previous");
-    assert_eq!(fs::read_dir(root.join("replace")).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(root.join("replace")).unwrap().count(), 1);
 
     fs::create_dir(root.join("same")).unwrap();
     fs::write(root.join("same/bad"), b"Xalid").unwrap();

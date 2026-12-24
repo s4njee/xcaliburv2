@@ -14,7 +14,7 @@ which finds the files on this machine. Each command runs on a worker: here in th
 directory, as fd would run it, or on an ssh worker in a mirror of the file's path. Files a
 remote command creates or changes under that mirror come back; writes anywhere else do not.
 .SH "EXIT STATUS"
-0 when every command succeeded, 1 when one failed, 2 for a usage error, 130 when interrupted.
+0 when every command succeeded, 1 when one failed, 2 for a usage error, 20 when interrupted.
 .SH "SEE ALSO"
 .BR fd (1),
 .BR xdis (1);

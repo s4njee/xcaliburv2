@@ -12,6 +12,7 @@ use std::process::{Command, Output};
 fn xdu(args: &[&OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_xdu"))
         .args(args)
+        .env("HOME", "/nonexistent")
         .env("XCAL_HOSTS", "/dev/null")
         .output()
         .unwrap()
@@ -25,7 +26,13 @@ fn tree() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join("sub")).unwrap();
     fs::write(dir.path().join("sub/a \"quoted\"\n.txt"), vec![0; 5000]).unwrap();
-    fs::write(dir.path().join(OsStr::from_bytes(b"caf\xe9")), b"1").unwrap();
+    // Mac disks take only UTF-8 names.
+    let cafe: &[u8] = if cfg!(target_os = "linux") {
+        b"caf\xe9"
+    } else {
+        "café".as_bytes()
+    };
+    fs::write(dir.path().join(OsStr::from_bytes(cafe)), b"1").unwrap();
     fs::hard_link(
         dir.path().join("sub/a \"quoted\"\n.txt"),
         dir.path().join("link"),
@@ -40,10 +47,10 @@ fn a_scan_is_written_and_read_back() {
     let first = xdu(&["-o".as_ref(), "-".as_ref(), dir.path().as_ref()]);
     assert!(first.status.success(), "{}", text(&first.stderr));
     assert!(text(&first.stdout).starts_with("[1,2,{\"progname\":\"xdu\""));
-    let file = dir.path().join("../out.json");
+    let other = tempfile::tempdir().unwrap();
+    let file = other.path().join("out.json");
     fs::write(&file, &first.stdout).unwrap();
     let again = xdu(&["-f".as_ref(), file.as_ref(), "-o".as_ref(), "-".as_ref()]);
-    fs::remove_file(&file).unwrap();
     // The same but for the first line, which has the time.
     let rest = |out: &[u8]| out[out.iter().position(|&b| b == b'\n').unwrap()..].to_vec();
     assert_eq!(text(&rest(&first.stdout)), text(&rest(&again.stdout)));
@@ -190,6 +197,7 @@ fn a_machine_without_xdu_or_without_an_answer_is_named() {
         fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_xdu"))
             .args(["-o", "-", "nas:/mnt"])
+            .env("HOME", dir.path())
             .env("XCAL_SSH", &ssh)
             .env("XCAL_HOSTS", dir.path().join("none.toml"))
             .env("XDG_RUNTIME_DIR", dir.path())

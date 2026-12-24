@@ -76,6 +76,11 @@ pub(crate) fn prepare(
                 }
             };
             libc::setsid();
+            // A daemon started in the background of a script, or by nohup, has these ignored, and
+            // a shell cannot trap what it was started ignoring.
+            for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP] {
+                libc::signal(signal, libc::SIG_DFL);
+            }
             if let Some(procs) = &procs {
                 check(libc::write(procs.as_raw_fd(), c"0".as_ptr().cast(), 1) as libc::c_int)?;
             }
@@ -232,6 +237,21 @@ pub(crate) fn started(pid: i32) -> Option<i64> {
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
         let n = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size);
         (n == size).then(|| info.pbi_start_tvsec as i64 * 1_000_000 + info.pbi_start_tvusec as i64)
+    }
+}
+
+/// Readies this process to start others from several threads; call it while it has one.
+///
+/// macOS sets up its notification library at its first use (watching files is one), and each forked
+/// child uses it too. A child forked in the middle of the setup is killed before its program runs.
+pub(crate) fn ready_to_fork() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn notify_is_valid_token(token: libc::c_int) -> bool;
+        }
+        // SAFETY: it only looks a token up, after the setup that this is for.
+        unsafe { notify_is_valid_token(0) };
     }
 }
 

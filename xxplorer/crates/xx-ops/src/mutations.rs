@@ -192,12 +192,25 @@ pub(crate) fn open_attributes(path: &Path, extra: rustix::fs::OFlags) -> io::Res
     let access = OFlags::PATH;
     #[cfg(target_os = "macos")]
     let access = OFlags::from_bits_retain(libc::O_EVTONLY as u32);
-    Ok(open(
-        path,
-        access | OFlags::NOFOLLOW | OFlags::CLOEXEC | extra,
-        Mode::empty(),
-    )?
-    .into())
+    let flags = access | OFlags::NOFOLLOW | OFlags::CLOEXEC | extra;
+    if crate::tree::Elevated::now().is_some() {
+        #[cfg(target_os = "linux")]
+        return Ok(rustix::fs::openat2(
+            rustix::fs::CWD,
+            path,
+            flags,
+            Mode::empty(),
+            rustix::fs::ResolveFlags::NO_SYMLINKS,
+        )?
+        .into());
+        #[cfg(target_os = "macos")]
+        {
+            // The two can't be asked for together, and this one covers the last part as well.
+            let flags = flags.difference(OFlags::NOFOLLOW) | OFlags::NOFOLLOW_ANY;
+            return Ok(open(path, flags, Mode::empty())?.into());
+        }
+    }
+    Ok(open(path, flags, Mode::empty())?.into())
 }
 
 #[cfg(target_os = "linux")]
@@ -655,6 +668,10 @@ impl ErasePlan {
             name: name.to_os_string(),
             original,
         })
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.parent.path.0.join(&self.name)
     }
 
     /// How many items this would delete are locked: ask before [`unlocking`](Self::unlocking).

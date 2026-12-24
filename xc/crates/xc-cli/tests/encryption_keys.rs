@@ -211,11 +211,12 @@ fn an_identity_comes_from_a_descriptor() {
     fails(root, &["test", "a.tar.age"], "--identity");
     let file = fs::File::open(&moved).unwrap();
     let fd = file.as_raw_fd();
-    let mut test = command(root, &["test", "a.tar.age", "--identity-fd", "9"]);
-    // SAFETY: dup2 is async-signal-safe.
+    let mut test = command(root, &["test", "a.tar.age", "--identity-fd", "200"]);
+    // Far above what the other tests of this process have open. The copy outlives the exec.
+    // SAFETY: fcntl is async-signal-safe.
     unsafe {
         test.pre_exec(move || {
-            if libc::dup2(fd, 9) < 0 {
+            if libc::fcntl(fd, libc::F_DUPFD, 200) != 200 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())

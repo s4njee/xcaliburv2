@@ -38,9 +38,12 @@ pub use password::SealedPassword;
 use password::{Handshake, Key};
 
 use crate::error::Context;
-use crate::job::{Control, Engine, JobControl, JobHandle, JobId, JobResult, NO_STDOUT, Request};
+use crate::job::{
+    Control, Engine, Extract, JobControl, JobHandle, JobId, JobResult, NO_STDOUT, Request, Status,
+};
 use crate::progress::{self, Event, Observer};
 use crate::questions::{self, Answer, QuestionId, QuestionKind};
+use crate::sandbox::{Created, Left, Plan};
 use crate::{Error, ErrorKind, ErrorReport, Result};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -63,6 +66,8 @@ pub const MAX_FRAME: usize = 16 << 20;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
+// A worker gets one request in its life, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum ToWorker {
     /// The first message: the client's protocol version.
     Hello {
@@ -76,6 +81,9 @@ pub enum ToWorker {
         /// See [`questions::Options::timeout`].
         #[serde(default)]
         question_timeout_ms: Option<u64>,
+        /// Extract in a sandbox, where the system has one. See [`Worker::sandbox`].
+        #[serde(default = "yes")]
+        sandbox: bool,
     },
     /// Answer a question the job asked.
     Answer {
@@ -243,6 +251,7 @@ pub fn serve(
     let ToWorker::Start {
         request,
         question_timeout_ms,
+        sandbox,
     } = expect(&mut input, "start").map_err(refuse)?
     else {
         return Err(refuse(Error::invalid_request(
@@ -251,6 +260,15 @@ pub fn serve(
     };
     let options = questions::Options {
         timeout: question_timeout_ms.map(Duration::from_millis),
+    };
+    // Before the job's threads start, which get the same limits.
+    let confined = match sandbox.then(|| confine(&request)).transpose() {
+        Ok(created) => created.flatten(),
+        Err(error) => {
+            return send(&FromWorker::Result {
+                result: JobResult::failure(&error),
+            });
+        }
     };
     let handle = match Engine::new().start_checked(request, options, None, password_key.is_some()) {
         Ok(handle) => handle,
@@ -314,9 +332,43 @@ pub fn serve(
             return Err(error);
         }
     }
-    send(&FromWorker::Result {
-        result: handle.wait(),
-    })
+    let result = handle.wait();
+    if let Some(created) = confined
+        && result.status == Status::Succeeded
+    {
+        created.keep();
+    }
+    send(&FromWorker::Result { result })
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Leave this process only what an extraction needs. The folders made for it, if it is one.
+fn confine(request: &Request) -> Result<Option<Created>> {
+    let undo = |extract: &Extract| {
+        if extract.keep_going {
+            Left::Ignore
+        } else {
+            Left::Undo
+        }
+    };
+    let (extract, left) = match request {
+        Request::Extract(extract) => (extract, undo(extract)),
+        Request::Salvage(request) => (&request.extract, Left::Ignore),
+        Request::ExtractSelected(request) => (&request.extract, undo(&request.extract)),
+        _ => return Ok(None),
+    };
+    // The job itself reports what is wrong with an archive or a destination.
+    if request.validate().is_err() || !extract.archive.exists() {
+        return Ok(None);
+    }
+    let Ok((plan, created)) = Plan::extraction(&extract.archive, &extract.destination, left) else {
+        return Ok(None);
+    };
+    plan.confine()?;
+    Ok(Some(created))
 }
 
 /// Resource limits for a worker process, where the operating system
@@ -338,6 +390,7 @@ pub struct Worker {
     args: Vec<OsString>,
     limits: Limits,
     idle_timeout: Option<Duration>,
+    sandbox: bool,
     next_id: AtomicU64,
 }
 
@@ -352,6 +405,7 @@ impl Worker {
             args: vec!["worker".into()],
             limits: Limits::default(),
             idle_timeout: None,
+            sandbox: true,
             next_id: AtomicU64::new(0),
         }
     }
@@ -374,6 +428,13 @@ impl Worker {
     /// nothing while it works.
     pub fn idle_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.idle_timeout = timeout;
+        self
+    }
+
+    /// Whether an extraction can reach only its archive, its destination and temporary files, where
+    /// the system allows that (Linux 5.19 and later, and macOS). This is on by default.
+    pub fn sandbox(mut self, sandbox: bool) -> Self {
+        self.sandbox = sandbox;
         self
     }
 
@@ -464,6 +525,7 @@ impl Worker {
             question_timeout_ms: options
                 .timeout
                 .map(|timeout| timeout.as_millis().try_into().unwrap_or(u64::MAX)),
+            sandbox: self.sandbox,
         };
         let thread = thread::Builder::new()
             .name(format!("xc-worker-{}", id.0))

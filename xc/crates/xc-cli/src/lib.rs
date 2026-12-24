@@ -6,6 +6,7 @@ use xc_core::cancel::CancelToken;
 use xc_core::codec::Filter;
 use xc_core::job::{self, Request};
 use xc_core::questions::OnConflict;
+use xc_core::sandbox::Left;
 
 mod age_args;
 mod backup;
@@ -18,10 +19,12 @@ mod dupes;
 mod edit;
 mod events;
 mod exit;
+mod expect;
 mod extract;
 mod help;
 mod info;
 mod keys;
+mod leave_out;
 mod limits_args;
 mod listing;
 mod logs;
@@ -33,6 +36,7 @@ mod prompt;
 mod release;
 mod remote;
 mod rewrite;
+mod select;
 mod shards;
 mod signing;
 mod stdout;
@@ -409,8 +413,12 @@ enum Action {
     #[command(visible_aliases = ["l", "ls"], disable_help_flag = true, after_help = help::SEE_ALSO, after_long_help = help::LIST_EXAMPLES)]
     List {
         /// Archive to list. Use - to read a tar stream from stdin.
-        #[arg(required = true, value_name = "ARCHIVE")]
-        archives: Vec<PathBuf>,
+        archive: PathBuf,
+        /// List only these members, with everything below them. With --json, more archives.
+        #[arg(value_name = "MEMBER")]
+        members: Vec<PathBuf>,
+        #[command(flatten)]
+        select: select::Patterns,
         /// Write a JSON array containing one index per archive.
         #[arg(long, conflicts_with_all = ["long", "human_readable", "bytes", "tree", "sort", "reverse"])]
         json: bool,
@@ -513,10 +521,16 @@ enum Action {
     ///
     /// A lone top-level folder is kept as is. Other archives get a new folder
     /// named after the archive. A raw compressed file unpacks next to itself.
+    ///
+    /// Entries that would land outside the destination are refused, and named with the reason:
+    /// https://github.com/s4njee/xcaliburv2/blob/main/xc/docs/security.md
     #[command(visible_alias = "x", after_help = help::SEE_ALSO, after_long_help = help::EXTRACT_EXAMPLES)]
     Extract {
-        /// Archive to extract. Use - to read a tar stream from stdin.
+        /// Archive to extract, or its HTTPS address. Use - to read a tar stream from stdin.
         archive: PathBuf,
+        /// Show what would be written, replaced, skipped or refused, without writing anything.
+        #[arg(long, conflicts_with = "skip_identical")]
+        dry_run: bool,
         /// Use this destination instead of choosing one automatically.
         #[arg(short = 'C', long, value_name = "DIR")]
         directory: Option<PathBuf>,
@@ -528,9 +542,20 @@ enum Action {
         /// Leave byte-for-byte identical files untouched, regardless of policy.
         #[arg(long)]
         skip_identical: bool,
+        /// After an error or Ctrl-C, keep what was extracted instead of undoing it.
+        #[arg(long, conflicts_with = "dry_run")]
+        keep_partial: bool,
+        /// Extract what can be read of a damaged archive, and name what is lost.
+        #[arg(long, conflicts_with_all = ["dry_run", "re_root", "size_hint"])]
+        salvage: bool,
+        #[command(flatten)]
+        expect: expect::Options,
         /// Skip digest checks against a detached or embedded manifest.
         #[arg(long)]
         no_verify: bool,
+        /// Do not limit what xc can reach while it extracts. See docs/security.md.
+        #[arg(long)]
+        no_sandbox: bool,
         /// Keep AppleDouble and Finder metadata when unpacking ZIPs.
         #[arg(long)]
         keep_mac_metadata: bool,
@@ -546,9 +571,8 @@ enum Action {
         /// Extract only these archive members or directory subtrees.
         #[arg(value_name = "MEMBER")]
         members: Vec<PathBuf>,
-        /// Match a glob against archive paths. May be repeated.
-        #[arg(long = "glob", value_name = "PATTERN")]
-        member_globs: Vec<String>,
+        #[command(flatten)]
+        select: select::Patterns,
         /// Drop the parent of each selected member or subtree.
         #[arg(long)]
         re_root: bool,
@@ -604,9 +628,8 @@ enum Action {
         /// Verify only these archive members or directory subtrees.
         #[arg(value_name = "MEMBER")]
         members: Vec<PathBuf>,
-        /// Match a glob against archive paths. May be repeated.
-        #[arg(long, value_name = "PATTERN")]
-        glob: Vec<String>,
+        #[command(flatten)]
+        select: select::Patterns,
         #[command(flatten)]
         password: passwd::Input,
         #[command(flatten)]
@@ -729,6 +752,7 @@ impl From<Format> for ArchiveFormat {
 
 /// `xc`: the whole program, as the `xc` binary and the `xcalibur` multicall binary run it.
 pub fn main() {
+    extract::CONFINE.store(true, std::sync::atomic::Ordering::Relaxed);
     passwd::reject_argv();
     tar_habit::check();
     let cli = Cli::parse();
@@ -895,7 +919,13 @@ fn target(path: &Path) -> String {
 
 fn input_name(path: &Path) -> String {
     if path == Path::new("-") {
-        "standard input".to_owned()
+        expect::download()
+            .map_or("standard input", |(_, url)| url)
+            .to_owned()
+    } else if let Some(url) = path.to_str().filter(|_| remote::is_url(path)) {
+        remote::shown(url)
+    } else if let Some((_, url)) = expect::download().filter(|(local, _)| local == path) {
+        url.clone()
     } else {
         path.display().to_string()
     }
@@ -1295,7 +1325,9 @@ fn run(cli: Cli) -> Result<()> {
             return browser::run(&archive, directory, progress.mode(root));
         }
         Action::List {
-            mut archives,
+            archive,
+            members,
+            select,
             json,
             view,
             no_pager,
@@ -1304,10 +1336,12 @@ fn run(cli: Cli) -> Result<()> {
             progress,
             ..
         } => {
-            let first = archives.first().cloned().unwrap_or_default();
+            let first = archive.clone();
             let _keys = age.install(&password, &first, true)?;
             return password.access_names(&first, || {
                 if json {
+                    let archives: Vec<_> = std::iter::once(archive).chain(members).collect();
+                    let selection = select.resolve(Vec::new())?;
                     let mode = progress.mode(root);
                     let job = Job {
                         doing: "Listing",
@@ -1324,17 +1358,23 @@ fn run(cli: Cli) -> Result<()> {
                         },
                         job,
                     );
-                    let count = listing::write_json(&archives, display.progress())?;
+                    let count =
+                        listing::write_json(&archives, selection.as_ref(), display.progress())?;
                     display.finish(Some(count));
                     return Ok(());
                 }
-                if archives.len() != 1 {
-                    return Err(xc_core::Error::invalid_request(
-                        "use xc list --json to list several archives",
-                    )
-                    .into());
-                }
-                let archive = archives.pop().expect("one archive");
+                let other = members.iter().any(|path| path.is_file());
+                let selection = select.resolve(members)?;
+                // `xc list a.tar b.tar` reads like a listing of two archives.
+                let explain = |error: xc_core::Error| {
+                    if other && error.is::<xc_core::error::NoSuchMember>() {
+                        return diagnostics::Diagnostic::with_hint(
+                            error.in_archive(&first),
+                            "To list several archives, use xc list --json.",
+                        );
+                    }
+                    diagnostics::archive_error(&first, error)
+                };
                 let job = Job {
                     doing: "Listing",
                     done: "Listed",
@@ -1351,31 +1391,25 @@ fn run(cli: Cli) -> Result<()> {
                 if remote::is_url(&archive) {
                     let index = remote::index(&archive, display.progress())
                         .map_err(|error| diagnostics::archive_error(&archive, error))?;
+                    let shown = listing::Shown::new(&index, selection.as_ref()).map_err(explain)?;
                     let view = listing::View::new(view);
-                    pager::automatic(no_pager, |out| {
-                        if let Some(view) = &view {
-                            return view.write(&index, out);
-                        }
-                        for member in index.entries() {
-                            xc_core::check_interrupt()?;
-                            let dir = member.kind == xc_core::browse::EntryKind::Directory;
-                            let path = if index.format() == ArchiveFormat::Zip {
-                                PathBuf::from(member.name)
-                            } else {
-                                use std::os::unix::ffi::OsStringExt;
-                                std::ffi::OsString::from_vec(member.raw_name).into()
-                            };
-                            xc_core::entry::write_name(out, &path, dir)?;
-                        }
-                        Ok(())
+                    pager::automatic(no_pager, |out| match &view {
+                        Some(view) => view.write(&shown, out),
+                        None => shown.write_names(out),
                     })?;
-                    display.finish(Some(index.len() as u64));
+                    display.finish(Some(shown.len()));
                     return Ok(());
                 }
-                if let Some(view) = listing::View::new(view) {
-                    let count = view
-                        .run(&archive, &display, no_pager)
-                        .map_err(|error| diagnostics::archive_error(&archive, error))?;
+                let view = listing::View::new(view);
+                if view.is_some() || selection.is_some() {
+                    let count = listing::run(
+                        view.as_ref(),
+                        selection.as_ref(),
+                        &archive,
+                        &display,
+                        no_pager,
+                    )
+                    .map_err(explain)?;
                     display.finish(Some(count));
                     return Ok(());
                 }
@@ -1411,7 +1445,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Test {
             archive,
             members,
-            glob,
+            select,
             password,
             age,
             progress,
@@ -1424,31 +1458,34 @@ fn run(cli: Cli) -> Result<()> {
                 kind: Kind::Archive,
             };
             let keys = age.install(&password, &archive, true)?;
-            let request = if members.is_empty() && glob.is_empty() {
-                Request::Test(job::Test { archive })
-            } else {
-                let selection = members
-                    .into_iter()
-                    .map(job::MemberSelector::Tree)
-                    .chain(glob.into_iter().map(job::MemberSelector::Glob))
-                    .collect();
-                Request::TestSelected(job::TestSelected { archive, selection })
+            let request = match select.resolve(members)? {
+                None => Request::Test(job::Test { archive }),
+                Some(selection) => Request::TestSelected(job::TestSelected {
+                    archive,
+                    selection: selection.selectors,
+                    matching: selection.matching,
+                }),
             };
             (request, progress.mode(root), job, (password, keys))
         }
         Action::Extract {
             archive,
+            dry_run,
             directory,
             here,
             conflict,
             skip_identical,
+            keep_partial,
+            salvage,
+            expect,
             no_verify,
+            no_sandbox,
             keep_mac_metadata,
             size_hint,
             no_input,
             strip_components,
             members,
-            member_globs,
+            select,
             re_root,
             bomb_limits,
             password,
@@ -1461,13 +1498,44 @@ fn run(cli: Cli) -> Result<()> {
                 directory
             };
             let automatic = directory.is_none();
+            let mut archive = archive;
+            let selection = select.resolve(members)?;
+            let mode = progress.mode(root);
+            let (check, mut index) = expect.begin(
+                &mut archive,
+                &expect::Plan {
+                    held_back: !keep_partial && !salvage && !dry_run,
+                    destination: directory.as_deref(),
+                    needs_index: (selection.is_some() || re_root) && !salvage && !dry_run,
+                },
+                mode,
+            )?;
             let input = archive.clone();
             let _keys = age.install(&password, &input, !no_input)?;
-            return password.access(&input, !no_input, || {
+            let mut created = None;
+            let result = password.access(&input, !no_input, || {
+                if !no_sandbox {
+                    created = extract::confine(
+                        &archive,
+                        directory.as_deref(),
+                        (
+                            dry_run,
+                            if keep_partial || salvage {
+                                Left::Ignore
+                            } else {
+                                Left::Undo
+                            },
+                        ),
+                        (index.is_some(), check.as_deref()),
+                    )?;
+                }
                 let options = job::ExtractOptions {
                     skip_identical,
-                    size_hint,
-                    verify_manifest: !no_verify,
+                    size_hint: size_hint.or(check.as_ref().and_then(|check| check.len)),
+                    verify_manifest: !no_verify
+                        && !check.as_ref().is_some_and(|check| check.covers_stream()),
+                    undo: (!keep_partial && !salvage).then(Default::default),
+                    before_publish: check.as_ref().map(expect::Check::hook),
                     ..Default::default()
                 };
                 let request = job::Extract {
@@ -1475,36 +1543,88 @@ fn run(cli: Cli) -> Result<()> {
                     destination: directory.unwrap_or_else(|| PathBuf::from(".")),
                     conflicts: conflict.policy(),
                     strip_components,
-                    members,
+                    members: Vec::new(),
                     keep_going: false,
                     limits: bomb_limits.limits(),
                 };
-                if !request.members.is_empty() || !member_globs.is_empty() || re_root {
-                    return extract::run_selection(
-                        job::ExtractSelected {
-                            extract: request,
-                            selection: member_globs
-                                .into_iter()
-                                .map(job::MemberSelector::Glob)
-                                .collect(),
-                            re_root,
-                        },
+                if salvage {
+                    let (selection, matching) = selection
+                        .map(|selection| (selection.selectors, selection.matching))
+                        .unwrap_or_default();
+                    let request = job::ExtractSelected {
+                        extract: request,
+                        selection,
+                        re_root,
+                        matching,
+                    };
+                    return extract::salvage(
+                        request,
                         automatic,
-                        progress.mode(root),
+                        mode,
                         no_input,
                         keep_mac_metadata,
                         options,
                     );
                 }
+                if selection.is_some() || re_root {
+                    let (selection, matching) = selection
+                        .map(|selection| (selection.selectors, selection.matching))
+                        .unwrap_or_default();
+                    let request = job::ExtractSelected {
+                        extract: request,
+                        selection,
+                        re_root,
+                        matching,
+                    };
+                    if dry_run {
+                        let request = Request::ExtractSelected(request);
+                        return extract::dry_run(request, automatic, no_input, keep_mac_metadata);
+                    }
+                    return extract::run_selection(
+                        request.clone(),
+                        index.take(),
+                        automatic,
+                        mode,
+                        no_input,
+                        keep_mac_metadata,
+                        options,
+                    )
+                    .map_err(|error| {
+                        let request = Request::ExtractSelected(request);
+                        extract::explain_refusals(error, request, automatic, keep_mac_metadata)
+                    });
+                }
+                if dry_run {
+                    let request = Request::Extract(request);
+                    return extract::dry_run(request, automatic, no_input, keep_mac_metadata);
+                }
                 extract::run(
-                    request,
+                    request.clone(),
                     automatic,
-                    progress.mode(root),
+                    mode,
                     no_input,
                     keep_mac_metadata,
                     options,
                 )
+                .map_err(|error| {
+                    let request = Request::Extract(request);
+                    extract::explain_refusals(error, request, automatic, keep_mac_metadata)
+                })
             });
+            if let Some(created) = created
+                && (result.is_ok() || keep_partial || salvage)
+            {
+                created.keep();
+            }
+            return match (result, check) {
+                (Ok(()), Some(check)) => check.conclude(&input),
+                (Err(error), Some(check)) => {
+                    let error = check.explain(&input, error);
+                    check.keep_after_failure();
+                    Err(error)
+                }
+                (result, None) => result,
+            };
         }
         Action::Compress {
             files,

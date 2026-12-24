@@ -347,6 +347,7 @@ impl Read for SourceData<'_, '_> {
 
 struct EntryData<'a> {
     reader: &'a mut Reader,
+    uid: Option<u64>,
     #[cfg(target_os = "macos")]
     mac_metadata: Option<Vec<u8>>,
 }
@@ -365,6 +366,13 @@ impl Read for EntryData<'_> {
 }
 
 impl crate::entry::EntryContent for EntryData<'_> {
+    fn extras(&self) -> crate::entry::Extras {
+        crate::entry::Extras {
+            uid: self.uid,
+            attributes: false,
+        }
+    }
+
     #[cfg(target_os = "macos")]
     fn take_macos_metadata(&mut self) -> Option<Vec<u8>> {
         self.mac_metadata.take()
@@ -799,7 +807,7 @@ pub fn visit(
         crate::check_interrupt()?;
         let mut raw = ptr::null_mut();
         // SAFETY: libarchive owns this entry pointer. Copy entry fields before reading the next entry.
-        let (entry, encrypted) = unsafe {
+        let (entry, encrypted, uid) = unsafe {
             let result = archive_read_next_header(a.as_ptr(), &mut raw);
             if result == 1 {
                 break;
@@ -862,6 +870,10 @@ pub fn visit(
                     }),
                 },
                 archive_entry_is_encrypted(raw) != 0,
+                // A stored zero can't be told from none.
+                u64::try_from(archive_entry_uid(raw))
+                    .ok()
+                    .filter(|&uid| uid != 0),
             )
         };
         if !include(&entry) {
@@ -887,6 +899,7 @@ pub fn visit(
         };
         let mut data = EntryData {
             reader: &mut reader,
+            uid,
             #[cfg(target_os = "macos")]
             mac_metadata,
         };

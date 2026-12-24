@@ -191,7 +191,7 @@ fn starting_says_what_is_missing_on_the_other_end() {
 fn the_remote_lookup_tries_the_named_program_first() {
     let script = xs_browse::client::lookup_script(Some(OsStr::new("~/bin/xs it's")));
     let text = script.to_string_lossy();
-    assert!(text.starts_with("set -- --browse; p='~/bin/xs it'\\''s';"), "{text}");
+    assert!(text.starts_with("set -- --browse; export XS_BROWSE_WRITE=1; p='~/bin/xs it'\\''s';"), "{text}");
     assert!(text.ends_with("exit 127"));
     // Run it locally with nothing installed: it must end in 127, not run anything else.
     let status = Command::new("/bin/sh")

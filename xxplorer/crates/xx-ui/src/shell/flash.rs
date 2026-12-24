@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::Context;
+use gpui::{AppContext as _, Context, Window};
 use mkit::context_menu::MenuItem;
 use xx_sys::mounts::Volume;
 
@@ -64,6 +64,57 @@ impl Shell {
                 .icon("icons/usb-stick.svg")
                 .submenu(items),
         )
+    }
+
+    /// Create Image…: ask where, then save all of `volume`'s drive there (IMG-I5).
+    pub(super) fn save_drive(
+        &mut self,
+        volume: &Volume,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(block) = volume.block.clone() else {
+            return;
+        };
+        let on_drive = |folder: &Path| {
+            (volume.mount_point.as_ref()).is_some_and(|mount| folder.starts_with(mount))
+        };
+        let folder = match self.location.is_dir() && !on_drive(&self.location) {
+            true => self.location.clone(),
+            false => xx_desktop::xdg::home(),
+        };
+        let name = crate::imager::save::suggested(&volume.label);
+        let find = cx.background_spawn(async move { crate::imager::save::drive_of(&block) });
+        cx.spawn_in(window, async move |this, cx| {
+            let drive = match find.await {
+                Ok(drive) => drive,
+                Err(why) => {
+                    let _ = this.update(cx, |this, cx| this.status_notice(why, cx));
+                    return;
+                }
+            };
+            let Ok(pick) = cx.update(|_, cx| cx.prompt_for_new_path(&folder, Some(&name))) else {
+                return;
+            };
+            let output = match pick.await {
+                Ok(Ok(Some(output))) => output,
+                Ok(Err(why)) => {
+                    let _ = this.update(cx, |this, cx| this.status_notice(why.to_string(), cx));
+                    return;
+                }
+                _ => return,
+            };
+            let _ = this.update(cx, |this, cx| {
+                let device = std::slice::from_ref(&drive.block.device);
+                if crate::operations::running_on(device, cx) > 0 {
+                    this.status_notice("Another job is using this drive".into(), cx);
+                    return;
+                }
+                let request = crate::imager::save::SaveRequest { drive, output };
+                crate::operations::enqueue_save_drive(request, cx);
+            });
+        })
+        .detach();
     }
 
     pub(super) fn drop_image(

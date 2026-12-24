@@ -28,12 +28,16 @@ pub const ROOT_EXAMPLES: &str = examples!(
     "xc help formats",
 );
 pub const CREATE_EXAMPLES: &str = examples!(
-    "xc create daily.tar.zst project/ --manifest",
+    "xc create daily.tar.zst project/ --manifest --exclude '*.tmp'",
     "xc create release.tar.zst project/ --reproducible --sign release",
     "xc create app.tar.zst -C build --as out=app-1.2 LICENSE",
     "xc create - --format tar.gz project/ | xc list -",
 );
-pub const LIST_EXAMPLES: &str = examples!("xc list backup.tar.zst", "xc list - < backup.tar.gz",);
+pub const LIST_EXAMPLES: &str = examples!(
+    "xc list backup.tar.zst",
+    "xc list backup.tar.zst project/ --exclude '**/*.rs'",
+    "xc list - < backup.tar.gz",
+);
 pub const VERIFY_EXAMPLES: &str = examples!("xc verify backup.tar.zst", "xc verify backup.tar.gz");
 pub const SIGN_EXAMPLES: &str = examples!(
     "xc sign backup.tar.zst --key release",
@@ -94,8 +98,9 @@ pub const BROWSE_EXAMPLES: &str = examples!(
 );
 pub const EXTRACT_EXAMPLES: &str = examples!(
     "xc extract backup.tar.zst -C restored/",
-    "xc extract backup.tar.gz --here --skip-existing",
-    "xc extract backup.tar.gz --strip-components 1 -C contents/",
+    "xc extract backup.tar.gz --here --skip-existing --dry-run",
+    "xc extract backup.tar.gz --strip-components 1 --sums backup.tar.gz.sha256 -C contents/",
+    "xc extract backup.tar.zst project/src --glob '**/*.md' -C selected/",
 );
 pub const COMPRESS_EXAMPLES: &str = examples!(
     "xc compress input.log",

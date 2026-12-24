@@ -137,12 +137,13 @@ Options:
   -v, --verbose...              Print processed entries to stderr. Repeat to explain decisions
       --overwrite               Replace an existing archive after creation succeeds
       --strict                  Fail if the operation encounters any warnings
-      --verify                  Read back and verify every member before publishing the new archive
+      --dry-run                 Show what would go into the archive, without writing anything
       --warnings-file <FILE>    Write every warning to a new file
       --color <WHEN>            Control terminal color (default: auto) [possible values: auto, always, never]
+      --verify                  Read back and verify every member before publishing the new archive
+      --no-config               Ignore the configuration file. XC_* variables still apply
       --no-verify               Don't verify, even when create.verify is set
       --checksum                Write a SHA-256 checksum to ARCHIVE.sha256
-      --no-config               Ignore the configuration file. XC_* variables still apply
       --manifest                Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3
       --no-manifest             Skip manifest creation, even when create.manifest is set
       --sign <KEY>              Sign the manifest with a managed key name or key file prefix. Implies --manifest
@@ -157,6 +158,11 @@ Options:
       --as <SRC=DST>            Add SRC under the name DST. Repeat for more inputs. The last = separates the two
       --absolute-names          Store absolute inputs under their whole path, without the leading /
       --prefix <PATH>           Prepend this relative path to member names
+      --exclude <PATTERN>       Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+      --exclude-from <FILE>     Read exclusions from a file, one on each line
+      --exclude-vcs             Leave out the files and folders of version control systems, such as .git
+      --gitignore               Leave out what the .gitignore files in and above the inputs say
+      --no-xcignore             Do not read .xcignore files
       --git                     Archive tracked working-tree files, ignoring untracked files
       --split-size <SIZE>       Write independent tar shards of at most this size (for example 1G)
       --encrypt <ENCRYPT>       Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does [possible values: aes, zipcrypto, age]
@@ -230,8 +236,8 @@ Options:
       --strict
           Fail if the operation encounters any warnings
 
-      --verify
-          Read back and verify every member before publishing the new archive
+      --dry-run
+          Show what would go into the archive, without writing anything
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -241,14 +247,17 @@ Options:
 
           [possible values: auto, always, never]
 
+      --verify
+          Read back and verify every member before publishing the new archive
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
       --no-verify
           Don't verify, even when create.verify is set
 
       --checksum
           Write a SHA-256 checksum to ARCHIVE.sha256
-
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
 
       --manifest
           Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3
@@ -297,6 +306,21 @@ Options:
 
       --prefix <PATH>
           Prepend this relative path to member names
+
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
+
+      --exclude-vcs
+          Leave out the files and folders of version control systems, such as .git
+
+      --gitignore
+          Leave out what the .gitignore files in and above the inputs say
+
+      --no-xcignore
+          Do not read .xcignore files
 
       --git
           Archive tracked working-tree files, ignoring untracked files
@@ -356,7 +380,7 @@ Options:
           Print help (see a summary with '-h')
 
 Examples:
-  xc create daily.tar.zst project/ --manifest
+  xc create daily.tar.zst project/ --manifest --exclude '*.tmp'
   xc create release.tar.zst project/ --reproducible --sign release
   xc create app.tar.zst -C build --as out=app-1.2 LICENSE
   xc create - --format tar.gz project/ | xc list -
@@ -1019,9 +1043,9 @@ Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
   -i, --ignore-case           Ignore case when matching member names
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --exclude <GLOB>        Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>     Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
       --strict                Fail if the operation encounters any warnings
-      --exclude-from <FILE>   Read excludes from a newline-delimited file
+      --exclude-from <FILE>   Read exclusions from a file, one on each line
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
   -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
@@ -1057,14 +1081,14 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --exclude <GLOB>
-          Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
       --strict
           Fail if the operation encounters any warnings
 
       --exclude-from <FILE>
-          Read excludes from a newline-delimited file
+          Read exclusions from a file, one on each line
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1116,9 +1140,9 @@ Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
   -i, --ignore-case           Ignore case when matching member names
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --exclude <GLOB>        Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>     Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
       --strict                Fail if the operation encounters any warnings
-      --exclude-from <FILE>   Read excludes from a newline-delimited file
+      --exclude-from <FILE>   Read exclusions from a file, one on each line
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
   -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
@@ -1154,14 +1178,14 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --exclude <GLOB>
-          Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
       --strict
           Fail if the operation encounters any warnings
 
       --exclude-from <FILE>
-          Read excludes from a newline-delimited file
+          Read exclusions from a file, one on each line
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1214,9 +1238,9 @@ Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
   -i, --ignore-case           Ignore case when matching member names
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --exclude <GLOB>        Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>     Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
       --strict                Fail if the operation encounters any warnings
-      --exclude-from <FILE>   Read excludes from a newline-delimited file
+      --exclude-from <FILE>   Read exclusions from a file, one on each line
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
   -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
@@ -1255,14 +1279,14 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --exclude <GLOB>
-          Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
       --strict
           Fail if the operation encounters any warnings
 
       --exclude-from <FILE>
-          Read excludes from a newline-delimited file
+          Read exclusions from a file, one on each line
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1406,47 +1430,65 @@ List entries in an archive, detecting the format from its contents.
 
 Progress goes to stderr and is hidden when the listing goes directly to a terminal.
 
-Usage: xc list [OPTIONS] <ARCHIVE>...
+Usage: xc list [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
-  <ARCHIVE>...
+  <ARCHIVE>
           Archive to list. Use - to read a tar stream from stdin
 
+  [MEMBER]...
+          List only these members, with everything below them. With --json, more archives
+
 Options:
-      --json
-          Write a JSON array containing one index per archive
+      --glob <PATTERN>
+          Match a glob against archive paths. May be repeated
 
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-  -l, --long
-          Show permissions, ownership, sizes, and dates
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-  -h, --human-readable
-          Show sizes in binary units (the terminal default)
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
 
       --strict
           Fail if the operation encounters any warnings
 
-      --bytes
-          Show exact byte counts even on a terminal
+  -i, --ignore-case
+          Ignore case when matching names and patterns
 
       --warnings-file <FILE>
           Write every warning to a new file
+
+      --allow-empty
+          Do not fail when a name or glob matches nothing
 
       --color <WHEN>
           Control terminal color (default: auto)
 
           [possible values: auto, always, never]
 
-      --tree
-          Show the archive as an indented directory tree
+      --json
+          Write a JSON array containing one index per archive
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+  -l, --long
+          Show permissions, ownership, sizes, and dates
+
+  -h, --human-readable
+          Show sizes in binary units (the terminal default)
+
+      --bytes
+          Show exact byte counts even on a terminal
+
+      --tree
+          Show the archive as an indented directory tree
 
       --sort <SORT>
           Sort by name, size, or modification date
@@ -1486,6 +1528,7 @@ Options:
 
 Examples:
   xc list backup.tar.zst
+  xc list backup.tar.zst project/ --exclude '**/*.rs'
   xc list - < backup.tar.gz
 
 See also: man xc.
@@ -1868,28 +1911,30 @@ Extract an archive or unpack one compressed file
 Usage: xc extract [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
-  <ARCHIVE>    Archive to extract. Use - to read a tar stream from stdin
+  <ARCHIVE>    Archive to extract, or its HTTPS address. Use - to read a tar stream from stdin
   [MEMBER]...  Extract only these archive members or directory subtrees
 
 Options:
-  -C, --directory <DIR>
-          Use this destination instead of choosing one automatically
+      --dry-run
+          Show what would be written, replaced, skipped or refused, without writing anything
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
-      --here
-          Extract into the current directory, the same as -C
+  -C, --directory <DIR>
+          Use this destination instead of choosing one automatically
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
-      --overwrite
-          Replace existing files when they conflict with archive members
+      --here
+          Extract into the current directory, the same as -C
       --strict
           Fail if the operation encounters any warnings
-      --skip-existing
-          Keep existing files and continue extracting other members
+      --overwrite
+          Replace existing files when they conflict with archive members
       --warnings-file <FILE>
           Write every warning to a new file
       --color <WHEN>
           Control terminal color (default: auto) [possible values: auto, always, never]
+      --skip-existing
+          Keep existing files and continue extracting other members
       --keep-newer
           Replace an existing entry only if the archive's copy is newer
       --no-config
@@ -1902,8 +1947,24 @@ Options:
           Choose the conflict policy by name, overriding extract.on-conflict [possible values: ask, overwrite, skip, keep-newer, rename, backup]
       --skip-identical
           Leave byte-for-byte identical files untouched, regardless of policy
+      --keep-partial
+          After an error or Ctrl-C, keep what was extracted instead of undoing it
+      --salvage
+          Extract what can be read of a damaged archive, and name what is lost
+      --expect <DIGEST>
+          Extract only if the archive has this digest: sha256:HEX, sha512:HEX or blake3:HEX
+      --sums <FILE>
+          Extract only if the archive matches its line in this file, such as SHA256SUMS
+      --sig <FILE>
+          Extract only if this signature of the archive is good: a .minisig, or the .manifest.sig of xc
+      --by <KEY>
+          Who must have signed: a trusted signer, a public key file or a minisign public key
+      --keep
+          Keep an archive given by its URL, in the current folder
       --no-verify
           Skip digest checks against a detached or embedded manifest
+      --no-sandbox
+          Do not limit what xc can reach while it extracts. See docs/security.md
       --keep-mac-metadata
           Keep AppleDouble and Finder metadata when unpacking ZIPs
       --size-hint <BYTES>
@@ -1914,6 +1975,14 @@ Options:
           Drop this many leading path components from each member name [default: 0]
       --glob <PATTERN>
           Match a glob against archive paths. May be repeated
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
+  -i, --ignore-case
+          Ignore case when matching names and patterns
+      --allow-empty
+          Do not fail when a name or glob matches nothing
       --re-root
           Drop the parent of each selected member or subtree
       --max-ratio <N>
@@ -1946,36 +2015,38 @@ Extract an archive or unpack one compressed file.
 
 A lone top-level folder is kept as is. Other archives get a new folder named after the archive. A raw compressed file unpacks next to itself.
 
+Entries that would land outside the destination are refused, and named with the reason: https://github.com/s4njee/xcaliburv2/blob/main/xc/docs/security.md
+
 Usage: xc extract [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
   <ARCHIVE>
-          Archive to extract. Use - to read a tar stream from stdin
+          Archive to extract, or its HTTPS address. Use - to read a tar stream from stdin
 
   [MEMBER]...
           Extract only these archive members or directory subtrees
 
 Options:
-  -C, --directory <DIR>
-          Use this destination instead of choosing one automatically
+      --dry-run
+          Show what would be written, replaced, skipped or refused, without writing anything
 
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-      --here
-          Extract into the current directory, the same as -C
+  -C, --directory <DIR>
+          Use this destination instead of choosing one automatically
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --overwrite
-          Replace existing files when they conflict with archive members
+      --here
+          Extract into the current directory, the same as -C
 
       --strict
           Fail if the operation encounters any warnings
 
-      --skip-existing
-          Keep existing files and continue extracting other members
+      --overwrite
+          Replace existing files when they conflict with archive members
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1984,6 +2055,9 @@ Options:
           Control terminal color (default: auto)
 
           [possible values: auto, always, never]
+
+      --skip-existing
+          Keep existing files and continue extracting other members
 
       --keep-newer
           Replace an existing entry only if the archive's copy is newer
@@ -2011,8 +2085,34 @@ Options:
       --skip-identical
           Leave byte-for-byte identical files untouched, regardless of policy
 
+      --keep-partial
+          After an error or Ctrl-C, keep what was extracted instead of undoing it
+
+      --salvage
+          Extract what can be read of a damaged archive, and name what is lost
+
+      --expect <DIGEST>
+          Extract only if the archive has this digest: sha256:HEX, sha512:HEX or blake3:HEX
+
+      --sums <FILE>
+          Extract only if the archive matches its line in this file, such as SHA256SUMS
+
+      --sig <FILE>
+          Extract only if this signature of the archive is good: a .minisig, or the .manifest.sig of xc
+
+      --by <KEY>
+          Who must have signed: a trusted signer, a public key file or a minisign public key.
+
+          Without it, any signer that `xc key trust` pinned will do.
+
+      --keep
+          Keep an archive given by its URL, in the current folder
+
       --no-verify
           Skip digest checks against a detached or embedded manifest
+
+      --no-sandbox
+          Do not limit what xc can reach while it extracts. See docs/security.md
 
       --keep-mac-metadata
           Keep AppleDouble and Finder metadata when unpacking ZIPs
@@ -2030,6 +2130,18 @@ Options:
 
       --glob <PATTERN>
           Match a glob against archive paths. May be repeated
+
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
+
+  -i, --ignore-case
+          Ignore case when matching names and patterns
+
+      --allow-empty
+          Do not fail when a name or glob matches nothing
 
       --re-root
           Drop the parent of each selected member or subtree
@@ -2076,8 +2188,9 @@ Options:
 
 Examples:
   xc extract backup.tar.zst -C restored/
-  xc extract backup.tar.gz --here --skip-existing
-  xc extract backup.tar.gz --strip-components 1 -C contents/
+  xc extract backup.tar.gz --here --skip-existing --dry-run
+  xc extract backup.tar.gz --strip-components 1 --sums backup.tar.gz.sha256 -C contents/
+  xc extract backup.tar.zst project/src --glob '**/*.md' -C selected/
 
 See also: man xc.
 
@@ -2307,15 +2420,19 @@ Arguments:
 Options:
       --glob <PATTERN>        Match a glob against archive paths. May be repeated
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --password-file <FILE>  Read one password from a file. A final newline is optional
+      --exclude <PATTERN>     Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --password-fd <FD>      Read the password from an already-open descriptor
+      --exclude-from <FILE>   Read exclusions from a file, one on each line
       --strict                Fail if the operation encounters any warnings
-      --identity <NAME|FILE>  Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+  -i, --ignore-case           Ignore case when matching names and patterns
       --warnings-file <FILE>  Write every warning to a new file
+      --allow-empty           Do not fail when a name or glob matches nothing
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --identity-fd <FD>      Read age identities from an already-open descriptor
       --no-config             Ignore the configuration file. XC_* variables still apply
+      --password-file <FILE>  Read one password from a file. A final newline is optional
+      --password-fd <FD>      Read the password from an already-open descriptor
+      --identity <NAME|FILE>  Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>      Read age identities from an already-open descriptor
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
@@ -2340,34 +2457,46 @@ Options:
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-      --password-file <FILE>
-          Read one password from a file. A final newline is optional
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --password-fd <FD>
-          Read the password from an already-open descriptor
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
 
       --strict
           Fail if the operation encounters any warnings
 
-      --identity <NAME|FILE>
-          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+  -i, --ignore-case
+          Ignore case when matching names and patterns
 
       --warnings-file <FILE>
           Write every warning to a new file
+
+      --allow-empty
+          Do not fail when a name or glob matches nothing
 
       --color <WHEN>
           Control terminal color (default: auto)
 
           [possible values: auto, always, never]
 
-      --identity-fd <FD>
-          Read age identities from an already-open descriptor
-
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
 
       --progress <MODE>
           Control progress on stderr (default: auto)

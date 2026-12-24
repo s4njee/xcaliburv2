@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::when::{Condition, Window};
+
 /// Everything about a job beyond what the first ledger had columns for, kept as JSON in one
 /// column: an option added later needs no migration.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -12,6 +14,378 @@ pub struct Spec {
     pub limits: Limits,
     #[serde(skip_serializing_if = "Needs::is_empty")]
     pub needs: Needs,
+    /// What asks it to end (SIGTERM), and how long it has after that (10 s).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_signal: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_timeout_ms: Option<i64>,
+    /// Files of `NAME=VALUE` lines, read at each start.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub env_files: Vec<String>,
+    /// Variables taken from the daemon's environment at each start, never kept.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub env_pass: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<Service>,
+    /// The project file it came from (`xq up`), and the names there that it starts after.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+    /// The exit code each of these jobs in `after` must end with (`--after 3:exit=2`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub after_exit: Vec<(i64, i32)>,
+    /// What must hold before it starts (QB-6): `power`, `load<4`, …
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<String>,
+    /// The hours it starts in (QB-5), and whether it is paused outside them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub window_stop: bool,
+    /// The timer that queued it (QB-4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timer: Option<i64>,
+    /// The batch it belongs to, and what it is called there: a workflow's job, or a file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// The file it reads as its stdin (QA-7).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stdin: Option<String>,
+    /// Its input was saved with it. When it is added, the name the client saved it under.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    /// Where its output says how far it is, in percent (QE-2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_regex: Option<String>,
+    /// The files that go with it to another machine (QG-2).
+    #[serde(skip_serializing_if = "Files::is_empty")]
+    pub files: Files,
+}
+
+/// What a job on another machine reads and writes, in its folder. With any of it, the job has a
+/// folder of its own there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Files {
+    /// Files and folders it reads; none: those its command names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub send: Vec<String>,
+    /// Files and folders it writes, which come back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bring: Vec<String>,
+    /// All that is new or changed there comes back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub changes: bool,
+}
+
+impl Files {
+    pub fn is_empty(&self) -> bool {
+        *self == Files::default()
+    }
+
+    /// `text`, relative to the job's folder: files outside it have no place on the other machine.
+    pub fn relative(folder: &std::path::Path, text: &str) -> Result<String, String> {
+        use std::path::{Component, Path, PathBuf};
+        let path = Path::new(text);
+        let mut out = PathBuf::new();
+        let outside = || format!("{text}: not in the job's folder, {}", folder.display());
+        for part in path.strip_prefix(folder).unwrap_or(path).components() {
+            match part {
+                Component::Normal(name) => out.push(name),
+                Component::CurDir => {}
+                Component::ParentDir if out.pop() => {}
+                _ => return Err(outside()),
+            }
+        }
+        if out.as_os_str().is_empty() {
+            return Ok(".".into());
+        }
+        out.into_os_string().into_string().map_err(|_| outside())
+    }
+
+    fn check(&self) -> Result<(), String> {
+        for (option, paths) in [("in", &self.send), ("out", &self.bring)] {
+            for path in paths {
+                if Files::relative(std::path::Path::new(""), path).as_ref() != Ok(path) {
+                    return Err(format!("{option} {path}: give a path in the job's folder"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Spec {
+    /// The signals and names in it, checked; the message names the option (without its `--`).
+    pub fn check(&self) -> Result<(), String> {
+        self.limits.check()?;
+        let reload = self.service.as_ref().and_then(|s| s.reload_signal.as_ref());
+        for (option, name) in [
+            ("stop-signal", self.stop_signal.as_ref()),
+            ("reload-signal", reload),
+        ] {
+            if let Some(name) = name
+                && signal(name).is_none()
+            {
+                return Err(format!("{option} {name}: not a signal's name"));
+            }
+        }
+        for name in &self.env_pass {
+            if name.is_empty() || name.contains('=') {
+                return Err(format!("env-pass {name}: give a variable's name"));
+            }
+        }
+        for condition in &self.when {
+            Condition::parse(condition)?;
+        }
+        if let Some(window) = &self.window {
+            Window::parse(window)?;
+        }
+        if let Some(pattern) = &self.progress_regex {
+            crate::progress::pattern(pattern)?;
+        }
+        self.files.check()?;
+        match &self.service {
+            Some(service) => service.check(),
+            None => Ok(()),
+        }
+    }
+}
+
+/// When a service that ended runs again (QD-2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Restart {
+    #[default]
+    Always,
+    OnFailure,
+    Never,
+    /// Only after a watched file changes: `xq --watch . CMD`.
+    OnChange,
+}
+
+impl Restart {
+    pub fn parse(text: &str) -> Option<Restart> {
+        match text {
+            "always" => Some(Restart::Always),
+            "on-failure" => Some(Restart::OnFailure),
+            "never" => Some(Restart::Never),
+            _ => None,
+        }
+    }
+}
+
+/// What makes a job a service (QD): it has no end of its own. One job is one instance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Service {
+    /// The service's name, which all its instances share. Empty for an unnamed `--watch` job.
+    pub app: String,
+    pub instance: u32,
+    pub instances: u32,
+    pub restart: Restart,
+    /// Before the first restart; doubled after each failure, up to a minute.
+    pub restart_delay_ms: i64,
+    /// More ends than this within `within_ms` are a crash loop.
+    pub max_restarts: u32,
+    pub within_ms: i64,
+    /// A start that lasts this long is a good one: the delay starts over.
+    pub min_uptime_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reload_signal: Option<String>,
+    /// `PORT` is this plus the instance's number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port_base: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watch: Option<Watch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<Health>,
+    /// Its output goes to journald, not to xq's log.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub journal: bool,
+}
+
+impl Default for Service {
+    fn default() -> Service {
+        Service {
+            app: String::new(),
+            instance: 0,
+            instances: 1,
+            restart: Restart::Always,
+            restart_delay_ms: 100,
+            max_restarts: 10,
+            within_ms: 60_000,
+            min_uptime_ms: 5_000,
+            reload_signal: None,
+            port_base: None,
+            watch: None,
+            health: None,
+            journal: false,
+        }
+    }
+}
+
+impl Service {
+    /// The job's name: the service's, or `web-0` and so on when it has several instances.
+    pub fn job_name(&self) -> String {
+        if self.instances > 1 {
+            format!("{}-{}", self.app, self.instance)
+        } else {
+            self.app.clone()
+        }
+    }
+
+    /// In a line, for `xq show`.
+    pub fn describe(&self) -> String {
+        let ms = |ms: i64| {
+            if ms % 1000 == 0 {
+                x_time::format_short(std::time::Duration::from_millis(ms.max(0) as u64))
+            } else {
+                format!("{ms}ms")
+            }
+        };
+        let mut out = vec![match self.restart {
+            Restart::Always => format!(
+                "restarted when it ends, after {}",
+                ms(self.restart_delay_ms)
+            ),
+            Restart::OnFailure => format!(
+                "restarted when it fails, after {}",
+                ms(self.restart_delay_ms)
+            ),
+            Restart::Never => "not restarted".into(),
+            Restart::OnChange => "run again after each change".into(),
+        }];
+        if self.instances > 1 {
+            out.push(format!("instance {} of {}", self.instance, self.instances));
+        }
+        if let Some(base) = self.port_base {
+            out.push(format!("port {}", base as u32 + self.instance));
+        }
+        if let Some(watch) = &self.watch {
+            out.push(format!("watching {}", watch.paths.join(", ")));
+        }
+        if let Some(health) = &self.health {
+            let what = health
+                .cmd
+                .as_ref()
+                .or(health.http.as_ref())
+                .or(health.tcp.as_ref());
+            out.push(format!(
+                "checked every {}: {}",
+                ms(health.interval_ms),
+                what.map_or("", String::as_str)
+            ));
+        }
+        out.join("; ")
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.instances == 0 || self.instances > 1000 {
+            return Err(format!("instances {}: give 1 to 1000", self.instances));
+        }
+        if let Some(base) = self.port_base
+            && base as u32 + self.instances > 65_536
+        {
+            return Err(format!(
+                "port-base {base}: too high for that many instances"
+            ));
+        }
+        if self.restart_delay_ms < 0 || self.within_ms <= 0 || self.min_uptime_ms < 0 {
+            return Err("restart-delay, within and min-uptime: give durations above zero".into());
+        }
+        match &self.health {
+            Some(health) => health.check(),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Files whose changes restart it (QD-4).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Watch {
+    pub paths: Vec<String>,
+    /// Names and globs, beside what `.gitignore` has.
+    pub ignore: Vec<String>,
+}
+
+/// How to tell that a service works (QD-7): one of the three checks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Health {
+    /// A shell line that exits 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cmd: Option<String>,
+    /// An http:// address that answers with 200 to 399.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http: Option<String>,
+    /// A port here, or HOST:PORT, that takes a connection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tcp: Option<String>,
+    pub interval_ms: i64,
+    pub timeout_ms: i64,
+    /// Failures in a row that make it unhealthy.
+    pub failures: u32,
+    /// It may fail this long after a start, until it first passes.
+    pub start_ms: i64,
+}
+
+impl Default for Health {
+    fn default() -> Health {
+        Health {
+            cmd: None,
+            http: None,
+            tcp: None,
+            interval_ms: 10_000,
+            timeout_ms: 5_000,
+            failures: 3,
+            start_ms: 30_000,
+        }
+    }
+}
+
+impl Health {
+    fn check(&self) -> Result<(), String> {
+        let given = [&self.cmd, &self.http, &self.tcp];
+        if given.iter().filter(|c| c.is_some()).count() != 1 {
+            return Err("health: give one of a command, an http address or a tcp port".into());
+        }
+        if let Some(url) = &self.http
+            && !url.starts_with("http://")
+        {
+            return Err(format!(
+                "health-http {url}: give an http:// address (for https, --health-cmd 'curl -f …')"
+            ));
+        }
+        if self.interval_ms <= 0 || self.timeout_ms <= 0 || self.failures == 0 {
+            return Err("health: the interval, timeout and failures are above zero".into());
+        }
+        Ok(())
+    }
+}
+
+/// A signal by name (`HUP`, `SIGHUP`) or number.
+pub fn signal(name: &str) -> Option<i32> {
+    let upper = name.to_ascii_uppercase();
+    Some(match upper.strip_prefix("SIG").unwrap_or(&upper) {
+        "HUP" => libc::SIGHUP,
+        "INT" => libc::SIGINT,
+        "QUIT" => libc::SIGQUIT,
+        "KILL" => libc::SIGKILL,
+        "USR1" => libc::SIGUSR1,
+        "USR2" => libc::SIGUSR2,
+        "ALRM" => libc::SIGALRM,
+        "TERM" => libc::SIGTERM,
+        "CONT" => libc::SIGCONT,
+        "STOP" => libc::SIGSTOP,
+        "TSTP" => libc::SIGTSTP,
+        "WINCH" => libc::SIGWINCH,
+        number => return number.parse().ok().filter(|n| (1..=31).contains(n)),
+    })
 }
 
 /// How a job runs: where, and how much of the machine it may take. In xq.toml's groups too.
@@ -362,5 +736,39 @@ mod tests {
             assert!(bad.check().is_err(), "{bad:?}");
         }
         assert!(both.check().is_ok());
+    }
+
+    #[test]
+    fn services_are_checked_and_their_defaults_stay_out_of_the_way() {
+        assert_eq!(signal("SIGHUP"), Some(libc::SIGHUP));
+        assert_eq!(signal("usr1"), Some(libc::SIGUSR1));
+        assert_eq!(signal("10"), Some(10));
+        assert_eq!(signal("0"), None);
+        let spec = |service: Service| Spec {
+            service: Some(service),
+            ..Spec::default()
+        };
+        assert!(spec(Service::default()).check().is_ok());
+        let health = |health: Health| {
+            spec(Service {
+                health: Some(health),
+                ..Service::default()
+            })
+        };
+        assert!(health(Health::default()).check().is_err());
+        assert!(
+            health(Health {
+                http: Some("https://x".into()),
+                ..Health::default()
+            })
+            .check()
+            .is_err()
+        );
+        let bad_signal = Spec {
+            stop_signal: Some("NOPE".into()),
+            ..Spec::default()
+        };
+        assert!(bad_signal.check().unwrap_err().starts_with("stop-signal"));
+        assert_eq!(serde_json::to_string(&Spec::default()).unwrap(), "{}");
     }
 }

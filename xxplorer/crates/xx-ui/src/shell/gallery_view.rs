@@ -34,6 +34,7 @@ impl Shell {
             cols: 1,
             tile_w,
             tile_h,
+            gap: 2.,
             row_h: tile_h + 2.,
             icon,
             pad: TILE_PAD,
