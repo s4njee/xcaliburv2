@@ -525,7 +525,7 @@ enum Action {
     /// https://github.com/s4njee/xcaliburv2/blob/main/xc/docs/security.md
     #[command(visible_alias = "x", after_help = help::SEE_ALSO, after_long_help = help::EXTRACT_EXAMPLES)]
     Extract {
-        /// Archive to extract. Use - to read a tar stream from stdin.
+        /// Archive to extract, or its HTTPS address. Use - to read a tar stream from stdin.
         archive: PathBuf,
         /// Show what would be written, replaced, skipped or refused, without writing anything.
         #[arg(long, conflicts_with = "skip_identical")]
@@ -914,7 +914,13 @@ fn target(path: &Path) -> String {
 
 fn input_name(path: &Path) -> String {
     if path == Path::new("-") {
-        "standard input".to_owned()
+        expect::download()
+            .map_or("standard input", |(_, url)| url)
+            .to_owned()
+    } else if let Some(url) = path.to_str().filter(|_| remote::is_url(path)) {
+        remote::shown(url)
+    } else if let Some((_, url)) = expect::download().filter(|(local, _)| local == path) {
+        url.clone()
     } else {
         path.display().to_string()
     }
@@ -1487,20 +1493,25 @@ fn run(cli: Cli) -> Result<()> {
             };
             let automatic = directory.is_none();
             let mut archive = archive;
-            let check = expect.begin(
+            let selection = select.resolve(members)?;
+            let mode = progress.mode(root);
+            let (check, mut index) = expect.begin(
                 &mut archive,
                 &expect::Plan {
                     held_back: !keep_partial && !salvage && !dry_run,
                     destination: directory.as_deref(),
+                    needs_index: (selection.is_some() || re_root) && !salvage && !dry_run,
                 },
+                mode,
             )?;
             let input = archive.clone();
             let _keys = age.install(&password, &input, !no_input)?;
             let result = password.access(&input, !no_input, || {
                 let options = job::ExtractOptions {
                     skip_identical,
-                    size_hint,
-                    verify_manifest: !no_verify,
+                    size_hint: size_hint.or(check.as_ref().and_then(|check| check.len)),
+                    verify_manifest: !no_verify
+                        && !check.as_ref().is_some_and(|check| check.covers_stream()),
                     undo: (!keep_partial && !salvage).then(Default::default),
                     before_publish: check.as_ref().map(expect::Check::hook),
                     ..Default::default()
@@ -1514,7 +1525,6 @@ fn run(cli: Cli) -> Result<()> {
                     keep_going: false,
                     limits: bomb_limits.limits(),
                 };
-                let selection = select.resolve(members)?;
                 if salvage {
                     let (selection, matching) = selection
                         .map(|selection| (selection.selectors, selection.matching))
@@ -1528,7 +1538,7 @@ fn run(cli: Cli) -> Result<()> {
                     return extract::salvage(
                         request,
                         automatic,
-                        progress.mode(root),
+                        mode,
                         no_input,
                         keep_mac_metadata,
                         options,
@@ -1550,8 +1560,9 @@ fn run(cli: Cli) -> Result<()> {
                     }
                     return extract::run_selection(
                         request.clone(),
+                        index.take(),
                         automatic,
-                        progress.mode(root),
+                        mode,
                         no_input,
                         keep_mac_metadata,
                         options,
@@ -1568,7 +1579,7 @@ fn run(cli: Cli) -> Result<()> {
                 extract::run(
                     request.clone(),
                     automatic,
-                    progress.mode(root),
+                    mode,
                     no_input,
                     keep_mac_metadata,
                     options,
@@ -1580,7 +1591,11 @@ fn run(cli: Cli) -> Result<()> {
             });
             return match (result, check) {
                 (Ok(()), Some(check)) => check.conclude(&input),
-                (Err(error), Some(check)) => Err(check.explain(&input, error)),
+                (Err(error), Some(check)) => {
+                    let error = check.explain(&input, error);
+                    check.keep_after_failure();
+                    Err(error)
+                }
                 (result, None) => result,
             };
         }

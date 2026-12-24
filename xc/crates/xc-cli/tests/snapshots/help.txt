@@ -1911,7 +1911,7 @@ Extract an archive or unpack one compressed file
 Usage: xc extract [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
-  <ARCHIVE>    Archive to extract. Use - to read a tar stream from stdin
+  <ARCHIVE>    Archive to extract, or its HTTPS address. Use - to read a tar stream from stdin
   [MEMBER]...  Extract only these archive members or directory subtrees
 
 Options:
@@ -1959,6 +1959,8 @@ Options:
           Extract only if this signature of the archive is good: a .minisig, or the .manifest.sig of xc
       --by <KEY>
           Who must have signed: a trusted signer, a public key file or a minisign public key
+      --keep
+          Keep an archive given by its URL, in the current folder
       --no-verify
           Skip digest checks against a detached or embedded manifest
       --keep-mac-metadata
@@ -2017,7 +2019,7 @@ Usage: xc extract [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
   <ARCHIVE>
-          Archive to extract. Use - to read a tar stream from stdin
+          Archive to extract, or its HTTPS address. Use - to read a tar stream from stdin
 
   [MEMBER]...
           Extract only these archive members or directory subtrees
@@ -2100,6 +2102,9 @@ Options:
           Who must have signed: a trusted signer, a public key file or a minisign public key.
 
           Without it, any signer that `xc key trust` pinned will do.
+
+      --keep
+          Keep an archive given by its URL, in the current folder
 
       --no-verify
           Skip digest checks against a detached or embedded manifest

@@ -1010,6 +1010,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--skip-identical[Leave byte-for-byte identical files untouched, regardless of policy]' \
 '(--dry-run)--keep-partial[After an error or Ctrl-C, keep what was extracted instead of undoing it]' \
 '(--dry-run --re-root --size-hint)--salvage[Extract what can be read of a damaged archive, and name what is lost]' \
+'--keep[Keep an archive given by its URL, in the current folder]' \
 '--no-verify[Skip digest checks against a detached or embedded manifest]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
@@ -1026,7 +1027,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-':archive -- Archive to extract. Use - to read a tar stream from stdin:_files' \
+':archive -- Archive to extract, or its HTTPS address. Use - to read a tar stream from stdin:_files' \
 '*::members -- Extract only these archive members or directory subtrees:_files' \
 && ret=0
 ;;
@@ -1074,6 +1075,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--skip-identical[Leave byte-for-byte identical files untouched, regardless of policy]' \
 '(--dry-run)--keep-partial[After an error or Ctrl-C, keep what was extracted instead of undoing it]' \
 '(--dry-run --re-root --size-hint)--salvage[Extract what can be read of a damaged archive, and name what is lost]' \
+'--keep[Keep an archive given by its URL, in the current folder]' \
 '--no-verify[Skip digest checks against a detached or embedded manifest]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
@@ -1090,7 +1092,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-':archive -- Archive to extract. Use - to read a tar stream from stdin:_files' \
+':archive -- Archive to extract, or its HTTPS address. Use - to read a tar stream from stdin:_files' \
 '*::members -- Extract only these archive members or directory subtrees:_files' \
 && ret=0
 ;;

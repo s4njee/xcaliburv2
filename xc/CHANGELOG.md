@@ -70,6 +70,8 @@ New elsewhere:
   refuses one without a good minisign or xc signature, with the new status 10. Pipes work too, and
   nothing appears in the destination before the check
   ([details](docs/security.md#checking-a-download)).
+- **`xc extract https://…`** extracts straight from a URL, with the same checks. `--keep` keeps the
+  archive ([details](docs/remote-archives-xc.md#extract-from-a-url)).
 - **`xc extract` is all or nothing.** After an error, Ctrl-C or a crash, the destination goes back to
   what it was, replaced files included. Use `--keep-partial` in scripts that count on partial results.
   Engine `Extract` jobs do the same unless they keep going.

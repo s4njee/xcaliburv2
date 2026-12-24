@@ -6,21 +6,27 @@
 //! first.
 
 use crate::diagnostics::{self, Diagnostic, Result};
-use crate::signing;
+use crate::progress::{self, Job, Kind, Mode};
+use crate::{remote, signing};
 use clap::Args;
 use sha2::{Digest as _, Sha256, Sha512};
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Seek, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
+use xc_core::archive::Format;
+use xc_core::browse::ArchiveIndex;
 use xc_core::error::Context;
 use xc_core::job::BeforePublish;
+use xc_core::progress::{Phase, Progress};
 use xc_core::{Error, ErrorKind};
 
 const BUFFER: usize = 1 << 20;
@@ -45,6 +51,9 @@ pub struct Options {
     /// Without it, any signer that `xc key trust` pinned will do.
     #[arg(long, value_name = "KEY", requires = "sig")]
     by: Option<PathBuf>,
+    /// Keep an archive given by its URL, in the current folder.
+    #[arg(long)]
+    keep: bool,
 }
 
 /// A digest that the archive must have.
@@ -183,7 +192,7 @@ struct Signature {
 /// Hands on what is read from `input`, and hashes it.
 struct Tap<R, W> {
     input: R,
-    output: Option<W>,
+    output: W,
     hashers: Hashers,
     failed: Option<io::Error>,
 }
@@ -198,9 +207,7 @@ impl<R: Read, W: Write> Read for Tap<R, W> {
                 }
             };
             self.hashers.update(&buffer[..n]);
-            if let Some(output) = &mut self.output {
-                output.write_all(&buffer[..n])?;
-            }
+            self.output.write_all(&buffer[..n])?;
             Ok(n)
         };
         pass().map_err(|error: io::Error| {
@@ -254,7 +261,7 @@ impl Hashers {
         self,
         signature: Option<&Signature>,
         input: impl Read,
-        output: Option<impl Write>,
+        output: impl Write,
     ) -> io::Result<Digests> {
         let mut tap = Tap {
             input,
@@ -270,7 +277,8 @@ impl Hashers {
             }
         } else {
             let mut buffer = vec![0; BUFFER];
-            while tap.read(&mut buffer)? != 0 {}
+            // An error is kept there.
+            while tap.read(&mut buffer).is_ok_and(|n| n > 0) {}
         }
         if let Some(error) = tap.failed {
             return Err(error);
@@ -408,6 +416,11 @@ pub struct Check {
     expected: Vec<Expected>,
     work: Mutex<Work>,
     source: Source,
+    copy: Mutex<Option<Fetched>>,
+    /// There is only the download to wait for.
+    unchecked: bool,
+    /// How much there is to download.
+    pub len: Option<u64>,
 }
 
 enum Source {
@@ -435,6 +448,9 @@ impl Check {
                 finished: Some(Ok(digests)),
             }),
             source: Source::File(archive, before),
+            copy: Mutex::default(),
+            unchecked: false,
+            len: None,
         }
     }
 
@@ -458,7 +474,7 @@ impl Check {
             Ok(digests) => digests.check(&self.expected)?,
             Err(error) => {
                 let copy = io::Error::new(error.kind(), error.clone());
-                return Err(Error::from(copy).context("reading the archive for its digest"));
+                return Err(Error::from(copy).context("reading the archive"));
             }
         }
         if let Source::File(path, before) = &self.source
@@ -479,6 +495,12 @@ impl Check {
             ));
         }
         self.finish()
+    }
+
+    /// Whether all of a stream is checked, so that a manifest at its end adds nothing. Reading that
+    /// first would need a copy of the stream.
+    pub fn covers_stream(&self) -> bool {
+        matches!(self.source, Source::Pipe) && !self.unchecked
     }
 
     pub fn hook(self: &Arc<Self>) -> BeforePublish {
@@ -508,7 +530,29 @@ impl Check {
 
     /// Nothing may succeed without the comparison.
     pub fn conclude(&self, archive: &Path) -> Result<()> {
-        self.finish().map_err(|error| report(archive, error))
+        self.finish().map_err(|error| report(archive, error))?;
+        Ok(self.keep()?)
+    }
+
+    fn keep(&self) -> xc_core::Result<()> {
+        let mut copy = self.copy.lock().unwrap_or_else(PoisonError::into_inner);
+        copy.as_mut().map_or(Ok(()), Fetched::keep)
+    }
+
+    /// After a failure that has nothing to do with the download, such as a conflict, it need not be
+    /// fetched again.
+    pub fn keep_after_failure(&self) {
+        let complete = {
+            let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Ok(result) = work.result.try_recv() {
+                work.finished = Some(result.map_err(Arc::new));
+            }
+            matches!(&work.finished, Some(Ok(digests)) if digests.check(&self.expected).is_ok())
+        };
+        // The failure itself is what matters.
+        if complete {
+            let _ = self.keep();
+        }
     }
 }
 
@@ -543,20 +587,20 @@ enum Signed {
     Manifest(Metadata),
 }
 
-fn read_signature(path: &Path, archive: &Path, by: Option<&Path>) -> xc_core::Result<Signed> {
-    let shown = path.display().to_string();
-    let bytes = match File::open(path) {
-        Ok(file) => {
-            let mut bytes = Vec::new();
-            file.take(LARGEST_SIGNATURE).read_to_end(&mut bytes)?;
-            bytes
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(BadSignature(format!("the signature {shown} is missing")).into());
-        }
-        Err(error) => return Err(Error::io(error, "opening", path)),
-    };
-    let name = archive.file_name().filter(|_| *archive != *Path::new("-"));
+fn read_signature(
+    path: &Path,
+    archive: &Path,
+    name: Option<&OsStr>,
+    by: Option<&Path>,
+) -> xc_core::Result<Signed> {
+    let shown = crate::input_name(path);
+    let bytes = read_small(path, LARGEST_SIGNATURE).map_err(|error| match error.kind() {
+        ErrorKind::Io {
+            os_error: Some(libc::ENOENT),
+            ..
+        } => BadSignature(format!("the signature {shown} is missing")).into(),
+        _ => error,
+    })?;
     if signing::is_manifest_signature(&bytes) {
         let manifest = (path.extension().is_some_and(|extension| extension == "sig"))
             .then(|| path.with_extension(""))
@@ -610,14 +654,17 @@ pub struct Plan<'a> {
     /// Nothing is written in the destination before the engine says so.
     pub held_back: bool,
     pub destination: Option<&'a Path>,
+    /// Only some members are wanted.
+    pub needs_index: bool,
 }
 
 fn start(
     (expected, signature): (Vec<Expected>, Option<Signature>),
     source: Source,
     input: impl Read + Send + 'static,
-    output: Option<File>,
+    output: Outputs,
 ) -> io::Result<Check> {
+    let unchecked = expected.is_empty() && signature.is_none();
     let hashers = Hashers::new(&expected);
     let (sender, result) = mpsc::channel();
     thread::Builder::new()
@@ -632,30 +679,130 @@ fn start(
             finished: None,
         }),
         source,
+        copy: Mutex::default(),
+        unchecked,
+        len: None,
     })
 }
 
+/// Where an archive that is being downloaded is read from, and its address.
+static DOWNLOAD: OnceLock<(PathBuf, String)> = OnceLock::new();
+
+pub fn download() -> Option<&'static (PathBuf, String)> {
+    DOWNLOAD.get()
+}
+
+/// A download as a file, which is removed at the end unless it is kept.
+struct Fetched {
+    path: PathBuf,
+    /// Its name in the current folder.
+    keep: Option<PathBuf>,
+    _folder: tempfile::TempDir,
+}
+
+impl Fetched {
+    /// Its file has the archive's name, which says something about the format.
+    fn new(name: &Path, keep: bool) -> xc_core::Result<(Self, File)> {
+        if keep && name.symlink_metadata().is_ok() {
+            let exists = format!("{} already exists", name.display());
+            return Err(Error::new(ErrorKind::Conflict, exists));
+        }
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".xc-download-");
+        let folder = if keep {
+            builder.tempdir_in(".")
+        } else {
+            builder.tempdir()
+        }
+        .context("creating a temporary folder for the download")?;
+        let path = folder.path().join(name);
+        let file = File::create_new(&path)?;
+        let keep = keep.then(|| name.to_owned());
+        let copy = Self {
+            path,
+            keep,
+            _folder: folder,
+        };
+        Ok((copy, file))
+    }
+
+    fn keep(&mut self) -> xc_core::Result<()> {
+        if let Some(name) = self.keep.take() {
+            tempfile::TempPath::try_from_path(&self.path)?
+                .persist_noclobber(&name)
+                .map_err(|error| Error::io(error.error, "keeping the download as", &name))?;
+        }
+        Ok(())
+    }
+}
+
+/// Writes to every one.
+struct Outputs(Vec<File>);
+
+impl Write for Outputs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        for output in &mut self.0 {
+            output.write_all(bytes)?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A file with sums or a signature, which may be on the web like the archive.
+fn read_small(path: &Path, limit: u64) -> xc_core::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if remote::is_url(path) {
+        let body = remote::open(path.to_str().unwrap_or_default())?;
+        body.take(limit + 1).read_to_end(&mut bytes)?;
+    } else {
+        File::open(path)
+            .map_err(|error| Error::io(error, "opening", path))?
+            .take(limit + 1)
+            .read_to_end(&mut bytes)?;
+    }
+    if bytes.len() as u64 > limit {
+        let shown = crate::input_name(path);
+        return Err(Error::invalid_request(format!("{shown} is too large")));
+    }
+    Ok(bytes)
+}
+
+pub type Begun = (Option<Arc<Check>>, Option<ArchiveIndex>);
+
 impl Options {
-    /// Begin to check `archive`. It becomes `-` when it is a pipe, which can be read only once and
-    /// so is taken over as standard input.
-    pub fn begin(self, archive: &mut PathBuf, plan: &Plan<'_>) -> Result<Option<Arc<Check>>> {
+    /// Begin to check `archive`, and to download it if it is a URL.
+    ///
+    /// It becomes `-` when it can be read only once, and so is taken over as standard input. A
+    /// download that must be a file becomes a temporary one. For some members of a remote archive
+    /// there is an index instead, which reads only what it needs if the server lets it.
+    pub fn begin(self, archive: &mut PathBuf, plan: &Plan<'_>, mode: Mode) -> Result<Begun> {
+        let url = archive.to_str().filter(|_| remote::is_url(archive));
+        let url = url.map(str::to_owned);
+        if self.keep && url.is_none() {
+            return Err(Error::invalid_request("--keep is for an archive given by its URL").into());
+        }
+        let name = match &url {
+            Some(url) => Some(remote::file_name(url)),
+            None => archive
+                .file_name()
+                .filter(|_| *archive != Path::new("-"))
+                .map(OsStr::to_owned),
+        };
         let mut expected = Vec::from_iter(self.expect);
         if let Some(path) = &self.sums {
-            let shown = path.display().to_string();
-            let mut sums = Vec::new();
-            File::open(path)
-                .and_then(|file| file.take(LARGEST_SUMS + 1).read_to_end(&mut sums))
-                .with_context(|| format!("reading {shown}"))?;
-            if sums.len() as u64 > LARGEST_SUMS {
-                return Err(Error::invalid_request(format!("{shown} is too large")).into());
-            }
-            let Some(name) = archive.file_name().filter(|_| *archive != Path::new("-")) else {
+            let shown = crate::input_name(path);
+            let sums = read_small(path, LARGEST_SUMS).context(format!("reading {shown}"))?;
+            let Some(name) = &name else {
                 return Err(Error::invalid_request(
                     "--sums needs the archive's name; use --expect for standard input",
                 )
                 .into());
             };
-            expected.extend(find(&sums, name.as_bytes()).context(shown.clone())?);
+            expected.extend(find(&sums, name.as_bytes()).context(shown)?);
         }
         let mut signature = None;
         if let Some(path) = &self.sig {
@@ -665,22 +812,38 @@ impl Options {
                 }
                 _ => error,
             };
-            match read_signature(path, archive, self.by.as_deref())
+            match read_signature(path, archive, name.as_deref(), self.by.as_deref())
                 .map_err(bad)
                 .map_err(|error| report(archive, error))?
             {
                 Signed::Archive(found) => signature = Some(found),
                 // Its manifest has the digests, and was just compared with the archive.
                 Signed::Manifest(before) if expected.is_empty() => {
-                    return Ok(Some(Arc::new(Check::done(archive.clone(), before))));
+                    let check = Check::done(archive.clone(), before);
+                    return Ok((Some(Arc::new(check)), None));
                 }
                 Signed::Manifest(_) => {}
             }
         }
-        if expected.is_empty() && signature.is_none() {
-            return Ok(None);
-        }
+        let unchecked = expected.is_empty() && signature.is_none();
         let wanted = (expected, signature);
+        let hidden = plan.held_back && plan.destination.is_some_and(is_empty);
+        if let Some(url) = url {
+            if unchecked && plan.needs_index && !self.keep {
+                match remote::index(archive, &Progress::default()) {
+                    Ok(index) => return Ok((None, Some(index))),
+                    // The server sends only the whole archive.
+                    Err(error) if *error.kind() == ErrorKind::UnsupportedFormat => {}
+                    Err(error) => return Err(diagnostics::archive_error(archive, error)),
+                }
+            }
+            let name = PathBuf::from(name.expect("a URL gives a name"));
+            let check = begin_download(archive, &url, &name, wanted, hidden, self.keep, mode)?;
+            return Ok((Some(Arc::new(check)), None));
+        }
+        if unchecked {
+            return Ok((None, None));
+        }
         let named = *archive != Path::new("-");
         let file = if named {
             File::open(&archive).with_context(|| format!("opening {}", archive.display()))?
@@ -697,31 +860,99 @@ impl Options {
         }
         if named && before.is_file() {
             let source = Source::File(archive.clone(), before);
-            let check = start(wanted, source, file, None)?;
+            let check = start(wanted, source, file, Outputs(Vec::new()))?;
             if !plan.held_back {
                 check.conclude(archive)?;
             }
-            return Ok(Some(Arc::new(check)));
+            return Ok((Some(Arc::new(check)), None));
         }
-        let hidden = plan.held_back && plan.destination.is_some_and(is_empty);
         let (input, check) = if hidden {
-            let (input, output) = io::pipe()?;
-            let output = File::from(std::os::fd::OwnedFd::from(output));
-            let check = start(wanted, Source::Pipe, file, Some(output))?;
-            (File::from(std::os::fd::OwnedFd::from(input)), check)
+            let (input, output) = pipe()?;
+            let check = start(wanted, Source::Pipe, file, Outputs(vec![output]))?;
+            (input, check)
         } else {
             let mut spool =
                 tempfile::tempfile().context("creating a temporary copy of the archive stream")?;
-            let copy = spool.try_clone()?;
-            let check = start(wanted, Source::Spooled, file, Some(copy))?;
+            let copy = Outputs(vec![spool.try_clone()?]);
+            let check = start(wanted, Source::Spooled, file, copy)?;
             check.conclude(archive)?;
             spool.rewind()?;
             (spool, check)
         };
         rustix::stdio::dup2_stdin(&input).map_err(io::Error::from)?;
         *archive = PathBuf::from("-");
-        Ok(Some(Arc::new(check)))
+        Ok((Some(Arc::new(check)), None))
     }
+}
+
+fn pipe() -> io::Result<(File, File)> {
+    let (input, output) = io::pipe()?;
+    Ok((
+        File::from(OwnedFd::from(input)),
+        File::from(OwnedFd::from(output)),
+    ))
+}
+
+fn begin_download(
+    archive: &mut PathBuf,
+    url: &str,
+    name: &Path,
+    wanted: (Vec<Expected>, Option<Signature>),
+    hidden: bool,
+    keep: bool,
+    mode: Mode,
+) -> Result<Check> {
+    let mut body = remote::open(url)?;
+    let len = body.len;
+    let mut start_of_it = Vec::new();
+    body.by_ref().take(512).read_to_end(&mut start_of_it)?;
+    let format = Format::detect(&start_of_it);
+    let body = io::Cursor::new(start_of_it).chain(body);
+    // Other formats have their directory at the end, or may turn out to be a single file.
+    let streams =
+        hidden && matches!(format, Format::Tar(_)) && Format::from_path(name) == Some(format);
+    if streams {
+        let (input, output) = pipe()?;
+        let mut outputs = vec![output];
+        let mut copy = None;
+        if keep {
+            let (kept, file) = Fetched::new(name, true)?;
+            outputs.push(file);
+            copy = Some(kept);
+        }
+        let mut check = start(wanted, Source::Pipe, body, Outputs(outputs))?;
+        check.copy = Mutex::new(copy);
+        check.len = len;
+        rustix::stdio::dup2_stdin(&input).map_err(io::Error::from)?;
+        *archive = PathBuf::from("-");
+        let _ = DOWNLOAD.set((archive.clone(), remote::shown(url)));
+        return Ok(check);
+    }
+    let (copy, file) = Fetched::new(name, keep)?;
+    let display = progress::terminal(
+        mode,
+        Job {
+            doing: "Downloading",
+            done: "Downloaded",
+            target: remote::shown(url),
+            context: None,
+            kind: Kind::Inspection,
+        },
+    );
+    let progress = display.progress().clone();
+    progress.begin(len, Phase::Reading);
+    let mut check = start(
+        wanted,
+        Source::Spooled,
+        progress.reader(body),
+        Outputs(vec![file]),
+    )?;
+    check.conclude(archive)?;
+    drop(display);
+    archive.clone_from(&copy.path);
+    let _ = DOWNLOAD.set((archive.clone(), remote::shown(url)));
+    check.copy = Mutex::new(Some(copy));
+    Ok(check)
 }
 
 fn is_empty(directory: &Path) -> bool {

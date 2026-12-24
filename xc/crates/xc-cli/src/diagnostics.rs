@@ -353,11 +353,7 @@ fn read_error(path: &Path, error: Error, raw: bool) -> Diagnostic {
         let hint = crate::limits_args::hint(limit);
         return Diagnostic::with_hint(error, hint);
     }
-    let name = if path == Path::new("-") {
-        "standard input".into()
-    } else {
-        path.display().to_string()
-    };
+    let name = crate::input_name(path);
     if *error.kind() != ErrorKind::NotAnArchive {
         return if matches!(
             error.kind(),

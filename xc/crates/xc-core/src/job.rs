@@ -687,6 +687,15 @@ pub fn prepare_selection(request: &ExtractSelected, progress: &Progress) -> Resu
     Selected::open(request, progress)
 }
 
+/// Like [`prepare_selection`], for an archive that is already open.
+#[doc(hidden)]
+pub fn prepare_opened_selection(
+    index: crate::browse::ArchiveIndex,
+    request: &ExtractSelected,
+) -> Result<Selected> {
+    Selected::for_members(Arc::new(index), request)
+}
+
 /// Stage members from the supplied index, preserving their archive paths.
 /// Limits count archive entries and the logical size of each regular file
 /// written, including copies of targets outside the selection. The caller

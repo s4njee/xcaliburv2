@@ -255,6 +255,7 @@ pub fn run(
 
 pub(crate) fn run_selection(
     mut request: job::ExtractSelected,
+    index: Option<ArchiveIndex>,
     automatic: bool,
     mode: Mode,
     no_input: bool,
@@ -268,8 +269,11 @@ pub(crate) fn run_selection(
         }
         request.extract.limits.ask = true;
     }
-    let selected = job::prepare_selection(&request, &xc_core::progress::Progress::default())
-        .map_err(|error| diagnostics::extract_error(&archive, error))?;
+    let selected = match index {
+        Some(index) => job::prepare_opened_selection(index, &request),
+        None => job::prepare_selection(&request, &xc_core::progress::Progress::default()),
+    }
+    .map_err(|error| diagnostics::extract_error(&archive, error))?;
     let skip_mac_metadata = selected.is_zip() && !keep_mac_metadata;
     options.skip_mac_metadata = skip_mac_metadata;
     let undo = options.undo.clone();
@@ -686,6 +690,9 @@ fn archive_stem(archive: &Path) -> OsString {
     if archive == Path::new("-") {
         return "archive".into();
     }
+    let remote = archive.to_str().filter(|_| crate::remote::is_url(archive));
+    let remote = remote.map(|url| PathBuf::from(crate::remote::file_name(url)));
+    let archive = remote.as_deref().unwrap_or(archive);
     let Some(name) = archive.file_name() else {
         return "archive".into();
     };
@@ -735,7 +742,10 @@ fn check_raw(request: &Extract) -> Result<()> {
 
 /// Where the contents of a raw compressed file go: the folder, and the name in it.
 fn raw_output(request: &Extract, filter: Filter, automatic: bool) -> (&Path, OsString) {
-    let dir = if automatic {
+    let downloaded = crate::expect::download().is_some_and(|(local, _)| *local == request.archive);
+    let dir = if automatic && downloaded {
+        Path::new(".")
+    } else if automatic {
         xc_core::parent_of(&request.archive)
     } else {
         &request.destination
