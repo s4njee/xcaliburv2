@@ -345,6 +345,20 @@ fn a_self_extracting_7z_file_opens() {
     let manifest = run(root, XC, &["manifest", "setup.exe"]).stdout;
     assert!(String::from_utf8_lossy(&manifest).contains("sample.txt"));
 
+    // Programs of this system, and of macOS for one processor and for two.
+    run(root, XC, &["create", "a.zip", "sample.txt"]);
+    let own = fs::read("/bin/ls").unwrap();
+    for start in [&own[..], b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"] {
+        for archive in ["a.7z", "a.zip"] {
+            let mut program = start.to_vec();
+            program.resize(program.len().max(5000), 0x90);
+            program.extend(fs::read(root.join(archive)).unwrap());
+            fs::write(root.join("setup"), &program).unwrap();
+            assert_eq!(run(root, XC, &["list", "setup"]).stdout, b"sample.txt\n");
+            run(root, XC, &["test", "setup"]);
+        }
+    }
+
     // 7-Zip's own, where it is installed with a program for it.
     let made = Command::new("7z")
         .current_dir(root)

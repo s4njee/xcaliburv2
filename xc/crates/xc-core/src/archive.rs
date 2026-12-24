@@ -1063,7 +1063,18 @@ pub(crate) fn read_only_disk(
 
 /// Whether a file starts as a program does: it may have an archive behind it.
 pub(crate) fn is_program(prefix: &[u8]) -> bool {
-    prefix.starts_with(b"MZ") || prefix.starts_with(b"\x7fELF")
+    const MAGIC: [&[u8]; 8] = [
+        b"MZ",
+        b"\x7fELF",
+        // macOS: 64 and 32 bits in either byte order, and for more than one processor.
+        b"\xcf\xfa\xed\xfe",
+        b"\xce\xfa\xed\xfe",
+        b"\xfe\xed\xfa\xcf",
+        b"\xfe\xed\xfa\xce",
+        b"\xca\xfe\xba\xbe",
+        b"\xca\xfe\xba\xbf",
+    ];
+    MAGIC.iter().any(|magic| prefix.starts_with(magic))
 }
 
 /// Check an executable's tail for a ZIP end record, allowing a full ZIP comment.
