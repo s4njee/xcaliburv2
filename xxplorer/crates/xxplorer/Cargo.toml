@@ -35,6 +35,10 @@ gpui_platform = { workspace = true, features = ["font-kit"] }
 gpui_platform.workspace = true
 xx-winapi.workspace = true
 
+[target.'cfg(windows)'.build-dependencies]
+# The version GPUI uses.
+embed-resource = "=3.0.12"
+
 [dev-dependencies]
 tempfile.workspace = true
 

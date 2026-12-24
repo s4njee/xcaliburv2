@@ -126,3 +126,45 @@ fn a_second_start_shows_its_folder_in_the_first() {
     assert_eq!(refused.code(), Some(2));
     assert_eq!(pipe.locations().unwrap().len(), 2);
 }
+
+#[test]
+fn the_programs_have_their_icon_and_details() {
+    for (program, id, title) in [
+        (env!("CARGO_BIN_EXE_xxplorer"), "Xxplorer", "xxplorer"),
+        (
+            env!("CARGO_BIN_EXE_xxdu"),
+            "DiskUsage",
+            "xxplorer Disk Usage",
+        ),
+    ] {
+        let bytes = fs::read(program).unwrap();
+        for size in [16, 256] {
+            let icon = format!(
+                "{}/../../assets/icons/hicolor/{size}x{size}/apps/dev.xxplorer.{id}.png",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let icon = fs::read(icon).unwrap();
+            let mut starts = places(&bytes, &icon[..64]);
+            assert!(
+                starts.any(|at| bytes[at..].starts_with(&icon)),
+                "{program} has no icon of {size}"
+            );
+        }
+        let script = "$v = (Get-Item $env:PROGRAM).VersionInfo; \
+            \"$($v.FileDescription)|$($v.ProductName)|$($v.ProductVersion)\"";
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .env("PROGRAM", program)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            format!("{title}|xxplorer|{}", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
+
+fn places<'a>(bytes: &'a [u8], start: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+    let first = start[0];
+    (0..bytes.len()).filter(move |&at| bytes[at] == first && bytes[at..].starts_with(start))
+}

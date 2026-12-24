@@ -16046,6 +16046,7 @@ name = "xxplorer"
 version = "0.0.1"
 dependencies = [
  "async-channel",
+ "embed-resource",
  "gpui-pre",
  "gpui-pre-platform",
  "tempfile",
