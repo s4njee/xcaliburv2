@@ -77,8 +77,9 @@ impl Directory {
         };
         if ok == 0 {
             let error = io::Error::last_os_error();
-            // FAT and exFAT have no such setting, and never tell case apart.
-            if crate::file_identity::id_not_supported(&error) && self.is_fat()? {
+            // FAT and exFAT have no such setting, and never tell case apart. Servers without it
+            // are taken the same way, so two names that differ only in case are a conflict.
+            if crate::file_identity::id_not_supported(&error) && self.is_in_place()? {
                 return Ok(NameCase::Insensitive);
             }
             return Err(error);

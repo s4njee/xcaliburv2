@@ -1,6 +1,7 @@
 //! Copy and move jobs on Windows: conflicts, a stop at every step, and undo. Those between two
 //! drives need `XXPLORER_TEST_MOVE_VOLUME`, a folder on a second NTFS drive. Those for sticks need
-//! `XXPLORER_TEST_FAT`, empty FAT32 and exFAT disks made for the test, with `;` between them.
+//! `XXPLORER_TEST_FAT`, empty FAT32 and exFAT disks made for the test, with `;` between them. A
+//! network share made for the test goes through the same ones.
 #![cfg(windows)]
 
 use std::ffi::OsStr;
@@ -795,4 +796,52 @@ fn deleting_on_a_stick_is_for_good_and_takes_read_only_files_when_asked() -> Res
         assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
         Ok(())
     })
+}
+
+#[test]
+#[ignore = "needs the shares Windows makes of whole drives for administrators"]
+fn a_folder_reached_through_a_share_is_known_as_the_same() -> Result {
+    let fixture = Fixture::new(None)?;
+    let local = fixture.album().canonicalize()?;
+    let local = local
+        .to_str()
+        .unwrap()
+        .trim_start_matches(r"\\?\")
+        .to_owned();
+    let (drive, rest) = local.split_once(':').unwrap();
+    let shared = PathBuf::from(format!(r"\\localhost\{drive}${rest}"));
+    let into = |target: &Path| {
+        Job::create(
+            &fixture.jobs,
+            &[fixture.album()],
+            target,
+            Transfer::Copy,
+            |_| Ok(()),
+        )
+    };
+    let error = into(&shared.join("Été 雪")).err().expect("into itself");
+    assert!(format!("{error:#}").contains("into itself"), "{error:#}");
+    // Beside itself: its own name is taken, by itself, so replacing isn't offered.
+    let one = fixture.from.join("one");
+    fs::write(&one, b"one")?;
+    let beside = shared.parent().unwrap();
+    let mut job = Job::create(
+        &fixture.jobs,
+        std::slice::from_ref(&one),
+        beside,
+        Transfer::Copy,
+        |_| Ok(()),
+    )?;
+    let outcome = run(&mut job)?;
+    assert!(outcome.errors[0].conflict);
+    assert!(
+        outcome.errors[0]
+            .conflict_details
+            .unwrap()
+            .overwrite
+            .is_none()
+    );
+    job.discard()?;
+    assert_eq!(fs::read(&one)?, b"one");
+    fixture.tidy()
 }

@@ -4,7 +4,7 @@
 //! The plan is on disk before anything is changed. A copy is made in a hidden folder beside where
 //! it goes and gets its name by a rename that never replaces anything. A move to another drive
 //! removes the original only while that is still exactly what was copied. After a crash, items
-//! are recognised by file ID, never by name alone. FAT and exFAT have no such ID, so there it is
+//! are recognised by file ID, never by name alone. FAT, exFAT and network shares have no such ID, so there it is
 //! everything else that is known of the item: size, dates, attributes and kind, in the place where
 //! the job put it.
 
@@ -27,7 +27,7 @@ use xx_winapi::file_identity::Stamp;
 use super::copy::{CopyError, MetadataDifference};
 use super::delete::ReadOnlyPolicy;
 use super::durability::FlushStatus;
-use super::rename::{Proof, decode, encode, json_line, parse};
+use super::rename::{Proof, anywhere, decode, encode, json_line, parse};
 use super::trash::Trash;
 use super::{Dir, DirectoryIdentity, PinnedDir};
 use crate::Transfer;
@@ -371,7 +371,7 @@ impl Job {
                 "Choose a different destination folder"
             );
             ensure!(
-                !above.contains(&(original.serial, original.id)),
+                !above.contains(&original.anywhere()),
                 "Cannot transfer a folder into itself"
             );
             let before = tally;
@@ -732,7 +732,7 @@ impl Job {
         };
         let original = self.plan.items[index].original;
         let present = Proof::capture(stamp?)?;
-        let same = present.id == original.id && present.serial == original.serial;
+        let same = present.anywhere() == original.anywhere();
         Ok(Some(Conflict {
             source: original.into(),
             destination: present.into(),
@@ -1266,7 +1266,7 @@ impl Job {
             "Only folders can be merged"
         );
         ensure!(
-            present.id != item.original.id || present.serial != item.original.serial,
+            present.anywhere() != item.original.anywhere(),
             "Source and destination are the same folder"
         );
         let name = decode(&item.name)?;
@@ -1408,7 +1408,7 @@ impl Job {
         self.finish()
     }
 
-    /// A copy is taken back through the Recycle Bin, which sticks don't have.
+    /// A copy is taken back through the Recycle Bin, which sticks and shares don't have.
     fn can_undo(&self, state: &State) -> bool {
         state.done
             && !state.undone
@@ -1562,13 +1562,13 @@ fn listing(parent: &Dir, name: &OsStr, expected: Proof) -> io::Result<Dir> {
 }
 
 /// The identities of a folder and those it is in.
-fn folders_above(target: &PinnedDir) -> io::Result<HashSet<(u64, [u8; 16])>> {
+fn folders_above(target: &PinnedDir) -> io::Result<HashSet<(u32, [u8; 8])>> {
     let mut above = HashSet::new();
     for path in target.path.ancestors() {
         if path.file_name().is_some() {
             let dir = xx_winapi::directory::Directory::open_verbatim(path)?;
             let identity = DirectoryIdentity::checked(dir.stamp()?)?;
-            above.insert((identity.volume_serial, identity.file_id));
+            above.insert(anywhere(identity.volume_serial, identity.file_id));
         }
     }
     Ok(above)

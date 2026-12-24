@@ -90,10 +90,13 @@ impl HeldRemoteDelete {
             readonly: ReadOnlyPolicy::Keep,
             checkpoint: &mut progress,
             remote: true,
-            fat: false,
+            plain: false,
             protection: None,
         };
-        let scope = IdentityScope::Remote(self.expected.file_id);
+        let scope = match local_identity(self.expected) {
+            Ok(share) => IdentityScope::Local(share, self.expected.reliability),
+            Err(_) => IdentityScope::Remote(self.expected.file_id),
+        };
         let result = walk
             .poll()
             .and_then(|()| walk.run_held(self.file, self.expected, scope));
@@ -131,7 +134,7 @@ impl IdentityScope {
                 if local_identity(stamp)? != *volume || stamp.reliability != *reliability {
                     return Ok(false);
                 }
-                // Some exFAT listings leave the ID out.
+                // Some exFAT and server listings leave the ID out.
                 if *reliability == Reliability::InPlace && item.id == [0; 16] {
                     return Ok(item.created == stamp.created);
                 }
@@ -161,7 +164,7 @@ impl IdentityScope {
 
 impl Directory {
     pub fn is_remote_delete_location(&self) -> io::Result<bool> {
-        Ok(self.device_characteristics()? & FILE_REMOTE_DEVICE != 0)
+        self.is_remote()
     }
 
     pub fn hold_remote_delete(&self, name: &OsStr) -> io::Result<HeldRemoteDelete> {
@@ -264,7 +267,7 @@ impl Directory {
             readonly,
             checkpoint: &mut checkpoint,
             remote: false,
-            fat: expected.reliability == Reliability::InPlace,
+            plain: expected.reliability == Reliability::InPlace,
             protection,
         };
         match walk.run(self, name, expected) {
@@ -286,7 +289,7 @@ impl Directory {
         let mut access = ENTRY_ACCESS;
         if for_delete {
             access |= DELETE;
-            if self.is_fat()? {
+            if self.is_in_place()? {
                 // To delete a read-only file.
                 access |= FILE_WRITE_ATTRIBUTES;
             }
@@ -321,8 +324,8 @@ struct Walk<'a, F> {
     readonly: ReadOnlyPolicy,
     checkpoint: &'a mut F,
     remote: bool,
-    /// FAT or exFAT, which know only the plain deletion and no read-only override.
-    fat: bool,
+    /// FAT, exFAT or a share, which know only the plain deletion and no read-only override.
+    plain: bool,
     protection: Option<DiskUsageProtection>,
 }
 
@@ -455,8 +458,12 @@ impl<F: FnMut(&Path, DeleteProgress) -> io::Result<()>> Walk<'_, F> {
                 ReadOnlyNeedsConfirmation,
             ));
         }
-        if self.fat && attributes & FILE_ATTRIBUTE_READONLY != 0 {
-            // There are no hard links there, so this changes only the file being deleted.
+        if self.plain && attributes & FILE_ATTRIBUTE_READONLY != 0 {
+            if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 && !file.is_unaliased_file()? {
+                return Err(unsupported(
+                    "This read-only file has another name on the server, which would change too",
+                ));
+            }
             let basic = FILE_BASIC_INFO {
                 FileAttributes: match attributes & !FILE_ATTRIBUTE_READONLY {
                     0 => FILE_ATTRIBUTE_NORMAL,
@@ -478,7 +485,7 @@ impl<F: FnMut(&Path, DeleteProgress) -> io::Result<()>> Walk<'_, F> {
                 return Err(io::Error::last_os_error());
             }
         }
-        if self.remote || self.fat {
+        if self.remote || self.plain {
             // SMB's baseline disposition acts on this exact handle and takes effect
             // when it closes. It does not require the optional POSIX disposition.
             unlink_plain(&file)?;

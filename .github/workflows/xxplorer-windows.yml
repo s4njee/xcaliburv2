@@ -6,7 +6,7 @@ name: xxplorer (Windows)
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/xxplorer-windows-5]
     paths:
       - 'xxplorer/crates/**'
       - 'xs/rs/xs-download/**'
@@ -88,6 +88,21 @@ jobs:
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick fat32
           $failed = $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_copy -- --ignored what_it_leaves_out
+          $failed += $LASTEXITCODE
+          exit $failed
+      - name: Share
+        # A network share of this machine, through the same tests as the sticks.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $folder = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'share')
+          New-SmbShare -Name xxtest -Path $folder -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
+          Set-Content -NoNewline (Join-Path $folder 'XXT03-SYNTHETIC') "Disposable WIN-T03 authenticated SMB share`n"
+          $env:XXPLORER_TEST_FAT = '\\localhost\xxtest'
+          $env:XX_T03_SMB = '\\localhost\xxtest'
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
+          $failed = $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
           $failed += $LASTEXITCODE
           exit $failed
       - name: App

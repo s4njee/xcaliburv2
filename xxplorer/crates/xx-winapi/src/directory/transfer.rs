@@ -192,7 +192,7 @@ pub(super) fn unlink_plain(file: &MetadataHandle) -> io::Result<()> {
 }
 
 pub(super) fn unlink(file: &MetadataHandle) -> io::Result<()> {
-    if matches!(file.file_system()?, FileSystem::Fat | FileSystem::Exfat) {
+    if file.stamp()?.reliability == Reliability::InPlace {
         return unlink_plain(file);
     }
     let disposition = FILE_DISPOSITION_INFO_EX {

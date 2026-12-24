@@ -156,10 +156,10 @@ impl Directory {
         let has_zone = streams.iter().any(Stream::is_zone);
         let (system, target_flags) = self.0.volume_info()?;
         let named_streams = target_flags & FILE_NAMED_STREAMS != 0;
-        // A stick can't hold the mark, for Explorer either. It is reported with what else was
-        // left out. Any other place without streams is refused.
-        let fat = matches!(system, FileSystem::Fat | FileSystem::Exfat);
-        if has_zone && !named_streams && !fat {
+        // A stick can't hold the mark, for Explorer either, nor can some servers. It is reported
+        // with what else was left out. Any other place without streams is refused.
+        let without = matches!(system, FileSystem::Fat | FileSystem::Exfat) || self.is_remote()?;
+        if has_zone && !named_streams && !without {
             return Err(CopyError::CannotPreserveMarkOfTheWeb);
         }
 
@@ -282,9 +282,10 @@ impl Directory {
         Ok(differences)
     }
 
-    /// How far off a kept date can be here, in 100 ns steps. FAT rounds to two seconds.
+    /// How far off a kept date can be here, in 100 ns steps. FAT rounds to two seconds, and a
+    /// server may keep its files on anything.
     fn date_grain(&self) -> io::Result<u64> {
-        Ok(if self.is_fat()? { 20_000_000 } else { 0 })
+        Ok(if self.is_in_place()? { 20_000_000 } else { 0 })
     }
 
     /// Publish a finished copy without replacement and repair timestamps through the checked

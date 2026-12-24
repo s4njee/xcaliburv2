@@ -469,7 +469,7 @@ pub(crate) struct Proof {
     pub(super) attributes: u32,
     pub(super) directory: bool,
     pub(super) reparse_tag: Option<u32>,
-    /// On FAT or exFAT, where a rename changes the ID.
+    /// On FAT, exFAT or a network share, where a rename may change the ID.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) in_place: bool,
 }
@@ -537,6 +537,11 @@ impl Proof {
             && (self.in_place || self.id == live.id)
     }
 
+    /// Which item this is, on whatever way it was reached: a folder and a share of it say the same.
+    pub(super) fn anywhere(self) -> (u32, [u8; 8]) {
+        anywhere(self.serial, self.id)
+    }
+
     /// The same file or folder, whatever it holds now.
     pub(super) fn same_item(self, other: Self) -> bool {
         (self.volume, self.serial, self.id) == (other.volume, other.serial, other.id)
@@ -573,6 +578,12 @@ impl Proof {
             ))
         }
     }
+}
+
+/// The part of an identity that Windows also gives through a network share.
+pub(super) fn anywhere(serial: u64, id: [u8; 16]) -> (u32, [u8; 8]) {
+    let (short, _) = id.split_first_chunk().expect("16 bytes");
+    (serial as u32, *short)
 }
 
 fn observe(dir: &Dir, name: &OsStr) -> io::Result<Option<RenameStamp>> {

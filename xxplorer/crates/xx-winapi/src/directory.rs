@@ -214,6 +214,11 @@ impl Directory {
         self.0.volume_path()
     }
 
+    /// Where to find this folder again, on a network share too.
+    pub fn locator(&self) -> io::Result<PathBuf> {
+        self.0.locator()
+    }
+
     pub fn stamp(&self) -> io::Result<Stamp> {
         self.0.stamp()
     }
@@ -479,6 +484,11 @@ impl Directory {
     /// A volume whose items keep their IDs, so that they can be recognised after a crash
     /// wherever they are.
     fn publication_volume(&self) -> io::Result<(VolumeGuid, u64)> {
+        if self.is_remote()? {
+            return Err(unsupported(
+                "A network share cannot provide the required publication identity",
+            ));
+        }
         if self.is_fat()? {
             return Err(unsupported(
                 "FAT and exFAT cannot provide the required publication identity",
@@ -495,19 +505,26 @@ impl Directory {
         ))
     }
 
+    /// On a network share.
+    pub fn is_remote(&self) -> io::Result<bool> {
+        Ok(self.device_characteristics()? & FILE_REMOTE_DEVICE != 0)
+    }
+
+    /// See [`Reliability::InPlace`].
+    fn is_in_place(&self) -> io::Result<bool> {
+        Ok(self.is_fat()? || self.is_remote()?)
+    }
+
     /// The longest file this volume takes, where that is less than any drive holds.
     pub fn longest_file(&self) -> io::Result<Option<u64>> {
         Ok(matches!(self.0.file_system()?, FileSystem::Fat).then_some(u64::from(u32::MAX)))
     }
 
-    /// A local volume on which a rename by handle never replaces anything.
+    /// A volume or share on which a rename by handle never replaces anything. On a share the
+    /// server checks that, as part of the one request.
     fn rename_volume(&self) -> io::Result<(VolumeGuid, u64)> {
-        if self.device_characteristics()? & FILE_REMOTE_DEVICE != 0 {
-            return Err(unsupported(
-                "No-replace publication is not verified on remote filesystems (including SMB)",
-            ));
-        }
         match self.0.file_system()? {
+            _ if self.is_remote()? => (),
             FileSystem::Ntfs | FileSystem::Refs | FileSystem::Fat | FileSystem::Exfat => (),
             FileSystem::Other => {
                 return Err(unsupported(
@@ -554,8 +571,8 @@ impl Directory {
     fn confirm_stage_attributes(&self) -> io::Result<()> {
         let current = self.0.attributes()?;
         refuse_reparse(current)?;
-        // FAT has no attribute for the search index.
-        let wanted = if self.is_fat()? {
+        // FAT has no attribute for the search index, nor do some servers.
+        let wanted = if self.is_in_place()? {
             FILE_ATTRIBUTE_HIDDEN
         } else {
             STAGE_ATTRIBUTES
@@ -797,6 +814,13 @@ pub fn validate_volume_locator(path: &Path) -> io::Result<VolumeGuid> {
     validate_path(path)?;
     crate::file_identity::guid_from_path(path)
         .ok_or_else(|| invalid("Expected a volume-GUID directory locator"))
+}
+
+/// As `validate_volume_locator`, or a folder on a network share.
+pub fn validate_locator(path: &Path) -> io::Result<VolumeGuid> {
+    validate_path(path)?;
+    crate::file_identity::volume_key(path)
+        .ok_or_else(|| invalid("Expected a volume-GUID or network folder locator"))
 }
 
 pub fn validate_stage_name(name: &str) -> io::Result<()> {

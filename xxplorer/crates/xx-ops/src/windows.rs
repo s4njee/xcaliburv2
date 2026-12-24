@@ -28,7 +28,7 @@ use xx_core::{
     windows_path::{resolve_folder_argument, validate_new_name},
 };
 use xx_winapi::{
-    directory::{Directory, validate_volume_locator},
+    directory::{Directory, validate_locator},
     file_identity::{FileId, MetadataHandle, Reliability, Stamp},
 };
 
@@ -62,7 +62,7 @@ impl Dir {
     /// Record a stable directory locator. A returned locator is not a checked handle.
     pub fn pin(&self) -> io::Result<PinnedDir> {
         let identity = DirectoryIdentity::checked(self.stamp()?)?;
-        let path = self.0.volume_path()?;
+        let path = self.0.locator()?;
         let pin = PinnedDir { path, identity };
         pin.validate_locator()?;
         Ok(pin)
@@ -108,7 +108,7 @@ struct DirectoryIdentity {
     volume_serial: u64,
     file_id: [u8; 16],
     created: i64,
-    /// On FAT or exFAT: see [`Reliability::InPlace`]. The top folder there has no dates.
+    /// On FAT, exFAT or a share: see [`Reliability::InPlace`]. The top folder there has no dates.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     in_place: bool,
 }
@@ -167,7 +167,7 @@ impl PinnedDir {
     }
 
     fn validate_locator(&self) -> io::Result<()> {
-        if validate_volume_locator(&self.path)?.as_bytes() != self.identity.volume_guid
+        if validate_locator(&self.path)?.as_bytes() != self.identity.volume_guid
             || !self.identity.in_place
                 && (self.identity.file_id == [0; 16] || self.identity.created <= 0)
         {
