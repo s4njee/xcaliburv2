@@ -66,7 +66,7 @@ fn parse_mac(text: &str) -> Option<[u8; 6]> {
 
 fn magic_packet(mac: [u8; 6]) -> [u8; 102] {
     let mut packet = [0xff; 102];
-    for block in packet[6..].chunks_exact_mut(6) {
+    for block in packet[6..].as_chunks_mut::<6>().0 {
         block.copy_from_slice(&mac);
     }
     packet
@@ -144,10 +144,10 @@ fn senders(targets: &[WakeTarget], via: Option<&Via>) -> Result<Vec<Sender>> {
             }
         }
     }
-    if result.is_empty() {
-        if let Some(error) = socket_error {
-            return Err(error.into());
-        }
+    if result.is_empty()
+        && let Some(error) = socket_error
+    {
+        return Err(error.into());
     }
     Ok(result)
 }

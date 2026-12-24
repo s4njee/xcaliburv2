@@ -107,6 +107,10 @@ fn send(event: &InputEvent, region: Option<Region>) -> Option<bool> {
             };
             mouse(if down { press } else { release }, 0, 0, data)
         }
+        InputEvent::Text(ref text) => {
+            let events: Vec<INPUT> = text.chars().flat_map(character).collect();
+            return (!events.is_empty()).then(|| inject(&events));
+        }
         InputEvent::Scroll { dx, dy } => {
             let mut events = [INPUT::default(); 2];
             let mut n = 0;
@@ -148,6 +152,39 @@ fn keyboard_input(code: u16, down: bool) -> Option<KEYBDINPUT> {
         dwFlags: KEYEVENTF_SCANCODE | release | extended,
         ..Default::default()
     })
+}
+
+/// A character whatever the keyboard layout, pressed and released.
+fn character(character: char) -> Vec<INPUT> {
+    let key = |ki| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki },
+    };
+    let named = match character {
+        '\n' => Some(VK_RETURN),
+        '\t' => Some(VK_TAB),
+        '\u{8}' => Some(VK_BACK),
+        _ => None,
+    };
+    let mut events = Vec::new();
+    let mut units = [0; 2];
+    for &unit in character.encode_utf16(&mut units).iter() {
+        for release in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+            events.push(key(match named {
+                Some(wVk) => KEYBDINPUT {
+                    wVk,
+                    dwFlags: release,
+                    ..Default::default()
+                },
+                None => KEYBDINPUT {
+                    wScan: unit,
+                    dwFlags: KEYEVENTF_UNICODE | release,
+                    ..Default::default()
+                },
+            }));
+        }
+    }
+    events
 }
 
 fn absolute(value: u16, origin: i32, span: usize, virtual_origin: i32, virtual_span: i32) -> i32 {

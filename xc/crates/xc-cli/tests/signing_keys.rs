@@ -121,6 +121,7 @@ fn protected_keys_unlock_with_file_or_descriptor_and_recover_from_paper() {
             "--sign",
             "release",
             "--protect",
+            "--weak-ok",
             "--password-file",
             "passphrase",
         ],
@@ -243,6 +244,7 @@ fn protected_keys_unlock_with_file_or_descriptor_and_recover_from_paper() {
             "protect",
             "--sign",
             "spare",
+            "--weak-ok",
             "--password-file",
             "passphrase",
         ],
@@ -275,6 +277,7 @@ fn secret_service_unlocks_the_key_in_the_next_process() {
         "--sign",
         "release",
         "--keyring",
+        "--weak-ok",
         "--password-file",
         "passphrase",
     ];
@@ -297,8 +300,20 @@ fn secret_service_unlocks_the_key_in_the_next_process() {
             .unwrap()
             .starts_with(b"age-encryption.org/v1\n")
     );
+    // An encryption key's passphrase is kept the same way (PQ3.4).
+    success(run(root, &["key", "new", "vault"]));
+    let enroll = ["key", "protect", "vault", "--keyring", "--weak-ok"];
+    success(run(
+        root,
+        &[&enroll[..], &["--password-file", "passphrase"]].concat(),
+    ));
     fs::remove_file(root.join("passphrase")).unwrap();
     archive(root, "note.tar.zst");
+    success(run(
+        root,
+        &["create", "v.tar.age", "note.tar.zst", "-r", "vault"],
+    ));
+    success(run(root, &["test", "v.tar.age"]));
     success(run(root, &["sign", "note.tar.zst", "--key", "release"]));
     success(run(root, &["verify", "note.tar.zst", "--key", "release"]));
 }

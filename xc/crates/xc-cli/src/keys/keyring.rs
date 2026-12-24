@@ -76,7 +76,7 @@ mod platform {
             }
             collection
                 .create_item(
-                    "XC signing key passphrase",
+                    "XC key passphrase",
                     &attributes(account),
                     oo7::Secret::blob(bytes),
                     true,

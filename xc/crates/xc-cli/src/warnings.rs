@@ -120,6 +120,15 @@ pub fn note(kind: Kind, message: impl AsRef<str>) {
     }
 }
 
+/// Tell the person something that is worth knowing but is not a warning: `--strict` and the
+/// summary leave it out, and `--quiet` hides it.
+pub fn tip(message: impl AsRef<str>) {
+    if !crate::progress::quiet() {
+        let message = crate::listing::safe(message.as_ref());
+        crate::progress::warning_line(format!("xc: note: {message}"));
+    }
+}
+
 pub fn engine_warning(warning: &Warning) {
     let (kind, message) = match warning {
         Warning::ArchiveContainsItself { path } => (

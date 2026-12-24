@@ -23,6 +23,12 @@ pub enum Request {
     },
     /// Refuse the waiting pairing request.
     Refuse,
+    /// Make a PIN that lets one guest watch for this long.
+    Invite {
+        seconds: u64,
+    },
+    /// Withdraw the invitation and end its guest's session.
+    CancelInvite,
     Devices,
     /// Allow (or deny) permissions for a paired device, by id prefix or name.
     Grant {
@@ -50,6 +56,7 @@ pub enum Request {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // One reply lives at a time.
 pub enum Reply {
     Ok { message: String },
     Status(ServerStatus),

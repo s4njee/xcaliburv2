@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxplorer — My Computer</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="blackbird-tokens.css">
+<link rel="stylesheet" href="ds/blackbird/components/bundle.css">
+<script src="ds/blackbird/components/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+a{color:#f8c777}a:hover{color:#f59e0b}
+</style>
+</helmet>
+<div style="box-sizing: border-box; min-height: 1120px; padding: 40px; background: var(--bg-canvas); font-family: var(--font-sans); color: var(--text-body); font-variant-numeric: tabular-nums;">
+<div style="max-width: 1280px; margin: 0 auto; min-height: 1040px; display: flex; flex-direction: column; background: var(--bg-app); border: 1px solid var(--border-window); border-radius: 11px; box-shadow: var(--shadow-window); overflow: hidden;">
+
+<header style="min-height: 52px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; box-sizing: border-box; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default);">
+  <div style="display: flex; align-items: center; gap: 8px; flex: none;">
+    <span aria-hidden="true" style="width: 12px; height: 12px; border: 2px solid var(--accent); border-radius: 2px; display: inline-block;"></span>
+    <span style="font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-primary);">xxplorer</span>
+  </div>
+  <div style="display: flex; gap: 4px; margin-left: 8px;">
+    <x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="Back" disabled="{{yes}}">‹</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="Forward" disabled="{{yes}}">›</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="Up" disabled="{{yes}}">↑</x-import>
+  </div>
+  <nav aria-label="Location" style="display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 0 6px; min-width: 0; flex: 1 1 200px;">
+    <span aria-current="page" style="color: var(--text-primary); font-weight: 600;">My Computer</span>
+  </nav>
+  <x-import component-from-global-scope="Blackbird.TextField" glyph="⌕" placeholder="Search everywhere   Ctrl+F" style="width: 260px;"></x-import>
+  <x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="More">⋯</x-import>
+  <div style="display: flex; gap: 4px; margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--border-default);">
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Minimize">–</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Maximize">▢</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Close window">✕</x-import>
+  </div>
+</header>
+
+<div style="flex: 1; display: flex; flex-wrap: wrap; min-height: 0;">
+
+<aside aria-label="Places" style="flex: 1 1 228px; max-width: 100%; box-sizing: border-box; background: var(--bg-sidebar); border-right: 1px solid var(--border-default); padding: 10px 10px 16px; display: flex; flex-direction: column; gap: 2px;">
+  <div style="font-size: 11px; font-weight: 600; color: var(--text-dim); padding: 4px 8px;">Places</div>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="My Computer" active="{{yes}}"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Home"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Documents"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Downloads"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Pictures"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Trash" count="18"></x-import>
+  <div style="font-size: 11px; font-weight: 600; color: var(--text-dim); padding: 12px 8px 4px;">Recent</div>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Recent files"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Recent locations"></x-import>
+  <div style="font-size: 11px; font-weight: 600; color: var(--text-dim); padding: 12px 8px 4px;">Searches</div>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Big videos" count="7"></x-import>
+  <div style="font-size: 11px; font-weight: 600; color: var(--text-dim); padding: 12px 8px 4px;">Tags</div>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Print" swatch="var(--accent)" count="12"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Family" swatch="var(--rate-up)" count="64"></x-import>
+  <div style="font-size: 11px; font-weight: 600; color: var(--text-dim); padding: 12px 8px 4px;">Devices</div>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Root" count="337 GB free"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="raid6" count="8.5 TB free"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="USB stick" count="29 GB free"></x-import>
+  <div style="font-size: 11px; font-weight: 600; color: var(--text-dim); padding: 12px 8px 4px;">Network</div>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="seedbox.local" dot="connected"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="nas" dot="stopped" count="offline"></x-import>
+</aside>
+
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; background: var(--bg-app);">
+<div style="flex: 1; padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 22px;">
+
+  <section aria-labelledby="pinned-folders">
+    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
+      <h2 id="pinned-folders" style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Pinned folders</h2>
+      <span style="font-size: 11px; color: var(--text-dim);">6</span>
+      <span style="flex: 1;"></span>
+      <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Edit places…</x-import>
+    </div>
+    <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 8px;">
+      <sc-for list="{{pinned}}" as="f" hint-placeholder-count="6">
+        <button style="font: inherit; text-align: left; display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; color: inherit; cursor: pointer; min-width: 0;">
+          <svg width="22" height="19" viewBox="0 0 16 14" aria-hidden="true" style="flex: none;"><path d="M1.5 2.5h4.5l1.5 1.5h7v8.5h-13z" fill="#2c3035" stroke="#9aa0a7" stroke-width="1" stroke-linejoin="round"></path></svg>
+          <span style="min-width: 0; display: flex; flex-direction: column;">
+            <span style="font-size: 12.5px; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{f.name}}</span>
+            <span style="font-size: 11px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{f.path}}</span>
+          </span>
+        </button>
+      </sc-for>
+    </div>
+  </section>
+
+  <section aria-labelledby="drives">
+    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
+      <h2 id="drives" style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Drives</h2>
+      <span style="font-size: 11px; color: var(--text-dim);">5</span>
+      <span style="flex: 1;"></span>
+      <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Connect to server…</x-import>
+    </div>
+    <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px;">
+      <sc-for list="{{drives}}" as="d" hint-placeholder-count="5">
+        <div style="padding: 10px 12px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; display: flex; flex-direction: column; gap: 8px; min-width: 0;">
+          <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
+            <x-import component-from-global-scope="Blackbird.StatusDot" state="{{d.dot}}" label="{{d.dotLabel}}"></x-import>
+            <span style="font-size: 12.5px; color: var(--text-primary); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{d.name}}</span>
+            <x-import component-from-global-scope="Blackbird.LabelChip" tone="{{d.tone}}">{{d.kind}}</x-import>
+            <sc-if value="{{d.ejectable}}" hint-placeholder-val="{{ false }}">
+              <x-import component-from-global-scope="Blackbird.IconButton" label="Eject {{d.name}}">⏏</x-import>
+            </sc-if>
+          </div>
+          <sc-if value="{{d.mounted}}" hint-placeholder-val="{{ true }}">
+            <x-import component-from-global-scope="Blackbird.ProgressBar" value="{{d.used}}" thin="{{yes}}" state="{{d.bar}}" label="{{d.usedLabel}}"></x-import>
+          </sc-if>
+          <div style="display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-dim);">
+            <span style="flex: 1;">{{d.free}}</span>
+            <sc-if value="{{d.offline}}" hint-placeholder-val="{{ false }}">
+              <x-import component-from-global-scope="Blackbird.Button">Connect</x-import>
+            </sc-if>
+          </div>
+        </div>
+      </sc-for>
+    </div>
+  </section>
+
+  <div style="display: flex; flex-wrap: wrap; gap: 22px 20px;">
+    <section aria-labelledby="frequent" style="flex: 1 1 320px; min-width: 0;">
+      <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
+        <h2 id="frequent" style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Frequent folders</h2>
+        <span style="flex: 1;"></span>
+        <span style="font-size: 11px; color: var(--text-dim);">by how often and how lately</span>
+      </div>
+      <div style="border: 1px solid var(--border-default); border-radius: 4px; overflow: hidden;">
+        <sc-for list="{{frequent}}" as="f" hint-placeholder-count="6">
+          <button style="font: inherit; width: 100%; height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: none; border-bottom: 1px solid var(--border-row); background: {{f.bg}}; color: inherit; text-align: left; font-size: 12px; cursor: pointer;">
+            <svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true" style="flex: none;"><path d="M1.5 2.5h4.5l1.5 1.5h7v8.5h-13z" fill="none" stroke="#9aa0a7" stroke-width="1.2" stroke-linejoin="round"></path></svg>
+            <span style="color: #e0e3e6; flex: none;">{{f.name}}</span>
+            <span style="color: var(--text-dim); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{f.path}}</span>
+            <span style="color: var(--text-muted); flex: none;">{{f.when}}</span>
+          </button>
+        </sc-for>
+      </div>
+    </section>
+
+    <section aria-labelledby="pinned-files" style="flex: 1 1 320px; min-width: 0;">
+      <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
+        <h2 id="pinned-files" style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Pinned files</h2>
+        <span style="font-size: 11px; color: var(--text-dim);">4</span>
+        <span style="flex: 1;"></span>
+        <span style="font-size: 11px; color: var(--text-dim);">Pin from any file’s menu</span>
+      </div>
+      <div style="border: 1px solid var(--border-default); border-radius: 4px; overflow: hidden;">
+        <sc-for list="{{files}}" as="f" hint-placeholder-count="4">
+          <div style="height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 4px 0 10px; border-bottom: 1px solid var(--border-row); background: {{f.bg}}; font-size: 12px;">
+            <svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true" style="flex: none;"><path d="M4 0.8h5.5l3 3v9.4h-8.5z M9.5 0.8v3h3" fill="none" stroke="#8b9199" stroke-width="1.2" stroke-linejoin="round"></path></svg>
+            <span style="color: #e0e3e6; flex: none;">{{f.name}}</span>
+            <span style="color: var(--text-dim); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{f.path}}</span>
+            <span style="color: var(--text-muted); flex: none;">{{f.sizeV}} <span style="color: var(--text-dim); font-size: 11px;">{{f.sizeU}}</span></span>
+            <x-import component-from-global-scope="Blackbird.IconButton" label="Unpin {{f.name}}" style="border-color: transparent;">✕</x-import>
+          </div>
+        </sc-for>
+      </div>
+    </section>
+  </div>
+
+  <section aria-labelledby="recent-files">
+    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
+      <h2 id="recent-files" style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Recent files</h2>
+      <span style="flex: 1;"></span>
+      <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Show all</x-import>
+    </div>
+    <div role="table" aria-label="Recent files" style="border: 1px solid var(--border-default); border-radius: 4px; overflow-x: auto;">
+      <div role="row" style="min-width: 640px; height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--bg-chrome); border-bottom: 1px solid var(--border-default); font-size: 11px; font-weight: 500; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-dim);">
+        <span role="columnheader" style="flex: 1; min-width: 0; padding-left: 24px;">Name</span>
+        <span role="columnheader" style="width: 200px; flex: none;">Folder</span>
+        <span role="columnheader" aria-sort="descending" style="width: 120px; flex: none;">Opened <span aria-hidden="true" style="color: var(--accent); font-size: 9px;">▾</span></span>
+        <span role="columnheader" style="width: 150px; flex: none;">With</span>
+      </div>
+      <sc-for list="{{recent}}" as="r" hint-placeholder-count="6">
+        <div role="row" aria-selected="{{r.selected}}" style="min-width: 640px; height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--border-row); font-size: 12px; background: {{r.bg}}; box-shadow: {{r.shadow}};">
+          <span role="cell" style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;">
+            <svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true" style="flex: none;"><path d="M4 0.8h5.5l3 3v9.4h-8.5z M9.5 0.8v3h3" fill="none" stroke="#8b9199" stroke-width="1.2" stroke-linejoin="round"></path></svg>
+            <span style="color: #e0e3e6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{r.name}}</span>
+          </span>
+          <span role="cell" style="width: 200px; flex: none; display: flex; align-items: center; gap: 6px; min-width: 0;">
+            <span style="color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{r.folder}}</span>
+            <sc-if value="{{r.isSelected}}" hint-placeholder-val="{{ false }}">
+              <a href="#" style="font-size: 11px; white-space: nowrap; text-decoration: none;">Open file location</a>
+            </sc-if>
+          </span>
+          <span role="cell" style="width: 120px; flex: none; color: var(--text-muted);">{{r.when}}</span>
+          <span role="cell" style="width: 150px; flex: none; color: var(--text-dim);">{{r.app}}</span>
+        </div>
+      </sc-for>
+    </div>
+  </section>
+
+</div>
+  <footer style="height: 26px; display: flex; align-items: center; gap: 18px; padding: 0 14px; background: var(--bg-sidebar); border-top: 1px solid var(--border-default); font-size: 11px; color: var(--text-dim);">
+    <span>6 pinned folders · 5 drives · 4 pinned files · 8 recent files</span>
+    <span style="flex: 1;"></span>
+    <span>Right-click a heading to hide its section</span>
+  </footer>
+</main>
+
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":1120}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const stripe = (i) => (i % 2 ? '#111315' : 'var(--bg-app)');
+    const pinned = [
+      { name: 'Documents', path: '~/Documents' },
+      { name: 'Downloads', path: '~/Downloads' },
+      { name: 'Pictures', path: '~/Pictures' },
+      { name: 'xxplorer', path: '~/Projects/xxplorer' },
+      { name: 'photos', path: '/mnt/raid6/photos' },
+      { name: 'tax 2026', path: '~/Documents/tax/2026' }
+    ];
+    const drives = [
+      { name: 'Root', kind: 'local', tone: 'neutral', used: 34, bar: 'active', free: '337.4 GB free of 512 GB', mounted: true },
+      { name: 'raid6', kind: 'ZFS', tone: 'neutral', used: 58, bar: 'active', free: '8.5 TB free of 20.3 TB', mounted: true },
+      { name: 'backup', kind: 'local', tone: 'neutral', used: 92, bar: 'error', free: '0.8 TB free of 10.6 TB · nearly full', mounted: true },
+      { name: 'USB stick', kind: 'USB', tone: 'accent', used: 9, bar: 'active', free: '29.1 GB free of 32 GB', mounted: true, ejectable: true },
+      { name: 'nas', kind: 'SMB', tone: 'cyan', used: 0, bar: 'stopped', free: 'Not connected', mounted: false, offline: true }
+    ].map((d) => Object.assign({}, d, {
+      ejectable: !!d.ejectable,
+      offline: !!d.offline,
+      dot: d.offline ? 'stopped' : (d.bar === 'error' ? 'error' : 'connected'),
+      dotLabel: d.offline ? 'Not connected' : (d.bar === 'error' ? 'Nearly full' : 'Mounted'),
+      usedLabel: d.used + '% used'
+    }));
+    const frequent = [
+      { name: 'xxplorer', path: '~/Projects', when: 'today' },
+      { name: '2026', path: '~/Pictures', when: 'today' },
+      { name: 'Downloads', path: '~', when: 'yesterday' },
+      { name: 'photos', path: '/mnt/raid6', when: '2 days ago' },
+      { name: 'mkit', path: '~/Projects', when: '4 days ago' },
+      { name: 'tax', path: '~/Documents', when: 'last week' }
+    ].map((f, i) => Object.assign({}, f, { bg: stripe(i) }));
+    const files = [
+      { name: 'plan.md', path: '~/Projects/xxplorer', sizeV: '84', sizeU: 'KB' },
+      { name: 'budget-2026.ods', path: '~/Documents', sizeV: '41', sizeU: 'KB' },
+      { name: 'passport-scan.pdf', path: '~/Documents/id', sizeV: '2.1', sizeU: 'MB' },
+      { name: 'panorama-final.tif', path: '~/Pictures/2026', sizeV: '182.6', sizeU: 'MB' }
+    ].map((f, i) => Object.assign({}, f, { bg: stripe(i) }));
+    const recent = [
+      { name: 'IMG_2041.jpg', folder: '~/Pictures/2026', when: 'Today 09:14', app: 'Gwenview' },
+      { name: 'settings-backlog.md', folder: '~/Projects/xxplorer/docs', when: 'Today 08:52', app: 'Kate' },
+      { name: 'invoice-0412.pdf', folder: '~/Downloads', when: 'Yesterday 17:30', app: 'Okular' },
+      { name: 'budget-2026.ods', folder: '~/Documents', when: 'Yesterday 11:02', app: 'LibreOffice Calc' },
+      { name: 'clip-0412.mp4', folder: '~/Videos/2026', when: '2 Dec 2026', app: 'mpv' },
+      { name: 'notes.txt', folder: '~/Pictures/2026', when: '27 Nov 2026', app: 'Kate' }
+    ].map((r, i) => {
+      const on = i === 2;
+      return Object.assign({}, r, {
+        selected: String(on),
+        isSelected: on,
+        bg: on ? 'rgba(245,158,11,0.13)' : stripe(i),
+        shadow: on ? 'inset 3px 0 0 var(--accent)' : 'none'
+      });
+    });
+    return { yes: true, pinned, drives, frequent, files, recent };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxplorer — Flash</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="blackbird-tokens.css">
+<link rel="stylesheet" href="ds/blackbird/components/bundle.css">
+<script src="ds/blackbird/components/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+a{color:#f8c777}a:hover{color:#f59e0b}
+</style>
+</helmet>
+<div style="box-sizing: border-box; min-height: 880px; padding: 40px; background: var(--bg-canvas); font-family: var(--font-sans); color: var(--text-body); font-variant-numeric: tabular-nums;">
+<div style="position: relative; max-width: 1280px; margin: 0 auto; min-height: 800px; display: flex; flex-direction: column; background: var(--bg-app); border: 1px solid var(--border-window); border-radius: 11px; box-shadow: var(--shadow-window); overflow: hidden;">
+
+<header style="min-height: 52px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; box-sizing: border-box; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default);">
+  <div style="display: flex; align-items: center; gap: 8px; flex: none;">
+    <span aria-hidden="true" style="width: 12px; height: 12px; border: 2px solid var(--accent); border-radius: 2px; display: inline-block;"></span>
+    <span style="font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-primary);">xxplorer</span>
+  </div>
+  <div style="display: flex; gap: 4px; margin-left: 8px;">
+    <x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="Back">‹</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="Forward" disabled="{{yes}}">›</x-import>
+  </div>
+  <nav aria-label="Location" style="display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 0 6px; min-width: 0; flex: 1 1 200px;">
+    <span aria-hidden="true" style="color: var(--accent); font-size: 12px;">⏏</span>
+    <span aria-current="page" style="color: var(--text-primary); font-weight: 600;">Flash</span>
+  </nav>
+  <x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="More">⋯</x-import>
+  <div style="display: flex; gap: 4px; margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--border-default);">
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Minimize">–</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Maximize">▢</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Close window">✕</x-import>
+  </div>
+</header>
+
+<div role="tablist" aria-label="Folder tabs" style="height: 30px; display: flex; align-items: stretch; background: var(--bg-sidebar); border-bottom: 1px solid var(--border-default); padding: 0 8px;">
+  <button role="tab" aria-selected="false" style="font: inherit; font-size: 12px; border: none; background: transparent; color: var(--text-dim); padding: 0 14px; min-width: 150px; text-align: left;">Downloads</button>
+  <button role="tab" aria-selected="true" style="font: inherit; font-size: 12px; border: none; background: var(--bg-app); color: var(--text-primary); padding: 0 14px; min-width: 190px; text-align: left; box-shadow: inset 0 2px 0 var(--accent); display: flex; align-items: center; justify-content: space-between; gap: 12px;">Flash — SanDisk Ultra <span aria-hidden="true" style="color: var(--text-dim); font-size: 10px;">✕</span></button>
+</div>
+
+<div style="flex: 1; display: flex; flex-wrap: wrap; min-height: 0;">
+
+<aside aria-label="Places" style="flex: 1 1 228px; max-width: 100%; box-sizing: border-box; background: var(--bg-sidebar); border-right: 1px solid var(--border-default); padding: 10px 10px 16px; display: flex; flex-direction: column; gap: 2px;">
+  <div style="font-size: 11px; font-weight: 600; color: var(--text-dim); padding: 4px 8px;">Places</div>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="My Computer"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Gallery"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Home"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Downloads"></x-import>
+  <div style="font-size: 11px; font-weight: 600; color: var(--text-dim); padding: 12px 8px 4px;">Devices</div>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Root" count="337 GB free"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="raid6" count="8.5 TB free"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="SanDisk Ultra" count="{{driveCount}}" active="{{yes}}"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="DataTraveler" count="7.4 GB free"></x-import>
+</aside>
+
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; background: var(--bg-app);">
+  <div style="flex: 1; padding: 28px 28px 24px; display: flex; flex-direction: column; gap: 20px;">
+
+  <sc-if value="{{picking}}" hint-placeholder-val="{{ true }}">
+    <div style="display: flex; flex-wrap: wrap; gap: 14px; align-items: stretch;">
+
+      <section aria-labelledby="step-image" style="flex: 1 1 260px; min-width: 0; padding: 14px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; display: flex; flex-direction: column; gap: 10px;">
+        <h2 id="step-image" style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">1 · Image</h2>
+        <div style="display: flex; gap: 12px; align-items: center;">
+          <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true" style="flex: none;"><circle cx="20" cy="20" r="17" fill="none" stroke="#9aa0a7" stroke-width="1.5"></circle><circle cx="20" cy="20" r="4" fill="none" stroke="#9aa0a7" stroke-width="1.5"></circle><path d="M20 6a14 14 0 0 1 14 14" fill="none" stroke="#f59e0b" stroke-width="1.5"></path></svg>
+          <div style="min-width: 0;">
+            <div style="font-size: 13px; color: var(--text-primary); overflow-wrap: anywhere;">debian-13.2.0-amd64-netinst.iso</div>
+            <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">754 MB · ISO 9660 · “Debian 13.2.0 amd64 n”</div>
+          </div>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+          <x-import component-from-global-scope="Blackbird.LabelChip" tone="cyan">Boots from USB</x-import>
+          <x-import component-from-global-scope="Blackbird.LabelChip">hybrid MBR + GPT</x-import>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; font-size: 12px;">
+          <x-import component-from-global-scope="Blackbird.StatusDot" state="seeding" label="Checked"></x-import>
+          <span style="color: var(--text-body);">Matches SHA256SUMS</span>
+          <span style="color: var(--text-dim); font-size: 11px;">in Downloads</span>
+        </div>
+        <span style="flex: 1;"></span>
+        <div><x-import component-from-global-scope="Blackbird.Button">Change…</x-import></div>
+      </section>
+
+      <section aria-labelledby="step-drive" style="flex: 1 1 300px; min-width: 0; padding: 14px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; display: flex; flex-direction: column; gap: 10px;">
+        <h2 id="step-drive" style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">2 · Drive</h2>
+        <div role="radiogroup" aria-label="USB drives" style="display: flex; flex-direction: column; gap: 6px;">
+          <sc-for list="{{drives}}" as="d" hint-placeholder-count="2">
+            <button role="radio" aria-checked="{{d.checked}}" onClick="{{d.pick}}" style="font: inherit; text-align: left; display: flex; gap: 10px; align-items: flex-start; padding: 10px; border-radius: 4px; border: 1px solid {{d.border}}; background: {{d.bg}}; color: inherit; cursor: pointer;">
+              <span aria-hidden="true" style="margin-top: 3px; width: 12px; height: 12px; border-radius: 9999px; border: 1px solid {{d.ring}}; box-shadow: {{d.dot}}; flex: none;"></span>
+              <span style="min-width: 0; display: flex; flex-direction: column; gap: 3px;">
+                <span style="font-size: 12.5px; color: var(--text-primary);">{{d.name}} <span style="color: var(--text-dim);">· {{d.size}} · {{d.bus}}</span></span>
+                <span style="font-size: 11px; color: var(--text-dim);">{{d.parts}}</span>
+              </span>
+            </button>
+          </sc-for>
+        </div>
+        <span style="flex: 1;"></span>
+        <div style="font-size: 11px; color: var(--text-dim);">Only USB drives and SD cards are listed. Internal disks never are.</div>
+      </section>
+
+      <section aria-labelledby="step-flash" style="flex: 1 1 240px; min-width: 0; padding: 14px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; display: flex; flex-direction: column; gap: 10px;">
+        <h2 id="step-flash" style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">3 · Flash</h2>
+        <div style="font-size: 12.5px; color: var(--text-body);">Erases <span style="color: var(--text-primary);">{{drive.name}}</span> ({{drive.size}}) and writes the image.</div>
+        <div style="display: flex; flex-direction: column; gap: 8px;">
+          <x-import component-from-global-scope="Blackbird.Checkbox" label="Verify after writing" default-checked="{{yes}}"></x-import>
+          <x-import component-from-global-scope="Blackbird.Checkbox" label="Eject when done" default-checked="{{no}}"></x-import>
+        </div>
+        <span style="flex: 1;"></span>
+        <div style="font-size: 11px; color: var(--text-dim);">The system asks for your password once, to open the drive.</div>
+        <div><x-import component-from-global-scope="Blackbird.Button" variant="primary" size="lg" on-click="{{askConfirm}}">Flash</x-import></div>
+      </section>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{working}}" hint-placeholder-val="{{ false }}">
+    <section aria-label="Progress" style="max-width: 720px; display: flex; flex-direction: column; gap: 18px; padding-top: 12px;">
+      <div>
+        <div style="font-size: 14px; font-weight: 600; color: var(--text-primary);">{{headline}}</div>
+        <div style="font-size: 11px; color: var(--text-dim); margin-top: 4px;">debian-13.2.0-amd64-netinst.iso → {{drive.name}} ({{drive.size}})</div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        <div style="display: flex; align-items: baseline; gap: 8px; font-size: 12px;">
+          <span style="width: 64px; color: var(--text-dim);">Write</span>
+          <span style="flex: 1;"></span>
+          <span style="color: var(--text-muted);">{{write.text}}</span>
+        </div>
+        <x-import component-from-global-scope="Blackbird.ProgressBar" value="{{write.value}}" state="{{write.state}}" show-label="{{yes}}" label="Write progress"></x-import>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        <div style="display: flex; align-items: baseline; gap: 8px; font-size: 12px;">
+          <span style="width: 64px; color: var(--text-dim);">Verify</span>
+          <span style="flex: 1;"></span>
+          <span style="color: var(--text-muted);">{{verify.text}}</span>
+        </div>
+        <x-import component-from-global-scope="Blackbird.ProgressBar" value="{{verify.value}}" state="{{verify.state}}" show-label="{{yes}}" label="Verify progress"></x-import>
+      </div>
+      <div style="display: flex; gap: 8px; align-items: center;">
+        <x-import component-from-global-scope="Blackbird.Button" glyph="■" on-click="{{cancel}}">Cancel</x-import>
+        <x-import component-from-global-scope="Blackbird.Button" variant="ghost" on-click="{{advance}}">(demo: next step)</x-import>
+      </div>
+    </section>
+  </sc-if>
+
+  <sc-if value="{{finished}}" hint-placeholder-val="{{ false }}">
+    <section aria-label="Result" style="max-width: 720px; padding: 18px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; display: flex; gap: 16px; align-items: flex-start;">
+      <span aria-hidden="true" style="flex: none; width: 36px; height: 36px; border-radius: 9999px; display: flex; align-items: center; justify-content: center; font-size: 18px; color: var(--bg-canvas); background: {{result.color}};">{{result.glyph}}</span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px;">
+        <div style="font-size: 14px; font-weight: 600; color: var(--text-primary);">{{result.title}}</div>
+        <div style="font-size: 12px; color: var(--text-body); white-space: pre-line;">{{result.body}}</div>
+        <div style="font-family: var(--font-mono); font-size: 11px; color: var(--text-dim);">{{result.detail}}</div>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px;">
+          <x-import component-from-global-scope="Blackbird.Button" variant="primary" size="lg">{{result.primary}}</x-import>
+          <x-import component-from-global-scope="Blackbird.Button" size="lg" on-click="{{reset}}">Flash another</x-import>
+          <x-import component-from-global-scope="Blackbird.Button" size="lg" variant="ghost">Show image in folder</x-import>
+        </div>
+      </div>
+    </section>
+  </sc-if>
+
+  </div>
+  <footer style="height: 26px; display: flex; align-items: center; gap: 18px; padding: 0 14px; background: var(--bg-sidebar); border-top: 1px solid var(--border-default); font-size: 11px; color: var(--text-dim);">
+    <span>{{status}}</span>
+  </footer>
+</main>
+
+</div>
+
+<sc-if value="{{confirming}}" hint-placeholder-val="{{ false }}">
+  <div style="position: absolute; inset: 0; background: rgba(11,12,13,0.6); display: flex; align-items: center; justify-content: center; padding: 24px;">
+    <div role="dialog" aria-modal="true" aria-labelledby="erase-title" style="width: 100%; max-width: 480px; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 6px; box-shadow: var(--shadow-modal); padding: 16px 18px; display: flex; flex-direction: column; gap: 12px;">
+      <h2 id="erase-title" style="margin: 0; font-size: 14px; font-weight: 600; color: var(--text-primary);">Erase “{{drive.name}}” ({{drive.size}}) and write debian-13.2.0-amd64-netinst.iso?</h2>
+      <div style="font-size: 12.5px; color: var(--text-body);">Everything on this drive will be lost. This can’t be undone.</div>
+      <div style="border: 1px solid var(--border-default); border-radius: 4px; overflow: hidden;">
+        <sc-for list="{{drive.partitions}}" as="part" hint-placeholder-count="2">
+          <div style="height: 28px; display: flex; align-items: center; gap: 10px; padding: 0 10px; border-bottom: 1px solid var(--border-row); font-size: 12px;">
+            <span style="color: var(--text-primary); flex: 1;">{{part.label}}</span>
+            <span style="color: var(--text-muted);">{{part.size}}</span>
+            <span style="color: var(--text-dim); width: 90px; text-align: right;">{{part.used}}</span>
+          </div>
+        </sc-for>
+      </div>
+      <div style="font-size: 11px; color: var(--text-dim);">It’s mounted; it will be unmounted first.</div>
+      <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px;">
+        <x-import component-from-global-scope="Blackbird.Button" size="lg" autofocus="{{yes}}" on-click="{{cancelConfirm}}">Cancel</x-import>
+        <x-import component-from-global-scope="Blackbird.Button" size="lg" variant="danger" on-click="{{startWrite}}">Erase and write</x-import>
+      </div>
+    </div>
+  </div>
+</sc-if>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"start":{"editor":"enum","options":["pick","confirm","writing","verifying","done","failed"],"default":"pick"},"$preview":{"width":1360,"height":880}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { step: null, drive: 0 };
+  }
+  renderVals() {
+    const step = this.state.step || this.props.start || 'pick';
+    const go = (s) => () => this.setState({ step: s });
+    const drives = [
+      { name: 'SanDisk Ultra', size: '32 GB', bus: 'USB 3', parts: 'Photos (28 GB, 61 % used) · EFI (200 MB)',
+        partitions: [{ label: 'Photos', size: '28 GB', used: '61 % used' }, { label: 'EFI', size: '200 MB', used: '4 % used' }] },
+      { name: 'DataTraveler', size: '8 GB', bus: 'USB 2', parts: 'KINGSTON (7.4 GB free)',
+        partitions: [{ label: 'KINGSTON', size: '8 GB', used: '7 % used' }] }
+    ];
+    const drive = drives[this.state.drive];
+    const pickList = drives.map((d, i) => {
+      const on = i === this.state.drive;
+      return Object.assign({}, d, {
+        checked: on ? 'true' : 'false',
+        bg: on ? 'rgba(245,158,11,0.10)' : 'var(--bg-panel)',
+        border: on ? 'var(--accent)' : 'var(--border-default)',
+        ring: on ? 'var(--accent)' : 'var(--border-strong)',
+        dot: on ? 'inset 0 0 0 3px var(--bg-chrome), inset 0 0 0 6px var(--accent)' : 'none',
+        pick: () => this.setState({ drive: i })
+      });
+    });
+    const working = step === 'writing' || step === 'verifying';
+    const write = step === 'writing'
+      ? { value: 61.4, state: 'active', text: '462 MB of 754 MB · 38.4 MB/s · 8 s left' }
+      : { value: 100, state: 'complete', text: '754 MB in 20 s · 37.7 MB/s' };
+    const verify = step === 'verifying'
+      ? { value: 38.2, state: 'active', text: '288 MB of 754 MB · 96 MB/s · 5 s left' }
+      : { value: 0, state: 'stopped', text: 'waits for the write' };
+    const result = step === 'failed'
+      ? { glyph: '✕', color: 'var(--status-error)', title: 'The drive returned different data at 1.2 GB',
+          body: 'What was read back doesn’t match the image from that point on.\nThe stick may be failing or not as large as it claims. Try another drive.',
+          detail: 'first bad block at 1,207,959,552 · 4 MiB blocks compared: 288 of 754', primary: 'Try again' }
+      : { glyph: '✓', color: 'var(--progress-complete)', title: 'Written and verified',
+          body: 'debian-13.2.0-amd64-netinst.iso is on ' + drive.name + '. It’s ready to boot.',
+          detail: 'SHA-256 a3f1 9c62 0b7e … 41d2 9c02 · read back from the drive', primary: 'Eject' };
+    const headline = step === 'writing' ? 'Writing…' : 'Verifying: reading the drive back…';
+    const status = {
+      pick: 'Choose an image and a drive',
+      confirm: 'Waiting for your confirmation',
+      writing: 'Writing to ' + drive.name + ' · 61 %',
+      verifying: 'Verifying ' + drive.name + ' · 38 %',
+      done: drive.name + ' · written and verified',
+      failed: drive.name + ' · verify failed'
+    }[step];
+    return {
+      yes: true,
+      no: false,
+      picking: step === 'pick' || step === 'confirm',
+      confirming: step === 'confirm',
+      working,
+      finished: step === 'done' || step === 'failed',
+      drives: pickList,
+      drive,
+      driveCount: step === 'pick' || step === 'confirm' ? 'Photos · EFI' : 'writing',
+      write,
+      verify,
+      result,
+      headline,
+      status,
+      askConfirm: go('confirm'),
+      cancelConfirm: go('pick'),
+      startWrite: go('writing'),
+      advance: go(step === 'writing' ? 'verifying' : 'done'),
+      cancel: go('pick'),
+      reset: go('pick')
+    };
+  }
+}
+</script>
+</body>
+</html>

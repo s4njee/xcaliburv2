@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>File browser — Linux, Disk usage view</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer}
+button:focus-visible{outline:3px solid rgba(163,163,163,0.5);outline-offset:1px}
+</style>
+</helmet>
+<!-- plan-ncdu.md §7, milestone D2: a tab's content area (the sidebar and tab strip are the
+     workspace's, unchanged). Chrome tokens: background #0a0a0a, surface #171717, border #262626,
+     border-strong #404040, text #fafafa, text-muted #a3a3a3, accent #fafafa.
+     The map's tile colours are data colours (one per xx_du::Class, §5.3), not chrome:
+     other #bab0ac, video #4e79a7, audio #f28e2b, image #59a14f, archive #b07aa1,
+     disk image #edc948, document #76b7b2, code #ff9da7, build #9c755f, executable #5f8fd6,
+     database #d37295, vm #8cd17d. Folders behind their children: #3a3a3f, 1 px inset border
+     #0a0a0a when ≥ 12 px. D2 draws flat tiles; D3 adds cushions, header strips and the legend. -->
+<div style="width: 1060px; height: 640px; background: #0a0a0a; font-family: Geist, system-ui, sans-serif; color: #fafafa; display: flex; flex-direction: column">
+
+  <!-- Toolbar, 48 px, as the file view's header: back/forward, breadcrumb of the zoom root
+       (the scan root first), size mode (mkit SegmentedControl), Rescan (outline button). -->
+  <div style="height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid #262626">
+    <button aria-label="Zoom out" style="width: 28px; height: 28px; border-radius: 6px; color: #a3a3a3">‹</button>
+    <button aria-label="Zoom in again" disabled style="width: 28px; height: 28px; border-radius: 6px; color: #525252">›</button>
+    <nav aria-label="Zoom path" style="display: flex; align-items: center; gap: 6px; font-size: 14px; flex: 1; min-width: 0">
+      <button style="color: #a3a3a3">Home</button><span style="color: #525252">›</span>
+      <button style="font-weight: 600">Videos</button>
+    </nav>
+    <div role="radiogroup" aria-label="Size" style="display: flex; height: 28px; border: 1px solid #404040; border-radius: 6px; overflow: hidden; font-size: 12px">
+      <button role="radio" aria-checked="true" style="padding: 0 10px; background: #262626">On disk</button>
+      <button role="radio" aria-checked="false" style="padding: 0 10px; color: #a3a3a3">Apparent</button>
+    </div>
+    <button style="height: 28px; padding: 0 10px; border: 1px solid #404040; border-radius: 6px; font-size: 12px">Rescan</button>
+  </div>
+
+  <div style="flex: 1; min-height: 0; display: flex">
+    <!-- The map: fills the space left of the list, 8 px margin. Hover outlines a tile in
+         #fafafa (1 px); the selection is a 2 px #fafafa outline with a 1 px #0a0a0a halo. -->
+    <div role="img" aria-label="Treemap of Videos: Films 212 GB, Series 41 GB, …" style="flex: 1; position: relative; margin: 8px; background: #3a3a3f">
+      <div style="position: absolute; left: 1px; top: 1px; width: 59%; height: calc(100% - 2px); background: #3a3a3f; outline: 1px solid #0a0a0a">
+        <div style="position: absolute; inset: 1px 1px 40% 1px; background: #4e79a7"></div>
+        <div style="position: absolute; left: 1px; right: 45%; bottom: 1px; height: 39%; background: #4e79a7; outline: 2px solid #fafafa"></div>
+        <div style="position: absolute; left: 56%; right: 1px; bottom: 1px; height: 39%; background: #4e79a7"></div>
+      </div>
+      <div style="position: absolute; left: 59.5%; top: 1px; right: 1px; height: 55%; background: #4e79a7"></div>
+      <div style="position: absolute; left: 59.5%; top: 56%; right: 30%; bottom: 1px; background: #edc948"></div>
+      <div style="position: absolute; left: 70.5%; top: 56%; right: 1px; bottom: 35%; background: #59a14f"></div>
+      <div style="position: absolute; left: 70.5%; top: 66%; right: 1px; bottom: 1px; background: #bab0ac"></div>
+      <!-- Tooltip on hover (new pattern, §5.5): surface #171717, border #404040, radius 8,
+           padding 8/10, name 13/500, then caption lines 12 #a3a3a3. -->
+      <div role="tooltip" style="position: absolute; left: 22%; top: 70%; background: #171717; border: 1px solid #404040; border-radius: 8px; padding: 8px 10px; font-size: 12px; color: #a3a3a3; box-shadow: 0 6px 20px rgba(0,0,0,0.5)">
+        <div style="font-size: 13px; font-weight: 500; color: #fafafa">The Expanse S01.mkv</div>
+        <div>38.2 GB · 18 % of Films · 9 % of scan</div>
+        <div>Modified 12 Mar 2024</div>
+      </div>
+    </div>
+
+    <!-- The list: 340 px, the zoom root's children, ncdu-style rows 28 px: disclosure,
+         name, size (right-aligned, tabular), a 48 px bar in the item's class colour,
+         % of parent. The selected row: background #262626. -->
+    <div role="treegrid" aria-label="Contents of Videos" style="width: 340px; border-left: 1px solid #262626; display: flex; flex-direction: column; font-size: 13px">
+      <div style="height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 10px; color: #a3a3a3; font-size: 12px; border-bottom: 1px solid #262626">
+        <span style="flex: 1">Name</span><span style="width: 64px; text-align: right">Size</span><span style="width: 48px"></span><span style="width: 36px; text-align: right">%</span>
+      </div>
+      <div style="height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: #262626">
+        <span style="width: 10px; color: #a3a3a3">▾</span><span style="flex: 1">Films</span><span style="width: 64px; text-align: right">212 GB</span>
+        <span style="width: 48px; height: 6px; background: #262626; border-radius: 3px"><span style="display: block; width: 80%; height: 100%; background: #4e79a7; border-radius: 3px"></span></span>
+        <span style="width: 36px; text-align: right; color: #a3a3a3">59 %</span>
+      </div>
+      <div style="height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 28px">
+        <span style="flex: 1">The Expanse S01.mkv</span><span style="width: 64px; text-align: right">38.2 GB</span>
+        <span style="width: 48px; height: 6px; background: #262626; border-radius: 3px"><span style="display: block; width: 18%; height: 100%; background: #4e79a7; border-radius: 3px"></span></span>
+        <span style="width: 36px; text-align: right; color: #a3a3a3">18 %</span>
+      </div>
+      <div style="height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 10px">
+        <span style="width: 10px; color: #a3a3a3">▸</span><span style="flex: 1">Series</span><span style="width: 64px; text-align: right">41 GB</span>
+        <span style="width: 48px; height: 6px; background: #262626; border-radius: 3px"><span style="display: block; width: 16%; height: 100%; background: #4e79a7; border-radius: 3px"></span></span>
+        <span style="width: 36px; text-align: right; color: #a3a3a3">11 %</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Status bar, 32 px, as the file view's: scan state and totals, the hovered path, errors. -->
+  <div style="height: 32px; display: flex; align-items: center; gap: 12px; padding: 0 12px; border-top: 1px solid #262626; font-size: 12px; color: #a3a3a3">
+    <span>Scanning… 1.2 M items · 431 GB</span>
+    <span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">/home/u/Videos/Films/The Expanse S01.mkv</span>
+    <span>3 unreadable</span>
+    <span>2.1 s</span>
+  </div>
+</div>
+</x-dc>
+</body>
+</html>

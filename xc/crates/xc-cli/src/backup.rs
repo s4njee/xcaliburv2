@@ -66,10 +66,12 @@ pub(crate) struct Options {
     #[command(flatten)]
     pub password: crate::passwd::Input,
     #[command(flatten)]
+    pub weak: crate::strength::Weak,
+    #[command(flatten)]
     pub age: crate::age_args::Seal,
     /// Who the archive is encrypted to, once the keys are read.
     #[arg(skip)]
-    pub sealing: Option<xc_core::envelope::Seal>,
+    pub sealing: Option<crate::age_args::Sealed>,
 }
 
 pub(crate) fn suffixed(path: &Path, suffix: &str) -> PathBuf {
@@ -382,7 +384,9 @@ pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> R
     let sealed = inner.is_some() || matches!(options.encrypt, Some(crate::passwd::Encryption::Age));
     if !sealed && options.age.given() {
         return Err(diagnostics::Diagnostic::with_hint(
-            Error::invalid_request("-r, -R and --work-factor are for age-encrypted archives"),
+            Error::invalid_request(
+                "-r, -R, --armor, --classic-ok and --work-factor are for age-encrypted archives",
+            ),
             "Name the archive NAME.tar.zst.age, or add --encrypt age.",
         ));
     }
@@ -424,7 +428,7 @@ pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> R
     }
     let password = std::mem::take(&mut options.password);
     let destination = request.archive.clone();
-    password.create(&destination, options.encrypt, || {
+    password.create(&destination, options.encrypt, options.weak.weak_ok, || {
         create_inner(request, options, mode)
     })
 }
@@ -467,22 +471,33 @@ fn seal_request(request: &mut Create, options: &mut Options, inner: Option<&Path
             "Name it NAME.tar.zst.age, or encrypt a ZIP with --encrypt aes.",
         ));
     }
-    options.sealing = Some(options.age.sealing(&options.password, &request.archive)?);
+    options.sealing = Some(options.age.sealing(
+        &options.password,
+        options.weak.weak_ok,
+        &request.archive,
+        &request.sources,
+    )?);
     Ok(())
 }
 
 /// Write the archive through `encode` into `output`, inside age when `sealing` says so.
 fn sealed_write(
-    sealing: Option<&xc_core::envelope::Seal>,
+    sealing: Option<&crate::age_args::Sealed>,
     output: &mut dyn Write,
     encode: &mut dyn FnMut(&mut dyn Write) -> xc_core::Result<()>,
 ) -> xc_core::Result<()> {
     let Some(seal) = sealing else {
         return encode(output);
     };
-    let mut sealed = seal.wrap(output)?;
-    encode(&mut sealed)?;
-    sealed.finish()?;
+    if seal.armor {
+        let mut sealed = seal.to.wrap(xc_core::envelope::armor(output)?)?;
+        encode(&mut sealed)?;
+        sealed.finish()?.finish()?;
+    } else {
+        let mut sealed = seal.to.wrap(output)?;
+        encode(&mut sealed)?;
+        sealed.finish()?;
+    }
     Ok(())
 }
 
@@ -762,18 +777,19 @@ fn run_create(
     }
     let Some(output) = &output else {
         let mut writer = crate::stdout::stdout();
-        if let Some(seal) = &options.sealing {
-            let mut sealed = seal.wrap(&mut writer)?;
-            crate::release::write(
-                format,
-                &mut progress.writer(&mut sealed),
-                request.level,
-                &sources,
-                progress,
-                epoch,
-                None,
-            )?;
-            sealed.finish()?;
+        if options.sealing.is_some() {
+            sealed_write(options.sealing.as_ref(), &mut writer, &mut |output| {
+                crate::release::write(
+                    format,
+                    &mut progress.writer(output),
+                    request.level,
+                    &sources,
+                    progress,
+                    epoch,
+                    None,
+                )
+                .map(|_| ())
+            })?;
             writer.flush()?;
             progress.finish();
             return Ok(Creation::default());

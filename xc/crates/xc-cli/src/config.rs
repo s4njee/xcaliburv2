@@ -35,6 +35,8 @@ enum Check {
     Format,
     /// A codec name, as `xc compress --format` takes it.
     Codec,
+    /// Names of keys and recipients, or public keys, separated by commas.
+    Names,
     /// Any text.
     Text,
     /// A limit against archive bombs: a whole number, 0 for none.
@@ -147,6 +149,30 @@ const KEYS: &[Key] = &[
         about: "codec when the output name has no known suffix",
     },
     Key {
+        name: "encrypt.recipients",
+        env: "XC_ENCRYPT_RECIPIENTS",
+        flag: "-r, -R",
+        default: "none, so a passphrase",
+        check: Check::Names,
+        about: "list of keys to encrypt a .age archive to",
+    },
+    Key {
+        name: "encrypt.require-pq",
+        env: "XC_ENCRYPT_REQUIRE_PQ",
+        flag: "none",
+        default: "false",
+        check: Check::Bool,
+        about: "refuse X25519 recipients, which a quantum computer could break",
+    },
+    Key {
+        name: "encrypt.zip-note",
+        env: "XC_ENCRYPT_ZIP_NOTE",
+        flag: "--quiet",
+        default: "true",
+        check: Check::Bool,
+        about: "say that an encrypted ZIP leaves names, sizes and dates readable",
+    },
+    Key {
         name: "extract.on-conflict",
         env: "XC_EXTRACT_ON_CONFLICT",
         flag: "--on-conflict",
@@ -225,6 +251,8 @@ const KEYS: &[Key] = &[
 const ALIASES: &[(&str, &str)] = &[
     ("colour", "color"),
     ("memory_limit", "memory-limit"),
+    ("encrypt.require_pq", "encrypt.require-pq"),
+    ("encrypt.zip_note", "encrypt.zip-note"),
     ("extract.on_conflict", "extract.on-conflict"),
     ("level.gz", "level.gzip"),
     ("level.bz2", "level.bzip2"),
@@ -542,6 +570,22 @@ impl Settings {
         self.text("create.manifest") == Some("true")
     }
 
+    /// The default recipients of a `.age` archive.
+    pub fn encrypt_recipients(&self) -> impl Iterator<Item = &str> {
+        self.text("encrypt.recipients")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|name| !name.is_empty())
+    }
+
+    pub fn encrypt_require_pq(&self) -> bool {
+        self.text("encrypt.require-pq") == Some("true")
+    }
+
+    pub fn encrypt_zip_note(&self) -> bool {
+        self.text("encrypt.zip-note") != Some("false")
+    }
+
     pub fn compress_format(&self) -> Option<Filter> {
         self.text("compress.format")
             .and_then(|text| crate::RawFormat::from_str(text, true).ok())
@@ -650,6 +694,19 @@ fn flatten(
                 .map_err(|_| "is too large"),
             DeValue::Boolean(flag) => Ok(flag.to_string()),
             DeValue::Float(number) => Ok(number.as_str().to_owned()),
+            DeValue::Array(items)
+                if key(&full).is_some_and(|key| matches!(KEYS[key].check, Check::Names)) =>
+            {
+                items
+                    .iter()
+                    .map(|item| match item.get_ref() {
+                        // A comma would make one name two.
+                        DeValue::String(text) if !text.contains(',') => Ok(text.to_string()),
+                        _ => Err("must be a list of names"),
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(|names| names.join(","))
+            }
             _ => Err("must be a string, number or boolean"),
         };
         out.push((full, at, text));
@@ -702,6 +759,13 @@ fn check(key: &Key, text: &str) -> Result<String, String> {
                 .filter(|&n| (1..=1024).contains(&n))
                 .map(|n| n.to_string())
                 .ok_or_else(|| "use a number from 1 to 1024, or auto".into())
+        }
+        Check::Names => {
+            let names: Vec<&str> = text.split(',').map(str::trim).collect();
+            if !text.is_empty() && names.iter().any(|name| name.is_empty()) {
+                return Err("use names separated by commas".into());
+            }
+            Ok(names.join(","))
         }
         Check::Limit => text
             .parse::<u64>()
@@ -775,6 +839,7 @@ pub fn example() -> String {
             Check::Format => "\"tar.zst\"".to_owned(),
             Check::Codec => "\"zst\"".to_owned(),
             Check::Text => "\"less -R\"".to_owned(),
+            Check::Names => "[\"laptop\", \"backup-offline\"]".to_owned(),
             Check::Choice(_) => format!("\"{}\"", key.default),
         };
         let choices = match key.check {

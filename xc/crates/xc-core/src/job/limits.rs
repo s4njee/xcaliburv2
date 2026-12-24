@@ -472,16 +472,17 @@ mod tests {
     #[test]
     fn free_space_bounds_the_files_and_an_allowed_limit_is_lifted() {
         let dir = tempfile::tempdir().unwrap();
-        let free = free_bytes(dir.path()).unwrap();
+        // Well past what is free, which changes while the test runs.
+        let huge = free_bytes(dir.path()).unwrap() * 2 + 1;
         let mut budget = Budget::new(Limits::default(), Some(u64::MAX / 2000), dir.path());
-        let error = budget.admit(&file("huge", free + 1)).unwrap_err();
+        let error = budget.admit(&file("huge", huge)).unwrap_err();
         assert!(
             error.to_string().contains("free at the destination"),
             "{error}"
         );
         budget.lift(&error);
         assert!(!budget.limits().free_space);
-        budget.admit(&file("huge", free + 1)).unwrap();
+        budget.admit(&file("huge", huge)).unwrap();
         assert!(Limits::default().any() && !Limits::NONE.any());
     }
 

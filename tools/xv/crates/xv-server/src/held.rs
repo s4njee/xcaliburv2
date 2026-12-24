@@ -63,6 +63,7 @@ impl Held {
         self.keys.is_empty() && self.buttons.is_empty() && self.pads.is_empty()
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn has_pads(&self) -> bool {
         !self.pads.is_empty()
     }

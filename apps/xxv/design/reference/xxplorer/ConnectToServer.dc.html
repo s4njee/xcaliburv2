@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>File browser — Linux, Connect to Server</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer}
+button:focus-visible{outline:3px solid rgba(163,163,163,0.5);outline-offset:1px}
+input{font:inherit}
+</style>
+</helmet>
+<!-- docs/share-backlog.md N0: Connect to Server and its sheets (N1–N4, N8, N9, N14).
+     Tokens (shadcn-dark, design/mkit-tokens.json): background #0a0a0a, surface #171717,
+     elevated-surface #262626, muted #272727, border #404040, input-border #2e2e2e,
+     subtle-border #2e2e2e, text #fafafa, text-muted #a3a3a3, accent #fafafa,
+     accent-text #171717, danger #f87171, warning #facc15, success #4ade80.
+     Dialogs: radius-large 8, padding 24 (space-xlarge), heading 20/600, controls 36 high
+     (control-medium), radius-medium 6. One frame per state, top to bottom. -->
+<div style="background: rgba(0,0,0,0.6); padding: 32px 16px; display: flex; flex-direction: column; align-items: center; gap: 40px; font-family: Geist, system-ui, sans-serif; color: #fafafa; font-size: 14px; line-height: 20px">
+
+  <!-- ① Connect to Server (Ctrl+Shift+K). 560 px. The address field takes every form N1
+       lists; its clock button opens Recent servers (frame ②). Favourites are the network
+       places in user-places.xbel (shared with Dolphin); double-click or Enter connects. -->
+  <div role="dialog" aria-label="Connect to Server" style="width: 560px; max-width: 100%; box-sizing: border-box; background: #171717; border: 1px solid #404040; border-radius: 8px; padding: 24px; display: flex; flex-direction: column; gap: 16px; box-shadow: 0 4px 12px rgba(0,0,0,0.5)">
+    <div style="font-size: 20px; font-weight: 600; line-height: 28px">Connect to Server</div>
+    <div style="display: flex; flex-direction: column; gap: 6px">
+      <label style="font-weight: 500">Server address</label>
+      <div style="display: flex; gap: 8px">
+        <div style="flex: 1; height: 36px; box-sizing: border-box; border: 1px solid #2e2e2e; border-radius: 6px; display: flex; align-items: center; padding: 0 4px 0 12px; outline: 3px solid rgba(163,163,163,0.5)">
+          <input value="smb://nas/media" aria-label="Server address" style="flex: 1; background: none; border: 0; color: #fafafa; outline: none">
+          <!-- Recent servers: icon button, 28 px, tooltip "Recent servers" -->
+          <button aria-label="Recent servers" title="Recent servers" style="width: 28px; height: 28px; border-radius: 4px; color: #a3a3a3; display: flex; align-items: center; justify-content: center">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 5v3l2 1.5"/></svg>
+          </button>
+        </div>
+        <!-- Add to Favourites: outline icon button -->
+        <button aria-label="Add to Favourites" title="Add to Favourites" style="width: 36px; height: 36px; border: 1px solid #2e2e2e; border-radius: 6px; font-size: 18px">+</button>
+      </div>
+      <!-- caption, text-muted -->
+      <div style="font-size: 12px; color: #a3a3a3">smb://server/share, nfs://server/export, sftp://server/folder, \\server\share, or a server name</div>
+    </div>
+    <!-- Favourites: a list in a bordered box, 4 rows visible; the selected row uses muted and
+         the 2 px inset selection bar as the file list does. − removes the selected one. -->
+    <div style="display: flex; flex-direction: column; gap: 6px">
+      <div style="display: flex; align-items: center">
+        <span style="font-weight: 500; flex: 1">Favourites</span>
+        <button aria-label="Remove from Favourites" title="Remove from Favourites" style="width: 28px; height: 28px; border-radius: 4px; color: #a3a3a3; font-size: 18px">−</button>
+      </div>
+      <div role="listbox" aria-label="Favourite servers" style="border: 1px solid #2e2e2e; border-radius: 6px; padding: 4px; display: flex; flex-direction: column; gap: 2px">
+        <div role="option" aria-selected="true" style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px; background: #272727; box-shadow: inset 2px 0 0 #fafafa">
+          <span style="width: 16px; color: #a3a3a3">⇄</span><span style="flex: 1">media on nas</span>
+          <span style="font-size: 12px; color: #a3a3a3">smb://nas/media</span>
+        </div>
+        <div role="option" style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px">
+          <span style="width: 16px; color: #a3a3a3">⇄</span><span style="flex: 1">temp on freya</span>
+          <span style="font-size: 12px; color: #a3a3a3">nfs://freya/mnt/raid6/temp</span>
+        </div>
+        <div role="option" style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px">
+          <span style="width: 16px; color: #a3a3a3">⇄</span><span style="flex: 1">mars</span>
+          <span style="font-size: 12px; color: #a3a3a3">sftp://mars/home/sanjee</span>
+        </div>
+      </div>
+    </div>
+    <!-- Options (N16/N17): a disclosure, closed by default. Open, it shows per-server choices:
+         "Read only", "Use the kernel client (faster, needs admin)", SMB "Require encryption",
+         NFS version, and "Connect at login" (N15). -->
+    <button aria-expanded="false" style="align-self: flex-start; display: flex; align-items: center; gap: 6px; color: #a3a3a3">▸ Options</button>
+    <!-- Footer: Browse (ghost, left; opens Network ▸ Browse, N13), Cancel (outline),
+         Connect (primary, accent fill). Connect is disabled while the field is empty. -->
+    <div style="display: flex; align-items: center; gap: 8px">
+      <button style="height: 36px; padding: 0 12px; border-radius: 6px; color: #a3a3a3">Browse…</button>
+      <span style="flex: 1"></span>
+      <button style="height: 36px; padding: 0 16px; border: 1px solid #2e2e2e; border-radius: 6px; font-weight: 500">Cancel</button>
+      <button style="height: 36px; padding: 0 16px; border-radius: 6px; background: #fafafa; color: #171717; font-weight: 500">Connect</button>
+    </div>
+  </div>
+
+  <!-- ② Recent servers: mkit ContextMenu anchored under the clock button (popover, surface,
+       subtle-border, shadow-medium). Newest first, last 10 that mounted; Clear Recent at the
+       bottom after a separator. Picking one fills the field; Enter connects. -->
+  <div role="menu" aria-label="Recent servers" style="width: 320px; background: #171717; border: 1px solid #2e2e2e; border-radius: 6px; padding: 4px; box-shadow: 0 2px 6px rgba(0,0,0,0.376)">
+    <div role="menuitem" style="height: 32px; display: flex; align-items: center; padding: 0 8px; border-radius: 4px; background: #272727">smb://nas/media</div>
+    <div role="menuitem" style="height: 32px; display: flex; align-items: center; padding: 0 8px; border-radius: 4px">nfs://freya/mnt/raid6/temp</div>
+    <div role="menuitem" style="height: 32px; display: flex; align-items: center; padding: 0 8px; border-radius: 4px">smb://DESKTOP-7Q2/Users</div>
+    <div style="height: 1px; background: #2e2e2e; margin: 4px 0"></div>
+    <div role="menuitem" style="height: 32px; display: flex; align-items: center; padding: 0 8px; border-radius: 4px; color: #a3a3a3">Clear Recent</div>
+  </div>
+
+  <!-- ③ Sign-in sheet (N4): replaces ①'s content in the same dialog when the server asks.
+       Segmented control Guest | Registered user (Guest only when the server allows it; Guest
+       hides the fields). Domain appears for SMB only, prefilled "WORKGROUP" or from the
+       address. A wrong password keeps the sheet, keeps the name, clears and focuses the
+       password, and shows the danger line. "Remember this password" stores it in the Secret
+       Service (KWallet on Plasma), shared with GVfs and Dolphin. -->
+  <div role="dialog" aria-label="Sign in to nas" style="width: 480px; max-width: 100%; box-sizing: border-box; background: #171717; border: 1px solid #404040; border-radius: 8px; padding: 24px; display: flex; flex-direction: column; gap: 16px; box-shadow: 0 4px 12px rgba(0,0,0,0.5)">
+    <div style="display: flex; flex-direction: column; gap: 4px">
+      <div style="font-size: 20px; font-weight: 600; line-height: 28px">Sign in to “nas”</div>
+      <div style="color: #a3a3a3">smb://nas/media</div>
+    </div>
+    <div role="radiogroup" aria-label="Connect as" style="display: flex; background: #262626; border-radius: 6px; padding: 3px; gap: 2px; align-self: flex-start">
+      <button role="radio" aria-checked="false" style="height: 30px; padding: 0 14px; border-radius: 4px; color: #a3a3a3">Guest</button>
+      <button role="radio" aria-checked="true" style="height: 30px; padding: 0 14px; border-radius: 4px; background: #171717; font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,0.251)">Registered user</button>
+    </div>
+    <div style="display: grid; grid-template-columns: 88px 1fr; gap: 12px 12px; align-items: center">
+      <label>Name</label>
+      <input value="sanjee" style="height: 36px; box-sizing: border-box; border: 1px solid #2e2e2e; border-radius: 6px; background: none; color: #fafafa; padding: 0 12px">
+      <label>Domain</label>
+      <input value="WORKGROUP" style="height: 36px; box-sizing: border-box; border: 1px solid #2e2e2e; border-radius: 6px; background: none; color: #fafafa; padding: 0 12px">
+      <label>Password</label>
+      <!-- invalid: danger outline -->
+      <input type="password" value="" aria-invalid="true" style="height: 36px; box-sizing: border-box; border: 1px solid #f87171; border-radius: 6px; background: none; color: #fafafa; padding: 0 12px; outline: 3px solid rgba(163,163,163,0.5)">
+    </div>
+    <div role="alert" style="color: #f87171; font-size: 12px; margin-top: -8px; padding-left: 100px">The name or password is incorrect.</div>
+    <label style="display: flex; align-items: center; gap: 8px"><input type="checkbox" checked> Remember this password</label>
+    <div style="display: flex; justify-content: flex-end; gap: 8px">
+      <button style="height: 36px; padding: 0 16px; border: 1px solid #2e2e2e; border-radius: 6px; font-weight: 500">Cancel</button>
+      <button style="height: 36px; padding: 0 16px; border-radius: 6px; background: #fafafa; color: #171717; font-weight: 500">Connect</button>
+    </div>
+  </div>
+
+  <!-- ④ Share picker (N2): after sign-in when the address names no share (smb://nas), or the
+       export list for nfs://server. Checkbox rows; several can be chosen; the first opens.
+       Admin shares ending in $ and IPC$ stay hidden unless "Show hidden shares" is on. If
+       listing fails, the list area shows the reason (warning icon, text-muted) and the
+       "Type a share name" field stays usable. -->
+  <div role="dialog" aria-label="Choose shares on nas" style="width: 480px; max-width: 100%; box-sizing: border-box; background: #171717; border: 1px solid #404040; border-radius: 8px; padding: 24px; display: flex; flex-direction: column; gap: 16px; box-shadow: 0 4px 12px rgba(0,0,0,0.5)">
+    <div style="display: flex; flex-direction: column; gap: 4px">
+      <div style="font-size: 20px; font-weight: 600; line-height: 28px">Choose shares on “nas”</div>
+      <div style="color: #a3a3a3">Connected as sanjee</div>
+    </div>
+    <div role="listbox" aria-multiselectable="true" style="border: 1px solid #2e2e2e; border-radius: 6px; padding: 4px; display: flex; flex-direction: column; gap: 2px">
+      <label style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px; background: #272727"><input type="checkbox" checked> <span style="flex: 1">media</span><span style="font-size: 12px; color: #a3a3a3">Films and music</span></label>
+      <label style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><input type="checkbox"> <span style="flex: 1">photos</span></label>
+      <label style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><input type="checkbox" checked> <span style="flex: 1">sanjee</span><span style="font-size: 12px; color: #a3a3a3">Home folder</span></label>
+      <label style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><input type="checkbox"> <span style="flex: 1">timemachine</span></label>
+    </div>
+    <div style="display: flex; align-items: center; gap: 8px">
+      <label style="display: flex; align-items: center; gap: 8px; flex: 1; color: #a3a3a3"><input type="checkbox"> Show hidden shares</label>
+      <input placeholder="Type a share name" style="width: 180px; height: 32px; box-sizing: border-box; border: 1px solid #2e2e2e; border-radius: 6px; background: none; color: #fafafa; padding: 0 10px">
+    </div>
+    <div style="display: flex; justify-content: flex-end; gap: 8px">
+      <button style="height: 36px; padding: 0 16px; border: 1px solid #2e2e2e; border-radius: 6px; font-weight: 500">Cancel</button>
+      <button style="height: 36px; padding: 0 16px; border-radius: 6px; background: #fafafa; color: #171717; font-weight: 500">Connect (2)</button>
+    </div>
+  </div>
+
+  <!-- ⑤ In the window: the sidebar's Network section and a share's header bars.
+       Sidebar rows: share name "on" server, eject button on hover and on the selected row
+       (Disconnect, N8). The view shows the server bar (N14) at a share's root: muted fill,
+       body text, ghost buttons. A share that stops answering for 15 s gets the warning bar
+       (N9) above the view, B7's InlineAlert with two actions; the list keeps its last
+       contents, dimmed, and nothing waits on the server. -->
+  <div style="width: 900px; max-width: 100%; height: 300px; background: #0a0a0a; border: 1px solid #404040; border-radius: 8px; overflow: hidden; display: flex">
+    <div role="navigation" aria-label="Sidebar" style="width: 220px; flex: none; border-right: 1px solid #2e2e2e; padding: 12px 8px; display: flex; flex-direction: column; gap: 2px; font-size: 13px">
+      <div style="font-size: 12px; color: #a3a3a3; padding: 4px 8px">Network</div>
+      <div style="height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px; background: #272727">
+        <span style="color: #a3a3a3">⇄</span><span style="flex: 1">media on nas</span>
+        <button aria-label="Disconnect media on nas" title="Disconnect" style="width: 20px; height: 20px; color: #a3a3a3">⏏</button>
+      </div>
+      <div style="height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px">
+        <span style="color: #a3a3a3">⇄</span><span style="flex: 1">temp on freya</span>
+        <span title="Not responding" style="color: #facc15">!</span>
+      </div>
+      <div style="height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px; color: #a3a3a3">Connect to Server…</div>
+    </div>
+    <div style="flex: 1; display: flex; flex-direction: column; min-width: 0">
+      <!-- path bar: friendly root (N7) -->
+      <div style="height: 40px; display: flex; align-items: center; gap: 6px; padding: 0 12px; border-bottom: 1px solid #2e2e2e">
+        <span style="font-weight: 500">media on nas</span><span style="color: #a3a3a3">›</span><span>Films</span>
+      </div>
+      <!-- N9 warning bar -->
+      <div role="alert" style="display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; padding: 8px 12px; border: 1px solid #2e2e2e; border-radius: 6px; background: #171717">
+        <span style="color: #facc15">⚠</span>
+        <span style="flex: 1">“nas” isn’t responding. Showing the folder as it was.</span>
+        <button style="height: 28px; padding: 0 10px; border-radius: 6px; color: #a3a3a3">Keep trying</button>
+        <button style="height: 28px; padding: 0 10px; border: 1px solid #2e2e2e; border-radius: 6px">Disconnect</button>
+      </div>
+      <!-- N14 server bar (shown at a share's root when connected) -->
+      <div style="display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; padding: 6px 12px; border-radius: 6px; background: #272727; font-size: 13px">
+        <span style="flex: 1">Connected to <b style="font-weight: 500">nas</b> as sanjee · SMB 3.1.1</span>
+        <button style="height: 28px; padding: 0 10px; border-radius: 6px">Connect As…</button>
+        <button style="height: 28px; padding: 0 10px; border-radius: 6px">Disconnect</button>
+      </div>
+      <div style="flex: 1; padding: 12px; color: #a3a3a3; opacity: 0.6">Arrival (2016).mkv · Blade Runner 2049.mkv · Dune Part Two.mkv …</div>
+    </div>
+  </div>
+</div>
+</x-dc>
+</body>
+</html>

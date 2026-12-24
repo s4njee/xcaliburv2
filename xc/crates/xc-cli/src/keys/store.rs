@@ -1,4 +1,4 @@
-use super::{keyring, paper, protection, validate_name};
+use super::{Kind, keyring, paper, protection, validate_name};
 use crate::signing::{PrivateKeys, PublicKeys};
 use age::secrecy::SecretString;
 use std::fs::{self, DirBuilder, File, Metadata};
@@ -9,16 +9,52 @@ use tempfile::NamedTempFile;
 use xc_core::{Error, ErrorKind, Result};
 use zeroize::Zeroizing;
 
-pub(super) fn directory() -> Option<PathBuf> {
+pub(super) fn directory(kind: Kind) -> Option<PathBuf> {
+    data_directory(kind.word())
+}
+
+/// A folder of xc's under the suite's data folder: `keys/WHAT`.
+pub(super) fn data_directory(what: &str) -> Option<PathBuf> {
     x_config::data_home_in(&x_config::process_env).map(|base| {
         base.join(x_config::SUITE)
             .join("xc")
             .join("keys")
-            .join("signing")
+            .join(what)
     })
 }
 
+/// The names of the stored keys of a kind, sorted.
+pub(super) fn names(kind: Kind) -> Result<Vec<String>> {
+    names_in(directory(kind), ".key")
+}
+
+/// The names of the files in `dir` that end in `suffix`, sorted.
+pub(super) fn names_in(dir: Option<PathBuf>, suffix: &str) -> Result<Vec<String>> {
+    let Some(dir) = dir else {
+        return Ok(Vec::new());
+    };
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(Error::io(error, "reading", &dir)),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        xc_core::check_interrupt()?;
+        if let Ok(file) = entry?.file_name().into_string()
+            && let Some(name) = file
+                .strip_suffix(suffix)
+                .filter(|name| validate_name(name).is_ok())
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 pub(crate) struct KeyFiles {
+    kind: Kind,
     name: String,
     public: PathBuf,
     private: PathBuf,
@@ -29,36 +65,40 @@ pub(super) struct Stored {
     before: Metadata,
 }
 
-pub(super) struct Unlocked {
-    pub(super) keys: PrivateKeys,
+/// A private key file without its protection.
+struct Unlocked {
+    plain: Zeroizing<Vec<u8>>,
     passphrase: Option<SecretString>,
 }
 
 impl KeyFiles {
-    fn at(dir: &Path, name: &str) -> Self {
+    fn at(kind: Kind, dir: &Path, name: &str) -> Self {
         Self {
+            kind,
             name: name.to_owned(),
             public: dir.join(format!("{name}.pub")),
             private: dir.join(format!("{name}.key")),
         }
     }
 
-    pub(super) fn named(name: &str) -> Result<Self> {
+    pub(super) fn named(kind: Kind, name: &str) -> Result<Self> {
         validate_name(name)?;
-        let dir = directory().ok_or_else(|| {
-            Error::invalid_request("set XDG_DATA_HOME or HOME for the XC signing key store")
+        let dir = directory(kind).ok_or_else(|| {
+            Error::invalid_request(format!(
+                "set XDG_DATA_HOME or HOME for the XC {kind} key store"
+            ))
         })?;
-        Ok(Self::at(&dir, name))
+        Ok(Self::at(kind, &dir, name))
     }
 
-    pub(crate) fn lookup(name: &Path) -> Result<Option<Self>> {
+    pub(crate) fn lookup(kind: Kind, name: &Path) -> Result<Option<Self>> {
         let Some(name) = name.to_str().filter(|name| validate_name(name).is_ok()) else {
             return Ok(None);
         };
-        let Some(dir) = directory() else {
+        let Some(dir) = directory(kind) else {
             return Ok(None);
         };
-        let files = Self::at(&dir, name);
+        let files = Self::at(kind, &dir, name);
         let mut found = false;
         for path in [&files.private, &files.public] {
             match fs::symlink_metadata(path) {
@@ -74,6 +114,7 @@ impl KeyFiles {
     }
 
     fn open(&self, path: &Path, private: bool) -> Result<File> {
+        let kind = self.kind;
         crate::warnings::protect(path)?;
         let file = File::options()
             .read(true)
@@ -82,30 +123,45 @@ impl KeyFiles {
             .map_err(|error| Error::io(error, "opening", path))?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
-            return Err(Error::invalid_request(
-                "managed signing key must be a regular file",
-            ));
+            return Err(Error::invalid_request(format!(
+                "managed {kind} key must be a regular file"
+            )));
         }
         if private && metadata.permissions().mode() & 0o077 != 0 {
             return Err(Error::new(
                 ErrorKind::PermissionDenied,
-                "signing private key requires owner-only permissions",
+                format!("{kind} private key requires owner-only permissions"),
             ));
         }
         Ok(file)
     }
 
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The private key file as it is stored.
+    pub(super) fn private_bytes(&self) -> Result<Zeroizing<Vec<u8>>> {
+        Ok(self.read()?.bytes)
+    }
+
+    /// The signing key's public half.
     pub(crate) fn public(&self) -> Result<PublicKeys> {
+        PublicKeys::from_bundle(&self.public_text()?)
+    }
+
+    pub(super) fn public_text(&self) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         self.open(&self.public, false)?
             .take(paper::LIMIT as u64 + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() > paper::LIMIT {
-            return Err(Error::corrupt(
-                "managed signing public key exceeds its size limit",
-            ));
+            return Err(Error::corrupt(format!(
+                "managed {} public key exceeds its size limit",
+                self.kind
+            )));
         }
-        PublicKeys::from_bundle(&bytes)
+        Ok(bytes)
     }
 
     pub(super) fn read(&self) -> Result<Stored> {
@@ -116,12 +172,16 @@ impl KeyFiles {
             .take(paper::LIMIT as u64 + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() > paper::LIMIT {
-            return Err(Error::corrupt("managed signing key exceeds its size limit"));
+            return Err(Error::corrupt(format!(
+                "managed {} key exceeds its size limit",
+                self.kind
+            )));
         }
         if !xc_core::entry::unchanged_file(&before, &file.metadata()?) {
-            return Err(Error::source_changed(
-                "signing key changed while reading it",
-            ));
+            return Err(Error::source_changed(format!(
+                "{} key changed while reading it",
+                self.kind
+            )));
         }
         Ok(Stored { bytes, before })
     }
@@ -131,29 +191,29 @@ impl KeyFiles {
         let mut file = self.open(&self.private, true)?;
         match file.read_exact(&mut magic) {
             Ok(()) => Ok(protection::protected(&magic)),
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
-                Err(Error::corrupt("incomplete managed signing key"))
-            }
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Err(Error::corrupt(
+                format!("incomplete managed {} key", self.kind),
+            )),
             Err(error) => Err(error.into()),
         }
     }
 
+    /// The signing key, unlocked.
     pub(crate) fn private(&self, password: Option<SecretString>) -> Result<PrivateKeys> {
-        Ok(self.unlock(&self.read()?, password)?.keys)
+        let plain = self.unlock(&self.read()?, password)?.plain;
+        self.signing_keys(&plain)
     }
 
-    fn unlock(&self, stored: &Stored, password: Option<SecretString>) -> Result<Unlocked> {
-        let (plain, passphrase);
-        let bytes = if protection::protected(&stored.bytes) {
-            let (data, password) = protection::unlock(&stored.bytes, password)?;
-            plain = data;
-            passphrase = Some(password);
-            plain.as_slice()
-        } else {
-            passphrase = None;
-            stored.bytes.as_slice()
-        };
-        let (name, raw) = paper::decode(bytes)?;
+    /// The private key file's text, unlocked.
+    pub(super) fn private_text(
+        &self,
+        password: Option<SecretString>,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        Ok(self.unlock(&self.read()?, password)?.plain)
+    }
+
+    fn signing_keys(&self, plain: &[u8]) -> Result<PrivateKeys> {
+        let (name, raw) = paper::decode(Kind::Signing, plain)?;
         if name != self.name {
             return Err(Error::corrupt(
                 "stored signing key name differs from its path",
@@ -165,30 +225,61 @@ impl KeyFiles {
                 "stored signing private and public keys differ",
             ));
         }
-        Ok(Unlocked { keys, passphrase })
+        Ok(keys)
+    }
+
+    fn unlock(&self, stored: &Stored, password: Option<SecretString>) -> Result<Unlocked> {
+        xc_core::archive_secret::no_core_dumps();
+        let unlocked = if protection::protected(&stored.bytes) {
+            let (plain, passphrase) = protection::unlock(self.kind, &stored.bytes, password)?;
+            Unlocked {
+                plain,
+                passphrase: Some(passphrase),
+            }
+        } else {
+            Unlocked {
+                plain: stored.bytes.clone(),
+                passphrase: None,
+            }
+        };
+        match self.kind {
+            Kind::Signing => {
+                self.signing_keys(&unlocked.plain)?;
+            }
+            Kind::Encryption => {
+                super::identity::check(self, &unlocked.plain)?;
+            }
+        }
+        Ok(unlocked)
     }
 
     pub(super) fn create(&self, keys: &PrivateKeys, password: Option<SecretString>) -> Result<()> {
+        let record = paper::encode(Kind::Signing, &self.name, &keys.encode()?);
+        self.publish(
+            record.as_bytes(),
+            keys.public()?.bundle().as_bytes(),
+            password,
+        )
+    }
+
+    /// Write a new pair of files, never over existing ones.
+    pub(super) fn publish(
+        &self,
+        plain: &[u8],
+        public: &[u8],
+        password: Option<SecretString>,
+    ) -> Result<()> {
         let dir = xc_core::parent_of(&self.private);
-        DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-        let metadata = fs::symlink_metadata(dir)?;
-        if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
-            return Err(Error::new(
-                ErrorKind::PermissionDenied,
-                "XC signing key directory requires owner-only permissions",
-            ));
-        }
-        let raw = keys.encode()?;
-        let record = paper::encode(&self.name, &raw);
+        private_directory(dir)?;
         let encrypted;
         let bytes = if let Some(password) = &password {
-            encrypted = protection::encrypt(record.as_bytes(), password)?;
+            encrypted = protection::encrypt(plain, password)?;
             encrypted.as_slice()
         } else {
-            record.as_bytes()
+            plain
         };
         let private = stage(dir, bytes)?;
-        let public = stage(dir, keys.public()?.bundle().as_bytes())?;
+        let public = stage(dir, public)?;
         crate::rewrite::publish_new_bundle(
             (self.private.clone(), private),
             vec![(self.public.clone(), public)],
@@ -196,7 +287,12 @@ impl KeyFiles {
         )
     }
 
-    pub(super) fn protect(&self, explicit: Option<SecretString>, enroll: bool) -> Result<()> {
+    pub(super) fn protect(
+        &self,
+        explicit: Option<SecretString>,
+        enroll: bool,
+        weak_ok: bool,
+    ) -> Result<()> {
         let current = self.read()?;
         if protection::protected(&current.bytes) && !enroll {
             return Ok(());
@@ -207,7 +303,7 @@ impl KeyFiles {
             return keyring::store(&current.bytes, &unlocked.passphrase.expect("protected key"));
         }
         self.unlock(&current, None)?;
-        let password = protection::new_passphrase(explicit)?;
+        let password = protection::new_passphrase(self.kind, explicit, weak_ok)?;
         let cipher = protection::encrypt(&current.bytes, &password)?;
         let temp = stage(xc_core::parent_of(&self.private), &cipher)?;
         let _lock = self.lock_unchanged(&current)?;
@@ -231,16 +327,30 @@ impl KeyFiles {
         if !fs::symlink_metadata(&self.private)
             .is_ok_and(|now| xc_core::entry::unchanged_file(&current.before, &now))
         {
-            return Err(Error::source_changed(
-                "signing key changed before protection could be saved",
-            ));
+            return Err(Error::source_changed(format!(
+                "{} key changed before protection could be saved",
+                self.kind
+            )));
         }
         xc_core::check_interrupt()?;
         Ok(lock)
     }
 }
 
-fn stage(dir: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
+/// Make `dir` for its owner alone, or check that it is.
+pub(super) fn private_directory(dir: &Path) -> Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let metadata = fs::symlink_metadata(dir)?;
+    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "XC key directory requires owner-only permissions",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn stage(dir: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
     let mut file = NamedTempFile::new_in(dir)?;
     file.as_file()
         .set_permissions(fs::Permissions::from_mode(0o600))?;

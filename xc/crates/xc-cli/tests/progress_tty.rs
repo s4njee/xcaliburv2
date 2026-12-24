@@ -706,6 +706,7 @@ fn encrypted_zip_prompt_does_not_echo_its_password() {
             "file",
             "--encrypt",
             "aes",
+            "--weak-ok",
             "--password-file",
             "pass",
         ])

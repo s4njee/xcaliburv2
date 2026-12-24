@@ -48,9 +48,10 @@ if-addrs.workspace = true
 network-interface = "2.0.5"
 ffmpeg-sys-next = { workspace = true, features = ["avcodec"] }
 tempfile.workspace = true
+chrono.workspace = true
 x-term.workspace = true
 x509-parser = "0.18"
-iroh = { workspace = true, features = ["tls-aws-lc-rs", "platform-verifier"] }
+iroh = { workspace = true, features = ["fast-apple-datapath", "tls-aws-lc-rs", "platform-verifier"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "macros", "sync"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

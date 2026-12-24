@@ -12,7 +12,7 @@ without xc.
 
 | You want | Use | Who can open it |
 | --- | --- | --- |
-| An archive only you, or people you name, can read | `xc create a.tar.zst.age DIR -r age1pq1…` | Holders of the matching identity, with xc or `age -d` |
+| An archive only you, or people you name, can read | `xc create a.tar.zst.age DIR -r NAME` | Holders of the matching identity, with xc or `age -d` |
 | An archive opened with a passphrase | `xc create a.tar.zst.age DIR` (asks twice) | Anyone with the passphrase, with xc or `age -d` |
 | A ZIP for someone without xc or age | `xc create a.zip DIR --encrypt aes` | Anyone with the password, with 7-Zip, WinZip or macOS Archive Utility |
 | Proof of who made an archive | `xc create a.tar.zst DIR --sign NAME` | Anyone; checks with `minisign -V` or `xc verify` |
@@ -28,40 +28,102 @@ A name ending in `.age` puts the whole archive inside an age file. For standard 
 reading command takes it: `list`, `info`, `cat`, `view`, `extract` and `test`.
 
 ```sh
-age-keygen -o ~/.config/xc/me.key                 # or xc key new, once PQ3.1 lands
-xc create backup.tar.zst.age project/ -r "$(age-keygen -y ~/.config/xc/me.key)"
-xc list backup.tar.zst.age --identity ~/.config/xc/me.key
-xc extract backup.tar.zst.age --identity ~/.config/xc/me.key
+xc key new laptop                                 # once: a post-quantum key
+xc create backup.tar.zst.age project/ -r laptop
+xc list backup.tar.zst.age                        # xc finds the key by itself
+xc extract backup.tar.zst.age
 xc info backup.tar.zst.age                        # who can open it, without the key
 ```
 
+`--armor` writes the age file as text, for mail and paste. It is a third larger, and refused above
+16 MiB. xc reads both forms.
+
+### Keys
+
+`xc key new NAME` makes a key pair:
+
+- The private half is `keys/encryption/NAME.key` under xc's data folder
+  (`~/.local/share/xcalibur/xc`, or `$XDG_DATA_HOME/xcalibur/xc`), mode 0600. It is an age identity
+  file, so `age -d -i` opens archives with it. The public half is beside it, in `NAME.pub`.
+- `--protect` encrypts the private half with a passphrase, as `age -p` does. `xc key protect NAME`
+  does it later, and `--keyring` also saves the passphrase in the system's keyring, so that xc
+  asks only when the keyring is locked.
+- `xc key show NAME` prints the public half to give to others. `xc key list` shows every key with
+  its fingerprint, such as `xc:7f3a-91c2-04de-b816`. `--json` gives both to scripts.
+- `xc key export NAME --paper` prints the private key with a checksum on every line and a QR code,
+  for a drawer. `xc key import --paper` reads it back.
+
+**A lost key is a lost archive.** Nobody can recover it. Encrypt to a second key that is kept
+offline, or print the first one.
+
+To open an archive, xc tries the keys it keeps that could fit, first those that need no
+passphrase. `--identity NAME` or `--identity FILE` uses that key only, and `--identity-fd N` reads
+one from a descriptor. On a machine without a terminal, `--password-file` or `--password-fd`
+unlocks a protected key.
+
+### Other people's keys
+
+```sh
+xc key add-recipient ann age1pq1…  --fingerprint xc:7f3a-91c2-04de-b816
+xc key add-recipient team ann bob --file more-keys.txt
+xc create plan.tar.zst.age plan/ -r team -r laptop
+```
+
+Compare the fingerprint with what the key's owner reads out from `xc key list`: whoever swaps the
+key on its way to you could otherwise read everything you encrypt to it. An archive opens only for
+the keys it was made for, so add your own as well.
+
+When a command names nobody, xc looks further:
+
+1. The nearest `.xc-recipients` file in the source's folder or above it: public keys as `age -R`
+   reads them, or names, one a line. A file that belongs to another user is refused.
+2. The setting `encrypt.recipients` in xc's [configuration](../README.md), such as
+   `recipients = ["laptop", "backup-offline"]` under `[encrypt]`.
+3. A passphrase.
+
+xc says which keys it took from the first two. A passphrase given with `--password-file` or
+`--password-fd` always counts as naming someone.
+
 ### Recipients and identities
 
-- `-r RECIPIENT` encrypts to one public key. Repeat it for more people; each can open the archive
-  alone. `-R FILE` reads recipients one per line, as `age -R` does.
-- `--identity FILE` opens an archive with the identities in FILE: the lines `age-keygen` writes.
-  Repeat it for more files.
-- **Post-quantum keys** (`age1pq1…`, from `age-keygen` 1.3 and later, which makes them by
-  default) are the ones to use.
-- **X25519 keys** (`age1…`, from `age-keygen -pq=false` or older age) still work, with a
-  warning, because a future quantum computer could open the archive.
+- `-r` takes a name or a public key. Repeat it for more people; each can open the archive alone.
+  `-R FILE` reads recipients one per line, as `age -R` does.
+- **Post-quantum keys** (`age1pq1…`, from `xc key new`, or `age-keygen` 1.3 and later) are the
+  ones to use.
+- **X25519 keys** (`age1…`, from `xc key new --classic` or older age) still work, with a warning,
+  because a future quantum computer could open the archive. `--classic-ok` accepts that, and the
+  setting `encrypt.require-pq = true` refuses such keys altogether.
 - **Mixing the two kinds is refused.** Whoever breaks the X25519 key could read the archive, so
   the post-quantum key would protect nothing.
 - **SSH keys and age plugins aren't accepted yet** (PQ3.7).
 
 ### Passphrases
 
-Without `-r` or `-R`, xc encrypts with a passphrase:
+Without recipients, xc encrypts with a passphrase:
 
 - It asks twice on the terminal, or reads `--password-file FILE` or `--password-fd N`.
 - The passphrase goes through scrypt. By default age picks the cost that takes about a second on
-  the machine that encrypts. `--work-factor N` sets log2 of the cost instead, from 10 to 30.
-- When opening, xc refuses a cost more than 16 times that second on the machine that opens, as
-  age does. This stops a crafted file from tying up the machine for hours.
+  the machine that encrypts. `--work-factor N` sets log2 of the cost instead, from 10 to 22.
+- When opening, xc refuses a cost over 2^22, as Go age does. That one takes 4 GiB of memory. This
+  stops a crafted file from tying up the machine for hours.
 
-A quantum computer speeds up guessing a passphrase by at most a square root (Grover's algorithm).
-So a long random passphrase stays safe, and a short one is weak either way. xc doesn't check
-passphrase strength yet (PQ3.5).
+### How strong a password has to be
+
+xc refuses a new passphrase or password that is easy to guess, for archives inside age, ZIPs and
+protected keys alike. `--weak-ok` accepts it anyway.
+
+- It estimates the guesses that a cracker needs, who tries common words, names, dates, keyboard
+  runs and small changes to them first. Under about 80 bits is refused, with how long it would
+  last. Sixteen random letters and digits pass.
+- `xc key passphrase` prints eight random words from a list of 2048, which is 88 bits.
+- The estimate can't know that a phrase is a quotation, or that the password is used elsewhere.
+
+**Against quantum computers**, a long password is enough. Grover's algorithm finds a key in the
+square root of the tries, so AES-256 and ChaCha20 keep the strength of a 128-bit key, which is out
+of reach. The same holds for the password: 80 bits would take 2^40 steps, but each step is a whole
+run of scrypt on a quantum computer, one after another, since the search doesn't split well over
+many machines. For a secret that must last for decades, use a post-quantum key, or two suggested
+passphrases one after the other.
 
 ### What age protects
 
@@ -86,8 +148,16 @@ passphrase strength yet (PQ3.5).
 - **Tests.** One test checks all of this. It searches `TMPDIR`, the cache and the archive's
   folder for a marker in names and contents after each command.
 
-Keys in memory are zeroized when dropped, by the `age` crate. They aren't locked out of swap yet,
-and core dumps aren't turned off while a key is held (PQ5.4).
+### Keys in memory (PQ5.4)
+
+- From the moment xc reads a password or a private key, it leaves no core file, and on Linux no
+  other process of yours can read its memory.
+- Passwords are kept on pages that are locked out of swap, where the system's limit allows it, and
+  overwritten when they are dropped.
+- Inside the `age` crate, identities, passphrases and the key of the file are overwritten when they
+  are dropped, but not locked: they could reach swap. Encrypt swap if that matters.
+- A test runs the commands with a known password and a known private key, and searches output,
+  events, manifests and every file they leave for both (ENC-3).
 
 ### Not yet
 
@@ -95,7 +165,6 @@ and core dumps aren't turned off while a key is held (PQ5.4).
 | --- | --- |
 | Only a tar can go inside age. | PQ4.4 |
 | `--manifest`, `--sign`, `--verify`, `--split-size` and `--for` are refused with `.age`, because their output would sit beside the archive in the clear. | MF1.3, MF5 |
-| No ASCII armour. | PQ1.5 |
 | Reading one member seeks as it does without age: seekable `.tar.zst` and plain tar jump to it, other compressed tars decode from the start. Nobody has measured this against PQ4.1's targets. | PQ4.1 |
 | Jobs that run through the engine without a terminal, such as xxtract, can't be given a key yet. | API-6 |
 
@@ -104,7 +173,8 @@ and core dumps aren't turned off while a key is held (PQ5.4).
 `xc create a.zip DIR --encrypt aes` writes WinZip AES-256 ZIPs, which most unzip tools open.
 ZIP encryption covers contents only:
 
-- member names, sizes, dates and the number of members stay readable without the password;
+- member names, sizes, dates and the number of members stay readable without the password. xc says
+  so once for each archive; `encrypt.zip-note = false` or `--quiet` turns that off;
 - there is no protection against quantum computers beyond the password's own length;
 - `--encrypt zipcrypto` writes the legacy method, which is broken: anyone can open it with
   public tools. xc warns.
@@ -125,8 +195,7 @@ Use age for anything private. Use ZIP only when the recipient can't install anyt
 | Manifest digests | BLAKE3, SHA-256, SHA-512 | BLAKE3 spec, FIPS 180-4 | `blake3`, `sha2` |
 | Signatures | Ed25519 (minisign), ML-DSA-65, optionally SLH-DSA | RFC 8032, FIPS 204, FIPS 205 | `minisign`, `aws-lc-rs` 1.19.0, `slh-dsa` |
 
-The library choice for ML-KEM is open (CR1.2). Using `age` settles it for archives, because the
-recipient is age's own code.
+[ADR 0007](adr/0007-crypto-libraries.md) says why these libraries.
 
 ## Opening archives without xc
 
@@ -139,13 +208,13 @@ recipient is age's own code.
 
 ## Checks
 
-`crates/xc-cli/tests/age.rs` runs against Go age when it is installed:
-
-- files go both ways for post-quantum keys and passphrases (the passphrase one on a terminal);
-- X25519 files written by xc open in Go age;
-- wrong keys and passphrases fail as such;
-- mixed recipients are refused;
-- the plaintext scan above.
-
-CI doesn't install Go age yet (CR1.4). The age format's own test vectors and fuzzing of age
-headers are CR1.3.
+- **age's test vectors.** `xc-core`'s tests read all 143 files of the specification's test suite, as
+  streams and at offsets. Each opens, or fails, as it says.
+- **Other tools.** `crates/xc-cli/tests/age.rs` passes files both ways with Go age 1.4 and `rage`
+  0.13: post-quantum and X25519 keys that xc made, around the sizes where age's chunks end, with
+  and without armour, and passphrases with Go age. CI installs both tools; elsewhere the tests skip
+  what is missing.
+- **What shows.** `crates/xc-cli/tests/encryption_keys.rs` checks that an encrypted archive holds no
+  name, size or time in the clear, and that no password or private key appears anywhere.
+- **Damage.** Fuzzing feeds damaged age headers and files to the reader, on each change and every
+  night.

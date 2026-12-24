@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>File browser — Linux, Extract dialog</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer}
+button:focus-visible{outline:3px solid rgba(163,163,163,0.5);outline-offset:1px}
+</style>
+</helmet>
+<!-- plan-extract.md §4: modal over the window (backdrop dims it), 720 px wide.
+     Tokens: surface #171717, border #404040, text #fafafa, text-muted #a3a3a3, accent #fafafa,
+     console-* (design/mkit-tokens.json): background #0b0b0c, text #e4e4e7, muted #8b8b93,
+     ok #4ade80, warn #facc15, error #f87171. -->
+<div style="min-height: 640px; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; font-family: Geist, system-ui, sans-serif; color: #fafafa">
+  <div role="dialog" aria-label="Extracting Holiday Photos.rar" style="width: 720px; max-width: calc(100% - 32px); background: #171717; border: 1px solid #404040; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.5)">
+    <!-- Title: heading 16/600 -->
+    <div style="font-size: 16px; font-weight: 600">Extracting “Holiday Photos.rar”</div>
+    <!-- Destination: caption label, body path, Show button (outline, small; disabled until published) -->
+    <div style="display: flex; align-items: center; gap: 8px; font-size: 14px">
+      <span style="color: #a3a3a3; width: 24px">To</span>
+      <span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">~/Downloads/Holiday Photos/</span>
+      <button disabled title="Appears when done" style="height: 28px; padding: 0 10px; border: 1px solid #404040; border-radius: 6px; color: #a3a3a3">Show</button>
+    </div>
+    <!-- Progress: mkit Progress (6 px track), then the figures line -->
+    <div style="height: 6px; border-radius: 3px; background: #262626; overflow: hidden"><div style="width: 62%; height: 100%; background: #fafafa"></div></div>
+    <div style="display: flex; justify-content: space-between; font-size: 12px; color: #a3a3a3">
+      <span>62 % · 1.9 GB of 3.1 GB · 214 of 340 items</span>
+      <span>48.2 MB/s · about 25 s left</span>
+    </div>
+    <div style="font-size: 12px; color: #a3a3a3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">DCIM/IMG_4471.CR3</div>
+    <!-- Console: console-background, radius 8 (the dialog's inner radius), 12/18 Geist Mono,
+         a 5-character tag column, the path, the size right-aligned; follows the newest line -->
+    <div role="log" aria-label="Extraction log" style="height: 260px; background: #0b0b0c; border-radius: 8px; padding: 8px 10px; font-family: 'Geist Mono', ui-monospace, monospace; font-size: 12px; line-height: 18px; color: #e4e4e7; overflow: hidden; position: relative">
+      <div style="color: #8b8b93">info  xxplorer extract · libarchive 3.8.11 · RAR5, 340 items, 3.1 GB</div>
+      <div><span style="color:#4ade80">ok   </span> DCIM/IMG_4468.CR3<span style="float:right;color:#8b8b93">24.0 MB</span></div>
+      <div><span style="color:#4ade80">ok   </span> DCIM/IMG_4469.CR3<span style="float:right;color:#8b8b93">24.1 MB</span></div>
+      <div><span style="color:#4ade80">ok   </span> DCIM/IMG_4470.CR3<span style="float:right;color:#8b8b93">23.8 MB</span></div>
+      <div><span style="color:#facc15">warn </span> DCIM/.thumbs/x.db: modified time out of range; set to now</div>
+      <div><span style="color:#facc15">skip </span> dev/console: a device, pipe or socket</div>
+      <div><span style="color:#4ade80">ok   </span> DCIM/IMG_4471.CR3<span style="float:right;color:#8b8b93">25.0 MB</span></div>
+      <div><span style="color:#f87171">error</span> DCIM/IMG_4472.CR3: CRC mismatch</div>
+      <!-- "Jump to latest" chip, shown only after scrolling up -->
+      <button style="position: absolute; right: 10px; bottom: 8px; height: 24px; padding: 0 10px; border-radius: 12px; background: #262626; color: #e4e4e7; font-family: Geist, sans-serif; font-size: 12px">Jump to latest ↓</button>
+    </div>
+    <!-- Footer: checkbox left; Copy log / Open log (ghost); Pause, Run in Background (outline), Cancel (outline, danger text) -->
+    <div style="display: flex; align-items: center; gap: 8px; font-size: 14px">
+      <label style="display: flex; align-items: center; gap: 6px"><input type="checkbox"> Close when done</label>
+      <span style="flex: 1"></span>
+      <button style="height: 32px; padding: 0 10px; border-radius: 6px; color: #a3a3a3">Copy log</button>
+      <button style="height: 32px; padding: 0 10px; border-radius: 6px; color: #a3a3a3">Open log</button>
+      <button style="height: 32px; padding: 0 12px; border: 1px solid #404040; border-radius: 6px">Pause</button>
+      <button style="height: 32px; padding: 0 12px; border: 1px solid #404040; border-radius: 6px">Run in Background</button>
+      <button style="height: 32px; padding: 0 12px; border: 1px solid #404040; border-radius: 6px">Cancel</button>
+    </div>
+  </div>
+</div>
+<!-- Done: the bar is full; the console's last line is the summary; Pause/Background/Cancel
+     become “Close” (outline) and “Show in Folder” (primary). Failed: the first error line is
+     highlighted (console-error at 15 % behind it) and the buttons are “Close” and “Retry”. -->
+</x-dc>
+</body>
+</html>

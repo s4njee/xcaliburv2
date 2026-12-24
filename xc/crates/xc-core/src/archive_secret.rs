@@ -5,6 +5,8 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 #[doc(hidden)]
+pub use crate::locked::no_core_dumps;
+#[doc(hidden)]
 pub use crate::questions::Secret;
 
 #[doc(hidden)]
