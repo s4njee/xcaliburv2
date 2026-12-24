@@ -45,6 +45,8 @@ mod interned;
 pub mod job;
 mod limits;
 mod locked;
+#[cfg(target_os = "macos")]
+mod macos_acl;
 mod macos_metadata;
 #[doc(hidden)]
 pub mod manifest;

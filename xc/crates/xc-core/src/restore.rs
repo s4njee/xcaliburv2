@@ -26,6 +26,8 @@ use crate::error::{Error, Result};
 use crate::job::conflicts::Replay;
 use crate::job::{ExtractOptions, LeftOut, Limitation, Placement, Resolver, names};
 use crate::questions::{Answer, Conflict, OnConflict};
+#[cfg(target_os = "macos")]
+use crate::stream::meta::file_time;
 use crate::stream::meta::{Keep, MemberKind, MemberMeta};
 use crate::tarball::{Pax, metadata};
 use filetime::FileTime;
@@ -129,8 +131,9 @@ type Ask<'a> = dyn FnMut(&Conflict) -> Result<Answer> + Send + 'a;
 
 /// Writes members below a folder. See the [module](self).
 ///
-/// Each file gets everything that belongs to it right away. A folder only gets its time and permissions
-/// in [`finish`](Self::finish), because files that go into it would change them.
+/// Each file gets what belongs to it right away. A folder only gets its time and permissions in
+/// [`finish`](Self::finish), because files that go into it would change them. On macOS, ACLs and flags
+/// against changes also come then, because they can stop the rest.
 ///
 /// A file that replaces another does so when it is complete. A new file is visible while it is written,
 /// and removed if that fails. After an error in a member the next ones can go on.
@@ -324,6 +327,10 @@ impl<'a> Restorer<'a> {
             restore
         };
         restore.lenient = true;
+        #[cfg(target_os = "macos")]
+        if self.policy.times && self.policy.keep == Keep::All && node.is_none() && !has_link {
+            restore.created = meta.created.map(file_time);
+        }
         restore.node = node;
         #[cfg(target_os = "linux")]
         if self.policy.keep == Keep::All && node.is_none() && !has_link {

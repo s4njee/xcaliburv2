@@ -35,6 +35,9 @@ const PAX_DEFAULT: &[u8] = b"SCHILY.acl.default";
 #[cfg(target_os = "macos")]
 const PAX_FLAGS: &[u8] = b"SCHILY.fflags";
 const PAX_XATTR: &[u8] = b"SCHILY.xattr.";
+/// The access control list of macOS, FreeBSD and NFSv4.
+#[cfg(target_os = "macos")]
+const PAX_ACE: &[u8] = b"SCHILY.acl.ace";
 
 pub(super) type Fields = Vec<(Vec<u8>, Vec<u8>)>;
 
@@ -47,6 +50,10 @@ pub struct Attributes {
     exclude: Vec<CString>,
     /// Go on without an attribute that can't be read or is too large to store.
     lenient: bool,
+    /// Also what gets in the way of an archive for someone else: on macOS, ACLs, flags against changes
+    /// and when files were made.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    complete: bool,
 }
 
 /// The most that the attributes of one member may take in an archive that xc makes. A reader refuses
@@ -97,6 +104,7 @@ impl Attributes {
             include: names(EVERYDAY),
             exclude: names(PRIVATE),
             lenient: true,
+            complete: false,
         }
     }
 
@@ -113,8 +121,11 @@ impl Attributes {
                 c"system.posix_acl_*",
                 c"security.selinux",
                 c"com.apple.system.*",
+                // The system gives every file its own, which nothing can change.
+                c"com.apple.provenance",
             ]),
             lenient: true,
+            complete: true,
         }
     }
 
@@ -304,6 +315,14 @@ impl Attributes {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        if self.acls && self.complete && matches!(source.entry.kind, Kind::File | Kind::Directory) {
+            match crate::macos_acl::read(&source.disk, file, source.entry.mode & 0o7777) {
+                Ok(Some(list)) => fields.push((PAX_ACE.to_vec(), list)),
+                Ok(None) => {}
+                Err(error) => left_out(OsStr::new("ACL"), error.to_string()),
+            }
+        }
         #[cfg(target_os = "linux")]
         if self.selinux
             && let Some(label) = selinux::get(source, file)
@@ -313,9 +332,10 @@ impl Attributes {
         if self.xattrs {
             #[cfg(target_os = "macos")]
             if matches!(source.entry.kind, Kind::File | Kind::Directory)
-                && let Some(flags) = crate::macos_metadata::pax_flags(&source.metadata)
+                && let Some(flags) =
+                    crate::macos_metadata::pax_flags(&source.metadata, self.complete)
             {
-                fields.push((PAX_FLAGS.to_vec(), flags.to_vec()));
+                fields.push((PAX_FLAGS.to_vec(), flags));
             }
             let names = match file {
                 Some(file) => file.list_xattr(),
@@ -409,7 +429,14 @@ impl Attributes {
         if self.xattrs {
             #[cfg(target_os = "macos")]
             if let Some(flags) = pax.get(PAX_FLAGS) {
-                result.bsd_flags = Some(crate::macos_metadata::parse_pax_flags(flags));
+                let (now, last) = crate::macos_metadata::parse_pax_flags(flags, self.complete);
+                result.bsd_flags = Some(now);
+                result.last.flags = last;
+            }
+            #[cfg(target_os = "macos")]
+            if self.acls && self.complete {
+                result.last.acl = pax.get(PAX_ACE).map(<[u8]>::to_vec);
+                result.clear_acl = true;
             }
             for (key, value) in pax.records() {
                 if let Some(name) = key
@@ -434,6 +461,8 @@ fn restore_count(stored: &Pax, attributes: &Attributes, kind: &Kind) -> usize {
         .records()
         .filter(|(key, value)| match key.strip_prefix(PAX_XATTR) {
             Some(name) => attributes.xattrs && attributes.permits(name, false),
+            #[cfg(target_os = "macos")]
+            None if *key == PAX_ACE => attributes.acls && attributes.complete,
             None => {
                 cfg!(target_os = "linux")
                     && attributes.acls
@@ -764,7 +793,7 @@ impl Accounts {
     }
 }
 
-pub(super) fn local_name(id: u32, kind: NameKind) -> Option<Vec<u8>> {
+pub(crate) fn local_name(id: u32, kind: NameKind) -> Option<Vec<u8>> {
     Accounts::with(|known| {
         known
             .names
@@ -774,7 +803,7 @@ pub(super) fn local_name(id: u32, kind: NameKind) -> Option<Vec<u8>> {
     })
 }
 
-fn local_id(name: &[u8], kind: NameKind) -> Option<u32> {
+pub(crate) fn local_id(name: &[u8], kind: NameKind) -> Option<u32> {
     let text = CString::new(name).ok()?;
     Accounts::with(|known| {
         *known

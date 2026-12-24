@@ -9,6 +9,8 @@ use crate::Error;
 use crate::ErrorKind;
 use crate::downloaded::Mark;
 use crate::error::{Context, Result, fail, require};
+#[cfg(target_os = "macos")]
+use crate::macos_metadata::Last;
 use crate::manifest::{ExtractionDigest, VerifiedContent};
 use crate::times::set_file_handle_times;
 use cap_std::ambient_authority;
@@ -18,6 +20,8 @@ use std::collections::HashSet;
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read};
+#[cfg(target_os = "macos")]
+use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -108,6 +112,18 @@ pub struct Extractor {
     /// How many should have gone to another owner, or kept their setuid or setgid bit, and could not.
     without_owner: std::cell::Cell<u64>,
     without_set_id: std::cell::Cell<u64>,
+    /// What gets an ACL or flags against changes at the end.
+    #[cfg(target_os = "macos")]
+    last: std::collections::BTreeMap<PathBuf, PutOff>,
+}
+
+#[cfg(target_os = "macos")]
+struct PutOff {
+    device: u64,
+    inode: u64,
+    directory: bool,
+    mode: u32,
+    last: Last,
 }
 
 struct DeferredLink {
@@ -600,6 +616,13 @@ pub struct Restore {
     pub(crate) macos_metadata: Option<Vec<u8>>,
     #[cfg(target_os = "macos")]
     pub(crate) bsd_flags: Option<u32>,
+    /// Take away the ACL that the folder gave it.
+    #[cfg(target_os = "macos")]
+    pub(crate) clear_acl: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) created: Option<FileTime>,
+    #[cfg(target_os = "macos")]
+    pub(crate) last: Last,
 }
 
 impl Restore {
@@ -614,7 +637,11 @@ impl Restore {
             return false;
         }
         #[cfg(target_os = "macos")]
-        if self.bsd_flags.is_some() {
+        if self.bsd_flags.is_some()
+            || self.clear_acl
+            || self.created.is_some()
+            || !self.last.is_empty()
+        {
             return false;
         }
         self.owner.is_none()
@@ -862,6 +889,8 @@ impl Extractor {
             without_attributes: Default::default(),
             without_owner: Default::default(),
             without_set_id: Default::default(),
+            #[cfg(target_os = "macos")]
+            last: Default::default(),
         })
     }
 
@@ -1160,7 +1189,20 @@ impl Extractor {
         } else {
             None
         };
-        match self.write_entry(&path, &visible, entry, data, restore, hardlink) {
+        #[cfg(target_os = "macos")]
+        let (last, restore) = {
+            let mut restore = restore;
+            (std::mem::take(&mut restore.last), restore)
+        };
+        let written = self.write_entry(&path, &visible, entry, data, restore, hardlink);
+        #[cfg(target_os = "macos")]
+        if let Ok(outcome) = &written
+            && !outcome.newer
+            && !outcome.skipped_existing
+        {
+            self.put_off(&path, entry, last)?;
+        }
+        match written {
             Ok(mut outcome) => {
                 outcome.backed_up = saved.map(|saved| {
                     (
@@ -1810,8 +1852,21 @@ impl Extractor {
             }
         }
         #[cfg(target_os = "macos")]
-        if let Some(flags) = restore.bsd_flags {
-            crate::macos_metadata::restore_flags(&file, flags)?;
+        {
+            let refused = restore.created.is_some_and(|time| {
+                crate::macos_metadata::set_created(file.as_fd(), None, time).is_err()
+            });
+            if refused {
+                self.without_attributes
+                    .set(self.without_attributes.get() + 1);
+            }
+            if restore.clear_acl {
+                // Not every filesystem has them.
+                let _ = crate::macos_acl::clear(&file);
+            }
+            if let Some(flags) = restore.bsd_flags {
+                crate::macos_metadata::restore_flags(&file, flags)?;
+            }
         }
         #[cfg(target_os = "linux")]
         if let Some(label) = restore.selinux {
@@ -1898,9 +1953,14 @@ impl Extractor {
         #[cfg(not(target_os = "linux"))]
         let has_security_label = false;
         // Resolve only the parent directory. Act on the directory entry itself.
+        #[cfg(target_os = "macos")]
+        let has_created = restore.created.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let has_created = false;
         if restore.owner.is_none()
             && (!self.policy.restore_times || entry.mtime.is_none())
             && !has_security_label
+            && !has_created
         {
             return Ok(());
         }
@@ -1945,6 +2005,13 @@ impl Extractor {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        if let Some(time) = restore.created
+            && crate::macos_metadata::set_created(parent.as_fd(), Some(&name), time).is_err()
+        {
+            self.without_attributes
+                .set(self.without_attributes.get() + 1);
+        }
         #[cfg(target_os = "linux")]
         if let Some(label) = &restore.selinux {
             // Linux lsetxattr has no parent-fd argument. Anchor its path at
@@ -1973,6 +2040,17 @@ impl Extractor {
         !self.links.is_empty()
             || !self.checked_links.is_empty()
             || !self.directories.queue.is_empty()
+            || self.has_last()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn has_last(&self) -> bool {
+        !self.last.is_empty()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn has_last(&self) -> bool {
+        false
     }
 
     pub fn finish(mut self) -> Result<()> {
@@ -2033,7 +2111,64 @@ impl Extractor {
             );
             self.links = pending;
         }
-        self.restore_directories(None)
+        self.restore_directories(None)?;
+        #[cfg(target_os = "macos")]
+        self.finish_last()?;
+        Ok(())
+    }
+
+    /// Remember what `path` gets last, now that it is there.
+    #[cfg(target_os = "macos")]
+    fn put_off(&mut self, path: &Path, entry: &Entry, last: Last) -> Result<()> {
+        if last.is_empty() {
+            self.last.remove(path);
+            return Ok(());
+        }
+        let metadata = self.root.symlink_metadata(path)?;
+        let put_off = PutOff {
+            device: cap_std::fs::MetadataExt::dev(&metadata),
+            inode: cap_std::fs::MetadataExt::ino(&metadata),
+            directory: metadata.is_dir(),
+            mode: entry.mode,
+            last,
+        };
+        self.last.insert(path.to_owned(), put_off);
+        Ok(())
+    }
+
+    /// Set the ACLs and the flags against changes, from the deepest folder up.
+    #[cfg(target_os = "macos")]
+    fn finish_last(&mut self) -> Result<()> {
+        // A folder sorts before what is in it.
+        for (path, put_off) in std::mem::take(&mut self.last).into_iter().rev() {
+            crate::check_interrupt()?;
+            let opened = match &self.root {
+                Destination::Confined(root) if !put_off.directory => {
+                    open_comparison_file(root, &path)
+                }
+                _ => self.root.open_directory(&path),
+            };
+            let applied = match opened {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                // It may not even be readable.
+                Err(_) => false,
+                Ok(file) => {
+                    let metadata = file.metadata()?;
+                    require!(
+                        (metadata.dev(), metadata.ino()) == (put_off.device, put_off.inode),
+                        ErrorKind::Conflict,
+                        "{} changed before restoring its ACL and flags",
+                        self.display_path(&path).display()
+                    );
+                    put_off.last.apply(&file, put_off.mode)
+                }
+            };
+            if !applied {
+                self.without_attributes
+                    .set(self.without_attributes.get() + 1);
+            }
+        }
+        Ok(())
     }
 
     fn finish_checked_links(&mut self, required: bool) -> Result<()> {

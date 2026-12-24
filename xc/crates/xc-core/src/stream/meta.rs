@@ -104,6 +104,10 @@ pub struct MemberMeta {
     /// The list that what is made in this folder gets.
     #[serde(default, with = "optional", skip_serializing_if = "Option::is_none")]
     pub default_acl: Option<Vec<u8>>,
+    /// The access control list of macOS, FreeBSD and NFSv4, in the text form that bsdtar has. macOS reads
+    /// and restores it with [`Keep::All`].
+    #[serde(default, with = "optional", skip_serializing_if = "Option::is_none")]
+    pub nfs4_acl: Option<Vec<u8>>,
     /// The SELinux label.
     #[serde(default, with = "optional", skip_serializing_if = "Option::is_none")]
     pub selinux: Option<Vec<u8>>,
@@ -167,6 +171,7 @@ impl MemberMeta {
             xattrs: BTreeMap::new(),
             acl: None,
             default_acl: None,
+            nfs4_acl: None,
             selinux: None,
             flags: None,
             records: BTreeMap::new(),
@@ -298,6 +303,7 @@ impl MemberMeta {
         let slot = match &key[..] {
             b"SCHILY.acl.access" => &mut self.acl,
             b"SCHILY.acl.default" => &mut self.default_acl,
+            b"SCHILY.acl.ace" => &mut self.nfs4_acl,
             b"RHT.security.selinux" => &mut self.selinux,
             b"SCHILY.fflags" => &mut self.flags,
             _ => {
@@ -324,6 +330,7 @@ impl MemberMeta {
             for attribute in [
                 &mut self.acl,
                 &mut self.default_acl,
+                &mut self.nfs4_acl,
                 &mut self.selinux,
                 &mut self.flags,
             ] {
@@ -337,6 +344,7 @@ impl MemberMeta {
         let single = [
             (&b"SCHILY.acl.access"[..], &self.acl),
             (b"SCHILY.acl.default", &self.default_acl),
+            (b"SCHILY.acl.ace", &self.nfs4_acl),
             (b"RHT.security.selinux", &self.selinux),
             (b"SCHILY.fflags", &self.flags),
         ];

@@ -30,6 +30,9 @@ These change what existing commands do.
   order and under any names, with the same protections and conflict policies as extraction. It can also
   restore owners, exact permissions, setuid bits, labels, pipes and devices, and counts what the system
   didn't allow. A file that doesn't get its owner doesn't get its setuid or setgid bit.
+- **Engine: macOS metadata for backups.** `Keep::All` and `RestorePolicy::everything` also keep ACLs, every
+  file flag such as `uchg`, and when a file, folder or link was made, next to Finder tags and resource
+  forks. bsdtar reads and writes the same records. `xc create` and `xc extract` leave these three out.
 - **Engine: pause, and memory for one job.** `CancelToken`, `JobHandle` and `JobControl` have `pause` and
   `resume`, also for jobs in `xc worker`. `FrameSettings::memory` limits what compression takes, and
   `resources::scope` sets limits for one thread's work instead of the whole process.
