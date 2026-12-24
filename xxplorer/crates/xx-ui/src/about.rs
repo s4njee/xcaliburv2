@@ -241,6 +241,11 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
         "ToggleFolders",
         Some((View, "Switch the sidebar between Places and Folders")),
     ),
+    ("ToggleTerminal", Some((View, "Show or hide the terminal"))),
+    (
+        "FocusTerminal",
+        Some((View, "Move between the terminal and the files")),
+    ),
     ("ShowMoreOptions", Some((View, "More options"))),
     ("ShowViewOptions", Some((View, "View options"))),
     ("OpenSettings", Some((View, "Settings"))),

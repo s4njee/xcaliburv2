@@ -453,7 +453,23 @@ impl Shell {
     }
 
     pub(super) fn remove_volume_now(&mut self, v: Volume, cx: &mut Context<Self>) {
-        super::network::leave_volumes(going_with(&v, cx), cx);
+        let mounts = going_with(&v, cx);
+        super::network::leave_volumes(mounts.clone(), cx);
+        // A terminal's shell in it would keep it busy.
+        let shells = crate::terminal_panel::leave(&mounts, cx);
+        if shells.is_empty() {
+            self.remove_left_volume(v, cx);
+            return;
+        }
+        let left = cx.background_spawn(async move { shells.wait() });
+        cx.spawn(async move |this, cx| {
+            left.await;
+            let _ = this.update(cx, |this, cx| this.remove_left_volume(v, cx));
+        })
+        .detach();
+    }
+
+    fn remove_left_volume(&mut self, v: Volume, cx: &mut Context<Self>) {
         if v.pool.is_some() {
             self.eject_pool(v, cx);
             return;

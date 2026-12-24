@@ -84,6 +84,7 @@ members = [
     "xxplorer/crates/xx-preview",
     "xxplorer/crates/xx-search",
     "xxplorer/crates/xx-sys",
+    "xxplorer/crates/xx-term",
     "xxplorer/crates/xx-thumb",
     "xxplorer/crates/xx-ui",
     "xxplorer/crates/xx-watch",
@@ -172,6 +173,7 @@ default-members = [
     "xxplorer/crates/xx-preview",
     "xxplorer/crates/xx-search",
     "xxplorer/crates/xx-sys",
+    "xxplorer/crates/xx-term",
     "xxplorer/crates/xx-thumb",
     "xxplorer/crates/xx-ui",
     "xxplorer/crates/xx-watch",
@@ -193,6 +195,7 @@ exclude = [
 # One table for the whole suite. Where projects disagreed, the crate that needs
 # something else says so in its own manifest (plan.md, MONO-2).
 [workspace.dependencies]
+alacritty_terminal = { version = "0.26.0" }
 aes = { version = "0.8" }
 age = { version = "=0.13.0", default-features = false }
 anyhow = { version = "1.0.105" }
@@ -378,6 +381,7 @@ xx-ops = { path = "xxplorer/crates/xx-ops" }
 xx-preview = { path = "xxplorer/crates/xx-preview" }
 xx-search = { path = "xxplorer/crates/xx-search" }
 xx-sys = { path = "xxplorer/crates/xx-sys" }
+xx-term = { path = "xxplorer/crates/xx-term" }
 xx-thumb = { path = "xxplorer/crates/xx-thumb" }
 xx-ui = { path = "xxplorer/crates/xx-ui" }
 xx-watch = { path = "xxplorer/crates/xx-watch" }

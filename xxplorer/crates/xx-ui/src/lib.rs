@@ -50,6 +50,7 @@ pub mod shell;
 pub mod sidebar_mode;
 mod spring;
 pub mod tags;
+mod terminal_panel;
 #[cfg(all(target_os = "macos", feature = "test-socket"))]
 pub mod test_socket;
 pub mod text_keys;

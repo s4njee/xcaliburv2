@@ -340,6 +340,7 @@ xxplorer/
                    service menus, templates, XDG user dirs, recently-used
     xx-thumb/      freedesktop thumbnail cache + generators
     xx-preview/    Quick Look readers: SQLite, JSON/YAML/TOML trees, CSV, hex, 3D models, explained units
+    xx-term/       the terminal panel's shell and screen (alacritty_terminal), without drawing
     xx-index/      sqlite: tags, per-folder view state, frecency, search cache
     xx-sys/        D-Bus: udisks2, FileManager1 service, portal settings, polkit helper client,
                    statvfs, mount table
@@ -638,7 +639,10 @@ Since 2026-12-04 (§11) also: SQLite tables and rows, JSON/YAML/TOML trees, CSV/
 other binaries, font waterfalls, STL/OBJ/glTF models turned with the mouse, and `.desktop` and
 systemd units explained in words, read by the headless `xx-preview` crate.
 
-### 6.11 Embedded terminal (later)
+### 6.11 Embedded terminal
+
+Built 2026-12-23 (PLAN-TERM): `xx-term` runs the shell, `xx_ui::terminal_panel` draws it. The
+plan it was built to:
 
 F4 panel using `alacritty_terminal` for the VT state machine and a GPUI renderer (Zed's terminal
 crate is a reference). The panel follows the current folder (`cd` on navigation when the shell is
@@ -669,6 +673,7 @@ idle). v1 only ships "Open in terminal" (launch Konsole/configured terminal with
 | Properties | Alt+Enter (design) |
 | Open / open in new tab | Enter / Ctrl+Enter (and middle-click) |
 | Open terminal here | Shift+F4 |
+| Terminal panel / move between it and the files | F4 / Ctrl+Shift+F4 |
 | Zoom | Ctrl+= / Ctrl+− / Ctrl+0 |
 | Command palette | Ctrl+K |
 
@@ -1444,3 +1449,4 @@ user's file associations. Its implementation and verification are tracked under
 | 2026-12-23 | Disk Imager (`xximg`, IMG-I4) and Disk Usage (`xxdu`) are companions: they never open the download list, the saved session or the conversion queue, which one process owns, whichever app started first. Two apps can now write images, so a Mac's drive is locked while one does, as `O_EXCL` does on Linux. Closing Disk Imager in the middle of a write asks, since the write ends with it. Its menu entry waits on Linux for the same first run as the Flash view. |
 | 2026-12-23 | Libraries (V18). A pane showing a library really is in the folder its new items go to, so making, pasting and dropping need no rules of their own; the merged list is drawn like a search's. A folder that can't be read is named in the status bar and the others are shown. Going to that folder by itself shows only it, and Up is off in a library, which has no parent. `libraries.toml` is beside `searches.toml`, and one that can't be read is never written over. Removing a library touches no files. |
 | 2026-12-23 | Arch packages (PLAN-PKG) install what `install-local.sh` does, for every user, and the mount helper with its policy. They never make xxplorer the default file manager, and ship no `org.freedesktop.FileManager1` file, since Dolphin owns that name on most KDE machines. `xxplorer-git` counts commits after the crate's version, because release tags cover xs too and needn't be in main. |
+| 2026-12-23 | The terminal panel (PLAN-TERM, F4 and Ctrl+Shift+F4 as in Dolphin). One shell for each window, kept while the panel is hidden and ended with the window, which asks first while a program runs in it. `cd` is typed only to a shell xxplorer knows (its quoting), that waits at its prompt with nothing typed, and with the path quoted as plain ASCII; otherwise the shell stays where it is. With the focus in the panel, keys are the shell's, but for F4, Ctrl+Tab, Ctrl+Shift combinations and, on a Mac, ⌘. Programs can't set the clipboard (OSC 52). The 16 colours come from the theme. Before a drive is ejected, waiting shells in it go home. |

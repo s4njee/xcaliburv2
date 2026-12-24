@@ -394,6 +394,43 @@ impl Palette {
         }
     }
 
+    /// The 16 colours programs in the terminal use, in the order ANSI has them: the theme's own
+    /// where it has one, the rest as strong as those. Each reads on the background, but for the
+    /// black and white that stand for it.
+    pub fn terminal(&self) -> [Hsla; 16] {
+        let back = Rgba::from(self.background);
+        let reads = |mut colour: Hsla| {
+            let step = if self.dark { 0.005 } else { -0.005 };
+            while contrast(colour, back) < 4.5 && (0. ..=1.).contains(&(colour.l + step)) {
+                colour.l += step;
+            }
+            colour
+        };
+        let hue = |degrees: f32| Hsla {
+            h: degrees / 360.,
+            s: self.danger.s.clamp(0.45, 0.8),
+            ..self.danger
+        };
+        let (red, green, yellow) = (self.danger, self.success, self.warning);
+        let plain = [red, green, yellow, hue(215.), hue(300.), hue(185.)].map(reads);
+        let bright = plain.map(|mut colour| {
+            colour.l += if self.dark { 0.1 } else { -0.08 };
+            colour.l = colour.l.clamp(0., 1.);
+            colour
+        });
+        let (black, white) = if self.dark {
+            (self.muted, self.text)
+        } else {
+            (self.text, self.muted)
+        };
+        let [r, g, y, b, m, c] = plain;
+        let [lr, lg, ly, lb, lm, lc] = bright;
+        let grey = reads(self.text_muted);
+        [
+            black, r, g, y, b, m, c, white, grey, lr, lg, ly, lb, lm, lc, self.text,
+        ]
+    }
+
     /// A corner of `radius` px at the UI scale, or none when corners are sharp. Circles (dots,
     /// switch knobs, the window buttons) keep `rounded_full`.
     pub fn corner(&self, radius: f32) -> gpui::Pixels {
