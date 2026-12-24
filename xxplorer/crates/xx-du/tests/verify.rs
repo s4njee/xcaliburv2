@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
-use xx_du::verify::{Changed, check};
+use xx_du::verify::{Changed, check, contents_changed};
 use xx_du::{ScanOptions, Tree, scan_path};
 
 fn write(path: &Path, bytes: &[u8]) {
@@ -81,4 +81,45 @@ fn a_target_changed_after_the_scan_is_refused() {
     // A folder with a new entry.
     write(&root.join("folder/new"), b"y");
     assert_eq!(check(&tree, node("folder")), Err(Changed::Modified));
+}
+
+#[test]
+fn a_folders_contents_are_compared_with_the_scan() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    write(&root.join("a"), b"1234");
+    write(&root.join("gone"), b"1");
+    write(&root.join("sub/inside"), b"x");
+    let mut tree = scan(&root);
+    let changed = |tree: &Tree| contents_changed(tree, xx_du::ROOT, |name| name == b"skipped");
+    assert!(!changed(&tree));
+
+    // Deeper changes, and what the scan leaves out, don't count.
+    write(&root.join("sub/more"), b"x");
+    write(&root.join("skipped"), b"x");
+    assert!(!changed(&tree));
+
+    // Something went. Once the tree knows, it is current again.
+    std::fs::remove_file(root.join("gone")).unwrap();
+    assert!(changed(&tree));
+    let gone = tree.find(&root.join("gone")).unwrap();
+    tree.remove(gone);
+    assert!(!changed(&tree));
+
+    // A new item, a file that grew, and a file that became a folder.
+    write(&root.join("new"), b"x");
+    assert!(changed(&tree));
+    std::fs::remove_file(root.join("new")).unwrap();
+    write(&root.join("a"), b"12345");
+    assert!(changed(&tree));
+    std::fs::remove_file(root.join("a")).unwrap();
+    std::fs::create_dir(root.join("a")).unwrap();
+    assert!(changed(&tree));
+    std::fs::remove_dir(root.join("a")).unwrap();
+    write(&root.join("a"), b"1234");
+    assert!(!changed(&tree));
+
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(changed(&tree));
+    std::fs::create_dir(&root).unwrap();
 }

@@ -59,7 +59,6 @@ pub mod git;
 pub mod icons;
 #[cfg(target_os = "macos")]
 pub mod image_text;
-#[cfg(target_os = "macos")]
 pub mod imager;
 pub mod images;
 pub mod inhibit;
@@ -94,6 +93,7 @@ pub mod send_to;
 pub mod services;
 pub mod share_info;
 pub mod share_sheet;
+pub mod site_headers;
 #[cfg(target_os = "macos")]
 pub mod spotlight;
 pub mod tags;

@@ -73,6 +73,11 @@ process. The `xs-rs` command still behaves the same.
 | DL-01.7 | Limit the speed. | A global limit (off by default) holds the average within 5% over 10 s. | P3 | S |
 | DL-01.8 | Drop the C hash. | The stage hash uses the `xxhash-rust` crate, with the same digests, so the crate builds on the Mac with no `LIBRARY_PATH`. Old stage files still resume. | P2 | S |
 
+**DL-01.7 done 2026-12-23** (`xs_download::SpeedLimit`): one limit over every stream of every
+download in the list, in KB of 1000 bytes. A stream waits for its turn before it reads, so a pause
+loses nothing, and unused time is not made up for in a burst. A change applies to running downloads.
+The 5% is a test over ten seconds of a simulated clock. The `xs` command has no option for it.
+
 **Done 2026-12-21: DL-01.1, .2, .3 and .8.**
 
 - `xs/rs/xs-download` holds the engine: `Client` (the settings and the connection pool, shared
@@ -153,6 +158,7 @@ has a test (plan §6.5).
 | DL-02.5 | Write down where it came from. | The finished file carries the URL: `user.xdg.origin.url` on Linux (as browsers write it); `kMDItemWhereFroms` and `com.apple.quarantine` on the Mac, so Gatekeeper still checks a downloaded app. | P1 | S |
 | DL-02.6 | Verify when asked. | An optional checksum per download (sha256, sha512 or blake3, pasted as `ALGO:HEX` or found in a `.sha256` file beside the URL); a mismatch keeps nothing. | P2 | S |
 | DL-02.7 | Send headers per site. | An `Authorization` or other header saved per host, in the keyring rather than the config file, for sites behind a token. | P3 | M |
+| DL-02.8 | Stop at once when the server is silent. | Pause, cancel and Ctrl+C take effect within a second while a read waits. Now they wait for the read: 24.6 s in a test with a stalled server, up to the 30 s timeout. | P2 | S |
 
 **Done 2026-12-22: DL-02.1–02.5**, in `xx-ops/src/downloads/`. Tested on macOS only.
 
@@ -165,6 +171,15 @@ has a test (plan §6.5).
 - The origin marks are written in xx-ops (`origin.rs`), not xx-sys: they go on the open file, just
   before it gets its name.
 - Tests: `tests/downloads.rs` (17, and one ignored that fills a small disk image).
+
+**DL-02.7 done 2026-12-23**, tested on macOS; the Linux keyring only against a fake Secret Service.
+
+- Settings ▸ Downloads ▸ Sign-in headers saves a header for a site. The value is in the Keychain or
+  the Secret Service; `download-headers` in the settings folder lists the sites and header names.
+- A header goes to its own site only, over HTTPS (or to this computer), never after a redirect
+  elsewhere. A value that can't be read fails the download before any request.
+- A new token doesn't start a partial download over.
+- The `xs` command has `--header` and doesn't read these.
 
 ## DL-03 — The toolbar button and the panel (xx-ui)
 
@@ -194,8 +209,8 @@ links is covered by a window test. Not tried on Linux.
 
 **DL-03.8 and 03.9 done 2026-12-22**, tested on macOS only.
 
-- Settings ▸ Downloads writes `[downloads]` in `config.toml`; a hand edit applies at once. There is no
-  speed limit until DL-01.7. Tried in the app: the section, hiding the button, a hand edit.
+- Settings ▸ Downloads writes `[downloads]` in `config.toml`; a hand edit applies at once. The speed
+  limit came with DL-01.7. Tried in the app: the section, hiding the button, a hand edit.
 - "Clear on quit" takes the finished rows off at the next start, so quitting stays quick. The list
   now keeps when each download finished; a row from before that counts as old.
 - A notice is sent only while xxplorer is behind other apps. With a window in front, the button's

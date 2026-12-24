@@ -394,3 +394,29 @@ fn search_defaults_look_inside_files_and_pass_over_names() {
     assert_eq!(found("name:invoice", true), ["invoice.txt"]);
     assert_eq!(found("ext:txt -invoice", true), ["other.txt"]);
 }
+
+/// V13: what Finder hides without a dot, as it does `~/Library`, is hidden from searches too.
+#[cfg(target_os = "macos")]
+#[test]
+fn items_the_mac_hides_are_skipped_like_dot_files() {
+    let dir = tree();
+    for name in ["photos", "docs/notes.md"] {
+        let hide = std::process::Command::new("chflags")
+            .arg("hidden")
+            .arg(dir.path().join(name))
+            .status();
+        assert!(hide.unwrap().success());
+    }
+    let options = Options::default();
+    assert_eq!(run(dir.path(), "kind:image", &options), set(&[]));
+    assert_eq!(run(dir.path(), "notes", &options), set(&[]));
+    // A hidden folder that is searched itself is not skipped.
+    let photos = dir.path().join("photos");
+    assert_eq!(run(&photos, "kind:image", &options).len(), 2);
+    let options = Options {
+        hidden: true,
+        ..Options::default()
+    };
+    assert_eq!(run(dir.path(), "kind:image", &options).len(), 2);
+    assert_eq!(run(dir.path(), "notes", &options), set(&["docs/notes.md"]));
+}

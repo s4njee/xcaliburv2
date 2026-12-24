@@ -30,6 +30,7 @@ xx-watch.workspace = true
 xx-desktop.workspace = true
 xx-sys.workspace = true
 xx-du.workspace = true
+xx-image.workspace = true
 xx-search.workspace = true
 image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }
 async-channel.workspace = true
@@ -53,3 +54,7 @@ unsafe_op_in_unsafe_fn = "deny"
 [lints.clippy]
 dbg_macro = "warn"
 todo = "warn"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# A keychain file of its own for the test of saved download headers.
+security-framework = "3.7"

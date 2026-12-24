@@ -4,6 +4,7 @@
 //! this module only draws and handles input.
 
 mod actions;
+mod current;
 pub mod model;
 pub mod standalone;
 
@@ -254,6 +255,8 @@ pub struct DiskUsageView {
     last_trashed: Vec<PathBuf>,
     /// A folder found changed since the scan (an action was refused): offered for a rescan.
     stale: Option<PathBuf>,
+    /// The folder on show, watched, and whether it is no longer what the scan saw (§3.6).
+    current: current::Current,
     /// Free space on the scanned drive, re-read after each change.
     free: Option<u64>,
     /// On a Mac's APFS volume (MAC-D8): what the disk says is used, and where the space the
@@ -262,6 +265,8 @@ pub struct DiskUsageView {
     /// The share the folder is on: asked about before a scan, scanned gently, its scan kept by
     /// address (N19).
     share: Option<OnShare>,
+    /// From the last session: it doesn't scan until asked to.
+    ask_first: bool,
     focus: FocusHandle,
     list_scroll: UniformListScrollHandle,
     _updates: Task<()>,
@@ -286,12 +291,28 @@ impl DiskUsageView {
         Self::with(root, Overrides::default(), None, cx)
     }
 
+    /// A tab from the last session (§9.1): the scan kept of `root`, or a question. It never
+    /// scans by itself.
+    pub fn restored(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        Self::build(root, Overrides::default(), None, true, cx)
+    }
+
     /// A view of `root` with command-line `overrides`, scanning it, or showing `imported` (an
     /// ncdu export) without scanning.
     pub fn with(
         root: PathBuf,
         overrides: Overrides,
         imported: Option<Tree>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(root, overrides, imported, false, cx)
+    }
+
+    fn build(
+        root: PathBuf,
+        overrides: Overrides,
+        imported: Option<Tree>,
+        ask_first: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let root = match &imported {
@@ -342,9 +363,11 @@ impl DiskUsageView {
             notice: None,
             last_trashed: Vec::new(),
             stale: None,
+            current: current::Current::default(),
             free: None,
             disk_note: None,
             share: None,
+            ask_first,
             focus: cx.focus_handle(),
             list_scroll: UniformListScrollHandle::new(),
             _updates: Task::ready(()),
@@ -398,7 +421,7 @@ impl DiskUsageView {
     /// Scan, or on a share ask first: reading all of it over the network is slow and loads
     /// the server (N19).
     fn scan_or_ask(&mut self, cx: &mut Context<Self>) {
-        if self.share.is_none() {
+        if self.share.is_none() && !self.ask_first {
             self.start_scan(cx);
             return;
         }
@@ -518,6 +541,7 @@ impl DiskUsageView {
                 self.tree = Some(tree);
                 self.free = actions::free_space(&self.root);
                 self.notice = None;
+                self.watch_shown(cx);
                 self.rebuild(cx);
             }
         }
@@ -611,6 +635,7 @@ impl DiskUsageView {
             return;
         }
         self.want(|r| r.zoom = path, cx);
+        self.watch_shown(cx);
     }
 
     fn zoom_in(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -1805,7 +1830,23 @@ impl DiskUsageView {
                     .unwrap_or_else(|| self.root.display().to_string());
                 (place, s.protocol.clone())
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| (self.root.display().to_string(), "not scanned yet".into()));
+        let (title, about) = if self.share.is_some() {
+            (
+                "This folder is on a network share",
+                format!(
+                    "Scanning reads every folder over the network. It can take a long \
+                     time, and slows the server for everyone using it, so xxplorer reads \
+                     with {SHARE_THREADS} threads at most. The result is kept, so the \
+                     folder opens at once next time."
+                ),
+            )
+        } else {
+            (
+                "This tab is from your last session",
+                "No scan of this folder was kept, so its map has to be made again.".to_owned(),
+            )
+        };
         let this = cx.weak_entity();
         div()
             .id("du-ask-first")
@@ -1826,7 +1867,7 @@ impl DiskUsageView {
                         div()
                             .text_size(px(15.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("This folder is on a network share"),
+                            .child(title),
                     )
                     .child(
                         div()
@@ -1834,12 +1875,7 @@ impl DiskUsageView {
                             .text_color(p.text_muted)
                             .child(format!("{address} · {protocol}")),
                     )
-                    .child(div().text_size(px(13.)).child(format!(
-                        "Scanning reads every folder over the network. It can take a long \
-                         time, and slows the server for everyone using it, so xxplorer reads \
-                         with {SHARE_THREADS} threads at most. The result is kept, so the \
-                         folder opens at once next time."
-                    )))
+                    .child(div().text_size(px(13.)).child(about))
                     .child(
                         Button::new("Scan")
                             .id(40)
@@ -1880,7 +1916,10 @@ impl DiskUsageView {
                     format_size(total)
                 )
             }
-            ScanState::AskFirst => "Not scanned yet · on a network share".to_owned(),
+            ScanState::AskFirst if self.share.is_some() => {
+                "Not scanned yet · on a network share".to_owned()
+            }
+            ScanState::AskFirst => "Not scanned yet".to_owned(),
             ScanState::Cached(at) => {
                 format!(
                     "{} items · {} · scanned {}",
@@ -1928,6 +1967,21 @@ impl DiskUsageView {
             )
             .when(g.errors > 0, |d| {
                 d.child(format!("{} unreadable", g.errors))
+            })
+            .when(self.current.changed, |d| {
+                let zoom = self.zoom();
+                d.child(
+                    div()
+                        .id("du-folder-changed")
+                        .flex_none()
+                        .cursor_pointer()
+                        .text_color(p.text)
+                        .hover(|s| s.underline())
+                        .child("This folder changed since the scan · Rescan it")
+                        .on_click(
+                            cx.listener(move |v, _, _, cx| v.rescan_folder(zoom.clone(), cx)),
+                        ),
+                )
             })
             .children(free)
             .when_some(self.disk_note.clone(), |d, (used, text)| {
