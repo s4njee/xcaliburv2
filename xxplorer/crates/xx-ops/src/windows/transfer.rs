@@ -27,8 +27,10 @@ use xx_winapi::file_identity::Stamp;
 use super::copy::{CopyError, MetadataDifference};
 use super::delete::ReadOnlyPolicy;
 use super::durability::FlushStatus;
+use super::redo::{self, Again};
 use super::rename::{Proof, anywhere, decode, encode, json_line, parse};
 use super::trash::Trash;
+use super::undo::Inverse;
 use super::{Dir, DirectoryIdentity, PinnedDir};
 use crate::Transfer;
 use crate::control::Reservation;
@@ -1437,6 +1439,23 @@ impl Job {
         })
     }
 
+    pub(super) fn nothing_undone(&self) -> bool {
+        self.states.iter().all(|state| !state.undone)
+    }
+
+    /// For Redo: this job again, with nothing in it yet.
+    pub(super) fn again(&self) -> Again {
+        if self.plan.operation == Transfer::Copy {
+            return Again::Steps(Vec::new());
+        }
+        Again::Moves {
+            target: self.plan.target.clone(),
+            folder: self.plan.folder.clone(),
+            made_for_it: false,
+            items: Vec::new(),
+        }
+    }
+
     /// The folder a move put its items in.
     pub(super) fn moved_into(&self) -> Option<&PinnedDir> {
         (self.plan.operation == Transfer::Move).then_some(&self.plan.target)
@@ -1446,6 +1465,16 @@ impl Job {
     /// go back. What replaced something, or changed since, is refused. Returns how many items
     /// were taken back; run it again to go on after an error.
     pub fn undo(&mut self, trash: &Trash) -> anyhow::Result<usize> {
+        self.undo_noting(trash, &mut None)
+    }
+
+    /// [`undo`](Self::undo), putting in `again` what does each item again. That becomes `None`
+    /// if it can't be told for one of them.
+    pub(super) fn undo_noting(
+        &mut self,
+        trash: &Trash,
+        again: &mut Option<Again>,
+    ) -> anyhow::Result<usize> {
         ensure!(
             self.finished.is_some() && !self.plan.internal,
             "Only a finished transfer can be undone"
@@ -1470,6 +1499,7 @@ impl Job {
                 && published.after_rename(back, true).is_ok()
             {
                 // Moved back just before a crash.
+                *again = None;
                 self.record(Record::Undone { index })?;
                 undone += 1;
                 continue;
@@ -1481,7 +1511,8 @@ impl Job {
                 there.display()
             );
             if self.plan.operation == Transfer::Copy {
-                trash.recycle(target.prepare_trash(&to)?)?;
+                let entry = trash.recycle(target.prepare_trash(&to)?)?;
+                redo::add_step(again, Inverse::trashed(&entry).ok());
             } else if self.copies(&item) {
                 let jobs = self.path.parent().context("Not a job")?;
                 let mut back = Self::create_named(
@@ -1508,6 +1539,9 @@ impl Job {
             }
             self.record(Record::Undone { index })?;
             undone += 1;
+            if self.plan.operation == Transfer::Move {
+                redo::add_move(again, &item.source, &item.folder, &item.name, &to);
+            }
         }
         Ok(undone)
     }
