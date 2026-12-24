@@ -20,6 +20,11 @@ use xx_du::{NodeId, SizeMode, Tree};
 
 use super::{DiskUsageEvent, DiskUsageView};
 
+/// A folder itself, not a link to one.
+fn is_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
 impl DiskUsageView {
     /// The context menu for `paths` (a tile or a row) at `position`.
     pub(super) fn open_menu(
@@ -308,20 +313,12 @@ impl DiskUsageView {
             return;
         }
         let cleanup = self.cleanup_row(&paths[0]).is_some();
-        let task = cx.background_spawn({
-            let paths = paths.clone();
-            async move {
-                let mut trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
-                if unlock {
-                    trash = trash.unlocking();
-                }
-                let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
-                history.trash(&trash, &paths)
-            }
-        });
-        self.notice("Moving to the Trash…".into(), cx);
+        let task = self.remove(&paths, true, unlock, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let (_, errors) = task.await;
+            let Ok(removed) = task.recv().await else {
+                return;
+            };
+            let errors = removed.errors;
             let _ = this.update_in(cx, |v, window, cx| {
                 // Linux says so only once it is tried; a Mac was asked before.
                 if errors.len() == paths.len() && errors.iter().all(|e| e.is::<xx_ops::NoTrash>()) {
@@ -332,12 +329,17 @@ impl DiskUsageView {
                 v.last_trashed = gone.clone();
                 let undo =
                     crate::keymap::name_of("DiskUsageUndo", crate::words::pick("Ctrl+Z", ""), cx);
-                let mut text = format!(
+                let mut text = if removed.cancelled {
+                    "Stopped · ".to_owned()
+                } else {
+                    String::new()
+                };
+                text.push_str(&format!(
                     "Moved {} to the Trash ({}) · {undo} puts {} back",
                     count(gone.len()),
                     format_size(bytes),
                     if gone.len() == 1 { "it" } else { "them" }
-                );
+                ));
                 if cleanup && !gone.is_empty() {
                     text.push_str(" · the space comes back when the Trash is emptied");
                 }
@@ -346,7 +348,6 @@ impl DiskUsageView {
                 }
                 v.notice(text, cx);
                 v.tree_changed(cx);
-                crate::shell::trash_changed(cx);
             });
         })
         .detach();
@@ -542,40 +543,72 @@ impl DiskUsageView {
         .detach();
     }
 
-    fn delete(&mut self, paths: Vec<PathBuf>, unlock: bool, cx: &mut Context<Self>) {
+    pub(super) fn delete(&mut self, paths: Vec<PathBuf>, unlock: bool, cx: &mut Context<Self>) {
         // Checked again: time passed while the dialog was open.
         if self.checked(&paths, cx).is_none() {
             return;
         }
-        let task = cx.background_spawn({
-            let paths = paths.clone();
-            async move {
-                let mut errors = Vec::new();
-                for p in &paths {
-                    let erase = |plan: xx_ops::ErasePlan| {
-                        if unlock { plan.unlocking() } else { plan }.run()
-                    };
-                    if let Err(e) = xx_ops::ErasePlan::prepare(p).and_then(erase) {
-                        errors.push(e);
-                    }
-                }
-                errors
-            }
-        });
-        self.notice("Deleting…".into(), cx);
+        let task = self.remove(&paths, false, unlock, cx);
         cx.spawn(async move |this, cx| {
-            let errors = task.await;
+            let Ok(removed) = task.recv().await else {
+                return;
+            };
+            let errors = removed.errors;
             let _ = this.update(cx, |v, cx| {
                 let (gone, bytes) = v.remove_gone(&paths);
                 let mut text = format!("Deleted {} ({})", count(gone.len()), format_size(bytes));
+                if removed.cancelled {
+                    // Folders are counted as they are entered, so it can be a few less.
+                    text = match removed.entries {
+                        0 => "Stopped · nothing was deleted".into(),
+                        n => format!(
+                            "Stopped · about {} files and folders are gone for good",
+                            xx_core::entry::format_count(n)
+                        ),
+                    };
+                }
                 if let Some(e) = errors.first() {
                     text.push_str(&format!(" · {} failed: {e:#}", errors.len()));
                 }
                 v.notice(text, cx);
                 v.tree_changed(cx);
+                // Part of a folder that is still there may have gone.
+                if removed.cancelled || !errors.is_empty() {
+                    for folder in paths
+                        .into_iter()
+                        .filter(|p| !gone.contains(p) && is_folder(p))
+                    {
+                        v.rescan_folder_then(folder, None, false, cx);
+                    }
+                }
             });
         })
         .detach();
+    }
+
+    /// Start the job that removes `paths`; its card shows how far it is.
+    fn remove(
+        &mut self,
+        paths: &[PathBuf],
+        trash: bool,
+        unlock: bool,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<xx_ops::Removed> {
+        let entries = self.tree.as_ref().map_or(0, |tree| {
+            (paths.iter().filter_map(|path| tree.find(path)))
+                .map(|id| tree.items(id) + 1)
+                .sum()
+        });
+        self.notice = None;
+        crate::operations::enqueue_remove(
+            crate::operations::RemoveRequest {
+                paths: paths.to_vec(),
+                trash,
+                unlock,
+                entries,
+            },
+            cx,
+        )
     }
 
     /// Ctrl+Z: undo the last file operation (here, a trash), then rescan where it came back.
@@ -722,7 +755,10 @@ impl DiskUsageView {
 
     pub(super) fn render_overlays(&self, window: &Window) -> impl IntoElement + use<> {
         let viewport = window.viewport_size();
+        // Over the view: a dialog is centred in what holds it, and in the column this has no height.
         div()
+            .absolute()
+            .inset_0()
             // mkit's menu doesn't occlude what's beneath it: without this, a click on an item
             // would also land on the tile under it (as the shell's menus do it, B12).
             .when(self.menu.is_some(), |d| {

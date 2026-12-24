@@ -29,6 +29,10 @@ pub struct HostRow {
     pub cores: Option<String>,
     /// A live change of whether tasks let other programs go first.
     pub yields: Option<bool>,
+    /// A live limit of the processor in percent; 100 is none.
+    pub cpu: Option<u8>,
+    /// A live limit of copies to and from it, as `xdis_core::bandwidth` writes it.
+    pub bandwidth: Option<String>,
     /// Since when the host is paused.
     pub paused_ms: Option<i64>,
     /// When the chunks of a paused host go back to the pile.
@@ -45,30 +49,36 @@ pub enum HostSetting {
     Staging,
     Cores,
     Yield,
+    Cpu,
+    Bandwidth,
     Paused,
     GiveBack,
     Draining,
 }
 
 impl HostSetting {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Slots,
         Self::MinFree,
         Self::Staging,
         Self::Cores,
         Self::Yield,
+        Self::Cpu,
+        Self::Bandwidth,
         Self::Paused,
         Self::GiveBack,
         Self::Draining,
     ];
 
     /// The settings that have a value in hosts.toml, which `fleet reset` goes back to.
-    pub const IN_FILE: [Self; 5] = [
+    pub const IN_FILE: [Self; 7] = [
         Self::Slots,
         Self::MinFree,
         Self::Staging,
         Self::Cores,
         Self::Yield,
+        Self::Cpu,
+        Self::Bandwidth,
     ];
 
     pub fn name(self) -> &'static str {
@@ -78,6 +88,8 @@ impl HostSetting {
             Self::Staging => "staging",
             Self::Cores => "cores",
             Self::Yield => "yield",
+            Self::Cpu => "cpu",
+            Self::Bandwidth => "bandwidth",
             Self::Paused => "paused",
             Self::GiveBack => "give_back",
             Self::Draining => "draining",
@@ -92,6 +104,8 @@ impl HostSetting {
             Self::Staging => "staging",
             Self::Cores => "cores",
             Self::Yield => "yield",
+            Self::Cpu => "cpu",
+            Self::Bandwidth => "bandwidth",
             Self::Paused => "CAST(paused_ms AS TEXT)",
             Self::GiveBack => "CAST(give_back_ms AS TEXT)",
             Self::Draining => "CASE WHEN state = 'draining' THEN 'draining' END",
@@ -114,6 +128,8 @@ impl HostSetting {
             Self::Staging => "staging = ?2",
             Self::Cores => "cores = ?2",
             Self::Yield => "yield = ?2",
+            Self::Cpu => "cpu = ?2",
+            Self::Bandwidth => "bandwidth = ?2",
             Self::Paused => "paused_ms = CAST(?2 AS INTEGER)",
             Self::GiveBack => "give_back_ms = CAST(?2 AS INTEGER)",
             Self::Draining => "state = COALESCE(?2, 'active')",
@@ -219,7 +235,8 @@ impl Store {
                 CASE WHEN slots_override AND slots != file_slots THEN file_slots END,
                 CASE WHEN min_free_override AND min_free_mib != file_min_free_mib
                      THEN file_min_free_mib END,
-                staging, cores, yield, paused_ms, give_back_ms
+                staging, cores, yield, paused_ms, give_back_ms,
+                bandwidth, cpu
              FROM hosts ORDER BY name",
         )?;
         let mut timers = self.host_timers()?;
@@ -240,6 +257,10 @@ impl Store {
                 yields: row.get::<_, Option<String>>(8)?.map(|text| text == "on"),
                 paused_ms: row.get(9)?,
                 give_back_ms: row.get(10)?,
+                bandwidth: row.get(11)?,
+                cpu: row
+                    .get::<_, Option<String>>(12)?
+                    .and_then(|text| text.parse().ok()),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -644,6 +665,7 @@ impl Store {
              ON CONFLICT(task, host) DO UPDATE SET error=excluded.error",
             params![id, error],
         )?;
+        Self::keep_failure(&tx, id, xdis_core::FailureClass::Capability, error)?;
         Self::release_task(&tx, id, epoch)?;
         tx.commit()?;
         Ok(())

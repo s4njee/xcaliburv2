@@ -24,7 +24,7 @@ impl Control {
         Self::default()
     }
 
-    /// Stops the streams at their next read. Their connections close; what they received stays,
+    /// Stops the streams, also those waiting for the server. Their connections close; what they received stays,
     /// and they pick up from there on [`resume`](Self::resume).
     pub fn pause(&self) {
         self.set(&self.0.paused, true);

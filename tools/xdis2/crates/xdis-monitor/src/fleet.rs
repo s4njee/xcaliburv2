@@ -48,12 +48,15 @@ struct Panel {
     optional: Vec<Line<'static>>,
 }
 
-/// Why slots are free, unless the title or the problem's line says it.
+/// Why it has stepped back or slots are free, unless the title or the problem's line says it.
 fn why_idle(host: &HostView) -> Option<&str> {
-    host.idle.iter().map(String::as_str).find(|reason| {
-        host.blocked.as_deref() != Some(reason)
-            && !matches!(*reason, "offline" | "paused" | "drained")
-    })
+    let idle = || {
+        host.idle.iter().map(String::as_str).find(|reason| {
+            host.blocked.as_deref() != Some(reason)
+                && !matches!(*reason, "offline" | "paused" | "drained")
+        })
+    };
+    host.busy.as_deref().or_else(idle)
 }
 
 impl Screen<'_> {
@@ -298,6 +301,9 @@ impl Screen<'_> {
         }
         if let Some(reason) = why_idle(host) {
             head.push(Line::styled(format!(" {}", clean(reason)), style));
+        }
+        if let Some(next) = &host.next {
+            optional.push(Line::styled(format!(" {}", clean(&next.text)), style));
         }
         if let Some(peer) = &host.xsh {
             let path = peer.path.as_deref().map(clean).unwrap_or_default();

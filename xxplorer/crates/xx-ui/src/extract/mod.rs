@@ -29,7 +29,11 @@ use console::{Console, Line, Tag};
 #[derive(Clone, Debug)]
 pub enum Purpose {
     /// Extraction into the folder of `output` (the requested output path).
-    Extract { output: PathBuf },
+    Extract {
+        output: PathBuf,
+        /// The contents go into that folder with the files there, not under a name of their own.
+        into: bool,
+    },
     /// Test Archive: nothing written.
     Test,
 }
@@ -49,6 +53,8 @@ pub enum DialogEvent {
     Close,
     /// Show the output in the file view, selected.
     Reveal(PathBuf),
+    /// Show this folder, which the contents went into.
+    Open(PathBuf),
     /// Run the same job again (after a failure), with this password if one was asked for.
     Retry(Option<Vec<u8>>),
 }
@@ -394,10 +400,14 @@ impl ExtractDialog {
                     self.focus_password = true;
                 }
                 Progress::Published { name } => {
-                    if let Purpose::Extract { output } = &self.purpose
+                    if let Purpose::Extract { output, into } = &self.purpose
                         && let Some(folder) = output.parent()
                     {
-                        self.published = Some(folder.join(name));
+                        self.published = Some(if *into {
+                            folder.to_owned()
+                        } else {
+                            folder.join(name)
+                        });
                     }
                 }
                 _ => {}
@@ -493,7 +503,7 @@ impl ExtractDialog {
             && self.reveal_when_done
             && let Some(out) = self.published.clone()
         {
-            cx.emit(DialogEvent::Reveal(out));
+            cx.emit(self.show(out));
         } else if clean && self.close_when_done.read(cx).is_checked() {
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
@@ -504,6 +514,14 @@ impl ExtractDialog {
             .detach();
         }
         cx.notify();
+    }
+
+    /// How to show `output`.
+    fn show(&self, output: PathBuf) -> DialogEvent {
+        match self.purpose {
+            Purpose::Extract { into: true, .. } => DialogEvent::Open(output),
+            _ => DialogEvent::Reveal(output),
+        }
     }
 
     pub fn reveal_when_done(&mut self, on: bool) {
@@ -544,7 +562,7 @@ impl Render for ExtractDialog {
             window.focus(&handle, cx);
         }
         let destination = match &self.purpose {
-            Purpose::Extract { output } => Some(
+            Purpose::Extract { output, .. } => Some(
                 self.published
                     .clone()
                     .unwrap_or_else(|| output.parent().map(Path::to_path_buf).unwrap_or_default()),
@@ -636,7 +654,7 @@ impl Render for ExtractDialog {
                 buttons = buttons.child(Button::new("Show in Folder").id(17).on_activate(
                     move |_, cx| {
                         let out = out.clone();
-                        let _ = this.update(cx, |_, cx| cx.emit(DialogEvent::Reveal(out)));
+                        let _ = this.update(cx, |this, cx| cx.emit(this.show(out)));
                     },
                 ));
             }

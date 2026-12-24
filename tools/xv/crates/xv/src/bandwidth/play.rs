@@ -26,8 +26,8 @@ impl Size {
 
     fn downscaled(self, factor: u32) -> Self {
         Self {
-            width: self.width * factor / 100 & !1,
-            height: self.height * factor / 100 & !1,
+            width: (self.width * factor / 100) & !1,
+            height: (self.height * factor / 100) & !1,
         }
     }
 }
@@ -141,7 +141,9 @@ impl Policy {
             .applied_at
             .map_or(Duration::MAX, |changed| now.duration_since(changed));
         if self.quality.kbps > floor
-            && self.last_cut.is_none_or(|cut| now.duration_since(cut) >= CUT_INTERVAL)
+            && self
+                .last_cut
+                .is_none_or(|cut| now.duration_since(cut) >= CUT_INTERVAL)
         {
             self.quality.kbps =
                 (u64::from(self.quality.kbps) * 82 / 100).max(u64::from(floor)) as u32;

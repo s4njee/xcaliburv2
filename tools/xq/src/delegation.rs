@@ -51,6 +51,7 @@ pub(crate) fn job_for_peer(job: &Job) -> NewJob {
         priority: job.priority,
         immediate: job.immediate,
         timeout_ms: job.timeout_ms,
+        spec: job.spec.clone(),
         ..NewJob::default()
     }
 }

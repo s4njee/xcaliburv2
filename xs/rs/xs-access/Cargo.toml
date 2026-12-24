@@ -1,0 +1,28 @@
+[package]
+name = "xs-access"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Reads a library on another computer over iroh: named read-only folders, for media players (xs/mc.md)"
+
+[features]
+default = ["server"]
+# What the computer with the library needs. A phone's build leaves it out.
+server = ["dep:libc", "dep:notify", "dep:serde", "dep:toml"]
+
+[dependencies]
+xs-wire = { path = "../xs-wire" }
+# As xs-helper has it, whose endpoint this shares.
+iroh = { workspace = true, features = ["tls-aws-lc-rs", "metrics", "portmapper", "fast-apple-datapath"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "io-util"] }
+libc = { workspace = true, optional = true }
+notify = { workspace = true, features = ["macos_fsevent"], optional = true }
+serde = { workspace = true, features = ["derive"], optional = true }
+toml = { workspace = true, features = ["parse", "serde"], optional = true }
+
+[dev-dependencies]
+xs-helper = { path = "../xs-helper" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

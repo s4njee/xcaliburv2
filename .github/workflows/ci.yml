@@ -10,6 +10,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      projects:
+        description: Only these projects, comma-separated (for example tools/xv). Empty checks all.
+        default: ''
 
 permissions:
   contents: read
@@ -35,6 +39,7 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
+          CI_PROJECTS: ${{ inputs.projects }}
         run: |
           matrix=$(python3 .github/scripts/changed-projects.py "${BASE:-}" "$HEAD_SHA")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
@@ -44,7 +49,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.matrix != '[]'
     name: ${{ matrix.project }}
-    runs-on: ubuntu-24.04
+    # Streetlight's HDR capture needs PipeWire 1.6's headers; Ubuntu 24.04 has 1.0.5.
+    runs-on: ${{ matrix.project == 'tools/xv' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -68,6 +74,10 @@ jobs:
             # xx-sys uses GIO (glib) for the desktop integration.
             gui) pkgs="$pkgs libglib2.0-dev $LIBARCHIVE_DEPS libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev" ;;
           esac
+          if [ "$PROJECT" = tools/xv ]; then
+            # Streetlight's KDE host (PipeWire, VA-API, EGL, FFmpeg, bindgen) and xv's viewer.
+            pkgs="$pkgs clang libclang-dev cmake libpipewire-0.3-dev libva-dev libegl-dev libgbm-dev libdrm-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libopus-dev libasound2-dev libwayland-dev libxkbcommon-dev"
+          fi
           if [ "$PROJECT" = tools/xsh ]; then
             pkgs="$pkgs acl ethtool git iproute2 ncurses-term nftables openssh-client openssh-sftp-server openssl python3 rsync"
           fi
@@ -317,6 +327,14 @@ jobs:
       - name: Smoke test
         if: matrix.run
         run: cargo run --locked ${{ matrix.run }} -- --version
+      - name: Limits and accounting with cgroups
+        if: matrix.project == 'tools/xq'
+        # QC-3 needs a systemd of the user's own, which a runner has once the user lingers.
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          timeout 30 sh -c 'until [ -S "$XDG_RUNTIME_DIR/bus" ]; do sleep 1; done'
+          cargo test --locked -p xq --test queue cgroups -- --ignored
       - name: rsync comparison
         if: matrix.project == 'xs'
         # Every case in xs/tests/difftest.py, local and through a stand-in ssh, against Ubuntu's
@@ -408,6 +426,28 @@ jobs:
           cargo test --locked -p xs-wire -p xs-browse -p xs-engine --no-fail-fast
           cargo test --locked -p xs "${suites[@]}" --no-fail-fast
 
+  # xv's server and viewer on Apple silicon: capture, encode and input are per-OS code.
+  xv-macos:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'tools/xv')
+    name: xv (macOS)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xv-macos
+      - name: Libraries
+        run: brew install ffmpeg opus pkgconf
+      - name: Packages
+        run: echo "PACKAGES=$(sed -n 's/^packages := "\(.*\)"/\1/p' tools/xv/justfile)" >> "$GITHUB_ENV"
+      - name: Clippy
+        run: cargo clippy --locked $PACKAGES --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked $PACKAGES --no-fail-fast
+
   xt-macos:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'tools/xt')
@@ -419,6 +459,23 @@ jobs:
       - run: cargo test --locked -p xt
       - name: Verify launchd scheduling and catch-up
         run: 'cargo test --locked -p xt --test cli launch_agent:: -- --ignored'
+
+  # xq on macOS (QI-4): its launchd agent, and jobs that end with a daemon that died.
+  xq-macos:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'tools/xq')
+    name: xq (macOS)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xq-macos
+      - run: cargo test --locked -p xq
+      - name: Start the daemon through launchd
+        run: cargo test --locked -p xq --test queue launchd -- --ignored
 
   # xxplorer on Apple silicon (MAC-T1): the matrix above builds only what Linux compiles.
   xxplorer-macos:

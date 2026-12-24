@@ -32,13 +32,15 @@ mod kde {
     use std::time::{Duration, Instant};
 
     use anyhow::{Context, Result};
-    use streetlight_host::audio::AudioCapture;
+    use streetlight_host::audio::{AudioCapture, Microphone};
     use streetlight_host::capture::gamescope;
     use streetlight_host::capture::layout::{self, AbsMap, Rect};
     use streetlight_host::capture::virtual_output::{self, CursorMode, ScreencastHandle, Source};
     use streetlight_host::config::{App, Compositor, Settings};
     use streetlight_host::encode::{Encoder, EncoderConfig};
-    use streetlight_host::input::{GamescopeInput, Injector, OutputTarget, SharedTarget};
+    use streetlight_host::input::{
+        GamescopeInput, Injector, OutputTarget, PadFeedback, SharedTarget,
+    };
     use streetlight_host::video::{VideoConfig, VideoPipeline};
     use streetlight_host_core::desktop::{DesktopPlatform, Service, StreamFormat};
     use streetlight_proto::control::{AppDetails, Codec, CurtainMode, InputEvent};
@@ -80,6 +82,8 @@ mod kde {
         service: OnceLock<Weak<Service>>,
         session: Mutex<Option<Session>>,
         input: Arc<Mutex<Input>>,
+        /// The viewer's microphone, as a PipeWire source (BL-215).
+        microphone: Mutex<Option<Microphone>>,
     }
 
     struct Session {
@@ -115,6 +119,7 @@ mod kde {
                     GamescopeInput {
                         ei_socket: game.ei_socket.clone(),
                         app_size: game.app_size,
+                        pointer: Default::default(),
                     },
                 ),
                 Game::Steam(game) => (
@@ -122,6 +127,7 @@ mod kde {
                     GamescopeInput {
                         ei_socket: game.ei_socket.clone(),
                         app_size: size,
+                        pointer: Default::default(),
                     },
                 ),
             }
@@ -272,6 +278,7 @@ mod kde {
                 service: OnceLock::new(),
                 session: Mutex::new(None),
                 input: Arc::new(Mutex::new(Input::default())),
+                microphone: Mutex::new(None),
             })
         }
 
@@ -381,7 +388,9 @@ mod kde {
             };
             let cfg = VideoConfig {
                 source,
-                cursor: if game.is_some() || self.window.is_some() {
+                cursor: if format.cursor_metadata {
+                    CursorMode::Metadata
+                } else if game.is_some() || self.window.is_some() {
                     CursorMode::Hidden
                 } else {
                     CursorMode::Embedded
@@ -448,11 +457,13 @@ mod kde {
                 let curtain = curtain.clone();
                 let (running, video, service) =
                     (running.clone(), video.clone(), Arc::downgrade(&service));
+                let cursor_metadata = format.cursor_metadata;
                 std::thread::Builder::new()
                     .name("xv-controls".into())
                     .spawn(move || {
                         let mut last_curtain_check = Instant::now();
                         let mut last_window_check = Instant::now();
+                        let mut cursor_sent = None;
                         while running.load(Ordering::Relaxed) {
                             let Some(service) = service.upgrade() else {
                                 break;
@@ -494,33 +505,54 @@ mod kde {
                                     }
                                 }
                             }
+                            if cursor_metadata {
+                                let cursor = video.cursor.lock().unwrap().clone();
+                                let shape = cursor.bitmap.as_ref().map(|bitmap| bitmap.id);
+                                let sent = Some((cursor.position.serial, shape));
+                                if cursor_sent != sent {
+                                    cursor_sent = sent;
+                                    service.cursor(epoch, cursor);
+                                }
+                            }
                             video.set_bitrate(c.bitrate_kbps);
                             video.set_fps_limit(c.fps);
                             if c.keyframe {
                                 video.request_idr();
                             }
-                            let (rumble, delay) = {
+                            let (feedback, delay) = {
                                 let mut input = input.lock().unwrap();
                                 if input.held.has_pads() {
                                     (
                                         input
                                             .injector
                                             .as_mut()
-                                            .map_or_else(Vec::new, Injector::take_rumble),
+                                            .map_or_else(Vec::new, Injector::take_feedback),
                                         3,
                                     )
                                 } else {
                                     (Vec::new(), 5)
                                 }
                             };
-                            for effect in rumble {
-                                service.gamepad_rumble(
-                                    epoch,
-                                    effect.id,
-                                    effect.low,
-                                    effect.high,
-                                    effect.duration_ms,
-                                );
+                            for item in feedback {
+                                match item {
+                                    PadFeedback::Rumble(effect) => {
+                                        service.gamepad_rumble(
+                                            epoch,
+                                            effect.id,
+                                            effect.low,
+                                            effect.high,
+                                            effect.duration_ms,
+                                        );
+                                    }
+                                    PadFeedback::Light(light) => {
+                                        service.gamepad_light(
+                                            epoch,
+                                            light.id,
+                                            light.rgb,
+                                            light.player,
+                                        );
+                                    }
+                                }
                             }
                             std::thread::sleep(Duration::from_millis(delay));
                         }
@@ -563,17 +595,20 @@ mod kde {
         }
     }
 
-    fn virtual_capture(
-        epoch: u64,
-        requested: &DisplayLayout,
-        mode: Option<CurtainMode>,
-    ) -> Result<(
+    /// What to capture, where input goes, the picture's size, and what must outlive the session.
+    type Capture = (
         Source,
         OutputTarget,
         (u32, u32),
         Vec<ScreencastHandle>,
         Option<Curtain>,
-    )> {
+    );
+
+    fn virtual_capture(
+        epoch: u64,
+        requested: &DisplayLayout,
+        mode: Option<CurtainMode>,
+    ) -> Result<Capture> {
         let bounds = requested
             .bounds()
             .context("invalid virtual monitor geometry")?;
@@ -737,6 +772,33 @@ mod kde {
             self.can_arrange && self.window.is_none()
         }
 
+        fn supports_microphone(&self) -> bool {
+            true
+        }
+
+        fn start_microphone(&self, viewer: &str) -> Result<(), String> {
+            let made = Microphone::start(viewer)
+                .map_err(|e| format!("the server's microphone could not be made: {e:#}"))?;
+            *self.microphone.lock().unwrap() = Some(made);
+            Ok(())
+        }
+
+        fn microphone(&self, pcm: &[f32]) {
+            if let Some(microphone) = self.microphone.lock().unwrap().as_ref() {
+                microphone.push(pcm);
+            }
+        }
+
+        fn stop_microphone(&self, _viewer: &str) {
+            let stopped = self.microphone.lock().unwrap().take();
+            drop(stopped);
+        }
+
+        // One shared window has no pointer in its picture, and says nothing about it.
+        fn supports_cursor_metadata(&self) -> bool {
+            self.window.is_none()
+        }
+
         fn supports_apps(&self) -> bool {
             self.window.is_none()
         }
@@ -818,6 +880,10 @@ mod kde {
         fn virtual_display_limit(&self) -> Option<(u32, u32)> {
             (self.can_arrange && self.window.is_none())
                 .then_some((MAX_LAYOUT_EDGE, MAX_LAYOUT_EDGE))
+        }
+
+        fn supports_text(&self) -> bool {
+            self.window.is_none()
         }
 
         fn input(&self, epoch: u64, event: InputEvent) {

@@ -1,0 +1,25 @@
+/* Blackbird — generated from tokens.json (the system serves no tokens.css; values copied exactly) */
+:root {
+  --bg-canvas: #0b0c0d; --bg-app: #101214; --bg-row-alt: #121417; --bg-panel: #0e1012; --bg-chrome: #15181b;
+  --bg-elevated: #1a1e22; --bg-control: #1b1f23; --bg-control-active: #1f2429; --bg-control-selected: #3a3f45;
+  --bg-track: #1e2226; --bg-track-dim: #191c20; --bg-sidebar: #16191c; --bg-toolbar: #131619;
+  --border-strong: #33383e; --border-default: #26292e; --border-control: #2c3035; --border-subtle: #1c1f23;
+  --border-row: #191c20; --border-row-dim: #17191c; --border-window: #2e3237;
+  --text-primary: #e8eaed; --text-body: #d6d9dd; --text-secondary: #b6bbc1; --text-muted: #9aa0a7; --text-dim: #8b9199;
+  --text-faint: #7c828a; --text-fainter: #6b7178; --text-ghost: #5d6369; --state-disabled: #4b5158;
+  --accent: #f59e0b; --accent-tint: rgba(245,158,11,0.10); --accent-text: #f8c777; --on-accent: #0b0c0d;
+  --rate-up: #22d3ee; --rate-up-tint: rgba(34,211,238,0.12); --rate-up-text: #8ae4ef;
+  --progress-active: #2f9dff; --progress-complete: #3fb950; --status-error: #e0705a; --status-warn: #c9a86a;
+  --label-apps: #a78bfa; --label-apps-text: #c4b5fd;
+  --font-sans: "IBM Plex Sans", system-ui, sans-serif;
+  --font-native: -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --space-4: 4px; --space-6: 6px; --space-8: 8px; --space-10: 10px; --space-12: 12px; --space-14: 14px;
+  --space-16: 16px; --space-18: 18px; --space-20: 20px;
+  --radius-chip: 2px; --radius-control: 3px; --radius-card: 4px; --radius-panel: 6px; --radius-native: 7px;
+  --radius-native-window: 11px; --radius-full: 9999px;
+  --shadow-window: 0 24px 60px rgba(0,0,0,0.5); --shadow-modal: 0 24px 60px rgba(0,0,0,0.6);
+  --shadow-menu: 0 18px 40px rgba(0,0,0,0.6);
+  --h-topbar: 44px; --h-toolbar: 36px; --h-native-toolbar: 52px; --h-row: 30px; --h-row-compact: 26px;
+  --h-header: 28px; --h-control: 24px;
+}

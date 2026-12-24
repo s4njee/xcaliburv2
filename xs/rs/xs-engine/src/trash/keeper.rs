@@ -126,14 +126,20 @@ impl Place {
     fn names(&self) -> Result<Vec<String>> {
         let trash = self.root.join(super::DIR);
         let entries = fs::read_dir(&trash).map_err(|error| said(&trash, &error))?;
-        let mut names: Vec<String> = entries
+        let mut runs: Vec<(SystemTime, String)> = entries
             .flatten()
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
             .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|name| is_name(name) && self.dir(name).join(RECORD).is_file())
+            .filter(|name| is_name(name))
+            .filter_map(|name| {
+                let record = self.dir(&name).join(RECORD).metadata().ok().filter(|meta| meta.is_file())?;
+                Some((record.modified().ok()?, name))
+            })
             .collect();
-        names.sort();
-        Ok(names)
+        // By when each last wrote its record. The names are in local time, which goes back in
+        // autumn and on the way west, and must not make an older run the last one.
+        runs.sort();
+        Ok(runs.into_iter().map(|(_, name)| name).collect())
     }
 
     /// The run that `text` is the name of, or the start of the name of.

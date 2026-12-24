@@ -196,6 +196,15 @@ pub fn check_mux(spec: &Spec, out: &Probe, source: &Probe) -> Result<(), String>
             {
                 problems.push(format!("frame rate {:?}, not {}", v.avg_frame_rate, d.rate));
             }
+            let (width, height) = spec.picture();
+            if (width, height) != (d.width, d.height)
+                && (v.width, v.height) != (Some(width), Some(height))
+            {
+                problems.push(format!(
+                    "a picture of {:?} by {:?}, not {width} by {height}",
+                    v.width, v.height
+                ));
+            }
             check_hdr(spec, v, &mut problems);
         }
         _ => problems.push(format!("{} video streams", video.len())),
@@ -206,6 +215,14 @@ pub fn check_mux(spec: &Spec, out: &Probe, source: &Probe) -> Result<(), String>
     }
     if subs != d.subtitles.len() {
         problems.push(format!("{subs} subtitle tracks, not {}", d.subtitles.len()));
+    }
+    for (track, want) in out.of("subtitle").iter().zip(&d.subtitles) {
+        if want.is_styled() && track.codec_name.as_deref() != Some("ass") {
+            problems.push(format!(
+                "subtitle track {} as {:?}, not ASS",
+                want.ordinal, track.codec_name
+            ));
+        }
     }
     check_names(spec, out, source, &mut problems);
     if !out.same_chapters(source) {

@@ -1,5 +1,9 @@
 # xv app backlog: a remote desktop app on GPUI, designed like xxplorer
 
+> **Moved (2026-12-23).** The app is called **xxv**. Its plan, with these stories brought up to date
+> under the same IDs, and its screens are in [apps/xxv/](apps/xxv/plan.md). Work from there.
+> This file is kept for its reasoning.
+
 *Goal:* a desktop app for [xv](tools/xv/) that is as good to use as the stream is to watch. It should
 open to your machines, connect with one click, and stay out of the way during a session. You can
 pair, share, send files and switch between machines without a terminal, and it looks and behaves

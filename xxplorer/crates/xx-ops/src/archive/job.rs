@@ -499,6 +499,13 @@ impl ArchiveJob {
         Ok(false)
     }
 
+    /// The output's contents go on to another job, which has its own Undo, and its folder goes
+    /// away: Undo no longer looks for it.
+    pub fn hand_over(&mut self) -> anyhow::Result<()> {
+        ensure!(self.status.finished.is_some(), "Archive job isn't finished");
+        self.record(Record::Undone)
+    }
+
     /// What undoing this job would take back: its one output.
     pub(crate) fn last_operation(&self) -> LastOperation {
         LastOperation {
@@ -700,6 +707,22 @@ mod tests {
         assert_eq!(history.undo(&trash).unwrap(), Some(1));
         assert!(!output.exists());
         assert_eq!(history.undo(&trash).unwrap(), None);
+    }
+
+    #[test]
+    fn output_handed_over_is_not_undone_here() {
+        let (temp, output, _jobs, mut job) = fixture();
+        let path = job.path().to_owned();
+        assert!(job.hand_over().is_err(), "nothing is published yet");
+        job.run(&JobControl::default(), |_| Ok(())).unwrap();
+        assert!(job.undo_candidate().is_some());
+        job.hand_over().unwrap();
+        drop(job);
+        assert!(ArchiveJob::open(&path).unwrap().undo_candidate().is_none());
+        let history = crate::UndoHistory::new(path.parent().unwrap());
+        let trash = crate::Trash::new(&temp.path().join("data"));
+        assert_eq!(history.undo(&trash).unwrap(), None);
+        assert!(output.exists());
     }
 
     #[test]

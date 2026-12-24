@@ -161,6 +161,15 @@ fn each_encode_says_which_episode_it_is() {
 }
 
 #[test]
+fn an_episode_much_larger_than_the_others_is_marked() {
+    let mut model = recorded();
+    let job = model.state.jobs.get_mut(&17).unwrap();
+    job.view.oversize = Some(2.3);
+    let screen = draw(&model, 160, 40).join("\n");
+    assert!(screen.contains("LARGE 2.3x"), "{screen}");
+}
+
+#[test]
 fn the_log_takes_the_right_half_beside_the_encodes() {
     let model = recorded();
     for (width, height) in [(96, 30), (125, 40), (200, 60), (201, 24)] {

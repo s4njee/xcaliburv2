@@ -387,11 +387,7 @@ impl Diagnostic<'_> {
             bail!(message);
         }
         if let Some(remote) = remote {
-            remote.run(
-                self.sample.source.clone().into_os_string(),
-                remote.path(source),
-                &Cancel::new(),
-            )?;
+            remote.put(self.sample.source.clone(), source, &Cancel::new())?;
         } else {
             std::fs::copy(&self.sample.source, source)?;
             let times = std::fs::FileTimes::new()
@@ -428,9 +424,7 @@ impl Diagnostic<'_> {
         live: bool,
     ) -> Result<(xdis_core::Chunk, Manifest)> {
         session.send(AgentRequest::SetLimits {
-            limits: self
-                .target
-                .limits(live, self.target.defaults.min_free_mib, None, None),
+            limits: self.target.limits(live, &self.target.defaults),
         })?;
         let reply = session.until(REPLY, |reply| {
             matches!(
@@ -498,11 +492,7 @@ impl Diagnostic<'_> {
         chunk: &xdis_core::Chunk,
     ) -> Result<()> {
         if let Some(remote) = remote {
-            remote.run(
-                remote.path(&manifest.path),
-                self.result.clone().into_os_string(),
-                &Cancel::new(),
-            )?;
+            remote.fetch(&manifest.path, self.result.clone(), &Cancel::new())?;
         } else {
             std::fs::copy(&manifest.path, &self.result)?;
         }

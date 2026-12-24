@@ -14,6 +14,7 @@ xv-clipboard.workspace = true
 xv-keymap.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 winit.workspace = true
 wgpu.workspace = true
@@ -21,7 +22,9 @@ pollster.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
 cpal.workspace = true
 opus.workspace = true
-ffmpeg-sys-next = { workspace = true, features = ["avcodec"] }
+ffmpeg-sys-next = { workspace = true, features = ["avcodec", "avformat"] }
+chrono.workspace = true
+png.workspace = true
 libc.workspace = true
 libloading.workspace = true
 
@@ -55,3 +58,6 @@ windows = { version = "0.62", features = [
     "Win32_System_Variant",
     "Win32_UI_Shell_PropertiesSystem",
 ] }
+
+[dev-dependencies]
+tempfile.workspace = true

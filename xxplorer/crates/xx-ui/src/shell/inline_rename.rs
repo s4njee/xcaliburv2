@@ -153,9 +153,10 @@ impl Shell {
             .map(|e| e.path.clone());
         let original = editing.path.file_name().map(OsString::from);
         if !typed.is_empty() && original.as_deref() != Some(typed.as_ref()) {
-            let new_path = self.location.join(&typed);
+            let folder = self.folder_of([editing.path.as_path()]);
+            let new_path = folder.join(&typed);
             self.rename_with_undo(
-                self.location.clone(),
+                folder,
                 vec![(editing.path.clone(), OsString::from(&typed))],
                 cx,
             );

@@ -2,17 +2,21 @@
 //! queue in the background, keeps each job's output, and survives the terminal that added it.
 //! README.md explains the design; tools/xq/plan.md what comes next.
 
+mod cgroup;
 pub mod config;
 pub mod daemon;
 mod delegation;
 pub mod ledger;
 pub mod logs;
+mod machine;
 pub mod notify;
 pub mod paths;
+mod process;
 pub mod proto;
 mod queue;
 pub mod remote;
 mod service;
+pub mod spec;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -28,10 +32,11 @@ use x_term::event::{Events, Value};
 use x_term::exit;
 use x_term::{ColorChoice, Role, Theme};
 
-use ledger::{Attempt, Hooks, Job, NewJob, Retry, State, Why};
+use ledger::{Attempt, Cost, Hooks, Job, NewJob, Retry, State, Why};
 use paths::Paths;
 use proto::{Request, Response};
 use queue::Queue;
+use spec::{Limits, Needs, Spec, Usage};
 
 /// `xq --version`: `xq <semver> (<commit>)`.
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("XQ_GIT"), ")");
@@ -173,6 +178,25 @@ enum Cmd {
         #[arg(required = true)]
         jobs: Vec<String>,
     },
+    /// What jobs cost: runs, wall and CPU time, peak memory, bytes read and written
+    Stats {
+        /// Sum by this
+        #[arg(long, value_name = "WHAT", default_value = "group", value_parser = ["group", "command", "day"])]
+        by: String,
+        /// Only what ended since: 2d, 6h, yesterday 18:00
+        #[arg(long, value_name = "WHEN")]
+        since: Option<String>,
+        /// Print it as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check xq.toml, or say where it is
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// Have the daemon read xq.toml and hosts.toml again (it notices edits to xq.toml by itself)
+    Reload,
     /// Remove finished or queued jobs, and their output
     Remove {
         #[arg(required = true)]
@@ -229,7 +253,7 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
-    /// Install or remove the systemd user units (socket activation)
+    /// Have systemd or launchd start the daemon when it is needed (socket activation)
     Service {
         #[command(subcommand)]
         action: ServiceAction,
@@ -238,14 +262,85 @@ enum Cmd {
 
 #[derive(Subcommand, Debug)]
 enum ServiceAction {
-    /// Write xq.socket and xq.service to ~/.config/systemd/user and enable the socket
+    /// Write and enable systemd user units (on macOS, a launchd agent)
     Install {
-        /// Only print the units
+        /// Only print what it would write
         #[arg(short = 'n', long)]
         dry_run: bool,
     },
-    /// Disable the socket and remove the units
+    /// Disable them and remove their files
     Uninstall,
+}
+
+#[derive(Subcommand, Debug)]
+enum ConfigAction {
+    /// Say what is wrong with xq.toml, if anything
+    Check,
+    /// Print where xq.toml is
+    Path,
+}
+
+/// What a job may use of the machine (QC); its group's settings in xq.toml fill in the rest.
+#[derive(Args, Debug, Clone, Default)]
+#[command(next_help_heading = "Resources")]
+struct LimitArgs {
+    /// Keep it to these logical CPUs: 0-7,16
+    #[arg(long, value_name = "LIST", conflicts_with = "cores")]
+    cpus: Option<String>,
+    /// Give it N whole physical cores that no other job with --cores has
+    #[arg(long, value_name = "N")]
+    cores: Option<u32>,
+    /// Give way to other programs: 1 to 19 (below 0 needs the right to it)
+    #[arg(long, value_name = "N", allow_negative_numbers = true)]
+    nice: Option<i32>,
+    /// Disk priority: idle, best-effort or best-effort:0 to :7
+    #[arg(long, value_name = "CLASS")]
+    ionice: Option<String>,
+    /// CPU scheduling: batch or idle
+    #[arg(long, value_name = "POLICY")]
+    sched: Option<String>,
+    /// End it when it uses more memory than this: 8G
+    #[arg(long, value_name = "SIZE")]
+    mem: Option<String>,
+    /// Most CPU time, in percent of one CPU: 400% is four CPUs' worth
+    #[arg(long, value_name = "PERCENT")]
+    cpu: Option<String>,
+    /// Its share of the disks against others': 1 to 10000 (default 100)
+    #[arg(long, value_name = "N")]
+    io_weight: Option<u32>,
+    /// Most processes at once
+    #[arg(long, value_name = "N")]
+    pids_max: Option<u32>,
+    /// Start only when this much is free, and keep it while it runs: cores=4,mem=8G,gpu=1
+    #[arg(long, value_name = "LIST")]
+    needs: Option<String>,
+    /// Give it N GPUs of its own (CUDA_VISIBLE_DEVICES, ROCR_VISIBLE_DEVICES)
+    #[arg(long, value_name = "N")]
+    gpus: Option<u32>,
+}
+
+impl LimitArgs {
+    fn spec(&self) -> Result<Spec, (String, i32)> {
+        let bad = |e: String| (format!("--{e}"), exit::USAGE);
+        let limits = Limits {
+            cpus: self.cpus.clone(),
+            cores: self.cores,
+            nice: self.nice,
+            ionice: self.ionice.clone(),
+            sched: self.sched.clone(),
+            mem: self.mem.clone(),
+            cpu: self.cpu.clone(),
+            io_weight: self.io_weight,
+            pids_max: self.pids_max,
+        };
+        limits.check().map_err(bad)?;
+        let mut needs = match &self.needs {
+            Some(text) => Needs::parse(text).map_err(|e| bad(format!("needs {e}")))?,
+            None => Needs::default(),
+        };
+        needs.gpus = needs.gpus.max(self.gpus.unwrap_or(0));
+        Ok(Spec { limits, needs })
+    }
 }
 
 #[derive(Args, Debug)]
@@ -330,6 +425,8 @@ struct AddArgs {
     /// Run the command as one line of /bin/sh (pipes, redirections)
     #[arg(short, long)]
     shell: bool,
+    #[command(flatten)]
+    limits: LimitArgs,
     /// The command and its arguments
     #[arg(
         required = true,
@@ -502,7 +599,7 @@ fn run(mut cli: Cli) -> i32 {
         },
         (Some(Cmd::Service { action }), None) => match &paths {
             Queue::Local(paths) => service::run(paths, action, &out),
-            Queue::Peer(_) => Err(("service manages local systemd units".into(), exit::USAGE)),
+            Queue::Peer(_) => Err(("service manages this machine's daemon".into(), exit::USAGE)),
         },
         (Some(Cmd::Add(args)), None) => add(&paths, &out, *args),
         (
@@ -528,6 +625,10 @@ fn run(mut cli: Cli) -> i32 {
         (Some(Cmd::Wait { jobs, progress }), None) => {
             json_progress(progress.as_deref()).and_then(|json| wait(&paths, &out, &jobs, json))
         }
+        (Some(Cmd::Stats { by, since, json }), None) => {
+            stats(&paths, &out, &by, since.as_deref(), json)
+        }
+        (Some(Cmd::Config { action }), None) => config_command(&out, &action),
         (Some(Cmd::Events { json }), None) => events(&paths, &out, json),
         (Some(cmd), None) => control(&paths, &out, cmd),
     };
@@ -579,6 +680,7 @@ pub fn connect_with(
     paths: &Paths,
     executable: impl FnOnce() -> Result<std::path::PathBuf, (String, i32)>,
 ) -> Result<UnixStream, (String, i32)> {
+    paths.check_socket().map_err(|e| (e, exit::CONFIG))?;
     if let Ok(stream) = UnixStream::connect(&paths.socket) {
         return Ok(stream);
     }
@@ -770,6 +872,7 @@ fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
     if let Some(name) = &args.name {
         ledger::valid_name(name).map_err(|e| (e, exit::USAGE))?;
     }
+    let spec = args.limits.spec()?;
     let job = NewJob {
         group: args.group,
         name: args.name,
@@ -793,6 +896,7 @@ fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
             on_finish: args.on_finish,
         },
         notify: args.notify,
+        spec,
     };
     let job = Box::new(job);
     let request = if paths.local() {
@@ -910,6 +1014,7 @@ fn control(paths: &Queue, out: &Out, cmd: Cmd) -> Outcome {
         Cmd::Restart { jobs } => Request::Restart { refs: jobs },
         Cmd::Remove { jobs } => Request::Remove { refs: jobs },
         Cmd::Clean { all } => Request::Clean { all },
+        Cmd::Reload => Request::Reload,
         Cmd::First { job } => Request::First { reference: job },
         Cmd::Move {
             job,
@@ -998,9 +1103,13 @@ fn state_text(job: &Job) -> String {
             }
             Some(Why::GroupPaused) => "queued (paused)".into(),
             Some(Why::HostsFull) => "queued (hosts full)".into(),
+            Some(Why::Resources { .. }) => "queued (needs room)".into(),
             _ => "queued".into(),
         },
         State::Failed => match (job.exit_code, job.signal) {
+            _ if job.reason.is_some() => {
+                format!("failed ({})", job.reason.as_deref().unwrap_or_default())
+            }
             (Some(code), _) => format!("failed ({code})"),
             (None, Some(sig)) => format!("failed (signal {sig})"),
             _ => "failed".into(),
@@ -1024,6 +1133,7 @@ fn why_text(why: &Why) -> String {
         }
         Why::Behind { ahead } => format!("behind {ahead} other job(s) in its group"),
         Why::HostsFull => "for room on a host".into(),
+        Why::Resources { lacks } => format!("for {lacks}"),
     }
 }
 
@@ -1324,6 +1434,11 @@ fn job_json(job: &Job) -> serde_json::Value {
         "failures": job.failures,
         "hooks": job.hooks,
         "notify": job.notify,
+        "limits": job.spec.limits,
+        "needs": job.spec.needs,
+        "granted": job.granted,
+        "usage": job.usage,
+        "reason": job.reason,
         "why": job.why,
     })
 }
@@ -1460,6 +1575,25 @@ fn show(
     if let Some(why) = &job.why {
         lines.push(format!("{}{}", key("waiting"), why_text(why)));
     }
+    if !job.spec.limits.is_empty() {
+        lines.push(format!("{}{}", key("limits"), job.spec.limits.describe()));
+    }
+    if !job.spec.needs.is_empty() {
+        lines.push(format!("{}{}", key("needs"), job.spec.needs.describe()));
+    }
+    if let Some(grant) = &job.granted {
+        if !grant.cpus.is_empty() {
+            lines.push(format!(
+                "{}{}",
+                key("cpus"),
+                x_hosts::cpus::list(&grant.cpus)
+            ));
+        }
+        if !grant.gpus.is_empty() {
+            let gpus: Vec<String> = grant.gpus.iter().map(u32::to_string).collect();
+            lines.push(format!("{}{}", key("gpus"), gpus.join(",")));
+        }
+    }
     if !detail.deps.is_empty() {
         let deps: Vec<String> = detail
             .deps
@@ -1516,6 +1650,13 @@ fn show(
     }
     for a in &detail.attempts {
         let how = match (a.state, a.exit_code, a.signal) {
+            (state, _, _) if a.reason.is_some() => {
+                format!(
+                    "{} ({})",
+                    state.name(),
+                    a.reason.as_deref().unwrap_or_default()
+                )
+            }
             (State::Failed, Some(c), _) => format!("failed ({c})"),
             (State::Failed, None, Some(s)) => format!("failed (signal {s})"),
             (state, _, _) => state.name().replace('_', " "),
@@ -1525,8 +1666,12 @@ fn show(
             .as_ref()
             .map(|h| format!(" on {h}"))
             .unwrap_or_default();
+        let cost = a
+            .usage
+            .map(|u| format!("; {}", usage_text(&u)))
+            .unwrap_or_default();
         lines.push(format!(
-            "{}{} {how}, {} at {}{host}",
+            "{}{} {how}, {} at {}{host}{cost}",
             key(if a.n == 1 { "attempts" } else { "" }),
             a.n,
             elapsed(a.finished_ms - a.started_ms),
@@ -1541,6 +1686,120 @@ fn show(
     ));
     for line in lines {
         println!("{line}");
+    }
+    Ok(exit::OK)
+}
+
+/// `1:02 of CPU, 310 MiB at most, read 1.2 GiB, wrote 80 MiB`.
+fn usage_text(usage: &Usage) -> String {
+    let mut text = format!(
+        "{} of CPU, {} at most",
+        elapsed(usage.cpu_ms as i64),
+        x_term::fmt::size(usage.mem_peak)
+    );
+    for (verb, bytes) in [("read", usage.read), ("wrote", usage.written)] {
+        if let Some(bytes) = bytes.filter(|n| *n > 0) {
+            text += &format!(", {verb} {}", x_term::fmt::size(bytes));
+        }
+    }
+    text
+}
+
+/// `xq stats` (QC-5): what the attempts in the ledger cost, summed.
+fn stats(paths: &Queue, out: &Out, by: &str, from: Option<&str>, json: bool) -> Outcome {
+    #[derive(Default, serde::Serialize)]
+    struct Sum {
+        runs: u64,
+        wall_ms: i64,
+        cpu_ms: u64,
+        mem_peak: u64,
+        read: u64,
+        written: u64,
+    }
+    let since_ms = from.map(since).transpose()?.unwrap_or(0);
+    let Response::Costs { costs } = ask(paths, &Request::Costs { since_ms })? else {
+        return Err(("the daemon sent no costs".into(), exit::PROTOCOL));
+    };
+    let zone = x_time::now().time_zone().clone();
+    let name = |cost: &Cost| match by {
+        "command" => cost.command.clone(),
+        "day" => x_time::jiff::Timestamp::from_millisecond(cost.finished_ms).map_or_else(
+            |_| "?".into(),
+            |t| t.to_zoned(zone.clone()).date().to_string(),
+        ),
+        _ => cost.group.clone(),
+    };
+    let mut sums: BTreeMap<String, Sum> = BTreeMap::new();
+    for cost in &costs {
+        let sum = sums.entry(name(cost)).or_default();
+        let usage = cost.usage.unwrap_or_default();
+        sum.runs += 1;
+        sum.wall_ms += (cost.finished_ms - cost.started_ms).max(0);
+        sum.cpu_ms += usage.cpu_ms;
+        sum.mem_peak = sum.mem_peak.max(usage.mem_peak);
+        sum.read += usage.read.unwrap_or(0);
+        sum.written += usage.written.unwrap_or(0);
+    }
+    if json {
+        println!("{}", serde_json::to_string(&sums).unwrap_or_default());
+        return Ok(exit::OK);
+    }
+    if sums.is_empty() {
+        out.say("no job has ended");
+        return Ok(exit::OK);
+    }
+    let mut rows: Vec<(String, Sum)> = sums.into_iter().collect();
+    if by != "day" {
+        rows.sort_by_key(|(_, sum)| std::cmp::Reverse(sum.cpu_ms));
+    }
+    let size = x_term::fmt::size;
+    let head = ["RUNS", "WALL", "CPU", "PEAK MEM", "READ", "WRITTEN"].map(String::from);
+    let mut table = vec![(head, by.to_uppercase())];
+    for (name, sum) in rows {
+        let cells = [
+            sum.runs.to_string(),
+            elapsed(sum.wall_ms),
+            elapsed(sum.cpu_ms as i64),
+            size(sum.mem_peak),
+            size(sum.read),
+            size(sum.written),
+        ];
+        table.push((cells, name));
+    }
+    let widths: Vec<usize> = (0..6)
+        .map(|i| table.iter().map(|(c, _)| c[i].len()).max().unwrap_or(0))
+        .collect();
+    for (i, (cells, name)) in table.iter().enumerate() {
+        let cells: Vec<String> = cells
+            .iter()
+            .zip(&widths)
+            .map(|(cell, width)| format!("{cell:<width$}"))
+            .collect();
+        let line = format!("{}  {name}", cells.join("  "));
+        println!(
+            "{}",
+            if i == 0 {
+                out.theme.paint(Role::Muted, &line)
+            } else {
+                line
+            }
+        );
+    }
+    Ok(exit::OK)
+}
+
+fn config_command(out: &Out, action: &ConfigAction) -> Outcome {
+    let path = config::path().ok_or(("no home folder".to_string(), exit::CONFIG))?;
+    match action {
+        ConfigAction::Path => println!("{}", path.display()),
+        ConfigAction::Check => {
+            config::load().map_err(|e| (e, exit::CONFIG))?;
+            out.say(&if path.exists() {
+                format!("{}: no problems", path.display())
+            } else {
+                format!("{}: no such file; the defaults apply", path.display())
+            });
+        }
     }
     Ok(exit::OK)
 }
@@ -1589,8 +1848,13 @@ fn log(paths: &Queue, reference: &str, follow: bool, lines: Option<usize>, json:
         ]);
     }
     let mut stdout = std::io::stdout().lock();
-    let mut follower = follow.then(|| logs::Follow::from_end(&path));
-    let kept = logs::read(&path).map_err(|e| (format!("{}: {e}", path.display()), exit::IO_ERR))?;
+    let kept = if follow {
+        logs::read_and_follow(&path).map(|(kept, follower)| (kept, Some(follower)))
+    } else {
+        logs::read(&path).map(|kept| (kept, None))
+    };
+    let (kept, mut follower) =
+        kept.map_err(|e| (format!("{}: {e}", path.display()), exit::IO_ERR))?;
     let shown = match lines {
         Some(n) => logs::tail(&kept, n),
         None => &kept[..],

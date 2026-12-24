@@ -3,9 +3,10 @@
 
 use x_hosts::cpus::Choice;
 use xdis_store::{HostEdit, HostRow, HostSetting};
-use xdis_wire::{HostChange, HostChanged, HostSettings, PauseView, Signal};
+use xdis_wire::{HostChange, HostChanged, HostSettings, NextSettings, PauseView, Signal};
 
 use super::*;
+use crate::schedule;
 
 /// Fewer physical cores than this for each chunk, and the encoders wait for each other.
 const CORES_PER_CHUNK: u32 = 2;
@@ -18,13 +19,15 @@ impl Coordinator {
             let target = &self.hosts[index].target;
             let name = target.defaults.name.clone();
             let file = serde_json::to_value(HostSettings {
-                slots: target.defaults.slots,
-                min_free_mib: target.defaults.min_free_mib,
+                slots: target.file.slots,
+                min_free_mib: target.file.min_free_mib,
                 staging: self
                     .wants_pieces(index, Some(target.pieces))
                     .map(staging_name),
-                cores: target.file_cores(),
-                yields: target.yields,
+                cores: host::cores_name(target.file.cpus.as_deref(), target.file.cores),
+                yields: target.file.yields,
+                cpu: target.file.cpu,
+                bandwidth: limit_name(target.file.bandwidth),
                 ..HostSettings::default()
             })?;
             if let Some(before) = self.store.file_settings(&name, &file)? {
@@ -35,7 +38,11 @@ impl Coordinator {
         for host in &mut self.hosts {
             host.paused = rows
                 .iter()
-                .any(|row| row.name == host.target.defaults.name && row.paused_ms.is_some());
+                .any(|row| row.name == host.target.defaults.name && row.paused_ms.is_some())
+                || host.target.paused_since.is_some();
+        }
+        for index in self.order.clone() {
+            self.set_pace(index, &self.row(index)?);
         }
         Ok(())
     }
@@ -49,6 +56,19 @@ impl Coordinator {
             .with_context(|| format!("unknown fleet host {name}"))
     }
 
+    /// The limit of copies in force, in bytes a second, or 0.
+    pub(super) fn bandwidth(&self, index: usize, row: &HostRow) -> u64 {
+        let live = row.bandwidth.as_deref();
+        live.and_then(|text| xdis_core::bandwidth::parse(text).ok())
+            .unwrap_or(self.hosts[index].target.bandwidth)
+    }
+
+    fn set_pace(&self, index: usize, row: &HostRow) {
+        if let Some(remote) = &self.hosts[index].target.remote {
+            remote.pace().set(self.bandwidth(index, row));
+        }
+    }
+
     fn settings(&self, index: usize, row: &HostRow) -> HostSettings {
         let target = &self.hosts[index].target;
         HostSettings {
@@ -57,7 +77,9 @@ impl Coordinator {
             staging: self.wants_pieces(index, row.pieces).map(staging_name),
             cores: row.cores.clone().unwrap_or_else(|| target.file_cores()),
             yields: row.yields.unwrap_or(target.yields),
-            paused: row.paused_ms.is_some(),
+            cpu: target.cpu(row),
+            bandwidth: limit_name(self.bandwidth(index, row)),
+            paused: row.paused_ms.or(target.paused_since).is_some(),
             draining: row.draining,
         }
     }
@@ -145,6 +167,32 @@ impl Coordinator {
                 let live = (yields != target.yields).then(|| on_off(yields).to_owned());
                 edit(HostSetting::Yield, live);
             }
+            if let Some(cpu) = change.cpu {
+                if cpu < 100 {
+                    self.check_live_limits(index)?;
+                    let facts = self.hosts[index].facts.as_ref();
+                    ensure!(
+                        facts.is_none_or(|facts| facts.cpu_share),
+                        "{name} does not run Linux or its agent is too old, so its tasks cannot be \
+                         held to a share of the processor"
+                    );
+                }
+                let live = (cpu != target.cpu.unwrap_or(100)).then(|| cpu.to_string());
+                edit(HostSetting::Cpu, live);
+            }
+            if let Some(text) = &change.bandwidth {
+                let limit = xdis_core::bandwidth::parse(text).map_err(anyhow::Error::msg)?;
+                if target.remote.is_some() {
+                    let live =
+                        (limit != target.bandwidth).then(|| xdis_core::bandwidth::show(limit));
+                    edit(HostSetting::Bandwidth, live);
+                } else {
+                    ensure!(
+                        names.is_empty(),
+                        "{name} is the coordinator's machine: nothing is copied to it over a network"
+                    );
+                }
+            }
             if let Some(paused) = change.paused {
                 // A second pause keeps the start of the first.
                 let since = self.row(index)?.paused_ms.unwrap_or_else(now_ms);
@@ -167,6 +215,13 @@ impl Coordinator {
                     value: draining.then(|| "draining".to_owned()),
                     until_ms,
                 });
+            }
+        }
+        if change.paused == Some(false) {
+            for &index in &indexes {
+                if self.hosts[index].target.others.overrule() {
+                    self.follow_rules(index, source)?;
+                }
             }
         }
         let changed = self.apply(&indexes, &edits, source)?;
@@ -209,9 +264,10 @@ impl Coordinator {
                 "{name} has cores of one kind, neither fast nor slow"
             );
         }
-        let Some(stats) = &host.stats.host else {
-            return Ok(());
-        };
+        // They come with its first stats, a moment after it connects.
+        let stats = host.stats.host.as_ref().with_context(|| {
+            format!("{name} has not said yet how many cores it has; try again in a moment")
+        })?;
         let (cores, threads) = (stats.cores_total, stats.cpus.len() as u32);
         let fits = match choice {
             Choice::Cores(n) => n > 0 && n <= cores,
@@ -233,11 +289,22 @@ impl Coordinator {
         edits: &[HostEdit],
         source: &str,
     ) -> Result<Vec<HostChanged>> {
+        self.changing(indexes, source, |this| {
+            Ok(this.store.change_hosts(edits)?)
+        })
+    }
+
+    pub(super) fn changing(
+        &mut self,
+        indexes: &BTreeSet<usize>,
+        source: &str,
+        change: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<Vec<HostChanged>> {
         let mut before = Vec::new();
         for &index in indexes {
             before.push(self.settings(index, &self.row(index)?));
         }
-        self.store.change_hosts(edits)?;
+        change(self)?;
         let mut changed = Vec::new();
         for (&index, before) in indexes.iter().zip(before) {
             let row = self.row(index)?;
@@ -250,12 +317,17 @@ impl Coordinator {
                 &row.timers,
             )?;
             if self.hosts[index].facts.is_some()
-                && (&before.min_free_mib, &before.cores, before.yields)
-                    != (&after.min_free_mib, &after.cores, after.yields)
+                && (
+                    &before.min_free_mib,
+                    &before.cores,
+                    before.yields,
+                    before.cpu,
+                ) != (&after.min_free_mib, &after.cores, after.yields, after.cpu)
                 && let Err(error) = self.send_limits(index)
             {
                 self.hosts[index].lose(error.to_string());
             }
+            self.set_pace(index, &row);
             if before.paused != after.paused {
                 self.hosts[index].paused = after.paused;
                 self.sync_pause(index)?;
@@ -302,8 +374,11 @@ impl Coordinator {
         let (Some(old), Some(new)) = (before.as_object(), after.as_object()) else {
             return Ok(());
         };
-        for (setting, value) in new {
+        // One without a value is left out, before or after.
+        let settings: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+        for setting in settings {
             let earlier = old.get(setting).unwrap_or(&Value::Null);
+            let value = new.get(setting).unwrap_or(&Value::Null);
             if earlier == value {
                 continue;
             }
@@ -325,8 +400,179 @@ impl Coordinator {
         Ok(())
     }
 
+    pub(super) fn time_zone(&self, index: usize) -> Option<&str> {
+        self.hosts[index].facts.as_ref()?.time_zone.as_deref()
+    }
+
+    /// What the machine's schedule and the rule for other programs say now takes the place of
+    /// hosts.toml's other values. A change by hand stays on top.
+    pub(super) fn follow_clock(&mut self, index: usize) -> Result<()> {
+        let host = &mut self.hosts[index];
+        let was = host.target.others.away().cloned();
+        if let Some(rule) = &host.target.busy
+            && matches!(host.stay, crate::host::Stay::Stays)
+            && host.facts.is_some()
+        {
+            let others = host.stats.others.as_ref();
+            host.target
+                .others
+                .look(rule, others, Instant::now(), now_ms());
+        }
+        let away = host.target.others.away().cloned();
+        if away != was {
+            let name = self.name(index).to_owned();
+            let message = match &away {
+                Some(away) => format!("{name} steps back: {}", away.why),
+                None => format!("{name} goes on: it has been quiet for a while"),
+            };
+            self.say(Some(&name), &message)?;
+        }
+        self.follow_rules(index, if away == was { "schedule" } else { "busy" })
+    }
+
+    fn follow_rules(&mut self, index: usize, source: &str) -> Result<()> {
+        let target = &self.hosts[index].target;
+        if target.windows.is_empty() && target.busy.is_none() {
+            return Ok(());
+        }
+        let now = target.time(self.time_zone(index));
+        if !target.clock_differs(&now) {
+            return Ok(());
+        }
+        self.changing(&BTreeSet::from([index]), source, |this| {
+            let target = &mut this.hosts[index].target;
+            target.follow_clock(&now);
+            Ok(this.store.ensure_host(&target.defaults)?)
+        })?;
+        Ok(())
+    }
+
+    /// The names of the settings with a change by hand.
+    fn by_hand(row: &HostRow) -> BTreeSet<&'static str> {
+        [
+            ("slots", row.normal_slots.is_some()),
+            ("min_free_mib", row.normal_min_free_mib.is_some()),
+            ("cores", row.cores.is_some()),
+            ("yield", row.yields.is_some()),
+            ("cpu", row.cpu.is_some()),
+            ("bandwidth", row.bandwidth.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, live)| live.then_some(name))
+        .collect()
+    }
+
+    pub(super) fn rules(&self, index: usize, row: &HostRow) -> BTreeMap<String, String> {
+        let by_hand = Self::by_hand(row);
+        let target = &self.hosts[index].target;
+        let mut rules = target.rules.clone();
+        rules.retain(|name, _| !by_hand.contains(name));
+        if target.heat.percent().is_some() && target.heat.percent() == target.cpu(row) {
+            rules.insert("cpu", "heat and power");
+        }
+        rules
+            .into_iter()
+            .map(|(name, rule)| (name.to_owned(), rule.to_owned()))
+            .collect()
+    }
+
+    /// The next change by the clock that a change by hand does not hide.
+    pub(super) fn next_settings(&self, index: usize, row: &HostRow) -> Option<NextSettings> {
+        let target = &self.hosts[index].target;
+        if target.windows.is_empty() {
+            return None;
+        }
+        let now = target.time(self.time_zone(index));
+        let by_hand = Self::by_hand(row);
+        let mut last = schedule::at(&target.windows, &target.file, &now).0;
+        for next in schedule::changes(&target.windows, &target.file, &now) {
+            let (old, new) = (&last, &next.levels);
+            let cores =
+                |levels: &schedule::Levels| host::cores_name(levels.cpus.as_deref(), levels.cores);
+            let limit = |levels: &schedule::Levels| match levels.bandwidth {
+                0 => "copies without a limit".to_owned(),
+                limit => format!("copies at {}/s", xdis_core::bandwidth::show(limit)),
+            };
+            let words: Vec<_> = [
+                (
+                    "slots",
+                    old.slots != new.slots,
+                    format!("slots {}", new.slots),
+                ),
+                (
+                    "min_free_mib",
+                    old.min_free_mib != new.min_free_mib,
+                    format!("keeps {} free", gib(new.min_free_mib)),
+                ),
+                (
+                    "cores",
+                    cores(old) != cores(new),
+                    format!("cores {}", cores(new)),
+                ),
+                (
+                    "yield",
+                    old.yields != new.yields,
+                    format!("yield {}", on_off(new.yields)),
+                ),
+                (
+                    "cpu",
+                    old.cpu != new.cpu,
+                    format!("cpu {}%", new.cpu.unwrap_or(100)),
+                ),
+                ("bandwidth", old.bandwidth != new.bandwidth, limit(new)),
+            ]
+            .into_iter()
+            .filter(|(name, changes, _)| *changes && !by_hand.contains(name))
+            .map(|(_, _, words)| words)
+            .collect();
+            if !words.is_empty() {
+                let at = x_time::format_time(&next.at, &now);
+                return Some(NextSettings {
+                    at_ms: next.at.timestamp().as_millisecond(),
+                    text: format!("from {at}: {}", words.join(", ")),
+                });
+            }
+            last = next.levels;
+        }
+        None
+    }
+
+    /// The slots of each machine from now on: seconds from now, and the number from then.
+    pub(super) fn slot_plan(&self) -> Result<BTreeMap<String, Vec<(f64, u16)>>> {
+        let mut plan = BTreeMap::new();
+        for row in self.store.hosts()? {
+            let session = self
+                .order
+                .iter()
+                .map(|&index| (index, &self.hosts[index].target))
+                .find(|(_, target)| target.defaults.name == row.name);
+            let Some((index, target)) = session else {
+                continue;
+            };
+            if target.windows.is_empty() || row.normal_slots.is_some() {
+                continue;
+            }
+            let now = target.time(self.time_zone(index));
+            let mut slots = vec![(0.0, row.slots)];
+            slots.extend(
+                schedule::changes(&target.windows, &target.file, &now)
+                    .into_iter()
+                    .map(|next| {
+                        let away = next.at.timestamp().as_second() - now.timestamp().as_second();
+                        (away as f64, next.levels.slots)
+                    }),
+            );
+            plan.insert(row.name, slots);
+        }
+        Ok(plan)
+    }
+
     /// Settings whose time is over, and pauses whose chunks go back.
     pub(super) fn tick_controls(&mut self) -> Result<()> {
+        for index in self.order.clone() {
+            self.follow_clock(index)?;
+        }
+        self.follow_heat()?;
         let now = now_ms();
         let expired = self.store.expired_timers(now)?;
         if !expired.is_empty() {
@@ -452,9 +698,7 @@ impl Coordinator {
         let row = self.row(index)?;
         let limits = host.target.limits(
             host.facts.as_ref().is_some_and(|facts| facts.live_limits),
-            row.min_free_mib,
-            row.cores.as_deref(),
-            row.yields,
+            &row,
         );
         self.hosts[index].send(AgentRequest::SetLimits { limits })?;
         Ok(())
@@ -495,7 +739,11 @@ impl Coordinator {
     /// A live choice of cores that the host cannot do ends; one from hosts.toml stops its work.
     pub(super) fn limits_rejected(&mut self, index: usize, message: &str) -> Result<()> {
         let row = self.row(index)?;
-        if row.cores.is_none() {
+        let live = [
+            (HostSetting::Cores, row.cores.is_some()),
+            (HostSetting::Cpu, row.cpu.is_some()),
+        ];
+        if live.iter().all(|(_, live)| !live) {
             self.hosts[index].limits_blocked = Some(format!("agent rejected limits: {message}"));
             return Ok(());
         }
@@ -504,13 +752,17 @@ impl Coordinator {
             None,
             &json!({"host": row.name, "message": format!("agent rejected limits: {message}")}),
         )?;
-        let edit = HostEdit {
-            host: row.name,
-            setting: HostSetting::Cores,
-            value: None,
-            until_ms: None,
-        };
-        self.apply(&BTreeSet::from([index]), &[edit], "agent")?;
+        let edits: Vec<_> = live
+            .into_iter()
+            .filter(|(_, live)| *live)
+            .map(|(setting, _)| HostEdit {
+                host: row.name.clone(),
+                setting,
+                value: None,
+                until_ms: None,
+            })
+            .collect();
+        self.apply(&BTreeSet::from([index]), &edits, "agent")?;
         Ok(())
     }
 
@@ -519,7 +771,10 @@ impl Coordinator {
         row: &HostRow,
         active: &[TaskRow],
     ) -> Result<Option<PauseView>> {
-        let Some(since_ms) = row.paused_ms else {
+        let by_rule = self
+            .position(&row.name)
+            .and_then(|index| self.hosts[index].target.paused_since);
+        let Some(since_ms) = row.paused_ms.or(by_rule) else {
             return Ok(None);
         };
         let (mut chunks, mut held_mib) = (0, 0);
@@ -549,7 +804,7 @@ impl Coordinator {
             .or_else(|| host.facts.is_none().then(|| "offline".to_owned()));
         let states = [
             blocked,
-            row.paused_ms.map(|_| "paused".to_owned()),
+            host.paused.then(|| "paused".to_owned()),
             (row.draining || row.slots == 0).then(|| "drained".to_owned()),
         ];
         let mut reasons: Vec<_> = states.into_iter().flatten().collect();
@@ -568,14 +823,7 @@ impl Coordinator {
         let surplus = chunks.len().checked_sub(usize::from(row.slots))?;
         let mut left: Vec<f64> = chunks
             .iter()
-            .filter_map(|task| {
-                if task.state == TaskState::Returned {
-                    return Some(0.0);
-                }
-                let progress = self.progress.get(&lease_of(task))?;
-                let frames = task.frames?.saturating_sub(progress.frames);
-                (progress.fps > 0.0).then(|| frames as f64 / progress.fps)
-            })
+            .filter_map(|task| self.seconds_left(task))
             .collect();
         left.sort_by(f64::total_cmp);
         let last = left.get(surplus.checked_sub(1)?)?;
@@ -585,6 +833,11 @@ impl Coordinator {
 
 pub(super) fn staging_name(pieces: bool) -> String {
     if pieces { "pieces" } else { "whole" }.to_owned()
+}
+
+/// As the views and the log have it: none without a limit.
+pub(super) fn limit_name(limit: u64) -> Option<String> {
+    (limit > 0).then(|| xdis_core::bandwidth::show(limit))
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -609,6 +862,8 @@ fn local_time(at_ms: i64) -> Option<String> {
 fn describe(setting: &str, old: &Value, new: &Value) -> String {
     let show = |value: &Value| match (setting, value) {
         ("min_free_mib", Value::Number(mib)) => gib(mib.as_u64().unwrap_or_default()),
+        ("cpu", Value::Null) => "100%".to_owned(),
+        ("cpu", Value::Number(percent)) => format!("{percent}%"),
         (_, Value::Bool(on)) => on_off(*on).to_owned(),
         (_, Value::String(text)) => text.clone(),
         (_, Value::Null) => "none".to_owned(),

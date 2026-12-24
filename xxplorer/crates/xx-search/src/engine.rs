@@ -24,6 +24,8 @@ pub struct Options {
     pub gitignore: bool,
     /// Items with these names are passed over, with all that is in them (S35).
     pub exclude: xx_core::hidden::NameGlobs,
+    /// Look at the names inside archives too, when the query suits them (S35).
+    pub archives: Option<crate::Archives>,
     /// Files larger than this are not read for `content:`.
     pub content_limit: u64,
     pub threads: usize,
@@ -39,6 +41,7 @@ impl Default for Options {
             hidden: false,
             gitignore: false,
             exclude: Default::default(),
+            archives: None,
             content_limit: 64 * 1024 * 1024,
             threads: std::thread::available_parallelism().map_or(4, |n| n.get().min(8)),
             batch: 64,
@@ -54,6 +57,8 @@ pub struct Hit {
     pub is_dir: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    /// For an archive found for what is in it.
+    pub inside: Option<crate::Inside>,
 }
 
 /// What a finished (or cancelled) search saw.
@@ -141,6 +146,7 @@ pub fn search(
         cancel,
         sink,
         reads_content: query.reads_content(),
+        archives: options.archives.as_ref().filter(|_| query.suits_archives()),
         visited: AtomicU64::new(0),
         matched: AtomicU64::new(0),
         errors: AtomicU64::new(0),
@@ -192,6 +198,7 @@ struct Shared<'a> {
     cancel: &'a AtomicBool,
     sink: &'a (dyn Fn(Vec<Hit>) + Sync),
     reads_content: bool,
+    archives: Option<&'a crate::Archives>,
     visited: AtomicU64,
     matched: AtomicU64,
     errors: AtomicU64,
@@ -273,7 +280,25 @@ impl ParallelVisitor for Visitor<'_, '_> {
             size: meta.len(),
             modified: meta.modified().ok(),
         };
-        if shared.query.matches(&candidate, &mut self.probe) {
+        let mut inside = None;
+        let matched = shared.query.matches(&candidate, &mut self.probe) || {
+            let archive = shared.archives.filter(|archives| {
+                meta.is_file()
+                    && (archives.named)(entry.path())
+                    && !cloud::is_online_only(entry.path(), &meta)
+            });
+            if let Some(archives) = archive {
+                let (query, options) = (shared.query, shared.options);
+                match crate::archives::look(entry.path(), archives, query, options, shared.cancel) {
+                    Ok(found) => inside = found,
+                    Err(_) => {
+                        shared.errors.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            inside.is_some()
+        };
+        if matched {
             shared.matched.fetch_add(1, Ordering::Relaxed);
             if self.found.is_empty() {
                 self.since = std::time::Instant::now();
@@ -283,6 +308,7 @@ impl ParallelVisitor for Visitor<'_, '_> {
                 is_dir: candidate.is_dir,
                 size: candidate.size,
                 modified: candidate.modified,
+                inside,
             });
             if self.found.len() >= shared.options.batch.max(1) {
                 self.flush();

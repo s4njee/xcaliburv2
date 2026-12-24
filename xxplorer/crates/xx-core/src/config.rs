@@ -41,6 +41,7 @@
 //! # Where a search starts from (S35); its own menu changes these for the pane.
 //! scope = "here"     # here (the folder) or everywhere (This Mac; the home folder on Linux)
 //! content = false    # look for typed words inside files too, not only in names
+//! archives = false   # look at the names inside archives too, in folder searches
 //! hidden = "follow-view" # follow-view (as the folder shows them), include or exclude
 //! exclude = []       # names to pass over, with what is in such folders: ["node_modules"]
 //!
@@ -55,6 +56,7 @@
 //! default_list_icon_size = 16  # the list and column views' icons, 16 to 96 px
 //! default_columns = ["modified", "size", "kind"] # the list view's columns after Name
 //! icon_label_lines = 1         # lines an icon's name may wrap to, 1 to 4 (S18)
+//! expandable_folders = false   # arrows that open folders in place in the list view (S17)
 //! match_contents = false       # folders with no view of their own that are mostly pictures,
 //!                              # music or videos open in that type's view (V21)
 //!
@@ -116,7 +118,7 @@
 //!
 //! [archives]                   # plan-extract.md §9
 //! open = "browse"              # browse (the archive browser) or app (the default application)
-//! extract_here = "smart"       # smart (one top item lands as is) or folder (always a folder)
+//! extract_here = "smart"       # smart (one top item lands as is), folder (always a folder) or flat (never)
 //! console = "verbose"          # verbose (a line per member) or summary
 //! close_when_done = false      # the Extract dialog's checkbox, remembered
 //! trash_archive_after = false  # Extract Here then moves the archive to the Trash
@@ -563,6 +565,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("view", "default_list_icon_size"),
             ("view", "default_columns"),
             ("view", "icon_label_lines"),
+            ("view", "expandable_folders"),
             ("view", "match_contents"),
             ("files", "natural_sort"),
             ("files", "case_sensitive"),
@@ -607,6 +610,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("search", "index"),
             ("search", "scope"),
             ("search", "content"),
+            ("search", "archives"),
             ("search", "hidden"),
             ("search", "exclude"),
             ("confirm", "run_executables"),
@@ -617,6 +621,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("previews", "enabled"),
             ("previews", "folders"),
+            ("previews", "kind_badge"),
             ("previews", "local_limit_mb"),
             ("previews", "remote"),
             ("previews", "remote_limit_mb"),
@@ -1160,6 +1165,8 @@ pub struct GeneralPrefs {
     pub search_in: SearchIn,
     /// Words typed alone are also looked for inside files.
     pub search_contents: bool,
+    /// Names inside archives are looked at too.
+    pub search_archives: bool,
     pub search_hidden: SearchHidden,
     /// Globs of names that searches pass over, with what is in such folders.
     pub search_exclude: Vec<String>,
@@ -1227,6 +1234,8 @@ pub struct GeneralPrefs {
     pub default_columns: Vec<crate::view::Column>,
     /// How many lines an icon's name may wrap to, 1 to 4 (S18).
     pub icon_label_lines: u8,
+    /// Arrows in the list view that open a folder in place (S17, PLAN-TREE).
+    pub expandable_folders: bool,
     /// Folders with no view of their own that are mostly pictures, music or videos open in
     /// that folder type's view (V21).
     pub match_contents: bool,
@@ -1267,6 +1276,7 @@ impl Default for GeneralPrefs {
             search_index: SearchIndex::Auto,
             search_in: SearchIn::Here,
             search_contents: false,
+            search_archives: false,
             search_hidden: SearchHidden::FollowView,
             search_exclude: Vec::new(),
             extensions: Extensions::Show,
@@ -1310,6 +1320,7 @@ impl Default for GeneralPrefs {
             default_list_zoom: crate::view::NewFolderView::default().list_zoom,
             default_columns: crate::view::NewFolderView::default().columns,
             icon_label_lines: 1,
+            expandable_folders: false,
             match_contents: false,
             preview_fields: PreviewField::ALL.to_vec(),
             play_media: true,
@@ -1332,7 +1343,7 @@ impl GeneralPrefs {
     }
 
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 38] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 40] {
         [
             ("general", "startup_split", &mut self.startup_split),
             ("files", "natural_sort", &mut self.natural_sort),
@@ -1370,9 +1381,11 @@ impl GeneralPrefs {
             ("statusbar", "zoom", &mut self.status_zoom),
             ("statusbar", "free_space", &mut self.status_free_space),
             ("view", "match_contents", &mut self.match_contents),
+            ("view", "expandable_folders", &mut self.expandable_folders),
             ("preview", "play_media", &mut self.play_media),
             ("menu", "show_delete", &mut self.show_delete),
             ("search", "content", &mut self.search_contents),
+            ("search", "archives", &mut self.search_archives),
             ("privacy", "record_recent", &mut self.record_recent),
             ("general", "title_full_path", &mut self.title_full_path),
             ("general", "location_editable", &mut self.location_editable),
@@ -1674,6 +1687,8 @@ pub struct PreviewPrefs {
     pub remote_limit_mb: u32,
     /// The 2×2 previews of a folder's images.
     pub folders: bool,
+    /// The icon of its kind in the corner of a thumbnail, as Explorer has it (S28).
+    pub kind_badge: bool,
     /// Kinds turned off, one bit per [`PreviewType`] in `ALL` order.
     off: u16,
 }
@@ -1686,6 +1701,7 @@ impl Default for PreviewPrefs {
             remote: false,
             remote_limit_mb: 10,
             folders: true,
+            kind_badge: false,
             off: 0,
         }
     }
@@ -1737,6 +1753,8 @@ token_enum!(
         Smart = "smart",
         /// Always a folder named after the archive.
         Folder = "folder",
+        /// Never a folder: the contents go in with the files there.
+        Flat = "flat",
     }
 );
 token_enum!(
@@ -2224,6 +2242,7 @@ impl Config {
             ("enabled", old.enabled, new.enabled),
             ("remote", old.remote, new.remote),
             ("folders", old.folders, new.folders),
+            ("kind_badge", old.kind_badge, new.kind_badge),
         ] {
             if before != after {
                 save_value(file, "previews", key, after.into())?;
@@ -3022,6 +3041,7 @@ fn parse_previews(doc: &DocumentMut, prefs: &mut PreviewPrefs) -> Option<Problem
         ("enabled", &mut prefs.enabled),
         ("remote", &mut prefs.remote),
         ("folders", &mut prefs.folders),
+        ("kind_badge", &mut prefs.kind_badge),
     ] {
         if let Some(value) = get(key) {
             match value.as_bool() {
@@ -3349,12 +3369,15 @@ mod tests {
         );
         // Bad values keep the defaults and say why.
         let (config, problem) =
-            Config::parse("[archives]\nextract_here = \"flat\"\nzip_encoding = \"a b\"\n");
+            Config::parse("[archives]\nextract_here = \"none\"\nzip_encoding = \"a b\"\n");
         assert_eq!(config.archives, ArchivePrefs::default());
         assert!(problem.is_some());
         let (_, problem) = Config::parse("[archives]\nextract_here = 3\n");
         assert!(
-            problem.unwrap().0.contains("\"smart\" or \"folder\""),
+            problem
+                .unwrap()
+                .0
+                .contains("\"smart\" or \"folder\" or \"flat\""),
             "the message lists the values"
         );
 
@@ -4131,7 +4154,7 @@ mod tests {
     #[test]
     fn search_defaults_round_trip() {
         let (config, problem) = Config::parse(
-            "[search]\nscope = \"everywhere\"\ncontent = true\nhidden = \"exclude\"\n\
+            "[search]\nscope = \"everywhere\"\ncontent = true\narchives = true\nhidden = \"exclude\"\n\
              exclude = [\"node_modules\", \"*.o\"]\n",
         );
         assert_eq!(problem, None);
@@ -4140,6 +4163,7 @@ mod tests {
             (g.search_in, g.search_contents, g.search_hidden),
             (SearchIn::Everywhere, true, SearchHidden::Exclude)
         );
+        assert!(g.search_archives && !GeneralPrefs::default().search_archives);
         assert_eq!(g.search_exclude, ["node_modules", "*.o"]);
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.toml");
@@ -4235,12 +4259,12 @@ mod tests {
     #[test]
     fn previews_parse_save_and_decide() {
         let (config, problem) = Config::parse(
-            "[previews]\nlocal_limit_mb = 20\nremote = true\nfolders = false\n\
+            "[previews]\nlocal_limit_mb = 20\nremote = true\nfolders = false\nkind_badge = true\n\
              types = { video = false, office = false }\n",
         );
         assert!(problem.is_none(), "{problem:?}");
         let p = config.previews;
-        assert!(p.enabled && p.remote && !p.folders);
+        assert!(p.enabled && p.remote && !p.folders && p.kind_badge);
         assert!(!p.shows(PreviewType::Video) && !p.shows(PreviewType::Office));
         assert!(p.allows("image/png", 20_000_000, false));
         assert!(

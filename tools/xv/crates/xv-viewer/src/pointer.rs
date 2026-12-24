@@ -8,6 +8,8 @@ use winit::window::{CursorGrabMode, Window};
 pub(crate) struct Pointer {
     pub wanted: bool,
     pub grabbed: bool,
+    /// The remote app hid its pointer, as a game does when it takes the mouse (P2.2).
+    pub hidden: bool,
     attempted: bool,
     remainder: (f64, f64),
     pending: (i32, i32),
@@ -16,6 +18,15 @@ pub(crate) struct Pointer {
 }
 
 impl Pointer {
+    /// Locks and unlocks as the remote app hides and shows its pointer. Only a change counts, so
+    /// a lock the user changed by hand stays as they left it until the next one.
+    pub(crate) fn follow(&mut self, hidden: bool) {
+        if hidden != self.hidden {
+            self.hidden = hidden;
+            self.wanted = hidden;
+        }
+    }
+
     pub(crate) fn sync(&mut self, window: &Window, allowed: bool) {
         let want = self.wanted && allowed;
         if want == self.attempted {
@@ -93,6 +104,23 @@ impl Pointer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follows_the_game_until_the_user_says_otherwise() {
+        let mut pointer = Pointer::default();
+        pointer.follow(false);
+        assert!(!pointer.wanted, "a menu shows the pointer");
+        pointer.follow(true);
+        assert!(pointer.wanted, "the game took the mouse");
+        pointer.wanted = false;
+        pointer.follow(true);
+        assert!(!pointer.wanted, "the user let go of it");
+        pointer.follow(false);
+        pointer.follow(true);
+        assert!(pointer.wanted, "the game took it again");
+        pointer.follow(false);
+        assert!(!pointer.wanted);
+    }
 
     #[test]
     fn preserves_ten_thousand_counts_through_fractional_samples() {

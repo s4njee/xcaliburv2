@@ -8,15 +8,13 @@ use xdis_core::{Probe, Rate, SourceId, Stream};
 
 use crate::tools::{ResolvedTools, ToolError};
 
-fn run(tools: &ResolvedTools, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, ToolError> {
-    let tool = tools.ffprobe.display().to_string();
-    let out = Command::new(&tools.ffprobe)
-        .args(args)
-        .output()
-        .map_err(|source| ToolError::Spawn {
-            tool: tool.clone(),
-            source,
-        })?;
+/// A program's output, or what it said when it failed.
+pub(crate) fn output(command: &mut Command) -> Result<Vec<u8>, ToolError> {
+    let tool = Path::new(command.get_program()).display().to_string();
+    let out = command.output().map_err(|source| ToolError::Spawn {
+        tool: tool.clone(),
+        source,
+    })?;
     if !out.status.success() {
         let message = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(ToolError::Output {
@@ -27,11 +25,32 @@ fn run(tools: &ResolvedTools, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, Tool
     Ok(out.stdout)
 }
 
+fn run(tools: &ResolvedTools, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, ToolError> {
+    output(Command::new(&tools.ffprobe).args(args))
+}
+
 fn parsed(tools: &ResolvedTools, json: Vec<u8>) -> Result<Probe, ToolError> {
     Probe::parse(&json).map_err(|message| ToolError::Output {
         tool: tools.ffprobe.display().to_string(),
         message,
     })
+}
+
+/// The file's length in seconds, as its container says.
+pub fn duration(tools: &ResolvedTools, path: &Path) -> Result<f64, ToolError> {
+    let args = ["-v", "error", "-show_entries", "format=duration"];
+    let args = args.into_iter().chain(["-of", "default=nw=1:nk=1"]);
+    let mut args: Vec<&std::ffi::OsStr> = args.map(std::ffi::OsStr::new).collect();
+    args.push(path.as_os_str());
+    let said = run(tools, &args)?;
+    let said = String::from_utf8_lossy(&said);
+    let seconds = said.trim().parse().ok();
+    seconds
+        .filter(|s: &f64| s.is_finite() && *s > 0.0)
+        .ok_or_else(|| ToolError::Output {
+            tool: tools.ffprobe.display().to_string(),
+            message: format!("the file has no length: {:?}", said.trim()),
+        })
 }
 
 /// Streams and chapters, without reading the whole file. `count`: also every stream's packets.

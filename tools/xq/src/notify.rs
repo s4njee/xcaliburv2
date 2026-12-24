@@ -200,7 +200,7 @@ pub fn rules_match(job: &Job, rules: &[String]) -> bool {
             "succeeded" => job.state == State::Succeeded,
             "killed" => job.state == State::Killed,
             "finished" => job.state.finished(),
-            "host-offline" | "queue-finished" => false,
+            "host-offline" | "queue-finished" | "attention" => false,
             longer => match longer.strip_prefix("longer:").map(x_time::parse_duration) {
                 Some(Ok(limit)) => match (job.started_ms, job.finished_ms) {
                     (Some(s), Some(f)) => (f - s).max(0) as u128 >= limit.as_millis(),
@@ -218,6 +218,11 @@ pub fn rules_match(job: &Job, rules: &[String]) -> bool {
 /// A notification's title and body.
 pub fn message(job: &Job) -> (String, String) {
     let how = match (job.state, job.exit_code, job.signal) {
+        _ if job.reason.is_some() => format!(
+            "{} ({})",
+            job.state.name(),
+            job.reason.as_deref().unwrap_or_default()
+        ),
         (State::Failed, Some(code), _) => format!("failed ({code})"),
         (State::Failed, None, Some(sig)) => format!("failed (signal {sig})"),
         (state, _, _) => state.name().replace('_', " "),
@@ -403,6 +408,10 @@ mod tests {
             hooks: Hooks::default(),
             notify: false,
             why: None,
+            spec: Default::default(),
+            granted: None,
+            usage: None,
+            reason: None,
         }
     }
 
