@@ -8,7 +8,9 @@ mod output;
 use clap::{ArgMatches, FromArgMatches};
 use cli::{KeyCommand, Options, Outcome, Select};
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io::{self, IsTerminal, Write};
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -25,6 +27,7 @@ use xb_core::prune::PruneOptions;
 use xb_core::repository::Repository;
 use xb_core::restore::{Overwrite, RestoreOptions};
 use xb_core::retention::Policy;
+use xb_core::role::{self, Role};
 use xb_core::select::{Excludes, files_from};
 use xb_core::snapshots::{self, Filter};
 use xb_core::stdin::Input;
@@ -95,6 +98,8 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
         "forget" => forget(&parsed(args), options),
         "prune" => prune(&parsed(args), options),
         "key" => key(&parsed(args), options),
+        "serve" => serve(parsed(args)),
+        "role" => role(&parsed(args), options),
         "stats" => stats(&parsed(args), options),
         "unlock" => unlock(&parsed(args), options),
         "fake-job" => {
@@ -325,6 +330,53 @@ fn backup(args: cli::Backup, options: &Options) -> Result<ExitCode> {
         }),
     };
     follow(engine::start(request, access(options, false))?, options)
+}
+
+fn serve(args: cli::Serve) -> Result<ExitCode> {
+    if io::stdin().is_terminal() {
+        return Err(Error::invalid_request(
+            "A client starts this through ssh. Use --repo ssh://USER@HOST/PATH on the other computer",
+        ));
+    }
+    let options = xb_core::ServeOptions {
+        append_only: args.append_only,
+        read_only: args.read_only,
+        restrict: args.restrict_to_path,
+        quota: args.quota,
+    };
+    // Rust's stdout looks for line ends in everything.
+    let served = io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .and_then(|output| xb_core::serve(io::stdin().lock(), File::from(output), &options));
+    served.map_err(|error| Error::io(error, "serve", Path::new("the client")))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn role(args: &cli::Role, options: &Options) -> Result<ExitCode> {
+    let cli::RoleCommand::Print {
+        role,
+        ssh_key,
+        object_lock,
+    } = &args.command;
+    let address = repo(options)?;
+    let address = address
+        .to_str()
+        .ok_or_else(|| Error::invalid_request("The address is not text"))?;
+    let key = ssh_key
+        .as_ref()
+        .map(|file| std::fs::read_to_string(file).map_err(|error| Error::io(error, "read", file)))
+        .transpose()?;
+    let role = match role {
+        cli::RoleName::Backup => Role::Backup,
+        cli::RoleName::Maintenance => Role::Maintenance,
+        cli::RoleName::Auditor => Role::Auditor,
+    };
+    println!(
+        "{}",
+        role::policy(role, address, key.as_deref(), *object_lock)?
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 fn signing_file(given: Option<PathBuf>) -> Option<JobPath> {

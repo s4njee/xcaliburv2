@@ -12,7 +12,7 @@ use xb_core::snapshots::GroupBy;
 
 #[derive(Args)]
 pub struct Options {
-    /// Repository: a directory, s3://BUCKET/PREFIX or sftp://USER@HOST/PATH [environment: XXB_REPO]
+    /// Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]
     #[arg(long, global = true, value_name = "REPO", value_hint = ValueHint::AnyPath)]
     pub repo: Option<PathBuf>,
     /// Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]
@@ -645,6 +645,54 @@ pub struct Unlock {
     pub remove_all: bool,
 }
 
+#[derive(Args)]
+pub struct Role {
+    #[command(subcommand)]
+    pub command: RoleCommand,
+}
+
+#[derive(Subcommand)]
+pub enum RoleCommand {
+    /// Print what gives a computer one role in the repository: an IAM policy for s3://, or a line for authorized_keys on the server for ssh://
+    Print {
+        #[arg(value_name = "ROLE")]
+        role: RoleName,
+        /// The public key of the client, for ssh://
+        #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        ssh_key: Option<PathBuf>,
+        /// Allow what a repository with --object-lock needs
+        #[arg(long)]
+        object_lock: bool,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum RoleName {
+    /// Add snapshots and read them, but delete, replace and forget nothing
+    Backup,
+    /// Also forget and prune. For a computer that you trust
+    Maintenance,
+    /// List, check and restore, with --no-lock
+    Auditor,
+}
+
+/// Started by ssh for a client, so there is nobody to read or type here
+#[derive(Args)]
+pub struct Serve {
+    /// Delete nothing, and let no snapshot be forgotten
+    #[arg(long)]
+    pub append_only: bool,
+    /// Change nothing. Clients need --no-lock
+    #[arg(long, conflicts_with_all = ["append_only", "quota"])]
+    pub read_only: bool,
+    /// Serve only repositories in DIR. Can be given several times
+    #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
+    pub restrict_to_path: Vec<PathBuf>,
+    /// Refuse new data when the repository has SIZE (500G, 2T)
+    #[arg(long, value_name = "SIZE", value_parser = size)]
+    pub quota: Option<u64>,
+}
+
 fn duration(text: &str) -> Result<Duration, String> {
     let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
     let unit = match &text[digits.len()..] {
@@ -695,11 +743,9 @@ const STUBS: &[(&str, &str)] = &[
         "rewrite",
         "Create a revised snapshot with selected paths removed",
     ),
-    ("serve", "Serve a repository to remote clients"),
     ("drill", "Run a verification restore"),
     ("daemon", "Control the backup daemon"),
     ("plan", "Validate, import, export or compare backup plans"),
-    ("role", "Print a repository access policy"),
 ];
 
 pub fn command() -> Command {
@@ -757,6 +803,12 @@ pub fn command() -> Command {
         .subcommand(Key::augment_args(
             Command::new("key").about("List, add, remove and export keys, and change the password"),
         ))
+        .subcommand(Serve::augment_args(Command::new("serve").about(
+            "Serve repositories to a client over standard input and output, for ssh",
+        )))
+        .subcommand(Role::augment_args(Command::new("role").about(
+            "Print access policies that let a computer do only its part",
+        )))
         .subcommand(Stats::augment_args(Command::new("stats").about(
             "Show what snapshots take, save and add",
         )))

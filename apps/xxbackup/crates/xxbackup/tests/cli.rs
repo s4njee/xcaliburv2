@@ -35,11 +35,9 @@ fn help_lists_the_commands_and_each_stub_fails_closed() {
         "copy",
         "replicate",
         "rewrite",
-        "serve",
         "drill",
         "daemon",
         "plan",
-        "role",
     ] {
         let line = help
             .lines()
@@ -65,6 +63,8 @@ fn help_lists_the_commands_and_each_stub_fails_closed() {
         "forget",
         "prune",
         "key",
+        "role",
+        "serve",
         "stats",
         "unlock",
     ] {

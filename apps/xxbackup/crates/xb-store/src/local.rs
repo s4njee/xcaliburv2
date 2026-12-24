@@ -19,19 +19,19 @@ fn object_metadata(dir: &Dir, name: &str) -> io::Result<Metadata> {
     Ok(metadata)
 }
 
-fn publish_no_replace(dir: &Dir, temp: &str, name: &str) -> io::Result<()> {
+fn publish_no_replace(from: &Dir, temp: &str, dir: &Dir, name: &str) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         use rustix::fs::{RenameFlags, renameat_with};
         use rustix::io::Errno;
 
-        match renameat_with(dir, temp, dir, name, RenameFlags::NOREPLACE) {
+        match renameat_with(from, temp, dir, name, RenameFlags::NOREPLACE) {
             Ok(()) => return Ok(()),
             Err(Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP) => {}
             Err(error) => return Err(error.into()),
         }
     }
-    dir.hard_link(temp, dir, name)
+    from.hard_link(temp, dir, name)
 }
 
 /// Returns how many files went and whether something is left.
@@ -106,6 +106,73 @@ impl LocalStore {
     }
 }
 
+/// For the server, whose clients can lose their connection in the middle of
+/// an object. The names start with [`PENDING_PREFIX`] and are unique.
+impl LocalStore {
+    /// Write a piece of a pending file, which may have been written before.
+    pub(crate) fn write_pending(&self, name: &str, offset: u64, data: &[u8]) -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        let mut flags = OpenOptions::new();
+        flags.write(true);
+        let mut create = OpenOptions::new();
+        create.create_new(true).write(true);
+        cap_std::fs::OpenOptionsExt::mode(&mut create, 0o600);
+        // Several pieces come at the same time. When they all create the file
+        // without `create_new`, macOS tells some that it does not exist.
+        let file = match self.root.open_with(name, &flags) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                match self.root.open_with(name, &create) {
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                        self.root.open_with(name, &flags)?
+                    }
+                    file => file?,
+                }
+            }
+            file => file?,
+        };
+        file.into_std().write_all_at(data, offset)
+    }
+
+    /// Make an object of a pending file if `check` has nothing against it.
+    pub(crate) fn publish_pending(
+        &self,
+        pending: &str,
+        key: &str,
+        check: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut file = self.root.open(pending)?.into_std();
+        check(&mut file)?;
+        file.sync_all()?;
+        let (dir, name) = self.parent(key, true)?;
+        publish_no_replace(&self.root, pending, &dir, name)?;
+        dir.open(".")?.sync_all()?;
+        self.remove_pending(pending)
+    }
+
+    pub(crate) fn remove_pending(&self, name: &str) -> io::Result<()> {
+        match self.root.remove_file(name) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    /// The size of all pending files of clients.
+    pub(crate) fn pending_bytes(&self) -> io::Result<u64> {
+        let mut sum = 0;
+        for entry in self.root.entries()? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name
+                .as_encoded_bytes()
+                .starts_with(PENDING_PREFIX.as_bytes())
+            {
+                sum += entry.metadata()?.len();
+            }
+        }
+        Ok(sum)
+    }
+}
+
 impl Store for LocalStore {
     fn open(&self, key: &str) -> io::Result<Box<dyn Object>> {
         let (dir, name) = self.parent(key, false)?;
@@ -124,7 +191,7 @@ impl Store for LocalStore {
         let publish = (|| {
             io::copy(data, &mut file)?;
             file.sync_all()?;
-            let result = publish_no_replace(&dir, &temp, name);
+            let result = publish_no_replace(&dir, &temp, &dir, name);
             if result.is_ok()
                 || result
                     .as_ref()

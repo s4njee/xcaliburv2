@@ -2,6 +2,7 @@
 //! ssh configuration, keys, agent, known hosts and jump hosts all apply.
 
 use crate::key::{self, PENDING_PREFIX};
+use crate::ssh::Target;
 use crate::window::{Window, holds, read_chunk};
 use crate::{Backend, Capabilities, Object, ObjectStat, Store};
 use futures_util::StreamExt;
@@ -30,79 +31,6 @@ const REQUEST_TIMEOUT: u64 = 60;
 const ATTEMPTS: u32 = 8;
 /// Directories that are listed at the same time.
 const LISTINGS: usize = 16;
-
-/// `sftp://[USER@]HOST[:PORT]/PATH`. `/~/PATH` is below the home directory.
-#[derive(Debug, PartialEq, Eq)]
-struct Target {
-    user: Option<String>,
-    host: String,
-    port: Option<u16>,
-    root: String,
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(ErrorKind::InvalidInput, message)
-}
-
-impl Target {
-    fn parse(address: &str) -> io::Result<Self> {
-        let rest = address
-            .strip_prefix("sftp://")
-            .ok_or_else(|| invalid("the address does not start with sftp://"))?;
-        let (authority, path) = rest
-            .split_once('/')
-            .ok_or_else(|| invalid("the address needs a path: sftp://HOST/PATH"))?;
-        let (user, server) = match authority.rsplit_once('@') {
-            Some((user, server)) => (Some(user), server),
-            None => (None, authority),
-        };
-        if user.is_some_and(|user| user.contains(':')) {
-            return Err(invalid(
-                "a repository address must not hold a password; use an ssh key",
-            ));
-        }
-        let (host, port) = match server.strip_prefix('[') {
-            Some(server) => {
-                let (host, port) = server
-                    .split_once(']')
-                    .ok_or_else(|| invalid("the address has a [ without a ]"))?;
-                (
-                    host,
-                    port.strip_prefix(':')
-                        .or(Some(port).filter(|p| !p.is_empty())),
-                )
-            }
-            None => match server.split_once(':') {
-                Some((host, port)) => (host, Some(port)),
-                None => (server, None),
-            },
-        };
-        let port = port
-            .map(|port| {
-                port.parse()
-                    .map_err(|_| invalid("the port is not a number"))
-            })
-            .transpose()?;
-        // ssh would take these for options.
-        if host.is_empty() || host.starts_with('-') || user.is_some_and(|u| u.starts_with('-')) {
-            return Err(invalid("the address names no host: sftp://HOST/PATH"));
-        }
-        let path = path.trim_end_matches('/');
-        let root = match path.strip_prefix("~/") {
-            Some(path) => path.to_owned(),
-            None => format!("/{path}"),
-        };
-        if path.is_empty() || path == "~" || root.split('/').any(|part| part == "..") {
-            return Err(invalid("the address needs the path of a directory"));
-        }
-        Ok(Self {
-            user: user.filter(|user| !user.is_empty()).map(str::to_owned),
-            host: host.to_owned(),
-            port,
-            root,
-        })
-    }
-}
 
 /// One `ssh` process and the session in it.
 struct Link {
@@ -156,20 +84,7 @@ fn is(error: &SftpError, code: StatusCode) -> bool {
 impl Shared {
     async fn connect(&self) -> io::Result<Link> {
         let mut command = Command::new(&self.program);
-        command.args([
-            "-oServerAliveInterval=15",
-            "-oServerAliveCountMax=4",
-            "-oClearAllForwardings=yes",
-            "-oForwardAgent=no",
-            "-T",
-            "-s",
-        ]);
-        if let Some(port) = self.target.port {
-            command.arg(format!("-p{port}"));
-        }
-        if let Some(user) = &self.target.user {
-            command.arg(format!("-l{user}"));
-        }
+        command.args(self.target.arguments()).arg("-s");
         // ssh reports its own errors, and asks its questions on the terminal.
         let mut ssh = command
             .args(["--", &self.target.host, "sftp"])
@@ -314,7 +229,7 @@ impl SftpStore {
             .build()?;
         Ok(Self {
             shared: Arc::new(Shared {
-                target: Target::parse(address)?,
+                target: Target::parse("sftp://", address)?,
                 program,
                 link: tokio::sync::Mutex::new(None),
                 connected: AtomicBool::new(false),
@@ -670,53 +585,5 @@ impl Backend for SftpStore {
                 .map_err(failed)?;
         }
         Ok(removed)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn addresses_are_checked() {
-        let target = |user: Option<&str>, host: &str, port, root: &str| Target {
-            user: user.map(str::to_owned),
-            host: host.into(),
-            port,
-            root: root.into(),
-        };
-        for (address, expected) in [
-            (
-                "sftp://nas/srv/repo/",
-                target(None, "nas", None, "/srv/repo"),
-            ),
-            (
-                "sftp://me@nas:2222/r",
-                target(Some("me"), "nas", Some(2222), "/r"),
-            ),
-            (
-                "sftp://me@[fe80::1]:22/a b",
-                target(Some("me"), "fe80::1", Some(22), "/a b"),
-            ),
-            ("sftp://nas/~/backup", target(None, "nas", None, "backup")),
-        ] {
-            assert_eq!(Target::parse(address).unwrap(), expected, "{address}");
-        }
-        for bad in [
-            "sftp://nas",
-            "sftp://nas/",
-            "sftp:///srv/repo",
-            "sftp://nas/~",
-            "sftp://nas/a/../b",
-            "sftp://nas:port/r",
-            "sftp://-oProxyCommand=x/r",
-            "sftp://-lroot@nas/r",
-        ] {
-            assert!(Target::parse(bad).is_err(), "{bad}");
-        }
-        let error = Target::parse("sftp://me:hunter2@nas/r")
-            .unwrap_err()
-            .to_string();
-        assert!(!error.contains("hunter2"), "{error}");
     }
 }

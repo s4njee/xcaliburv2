@@ -18,7 +18,7 @@ No command reads a password file, runs a password command or changes a repositor
 .SH OPTIONS
 .TP
 \fB\-\-repo\fR \fI<REPO>\fR
-Repository: a directory, s3://BUCKET/PREFIX or sftp://USER@HOST/PATH [environment: XXB_REPO]
+Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]
 .TP
 \fB\-\-password\-file\fR \fI<FILE>\fR
 Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]
@@ -71,9 +71,6 @@ Continuously replicate a repository (not yet implemented)
 xxbackup\-rewrite(1)
 Create a revised snapshot with selected paths removed (not yet implemented)
 .TP
-xxbackup\-serve(1)
-Serve a repository to remote clients (not yet implemented)
-.TP
 xxbackup\-drill(1)
 Run a verification restore (not yet implemented)
 .TP
@@ -82,9 +79,6 @@ Control the backup daemon (not yet implemented)
 .TP
 xxbackup\-plan(1)
 Validate, import, export or compare backup plans (not yet implemented)
-.TP
-xxbackup\-role(1)
-Print a repository access policy (not yet implemented)
 .TP
 xxbackup\-init(1)
 Create a repository
@@ -127,6 +121,12 @@ Free the space of data that no snapshot needs
 .TP
 xxbackup\-key(1)
 Manage keys
+.TP
+xxbackup\-serve(1)
+Started by ssh for a client, so there is nobody to read or type here
+.TP
+xxbackup\-role(1)
+Print access policies that let a computer do only its part
 .TP
 xxbackup\-stats(1)
 Show what snapshots take, save and add

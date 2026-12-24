@@ -5,12 +5,15 @@ mod limit;
 mod local;
 mod object_lock;
 mod remote;
+pub mod serve;
 mod sftp;
+mod ssh;
 mod window;
 
 pub use limit::Limited;
 pub use local::LocalStore;
 pub use remote::RemoteStore;
+pub use serve::ServeStore;
 pub use sftp::SftpStore;
 pub use xb_format::snapshot::{Object, ObjectLock, Store};
 
@@ -18,7 +21,6 @@ use std::io::{self, ErrorKind, Read, SeekFrom};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::SystemTime;
-use xs_wire as _;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Capabilities {
@@ -126,15 +128,42 @@ impl<T: Backend + ?Sized> Backend for Arc<T> {
 
 /// Whether an address names remote storage. Everything else is a path.
 pub fn is_address(address: &str) -> bool {
-    ["s3://", "sftp://"]
+    ["s3://", "sftp://", "ssh://"]
         .iter()
         .any(|scheme| address.starts_with(scheme))
+}
+
+/// What an address says about a repository, without a look at it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Place {
+    S3 {
+        bucket: String,
+        prefix: String,
+        region: Option<String>,
+    },
+    /// The path is below the home directory if it is relative.
+    Ssh { path: String },
+    /// SFTP or a directory.
+    Other,
+}
+
+pub fn place(address: &str) -> io::Result<Place> {
+    if address.starts_with("ssh://") {
+        let path = ssh::Target::parse("ssh://", address)?.root;
+        return Ok(Place::Ssh { path });
+    }
+    if RemoteStore::is_address(address) {
+        return remote::place(address);
+    }
+    Ok(Place::Other)
 }
 
 /// Open remote storage. The error is `InvalidInput` for a wrong address.
 pub fn open_address(address: &str) -> io::Result<Arc<dyn Backend>> {
     Ok(if address.starts_with("sftp://") {
         Arc::new(SftpStore::open(address)?)
+    } else if address.starts_with("ssh://") {
+        Arc::new(ServeStore::open(address)?)
     } else {
         Arc::new(RemoteStore::open(address)?)
     })

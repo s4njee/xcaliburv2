@@ -1,7 +1,7 @@
 //! Headless backup, restore and repository jobs for xxbackup.
 
 use xb_format as _;
-use xb_store as _;
+pub use xb_store::serve::{ServeOptions, serve};
 
 mod attributes;
 pub mod backup;
@@ -20,6 +20,7 @@ pub mod prune;
 pub mod repository;
 pub mod restore;
 pub mod retention;
+pub mod role;
 pub mod scan;
 pub mod select;
 pub mod signing;

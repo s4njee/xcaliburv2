@@ -407,6 +407,85 @@ fn a_backup_goes_to_a_server_and_comes_back() {
     run(&["unlock", "--remove-all"], 0);
 }
 
+/// STO-5: a script in the place of ssh starts the server on this computer.
+#[test]
+fn a_served_repository_only_grows_for_an_append_only_client() {
+    let place = Place::new();
+    let ssh = |name: &str, options: &str| {
+        let path = place.path(name);
+        let program = env!("CARGO_BIN_EXE_xxbackup");
+        let root = place.root.display();
+        fs::write(
+            &path,
+            format!("#!/bin/sh\nexec '{program}' serve --restrict-to-path '{root}' {options}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let client = ssh("client", "--append-only");
+    let trusted = ssh("trusted", "");
+    let auditor = ssh("auditor", "--read-only");
+    let address = format!("ssh://server{}", place.path("served").display());
+    let run = |ssh: &Path, args: &[&str], code: i32| {
+        let out = place
+            .cli()
+            .env("XXB_SSH", ssh)
+            .env("XXB_REPO", &address)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+    };
+    run(&client, &["snapshots"], 1);
+    run(&client, &["init"], 0);
+    run(&client, &["backup", "src"], 0);
+    fs::write(place.path("src/docs/new"), "new").unwrap();
+    run(&client, &["backup", "src"], 0);
+    let before = files(&place.path("served"));
+    for args in [
+        &["forget", "-l", "1"][..],
+        &["forget", "-l", "1", "--prune", "--grace", "0s"],
+        &["prune", "--grace", "0s"],
+    ] {
+        let shown = run(&client, args, 1);
+        assert!(shown.contains("append-only"), "{args:?}: {shown}");
+    }
+    let after = files(&place.path("served"));
+    assert!(before.iter().all(|(name, data)| after[name] == *data));
+
+    run(&client, &["check", "--read-data"], 0);
+    run(&auditor, &["check", "--read-data", "--no-lock"], 0);
+    let shown = run(&auditor, &["backup", "src"], 1);
+    assert!(shown.contains("read-only"), "{shown}");
+    fs::remove_dir_all(place.path("cache")).unwrap();
+    run(
+        &auditor,
+        &["restore", "latest", "--target", "out", "--no-lock"],
+        0,
+    );
+    assert_eq!(files(&place.below("out", "src")), files(&place.path("src")));
+
+    let shown = run(
+        &trusted,
+        &["forget", "-l", "1", "--prune", "--grace", "0s"],
+        0,
+    );
+    assert!(shown.contains("Deleted 1 snapshot"), "{shown}");
+    run(&client, &["check", "--read-data"], 0);
+
+    let out = place
+        .cli()
+        .env("XXB_SSH", &client)
+        .args(["--repo", "ssh://server/etc", "snapshots"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let shown = String::from_utf8_lossy(&out.stderr);
+    assert!(shown.contains("does not allow this path"), "{shown}");
+}
+
 #[test]
 fn forget_follows_rules_and_names() {
     let place = Place::new();

@@ -122,6 +122,18 @@ fn s3(address: &str) -> io::Result<services::S3> {
     })
 }
 
+pub(crate) fn place(address: &str) -> io::Result<crate::Place> {
+    // It checks everything.
+    s3(address)?;
+    let url = Url::parse(address).map_err(|error| invalid(format!("{address}: {error}")))?;
+    let region = url.query_pairs().find(|(name, _)| name == "region");
+    Ok(crate::Place::S3 {
+        bucket: url.host_str().unwrap_or_default().to_owned(),
+        prefix: url.path().trim_matches('/').to_owned(),
+        region: region.map(|(_, region)| region.into_owned()),
+    })
+}
+
 fn timeout() -> TimeoutLayer {
     TimeoutLayer::new().with_io_timeout(CHUNK_TIMEOUT)
 }
