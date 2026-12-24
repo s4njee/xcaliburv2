@@ -1,0 +1,203 @@
+//! Windows transfer primitives and the confirmed-overwrite journal.
+
+pub mod attributes;
+pub mod copy;
+pub mod delete;
+pub mod durability;
+pub mod failures;
+pub mod links;
+pub mod move_job;
+pub mod overwrite;
+pub mod rename;
+pub mod templates;
+pub mod trash;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
+use std::{
+    ffi::OsStr,
+    io,
+    path::{Path, PathBuf},
+};
+use xx_core::{
+    path_codec,
+    windows_path::{resolve_folder_argument, validate_new_name},
+};
+use xx_winapi::{
+    directory::{Directory, validate_volume_locator},
+    file_identity::{FileId, MetadataHandle, Reliability, Stamp},
+};
+
+#[derive(Debug)]
+pub struct Dir(Directory);
+
+impl Dir {
+    /// Open an absolute drive/share path without following a child reparse point.
+    pub fn open_absolute(path: &Path) -> io::Result<Self> {
+        if !path.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Expected an absolute Windows directory",
+            ));
+        }
+        Directory::open_verbatim(&resolve_folder_argument(path)?).map(Self)
+    }
+
+    pub fn open_dir(&self, name: &OsStr) -> io::Result<Self> {
+        self.0.open_dir(name).map(Self)
+    }
+
+    pub fn open_entry(&self, name: &OsStr) -> io::Result<MetadataHandle> {
+        self.0.open_entry(name)
+    }
+
+    pub fn stamp(&self) -> io::Result<Stamp> {
+        self.0.stamp()
+    }
+
+    /// Record a stable directory locator. A returned locator is not a checked handle.
+    pub fn pin(&self) -> io::Result<PinnedDir> {
+        let identity = DirectoryIdentity::checked(self.stamp()?)?;
+        let path = self.0.volume_path()?;
+        let pin = PinnedDir { path, identity };
+        pin.validate_locator()?;
+        Ok(pin)
+    }
+
+    /// Reserve a new stage relative to this directory, with no adoption or overwrite.
+    pub fn create_stage(&self, name: &str) -> io::Result<Self> {
+        DirectoryIdentity::checked(self.stamp()?)?;
+        self.0.create_stage(name).map(Self)
+    }
+
+    /// Claim a visible folder name for a new directory. Existing entries are not opened.
+    pub fn claim_folder(&self, name: &OsStr) -> io::Result<Self> {
+        validate_new_name(name).map_err(invalid_name)?;
+        self.0.claim_folder(name).map(Self)
+    }
+
+    /// Publish a file or directory from another held parent, with no replacement or fallback.
+    /// Record `expected` after finishing the staging writes and closing their data handles.
+    pub fn publish_from(
+        &self,
+        source_dir: &Self,
+        source_name: &OsStr,
+        expected: Stamp,
+        target_name: &OsStr,
+    ) -> io::Result<()> {
+        validate_new_name(target_name).map_err(invalid_name)?;
+        self.0
+            .publish_from(&source_dir.0, source_name, expected, target_name)
+    }
+}
+
+fn invalid_name(error: xx_core::windows_path::NameError) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, error)
+}
+
+/// A serialized directory identity tolerates changes to the directory's contents, but not a
+/// replacement object. Files have a separate full change-stamp check in `xx-winapi`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectoryIdentity {
+    volume_guid: [u8; 16],
+    volume_serial: u64,
+    file_id: [u8; 16],
+    created: i64,
+}
+
+impl DirectoryIdentity {
+    fn checked(stamp: Stamp) -> io::Result<Self> {
+        if !stamp.directory || stamp.is_reparse_point() || stamp.delete_pending {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Cannot pin this directory object",
+            ));
+        }
+        if let (Reliability::Strong, FileId::Full { serial, id }, Some(volume_guid)) =
+            (stamp.reliability, stamp.file_id, stamp.volume_guid)
+            && stamp.created > 0
+        {
+            return Ok(Self {
+                volume_guid: volume_guid.as_bytes(),
+                volume_serial: serial,
+                file_id: id,
+                created: stamp.created,
+            });
+        }
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Directory has no stable local Windows identity",
+        ))
+    }
+}
+
+/// A volume-GUID location and the identity expected there when a job is resumed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedDir {
+    path: PathBuf,
+    identity: DirectoryIdentity,
+}
+
+impl PinnedDir {
+    pub fn resolve(path: &Path) -> io::Result<Self> {
+        Dir::open_absolute(path)?.pin()
+    }
+
+    /// Reopen without following reparses and return only the directory handle that matched.
+    pub fn open(&self) -> io::Result<Dir> {
+        self.open_with(Directory::open_verbatim)
+    }
+
+    fn open_with(&self, open: impl FnOnce(&Path) -> io::Result<Directory>) -> io::Result<Dir> {
+        self.validate_locator()?;
+        let dir = Dir(open(&self.path)?);
+        if DirectoryIdentity::checked(dir.stamp()?)? != self.identity {
+            return Err(io::Error::other("Directory changed since it was pinned"));
+        }
+        Ok(dir)
+    }
+
+    fn validate_locator(&self) -> io::Result<()> {
+        if validate_volume_locator(&self.path)?.as_bytes() != self.identity.volume_guid
+            || self.identity.file_id == [0; 16]
+            || self.identity.created <= 0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Inconsistent Windows directory locator",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinnedRecord {
+    path: String,
+    identity: DirectoryIdentity,
+}
+
+impl Serialize for PinnedDir {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        PinnedRecord {
+            path: path_codec::encode_text(self.path.as_os_str()).map_err(ser::Error::custom)?,
+            identity: self.identity,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for PinnedDir {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let record = PinnedRecord::deserialize(deserializer)?;
+        let pin = Self {
+            path: path_codec::decode_text(&record.path)
+                .map_err(de::Error::custom)?
+                .into(),
+            identity: record.identity,
+        };
+        pin.validate_locator().map_err(de::Error::custom)?;
+        Ok(pin)
+    }
+}

@@ -731,16 +731,14 @@ mod tests {
             db.guess_entry(&entry("a.toml", b"\x89PNG")),
             "application/toml"
         );
-        let fifo = dir.path().join("fifo");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let fe = xx_core::fs::stat_entry(&fifo).unwrap();
-        assert_eq!(db.guess_entry(&fe), "inode/fifo");
+        #[cfg(unix)]
+        {
+            let fifo = dir.path().join("fifo");
+            let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+            assert!(made.unwrap().success());
+            let fe = xx_core::fs::stat_entry(&fifo).unwrap();
+            assert_eq!(db.guess_entry(&fe), "inode/fifo");
+        }
         let mut e = entry("pic2", b"\x89PNG....");
         db.annotate(&mut e);
         assert_eq!(e.kind, xx_core::EntryKind::Image);

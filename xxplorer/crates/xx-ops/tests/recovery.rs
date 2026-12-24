@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};

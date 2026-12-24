@@ -79,7 +79,6 @@ fn stream(
     opts: &ListOptions,
     mut on_batch: impl FnMut(Vec<Entry>) -> bool,
 ) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
     let mut batch = Vec::with_capacity(FIRST_BATCH);
     let mut limit = FIRST_BATCH;
     let mut names = HashSet::new();
@@ -91,7 +90,8 @@ fn stream(
             Err(_) => break,
         };
         let hidden_file = read_hidden_file_for(folder, opts);
-        let dir_dev = std::fs::metadata(folder).ok().map(|m| m.dev());
+        #[cfg(unix)]
+        let dir_dev = device(folder);
         for item in items {
             let Ok(item) = item else { continue };
             let name = item.file_name();
@@ -110,7 +110,12 @@ fn stream(
             if hidden && !opts.show_hidden {
                 continue;
             }
-            let Some(mut entry) = stat_entry_in(&item.path(), dir_dev) else {
+            #[cfg(unix)]
+            let entry = stat_entry_in(&item.path(), dir_dev);
+            // Windows gave these with the name; asking again would open every item.
+            #[cfg(windows)]
+            let entry = item.metadata().ok().map(|m| entry_of(item.path(), &m));
+            let Some(mut entry) = entry else {
                 continue;
             };
             hidden |= entry.hidden;
@@ -136,13 +141,42 @@ fn stream(
 
 /// Stat one path into an `Entry`, following symlinks for kind and size (Dolphin shows a link to
 /// a folder as a folder); a dangling link is still listed, as a file.
+#[cfg(unix)]
 pub fn stat_entry(path: &Path) -> Option<Entry> {
+    stat_entry_in(path, path.parent().and_then(device))
+}
+
+/// The device (`st_dev`) the item at `path` is on.
+#[cfg(unix)]
+fn device(path: &Path) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
-    let parent = path
-        .parent()
-        .and_then(|p| std::fs::metadata(p).ok())
-        .map(|m| m.dev());
-    stat_entry_in(path, parent)
+    std::fs::metadata(path).ok().map(|m| m.dev())
+}
+
+/// Stat one path into an `Entry`. Links are not followed (see [`entry_of`]).
+#[cfg(windows)]
+pub fn stat_entry(path: &Path) -> Option<Entry> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some(entry_of(path.to_path_buf(), &meta))
+}
+
+/// An item as Windows lists it. A link says itself whether it is one to a folder; where it leads
+/// isn't looked at, because that may be another computer, which would be sent the user's sign-in
+/// (WIN-P06). So its size and dates are the link's own.
+#[cfg(windows)]
+fn entry_of(path: PathBuf, meta: &std::fs::Metadata) -> Entry {
+    use std::os::windows::fs::MetadataExt;
+    const DIRECTORY: u32 = 0x10;
+    let is_dir = meta.file_attributes() & DIRECTORY != 0;
+    let mut e = Entry::new(path, is_dir, meta.len(), meta.modified().ok());
+    // Only what kind of item it is: Windows has no permission bits.
+    e.mode = if is_dir { 0o040_000 } else { 0o100_000 };
+    e.created = meta.created().ok();
+    e.accessed = meta.accessed().ok();
+    e.is_symlink = meta.file_type().is_symlink();
+    e.online_only = crate::cloud::is_online_only(&e.path, meta);
+    e.hidden = platform_hidden(&e.path, meta) || e.display_name.starts_with('.');
+    e
 }
 
 /// What a listing shows once the watcher has named `path`: the item there now, or `None` if it's
@@ -164,6 +198,7 @@ pub fn stat_changed(path: PathBuf) -> Vec<(PathBuf, Option<Entry>)> {
 /// [`stat_entry`] for an item of a folder whose device (`st_dev`) is `parent_dev`, which marks
 /// mount points without a stat of the parent per item. Dotfiles are marked hidden; names in
 /// `.hidden` are marked by the caller, who has read it.
+#[cfg(unix)]
 fn stat_entry_in(path: &Path, parent_dev: Option<u64>) -> Option<Entry> {
     use std::os::unix::fs::MetadataExt;
     let lmeta = std::fs::symlink_metadata(path).ok()?;
@@ -230,6 +265,13 @@ fn stat_entry_in(path: &Path, parent_dev: Option<u64>) -> Option<Entry> {
 #[cfg(target_os = "linux")]
 pub fn platform_hidden(_: &Path, _: &std::fs::Metadata) -> bool {
     false
+}
+
+/// Windows' Hidden and System attributes.
+#[cfg(windows)]
+pub fn platform_hidden(_: &Path, meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & (0x2 | 0x4) != 0
 }
 
 #[cfg(target_os = "macos")]
@@ -331,10 +373,9 @@ pub fn count_visible(dir: &Path, opts: &ListOptions) -> Option<u32> {
                 let n = e.file_name();
                 let n = n.to_string_lossy();
                 let hidden = opts.hidden(&n, &listed);
-                #[cfg(target_os = "macos")]
-                let hidden = hidden
-                    || std::fs::symlink_metadata(e.path())
-                        .is_ok_and(|meta| platform_hidden(&e.path(), &meta));
+                #[cfg(not(target_os = "linux"))]
+                let hidden =
+                    hidden || (e.metadata()).is_ok_and(|meta| platform_hidden(&e.path(), &meta));
                 if !hidden {
                     return true;
                 }
@@ -375,6 +416,11 @@ pub fn on_network_mount(path: &Path) -> bool {
 #[cfg(target_os = "macos")]
 pub fn on_network_mount(path: &Path) -> bool {
     rustix::fs::statfs(path).is_ok_and(|stat| stat.f_flags & libc::MNT_LOCAL as u32 == 0)
+}
+
+#[cfg(windows)]
+pub fn on_network_mount(path: &Path) -> bool {
+    xx_winapi::volumes::is_remote(path)
 }
 
 #[cfg(target_os = "macos")]
@@ -455,6 +501,10 @@ fn read_hidden_file(dir: &Path) -> HashSet<String> {
 /// (available, total) bytes on the filesystem holding `path`. On a Mac what is available
 /// includes the space macOS would free for something the user asks for, as Finder's does.
 pub fn free_space(path: &Path) -> io::Result<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        xx_winapi::volumes::free_space(path)
+    }
     #[cfg(target_os = "linux")]
     {
         let st = rustix::fs::statvfs(path)?;
@@ -687,6 +737,7 @@ mod tests {
         assert_eq!(calls, 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn dangling_symlink_is_listed() {
         let dir = tempfile::tempdir().unwrap();
@@ -694,6 +745,52 @@ mod tests {
         let v = list_dir(dir.path(), &ListOptions::default()).unwrap();
         assert_eq!(v.len(), 1);
         assert!(!v[0].is_dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hidden_and_system_items_and_links_are_known_from_the_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["seen", "hidden", "system"] {
+            fs::write(dir.path().join(name), b"xyz").unwrap();
+        }
+        fs::create_dir(dir.path().join("folder")).unwrap();
+        let mark = |flag: &str, name: &str| {
+            let mut attrib = std::process::Command::new("attrib");
+            assert!(
+                (attrib.arg(flag).arg(dir.path().join(name)))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        mark("+h", "hidden");
+        mark("+s", "system");
+        // A junction needs no rights of its own, and this one leads nowhere.
+        let link = dir.path().join("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/j"])
+            .args([&link, &dir.path().join("gone")])
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let names = |opts: &ListOptions| -> Vec<String> {
+            let entries = list_dir(dir.path(), opts).unwrap();
+            entries.into_iter().map(|e| e.display_name).collect()
+        };
+        assert_eq!(names(&ListOptions::default()), ["folder", "link", "seen"]);
+        assert_eq!(count_visible(dir.path(), &ListOptions::default()), Some(3));
+        assert_eq!(
+            names(&showing()),
+            ["folder", "link", "hidden", "seen", "system"]
+        );
+        let found = stat_entry(&link).unwrap();
+        assert!(found.is_dir && found.is_symlink);
+        let file = stat_entry(&dir.path().join("seen")).unwrap();
+        assert!(file.is_regular_file() && file.size == 3 && !file.hidden);
+        assert!(file.readable_by(&crate::entry::Identity::current()));
+        let (free, total) = free_space(dir.path()).unwrap();
+        assert!(free > 0 && free <= total);
     }
 
     #[test]
@@ -725,6 +822,7 @@ mod tests {
         assert_eq!(names(&merged), names(&sorted));
     }
 
+    #[cfg(unix)]
     #[test]
     fn stat_records_mode_and_links() {
         let dir = tempfile::tempdir().unwrap();
@@ -794,7 +892,7 @@ mod tests {
 
     #[test]
     fn free_space_of_tmp() {
-        let (avail, total) = free_space(Path::new("/tmp")).unwrap();
+        let (avail, total) = free_space(&std::env::temp_dir()).unwrap();
         assert!(total > 0 && avail <= total);
     }
 

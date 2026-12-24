@@ -94,7 +94,6 @@ pub fn save<R: Read + Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
     use std::sync::atomic::Ordering;
 
     const SIZE: usize = (40 << 20) + 512;
@@ -121,8 +120,13 @@ mod tests {
         let report = save(io::Cursor::new(longer), SIZE as u64, file, 512, &go, &quiet).unwrap();
         assert_eq!(report.written, SIZE as u64);
         assert!(std::fs::read(&path).unwrap() == drive());
-        let taken = std::fs::metadata(&path).unwrap().blocks() * 512;
-        assert!(taken < 24 << 20, "{taken} bytes on disk");
+        // Windows keeps holes only in files marked sparse, which this one isn't yet.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let taken = std::fs::metadata(&path).unwrap().blocks() * 512;
+            assert!(taken < 24 << 20, "{taken} bytes on disk");
+        }
     }
 
     #[test]

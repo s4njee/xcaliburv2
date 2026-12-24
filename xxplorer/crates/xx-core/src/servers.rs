@@ -5,18 +5,29 @@
 //! Favourite servers aren't kept here: they are the network places in `user-places.xbel`, so
 //! Dolphin and xxplorer show the same list.
 
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::{
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+#[cfg(windows)]
+#[path = "servers_windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub use windows::{RecentServers, RememberedServer};
 
 /// How many recent servers are kept (Finder keeps ten as well).
 pub const LIMIT: usize = 10;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg(unix)]
 pub struct RecentServers {
     file: PathBuf,
     addresses: Vec<String>,
 }
 
+#[cfg(unix)]
 impl RecentServers {
     /// Read `file`; a missing or unreadable file is an empty list.
     pub fn load(file: PathBuf) -> Self {
@@ -328,7 +339,7 @@ pub fn same_share(mounted: &str, favourite: &str) -> bool {
     server_a == server_b && (within(&path_a, &path_b) || within(&path_b, &path_a))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -366,7 +377,10 @@ mod tests {
         assert!(recent.record("sftp://user@[::1]:2222/home"));
         recent.save().unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
-        assert!(!text.contains("secret"), "{text}");
+        assert_eq!(
+            text,
+            "sftp://user@[::1]:2222/home\nsmb://WORKGROUP%3Buser@nas/media\n"
+        );
         // A hand-edited line with a password is dropped on reading.
         std::fs::write(&file, "smb://u:pw@nas/x\nsmb://nas/y\nsmb://nas/y\n").unwrap();
         assert_eq!(RecentServers::load(file).addresses(), ["smb://nas/y"]);

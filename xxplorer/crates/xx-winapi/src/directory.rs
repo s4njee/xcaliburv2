@@ -1,0 +1,873 @@
+//! Single-component Windows opens rooted at a live directory handle (WIN-O01/D13).
+//!
+//! A retained handle identifies a directory object, not its current pathname. Opening a
+//! child after a rename stays with the retained object. This does not freeze the directory's
+//! name or authorize traversal through an ancestor of the drive/share/volume root.
+
+pub mod attributes;
+pub mod copy;
+pub mod delete;
+pub mod disk_usage;
+mod enumeration;
+pub mod links;
+pub mod rename;
+pub mod transfer;
+pub mod trash;
+
+use crate::errors::retry_lock;
+use crate::file_identity::{
+    FileId, FileSystem, MetadataHandle, Reliability, Stamp, VolumeGuid, valid_component,
+    validate_path,
+};
+pub use crate::restart_manager::LockHolder;
+use std::ffi::OsStr;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Component, Path, PathBuf};
+use std::ptr;
+use windows_sys::Wdk::{
+    Foundation::OBJECT_ATTRIBUTES,
+    Storage::FileSystem::{
+        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
+        FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
+        FileFsDeviceInformation, FileRenameInformation, NTCREATEFILE_CREATE_DISPOSITION,
+        NtCreateFile, NtQueryVolumeInformationFile, NtSetInformationFile,
+    },
+    System::SystemServices::{
+        FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE, FILE_REMOVABLE_MEDIA,
+    },
+};
+use windows_sys::Win32::{
+    Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_FUNCTION,
+        ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, GENERIC_READ,
+        GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, OBJ_DONT_REPARSE,
+        RtlNtStatusToDosError, STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
+    },
+    Storage::FileSystem::{
+        DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+        FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES,
+        FileBasicInfo, ReOpenFile, SYNCHRONIZE, SetFileInformationByHandle,
+    },
+    System::{IO::IO_STATUS_BLOCK, WindowsProgramming::FILE_CREATED},
+};
+
+const SHARE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+const ENTRY_ACCESS: u32 = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+const DIRECTORY_ACCESS: u32 = ENTRY_ACCESS | FILE_TRAVERSE;
+const STAGE_ATTRIBUTES: u32 = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+
+struct RelativeOpen {
+    access: u32,
+    share: u32,
+    options: u32,
+    disposition: NTCREATEFILE_CREATE_DISPOSITION,
+    attributes: u32,
+    object_attributes: u32,
+    retry_locks: bool,
+}
+
+#[derive(Debug)]
+pub struct Directory(MetadataHandle);
+
+/// An acknowledged Windows flush is not a promise about the device's own power-loss behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlushStatus {
+    Acknowledged,
+    Unconfirmed(FlushLimit),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlushLimit {
+    Remote,
+    FatOrExfat,
+    Removable,
+    UnknownVolume,
+    Unsupported(i32),
+    AccessDenied,
+}
+
+/// A newly created staging file. Flush the same data handle before closing it, rather than
+/// opening an existing file for write access just to flush it. That open can itself alter NTFS
+/// change time, which the publication and journal must continue to check exactly.
+pub struct StagedWriter<'a> {
+    parent: &'a Directory,
+    name: &'a OsStr,
+    writer: MetadataHandle,
+}
+
+impl Write for StagedWriter<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.writer.0.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.0.flush()
+    }
+}
+
+#[derive(Debug)]
+pub struct FinishedFile {
+    stamp: Stamp,
+    flush_status: FlushStatus,
+}
+
+impl FinishedFile {
+    pub fn stamp(&self) -> Stamp {
+        self.stamp
+    }
+
+    pub fn flush_status(&self) -> FlushStatus {
+        self.flush_status
+    }
+}
+
+impl StagedWriter<'_> {
+    pub fn finish(self) -> io::Result<FinishedFile> {
+        let native_status = flush_result(self.writer.0.sync_all())?;
+        let flush_status = self
+            .parent
+            .flush_limit()?
+            .map_or(native_status, FlushStatus::Unconfirmed);
+        let written = self.writer.stamp()?;
+        // Acquire the checked metadata handle while the writer still prevents delete and new
+        // data writers. Read the final times after the writer closes, when Windows publishes them.
+        let held = self.parent.open_entry(self.name)?;
+        let peer = held.stamp()?;
+        if peer.file_id != written.file_id || peer.volume_guid != written.volume_guid {
+            return Err(io::Error::other(
+                "The staging name no longer binds the file that was flushed",
+            ));
+        }
+        drop(self.writer);
+        let stamp = held.stamp()?;
+        if stamp.file_id != written.file_id
+            || stamp.volume_guid != written.volume_guid
+            || stamp.created != written.created
+            || stamp.len != written.len
+            || stamp.directory
+            || stamp.delete_pending
+            || stamp.is_reparse_point()
+        {
+            return Err(io::Error::other(
+                "The staged file changed while finishing its data flush",
+            ));
+        }
+        Ok(FinishedFile {
+            stamp,
+            flush_status,
+        })
+    }
+}
+
+impl Directory {
+    /// Walk an already absolute verbatim path from its drive, UNC share or volume root.
+    /// Each child directory is acquired from the previous handle without following junctions.
+    pub fn open_verbatim(path: &Path) -> io::Result<Self> {
+        validate_path(path)?;
+        let mut components = path.components();
+        let Some(Component::Prefix(prefix)) = components.next() else {
+            return Err(invalid("Missing verbatim filesystem prefix"));
+        };
+        let mut root = prefix.as_os_str().to_os_string();
+        root.push("\\");
+        let root = OpenOptions::new()
+            .access_mode(DIRECTORY_ACCESS)
+            .share_mode(SHARE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(Path::new(&root))?;
+        let mut dir = Self::from_file(root)?;
+        for component in components {
+            match component {
+                Component::RootDir => (),
+                Component::Normal(name) => dir = dir.open_dir(name)?,
+                _ => return Err(invalid("Expected a literal Windows path component")),
+            }
+        }
+        Ok(dir)
+    }
+
+    fn from_file(file: File) -> io::Result<Self> {
+        let dir = Self(MetadataHandle(file));
+        dir.check_directory()?;
+        Ok(dir)
+    }
+
+    fn check_directory(&self) -> io::Result<()> {
+        let attributes = self.0.attributes()?;
+        refuse_reparse(attributes)?;
+        if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "Expected a Windows directory",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn volume_path(&self) -> io::Result<PathBuf> {
+        self.0.volume_path()
+    }
+
+    pub fn stamp(&self) -> io::Result<Stamp> {
+        self.0.stamp()
+    }
+
+    /// Open a child directory by a single name. Does not reopen this directory by path.
+    pub fn open_dir(&self, name: &OsStr) -> io::Result<Self> {
+        Self::from_file(self.relative(
+            name,
+            DIRECTORY_ACCESS,
+            SHARE,
+            FILE_DIRECTORY_FILE,
+            FILE_OPEN,
+            0,
+        )?)
+    }
+
+    /// Open a child for metadata only, refusing a final reparse point as well.
+    pub fn open_entry(&self, name: &OsStr) -> io::Result<MetadataHandle> {
+        let entry = MetadataHandle(self.relative(name, ENTRY_ACCESS, SHARE, 0, FILE_OPEN, 0)?);
+        refuse_reparse(entry.attributes()?)?;
+        Ok(entry)
+    }
+
+    /// Best-effort diagnostics for the inspected local file, never authority to mutate it.
+    /// The original operation error must remain visible if Restart Manager returns no names.
+    pub fn lock_holders(&self, name: &OsStr, expected: Stamp) -> io::Result<Vec<LockHolder>> {
+        if expected.directory {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Lock lookup requires a local file",
+            ));
+        }
+        let entry = self.open_entry(name)?;
+        let check = |handle: &MetadataHandle| -> io::Result<()> {
+            expected
+                .require_unchanged(handle.stamp()?)
+                .map_err(io::Error::other)
+        };
+        check(&entry)?;
+        let path = entry.diagnostic_drive_path()?;
+        let holders = crate::restart_manager::lock_holders(&path)?;
+        check(&self.open_entry(name)?)?;
+        // A parent's binding can move while the API resolves its path. Confirm the
+        // inspected object still has that drive path, even though its handle stayed live.
+        if path != entry.diagnostic_drive_path()? {
+            return Err(io::Error::other("File moved during lock lookup"));
+        }
+        Ok(holders)
+    }
+
+    /// Create a new hidden staging directory. Neither an existing directory nor a reparse
+    /// point is adopted. A failure after a successful create can leave an empty stage for
+    /// inspection; this method does not remove a name on failure.
+    pub fn create_stage(&self, name: &str) -> io::Result<Self> {
+        validate_stage_name(name)?;
+        let stage = Self::from_file(self.relative(
+            OsStr::new(name),
+            DIRECTORY_ACCESS | FILE_WRITE_ATTRIBUTES,
+            SHARE,
+            FILE_DIRECTORY_FILE,
+            FILE_CREATE,
+            STAGE_ATTRIBUTES,
+        )?)?;
+        stage.confirm_stage_attributes()?;
+        Ok(stage)
+    }
+
+    /// Exclusively create a new, visible directory. The returned handle is the claim.
+    /// No existing entry is adopted, and this does not authorize replacing anything by name.
+    pub fn claim_folder(&self, name: &OsStr) -> io::Result<Self> {
+        self.publication_volume()?;
+        Self::from_file(self.relative(
+            name,
+            DIRECTORY_ACCESS,
+            SHARE,
+            FILE_DIRECTORY_FILE,
+            FILE_CREATE,
+            0,
+        )?)
+    }
+
+    /// Move a checked file or directory into `self`, never replacing an existing entry.
+    /// Both parents must be retained handles on the same supported local volume.
+    pub fn publish_from(
+        &self,
+        from: &Self,
+        source_name: &OsStr,
+        expected: Stamp,
+        target_name: &OsStr,
+    ) -> io::Result<()> {
+        self.publish_retaining(from, source_name, expected, target_name, 0)?;
+        Ok(())
+    }
+
+    // Return the same source handle after it was published. Copy can use it to repair metadata
+    // changed by the native rename without reopening the destination name.
+    fn publish_retaining(
+        &self,
+        from: &Self,
+        source_name: &OsStr,
+        expected: Stamp,
+        target_name: &OsStr,
+        extra_access: u32,
+    ) -> io::Result<MetadataHandle> {
+        let rename = RenameRequest::new(self.0.0.as_raw_handle(), target_name)?;
+        self.require_same_publication_volume(from)?;
+        // Until this handle closes, other opens cannot acquire data-write or delete access to
+        // the source. The handle that passed the comparison is the rename source.
+        let source = MetadataHandle(from.relative(
+            source_name,
+            ENTRY_ACCESS | DELETE | extra_access,
+            FILE_SHARE_READ,
+            0,
+            FILE_OPEN,
+            0,
+        )?);
+        expected
+            .require_unchanged(source.stamp()?)
+            .map_err(io::Error::other)?;
+        self.rename_checked_handle(&source, &rename)?;
+        Ok(source)
+    }
+
+    fn rename_checked_handle(
+        &self,
+        source: &MetadataHandle,
+        rename: &RenameRequest,
+    ) -> io::Result<()> {
+        self.check_directory()?;
+        let mut io_status = IO_STATUS_BLOCK::default();
+        // SAFETY: both synchronous handles remain live. The aligned `rename` buffer matches
+        // FILE_RENAME_INFORMATION's layout and contains the full counted name. The kernel
+        // receives a writable status block. The request's replace flag is always zero.
+        let status = unsafe {
+            NtSetInformationFile(
+                source.0.as_raw_handle(),
+                &mut io_status,
+                ptr::from_ref(rename).cast(),
+                size_of::<RenameRequest>() as u32,
+                FileRenameInformation,
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(nt_error(status))
+        }
+    }
+
+    /// Check both held directories before recording an intent that requires native rename.
+    pub fn require_same_publication_volume(&self, other: &Self) -> io::Result<()> {
+        if self.publication_volume()? != other.publication_volume()? {
+            return Err(io::Error::new(
+                io::ErrorKind::CrossesDevices,
+                "Publication requires both directories on the same Windows volume",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Open one exclusively held journal in the caller's dedicated jobs directory. Keep the
+    /// returned handle for both reads and writes. No reparse, aliases, or truncating open.
+    pub fn open_journal(&self, name: &OsStr, create: bool) -> io::Result<File> {
+        self.publication_volume()?;
+        let file = MetadataHandle(self.relative_open(
+            component_wide(name)?,
+            RelativeOpen {
+                access: GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
+                // Read-side clients can open a handle but cannot read the locked range.
+                // Deny write and delete sharing even to clients which ignore journal locks.
+                share: FILE_SHARE_READ,
+                options: FILE_NON_DIRECTORY_FILE,
+                disposition: if create { FILE_CREATE } else { FILE_OPEN },
+                attributes: 0,
+                object_attributes: OBJ_DONT_REPARSE,
+                retry_locks: false,
+            },
+        )?);
+        refuse_reparse(file.attributes()?)?;
+        file.require_single_file_link()?;
+        crate::journal_lock::try_lock(&file.0)?;
+        Ok(file.0)
+    }
+
+    /// Exclusively create a staging file. `finish` flushes the writer before closing it.
+    pub fn create_staged_file<'a>(&'a self, name: &'a OsStr) -> io::Result<StagedWriter<'a>> {
+        let writer = MetadataHandle(self.relative(
+            name,
+            GENERIC_WRITE | ENTRY_ACCESS,
+            FILE_SHARE_READ,
+            FILE_NON_DIRECTORY_FILE,
+            FILE_CREATE,
+            0,
+        )?);
+        refuse_reparse(writer.attributes()?)?;
+        Ok(StagedWriter {
+            parent: self,
+            name,
+            writer,
+        })
+    }
+
+    /// Request a namespace flush on the same directory object without reopening its path.
+    /// Missing support or rights downgrades the assurance. Device I/O errors are propagated.
+    pub fn flush_namespace(&self) -> io::Result<FlushStatus> {
+        if let Some(limit) = self.flush_limit()? {
+            return Ok(FlushStatus::Unconfirmed(limit));
+        }
+        let before = self.stamp()?;
+        // SAFETY: the held directory remains live. ReOpenFile returns a new owned handle to
+        // the same file object, with explicit directory and no-follow flags and no create mode.
+        let raw = unsafe {
+            ReOpenFile(
+                self.0.0.as_raw_handle(),
+                GENERIC_WRITE | DIRECTORY_ACCESS,
+                SHARE,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            )
+        };
+        if raw == INVALID_HANDLE_VALUE {
+            return flush_result(Err(io::Error::last_os_error()));
+        }
+        if raw.is_null() {
+            return Err(io::Error::other(
+                "Windows returned no directory flush handle",
+            ));
+        }
+        // SAFETY: the successful ReOpenFile call returned a valid newly owned handle.
+        let reopened = Self::from_file(File::from(unsafe { OwnedHandle::from_raw_handle(raw) }))?;
+        let after = reopened.stamp()?;
+        if before.reliability != Reliability::Strong
+            || after.reliability != Reliability::Strong
+            || before.volume_guid != after.volume_guid
+            || before.file_id != after.file_id
+            || before.created != after.created
+            || before.delete_pending
+            || after.delete_pending
+            || before.is_reparse_point()
+            || after.is_reparse_point()
+        {
+            return Err(io::Error::other(
+                "Could not recheck the Windows directory flush handle",
+            ));
+        }
+        flush_result(reopened.0.0.sync_all())
+    }
+
+    fn flush_limit(&self) -> io::Result<Option<FlushLimit>> {
+        let characteristics = self.device_characteristics()?;
+        if characteristics & FILE_REMOTE_DEVICE != 0 {
+            return Ok(Some(FlushLimit::Remote));
+        }
+        Ok(match self.0.file_system()? {
+            FileSystem::Fat | FileSystem::Exfat => Some(FlushLimit::FatOrExfat),
+            FileSystem::Other => Some(FlushLimit::UnknownVolume),
+            FileSystem::Ntfs | FileSystem::Refs if characteristics & FILE_REMOVABLE_MEDIA != 0 => {
+                Some(FlushLimit::Removable)
+            }
+            FileSystem::Ntfs | FileSystem::Refs => None,
+        })
+    }
+
+    fn publication_volume(&self) -> io::Result<(VolumeGuid, u64)> {
+        if self.device_characteristics()? & FILE_REMOTE_DEVICE != 0 {
+            return Err(unsupported(
+                "No-replace publication is not verified on remote filesystems (including SMB)",
+            ));
+        }
+        match self.0.file_system()? {
+            FileSystem::Ntfs | FileSystem::Refs => (),
+            FileSystem::Fat | FileSystem::Exfat => {
+                return Err(unsupported(
+                    "FAT and exFAT cannot provide the required publication identity",
+                ));
+            }
+            FileSystem::Other => {
+                return Err(unsupported(
+                    "This Windows filesystem is not supported for no-replace publication",
+                ));
+            }
+        }
+        let stamp = self.stamp()?;
+        if let (Some(guid), FileId::Full { serial, .. }, Reliability::Strong) =
+            (stamp.volume_guid, stamp.file_id, stamp.reliability)
+            && !stamp.delete_pending
+            && !stamp.is_reparse_point()
+            && stamp.directory
+        {
+            return Ok((guid, serial));
+        }
+        Err(unsupported(
+            "This directory has no stable local publication identity",
+        ))
+    }
+
+    fn device_characteristics(&self) -> io::Result<u32> {
+        self.check_directory()?;
+        let mut device = FILE_FS_DEVICE_INFORMATION::default();
+        let mut io_status = IO_STATUS_BLOCK::default();
+        // SAFETY: the synchronous directory handle lives through the call, both output
+        // buffers are writable, and `device` matches FileFsDeviceInformation's layout.
+        let status = unsafe {
+            NtQueryVolumeInformationFile(
+                self.0.0.as_raw_handle(),
+                &mut io_status,
+                ptr::from_mut(&mut device).cast(),
+                size_of::<FILE_FS_DEVICE_INFORMATION>() as u32,
+                FileFsDeviceInformation,
+            )
+        };
+        if status == 0 {
+            Ok(device.Characteristics)
+        } else {
+            Err(nt_error(status))
+        }
+    }
+
+    fn confirm_stage_attributes(&self) -> io::Result<()> {
+        let current = self.0.attributes()?;
+        refuse_reparse(current)?;
+        if current & STAGE_ATTRIBUTES == STAGE_ATTRIBUTES {
+            return Ok(());
+        }
+        // NTFS may omit NOT_CONTENT_INDEXED on create. Set it on the newly created
+        // handle rather than reopening a name, and leave its timestamps alone.
+        let basic = FILE_BASIC_INFO {
+            FileAttributes: (current & !FILE_ATTRIBUTE_NORMAL) | STAGE_ATTRIBUTES,
+            ..Default::default()
+        };
+        // SAFETY: this live handle was created with FILE_WRITE_ATTRIBUTES and `basic`
+        // supplies a correctly sized input buffer for FileBasicInfo for the duration of the call.
+        if unsafe {
+            SetFileInformationByHandle(
+                self.0.0.as_raw_handle(),
+                FileBasicInfo,
+                ptr::from_ref(&basic).cast(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let updated = self.0.attributes()?;
+        refuse_reparse(updated)?;
+        if updated & STAGE_ATTRIBUTES != STAGE_ATTRIBUTES {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Staging directory was created but the volume did not confirm its hidden and not-indexed attributes",
+            ));
+        }
+        Ok(())
+    }
+
+    fn relative(
+        &self,
+        name: &OsStr,
+        access: u32,
+        share: u32,
+        options: u32,
+        disposition: NTCREATEFILE_CREATE_DISPOSITION,
+        attributes: u32,
+    ) -> io::Result<File> {
+        self.relative_wide(
+            component_wide(name)?,
+            access,
+            share,
+            options,
+            disposition,
+            attributes,
+        )
+    }
+
+    // Only call with one previously checked component, optionally followed by a validated
+    // stream suffix from the kernel's enumeration. Never pass a path or arbitrary user ADS.
+    fn relative_wide(
+        &self,
+        wide: Vec<u16>,
+        access: u32,
+        share: u32,
+        options: u32,
+        disposition: NTCREATEFILE_CREATE_DISPOSITION,
+        attributes: u32,
+    ) -> io::Result<File> {
+        self.relative_open(
+            wide,
+            RelativeOpen {
+                access,
+                share,
+                options,
+                disposition,
+                attributes,
+                object_attributes: OBJ_DONT_REPARSE,
+                retry_locks: share != 0,
+            },
+        )
+    }
+
+    // The default refuses any reparsing. The delete module can open an opaque final leaf
+    // by omitting OBJ_DONT_REPARSE, but only with a validated name containing no separator.
+    // FILE_OPEN_REPARSE_POINT remains mandatory for every call.
+    fn relative_open(&self, wide: Vec<u16>, request: RelativeOpen) -> io::Result<File> {
+        self.relative_open_with_security(wide, request, None)
+    }
+
+    fn relative_open_with_security(
+        &self,
+        mut wide: Vec<u16>,
+        request: RelativeOpen,
+        security: Option<&crate::private_directory::PrivateDirectory>,
+    ) -> io::Result<File> {
+        let RelativeOpen {
+            access,
+            share,
+            options,
+            disposition,
+            attributes,
+            object_attributes,
+            retry_locks,
+        } = request;
+        // A different binding elsewhere cannot redirect the retained root handle.
+        self.check_directory()?;
+        let bytes =
+            u16::try_from(wide.len() * 2).map_err(|_| invalid("Windows filename is too long"))?;
+        let unicode = UNICODE_STRING {
+            Length: bytes,
+            MaximumLength: bytes,
+            Buffer: wide.as_mut_ptr(),
+        };
+        let object = OBJECT_ATTRIBUTES {
+            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: self.0.0.as_raw_handle(),
+            ObjectName: &unicode,
+            Attributes: object_attributes,
+            SecurityDescriptor: security
+                .map_or(ptr::null(), |descriptor| descriptor.as_ptr().cast()),
+            SecurityQualityOfService: ptr::null(),
+        };
+        let open = || {
+            let mut handle: HANDLE = ptr::null_mut();
+            let mut status_block = IO_STATUS_BLOCK::default();
+            // SAFETY: the directory owns the live root handle, the name points to a stable counted
+            // UTF-16 buffer, and handle/status_block are writable native output objects. Any optional
+            // security descriptor is kept live by the caller, and no EA buffer is supplied.
+            let status = unsafe {
+                NtCreateFile(
+                    &mut handle,
+                    access,
+                    &object,
+                    &mut status_block,
+                    ptr::null(),
+                    attributes,
+                    share,
+                    disposition,
+                    options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+                    ptr::null(),
+                    0,
+                )
+            };
+            if status < 0 {
+                return Err(nt_error(status));
+            }
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                return Err(io::Error::other("Windows returned no handle for the child"));
+            }
+            // SAFETY: the successful NtCreateFile call produced a new owned handle. Transfer it
+            // immediately so even an unexpected success code can only close our own handle.
+            let file = File::from(unsafe { OwnedHandle::from_raw_handle(handle) });
+            if status != 0
+                || (disposition == FILE_CREATE && status_block.Information != FILE_CREATED as usize)
+            {
+                return Err(io::Error::other(
+                    "Unexpected Windows child open disposition",
+                ));
+            }
+            Ok(file)
+        };
+        // Keep intentional exclusive journal locks fail-fast. Only repeat an existing
+        // object open, never a create, publication, or other mutating operation.
+        if disposition == FILE_OPEN && retry_locks {
+            retry_lock(open)
+        } else {
+            open()
+        }
+    }
+}
+
+fn component_wide(name: &OsStr) -> io::Result<Vec<u16>> {
+    if !valid_component(name) {
+        return Err(invalid("Expected one literal Windows filename"));
+    }
+    Ok(name
+        .encode_wide()
+        .take((u16::MAX as usize / 2) + 1)
+        .collect())
+}
+
+const MAX_NAME_UNITS: usize = 255;
+
+#[repr(C)]
+struct RenameRequest {
+    replace_if_exists: u32,
+    target_directory: HANDLE,
+    name_bytes: u32,
+    // The extra units cover native struct padding and leave a trailing zero even at the limit.
+    name: [u16; MAX_NAME_UNITS + 4],
+}
+
+const _: () = {
+    use std::mem::offset_of;
+    assert!(
+        offset_of!(RenameRequest, replace_if_exists)
+            == offset_of!(FILE_RENAME_INFORMATION, Anonymous)
+    );
+    assert!(
+        offset_of!(RenameRequest, target_directory)
+            == offset_of!(FILE_RENAME_INFORMATION, RootDirectory)
+    );
+    assert!(
+        offset_of!(RenameRequest, name_bytes)
+            == offset_of!(FILE_RENAME_INFORMATION, FileNameLength)
+    );
+    assert!(offset_of!(RenameRequest, name) == offset_of!(FILE_RENAME_INFORMATION, FileName));
+    assert!(
+        size_of::<RenameRequest>() >= size_of::<FILE_RENAME_INFORMATION>() + MAX_NAME_UNITS * 2
+    );
+    assert!(
+        std::mem::align_of::<RenameRequest>() == std::mem::align_of::<FILE_RENAME_INFORMATION>()
+    );
+};
+
+impl RenameRequest {
+    fn new(target_directory: HANDLE, name: &OsStr) -> io::Result<Self> {
+        if !valid_component(name) {
+            return Err(invalid("Expected one literal Windows publication name"));
+        }
+        let mut request = Self {
+            replace_if_exists: 0,
+            target_directory,
+            name_bytes: 0,
+            name: [0; MAX_NAME_UNITS + 4],
+        };
+        for (index, unit) in name.encode_wide().enumerate() {
+            if index >= MAX_NAME_UNITS {
+                return Err(invalid("Windows publication name is too long"));
+            }
+            request.name[index] = unit;
+            request.name_bytes += size_of::<u16>() as u32;
+        }
+        Ok(request)
+    }
+}
+
+/// Check that a saved locator is an absolute local GUID alias without touching the filesystem.
+pub fn validate_volume_locator(path: &Path) -> io::Result<VolumeGuid> {
+    validate_path(path)?;
+    crate::file_identity::guid_from_path(path)
+        .ok_or_else(|| invalid("Expected a volume-GUID directory locator"))
+}
+
+pub fn validate_stage_name(name: &str) -> io::Result<()> {
+    if name.strip_prefix(".xxpart-").is_some_and(|suffix| {
+        !suffix.is_empty()
+            && suffix
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+            && name.len() <= MAX_NAME_UNITS
+    }) {
+        Ok(())
+    } else {
+        Err(invalid("Expected a .xxpart- staging name"))
+    }
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn unsupported(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, message)
+}
+
+fn nt_error(status: NTSTATUS) -> io::Error {
+    if status == STATUS_REPARSE_POINT_ENCOUNTERED {
+        return reparse();
+    }
+    if status >= 0 {
+        return io::Error::other(format!(
+            "Unexpected Windows filesystem status {status:#010x}"
+        ));
+    }
+    // SAFETY: conversion has no pointers or failure-lifetime dependency.
+    io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)
+}
+
+fn flush_result(result: io::Result<()>) -> io::Result<FlushStatus> {
+    let Err(error) = result else {
+        return Ok(FlushStatus::Acknowledged);
+    };
+    match error.raw_os_error().map(|code| code as u32) {
+        Some(
+            ERROR_INVALID_FUNCTION
+            | ERROR_INVALID_HANDLE
+            | ERROR_INVALID_PARAMETER
+            | ERROR_NOT_SUPPORTED
+            | ERROR_CALL_NOT_IMPLEMENTED,
+        ) => Ok(FlushStatus::Unconfirmed(FlushLimit::Unsupported(
+            error.raw_os_error().expect("matched Windows error"),
+        ))),
+        Some(ERROR_ACCESS_DENIED) => Ok(FlushStatus::Unconfirmed(FlushLimit::AccessDenied)),
+        _ => Err(error),
+    }
+}
+
+fn reparse() -> io::Error {
+    unsupported("Refusing a Windows reparse point")
+}
+
+fn refuse_reparse(attributes: u32) -> io::Result<()> {
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        Err(reparse())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod durability_tests {
+    use super::*;
+    use windows_sys::Win32::Foundation::{ERROR_CRC, ERROR_DEVICE_NOT_CONNECTED, ERROR_DISK_FULL};
+
+    #[test]
+    fn only_explicitly_unsupported_or_denied_flushes_are_downgraded() {
+        assert_eq!(flush_result(Ok(())).unwrap(), FlushStatus::Acknowledged);
+        assert_eq!(
+            flush_result(Err(io::Error::from_raw_os_error(
+                ERROR_INVALID_FUNCTION as i32
+            )))
+            .unwrap(),
+            FlushStatus::Unconfirmed(FlushLimit::Unsupported(ERROR_INVALID_FUNCTION as i32))
+        );
+        assert_eq!(
+            flush_result(Err(io::Error::from_raw_os_error(
+                ERROR_ACCESS_DENIED as i32
+            )))
+            .unwrap(),
+            FlushStatus::Unconfirmed(FlushLimit::AccessDenied)
+        );
+        for code in [ERROR_CRC, ERROR_DEVICE_NOT_CONNECTED, ERROR_DISK_FULL] {
+            assert_eq!(
+                flush_result(Err(io::Error::from_raw_os_error(code as i32)))
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(code as i32)
+            );
+        }
+    }
+}

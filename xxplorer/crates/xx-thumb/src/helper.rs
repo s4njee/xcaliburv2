@@ -5,25 +5,30 @@
 //! xxplorer-thumbnailer play PATH      (see `media`)
 //! ```
 //!
-//! It caps its own memory and CPU (children inherit the limits), lowers its priority, then
+//! It caps its own memory and CPU (children inherit the limits; on Windows it can have none), lowers its priority, then
 //! decodes with the built-in decoders or an installed `.thumbnailer` (on Linux
 //! in a `sandbox`), and writes the cache
 //! entry, or a failure entry so the file isn't retried until it changes.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::bail;
 use xx_core::cloud;
 
 use crate::cache::{self, Flavor, Lookup, Source};
 use crate::generate;
+#[cfg(unix)]
 use crate::thumbnailers;
 
 /// Per-helper limits (plan §6.3: "sandboxed with a timeout and a 512 MB rlimit").
 pub const DATA_LIMIT: u64 = 512 * 1024 * 1024;
 pub const CPU_SECONDS: u64 = 20;
+#[cfg(unix)]
 pub const EXTERNAL_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -38,6 +43,18 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_FAILED: i32 = 2;
 pub const EXIT_USAGE: i32 = 64;
 
+/// Limits this process for good. One that Windows can't limit ends here: it is about to decode
+/// somebody else's file.
+#[cfg(windows)]
+pub fn confine() {
+    cloud::never_download();
+    if let Err(error) = xx_winapi::limits::confine(DATA_LIMIT as usize, CPU_SECONDS as u32) {
+        eprintln!("The helper can't be limited: {error}");
+        std::process::exit(EXIT_FAILED);
+    }
+}
+
+#[cfg(unix)]
 pub fn confine() {
     cloud::never_download();
     use rustix::process::{Resource, Rlimit, setpriority_process, setrlimit};
@@ -110,10 +127,17 @@ fn generate_in(
     let thumb = if generate::builtin_supports(mime) {
         generate::Opened::open(path, mime).and_then(|file| sandbox.decode(max, || file.decode(max)))
     } else {
-        external(sandbox, &thumbnailers::load(), mimes, &src, max).map(|image| generate::Thumb {
-            image,
-            original: None,
-        })
+        #[cfg(unix)]
+        {
+            external(sandbox, &thumbnailers::load(), mimes, &src, max).map(|image| {
+                generate::Thumb {
+                    image,
+                    original: None,
+                }
+            })
+        }
+        #[cfg(not(unix))]
+        Err(anyhow::anyhow!("No thumbnailer for this type"))
     };
     match thumb {
         Ok(t) => {
@@ -158,8 +182,10 @@ fn generate_in(
 }
 
 /// Larger than any PNG of a thumbnail's size.
+#[cfg(unix)]
 const EXTERNAL_BYTES: u64 = 64 * 1024 * 1024;
 
+#[cfg(unix)]
 fn external(
     sandbox: Sandbox,
     all: &[thumbnailers::Thumbnailer],
@@ -229,7 +255,7 @@ fn generate_full_in(
     } else {
         decode()?
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     let img = decode()?;
     Ok(cache::store_full(
         full_root,
@@ -353,6 +379,58 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// The helper's own `main` in a process of its own, since it can't take its limits off.
+    #[cfg(windows)]
+    #[test]
+    fn the_confined_helper_makes_pictures() {
+        const DIR: &str = "XX_THUMB_HELPER_DIR";
+        if let Some(dir) = std::env::var_os(DIR) {
+            let dir = Path::new(&dir);
+            let made = |mimes: &str, name: &str| {
+                let (root, file) = (dir.join("thumbnails"), dir.join(name));
+                main(&[root.into(), "large".into(), mimes.into(), file.into()])
+            };
+            assert_eq!(made("image/png", "a b.png"), EXIT_OK);
+            assert_eq!(made("image/svg+xml", "c.svg"), EXIT_OK);
+            assert_eq!(made("image/png", "bad.png"), EXIT_FAILED);
+            assert_eq!(made("video/mp4", "d.mp4"), EXIT_FAILED);
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let picture = d.path().join("a b.png");
+        RgbaImage::from_pixel(3000, 2000, image::Rgba([1, 2, 3, 255]))
+            .save(&picture)
+            .unwrap();
+        std::fs::write(d.path().join("bad.png"), "nope").unwrap();
+        std::fs::write(d.path().join("d.mp4"), "no thumbnailer").unwrap();
+        std::fs::write(
+            d.path().join("c.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><rect width="9" height="9"/></svg>"#,
+        )
+        .unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "helper::tests::the_confined_helper_makes_pictures",
+            ])
+            .arg("--nocapture")
+            .env(DIR, d.path())
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+        let src = Source::of(&picture).unwrap();
+        let root = d.path().join("thumbnails");
+        assert!(matches!(
+            cache::lookup(&root, Flavor::Large, &src),
+            Lookup::Fresh(_)
+        ));
     }
 
     /// Everything the helper makes itself still works with its limits on.

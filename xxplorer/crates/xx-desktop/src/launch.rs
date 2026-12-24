@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::apps::DesktopEntry;
+#[cfg(unix)]
 use xx_core::terminal::TerminalApp;
 
 /// Split an Exec value into arguments. Double-quoted arguments may contain spaces and the
@@ -386,7 +387,7 @@ pub fn open_terminal(dir: &Path, app: TerminalApp, _: Option<String>) -> io::Res
     }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

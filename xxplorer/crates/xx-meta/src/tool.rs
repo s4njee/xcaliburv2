@@ -18,8 +18,9 @@ pub(crate) fn installed(prog: &'static str) -> bool {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     *found.entry(prog).or_insert_with(|| {
+        let file = format!("{prog}{}", std::env::consts::EXE_SUFFIX);
         std::env::var_os("PATH")
-            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(prog).is_file()))
+            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&file).is_file()))
     })
 }
 
@@ -35,6 +36,12 @@ pub(crate) fn run(prog: &'static str, args: &[&OsStr]) -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: no console flashes up.
+        command.creation_flags(0x0800_0000);
+    }
     let mut child = xx_core::cloud::pass_on(&mut command).spawn().ok()?;
     let started = Instant::now();
     loop {

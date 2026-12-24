@@ -9,11 +9,16 @@ publish = false
 [dependencies]
 tempfile.workspace = true
 xx-core.workspace = true
-rustix = { workspace = true, features = ["fs"] }
 quick-xml.workspace = true
 rusqlite.workspace = true
 jiff.workspace = true
 url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+xx-winapi.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
