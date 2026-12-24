@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
+use xc_core::browse::IndexCache;
 use xc_core::job::Limits;
 
 struct Desk {
@@ -52,6 +53,7 @@ fn story(story: impl Fn(&Desk, &mut dyn FnMut(Value) -> Vec<Value>)) {
         let preferences = Preferences {
             worker,
             temporary: desk.dir.join("temporary"),
+            cache: Some(IndexCache::new(desk.dir.join("cache"))),
             limits: Limits {
                 member_bytes: Some(10 << 20),
                 ask: true,
@@ -159,7 +161,10 @@ fn makes_an_archive_and_looks_into_it() {
             "{copy}"
         );
         assert!(!desk.dir.join(copy.trim_start_matches("$/")).exists());
+        assert_eq!(archive["tested"], false);
         done(&act(json!({"do": "test"})));
+        let shown = act(json!({"do": "open", "archive": "$/trip.tar.zst"}));
+        assert_eq!(only(&shown, "archive")["tested"], true);
     });
 }
 

@@ -64,6 +64,17 @@ impl Identity {
             inode: metadata.ino(),
         })
     }
+
+    /// All of it, to be stored.
+    pub fn numbers(&self) -> [u64; 5] {
+        [
+            self.len,
+            self.modified.0 as u64,
+            self.modified.1 as u64,
+            self.device,
+            self.inode,
+        ]
+    }
 }
 
 /// An open archive file, as it was when indexed.

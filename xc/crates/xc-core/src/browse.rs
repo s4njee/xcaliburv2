@@ -39,7 +39,7 @@ mod temp;
 mod tree;
 mod zip;
 
-pub use cache::IndexCache;
+pub use cache::{IndexCache, Testing};
 pub use encoding::{Encoding, NameEncoding, with_name_encoding};
 pub(crate) use encoding::{tar_entry, tar_path};
 pub(crate) use framed::VerificationReader;
@@ -145,6 +145,11 @@ pub struct ArchiveInfo {
     /// The maximum decoded size of a frame in the seek table.
     #[serde(default)]
     pub largest_frame_size: Option<u64>,
+    /// When a test last found the whole archive in order, in seconds since 1970, if the file did
+    /// not change since. It comes from the cache that the archive was opened with, where
+    /// [`IndexCache::testing`] notes it. None for one volume of several.
+    #[serde(default)]
+    pub tested: Option<i64>,
 }
 
 /// The encoding of a ZIP file's names that are not marked UTF-8, guessed
@@ -539,6 +544,8 @@ pub struct ArchiveIndex {
     store: Store,
     facts: Facts,
     cached: bool,
+    /// When a test found the archive in order.
+    tested: Option<i64>,
     password: Option<Arc<crate::archive_secret::Secret>>,
     /// Built on first use.
     tree: OnceLock<tree::Tree>,
@@ -647,6 +654,10 @@ impl ArchiveIndex {
         let canonical = cache.and_then(|_| std::fs::canonicalize(path).ok());
         let key = cache.zip(canonical.as_deref());
         let cached = key.and_then(|(cache, canonical)| cache.load(canonical, &identity));
+        let tested = options.cache.as_ref().and_then(|cache| {
+            let canonical = std::fs::canonicalize(path).ok()?;
+            cache.tested(&canonical, &identity)
+        });
         let mut source: Arc<dyn Source> = Arc::new(FileSource { file, identity });
         if encrypted {
             source = Arc::new(crate::envelope::AgeSource::open(source)?);
@@ -668,6 +679,7 @@ impl ArchiveIndex {
         progress.finish();
         let mut index = Self::assemble(path.to_owned(), format, source, store, facts);
         index.cached = was_cached;
+        index.tested = tested;
         index.nesting = nested::Nesting::outermost(options);
         Ok(index)
     }
@@ -809,6 +821,7 @@ impl ArchiveIndex {
             store,
             facts,
             cached: false,
+            tested: None,
             password: crate::archive_secret::current(),
             tree: OnceLock::new(),
             before: OnceLock::new(),
@@ -986,6 +999,7 @@ impl ArchiveIndex {
                 _ => table.frames(),
             } as u64),
             largest_frame_size: self.frames.as_ref().map(|table| table.largest_frame()),
+            tested: self.tested.filter(|_| !self.facts.multi_volume),
         };
         for record in &self.store.records {
             info.encrypted_entries += u64::from(record.has(flag::ENCRYPTED));
@@ -1734,6 +1748,7 @@ mod tests {
                 store,
                 facts,
                 cached: false,
+                tested: None,
                 password: None,
                 tree: OnceLock::new(),
                 before: OnceLock::new(),

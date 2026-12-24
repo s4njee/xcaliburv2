@@ -15,6 +15,12 @@ These change what existing commands do.
   a YubiKey, a TPM or another device with an age plugin. Archives can also go to `age1NAME1…` recipients
   themselves, with `--classic-ok`, and `--identity` reads a plugin's identity file. See
   [Hardware keys](docs/encryption.md#hardware-keys).
+- **Tested archives.** After `xc test` found a whole archive in order, `xc info` says when, until the file
+  changes. The index cache now deletes what was not used for the longest time when it passes 512 MiB.
+- **One file of a tar.xz or tar.bz2.** `xc cat`, `view`, `browse` and extraction of a selection read a member
+  of a `.tar.bz2`, or of a `.tar.xz` of several blocks, without decoding what is before it.
+- **File names in older encodings.** `--encoding` reads the names of ZIP and tar archives in the encoding
+  given, in every command that shows or extracts them.
 - **JSON for scripts.** `create`, `extract`, `test` and `convert` take `--json` for one document that says
   what was done, and `--jsonl` for a line per entry. `list` has `--jsonl`, `--format '{path}\t{size}'`
   and `-0`. `--error-format=json` writes the error that ends any command as JSON. Every document has a

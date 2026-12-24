@@ -9,7 +9,8 @@ use std::io::IsTerminal;
 use std::path::{Component, Path};
 use xc_core::Result;
 use xc_core::archive::Format;
-use xc_core::browse::{ArchiveIndex, ArchiveInfo, EntryKind, OpenOptions};
+use xc_core::browse::{ArchiveIndex, ArchiveInfo, EntryKind, IndexCache, OpenOptions};
+use xc_core::questions::Timestamp;
 
 const HIGH_EXPANSION: f64 = 100.0;
 
@@ -266,7 +267,10 @@ fn analyse(index: &ArchiveIndex) -> Result<Report> {
 }
 
 pub fn run(archive: &Path, json: bool, display: &progress::Display, no_pager: bool) -> Result<u64> {
-    let options = OpenOptions::new().progress(display.progress().clone());
+    let mut options = OpenOptions::new().progress(display.progress().clone());
+    if let Some(dir) = IndexCache::default_location() {
+        options = options.cache(IndexCache::new(dir));
+    }
     let mut info = analyse(&ArchiveIndex::open_with(archive, &options)?)?;
     info.envelope = Envelope::read(archive)?;
     let tty = std::io::stdout().is_terminal();
@@ -401,6 +405,15 @@ pub fn render(info: &ArchiveInfo) -> String {
             },
             creator.clone(),
         ));
+    }
+    if let Some(date) = info.tested.and_then(|seconds| {
+        let time = Timestamp {
+            seconds,
+            nanoseconds: 0,
+        };
+        crate::listing::date(time, false)
+    }) {
+        lines.push(("Tested", format!("{date} UTC, no errors")));
     }
     if let Some(comment) = &info.comment {
         // Keep the report one line per fact: indent a comment's later lines.

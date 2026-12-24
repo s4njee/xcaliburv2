@@ -336,7 +336,18 @@ fn info_keys_and_settings_match_their_schemas() {
     }
     for name in archives {
         json(root, &["create", name, "tree"]);
-        whole("info", &["info", name, "--json"]);
+        assert!(whole("info", &["info", name, "--json"])["tested"].is_null());
+        // One member is not the archive.
+        run(root, &["test", name, "tree/*"]);
+        assert!(whole("info", &["info", name, "--json"])["tested"].is_null());
+        assert!(run(root, &["test", name]).status.success());
+        assert!(whole("info", &["info", name, "--json"])["tested"].is_i64());
+        let shown = run(root, &["info", name]).stdout;
+        assert!(
+            String::from_utf8(shown)
+                .unwrap()
+                .contains(" UTC, no errors")
+        );
         let listed = whole("list", &["list", name, "--json"]);
         assert_eq!(listed[0]["entries"].as_array().unwrap().len(), 6);
     }

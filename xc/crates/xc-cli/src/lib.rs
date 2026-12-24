@@ -2028,6 +2028,12 @@ fn run(cli: Cli) -> Result<()> {
         _ => unreachable!("all other commands return from their arm"),
     };
     let (password, _keys) = password;
+    // BRW-5: `xc info` says that the whole archive passed.
+    let testing = match &request {
+        Request::Test(_) => xc_core::browse::IndexCache::default_location()
+            .and_then(|dir| xc_core::browse::IndexCache::new(dir).testing(archive)),
+        _ => None,
+    };
     let outcome = password.access(archive, true, || {
         let mut damage = job::Damage::default();
         stdout::with_stdout(|stdout| {
@@ -2041,6 +2047,9 @@ fn run(cli: Cli) -> Result<()> {
             diagnostics::test_error(&request, archive, error, &damage)
         })
     })?;
+    if let Some(testing) = testing {
+        testing.passed();
+    }
     match outcome {
         job::Outcome::Tested { entries } => {
             report::counted(entries);

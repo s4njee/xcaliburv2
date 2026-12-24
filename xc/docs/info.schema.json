@@ -70,6 +70,7 @@
         "creator",
         "frames",
         "largest_frame_size",
+        "tested",
         "safety",
         "limits",
         "extraction",
@@ -99,6 +100,7 @@
         "creator": {"type": ["string", "null"]},
         "frames": {"type": ["integer", "null"], "minimum": 0},
         "largest_frame_size": {"type": ["integer", "null"], "minimum": 0},
+        "tested": {"type": ["integer", "null"]},
         "safety": {
           "type": "object",
           "additionalProperties": false,
