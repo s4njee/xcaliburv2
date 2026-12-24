@@ -221,7 +221,7 @@ Options:
           tar       none (uncompressed)
           tar.gz    0–9 (default 6)
           tar.bz2   1–9 (default 6)
-          tar.bz3   1–32 MiB blocks (default 16 MiB)
+          tar.bz3   1–511 MiB blocks (default 16 MiB)
           tar.xz    0–9 (default 6)
           tar.zst   0–22 (default 3)
           ZIP       0–9 (default 6)
@@ -2336,7 +2336,7 @@ Options:
 
           gzip      0–9 (default 6)
           bzip2     1–9 (default 6)
-          bzip3     1–32 MiB blocks (default 16 MiB)
+          bzip3     1–511 MiB blocks (default 16 MiB)
           xz        0–9 (default 6)
           zstd      0–22 (default 3)
 

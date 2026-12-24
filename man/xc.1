@@ -506,8 +506,10 @@ Supported ranges are 0\(en9 for gzip, xz, ZIP, and 7z (default 6),
 and 0\(en5 for RAR (default 3).
 Plain tar has no level.
 ZIP level zero stores entries without compression.
-For experimental bzip3 the level is the block size in MiB (1\(en32,
-default 16). Reading bzip3 streams with blocks larger than 32 MiB is unsupported.
+For experimental bzip3 the level is the block size in MiB (1\(en511,
+default 16). A thread needs about seven blocks of memory, also to read them, so the
+largest ones need a higher
+.BR \-\-memory\-limit .
 .TP
 .BR \-o ", " \-\-output =\fIOUTPUT\fP
 Write raw compression or decompression of a single input to

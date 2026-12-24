@@ -16,7 +16,7 @@ pub(crate) mod seekable;
 pub use seekable::ZstdSeekIndex;
 
 const BZIP3_MAGIC: &[u8; 5] = b"BZ3v1";
-pub(crate) const BZIP3_MAX_BLOCK_MIB: u32 = 32;
+pub(crate) const BZIP3_MAX_BLOCK_MIB: u32 = 511;
 const BZIP3_DISABLED: &str = "bzip3 is experimental. Rebuild with --features experimental-bzip3";
 
 #[derive(Clone, Copy, Default)]
@@ -355,9 +355,9 @@ impl Filter {
             Self::Bzip3 => {
                 #[cfg(feature = "experimental-bzip3")]
                 {
-                    Encoding::Blocks(
-                        blocks::Writer::bzip3(output, level.unwrap_or(16)).at_most(threads),
-                    )
+                    let block = level.unwrap_or(16);
+                    bzip3::check_memory((block as usize) << 20)?;
+                    Encoding::Blocks(blocks::Writer::bzip3(output, block).at_most(threads))
                 }
                 #[cfg(not(feature = "experimental-bzip3"))]
                 fail!(ErrorKind::UnsupportedFormat, "{BZIP3_DISABLED}")

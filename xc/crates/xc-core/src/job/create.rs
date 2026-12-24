@@ -270,7 +270,7 @@ impl CreateEncoding {
                 || !(1..=u64::from(crate::codec::BZIP3_MAX_BLOCK_MIB)).contains(&blocks)
             {
                 return Err(Error::invalid_request(
-                    "the bzip3 block size must be a whole number of MiB from 1 to 32",
+                    "the bzip3 block size must be a whole number of MiB from 1 to 511",
                 ));
             }
             if level.is_some_and(|level| u64::from(level) != blocks) {

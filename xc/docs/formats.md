@@ -24,8 +24,10 @@ stdout.
 
 The [experimental bzip3 build](install.md#experimental-bzip3) uses upstream's
 CLI file format, not its one-shot library frame. Each input is one stream.
-For bzip3, `--level` sets the block size in MiB (1–32, default 16). Reads
-reject a stream that declares a block size greater than 32 MiB. Blocks
+For bzip3, `--level` sets the block size in MiB (1–511, default 16). A
+thread needs about seven blocks of memory, so blocks of more than 290 MiB
+need a `--memory-limit` above the default of 2 GiB. Reading needs as much as
+writing, and is refused where the machine, or a configured limit, has less. Blocks
 have individual checksums, but the file format has no footer or block
 count, so it cannot detect truncation exactly at a block boundary.
 
@@ -50,7 +52,7 @@ A GUI asks `Format::support()` for what this build and machine can do, or
 | tar | Yes | Yes | — | — | no | any stream | any stream | mode, modified time, owner, symlinks, hardlinks |
 | tar.gz | Yes | Yes | 0–9 (6) | gzip | yes | any stream | any stream | mode, modified time, owner, symlinks, hardlinks |
 | tar.bz2 | Yes | Yes | 1–9 (6) | bzip2 | yes | any stream | any stream | mode, modified time, owner, symlinks, hardlinks |
-| tar.bz3 (experimental-bzip3) | Yes | Yes | 1–32 (16) MiB blocks | bzip3 | yes | any stream | any stream | mode, modified time, owner, symlinks, hardlinks |
+| tar.bz3 (experimental-bzip3) | Yes | Yes | 1–511 (16) MiB blocks | bzip3 | yes | any stream | any stream | mode, modified time, owner, symlinks, hardlinks |
 | tar.xz | Yes | Yes | 0–9 (6) | xz | yes | any stream | any stream | mode, modified time, owner, symlinks, hardlinks |
 | tar.zst | Yes | Yes | 0–22 (3) | zstd | yes | any stream | any stream | mode, modified time, owner, symlinks, hardlinks |
 | ZIP (libarchive) | Yes | Yes | 0–9 (6) | deflate, store | no | a seekable file | any stream | mode, modified time, symlinks |

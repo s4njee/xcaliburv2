@@ -77,6 +77,8 @@ New elsewhere:
   makes fewer system calls. 46,715 files took 0.83 s instead of 1.39 s on Linux.
 - **Presets.** `--fast`, `--balanced` and `--smallest` choose a level that suits the output's format, in
   `create`, `compress`, `convert`, `recompress` and `append`. `xc help presets` has the measurements.
+- **Larger bzip3 blocks.** `--level` goes up to 511 MiB for bzip3, instead of 32, and xc reads such
+  files. Blocks that don't fit in `--memory-limit` are refused.
 - **Checked downloads.** `xc extract` can check the archive first. `--expect sha256:…` (or `sha512:`, `blake3:`) and
   `--sums SHA256SUMS` refuse an archive with another digest, with status 5. `--sig FILE --by KEY`
   refuses one without a good minisign or xc signature, with the new status 10. Pipes work too, and

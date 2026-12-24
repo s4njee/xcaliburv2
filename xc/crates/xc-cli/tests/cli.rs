@@ -919,7 +919,7 @@ fn bzip3_rejects_bad_blocks_without_publishing_output() {
         assert!(stderr.contains(message), "{stderr}");
         assert_eq!(fs::read(root.join("out")).unwrap(), b"previous output");
     }
-    for level in ["--level=0", "--level=33"] {
+    for level in ["--level=0", "--level=512"] {
         let result = cmd(
             root,
             XC,
@@ -929,6 +929,64 @@ fn bzip3_rejects_bad_blocks_without_publishing_output() {
         assert_eq!(result.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&result.stderr).contains("invalid compression level"));
         assert!(!root.join("bad.bz3").exists());
+    }
+}
+
+#[cfg(feature = "experimental-bzip3")]
+#[test]
+fn bzip3_blocks_stay_within_the_memory_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let text = b"some words that come again and again, with a number between them: ";
+    let mut payload = Vec::new();
+    for n in 0..1_300_000u32 {
+        payload.extend_from_slice(&text[(n % 40) as usize..]);
+        payload.extend_from_slice(n.wrapping_mul(2_654_435_761).to_string().as_bytes());
+    }
+    fs::write(root.join("payload"), &payload).unwrap();
+
+    // The largest block works for whoever allows the memory, and the default doesn't.
+    let huge = |limit: &str| {
+        let args = ["compress", "payload", "huge.bz3", "--level=511", limit];
+        cmd(root, XC, &args, None)
+    };
+    let refused = huge("--memory-limit=2G");
+    assert_eq!(refused.status.code(), Some(6));
+    let message = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(message.contains("raise --memory-limit"), "{message}");
+    assert!(!root.join("huge.bz3").exists());
+    let done = huge("--memory-limit=4G");
+    assert!(done.status.success(), "{done:?}");
+    let read = cmd(root, XC, &["decompress", "huge.bz3", "back"], None);
+    assert!(read.status.success(), "{read:?}");
+    assert!(fs::read(root.join("back")).unwrap() == payload);
+
+    let peak = |arguments: &[&str]| -> u64 {
+        #[expect(clippy::zombie_processes, reason = "wait4 below waits for it")]
+        let child = Command::new(XC)
+            .current_dir(root)
+            .args(arguments)
+            .spawn()
+            .unwrap();
+        let (mut status, mut usage) = (0, unsafe { std::mem::zeroed::<libc::rusage>() });
+        // SAFETY: the child is this test's, and both places to write to are valid.
+        let waited = unsafe { libc::wait4(child.id() as i32, &mut status, 0, &mut usage) };
+        assert_eq!((waited, status), (child.id() as i32, 0), "{arguments:?}");
+        let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
+        usage.ru_maxrss as u64 * unit
+    };
+    for limit in [260, 700] {
+        let option = format!("--memory-limit={limit}M");
+        let used = peak(&[
+            "compress",
+            "payload",
+            "x.bz3",
+            "--level=32",
+            "--overwrite",
+            &option,
+        ]);
+        eprintln!("{} MiB used of {limit}", used >> 20);
+        assert!(used <= limit << 20, "{used} of {limit} MiB");
     }
 }
 

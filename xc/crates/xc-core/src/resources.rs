@@ -165,6 +165,22 @@ fn memory_budget(limits: Resources, machine: &Machine) -> u64 {
         .unwrap_or_else(|| default_budget(machine))
 }
 
+/// The memory that compression may use.
+#[cfg(feature = "experimental-bzip3")]
+pub(crate) fn budget() -> u64 {
+    memory_budget(get(), detect())
+}
+
+/// The memory that reading something may need: the limit if one is set, and all there is if not.
+/// Whoever made it chose, so this isn't as strict as the budget.
+#[cfg(feature = "experimental-bzip3")]
+pub(crate) fn most_memory() -> u64 {
+    get()
+        .memory_limit
+        .or_else(|| detect().memory())
+        .unwrap_or(u64::MAX)
+}
+
 /// Whether `bytes` are within the memory budget.
 pub(crate) fn fits(bytes: u64) -> bool {
     bytes <= memory_budget(get(), detect())
