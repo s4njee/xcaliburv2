@@ -56,3 +56,21 @@ The Linux fixtures compare file contents, directory metadata, inode reuse,
 and conflict status with GNU tar 1.35. Not every interaction with extended
 metadata, extraction filters, or platform permissions is covered. See
 [GNU tar's extraction options](https://www.gnu.org/software/tar/manual/tar.html#extract-options).
+
+## GNU tar's security patches
+
+Distributions patch GNU tar 1.35 against two faults. `xc` and `xct` have neither, and `xct` gives the
+safe result where 1.35 itself doesn't:
+
+- [CVE-2025-45582](https://nvd.nist.gov/vuln/detail/CVE-2025-45582): one archive leaves a symbolic link
+  to a folder outside, and a second archive writes through it. Here the link is refused, and a link that
+  was there already isn't followed out of the destination, also with `--overwrite`,
+  `--keep-directory-symlink` and `--one-top-level`. `xct -P` does follow it, because leaving the
+  destination is what `-P` asks for: use it only with archives you trust.
+- [CVE-2026-5704](https://www.openwall.com/lists/oss-security/2026/04/11/10): a link, device or pipe that
+  claims to have data hides entries in it, which `tar -x` creates and `tar -t` doesn't show. Here such
+  data is skipped in both, for folders and hard links too.
+
+GNU tar 1.35 without patches stays what `xct` is compared with. Where a patch changes only what a
+harmless archive gives, `xct` keeps to 1.35, except for `--no-overwrite-dir` above.
+`tests/tar_cves.rs` in xc-cli has an archive for each case.

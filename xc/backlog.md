@@ -307,7 +307,7 @@ Aim: scripts can swap GNU tar 1.35 for `xct`. Of 167 rows in the [option matrix]
 | XCT-4 | Finish records and metadata. | Both tools read each other's archives with the same structure and metadata. | — | — | partial: block positions in PAX multi-volume sets are left | [plan XCT-4](plan.md#epic-4--xct-as-a-gnu-tar-port) |
 | XCT-5 | Finish incremental, multi-volume and tape modes. | Every matrix row is verified or has a published limit. | — | — | partial: left are harder incremental multi-volume cases, and a real remote tape | [plan XCT-5](plan.md#epic-4--xct-as-a-gnu-tar-port) |
 | XCT-6 | Gate changes against GNU tar. | The suite gates changes, and no supported feature has an unexplained difference. | — | — | partial: the fixtures run in CI. Some warnings and the preview rows are left | [plan XCT-6](plan.md#epic-4--xct-as-a-gnu-tar-port) · [current limits](docs/xct-compatibility.md) |
-| XC-N4 | Decide on GNU tar's security patches. | A written decision, and fixtures for absolute names, `--one-top-level` and folder entries. | P1 | S | new | Ubuntu's tar 1.35 changed these cases (CVE-2025-45582, CVE-2026-5704). The root [plan.md](../plan.md), near line 385, calls the question open, and no xc story covers it. |
+| XC-N4 | Decide on GNU tar's security patches. | A written decision, and fixtures for absolute names, `--one-top-level` and folder entries. | P1 | S | done, 2026-12-24: `xct` gives the safe result for both CVEs and otherwise keeps to plain GNU tar 1.35 ([decision](docs/restore-policies.md#gnu-tars-security-patches)). Neither fault was in xc or xct; `tests/tar_cves.rs` keeps it so | Ubuntu's tar 1.35 changed these cases (CVE-2025-45582, CVE-2026-5704). The root [plan.md](../plan.md) has the decision too. |
 
 ### Contributors and CI
 
@@ -337,7 +337,7 @@ Aim: one definition of "CI passes", and a project outsiders can join.
 | xc's scope next to xxbackup | Suggested: xc does single archives. No dedup store, schedules or retention. |
 | The shape of the streaming layer (LIB-1 and on) | A module in xc-core, as assumed, or a separate crate. See the [open questions](plan-library.md#open-questions). |
 | The default zstd frame size, and how to split big members (LIB-2, LIB-5) | 4 MiB, to be measured. PAX continuations, or numbered segment members. xxbackup owns the second one. |
-| Should `xct` follow the security patches in Ubuntu's tar 1.35? (XC-N4) | Follow them, or match the original 1.35. The root [plan.md](../plan.md) calls it open. |
+| Should `xct` follow the security patches in Ubuntu's tar 1.35? (XC-N4) | Decided on 2026-12-24: the safe result for both faults, and the original 1.35 everywhere else ([why](docs/restore-policies.md#gnu-tars-security-patches)). |
 | Is INT-4 still wanted? | The root [plan.md](../plan.md) (MONO-7) retires the C++ xs, which is the only user. If that stands, drop INT-4. |
 | The crate name on crates.io (PKG-2, SCR-6) | `xc` is probably taken. No name is suggested. |
 | Is +1.4% at level 19 acceptable for seekable tar.zst? (SEEK-1) | The target was 1%. Accept it, or use larger frames at high levels. |
