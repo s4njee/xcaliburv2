@@ -204,8 +204,7 @@ impl Test {
             Test::Kind(Kind::File) => !c.is_dir,
             Test::Kind(Kind::Link) => c.is_symlink,
             Test::Kind(Kind::Class(class)) => {
-                !c.is_dir
-                    && Class::of_file(std::os::unix::ffi::OsStrExt::as_bytes(c.name)) == *class
+                !c.is_dir && Class::of_file(c.name.as_encoded_bytes()) == *class
             }
             Test::Size { min, max } => !c.is_dir && (*min..=*max).contains(&c.size),
             Test::Modified { from, to } => c
@@ -224,9 +223,7 @@ impl Test {
             Test::Below(folder) => c.path != folder && c.path.starts_with(folder),
             Test::Tag(tag) => probe.tags(c.path).iter().any(|have| matching(have) == *tag),
             Test::Content(needle) => !c.is_dir && probe.contains(c.path, needle),
-            Test::Hidden(hidden) => {
-                std::os::unix::ffi::OsStrExt::as_bytes(c.name).starts_with(b".") == *hidden
-            }
+            Test::Hidden(hidden) => c.name.as_encoded_bytes().starts_with(b".") == *hidden,
             Test::Meta(field, part) => probe
                 .meta(c.path, *field)
                 .is_some_and(|value| matching(&value).contains(part.as_str())),
@@ -406,14 +403,14 @@ fn filter(key: &str, value: &str, now: &Zoned) -> anyhow::Result<Test> {
 
 fn folder(value: &str) -> Test {
     let home = || std::env::home_dir().unwrap_or_else(|| "/".into());
-    if value.starts_with('/') {
+    if value.starts_with('/') || std::path::Path::new(value).is_absolute() {
         Test::Below(value.into())
     } else if value == "~" {
         Test::Below(home())
     } else if let Some(rest) = value.strip_prefix("~/") {
         Test::Below(home().join(rest))
     } else {
-        Test::InNamed(matching(value.trim_end_matches('/')))
+        Test::InNamed(matching(value.trim_end_matches(std::path::is_separator)))
     }
 }
 
@@ -820,6 +817,12 @@ mod tests {
         assert!(!hit(&q("-in:/home/u/"), &f));
         assert_eq!(q("x in:/home/u").below(), Some(Path::new("/home/u")));
         assert_eq!(q("-in:/home/u").below(), None);
+        #[cfg(windows)]
+        {
+            let f = file(r"C:\Users\u\a.txt", 1, "2026-12-02T08:00:00Z");
+            assert!(hit(&q(r"in:C:\Users\u"), &f) && hit(&q(r"in:users\"), &f));
+            assert!(!hit(&q(r"in:D:\Users"), &f));
+        }
         let home = std::env::home_dir().unwrap();
         assert_eq!(q("in:~/a").below(), Some(&*home.join("a")));
         assert!(hit(&q("tag:invoice"), &f));

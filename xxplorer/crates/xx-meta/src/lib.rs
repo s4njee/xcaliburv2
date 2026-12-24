@@ -23,7 +23,6 @@ mod tool;
 mod video;
 
 use std::collections::HashMap;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -104,9 +103,9 @@ pub fn read(path: &Path, format: Format) -> Media {
         Format::Office => office::read(path)
             .filter(|media| !media.is_empty())
             .or_else(|| xx_sys::media::indexed(path)),
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         Format::Pdf => pdf(path),
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         Format::Office => office::read(path),
     }
     .unwrap_or_default()
@@ -166,13 +165,53 @@ pub(crate) fn clean(s: Option<impl AsRef<str>>) -> Option<Box<str>> {
     (!t.is_empty()).then(|| t.into())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// One version of a file: which file, when it changed, and its size.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Key {
     dev: u64,
     ino: u64,
     mtime: i64,
     mtime_nsec: i64,
     size: u64,
+}
+
+#[cfg(unix)]
+impl Key {
+    fn new(_: &Path, m: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            mtime: m.mtime(),
+            mtime_nsec: m.mtime_nsec(),
+            size: m.size(),
+        }
+    }
+}
+
+/// By its path: asking Windows for a file's identity means opening it. The creation time tells
+/// a file from another one that took its name.
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Key {
+    path: std::path::PathBuf,
+    created: u64,
+    modified: u64,
+    size: u64,
+}
+
+#[cfg(windows)]
+impl Key {
+    fn new(path: &Path, m: &std::fs::Metadata) -> Self {
+        use std::os::windows::fs::MetadataExt;
+        Self {
+            path: path.to_owned(),
+            created: m.creation_time(),
+            modified: m.last_write_time(),
+            size: m.file_size(),
+        }
+    }
 }
 
 /// Results by file identity and version, shared by every pane.
@@ -195,13 +234,7 @@ impl Cache {
     /// file can't be stat'ed (gone, or no permission).
     pub fn get(&self, path: &Path, format: Format) -> Option<Arc<Media>> {
         let m = std::fs::metadata(path).ok()?;
-        let key = Key {
-            dev: m.dev(),
-            ino: m.ino(),
-            mtime: m.mtime(),
-            mtime_nsec: m.mtime_nsec(),
-            size: m.size(),
-        };
+        let key = Key::new(path, &m);
         if let Some(hit) = self.lock().get(&key) {
             return Some(hit.clone());
         }
