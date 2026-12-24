@@ -137,11 +137,24 @@ passphrases one after the other.
 | Someone with the file reads member names, sizes, times or contents | **Yes.** All of it is inside the encrypted payload, including the tar headers. |
 | Someone changes, truncates, reorders or splices the file | **Detected.** Every 64 KiB chunk is authenticated, and so is the end of the file. xc stops at the first bad chunk. |
 | A future quantum computer recovers the key | **Yes** for post-quantum recipients and passphrases. **No** for X25519 recipients. |
-| Someone learns roughly how big the archive is | **No.** The file is the archive's size plus about 0.03%. Padding is planned (PQ5.2). |
+| Someone learns roughly how big the archive is | **Partly.** Padding leaves four possible sizes between 1 GiB and 2 GiB, and as many in every other doubling. See [Size](#size-pq52). |
 | Someone learns how many recipients there are, and of which kinds | **No.** The header lists one stanza per recipient. `xc info` shows them without a key; it never shows the keys. |
 | Someone proves who made the archive | **No.** Anyone with a recipient's public key can make a valid file for it. Signing an encrypted archive is planned (MF5.3). |
 | Plaintext left on disk by xc | **None** when creating, listing, showing, reading or testing, but for one exception on macOS. Extraction writes what you ask it to. See below. |
 | Malware on the machine while the archive is open | **No.** Encryption can't help once the key is in use. |
+
+### Size (PQ5.2)
+
+The size of an archive can give away what is in it: a known set of files makes a known size. So xc
+pads what it puts inside age to the next power of 2^(1/4). That is 9% larger on average and 19% at
+most, and 4 KiB at least.
+
+- The padding is something every reader skips: zeros after a tar or a tar.xz, an empty member after
+  a tar.gz, and a skippable frame in a tar.zst. `age -d` and the usual tools read the archive.
+- Archives in other formats are not padded, and `--pad` refuses them.
+- `--no-pad` leaves it out, and `encrypt.pad = false` in the configuration does so always.
+- Sizes on either side of a step can still be told apart, and so can one archive that grows from
+  day to day.
 
 ### Plaintext on disk (PQ1.6)
 

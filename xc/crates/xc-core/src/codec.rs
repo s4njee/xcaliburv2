@@ -157,7 +157,7 @@ impl Filter {
         Ok(Box::new(Decoded(self.decoder(Source(reader))?)))
     }
 
-    fn decoder<'a, R: Read + 'a>(self, reader: R) -> Result<Box<dyn Read + 'a>> {
+    pub(crate) fn decoder<'a, R: Read + 'a>(self, reader: R) -> Result<Box<dyn Read + 'a>> {
         Ok(match self {
             Self::None => Box::new(reader),
             Self::Gzip => Box::new(flate2::read::MultiGzDecoder::new(reader)),
@@ -280,7 +280,7 @@ impl Filter {
         overrides: ArchiveCompression,
         payload: impl FnOnce(&mut dyn Write) -> Result<()>,
         finalizing: impl FnOnce(),
-    ) -> Result<()> {
+    ) -> Result<Option<ZstdSeekIndex>> {
         if let Some(bytes) = overrides.dictionary_bytes {
             let mut options = xz2::stream::LzmaOptions::new_preset(level.unwrap_or(6))?;
             options.dict_size(bytes);
@@ -292,14 +292,14 @@ impl Filter {
             payload(&mut writer)?;
             finalizing();
             writer.finish()?.flush()?;
-            return Ok(());
+            return Ok(None);
         }
         if self != Self::Zstd {
             let mut encoder = self.encoder_on(output, level, overrides.threads)?;
             payload(&mut encoder)?;
             finalizing();
             encoder.finish()?.flush()?;
-            return Ok(());
+            return Ok(None);
         }
         let plan = overrides.threads.map(|threads| {
             let machine = crate::resources::detect();
@@ -312,8 +312,7 @@ impl Filter {
                 machine,
             )
         });
-        self.encode_archive_with_plan(output, level, plan, payload, finalizing)?;
-        Ok(())
+        self.encode_archive_with_plan(output, level, plan, payload, finalizing)
     }
 
     /// Whether `level` is valid for this codec ([`Filter::levels`]). Does

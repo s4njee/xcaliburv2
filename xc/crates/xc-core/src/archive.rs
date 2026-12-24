@@ -366,6 +366,25 @@ impl Format {
             sources,
             progress,
         )
+        .map(|_| ())
+    }
+
+    /// [`encode`](Self::encode), which also returns the index of a seekable tar.zst.
+    #[doc(hidden)]
+    pub fn encode_with_index(
+        self,
+        output: &mut dyn Write,
+        level: Option<u32>,
+        sources: &[Source],
+        progress: &Progress,
+    ) -> Result<Option<crate::codec::ZstdSeekIndex>> {
+        self.encode_with(
+            output,
+            level,
+            crate::codec::ArchiveCompression::default(),
+            sources,
+            progress,
+        )
     }
 
     pub(crate) fn encode_with(
@@ -375,15 +394,17 @@ impl Format {
         compression: crate::codec::ArchiveCompression,
         sources: &[Source],
         progress: &Progress,
-    ) -> Result<()> {
+    ) -> Result<Option<crate::codec::ZstdSeekIndex>> {
         match self {
-            Self::Tar(filter) => filter.encode_archive_with(
-                output,
-                level,
-                compression,
-                |writer| tarball::create(writer, sources, Style::Gnu, progress, None, None),
-                || progress.phase(crate::progress::Phase::FinishingCompression),
-            ),
+            Self::Tar(filter) => {
+                return filter.encode_archive_with(
+                    output,
+                    level,
+                    compression,
+                    |writer| tarball::create(writer, sources, Style::Gnu, progress, None, None),
+                    || progress.phase(crate::progress::Phase::FinishingCompression),
+                );
+            }
             #[cfg(feature = "libarchive")]
             Self::Zip => native::create(output, Container::Zip, level, sources, progress),
             #[cfg(feature = "libarchive")]
@@ -399,7 +420,8 @@ impl Format {
             Self::Rar => native::rar_create(output, level, sources, progress),
             #[cfg(not(feature = "rar-create"))]
             Self::Rar => crate::error::fail!(ErrorKind::UnsupportedFormat, "{NO_RAR_CREATE}"),
-        }
+        }?;
+        Ok(None)
     }
 }
 

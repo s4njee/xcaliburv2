@@ -193,13 +193,16 @@ impl CreateMapped {
             None,
             None,
             |output| {
-                request.format.encode_with(
-                    &mut progress.writer(output),
-                    request.level,
-                    request.compression,
-                    &sources,
-                    progress,
-                )
+                request
+                    .format
+                    .encode_with(
+                        &mut progress.writer(output),
+                        request.level,
+                        request.compression,
+                        &sources,
+                        progress,
+                    )
+                    .map(|_| ())
             },
         )?;
         progress.finish();

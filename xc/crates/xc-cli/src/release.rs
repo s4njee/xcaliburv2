@@ -267,8 +267,7 @@ pub(crate) fn write(
     mut manifest_member: Option<tarball::ManifestMembers<'_>>,
 ) -> Result<Option<ZstdSeekIndex>> {
     if stamp.is_none() && manifest_member.is_none() {
-        format.encode(output, level, sources, progress)?;
-        return Ok(None);
+        return format.encode_with_index(output, level, sources, progress);
     }
     let Format::Tar(filter) = format else {
         return Err(Error::invalid_request("this writer requires tar output"));

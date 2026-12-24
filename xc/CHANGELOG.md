@@ -51,6 +51,9 @@ Encryption, still a preview (see [docs/encryption.md](docs/encryption.md)):
 - A private key given to `-r` by mistake was repeated in the error message. It no longer is.
 - Archives are encrypted and decrypted on up to four threads. 2 GB of random data took 1.1 s to encrypt
   instead of 4.8 s, and 1.3 s to test instead of 4.5 s, on an M1 Max. The file format is the same.
+- An archive inside age is padded to one of a few sizes, 9% larger on average and 19% at most, so that
+  the size of the file says little about what is inside. `--no-pad` or `encrypt.pad = false` turns
+  that off ([details](docs/encryption.md#size-pq52)).
 - `NAME.zip.age` makes a ZIP inside age. Any archive that xc reads can also be extracted and tested
   from inside age; before, only tars could.
 - Passwords are locked out of swap where the system allows it, and xc leaves no core file once it

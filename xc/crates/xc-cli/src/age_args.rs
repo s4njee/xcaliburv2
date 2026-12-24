@@ -186,6 +186,14 @@ pub(crate) struct Seal {
     /// Write the age file as text, for mail and paste. For archives up to 16 MiB.
     #[arg(long)]
     armor: bool,
+    /// Pad the archive to one of a few sizes, so that the size of the file says little about what is
+    /// inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst,
+    /// tar.gz and tar.xz, unless the setting encrypt.pad is false.
+    #[arg(long, overrides_with = "no_pad")]
+    pub(crate) pad: bool,
+    /// Do not pad the archive.
+    #[arg(long, overrides_with = "pad")]
+    no_pad: bool,
     /// Do not warn that X25519 recipients are open to a future quantum computer.
     #[arg(long)]
     classic_ok: bool,
@@ -195,6 +203,7 @@ pub(crate) struct Seal {
 pub(crate) struct Sealed {
     pub(crate) to: Sealing,
     pub(crate) armor: bool,
+    pub(crate) pad: bool,
 }
 
 impl Seal {
@@ -204,6 +213,8 @@ impl Seal {
             || !self.recipient_files.is_empty()
             || self.work_factor.is_some()
             || self.armor
+            || self.pad
+            || self.no_pad
             || self.classic_ok
     }
 
@@ -220,6 +231,7 @@ impl Seal {
         Ok(Sealed {
             to: self.to(password, weak_ok, archive, sources)?,
             armor: self.armor,
+            pad: !self.no_pad && (self.pad || crate::config::get().encrypt_pad()),
         })
     }
 

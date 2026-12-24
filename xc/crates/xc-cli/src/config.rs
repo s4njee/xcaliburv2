@@ -165,6 +165,14 @@ const KEYS: &[Key] = &[
         about: "refuse X25519 recipients, which a quantum computer could break",
     },
     Key {
+        name: "encrypt.pad",
+        env: "XC_ENCRYPT_PAD",
+        flag: "--pad, --no-pad",
+        default: "true",
+        check: Check::Bool,
+        about: "pad .age archives to one of a few sizes",
+    },
+    Key {
         name: "encrypt.zip-note",
         env: "XC_ENCRYPT_ZIP_NOTE",
         flag: "--quiet",
@@ -595,6 +603,10 @@ impl Settings {
 
     pub fn encrypt_require_pq(&self) -> bool {
         self.text("encrypt.require-pq") == Some("true")
+    }
+
+    pub fn encrypt_pad(&self) -> bool {
+        self.text("encrypt.pad") != Some("false")
     }
 
     pub fn encrypt_zip_note(&self) -> bool {

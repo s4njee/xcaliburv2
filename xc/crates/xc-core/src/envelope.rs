@@ -10,8 +10,11 @@
 //! The keys that open an archive are scoped to the calling thread ([`with_identities`]), like
 //! archive passwords, and never serialized.
 
+mod padding;
 mod payload;
 
+pub(crate) use padding::zeros;
+pub use padding::{can_pad, pad, padded_size};
 pub use payload::Sealer;
 
 use crate::browse::Source;

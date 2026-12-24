@@ -178,6 +178,8 @@ Options:
   -R, --recipients-file <FILE>  Encrypt to every recipient in FILE, one a line, as age -R reads it
       --work-factor <N>         For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
       --armor                   Write the age file as text, for mail and paste. For archives up to 16 MiB
+      --pad                     Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false
+      --no-pad                  Do not pad the archive
       --classic-ok              Do not warn that X25519 recipients are open to a future quantum computer
   -T, --threads <N>             Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>     Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
@@ -377,6 +379,12 @@ Options:
 
       --armor
           Write the age file as text, for mail and paste. For archives up to 16 MiB
+
+      --pad
+          Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false
+
+      --no-pad
+          Do not pad the archive
 
       --classic-ok
           Do not warn that X25519 recipients are open to a future quantum computer

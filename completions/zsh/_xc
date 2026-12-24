@@ -116,6 +116,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--git[Archive tracked working-tree files, ignoring untracked files]' \
 '--weak-ok[Accept a new passphrase or password that is easy to guess]' \
 '--armor[Write the age file as text, for mail and paste. For archives up to 16 MiB]' \
+'--pad[Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false]' \
+'--no-pad[Do not pad the archive]' \
 '--classic-ok[Do not warn that X25519 recipients are open to a future quantum computer]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -204,6 +206,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--git[Archive tracked working-tree files, ignoring untracked files]' \
 '--weak-ok[Accept a new passphrase or password that is easy to guess]' \
 '--armor[Write the age file as text, for mail and paste. For archives up to 16 MiB]' \
+'--pad[Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false]' \
+'--no-pad[Do not pad the archive]' \
 '--classic-ok[Do not warn that X25519 recipients are open to a future quantum computer]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \

@@ -525,6 +525,83 @@ fn every_format_opens_inside_age() {
     );
 }
 
+/// PQ5.2: archives of about the same size are of the same size, and any tool still reads them.
+#[test]
+fn padding_hides_the_size_and_leaves_the_archive_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    tree(root);
+    fs::create_dir(root.join("more")).unwrap();
+    fs::copy(root.join("src/sub/noise.bin"), root.join("more/noise.bin")).unwrap();
+    ok(root, &["key", "new", "me"]);
+    let size = |name: &str| fs::metadata(root.join(name)).unwrap().len();
+    for format in ["tar", "tar.zst", "tar.gz", "tar.xz"] {
+        let [name, other, bare] = ["a", "b", "c"].map(|name| format!("{name}.{format}.age"));
+        ok(root, &["create", &name, "src", "-r", "me"]);
+        ok(root, &["create", &other, "more", "-r", "me", "--pad"]);
+        ok(root, &["create", &bare, "src", "-r", "me", "--no-pad"]);
+        // age puts a stanza of random length in the header.
+        let apart = size(&name).abs_diff(size(&other));
+        assert!(apart < 1024, "{format}: {apart}");
+        assert!(size(&bare) < size(&name), "{format}");
+        assert!(size(&name) <= size(&bare) * 6 / 5, "{format}");
+        assert!(stdout(&ok(root, &["list", &name])).contains("noise.bin"));
+        ok(root, &["test", &name]);
+        ok(root, &["cat", &name, "src/sub/noise.bin"]);
+
+        // The archive as `age -d` gives it. Tools read it from a pipe without complaint.
+        let plain = format!("plain.{format}");
+        let mut keys = Vec::new();
+        for file in fs::read_dir(root.join("data/xcalibur/xc/keys/encryption")).unwrap() {
+            let file = file.unwrap().path();
+            if file.extension().is_some_and(|end| end == "key") {
+                let text = fs::read(file).unwrap();
+                keys.extend(xc_core::envelope::parse_identities(&text[..]).unwrap());
+            }
+        }
+        let archive = fs::read(root.join(&name)).unwrap();
+        let decryptor = age::Decryptor::new_buffered(&archive[..]).unwrap();
+        let mut reader = decryptor
+            .decrypt(keys.iter().map(|key| &**key as &dyn age::Identity))
+            .unwrap();
+        let mut file = fs::File::create(root.join(&plain)).unwrap();
+        std::io::copy(&mut reader, &mut file).unwrap();
+        assert_eq!(size(&plain), xc_core::envelope::padded_size(size(&plain)));
+        let tool = match format {
+            "tar" => "cat",
+            "tar.zst" => "zstd -dc",
+            "tar.gz" => "gzip -dc",
+            _ => "xz -dc",
+        };
+        if !installed(tool.split(' ').next().unwrap()) && tool != "cat" {
+            println!("skipped {tool}: not installed");
+            continue;
+        }
+        let out = root.join(format!("out.{format}"));
+        fs::create_dir(&out).unwrap();
+        let command = format!("set -e; {tool} < ../{plain} > all; tar -xf - < all; rm all");
+        let output = Command::new("sh")
+            .current_dir(&out)
+            .args(["-c", &command])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{format}: {output:?}");
+        assert!(output.stderr.is_empty(), "{format}: {output:?}");
+        assert_eq!(
+            fs::read(out.join("src/sub/noise.bin")).unwrap(),
+            fs::read(root.join("src/sub/noise.bin")).unwrap()
+        );
+    }
+    let refused = ["create", "d.tar.bz2.age", "src", "-r", "me"];
+    ok(root, &refused);
+    fails(
+        root,
+        &[&refused[..], &["--overwrite", "--pad"]].concat(),
+        "--pad is for",
+    );
+    fails(root, &["create", "e.tar.zst", "src", "--pad"], "--pad");
+}
+
 /// PQ1.6: list, info, cat and test keep the plaintext in memory. Creating writes only
 /// ciphertext beside the archive, and reading caches no index of an encrypted archive.
 #[test]

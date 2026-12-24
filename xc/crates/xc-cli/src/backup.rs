@@ -391,7 +391,7 @@ pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> R
     if !sealed && options.age.given() {
         return Err(diagnostics::Diagnostic::with_hint(
             Error::invalid_request(
-                "-r, -R, --armor, --classic-ok and --work-factor are for age-encrypted archives",
+                "-r, -R, --armor, --pad, --classic-ok and --work-factor are for age-encrypted archives",
             ),
             "Name the archive NAME.tar.zst.age, or add --encrypt age.",
         ));
@@ -491,6 +491,12 @@ fn seal_request(request: &mut Create, options: &mut Options, inner: Option<&Path
             ));
         }
     }
+    if options.age.pad && !request.format.is_some_and(xc_core::envelope::can_pad) {
+        return Err(Error::invalid_request(
+            "--pad is for tar, tar.zst, tar.gz and tar.xz archives inside age",
+        )
+        .into());
+    }
     if !options.dry_run {
         options.sealing = Some(options.age.sealing(
             &options.password,
@@ -505,20 +511,51 @@ fn seal_request(request: &mut Create, options: &mut Options, inner: Option<&Path
 /// Write the archive through `encode` into `output`, inside age when `sealing` says so.
 fn sealed_write(
     sealing: Option<&crate::age_args::Sealed>,
+    format: Format,
     output: &mut dyn Write,
-    encode: &mut dyn FnMut(&mut dyn Write) -> xc_core::Result<()>,
+    encode: &mut Encode<'_>,
 ) -> xc_core::Result<()> {
     let Some(seal) = sealing else {
-        return encode(output);
+        return encode(output).map(|_| ());
     };
     if seal.armor {
         let mut sealed = seal.to.wrap(xc_core::envelope::armor(output)?)?;
-        encode(&mut sealed)?;
+        padded_write(seal.pad, format, &mut sealed, encode)?;
         sealed.finish()?.finish()?;
     } else {
         let mut sealed = seal.to.wrap(output)?;
-        encode(&mut sealed)?;
+        padded_write(seal.pad, format, &mut sealed, encode)?;
         sealed.finish()?;
+    }
+    Ok(())
+}
+
+/// Writes an archive, and returns the index of a seekable tar.zst.
+type Encode<'a> =
+    dyn FnMut(&mut dyn Write) -> xc_core::Result<Option<xc_core::codec::ZstdSeekIndex>> + 'a;
+
+fn padded_write(
+    pad: bool,
+    format: Format,
+    output: &mut dyn Write,
+    encode: &mut Encode<'_>,
+) -> xc_core::Result<()> {
+    struct Counting<'a>(&'a mut dyn Write, u64);
+    impl Write for Counting<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let count = self.0.write(buf)?;
+            self.1 += count as u64;
+            Ok(count)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+    let mut output = Counting(output, 0);
+    let index = encode(&mut output)?;
+    if pad && xc_core::envelope::can_pad(format) {
+        xc_core::envelope::pad(format, index, output.1, output.0)?;
     }
     Ok(())
 }
@@ -886,18 +923,22 @@ fn run_create(
     let Some(output) = &output else {
         let mut writer = crate::stdout::stdout();
         if options.sealing.is_some() {
-            sealed_write(options.sealing.as_ref(), &mut writer, &mut |output| {
-                crate::release::write(
-                    format,
-                    &mut progress.writer(output),
-                    request.level,
-                    &sources,
-                    progress,
-                    epoch,
-                    None,
-                )
-                .map(|_| ())
-            })?;
+            sealed_write(
+                options.sealing.as_ref(),
+                format,
+                &mut writer,
+                &mut |output| {
+                    crate::release::write(
+                        format,
+                        &mut progress.writer(output),
+                        request.level,
+                        &sources,
+                        progress,
+                        epoch,
+                        None,
+                    )
+                },
+            )?;
             writer.flush()?;
             progress.finish();
             return Ok(Creation::default());
@@ -952,9 +993,9 @@ fn run_create(
     })?;
     let mut manifest = None;
     let mut staged_archive_hash = None;
-    let mut encode = |output: &mut dyn Write| -> xc_core::Result<()> {
+    let mut encode = |output: &mut dyn Write| {
         let Some(path) = &manifest_path else {
-            crate::release::write(
+            let index = crate::release::write(
                 format,
                 &mut progress.writer(&mut *output),
                 request.level,
@@ -964,7 +1005,7 @@ fn run_create(
                 None,
             )?;
             output.flush()?;
-            return Ok(());
+            return Ok(index);
         };
         if matches!(format, Format::Tar(_)) {
             manifest = Some(write_tar_manifest(
@@ -977,7 +1018,7 @@ fn run_create(
                 epoch,
                 member_options,
             )?);
-            return Ok(());
+            return Ok(None);
         }
         let mut writer = BufWriter::with_capacity(
             128 * 1024,
@@ -995,7 +1036,7 @@ fn run_create(
         let mut writer = writer.into_inner().map_err(|error| error.into_error())?;
         writer.flush()?;
         staged_archive_hash = Some(writer.finish().1);
-        Ok(())
+        Ok(None)
     };
     let needs_digest = options.verify || options.checksum || sums_path.is_some();
     let digest = if custom_zip {
@@ -1027,10 +1068,15 @@ fn run_create(
         }
     } else if needs_digest {
         let mut writer = Hashing::new(stage.as_file_mut());
-        sealed_write(options.sealing.as_ref(), &mut writer, &mut encode)?;
+        sealed_write(options.sealing.as_ref(), format, &mut writer, &mut encode)?;
         Some(writer.hex())
     } else {
-        sealed_write(options.sealing.as_ref(), stage.as_file_mut(), &mut encode)?;
+        sealed_write(
+            options.sealing.as_ref(),
+            format,
+            stage.as_file_mut(),
+            &mut encode,
+        )?;
         None
     };
     if let (Some(path), Some(archive)) = (&manifest_path, staged_archive_hash) {

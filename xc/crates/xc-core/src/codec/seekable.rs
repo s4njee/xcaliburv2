@@ -23,6 +23,7 @@ pub(crate) const FOOTER_LEN: usize = 9;
 pub(crate) const MAX_FRAME_SIZE: usize = 1 << 30;
 /// The maximum number of entries in a seek table used by xc.
 pub(crate) const MAX_FRAMES: u64 = 1 << 22;
+pub(crate) const PADDING_MAGIC: u32 = 0x184D_2A5C;
 pub(crate) const MANIFEST_MAGIC: u32 = 0x184D_2A5D;
 pub(crate) const MANIFEST_TAG: &[u8] = b"XCMANIFEST\0";
 pub(crate) const MANIFEST_PREFIX_LEN: usize = 8 + MANIFEST_TAG.len();
@@ -92,6 +93,49 @@ impl ZstdSeekIndex {
         }
         output.write_all(&seek_table(&self.0))
     }
+
+    /// Append padding to the indexed stream, of which `written` bytes went to `output`, and a new
+    /// table that lists it.
+    pub(crate) fn append_padding(mut self, output: &mut dyn Write, written: u64) -> io::Result<()> {
+        let old_table = seek_table(&self.0).len();
+        self.0.push(FrameSizes {
+            compressed: old_table as u32,
+            decompressed: 0,
+        });
+        // The frames of padding take 8 bytes each in the table and 8 for their headers.
+        let table = seek_table(&self.0).len() as u64;
+        let size = crate::envelope::padded_size(written + table + 16);
+        let mut sizes = skipped_sizes(size - written - table - 8);
+        let more = 8 * (sizes.len() as u64 - 1);
+        sizes[0] -= more as u32;
+        if (self.0.len() + sizes.len()) as u64 > MAX_FRAMES {
+            return Err(io::Error::other("too many zstd frames to pad the archive"));
+        }
+        for compressed in sizes {
+            skipped(output, compressed)?;
+            self.0.push(FrameSizes {
+                compressed,
+                decompressed: 0,
+            });
+        }
+        output.write_all(&seek_table(&self.0))
+    }
+}
+
+/// The sizes of frames that make `total` bytes of padding, which is at least 8.
+pub(crate) fn skipped_sizes(total: u64) -> Vec<u32> {
+    const MOST: u64 = 1 << 30;
+    let count = total.div_ceil(MOST).max(1);
+    (0..count)
+        .map(|n| (total / count + u64::from(n < total % count)) as u32)
+        .collect()
+}
+
+/// A frame of `size` bytes, header included, that decoders skip.
+pub(crate) fn skipped(output: &mut dyn Write, size: u32) -> io::Result<()> {
+    output.write_all(&PADDING_MAGIC.to_le_bytes())?;
+    output.write_all(&(size - 8).to_le_bytes())?;
+    crate::envelope::zeros(output, u64::from(size) - 8)
 }
 
 /// A zstd compressor for whole frames, with the content checksum on, so that
