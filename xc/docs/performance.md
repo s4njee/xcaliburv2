@@ -216,9 +216,9 @@ and the Rust documentation (923 MB on disk). The numbers say how far the estimat
 | xz 6 | -1.5% | +4.6% | -0.2% |
 
 The pieces depend on how much time there is, so a second estimate can differ by a few percent. All real
-sizes were within the range that xc gives. Its times were not tested: other work kept the machine busy,
-and they were often less than half of what the archive then took. They leave out waiting for the disk
-where samples were still in memory. `codec::calibrate` took 1.7 s for six zstd levels on 64 MiB.
+sizes were within the range that xc gives. Its times are rough. While other
+work kept the machine busy, most were between half of what the archive then took and twice as much, and
+archives that took a few seconds could take three times the estimate. `codec::calibrate` took 1.7 s for six zstd levels on 64 MiB.
 
 ## Extraction
 

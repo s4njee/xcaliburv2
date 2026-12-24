@@ -360,14 +360,17 @@ pub(crate) fn estimate(
         (kept, kept * (2.0 * doubt + 0.05))
     };
     let size = |kept: f64| (total as f64 * kept.max(0.0)) as u64;
-    let busy = threads.min(usize::try_from(total.div_ceil(block as u64)).unwrap_or(threads));
-    let compressing = total as f64 / (seen.rate() * busy.max(1) as f64);
+    // Each thread takes a block at a time, so the last ones can leave most threads idle.
+    let one_block = (block as f64).min(total as f64) / seen.rate();
+    let compressing = total.div_ceil((block * threads) as u64) as f64 * one_block;
+    let compressing = compressing.min(total as f64 / seen.rate());
+    // One thread reads. When it is done, the last block is still to be compressed.
     let reading = total as f64 * reading.as_secs_f64() / seen.input.max(1) as f64;
     Ok(Estimate {
         size: size(kept),
         at_least: size(kept - off),
         at_most: size(kept + off),
-        time: Duration::from_secs_f64(compressing.max(reading)),
+        time: Duration::from_secs_f64(compressing.max(reading + one_block)),
     })
 }
 
