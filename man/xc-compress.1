@@ -8,7 +8,7 @@ xc\-compress \- Compress files without wrapping them in a tar archive
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc compress\fR [\fB\-o\fR|\fB\-\-output\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-c\fR|\fB\-\-stdout\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-k\fR|\fB\-\-keep\fR] [\fB\-\-strict\fR] [\fB\-\-rm\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-overwrite\fR] [\fB\-f\fR|\fB\-\-format\fR] [\fB\-\-no\-config\fR] [\fB\-\-level\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUT\fR] [\fIINPUT\fR] 
+\fBxc compress\fR [\fB\-o\fR|\fB\-\-output\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-c\fR|\fB\-\-stdout\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-k\fR|\fB\-\-keep\fR] [\fB\-\-strict\fR] [\fB\-\-rm\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-overwrite\fR] [\fB\-f\fR|\fB\-\-format\fR] [\fB\-\-no\-config\fR] [\fB\-\-level\fR] [\fB\-\-fast\fR] [\fB\-\-balanced\fR] [\fB\-\-smallest\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUT\fR] [\fIINPUT\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -93,6 +93,15 @@ xz        0\[u2013]9 (default 6)
 zstd      0\[u2013]22 (default 3)
 
 See xc help levels for measured trade\-offs.
+.TP
+\fB\-\-fast\fR
+Compress quickly, for a larger result
+.TP
+\fB\-\-balanced\fR
+Compress well in reasonable time
+.TP
+\fB\-\-smallest\fR
+Compress as small as is practical, which can take long. See xc help presets
 .TP
 \fB\-T\fR, \fB\-\-threads\fR \fI<N>\fR
 Use at most N compression and hashing workers (default: one per processor)

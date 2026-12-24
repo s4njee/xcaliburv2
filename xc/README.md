@@ -162,6 +162,7 @@ xc create backup.tar.zst project/            # format from the suffix
 xc create backup.tar.zst project/ --manifest # write backup.tar.zst.manifest
 xc create backup.7z project/ notes.txt       # several inputs
 xc create release.zip dist/ --level 9        # compression level
+xc create backup.tar.xz project/ --smallest  # or --fast, --balanced: a level that suits the format
 xc create - --format tar.gz project/ > out   # stream to stdout
 xc create backup.tar.xz project/ --overwrite # replace an existing archive
 ```
@@ -207,7 +208,7 @@ to verify a range against the manifest before writing it.
 
 Run `xc create --help` for examples and per-format defaults. `xc help formats` shows what your
 build supports, `xc help levels` compares measured compression settings, and `xc help presets`
-shows ready-to-run settings for tar archives.
+shows what `--fast`, `--balanced` and `--smallest` choose.
 
 ### List and extract
 

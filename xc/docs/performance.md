@@ -225,15 +225,27 @@ thread. Linux has not been measured yet.
 12.67 GB tar and timed the codecs, not the file walk or xc's seekable tar writer.
 The ratio is the input size divided by the compressed size.
 
-| Recommendation | `xc create` settings | Ratio | Encode time |
-| --- | --- | ---: | ---: |
-| Fast | `--format tar.zst --level 3` | 4.44× | 3.6 s |
-| Balanced | `--format tar.xz --level 6` | 4.89× | 110.1 s |
-| Smallest of these settings | `--format tar.bz3 --level 32` | 5.11× | 375.1 s |
+`--fast`, `--balanced` and `--smallest` choose these levels:
 
-The bzip3 figure is the recorded `xc-bzip3` raw-stream result and requires `experimental-bzip3`.
-Without that feature, xz level 9 reached 4.99× in 267.0 s. For a quicker step up from the
-default, zstd level 9 reached 4.76× in 9.8 s. The recommendation names are not CLI flags.
+| Format | `--fast` | `--balanced` | `--smallest` |
+|---|---|---|---|
+| `.tar.zst` | 3: 4.44×, 3.6 s | 9: 4.76×, 9.8 s | 19: 4.96×, 318.5 s |
+| `.tar.xz` | 1: 4.53×, 38.5 s | 6: 4.89×, 110.1 s | 9: 4.99×, 267.0 s |
+| `.tar.bz3` | 8 MiB: 5.00×, 338.2 s | 16 MiB: 5.06×, 364.1 s | 32 MiB: 5.11×, 375.1 s |
+| `.tar.gz`, `.tar.bz2`, ZIP, 7z | 1 | 6 | 9 |
+| RAR | 1 | 3 | 5 |
+
+zstd and xz ran on 32 threads there. The bzip3 figures are raw streams on one thread, before xc
+compressed bzip3 on several, and need `experimental-bzip3`. The defaults are the balanced levels,
+except 3 for zstd.
+
+The others, with `xc compress` on the 256 MiB of sources used
+[above](#compression-on-several-threads) and ten threads:
+
+| Format | `--fast` | `--balanced` | `--smallest` |
+|---|---|---|---|
+| gzip | 5.3×, 0.8 s | 8.4×, 0.2 s | 8.5×, 0.5 s |
+| bzip2 | 9.4×, 2.2 s | 11.5×, 2.5 s | 12.1×, 3.6 s |
 
 ## Manifest creation overhead
 

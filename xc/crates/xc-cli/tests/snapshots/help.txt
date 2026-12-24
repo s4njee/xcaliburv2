@@ -135,13 +135,16 @@ Options:
   -q, --quiet                   Hide progress and routine messages. Errors and warning summaries still print
       --level <LEVEL>           Override the format's default compression level. See xc help levels
   -v, --verbose...              Print processed entries to stderr. Repeat to explain decisions
-      --overwrite               Replace an existing archive after creation succeeds
+      --fast                    Compress quickly, for a larger result
       --strict                  Fail if the operation encounters any warnings
-      --dry-run                 Show what would go into the archive, without writing anything
+      --balanced                Compress well in reasonable time
       --warnings-file <FILE>    Write every warning to a new file
       --color <WHEN>            Control terminal color (default: auto) [possible values: auto, always, never]
-      --verify                  Read back and verify every member before publishing the new archive
+      --smallest                Compress as small as is practical, which can take long. See xc help presets
       --no-config               Ignore the configuration file. XC_* variables still apply
+      --overwrite               Replace an existing archive after creation succeeds
+      --dry-run                 Show what would go into the archive, without writing anything
+      --verify                  Read back and verify every member before publishing the new archive
       --no-verify               Don't verify, even when create.verify is set
       --checksum                Write a SHA-256 checksum to ARCHIVE.sha256
       --manifest                Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3
@@ -230,14 +233,14 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --overwrite
-          Replace an existing archive after creation succeeds
+      --fast
+          Compress quickly, for a larger result
 
       --strict
           Fail if the operation encounters any warnings
 
-      --dry-run
-          Show what would go into the archive, without writing anything
+      --balanced
+          Compress well in reasonable time
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -247,11 +250,20 @@ Options:
 
           [possible values: auto, always, never]
 
-      --verify
-          Read back and verify every member before publishing the new archive
+      --smallest
+          Compress as small as is practical, which can take long. See xc help presets
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --overwrite
+          Replace an existing archive after creation succeeds
+
+      --dry-run
+          Show what would go into the archive, without writing anything
+
+      --verify
+          Read back and verify every member before publishing the new archive
 
       --no-verify
           Don't verify, even when create.verify is set
@@ -750,13 +762,16 @@ Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
       --level <LEVEL>         Override the output codec's default level
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --overwrite             Replace an existing output after verification
+      --fast                  Compress quickly, for a larger result
       --strict                Fail if the operation encounters any warnings
-  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
+      --balanced              Compress well in reasonable time
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --smallest              Compress as small as is practical, which can take long. See xc help presets
       --no-config             Ignore the configuration file. XC_* variables still apply
+      --overwrite             Replace an existing output after verification
+  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
+      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
@@ -798,14 +813,14 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --overwrite
-          Replace an existing output after verification
+      --fast
+          Compress quickly, for a larger result
 
       --strict
           Fail if the operation encounters any warnings
 
-  -T, --threads <N>
-          Use at most N compression and hashing workers (default: one per processor)
+      --balanced
+          Compress well in reasonable time
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -815,11 +830,20 @@ Options:
 
           [possible values: auto, always, never]
 
-      --memory-limit <SIZE>
-          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --smallest
+          Compress as small as is practical, which can take long. See xc help presets
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --overwrite
+          Replace an existing output after verification
+
+  -T, --threads <N>
+          Use at most N compression and hashing workers (default: one per processor)
+
+      --memory-limit <SIZE>
+          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -855,12 +879,15 @@ Options:
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
       --level <LEVEL>         Override the output codec's default level
       --strict                Fail if the operation encounters any warnings
-      --overwrite             Replace an existing output after verification
+      --fast                  Compress quickly, for a larger result
       --warnings-file <FILE>  Write every warning to a new file
+      --balanced              Compress well in reasonable time
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config             Ignore the configuration file. XC_* variables still apply
+      --smallest              Compress as small as is practical, which can take long. See xc help presets
+      --overwrite             Replace an existing output after verification
   -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --no-config             Ignore the configuration file. XC_* variables still apply
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
@@ -905,25 +932,34 @@ Options:
       --strict
           Fail if the operation encounters any warnings
 
-      --overwrite
-          Replace an existing output after verification
+      --fast
+          Compress quickly, for a larger result
 
       --warnings-file <FILE>
           Write every warning to a new file
+
+      --balanced
+          Compress well in reasonable time
 
       --color <WHEN>
           Control terminal color (default: auto)
 
           [possible values: auto, always, never]
 
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --smallest
+          Compress as small as is practical, which can take long. See xc help presets
+
+      --overwrite
+          Replace an existing output after verification
+
   -T, --threads <N>
           Use at most N compression and hashing workers (default: one per processor)
 
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -956,14 +992,17 @@ Arguments:
 Options:
       --level <LEVEL>         Zstandard level for the new frames
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
+      --fast                  Compress quickly, for a larger result
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --balanced              Compress well in reasonable time
       --strict                Fail if the operation encounters any warnings
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --smallest              Compress as small as is practical, which can take long. See xc help presets
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
+      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --no-config             Ignore the configuration file. XC_* variables still apply
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
@@ -987,17 +1026,37 @@ Options:
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-  -T, --threads <N>
-          Use at most N compression and hashing workers (default: one per processor)
+      --fast
+          Compress quickly, for a larger result
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --memory-limit <SIZE>
-          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --balanced
+          Compress well in reasonable time
 
       --strict
           Fail if the operation encounters any warnings
+
+      --smallest
+          Compress as small as is practical, which can take long. See xc help presets
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+  -T, --threads <N>
+          Use at most N compression and hashing workers (default: one per processor)
+
+      --memory-limit <SIZE>
+          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -1008,17 +1067,6 @@ Options:
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
-
-      --warnings-file <FILE>
-          Write every warning to a new file
-
-      --color <WHEN>
-          Control terminal color (default: auto)
-
-          [possible values: auto, always, never]
-
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
 
   -h, --help
           Print help (see a summary with '-h')
@@ -2216,6 +2264,9 @@ Options:
   -f, --format <FORMAT>       Choose a codec instead of using the output suffix or the zstd default [possible values: gz, bz2, bz3, xz, zst]
       --no-config             Ignore the configuration file. XC_* variables still apply
       --level <LEVEL>         Override the codec's default compression level. See xc help levels
+      --fast                  Compress quickly, for a larger result
+      --balanced              Compress well in reasonable time
+      --smallest              Compress as small as is practical, which can take long. See xc help presets
   -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
@@ -2290,6 +2341,15 @@ Options:
           zstd      0–22 (default 3)
 
           See xc help levels for measured trade-offs.
+
+      --fast
+          Compress quickly, for a larger result
+
+      --balanced
+          Compress well in reasonable time
+
+      --smallest
+          Compress as small as is practical, which can take long. See xc help presets
 
   -T, --threads <N>
           Use at most N compression and hashing workers (default: one per processor)

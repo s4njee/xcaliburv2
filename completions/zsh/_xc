@@ -93,6 +93,9 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(--level)--fast[Compress quickly, for a larger result]' \
+'(--level)--balanced[Compress well in reasonable time]' \
+'(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '--overwrite[Replace an existing archive after creation succeeds]' \
 '--dry-run[Show what would go into the archive, without writing anything]' \
 '--verify[Read back and verify every member before publishing the new archive]' \
@@ -176,6 +179,9 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(--level)--fast[Compress quickly, for a larger result]' \
+'(--level)--balanced[Compress well in reasonable time]' \
+'(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '--overwrite[Replace an existing archive after creation succeeds]' \
 '--dry-run[Show what would go into the archive, without writing anything]' \
 '--verify[Read back and verify every member before publishing the new archive]' \
@@ -509,6 +515,9 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(--level)--fast[Compress quickly, for a larger result]' \
+'(--level)--balanced[Compress well in reasonable time]' \
+'(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '--overwrite[Replace an existing output after verification]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -555,6 +564,9 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(--level)--fast[Compress quickly, for a larger result]' \
+'(--level)--balanced[Compress well in reasonable time]' \
+'(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '--overwrite[Replace an existing output after verification]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -580,6 +592,9 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(--level)--fast[Compress quickly, for a larger result]' \
+'(--level)--balanced[Compress well in reasonable time]' \
+'(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -1129,6 +1144,9 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '(--rm)--keep[Keep the input files (the default)]' \
 '--rm[Remove each input after verifying its named output]' \
 '--overwrite[Replace an existing output after processing succeeds]' \
+'(--level)--fast[Compress quickly, for a larger result]' \
+'(--level)--balanced[Compress well in reasonable time]' \
+'(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \

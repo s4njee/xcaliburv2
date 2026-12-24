@@ -7,7 +7,7 @@ use std::io::Write as _;
 use std::sync::OnceLock;
 use xc_core::Result;
 use xc_core::archive::Format;
-use xc_core::capabilities::{self, Availability, Build, LevelUnit, Levels, WriteTo};
+use xc_core::capabilities::{self, Availability, Build, LevelUnit, Levels, Preset, WriteTo};
 use xc_core::codec::Filter;
 
 pub const SEE_ALSO: &str = "See also: man xc.";
@@ -366,6 +366,24 @@ const DENSE_XZ: Measurement = Measurement {
     ratio: 4.9915,
     seconds: 266.956,
 };
+const QUICK_XZ: Measurement = Measurement {
+    format: "tar.xz",
+    level: 1,
+    ratio: 4.5304,
+    seconds: 38.532,
+};
+const QUICK_BZIP3: Measurement = Measurement {
+    format: "tar.bz3",
+    level: 8,
+    ratio: 4.9978,
+    seconds: 338.237,
+};
+const MIDDLE_BZIP3: Measurement = Measurement {
+    format: "tar.bz3",
+    level: 16,
+    ratio: 5.0611,
+    seconds: 364.064,
+};
 const SMALLEST: Measurement = Measurement {
     format: "tar.bz3",
     level: 32,
@@ -393,59 +411,72 @@ fn levels() -> String {
 }
 
 fn presets(build: &Build) -> String {
-    let mut out = format!(
-        "Compression presets for tar archives\n\nUse these settings with --format and --level. The preset names aren't flags.\n{BENCH_NOTE}\n"
+    let mut out = String::from(
+        "Compression presets\n\n--fast, --balanced and --smallest choose the level for the format of the output.\n\n  Format     --fast  --balanced  --smallest\n",
     );
-    let (smallest, smallest_guidance) = if build.bzip3 {
-        (
-            SMALLEST,
-            "Smallest among these xc settings on this input. Requires experimental-bzip3.",
-        )
-    } else {
-        (
-            DENSE_XZ,
-            "Smallest of these settings available in this build.",
-        )
-    };
-    for (label, row, guidance) in [
-        (
-            "Fast",
-            FAST,
-            "The default for .tar.zst. Start here for day-to-day backups.",
-        ),
-        (
-            "Balanced",
-            BALANCED,
-            "Trade longer compression for a smaller archive. For a quicker step up, try tar.zst level 9.",
-        ),
-        ("Smallest", smallest, smallest_guidance),
-    ] {
-        let _ = writeln!(out, "{label}  ({:.2}×, {:.1} s)", row.ratio, row.seconds);
-        let _ = writeln!(out, "  {guidance}");
-        let _ = writeln!(
-            out,
-            "  xc create {}.{} --format {} --level {} project/",
-            label.to_ascii_lowercase(),
-            row.format,
-            row.format,
-            row.level
-        );
-        if label == "Smallest" && !build.bzip3 {
+    let archives = Filter::STREAMS.map(Format::Tar);
+    for format in archives
+        .into_iter()
+        .chain([Format::Zip, Format::SevenZip, Format::Rar])
+    {
+        let levels = Preset::ALL.map(|preset| preset.level(format));
+        if let [Some(fast), Some(balanced), Some(smallest)] = levels {
             let _ = writeln!(
                 out,
-                "  With experimental-bzip3, tar.bz3 level 32 reached {:.2}× in {:.1} s.",
-                SMALLEST.ratio, SMALLEST.seconds
+                "  {:<9} {fast:>7}  {balanced:>10}  {smallest:>10}",
+                format.name(),
             );
         }
-        out.push('\n');
     }
-    out.push_str("See also: xc help formats, xc help levels, man xc.\n");
+    let _ = write!(
+        out,
+        "\nFor bzip3 the level is a block size in MiB.\n\nMeasured trade-offs\n{BENCH_NOTE}\n"
+    );
+    for (format, rows) in [
+        ("tar.zst", [FAST, MIDDLE, DENSE_ZSTD]),
+        ("tar.xz", [QUICK_XZ, BALANCED, DENSE_XZ]),
+        ("tar.bz3", [QUICK_BZIP3, MIDDLE_BZIP3, SMALLEST]),
+    ] {
+        let _ = writeln!(out, "  {format}");
+        for (name, row) in ["--fast", "--balanced", "--smallest"].iter().zip(rows) {
+            let _ = writeln!(
+                out,
+                "    {name:<11} {:.2}×  {:>6.1} s",
+                row.ratio, row.seconds
+            );
+        }
+    }
+    if !build.bzip3 {
+        out.push_str("\nThis build can't write bzip3. It needs the experimental-bzip3 feature.\n");
+    }
+    out.push_str(
+        "\nExamples\n  xc create daily.tar.zst project/ --fast\n  xc create keep.tar.zst project/ --balanced\n  xc create small.tar.xz project/ --smallest\n\nSee also: xc help formats, xc help levels, man xc.\n",
+    );
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preset_measurements_are_for_the_presets_levels() {
+        for rows in [
+            [FAST, MIDDLE, DENSE_ZSTD],
+            [QUICK_XZ, BALANCED, DENSE_XZ],
+            [QUICK_BZIP3, MIDDLE_BZIP3, SMALLEST],
+        ] {
+            for (preset, row) in Preset::ALL.into_iter().zip(rows) {
+                let format = Format::from_path(std::path::Path::new(&format!("a.{}", row.format)));
+                assert_eq!(
+                    preset.level(format.unwrap()),
+                    Some(row.level),
+                    "{}",
+                    row.format
+                );
+            }
+        }
+    }
 
     #[test]
     fn every_argument_has_help() {

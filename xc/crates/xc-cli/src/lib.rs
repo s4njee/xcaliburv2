@@ -3,6 +3,7 @@ use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use xc_core::archive::Format as ArchiveFormat;
 use xc_core::cancel::CancelToken;
+use xc_core::capabilities::Preset;
 use xc_core::codec::Filter;
 use xc_core::job::{self, Request};
 use xc_core::questions::OnConflict;
@@ -84,6 +85,32 @@ struct Cli {
     progress: ProgressOptions,
     #[command(subcommand)]
     command: Action,
+}
+
+/// A level by what it is for, whatever the format.
+#[derive(Args, Clone, Copy, Default)]
+struct PresetArgs {
+    /// Compress quickly, for a larger result.
+    #[arg(long, group = "preset", conflicts_with = "level")]
+    fast: bool,
+    /// Compress well in reasonable time.
+    #[arg(long, group = "preset", conflicts_with = "level")]
+    balanced: bool,
+    /// Compress as small as is practical, which can take long. See xc help presets.
+    #[arg(long, group = "preset", conflicts_with = "level")]
+    smallest: bool,
+}
+
+impl PresetArgs {
+    fn chosen(self) -> Option<(Preset, &'static str)> {
+        [
+            (self.fast, Preset::Fast, "--fast"),
+            (self.balanced, Preset::Balanced, "--balanced"),
+            (self.smallest, Preset::Smallest, "--smallest"),
+        ]
+        .into_iter()
+        .find_map(|(given, preset, flag)| given.then_some((preset, flag)))
+    }
 }
 
 /// Threads and memory for compression and parallel manifest hashing (CFG-3).
@@ -214,6 +241,8 @@ enum Action {
         /// Override the format's default compression level. See xc help levels.
         #[arg(long, long_help = help::archive_level_help())]
         level: Option<u32>,
+        #[command(flatten)]
+        preset: PresetArgs,
         /// Replace an existing archive after creation succeeds.
         #[arg(long)]
         overwrite: bool,
@@ -301,6 +330,8 @@ enum Action {
         /// Override the output codec's default level.
         #[arg(long)]
         level: Option<u32>,
+        #[command(flatten)]
+        preset: PresetArgs,
         /// Replace an existing output after verification.
         #[arg(long)]
         overwrite: bool,
@@ -323,6 +354,8 @@ enum Action {
         /// Override the output codec's default level.
         #[arg(long)]
         level: Option<u32>,
+        #[command(flatten)]
+        preset: PresetArgs,
         /// Replace an existing output after verification.
         #[arg(long)]
         overwrite: bool,
@@ -342,6 +375,8 @@ enum Action {
         /// Zstandard level for the new frames.
         #[arg(long)]
         level: Option<u32>,
+        #[command(flatten)]
+        preset: PresetArgs,
         #[command(flatten)]
         limits: Limits,
         #[command(flatten)]
@@ -602,6 +637,8 @@ enum Action {
         #[arg(long, long_help = help::stream_level_help())]
         level: Option<u32>,
         #[command(flatten)]
+        preset: PresetArgs,
+        #[command(flatten)]
         limits: Limits,
         #[command(flatten)]
         progress: ProgressOptions,
@@ -672,6 +709,17 @@ enum Action {
 
 impl Action {
     /// The thread and memory flags, for commands that take them.
+    fn preset(&self) -> PresetArgs {
+        match self {
+            Self::Create { preset, .. }
+            | Self::Convert { preset, .. }
+            | Self::Recompress { preset, .. }
+            | Self::Append { preset, .. }
+            | Self::Compress { preset, .. } => *preset,
+            _ => PresetArgs::default(),
+        }
+    }
+
     fn limits(&self) -> Limits {
         match self {
             Self::Create { limits, .. }
@@ -895,6 +943,9 @@ fn record_flags(cli: &Cli, settings: &mut config::Settings) {
         .and_then(|m| name(&|| m.to_possible_value()))
     {
         settings.set_flag("progress", "--progress", text);
+    }
+    if let Some((preset, flag)) = cli.command.preset().chosen() {
+        settings.set_preset(preset, flag);
     }
     if let Some(threads) = cli.command.limits().threads {
         settings.set_flag("threads", "--threads", threads.to_string());

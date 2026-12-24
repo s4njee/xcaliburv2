@@ -75,6 +75,8 @@ New elsewhere:
   `xc compress` to `.zst` also uses all processors, and adds a seek table to large files.
 - **Faster archives of many small files.** xc looks up each owner's name once, not for every file, and
   makes fewer system calls. 46,715 files took 0.83 s instead of 1.39 s on Linux.
+- **Presets.** `--fast`, `--balanced` and `--smallest` choose a level that suits the output's format, in
+  `create`, `compress`, `convert`, `recompress` and `append`. `xc help presets` has the measurements.
 - **Checked downloads.** `xc extract` can check the archive first. `--expect sha256:…` (or `sha512:`, `blake3:`) and
   `--sums SHA256SUMS` refuse an archive with another digest, with status 5. `--sig FILE --by KEY`
   refuses one without a good minisign or xc signature, with the new status 10. Pipes work too, and

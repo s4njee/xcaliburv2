@@ -101,26 +101,47 @@ Source: bench/results/codecs-csearchv3.csv (see docs/performance.md).
 See also: xc help presets, man xc.
 
 [xc help presets]
-Compression presets for tar archives
+Compression presets
 
-Use these settings with --format and --level. The preset names aren't flags.
+--fast, --balanced and --smallest choose the level for the format of the output.
+
+  Format     --fast  --balanced  --smallest
+  tar.gz          1           6           9
+  tar.bz2         1           6           9
+  tar.bz3         8          16          32
+  tar.xz          1           6           9
+  tar.zst         3           9          19
+  ZIP             1           6           9
+  7z              1           6           9
+  RAR             1           3           5
+
+For bzip3 the level is a block size in MiB.
+
+Measured trade-offs
 Recorded codec-only results on the same 12.67 GB csearchv3 tar.
 Ratio is input size divided by compressed size, so higher is smaller.
 These times do not include building the tar or writing xc's seekable frames.
 Source: bench/results/codecs-csearchv3.csv (see docs/performance.md).
 
-Fast  (4.44×, 3.6 s)
-  The default for .tar.zst. Start here for day-to-day backups.
-  xc create fast.tar.zst --format tar.zst --level 3 project/
+  tar.zst
+    --fast      4.44×     3.6 s
+    --balanced  4.76×     9.8 s
+    --smallest  4.96×   318.5 s
+  tar.xz
+    --fast      4.53×    38.5 s
+    --balanced  4.89×   110.1 s
+    --smallest  4.99×   267.0 s
+  tar.bz3
+    --fast      5.00×   338.2 s
+    --balanced  5.06×   364.1 s
+    --smallest  5.11×   375.1 s
 
-Balanced  (4.89×, 110.1 s)
-  Trade longer compression for a smaller archive. For a quicker step up, try tar.zst level 9.
-  xc create balanced.tar.xz --format tar.xz --level 6 project/
+This build can't write bzip3. It needs the experimental-bzip3 feature.
 
-Smallest  (4.99×, 267.0 s)
-  Smallest of these settings available in this build.
-  xc create smallest.tar.xz --format tar.xz --level 9 project/
-  With experimental-bzip3, tar.bz3 level 32 reached 5.11× in 375.1 s.
+Examples
+  xc create daily.tar.zst project/ --fast
+  xc create keep.tar.zst project/ --balanced
+  xc create small.tar.xz project/ --smallest
 
 See also: xc help formats, xc help levels, man xc.
 

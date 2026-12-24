@@ -97,10 +97,9 @@ fn topic_help_snapshots() {
     let mut expected = include_str!("snapshots/help-topics.txt").to_owned();
     if cfg!(feature = "experimental-bzip3") {
         expected = expected.replace("no (needs the experimental-bzip3 feature)", "yes");
-        let (before, _) = expected.split_once("\nSmallest  (").unwrap();
-        expected = format!(
-            "{before}{}",
-            include_str!("snapshots/help-smallest-bzip3.txt")
+        expected = expected.replace(
+            "\nThis build can't write bzip3. It needs the experimental-bzip3 feature.\n",
+            "",
         );
     }
     if !cfg!(feature = "rar-create") {

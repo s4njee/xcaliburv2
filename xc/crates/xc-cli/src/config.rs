@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use xc_core::archive::Format as ArchiveFormat;
-use xc_core::capabilities::Build;
+use xc_core::capabilities::{Build, Preset};
 use xc_core::codec::Filter;
 use xc_core::{Error, ErrorKind};
 
@@ -314,6 +314,8 @@ pub struct Settings {
     pub file: FileState,
     values: Vec<Option<Value>>,
     pub warnings: Vec<String>,
+    /// The option that chose the levels, such as `--fast`.
+    preset: Option<&'static str>,
 }
 
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
@@ -372,6 +374,7 @@ impl Settings {
             file: FileState::Ignored,
             values: vec![None; KEYS.len()],
             warnings: Vec::new(),
+            preset: None,
         }
     }
 
@@ -524,6 +527,18 @@ impl Settings {
         });
     }
 
+    /// Use the preset's level for every format.
+    pub fn set_preset(&mut self, preset: Preset, flag: &'static str) {
+        self.preset = Some(flag);
+        for key in KEYS {
+            if let Check::Level(format) = key.check
+                && let Some(level) = preset.level(format)
+            {
+                self.set_flag(key.name, flag, level.to_string());
+            }
+        }
+    }
+
     fn text(&self, name: &str) -> Option<&str> {
         self.values[key(name).expect("known key")]
             .as_ref()
@@ -619,6 +634,18 @@ impl Settings {
         self.values[index]
             .as_ref()
             .and_then(|value| value.text.parse().ok())
+    }
+
+    /// [`Settings::level`] for an archive to be created. A preset needs a format that compresses.
+    pub fn archive_level(&self, format: ArchiveFormat) -> xc_core::Result<Option<u32>> {
+        let level = self.level(format);
+        match self.preset {
+            Some(flag) if level.is_none() => Err(xc_core::Error::invalid_request(format!(
+                "{flag} needs a format that compresses, and {} doesn't; use .tar.zst, for example",
+                format.name()
+            ))),
+            _ => Ok(level),
+        }
     }
 
     /// The configured level for a raw `filter` stream.

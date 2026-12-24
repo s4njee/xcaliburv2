@@ -8,7 +8,7 @@ xc\-recompress \- Compress an archive again, keeping the original
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc recompress\fR [\fB\-o\fR|\fB\-\-output\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-f\fR|\fB\-\-format\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-level\fR] [\fB\-\-strict\fR] [\fB\-\-overwrite\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIINPUT\fR> 
+\fBxc recompress\fR [\fB\-o\fR|\fB\-\-output\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-f\fR|\fB\-\-format\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-level\fR] [\fB\-\-strict\fR] [\fB\-\-fast\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-balanced\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-\-smallest\fR] [\fB\-\-overwrite\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIINPUT\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -59,11 +59,14 @@ Override the output codec\*(Aqs default level
 \fB\-\-strict\fR
 Fail if the operation encounters any warnings
 .TP
-\fB\-\-overwrite\fR
-Replace an existing output after verification
+\fB\-\-fast\fR
+Compress quickly, for a larger result
 .TP
 \fB\-\-warnings\-file\fR \fI<FILE>\fR
 Write every warning to a new file
+.TP
+\fB\-\-balanced\fR
+Compress well in reasonable time
 .TP
 \fB\-\-color\fR \fI<WHEN>\fR
 Control terminal color (default: auto)
@@ -80,14 +83,20 @@ always
 never
 .RE
 .TP
+\fB\-\-no\-config\fR
+Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-smallest\fR
+Compress as small as is practical, which can take long. See xc help presets
+.TP
+\fB\-\-overwrite\fR
+Replace an existing output after verification
+.TP
 \fB\-T\fR, \fB\-\-threads\fR \fI<N>\fR
 Use at most N compression and hashing workers (default: one per processor)
 .TP
 \fB\-\-memory\-limit\fR \fI<SIZE>\fR
 Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-.TP
-\fB\-\-no\-config\fR
-Ignore the configuration file. XC_* variables still apply
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)

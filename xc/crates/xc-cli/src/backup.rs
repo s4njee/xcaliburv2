@@ -532,7 +532,7 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
     }
     let format = resolved_format(&request)?;
     if request.level.is_none() {
-        request.level = settings.level(format);
+        request.level = settings.archive_level(format)?;
     }
     if !options.manifest {
         explain_plan(format, request.level);

@@ -112,6 +112,41 @@ pub enum LevelUnit {
     BlockMib,
 }
 
+/// A choice between speed and size, for those who don't know the levels of each format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preset {
+    /// Little time, for a larger archive.
+    Fast,
+    /// More time than the default takes where that pays, and the default elsewhere.
+    Balanced,
+    /// The smallest archive that doesn't take an unreasonable time or amount of memory.
+    Smallest,
+}
+
+impl Preset {
+    /// All of them, the fastest first.
+    pub const ALL: [Self; 3] = [Self::Fast, Self::Balanced, Self::Smallest];
+
+    /// The level for `format`. `None` for one that doesn't compress, or can't be created.
+    pub fn level(self, format: Format) -> Option<u32> {
+        let [fast, balanced, smallest] = match format {
+            Format::Tar(Filter::None) | Format::ReadOnly => return None,
+            Format::Tar(Filter::Zstd) => [3, 9, 19],
+            Format::Tar(Filter::Bzip3) => [8, 16, 32],
+            Format::Rar => [1, 3, 5],
+            Format::Tar(Filter::Gzip | Filter::Bzip2 | Filter::Xz)
+            | Format::Zip
+            | Format::SevenZip => [1, 6, 9],
+        };
+        Some(match self {
+            Self::Fast => fast,
+            Self::Balanced => balanced,
+            Self::Smallest => smallest,
+        })
+    }
+}
+
 /// Whether the archives xc writes compress members together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
