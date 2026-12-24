@@ -383,8 +383,8 @@ fn search_defaults_look_inside_files_and_pass_over_names() {
                 hit.path
                     .strip_prefix(dir.path())
                     .unwrap()
-                    .display()
-                    .to_string()
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/")
             })
             .collect();
         names.sort();
