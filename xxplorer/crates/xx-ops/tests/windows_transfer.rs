@@ -60,6 +60,14 @@ impl Fixture {
             .write(true)
             .open(album.join("a.txt"))?
             .set_times(dates)?;
+        // The dates of the folders last, since what is made in them changes those.
+        for folder in [
+            album.join("Été 雪").join("empty"),
+            album.join("Été 雪"),
+            album,
+        ] {
+            date_folder(&folder)?;
+        }
         Ok(fixture)
     }
 
@@ -90,6 +98,16 @@ impl Fixture {
     }
 }
 
+fn date_folder(folder: &Path) -> Result {
+    let dates = FileTimes::new().set_modified(old()).set_created(old());
+    fs::OpenOptions::new()
+        .access_mode(0x100) // FILE_WRITE_ATTRIBUTES
+        .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS, to open a folder
+        .open(folder)?
+        .set_times(dates)?;
+    Ok(())
+}
+
 fn old() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)
 }
@@ -112,6 +130,9 @@ fn whole_without_mark(album: &Path) -> Result {
     let meta = fs::metadata(&text)?;
     assert_eq!((meta.modified()?, meta.created()?), (old(), old()));
     let inner = album.join("Été 雪");
+    for folder in [album, &inner, &inner.join("empty")] {
+        assert_eq!(fs::metadata(folder)?.modified()?, old(), "{folder:?}");
+    }
     assert_eq!(fs::read(inner.join("b.bin"))?, vec![7; 300_000]);
     assert_eq!(fs::read_dir(inner.join("empty"))?.count(), 0);
     assert_eq!(fs::read(album.join("none"))?, b"");
@@ -334,6 +355,8 @@ fn a_folder_merges_into_the_one_that_is_there() -> Result {
     fs::remove_dir(merge.emptied_source.unwrap())?;
     assert_eq!(fs::read(there.join("kept.txt"))?, b"kept");
     fs::remove_file(there.join("kept.txt"))?;
+    // That folder was there before, and has dates of its own.
+    date_folder(&there)?;
     whole(&there)
 }
 
@@ -556,6 +579,9 @@ fn an_original_changed_while_it_moves_is_kept() -> Result {
     let outcome = job.run(|progress| {
         if matches!(progress, JobProgress::Ready { .. }) {
             fs::write(&late, b"written during the move")?;
+            // `whole` looks at the dates as well.
+            date_folder(late.parent().unwrap())
+                .map_err(|error| io::Error::other(error.to_string()))?;
         }
         Ok(())
     })?;

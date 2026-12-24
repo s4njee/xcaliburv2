@@ -97,7 +97,7 @@ jobs:
         run: |
           $folder = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'share')
           New-SmbShare -Name xxtest -Path $folder -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
-          Set-Content -NoNewline (Join-Path $folder 'XXT03-SYNTHETIC') "Disposable WIN-T03 authenticated SMB share`n"
+          Set-Content -NoNewline -Path (Join-Path $folder 'XXT03-SYNTHETIC') -Value "Disposable WIN-T03 authenticated SMB share`n"
           $env:XXPLORER_TEST_FAT = '\\localhost\xxtest'
           $env:XX_T03_SMB = '\\localhost\xxtest'
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share

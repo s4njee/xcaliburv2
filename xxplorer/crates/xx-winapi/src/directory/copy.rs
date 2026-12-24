@@ -438,6 +438,9 @@ fn compare_metadata(
     if missing != 0 || added != 0 {
         differences.push(MetadataDifference::Attributes { missing, added });
     }
+    if source.modified.abs_diff(target.modified) > grain {
+        eprintln!("TRACE dates {source:?} {target:?}"); // temporary
+    }
     if source.created.abs_diff(target.created) > grain {
         differences.push(MetadataDifference::CreationTime);
     }
