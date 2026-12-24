@@ -31,7 +31,7 @@ The other files:
 
 | Path | What |
 |---|---|
-| `tokens.css`, `tokens.json` | Every colour, size and font of all seven themes, read out of `crates/gui/blackbird/src/theme.rs`, with the proposed teal in the two Blackbird themes |
+| `tokens.css`, `tokens.json` | Every colour, size and font of all seven themes, read out of `crates/gui/blackbird/src/theme.rs`, with the red tint in the three dark themes and the proposed teal in the two Blackbird themes |
 | `icons-new/` | 13 icons the screens use that the kit does not have yet |
 | `canvas.json` | Positions and titles for the canvas; not needed to build |
 | `reference/` | xxplorer's design, copied on 2026-12-23 (below) |
@@ -42,12 +42,17 @@ The other files:
   by default; the kit scales, so use the numbers as written.
 - **Names, addresses, numbers and pictures are sample data.** So are the drawn desktops and the
   game covers: they stand in for video and art.
-- The dark screens are xxplorer's **Dark** theme as shipped. All themes must work; the kit
-  carries the differences.
+- The dark screens are xxplorer's **Dark** theme with its **Red** background tint, which is xxv's
+  default. The tint is xxplorer's own setting (Settings, Appearance, Background): backgrounds go to
+  45 % of the theme's brightness and lean red by at most 2 levels of 255, and borders lean red at their
+  own brightness. Text, accents, the light themes and high contrast don't change. The rule is
+  `tint_backgrounds` in `xxplorer/crates/xx-ui/src/theme.rs`; `tokens.css` has the results.
+- xxplorer's screenshots in `reference/` were taken without the tint. All themes must work; the
+  kit carries the differences.
 
 | Part | Dark | Light and Blackbird |
 |---|---|---|
-| Window | `#080808`, with the content in an inset panel: margin 8, radius 10, 1 px border | Sidebar and content edge to edge |
+| Window | `#050303`, with the content in an inset panel in `#0c0909`: margin 8, radius 10, 1 px border | Sidebar and content edge to edge |
 | Sidebar | 240 wide, 28 px rows, radius 6, selection white at 10 %, no bar | 220 wide, 32 px rows, 2 px accent bar at the left of the selection |
 | Text | 13/20 Inter, OpenMono for code | 14/20 Geist (Light), IBM Plex (Blackbird) |
 | Accent | `#3b5cf6`, focus ring `#a2bcff` | Blue (Light), teal (Blackbird) |

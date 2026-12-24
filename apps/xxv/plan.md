@@ -198,6 +198,13 @@ As a user, I can tell xxv from xxplorer (amber), xxtract (red) and xxbackup (ind
 - **Done when:** `Accent` in `crates/gui/blackbird/src/theme.rs` has a teal variant with the values in
   `design/README.md`, the kit's contrast test passes for it, and `docs/themes.md` names it.
 
+**G0.7 · The red tint.** (P1, S) · **new** · every dark screen
+As a user, xxv's dark themes have the same near-black, faintly red backgrounds as my xxplorer.
+- **Done when:** the background tint moves from `xxplorer/crates/xx-ui/src/theme.rs` into the kit, and
+  xxplorer looks the same as before. xxv uses Red by default, in Dark, Blackbird and macOS dark, and
+  Settings, Appearance offers the same choices as xxplorer. A test checks the result against
+  `design/tokens.json`.
+
 **G0.4 · The kit's colours without GPUI.** (P1, M) · Needs xv
 As a user, a session's bar and menu match the app, though another process draws them.
 - **Done when:** the palettes, sizes and font files can be read from a module that does not depend on
@@ -582,7 +589,7 @@ As a user, I can read how to do each thing.
 
 | Phase | Stories | At the end |
 |---|---|---|
-| **1. First session** ← start here | G0.1, G0.2, G0.3, G1.3, G1.4, G1.6 | An empty window can open a session on a real machine, with numbers that show it costs nothing |
+| **1. First session** ← start here | G0.1, G0.2, G0.3, G0.7, G1.3, G1.4, G1.6 | An empty window can open a session on a real machine, with numbers that show it costs nothing |
 | 2. A home | G0.4, G0.5, G0.6, G2.1, G2.2, G2.4, G2.5, G2.6, G2.8, G3.1, G3.6, G11.3 | Open the app, pair, click, work |
 | 3. A daily driver on Linux | G2.7, G3.3, G3.4, G4.1, G4.2, G4.4, G4.5, G4.6, G7.1, G7.2, G7.3, G7.5, G9.1, G11.1, G11.2 | A full day without a terminal |
 | 4. Comfort | G2.3 (last frame), G2.9, G2.10, G3.2, G3.5, G4.3, G6.1, G6.2, G6.3, G7.6, G9.2, G11.4, G11.5 | Everything in the main screens is real |
@@ -615,3 +622,4 @@ Work goes on with the recommended answers until the owner says otherwise.
 | 2026-12-23 | Shape B: each session is an `xv HOST` process driven over a pipe. | Owner |
 | 2026-12-23 | The app asks the `xv` command and `xv-ctl`, and links no other xv crate. | Proposed |
 | 2026-12-23 | The app is called xxv. | Owner |
+| 2026-12-23 | The dark themes have xxplorer's Red background tint. | Owner |
