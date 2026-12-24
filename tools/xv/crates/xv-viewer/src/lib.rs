@@ -15,16 +15,24 @@ pub mod decode;
 mod displays;
 #[cfg(target_os = "macos")]
 mod drag;
+mod drops;
 mod gamepads;
+pub mod microphone;
 pub use gamepads::{MenuController, MenuPress};
 mod menu;
 pub use menu::MenuShortcut;
+pub mod capture;
 mod grab;
 mod keyboard;
 #[cfg(target_os = "linux")]
 pub mod kms;
+mod overlay;
 mod pointer;
 pub mod render;
+pub mod requests;
+mod session;
+mod typing;
+pub use session::{LinkUse, Percentiles, Stall, Window};
 mod timing;
 mod window;
 
@@ -78,6 +86,7 @@ pub struct Options {
     pub menu_shortcut: MenuShortcut,
     pub other_presentation: Option<PresentationProfile>,
     pub vsync: Option<render::Vsync>,
+    pub scaling: render::Scaling,
     pub tone_map: bool,
     pub fit_to_stream: bool,
     /// Close after presenting this many frames (tests and soak runs).
@@ -88,6 +97,8 @@ pub struct Options {
     pub stats_every: Option<Duration>,
     /// Write client-core's stats as JSON here, every few seconds and at the end.
     pub stats_json: Option<PathBuf>,
+    /// Keep the last 30 seconds, and save them here when asked (P11.1).
+    pub replay_folder: Option<PathBuf>,
     pub quiet: bool,
     /// While set, input is held back: this machine is being controlled from elsewhere, and
     /// sending would loop (BL-108).
@@ -117,6 +128,30 @@ pub struct Link {
     play: AtomicBool,
     rate_prompt_available: AtomicBool,
     bandwidth_choice: Mutex<BandwidthChoice>,
+    /// What the whole session measured, over every connection it used (P11.2).
+    session: Mutex<session::Session>,
+    /// The route in words, for the overlay (BL-210).
+    path: Mutex<String>,
+    display: Mutex<DisplaySwitch>,
+    /// What to say, and whether it is only progress, which stays out of the terminal.
+    notice: Mutex<Option<(String, bool)>>,
+    /// Whether the server should hear this computer; `None` without `--mic` (BL-215).
+    microphone: Mutex<Option<bool>>,
+}
+
+/// Another display to show, for the supervisor to switch to (plan.md XV-803).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayChoice {
+    Next,
+    /// As `--display` numbers them, from 1.
+    Number(usize),
+    All,
+}
+
+#[derive(Default)]
+struct DisplaySwitch {
+    wanted: Option<DisplayChoice>,
+    showing: String,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -147,7 +182,51 @@ impl Link {
             play: AtomicBool::new(false),
             rate_prompt_available: AtomicBool::new(false),
             bandwidth_choice: Mutex::default(),
+            session: Mutex::default(),
+            path: Mutex::default(),
+            display: Mutex::default(),
+            notice: Mutex::default(),
+            microphone: Mutex::default(),
         })
+    }
+    pub fn set_microphone(&self, on: bool) {
+        *self.microphone.lock().unwrap() = Some(on);
+    }
+    pub fn microphone(&self) -> Option<bool> {
+        *self.microphone.lock().unwrap()
+    }
+    pub fn set_path(&self, path: String) {
+        *self.path.lock().unwrap() = path;
+    }
+    pub(crate) fn choose_display(&self, choice: DisplayChoice) {
+        self.display.lock().unwrap().wanted = Some(choice);
+    }
+    pub fn take_display_choice(&self) -> Option<DisplayChoice> {
+        self.display.lock().unwrap().wanted.take()
+    }
+    /// The display being shown, in words, for the menu.
+    pub fn set_display(&self, name: String) {
+        self.display.lock().unwrap().showing = name;
+    }
+    pub(crate) fn display(&self) -> String {
+        self.display.lock().unwrap().showing.clone()
+    }
+    /// Something the window should tell the person.
+    pub fn notify(&self, text: String) {
+        *self.notice.lock().unwrap() = Some((text, false));
+    }
+    /// How far something is. A notice that is still waiting comes first.
+    pub(crate) fn show_progress(&self, text: String) {
+        let mut notice = self.notice.lock().unwrap();
+        if notice.as_ref().is_none_or(|(_, progress)| *progress) {
+            *notice = Some((text, true));
+        }
+    }
+    pub(crate) fn take_notice(&self) -> Option<(String, bool)> {
+        self.notice.lock().unwrap().take()
+    }
+    pub(crate) fn path(&self) -> String {
+        self.path.lock().unwrap().clone()
     }
     pub fn client(&self) -> Arc<Client> {
         self.inner.lock().unwrap().0.clone()
@@ -205,11 +284,33 @@ impl Link {
     /// A new connection, streaming; returns the old one.
     pub fn replace(&self, client: Arc<Client>, info: StreamInfo) -> Arc<Client> {
         let mut inner = self.inner.lock().unwrap();
+        if !Arc::ptr_eq(&inner.0, &client) {
+            self.session.lock().unwrap().reconnected(&inner.0.stats());
+        }
         let old = std::mem::replace(&mut inner.0, client);
         inner.1 = info;
         inner.2 = LinkState::Up;
         self.generation.fetch_add(1, Ordering::AcqRel);
         old
+    }
+    /// Notes the round trip and bandwidth now; the supervisor calls this about once a second.
+    pub fn sample(&self) {
+        let stats = self.client().stats();
+        self.session.lock().unwrap().sample(&stats);
+    }
+    /// Keeps the current connection's counts before its stream starts again, which resets them.
+    pub fn restarting(&self) {
+        let stats = self.client().stats();
+        self.session.lock().unwrap().add(&stats);
+    }
+    pub(crate) fn frame_shown(&self, frame: session::Shown) {
+        self.session.lock().unwrap().shown(frame);
+    }
+    /// Totals for the session so far, and what the window measured if it showed anything.
+    pub fn summary(&self) -> (LinkUse, Option<Window>) {
+        let stats = self.client().stats();
+        let session = self.session.lock().unwrap();
+        (session.link(&stats), session.window())
     }
     /// Why the window should close, if it should: the supervisor gave up, or with no supervisor,
     /// the connection ended.
@@ -230,9 +331,10 @@ pub struct SinkMaker {
     mailbox: Arc<Mailbox>,
     reports: mpsc::Sender<Report>,
     want_audio: bool,
-    audio_device: Option<String>,
+    audio_device: Arc<Mutex<Option<String>>>,
     audio_buffer_ms: Arc<AtomicU16>,
     muted: Arc<AtomicBool>,
+    tape: Option<Arc<capture::Tape>>,
 }
 
 impl SinkMaker {
@@ -250,6 +352,7 @@ impl SinkMaker {
             audio_buffer_ms: self.audio_buffer_ms.clone(),
             muted: self.muted.clone(),
             keyframes,
+            tape: self.tape.clone(),
             last_audio_report: Instant::now(),
         }
     }
@@ -285,6 +388,8 @@ pub(crate) struct DecodedFrame {
 
 /// What the media thread tells the window, which forwards it to client-core.
 pub(crate) enum Report {
+    /// Something to tell the person, from another thread.
+    Say(String),
     Decoder(String),
     Decoded(u32),
     DecodeError(String),
@@ -302,7 +407,9 @@ pub struct Viewer {
     reports: (mpsc::Sender<Report>, mpsc::Receiver<Report>),
     muted: Arc<AtomicBool>,
     audio_buffer_ms: Arc<AtomicU16>,
+    audio_device: Arc<Mutex<Option<String>>>,
     opts: Options,
+    tape: Option<Arc<capture::Tape>>,
     monitors: Vec<displays::MonitorTile>,
 }
 
@@ -328,6 +435,8 @@ impl Viewer {
             reports: mpsc::channel(),
             muted: Arc::new(AtomicBool::new(false)),
             audio_buffer_ms: Arc::new(AtomicU16::new(opts.presentation.audio_buffer_ms)),
+            audio_device: Arc::new(Mutex::new(opts.audio_device.clone())),
+            tape: opts.replay_folder.is_some().then(Arc::default),
             opts,
             monitors: Vec::new(),
         })
@@ -398,9 +507,10 @@ impl Viewer {
             mailbox: self.mailbox.clone(),
             reports: self.reports.0.clone(),
             want_audio: self.opts.audio,
-            audio_device: self.opts.audio_device.clone(),
+            audio_device: self.audio_device.clone(),
             audio_buffer_ms: self.audio_buffer_ms.clone(),
             muted: self.muted.clone(),
+            tape: self.tape.clone(),
         }
     }
 
@@ -421,6 +531,9 @@ impl Viewer {
             stop,
         );
         app.monitors = self.monitors;
+        app.replay = self.tape;
+        app.later = Some(self.reports.0);
+        app.audio_device = self.audio_device;
         self.event_loop
             .run_app_on_demand(&mut app)
             .context("window event loop")?;
@@ -438,10 +551,11 @@ pub struct Sink {
     reports: mpsc::Sender<Report>,
     audio: Option<AudioOut>,
     want_audio: bool,
-    audio_device: Option<String>,
+    audio_device: Arc<Mutex<Option<String>>>,
     audio_buffer_ms: Arc<AtomicU16>,
     muted: Arc<AtomicBool>,
     keyframes: KeyframeRequester,
+    tape: Option<Arc<capture::Tape>>,
     last_audio_report: Instant,
 }
 
@@ -457,11 +571,14 @@ impl MediaSink for Sink {
             .reports
             .send(Report::Decoder(decoder.description.clone()));
         self.decoder = Some(decoder);
+        if let Some(tape) = &self.tape {
+            tape.configure(info, self.keyframes.clone());
+        }
         self.ten_bit = bit_depth == 10;
         if self.want_audio && info.audio_channels > 0 {
             match AudioOut::new(
                 self.muted.clone(),
-                self.audio_device.clone(),
+                self.audio_device.lock().unwrap().clone(),
                 self.audio_buffer_ms.load(Ordering::Relaxed),
                 info.audio_channels,
             ) {
@@ -511,10 +628,17 @@ impl MediaSink for Sink {
                 self.keyframes.request();
             }
         }
+        if let Some(tape) = &self.tape {
+            tape.video(frame, context.frames_lost);
+        }
     }
 
     fn audio(&mut self, packet: &[u8]) {
+        if let Some(tape) = &self.tape {
+            tape.audio(packet);
+        }
         if let Some(a) = self.audio.as_mut() {
+            a.set_device(self.audio_device.lock().unwrap().clone());
             a.set_minimum(self.audio_buffer_ms.load(Ordering::Relaxed));
             a.push(packet);
             if self.last_audio_report.elapsed() >= Duration::from_secs(1) {
@@ -529,6 +653,9 @@ impl MediaSink for Sink {
     }
 
     fn audio_lost(&mut self) {
+        if let Some(tape) = &self.tape {
+            tape.audio_lost();
+        }
         if let Some(a) = self.audio.as_mut() {
             a.push(&[]);
         }

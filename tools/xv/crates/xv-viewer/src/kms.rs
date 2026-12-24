@@ -137,13 +137,14 @@ impl Viewer {
                         redraw = true;
                     }
                     Change::Redraw => redraw = true,
-                    Change::None => {}
+                    // Not offered here.
+                    Change::Do(_) | Change::None => {}
                 }
             }
             if redraw {
                 if menu.open {
                     self.display
-                        .show_menu(&menu::image(menu.quit_selected, menu.rate_prompt))?;
+                        .show_menu(&menu::image(menu.selected == 1, menu.rate_prompt))?;
                 } else {
                     self.display.hide_menu()?;
                 }
@@ -158,6 +159,7 @@ impl Viewer {
             };
             for report in reports {
                 match report {
+                    Report::Say(text) => tracing::info!("{text}"),
                     Report::Decoder(name) => tracing::info!(%name, "KMS decoder"),
                     Report::Decoded(us) => client.report_decode(us),
                     Report::DecodeError(error) => {
@@ -171,11 +173,7 @@ impl Viewer {
             }
             if let Some(frame) = frame.filter(|_| !menu.open) {
                 let presented = self.display.present(frame.picture)?;
-                client.report_presentation(
-                    frame.decoded,
-                    client.host_to_local_us(frame.capture),
-                    presented,
-                );
+                client.report_presentation(frame.decoded, frame.capture, presented);
                 displayed += 1;
             } else {
                 std::thread::sleep(Duration::from_millis(2));

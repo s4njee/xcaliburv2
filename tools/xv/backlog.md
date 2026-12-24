@@ -396,6 +396,10 @@ As a viewer, I can type my clipboard into a password prompt or console where pas
 - **Done when:** Ctrl+Alt+Shift+T types the local clipboard as keystrokes with the server's layout
   (Unicode where the server supports it), at a safe rate, with a length limit and a confirmation
   for long text.
+- **Status (2026-12-23) · Built, not tried on a real prompt.** Servers on KDE, macOS and Windows take
+  Unicode text; older ones get US keys, and text they cannot type is refused whole. Unit tests cover
+  the rate, limit and confirmation. Typing into a password prompt on each server OS is still to be
+  checked by hand.
 
 ### BL-208 · Clipboard both ways, beyond plain text
 As a user, copy on one machine and paste on the other for text, images and links.
@@ -415,12 +419,17 @@ As a viewer, dragging files onto the window sends them to the remote desktop.
 - **Done when:** drag and drop onto the window uses plan.md XV-1002, lands in the remote Downloads
   folder (configurable), shows progress in the overlay, and `xv cp FILE HOST:PATH` does the same
   from a script.
+- **Status (2026-12-23) · Built, not tried with a real drop.** Tests cover `xv cp` and the
+  folder's limits, but not the window. winit reports no dropped files on Wayland, so there only
+  `xv cp` works. The folder is `files_folder` in `[server]`.
 
 ### BL-210 · A status overlay instead of the terminal
 As a viewer, I can glance at connection quality without a terminal.
 - **Done when:** Ctrl+Alt+Shift+S toggles a small overlay with round trip, fps, bitrate, codec,
   decoder, path (BL-103) and audio buffer; a red dot appears on its own when frames stall or loss
   rises; plan.md XV-804 output stays for scripts.
+- **Status (2026-12-23) · Built, not seen in a live session.** `--stats` and `--stats-json` still
+  print. `--kms` has no overlay.
 
 ### BL-211 · The server shows when someone is in control
 As a server owner, I always know when my desktop is being viewed or controlled.
@@ -455,6 +464,13 @@ As a user taking a call on the remote desktop, my local microphone reaches it.
   a virtual microphone (PipeWire on Linux, a virtual device on macOS later); off by default; a
   per-device grant on the server.
 
+- **Status (2026-12-23) · Implemented for Linux servers, not yet heard on one.** `--mic` or `mic` in
+  the configuration, the `microphone` grant (which `all` leaves out), Ctrl+Alt+Shift+K and a line in
+  the session menu. It comes back after a reconnect or a new grant, and the server prints and logs
+  its use. An end-to-end test sends a tone to the fake server through the real connection. Still
+  open: a real microphone and PipeWire, a virtual device on macOS and Windows, and Streetlight's rule
+  that a locked PC takes no microphone, because xv's servers do not report the lock yet.
+
 ---
 
 ## Later: power tool
@@ -484,17 +500,25 @@ As a power user, I can run my own commands when sessions start and end.
 - **Done when:** `config.toml` hooks `on_connect`, `on_disconnect`, `on_control` run a command with
   host and device in the environment (for example lock the server screen when the viewer leaves,
   or pause music); hooks have a timeout and their failures are logged, never fatal.
+- **Status (2026-12-23) · Built.** `[server.hooks]`, `[viewer.hooks]` and `[hosts.NAME.hooks]`. An
+  end-to-end test covers the server's connect and disconnect hooks and a unit test the timeout, on
+  macOS. `xv kvm` does not run the viewer's hooks yet, and Windows is untested.
 
 ### BL-306 · Screenshots and short recordings
 As a user, `xv shot HOST out.png` and `xv record HOST --for 30s out.mp4` capture the remote screen.
 - **Done when:** both reuse a normal session's grant (view permission required); recordings remux
   the received H.264 without re-encoding. (plan.md puts recording out of scope for v1; this is
   after v1.)
+- **Status (2026-12-23) · Built, not tried on a real desktop.** The end-to-end test saves a picture and
+  a recording from a server with a fixed test picture. Tests read recordings back in MP4 and MKV with
+  HEVC. H.264 is the default; `--codec` takes the others.
 
 ### BL-307 · Open a URL or file on the other side
 As a user, `xv open HOST https://…` opens a link in the remote machine's browser.
 - **Done when:** behind its own per-device grant (off by default); URLs only, then files sent with
   BL-209; the server shows what was opened.
+- **Status (2026-12-23) · URLs built; opening files is not.** The grant is `open`. Tests check the
+  grant and the addresses, but no real browser was started.
 
 ### BL-308 · Pointer and latency that feel local
 As a viewer, the pointer and typing feel like the local machine.
@@ -518,6 +542,9 @@ As a user with xv on several machines, they stay on matching versions.
 As a server owner, I can see who connected, when, from where, and what they could do.
 - **Done when:** `xv server log` lists sessions with device, address, duration, permissions used and
   files transferred, kept for 90 days in the server's data directory.
+- **Status (2026-12-23) · Built.** `xv server log [DEVICE] [--json]`. End-to-end tests cover paired
+  devices, guests and a received folder on macOS. Refused pairings are not sessions and are not
+  listed.
 
 ### BL-312 · Time-limited guest access
 As a server owner helping someone, I can let them in for an hour without pairing their device for
@@ -525,6 +552,8 @@ good.
 - **Done when:** `xv server invite --for 1h --view-only` prints a one-time PIN and expiry; the guest
   connects with it; access ends on time and the guest is not saved as a device. Extends plan.md
   XV-303.
+- **Status (2026-12-23) · Built and tested on loopback.** Guests can only watch, with or without
+  `--view-only`, because Streetlight gives a guest nothing else.
 
 ---
 
