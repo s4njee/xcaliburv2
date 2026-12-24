@@ -29,7 +29,7 @@
       ],
       "properties": {
         "schema_version": {"const": 1},
-        "command": {"enum": ["create", "extract", "test", "convert"]},
+        "command": {"enum": ["create", "extract", "test", "convert", "add", "rm", "mv"]},
         "success": {"type": "boolean"},
         "exit_code": {"type": "integer", "minimum": 0},
         "dry_run": {"type": "boolean"},
@@ -110,7 +110,7 @@
       "properties": {
         "schema_version": {"const": 1},
         "type": {"const": "summary"},
-        "command": {"enum": ["create", "extract", "test", "convert"]},
+        "command": {"enum": ["create", "extract", "test", "convert", "add", "rm", "mv"]},
         "success": {"type": "boolean"},
         "exit_code": {"type": "integer", "minimum": 0},
         "dry_run": {"type": "boolean"},

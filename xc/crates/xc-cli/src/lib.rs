@@ -998,6 +998,15 @@ impl Action {
                 output,
                 ..
             } => (*report, "convert", input, Some(output)),
+            Self::Add {
+                options, archive, ..
+            } => (options.report, "add", archive, None),
+            Self::Rm {
+                options, archive, ..
+            } => (options.report, "rm", archive, None),
+            Self::Mv {
+                options, archive, ..
+            } => (options.report, "mv", archive, None),
             _ => (report::Options::default(), "", Path::new(""), None),
         }
     }

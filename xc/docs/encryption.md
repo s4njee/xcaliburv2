@@ -171,6 +171,23 @@ reads the ZIP or 7z and writes ciphertext, with no plaintext on the disk. The ot
 a.tar.zst.age a.zip` writes an archive that is not encrypted. The original stays, so delete it when
 the new one has been tried.
 
+### Changing what is in an archive
+
+```bash
+xc add backup.tar.zst.age notes.txt
+xc rm backup.tar.zst.age 'old/*'
+xc mv backup.tar.zst.age draft final
+```
+
+These need the key or the passphrase, and whoever could open the archive still can. A header doesn't
+say who that is, so xc keeps the header, and with it the file key. The salt is new, so the contents are
+encrypted under another key than before. Someone who could open the archive once, and was taken away
+with `xc rekey --remove`, may have kept the file key and could then read what is added later. Use
+`xc rekey --fresh-key` first if that matters.
+
+Armor and padding stay as they were, manifests and the `.sha256` file are made again, and nothing is
+written to the disk in the clear. A signed archive is refused until the signature is removed.
+
 ### Passphrases
 
 Without recipients, xc encrypts with a passphrase:

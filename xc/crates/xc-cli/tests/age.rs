@@ -653,6 +653,21 @@ fn reading_and_writing_an_encrypted_archive_leaves_no_plaintext_on_disk() {
         args.extend_from_slice(&["--password-file", "pass"]);
         ok(root, &args);
     }
+    // Changing it, too.
+    let password = ["--password-file", "pass"];
+    let extra = root.join("src/sub");
+    let extra = extra.to_str().unwrap();
+    ok(
+        root,
+        &[&["add", "s.tar.age", extra], &password[..]].concat(),
+    );
+    ok(
+        root,
+        &[&["mv", "s.tar.age", &name, "other"], &password[..]].concat(),
+    );
+    let listed = ok(root, &[&["list", "s.tar.age"], &password[..]].concat());
+    assert!(stdout(&listed).contains("other"));
+    fails(root, &["rm", "s.tar.age", "other"], "--password-file");
     // And through a pipe, which xc spools: the spool holds ciphertext.
     let piped = Command::new(XC)
         .current_dir(root)

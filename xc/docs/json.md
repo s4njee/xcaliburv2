@@ -4,7 +4,7 @@ What xc writes for people can change. What it writes for programs has a version 
 
 | Command | Option | Schema |
 |---|---|---|
-| `create`, `extract`, `test`, `convert` | `--json`, `--jsonl` | [report](report.schema.json) |
+| `create`, `extract`, `test`, `convert`, `add`, `rm`, `mv` | `--json`, `--jsonl` | [report](report.schema.json) |
 | `list` | `--json`, `--jsonl` | [list](list.schema.json) |
 | `info` | `--json` | [info](info.schema.json) |
 | `diff` | `--json` | [diff](diff.schema.json) |
@@ -33,7 +33,8 @@ xc create backup.tar.zst project --json | jq .entries
 - `output` is where an extraction went, or the archive that a conversion wrote.
 - `changes` is there after an extraction. A script that reports whether anything changed can look at
   `written` and `removed`, which counts what `--sync` took away: a second
-  `xc extract --skip-identical` writes nothing.
+  `xc extract --skip-identical` writes nothing. After `add`, `rm` and `mv` it says how many members were
+  written, removed and renamed.
 - `damaged` is there after a test, and names each damaged member.
 - With `--dry-run`, `plan` has what would be done with each entry, and nothing is written.
 - `undone` in an error says that what the command had written is gone again.

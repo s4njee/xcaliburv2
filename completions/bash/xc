@@ -200,7 +200,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__add)
-            opts="-i -T -q -v -h --dry-run --ignore-case --exclude --exclude-from --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-i -T -q -v -h --dry-run --ignore-case --exclude --exclude-from --password-file --password-fd --identity --identity-fd --json --jsonl --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -211,6 +211,22 @@ _xc() {
                     return 0
                     ;;
                 --exclude-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-fd)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity-fd)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1694,7 +1710,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__mv)
-            opts="-i -T -q -v -h --dry-run --ignore-case --exclude --exclude-from --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-i -T -q -v -h --dry-run --ignore-case --exclude --exclude-from --password-file --password-fd --identity --identity-fd --json --jsonl --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1705,6 +1721,22 @@ _xc() {
                     return 0
                     ;;
                 --exclude-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-fd)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity-fd)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1880,7 +1912,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__rm)
-            opts="-i -T -q -v -h --dry-run --ignore-case --exclude --exclude-from --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-i -T -q -v -h --dry-run --ignore-case --exclude --exclude-from --password-file --password-fd --identity --identity-fd --json --jsonl --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1891,6 +1923,22 @@ _xc() {
                     return 0
                     ;;
                 --exclude-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-fd)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity-fd)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

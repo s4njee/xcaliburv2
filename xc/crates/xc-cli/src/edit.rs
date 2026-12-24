@@ -1,4 +1,7 @@
 //! Plan member selections before atomically rewriting a named archive.
+
+mod sealed;
+
 use crate::{
     backup,
     diagnostics::{self, Result},
@@ -26,6 +29,12 @@ pub(crate) struct Options {
     ignore_case: bool,
     #[command(flatten)]
     exclude: crate::select::Exclude,
+    #[command(flatten)]
+    password: crate::passwd::Input,
+    #[command(flatten)]
+    open: crate::age_args::Open,
+    #[command(flatten)]
+    pub report: crate::report::Options,
 }
 pub enum Edit {
     Add(Vec<PathBuf>),
@@ -94,7 +103,7 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
     if !before.is_file() {
         return Err(Error::invalid_request("editing needs a regular archive file").into());
     }
-    xc_core::job::check_not_age(&fs::File::open(&dest)?)?;
+    let sealed = sealed::Sealed::new(&dest, &opts)?;
     let index = ArchiveIndex::open(&dest).map_err(|e| diagnostics::archive_error(&path, e))?;
     let target = index.format();
     xc_core::job::check_editable(&index)?;
@@ -201,12 +210,29 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
         ..
     } = &changes;
     let added = replace.iter().filter(|path| !paths.contains(*path)).count();
+    let done = (replace.len(), mapping.len(), remove.len());
     let summary = format!(
         "added {added}, replaced {}, removed {}, moved {}",
         replace.len() - added,
         remove.len(),
         mapping.len()
     );
+    if opts.dry_run && crate::report::on() {
+        crate::report::dry_run();
+        for source in sources {
+            let size = matches!(source.entry.kind, entry::Kind::File).then_some(source.entry.size);
+            crate::report::planned(&source.entry.path, "add", size, None, None);
+        }
+        for member in remove.iter().collect::<BTreeSet<_>>() {
+            crate::report::planned(member, "remove", None, None, None);
+        }
+        for member in &paths {
+            if let Some(new) = mapping.get(member) {
+                crate::report::planned(member, "rename", None, Some(new), None);
+            }
+        }
+        return Ok(());
+    }
     if opts.dry_run {
         let mut out = crate::stdout::stdout();
         for source in sources {
@@ -236,41 +262,54 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
     );
     rewrite::warn_of_losses(&index, target);
     crate::warnings::check()?;
-    let embedded = rewrite::embedded_header(&dest, target)?;
-    let targets = rewrite::Targets::new(&dest, true, embedded.is_some())?;
-    let header = targets.existing_manifest_header()?.or(embedded);
-    let stage = rewrite::StagedRewrite::build(
-        &dest,
-        &before,
-        target,
-        None,
-        header
-            .as_ref()
-            .map(xc_core::manifest::Header::member_options),
-        None,
-        |writer| {
-            let progress = display.progress();
-            let comment = kept_comment(&index, target);
-            let mut writer = progress.writer(writer);
-            zip_comment::write(&mut writer, comment.as_deref(), |writer| {
-                archive::encode_members_with_index(target, writer, None, progress, |emit| {
-                    rewrite::visit_index(&dest, &index, target, None, emit, |original| {
-                        changes.apply(original)
-                    })?;
-                    changes.append(emit)
-                })
+    let encode = |writer: &mut dyn Write| {
+        let progress = display.progress();
+        let comment = kept_comment(&index, target);
+        let mut writer = progress.writer(writer);
+        zip_comment::write(&mut writer, comment.as_deref(), |writer| {
+            archive::encode_members_with_index(target, writer, None, progress, |emit| {
+                rewrite::visit_index(&dest, &index, target, None, emit, |original| {
+                    changes.apply(original)
+                })?;
+                changes.append(emit)
             })
-        },
-    )?;
-    stage
-        .archive
-        .as_file()
-        .set_permissions(before.permissions())?;
-    if !entry::unchanged_file(&before, &fs::symlink_metadata(&dest)?) {
-        return Err(Error::source_changed("archive changed while preparing the edit").into());
+        })
+    };
+    let unchanged = || {
+        if entry::unchanged_file(&before, &fs::symlink_metadata(&dest)?) {
+            Ok(())
+        } else {
+            Err(Error::source_changed(
+                "archive changed while preparing the edit",
+            ))
+        }
+    };
+    if let Some(sealed) = sealed {
+        sealed.replace(&dest, &before, target, encode, unchanged)?;
+    } else {
+        let embedded = rewrite::embedded_header(&dest, target)?;
+        let targets = rewrite::Targets::new(&dest, true, embedded.is_some())?;
+        let header = targets.existing_manifest_header()?.or(embedded);
+        let stage = rewrite::StagedRewrite::build(
+            &dest,
+            &before,
+            target,
+            None,
+            header
+                .as_ref()
+                .map(xc_core::manifest::Header::member_options),
+            None,
+            encode,
+        )?;
+        stage
+            .archive
+            .as_file()
+            .set_permissions(before.permissions())?;
+        unchanged()?;
+        targets.publish(stage)?;
     }
-    targets.publish(stage)?;
     display.progress().finish();
+    crate::report::edited(done.0, done.1, done.2);
     display.finish_named(&format!("Edited {} ({summary})", shown(&path)));
     Ok(())
 }

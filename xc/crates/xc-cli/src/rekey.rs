@@ -11,6 +11,7 @@ use crate::signing::Sidecars;
 use std::fs;
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
 use xc_core::Error;
 use xc_core::archive::Format;
 use xc_core::envelope::{self, Change, Identity, IdentityScope, Recipient, Rekeyed, Seal};
@@ -41,6 +42,82 @@ pub(crate) struct Options {
     /// Go on with the next archive after a failure.
     #[arg(long)]
     keep_going: bool,
+}
+
+/// What is beside an archive inside age, and changes with it.
+pub(crate) struct Beside {
+    path: PathBuf,
+    checksum: Option<PathBuf>,
+    manifest: Option<(PathBuf, Vec<manifest::Algorithm>)>,
+    targets: Bundle,
+}
+
+impl Beside {
+    /// From here on, nobody else may change the archive at `path` or the files beside it.
+    pub(crate) fn new(path: &Path) -> Result<Self> {
+        if xc_core::browse::volumes::Volumes::find(path)?.is_some() {
+            return Err(Error::unsupported_format(
+                "a split archive cannot be changed; join its volumes first",
+            )
+            .into());
+        }
+        let there = |path: &PathBuf| fs::symlink_metadata(path).is_ok();
+        let checksum = Some(checksum_path(path)).filter(there);
+        let manifest = Some(manifest_path(path)).filter(there);
+        let signatures = Sidecars::new(&manifest_path(path));
+        if let Some(signature) = [signatures.hybrid, signatures.minisign]
+            .iter()
+            .find(|path| there(path))
+        {
+            return Err(Diagnostic::with_hint(
+                Error::invalid_request(format!(
+                    "{} signs the archive as it is now",
+                    shown(signature)
+                )),
+                "Remove the .sig and .minisig files, change the archive, and sign it again with xc sign.",
+            ));
+        }
+        let sides = manifest.as_deref().into_iter().chain(checksum.as_deref());
+        let targets = Bundle::new(path, sides, true)?;
+        let manifest = manifest
+            .map(|path| described(&path).map(|algorithms| (path, algorithms)))
+            .transpose()?;
+        Ok(Self {
+            path: path.to_owned(),
+            checksum,
+            manifest,
+            targets,
+        })
+    }
+
+    /// Put `file` in the archive's place, with new files beside it.
+    pub(crate) fn publish(
+        self,
+        file: NamedTempFile,
+        check: impl FnOnce() -> xc_core::Result<()>,
+    ) -> Result<()> {
+        file.as_file().sync_all()?;
+        let mut sides = Vec::new();
+        if let Some((path, algorithms)) = &self.manifest {
+            let header = manifest::describe_sealed(&file.reopen()?, algorithms)?;
+            let mut beside = xc_core::stage_output(path, None)?;
+            manifest::write_header(beside.as_file_mut(), &header)?;
+            beside
+                .as_file()
+                .set_permissions(fs::metadata(path)?.permissions())?;
+            beside.as_file().sync_all()?;
+            sides.push(beside);
+        }
+        if self.checksum.is_some() {
+            let digest = sha256(&mut file.reopen()?)?;
+            sides.push(checksum_file(
+                &self.path,
+                &digest,
+                Some(&file.as_file().metadata()?),
+            )?);
+        }
+        Ok(self.targets.publish(file, sides, check)?)
+    }
 }
 
 /// What every archive is changed to.
@@ -126,36 +203,11 @@ fn one(
 ) -> Result<()> {
     let path = xc_core::canonical_output(archive)?
         .ok_or_else(|| Error::invalid_request("rekey needs a named archive"))?;
-    if xc_core::browse::volumes::Volumes::find(&path)?.is_some() {
-        return Err(Error::unsupported_format(
-            "a split archive cannot be changed; join its volumes first",
-        )
-        .into());
-    }
     let Some(header) = age_args::header(&path)? else {
         fs::metadata(&path)?;
         return Err(Error::invalid_request("the archive is not encrypted with age").into());
     };
-    let there = |path: &PathBuf| fs::symlink_metadata(path).is_ok();
-    let checksum = Some(checksum_path(&path)).filter(there);
-    let manifest = Some(manifest_path(&path)).filter(there);
-    let signatures = Sidecars::new(&manifest_path(&path));
-    if let Some(signature) = [signatures.hybrid, signatures.minisign]
-        .iter()
-        .find(|path| there(path))
-    {
-        return Err(Diagnostic::with_hint(
-            Error::invalid_request(format!(
-                "{} signs the archive as it is now",
-                shown(signature)
-            )),
-            "Remove the .sig and .minisig files, change the archive, and sign it again with xc sign.",
-        ));
-    }
-    // From here on, nobody else may change the files.
-    let sides = manifest.as_deref().into_iter().chain(checksum.as_deref());
-    let targets = Bundle::new(&path, sides, true)?;
-    let algorithms = manifest.as_deref().map(described).transpose()?;
+    let beside = Beside::new(&path)?;
 
     // The keys for the archive before are asked for once.
     let opens = scope.is_some() && envelope::check_identities(fs::File::open(&path)?).is_ok();
@@ -192,27 +244,7 @@ fn one(
             }
         }
     };
-    file.as_file().sync_all()?;
-    let mut sides = Vec::new();
-    if let (Some(path), Some(algorithms)) = (&manifest, algorithms) {
-        let header = manifest::describe_sealed(&file.reopen()?, &algorithms)?;
-        let mut beside = xc_core::stage_output(path, None)?;
-        manifest::write_header(beside.as_file_mut(), &header)?;
-        beside
-            .as_file()
-            .set_permissions(fs::metadata(path)?.permissions())?;
-        beside.as_file().sync_all()?;
-        sides.push(beside);
-    }
-    if checksum.is_some() {
-        let digest = sha256(&mut file.reopen()?)?;
-        sides.push(checksum_file(
-            &path,
-            &digest,
-            Some(&file.as_file().metadata()?),
-        )?);
-    }
-    targets.publish(file, sides, || Ok(()))?;
+    beside.publish(file, || Ok(()))?;
 
     let mut out = crate::stdout::stdout();
     let who = after.describe();

@@ -624,6 +624,10 @@ complete -c xc -n "__fish_xc_using_subcommand append" -l no-config -d 'Ignore th
 complete -c xc -n "__fish_xc_using_subcommand append" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand add" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand add" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand add" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand add" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand add" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
+complete -c xc -n "__fish_xc_using_subcommand add" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand add" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand add" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
 complete -c xc -n "__fish_xc_using_subcommand add" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -639,6 +643,8 @@ complete -c xc -n "__fish_xc_using_subcommand add" -l error-format -d 'Write the
 json\t''"
 complete -c xc -n "__fish_xc_using_subcommand add" -l dry-run -d 'Show what would change without writing an archive'
 complete -c xc -n "__fish_xc_using_subcommand add" -s i -l ignore-case -d 'Ignore case when matching member names'
+complete -c xc -n "__fish_xc_using_subcommand add" -l json -d 'Write what was done as one JSON document on stdout. See docs/json.md'
+complete -c xc -n "__fish_xc_using_subcommand add" -l jsonl -d 'Write a JSON line for each entry and warning, and one for the whole at the end'
 complete -c xc -n "__fish_xc_using_subcommand add" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand add" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand add" -l strict -d 'Fail if the operation encounters any warnings'
@@ -646,6 +652,10 @@ complete -c xc -n "__fish_xc_using_subcommand add" -l no-config -d 'Ignore the c
 complete -c xc -n "__fish_xc_using_subcommand add" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand rm" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand rm" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rm" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rm" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand rm" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rm" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand rm" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand rm" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
 complete -c xc -n "__fish_xc_using_subcommand rm" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -661,6 +671,8 @@ complete -c xc -n "__fish_xc_using_subcommand rm" -l error-format -d 'Write the 
 json\t''"
 complete -c xc -n "__fish_xc_using_subcommand rm" -l dry-run -d 'Show what would change without writing an archive'
 complete -c xc -n "__fish_xc_using_subcommand rm" -s i -l ignore-case -d 'Ignore case when matching member names'
+complete -c xc -n "__fish_xc_using_subcommand rm" -l json -d 'Write what was done as one JSON document on stdout. See docs/json.md'
+complete -c xc -n "__fish_xc_using_subcommand rm" -l jsonl -d 'Write a JSON line for each entry and warning, and one for the whole at the end'
 complete -c xc -n "__fish_xc_using_subcommand rm" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand rm" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand rm" -l strict -d 'Fail if the operation encounters any warnings'
@@ -668,6 +680,10 @@ complete -c xc -n "__fish_xc_using_subcommand rm" -l no-config -d 'Ignore the co
 complete -c xc -n "__fish_xc_using_subcommand rm" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand mv" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand mv" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand mv" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand mv" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand mv" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
+complete -c xc -n "__fish_xc_using_subcommand mv" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand mv" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand mv" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
 complete -c xc -n "__fish_xc_using_subcommand mv" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -683,6 +699,8 @@ complete -c xc -n "__fish_xc_using_subcommand mv" -l error-format -d 'Write the 
 json\t''"
 complete -c xc -n "__fish_xc_using_subcommand mv" -l dry-run -d 'Show what would change without writing an archive'
 complete -c xc -n "__fish_xc_using_subcommand mv" -s i -l ignore-case -d 'Ignore case when matching member names'
+complete -c xc -n "__fish_xc_using_subcommand mv" -l json -d 'Write what was done as one JSON document on stdout. See docs/json.md'
+complete -c xc -n "__fish_xc_using_subcommand mv" -l jsonl -d 'Write a JSON line for each entry and warning, and one for the whole at the end'
 complete -c xc -n "__fish_xc_using_subcommand mv" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand mv" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand mv" -l strict -d 'Fail if the operation encounters any warnings'

@@ -23,6 +23,7 @@ pub use scan::{
 };
 pub use sealed::{
     DigestKey, SEALED_ALGORITHMS, SEALED_FORMAT, SealedRecords, describe_sealed, sealed_header,
+    write_with_manifest,
 };
 pub(crate) use sealed::{Sealed, rekeyed};
 pub use tap::ArchiveWriter;
