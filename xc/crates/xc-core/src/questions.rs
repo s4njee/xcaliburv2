@@ -250,6 +250,8 @@ pub enum Resolution {
     Replace,
     /// Keep what exists and leave the entry out.
     Skip,
+    /// Rename what exists to a free backup name, such as `notes.txt~`, and write the entry.
+    Backup,
     /// Write the entry under the question's `keep_both_name`.
     KeepBoth,
     /// Write the entry under another name in the same directory. Only for

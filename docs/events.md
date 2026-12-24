@@ -142,11 +142,11 @@ older xsh connector.
 | Event | Fields |
 |---|---|
 | `start` | `command` (`create`, `extract`, `list`…) |
-| `progress` | `operation` (`creating`, `extracting`…), `target`, `context` (`from src`, `into out/`), `phase` (`scanning`, `compressing`, `finalizing_archive`…), `input_bytes`, `output_bytes`, `bytes_total`, `entries`, `entries_total`, `rate` (bytes a second), and while a walk counts its inputs `scanned_files` and `scanned_bytes` |
+| `progress` | `operation` (`creating`, `extracting`…), `target`, `context` (`from src`, `into out/`), `phase` (`scanning`, `compressing`, `finalizing_archive`…), `input_bytes`, `output_bytes`, `bytes_total`, `entries`, `entries_total`, `rate` (bytes a second), at least every 250 ms while a job runs, even if nothing moves, and while a walk counts its inputs `scanned_files` and `scanned_bytes` |
 | `item` | `path`, `outcome` (`done`, `failed`, `skipped`), `size` |
 | `warning` | `message`, and `kind` (`unreadable`, `vanished`, `special`, `mount`, `security_context`, `zip_names`…). Every warning is an event, where the terminal shows the first three of each kind. |
 | `error` | `code` is xc's stable error code (`not_an_archive`, `wrong_password`, `io`… see `xc/docs/errors.md`), `message`, `hint` |
-| `done` | `exit_code`, `success`, and the last operation's `input_bytes`, `output_bytes`, `entries` |
+| `done` | `exit_code`, `success`, and the last operation's `input_bytes`, `output_bytes`, `entries`. Creating an archive counts the files whose contents it stored in `entries`, not folders and links; other operations count every member |
 
 `--progress=json` works before or after the subcommand. `XC_PROGRESS=json`, or `progress = "json"`
 in the configuration, turns it on unless the command line picks another mode.

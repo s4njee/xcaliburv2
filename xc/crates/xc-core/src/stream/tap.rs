@@ -1,4 +1,17 @@
-//! Incremental digests for bytes read or written by the archive engine.
+//! Hashing what passes through a reader or a writer.
+//!
+//! ```
+//! use std::io::Read;
+//! use xc_core::stream::tap::{Blake3, Tap, TapReader};
+//!
+//! # fn main() -> std::io::Result<()> {
+//! let mut hash = Blake3::new();
+//! let mut text = String::new();
+//! TapReader::new(&b"contents"[..], &mut hash).read_to_string(&mut text)?;
+//! assert_eq!(Tap::finish(hash), blake3::hash(b"contents"));
+//! # Ok(())
+//! # }
+//! ```
 
 use std::io::{self, Read, Write};
 
@@ -63,6 +76,38 @@ impl Tap for Sha256 {
 
     fn finish(self) -> Self::Digest {
         sha2::Digest::finalize(self)
+    }
+}
+
+/// Looks at nothing.
+impl Tap for () {
+    type Digest = ();
+
+    fn update(&mut self, _: &[u8]) {}
+
+    fn update_zeros(&mut self, _: u64) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn finish(self) {}
+}
+
+/// Two taps at once.
+impl<A: Tap, B: Tap> Tap for (A, B) {
+    type Digest = (A::Digest, B::Digest);
+
+    fn update(&mut self, bytes: &[u8]) {
+        Tap::update(&mut self.0, bytes);
+        Tap::update(&mut self.1, bytes);
+    }
+
+    fn update_zeros(&mut self, size: u64) -> io::Result<()> {
+        self.0.update_zeros(size)?;
+        self.1.update_zeros(size)
+    }
+
+    fn finish(self) -> Self::Digest {
+        (Tap::finish(self.0), Tap::finish(self.1))
     }
 }
 

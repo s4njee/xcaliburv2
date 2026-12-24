@@ -6,20 +6,23 @@ pub use mapping::AccountMap;
 pub use mode::Mode;
 
 use super::Pax;
+use crate::diagnostics::{self, Warning};
 use crate::entry::{Entry, Kind, Restore, Source, selinux};
 use crate::error::{Context, Result};
 #[cfg(target_os = "linux")]
 use crate::error::{bail, ensure};
 use filetime::FileTime;
-use std::collections::BTreeMap;
+use std::cell::RefCell;
 #[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::ptr;
+use std::time::{Duration, Instant};
 use tar::Header;
 use xattr::FileExt;
 
@@ -32,6 +35,9 @@ const PAX_DEFAULT: &[u8] = b"SCHILY.acl.default";
 #[cfg(target_os = "macos")]
 const PAX_FLAGS: &[u8] = b"SCHILY.fflags";
 const PAX_XATTR: &[u8] = b"SCHILY.xattr.";
+/// The access control list of macOS, FreeBSD and NFSv4.
+#[cfg(target_os = "macos")]
+const PAX_ACE: &[u8] = b"SCHILY.acl.ace";
 
 pub(super) type Fields = Vec<(Vec<u8>, Vec<u8>)>;
 
@@ -42,9 +48,115 @@ pub struct Attributes {
     pub selinux: bool,
     include: Vec<CString>,
     exclude: Vec<CString>,
+    /// Go on without an attribute that can't be read or is too large to store.
+    lenient: bool,
+    /// Also what gets in the way of an archive for someone else: on macOS, ACLs, flags against changes
+    /// and when files were made.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    complete: bool,
+}
+
+/// The most that the attributes of one member may take in an archive that xc makes. A reader refuses
+/// a header of more than 16 MiB.
+const MAX_ATTRIBUTES: usize = 8 << 20;
+
+/// What `xc` stores and restores without being asked (XS-1). The names that say where a file was
+/// downloaded from are left out, because archives are given to others.
+const EVERYDAY: &[&str] = if cfg!(target_os = "macos") {
+    &[
+        "user.*",
+        "com.apple.quarantine",
+        "com.apple.FinderInfo",
+        "com.apple.ResourceFork",
+        "com.apple.metadata:_kMDItemUserTags",
+    ]
+} else {
+    &["user.*"]
+};
+const PRIVATE: &[&str] = &["user.xdg.origin.*", "user.xdg.referrer.*"];
+
+/// Whether the PAX record `key` holds an extended attribute, an ACL or a security label.
+pub(crate) fn is_attribute(key: &[u8]) -> bool {
+    [
+        &b"SCHILY.xattr."[..],
+        b"SCHILY.acl.",
+        b"LIBARCHIVE.xattr.",
+        b"RHT.security.",
+    ]
+    .iter()
+    .any(|prefix| key.starts_with(prefix))
 }
 
 impl Attributes {
+    /// The attributes that `xc` keeps by default: those that a person or a program gave a file, not
+    /// those of the system. ACLs only with `acls`.
+    pub fn everyday(xattrs: bool, acls: bool) -> Self {
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| CString::new(*name).expect("no NUL in it"))
+                .collect()
+        };
+        Self {
+            xattrs,
+            acls,
+            selinux: false,
+            include: names(EVERYDAY),
+            exclude: names(PRIVATE),
+            lenient: true,
+            complete: false,
+        }
+    }
+
+    /// Every attribute that can be read. What the kernel has in a form of its own, ACLs and labels,
+    /// isn't also stored as an extended attribute.
+    pub fn all() -> Self {
+        let names = |names: &[&CStr]| names.iter().map(|&name| name.into()).collect();
+        Self {
+            xattrs: true,
+            acls: true,
+            selinux: true,
+            include: names(&[c"*"]),
+            exclude: names(&[
+                c"system.posix_acl_*",
+                c"security.selinux",
+                c"com.apple.system.*",
+                // The system gives every file its own, which nothing can change.
+                c"com.apple.provenance",
+            ]),
+            lenient: true,
+            complete: true,
+        }
+    }
+
+    /// What to restore of `stored`, the attributes of a member of `kind`, and whether that leaves
+    /// any out.
+    pub(crate) fn restore_stored(
+        &self,
+        kind: &Kind,
+        stored: super::Pax,
+    ) -> Result<(Restore, bool)> {
+        if stored.records().next().is_none() {
+            return Ok((Restore::default(), false));
+        }
+        let mut restore = Restore {
+            lenient: self.lenient,
+            ..Restore::default()
+        };
+        self.restore_into(kind, &stored, &mut restore)?;
+        let attributes = stored
+            .records()
+            .filter(|(key, _)| {
+                is_attribute(key)
+                    // bsdtar stores an attribute in both forms.
+                    && key
+                        .strip_prefix(b"LIBARCHIVE.xattr.")
+                        .is_none_or(|name| stored.get(&[PAX_XATTR, name].concat()).is_none())
+            })
+            .count();
+        Ok((restore, attributes > restore_count(&stored, self, kind)))
+    }
+
     pub fn mask(&mut self, pattern: &OsStr, include: bool) -> Result<()> {
         let pattern = CString::new(pattern.as_bytes()).context("NUL in xattr mask")?;
         self.xattrs = true;
@@ -157,6 +269,14 @@ impl Attributes {
         if !self.active() {
             return Ok(());
         }
+        let mut stored = 0;
+        let left_out = |name: &OsStr, reason: String| {
+            diagnostics::warn(Warning::AttributeNotStored {
+                path: source.disk.clone(),
+                name: name.to_string_lossy().into_owned(),
+                reason,
+            });
+        };
         #[cfg(target_os = "linux")]
         let directory = matches!(source.entry.kind, Kind::Directory);
         let unsupported = |error: &io::Error| error.kind() == io::ErrorKind::Unsupported;
@@ -195,6 +315,14 @@ impl Attributes {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        if self.acls && self.complete && matches!(source.entry.kind, Kind::File | Kind::Directory) {
+            match crate::macos_acl::read(&source.disk, file, source.entry.mode & 0o7777) {
+                Ok(Some(list)) => fields.push((PAX_ACE.to_vec(), list)),
+                Ok(None) => {}
+                Err(error) => left_out(OsStr::new("ACL"), error.to_string()),
+            }
+        }
         #[cfg(target_os = "linux")]
         if self.selinux
             && let Some(label) = selinux::get(source, file)
@@ -204,9 +332,10 @@ impl Attributes {
         if self.xattrs {
             #[cfg(target_os = "macos")]
             if matches!(source.entry.kind, Kind::File | Kind::Directory)
-                && let Some(flags) = crate::macos_metadata::pax_flags(&source.metadata)
+                && let Some(flags) =
+                    crate::macos_metadata::pax_flags(&source.metadata, self.complete)
             {
-                fields.push((PAX_FLAGS.to_vec(), flags.to_vec()));
+                fields.push((PAX_FLAGS.to_vec(), flags));
             }
             let names = match file {
                 Some(file) => file.list_xattr(),
@@ -215,8 +344,24 @@ impl Attributes {
             match names {
                 Ok(names) => {
                     for name in names {
-                        if self.permits(name.as_bytes(), true)
-                            && let Some(value) = get(&name)?
+                        if !self.permits(name.as_bytes(), true) {
+                            continue;
+                        }
+                        let value = match get(&name) {
+                            Ok(Some(value)) => value,
+                            Ok(None) => continue,
+                            Err(error) if self.lenient => {
+                                left_out(&name, error.to_string());
+                                continue;
+                            }
+                            Err(error) => return Err(error.into()),
+                        };
+                        stored += value.len();
+                        if self.lenient && stored > MAX_ATTRIBUTES {
+                            left_out(&name, "it is too large for a tar header".to_owned());
+                            stored -= value.len();
+                            continue;
+                        }
                         {
                             let mut key = PAX_XATTR.to_vec();
                             key.extend_from_slice(name.as_bytes());
@@ -225,6 +370,9 @@ impl Attributes {
                     }
                 }
                 Err(error) if unsupported(&error) => {}
+                Err(error) if self.lenient => {
+                    left_out(OsStr::new("extended attributes"), error.to_string());
+                }
                 Err(error) => return Err(error).context("listing extended attributes"),
             }
         }
@@ -252,8 +400,13 @@ impl Attributes {
                 .map(selinux::terminated),
             ..Restore::default()
         };
-        if !matches!(&entry.kind, Kind::File | Kind::Directory) {
-            return Ok(result);
+        self.restore_into(&entry.kind, pax, &mut result)?;
+        Ok(result)
+    }
+
+    fn restore_into(&self, kind: &Kind, pax: &Pax, result: &mut Restore) -> Result<()> {
+        if !matches!(kind, Kind::File | Kind::Directory) {
+            return Ok(());
         }
         let mut values = BTreeMap::new();
         #[cfg(target_os = "linux")]
@@ -265,7 +418,7 @@ impl Attributes {
                 // effective mode (which may include an umask).
                 result.clear_xattrs.push(OsString::from(ACL_ACCESS));
             }
-            if matches!(&entry.kind, Kind::Directory) {
+            if matches!(kind, Kind::Directory) {
                 if let Some(value) = pax.get(PAX_DEFAULT).filter(|bytes| !bytes.is_empty()) {
                     values.insert(OsString::from(ACL_DEFAULT), Acl::from_text(value)?.binary());
                 } else {
@@ -276,7 +429,14 @@ impl Attributes {
         if self.xattrs {
             #[cfg(target_os = "macos")]
             if let Some(flags) = pax.get(PAX_FLAGS) {
-                result.bsd_flags = Some(crate::macos_metadata::parse_pax_flags(flags));
+                let (now, last) = crate::macos_metadata::parse_pax_flags(flags, self.complete);
+                result.bsd_flags = Some(now);
+                result.last.flags = last;
+            }
+            #[cfg(target_os = "macos")]
+            if self.acls && self.complete {
+                result.last.acl = pax.get(PAX_ACE).map(<[u8]>::to_vec);
+                result.clear_acl = true;
             }
             for (key, value) in pax.records() {
                 if let Some(name) = key
@@ -288,8 +448,30 @@ impl Attributes {
             }
         }
         result.xattrs = values.into_iter().collect();
-        Ok(result)
+        Ok(())
     }
+}
+
+/// How many of the attributes in `stored` are ones that `attributes` restores.
+fn restore_count(stored: &Pax, attributes: &Attributes, kind: &Kind) -> usize {
+    if !matches!(kind, Kind::File | Kind::Directory) {
+        return 0;
+    }
+    stored
+        .records()
+        .filter(|(key, value)| match key.strip_prefix(PAX_XATTR) {
+            Some(name) => attributes.xattrs && attributes.permits(name, false),
+            #[cfg(target_os = "macos")]
+            None if *key == PAX_ACE => attributes.acls && attributes.complete,
+            None => {
+                cfg!(target_os = "linux")
+                    && attributes.acls
+                    && (*key == PAX_ACCESS
+                        || *key == PAX_DEFAULT
+                            && (value.is_empty() || matches!(kind, Kind::Directory)))
+            }
+        })
+        .count()
 }
 
 #[derive(Clone, Debug)]
@@ -298,7 +480,7 @@ pub struct Account {
     name: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum NameKind {
     User,
     Group,
@@ -344,6 +526,8 @@ impl Account {
 pub struct CreateMetadata {
     /// Use the supplied entry mode and omit machine-specific access/change times.
     pub reproducible: bool,
+    /// Leave access and change times out of a PAX header.
+    pub only_modified: bool,
     pub atime: crate::entry::atime::Atime,
     pub attributes: Attributes,
     pub sparse: super::SparseOptions,
@@ -387,6 +571,20 @@ impl AccountRange {
 }
 
 impl CreateMetadata {
+    /// What the tars that `xc` makes keep of each file (XS-1): its time to the nanosecond, holes, and
+    /// with `attributes` its extended attributes and ACLs. For [`Style::Pax`](super::Style::Pax).
+    pub fn everyday(attributes: bool) -> Self {
+        Self {
+            only_modified: true,
+            attributes: Attributes::everyday(attributes, attributes),
+            sparse: super::SparseOptions {
+                enabled: true,
+                ..super::SparseOptions::default()
+            },
+            ..Self::default()
+        }
+    }
+
     pub(super) fn effective_time(&self, source: &Source) -> FileTime {
         let original = crate::times::modified(&source.metadata);
         self.time
@@ -492,7 +690,7 @@ impl CreateMetadata {
             if time.nanoseconds() != 0 || !(0..=0o77777777777).contains(&seconds) {
                 fields.push((b"mtime".to_vec(), pax_time(time)));
             }
-            if !self.reproducible {
+            if !self.reproducible && !self.only_modified {
                 fields.push((
                     b"atime".to_vec(),
                     pax_time(crate::times::accessed(&source.metadata)),
@@ -527,8 +725,19 @@ pub(super) fn pax_time(time: FileTime) -> Vec<u8> {
 }
 
 pub fn archive_owner(header: &Header, pax: &Pax, numeric: bool) -> Result<(u32, u32)> {
-    let uid = u32::try_from(header.uid()?).context("archive UID is out of range")?;
-    let gid = u32::try_from(header.gid()?).context("archive GID is out of range")?;
+    let user = pax.get(b"uname").or_else(|| header.username_bytes());
+    let group = pax.get(b"gname").or_else(|| header.groupname_bytes());
+    local_owner((header.uid()?, user), (header.gid()?, group), numeric)
+}
+
+/// The user and group on this system for these numbers and names in an archive.
+pub(crate) fn local_owner(
+    (uid, user): (u64, Option<&[u8]>),
+    (gid, group): (u64, Option<&[u8]>),
+    numeric: bool,
+) -> Result<(u32, u32)> {
+    let uid = u32::try_from(uid).context("archive UID is out of range")?;
+    let gid = u32::try_from(gid).context("archive GID is out of range")?;
     let id = |name: Option<&[u8]>, fallback, kind| {
         if numeric {
             fallback
@@ -539,16 +748,8 @@ pub fn archive_owner(header: &Header, pax: &Pax, numeric: bool) -> Result<(u32, 
         }
     };
     Ok((
-        id(
-            pax.get(b"uname").or_else(|| header.username_bytes()),
-            uid,
-            NameKind::User,
-        ),
-        id(
-            pax.get(b"gname").or_else(|| header.groupname_bytes()),
-            gid,
-            NameKind::Group,
-        ),
+        id(user, uid, NameKind::User),
+        id(group, gid, NameKind::Group),
     ))
 }
 
@@ -561,13 +762,55 @@ fn parse_id(bytes: &[u8]) -> Option<u32> {
     (id != u32::MAX).then_some(id)
 }
 
-fn local_name(id: u32, kind: NameKind) -> Option<Vec<u8>> {
-    lookup(kind, None, id).map(|(_, name)| name)
+/// Answers of the account database, which can take longer than archiving a small file.
+struct Accounts {
+    names: HashMap<(NameKind, u32), Option<Vec<u8>>>,
+    ids: HashMap<(NameKind, Vec<u8>), Option<u32>>,
+    since: Instant,
 }
 
-fn local_id(name: &[u8], kind: NameKind) -> Option<u32> {
-    let name = CString::new(name).ok()?;
-    lookup(kind, Some(&name), 0).map(|(id, _)| id)
+impl Accounts {
+    /// A program can run for days, and accounts change.
+    const LIFETIME: Duration = Duration::from_secs(5);
+    /// An archive can name any number of accounts.
+    const MOST: usize = 1024;
+
+    fn with<T>(ask: impl FnOnce(&mut Self) -> T) -> T {
+        thread_local! {
+            static KNOWN: RefCell<Option<Accounts>> = const { RefCell::new(None) };
+        }
+        KNOWN.with_borrow_mut(|known| {
+            let fresh = known.take().filter(|known| {
+                known.since.elapsed() < Self::LIFETIME
+                    && known.names.len() + known.ids.len() < Self::MOST
+            });
+            ask(known.insert(fresh.unwrap_or_else(|| Self {
+                names: HashMap::new(),
+                ids: HashMap::new(),
+                since: Instant::now(),
+            })))
+        })
+    }
+}
+
+pub(crate) fn local_name(id: u32, kind: NameKind) -> Option<Vec<u8>> {
+    Accounts::with(|known| {
+        known
+            .names
+            .entry((kind, id))
+            .or_insert_with(|| lookup(kind, None, id).map(|(_, name)| name))
+            .clone()
+    })
+}
+
+pub(crate) fn local_id(name: &[u8], kind: NameKind) -> Option<u32> {
+    let text = CString::new(name).ok()?;
+    Accounts::with(|known| {
+        *known
+            .ids
+            .entry((kind, name.to_vec()))
+            .or_insert_with(|| lookup(kind, Some(&text), 0).map(|(id, _)| id))
+    })
 }
 
 fn lookup(kind: NameKind, name: Option<&CStr>, id: u32) -> Option<(u32, Vec<u8>)> {

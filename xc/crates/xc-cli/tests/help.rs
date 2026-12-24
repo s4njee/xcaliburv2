@@ -13,6 +13,7 @@ const COMMANDS: &[&str] = &[
     "verify",
     "sign",
     "key",
+    "rekey",
     "manifest",
     "convert",
     "recompress",
@@ -97,10 +98,9 @@ fn topic_help_snapshots() {
     let mut expected = include_str!("snapshots/help-topics.txt").to_owned();
     if cfg!(feature = "experimental-bzip3") {
         expected = expected.replace("no (needs the experimental-bzip3 feature)", "yes");
-        let (before, _) = expected.split_once("\nSmallest  (").unwrap();
-        expected = format!(
-            "{before}{}",
-            include_str!("snapshots/help-smallest-bzip3.txt")
+        expected = expected.replace(
+            "\nThis build can't write bzip3. It needs the experimental-bzip3 feature.\n",
+            "",
         );
     }
     if !cfg!(feature = "rar-create") {
@@ -233,6 +233,37 @@ fn every_help_example_runs_as_printed() {
                     .output()
                     .unwrap(),
             );
+        }
+        if matches!(name, Some("rekey" | "convert" | "verify")) {
+            fs::create_dir(root.join("backups")).unwrap();
+            for args in [
+                &["key", "new", "laptop"][..],
+                &["key", "new", "new-laptop"],
+                &["create", "backup.zip", "project"],
+                &[
+                    "create",
+                    "backups/1.tar.zst.age",
+                    "project",
+                    "-r",
+                    "new-laptop",
+                    "--manifest",
+                ],
+            ] {
+                let output = command()
+                    .env("XDG_DATA_HOME", root.join("data"))
+                    .current_dir(root)
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{output:?}");
+            }
+            if name != Some("convert") {
+                fs::copy(
+                    root.join("backups/1.tar.zst.age"),
+                    root.join("private.tar.zst.age"),
+                )
+                .unwrap();
+            }
         }
         let output = help(&name.into_iter().chain(["--help"]).collect::<Vec<_>>());
         let examples = output

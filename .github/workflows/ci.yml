@@ -219,6 +219,7 @@ jobs:
             tar -xzf "$RUNNER_TEMP/$tool.tar.gz" -C "$RUNNER_TEMP/age" --strip-components=1
           done
           PATH="$RUNNER_TEMP/age:$PATH" cargo test --locked -p xc-cli --test age
+          PATH="$RUNNER_TEMP/age:$PATH" cargo test --locked -p xc-core --test envelope
       - name: Check xc signing key unlock through Secret Service
         if: matrix.project == 'xc'
         env:
@@ -248,6 +249,8 @@ jobs:
           cargo clippy --locked -p xc-core --no-default-features --all-targets -- -D warnings
           cargo clippy --locked -p xc-core --no-default-features --features libarchive --all-targets -- -D warnings
           cargo clippy --locked -p xc-cli --no-default-features --all-targets -- -D warnings
+          # What xxbackup needs, without libarchive.
+          env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-core --no-default-features
       - name: Check that xc's engine is headless
         if: matrix.project == 'xc'
         run: |
@@ -293,7 +296,7 @@ jobs:
           export LIBRARY_PATH="/opt/bzip3/lib:$LIBRARY_PATH"
           export PATH="/opt/bzip3/bin:$PATH"
           cargo clippy --locked -p xc-cli --features experimental-bzip3 --all-targets -- -D warnings
-          env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli --features experimental-bzip3 bzip3
+          env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli -p xc-core --features xc-cli/experimental-bzip3,xc-core/experimental-bzip3 -- bzip3 codec:: own_programs
       - name: Format
         if: matrix.fmt
         run: cargo fmt ${{ matrix.packages }} --check

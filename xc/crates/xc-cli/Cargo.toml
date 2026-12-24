@@ -39,7 +39,6 @@ crossterm = { workspace = true, features = ["events"] }
 encoding_rs.workspace = true
 filetime.workspace = true
 globset.workspace = true
-ignore.workspace = true
 libc.workspace = true
 minisign.workspace = true
 qrcode = { workspace = true, features = ["std"] }

@@ -1176,6 +1176,7 @@ dependencies do.
 | 2026-12-23 | QH-5: tools share a machine's cores through a lease table (`x_hosts::leases`, SQLite in the runtime folder), not through one process. xdis's workers yield to jobs of the same or a higher priority. An interrupted xdis or xd run exits with the suite's 20, not 130. |
 | 2026-12-23 | New desktop app `xxv`, a GPUI app for xv with xxplorer's design, in `apps/xxv/`. Its plan takes over from `backlog-xv.md` under the same story IDs. |
 | 2026-12-24 | `x-block` is the suite's one reader of drives: what lies on what, and how busy each is. `HostSampler` and xtop use it, and `xdisk` will. |
+| 2026-12-24 | Pages for language models (backlog-LLM.md, D1 to D5): hand-written once, in `docs/llm/`, one short file per tool; `llms.txt` and the combined file are made from them; each tool will print its own page with `--help-llm`. |
 
 ### Open questions
 

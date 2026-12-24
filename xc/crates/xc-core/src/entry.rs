@@ -75,6 +75,12 @@ pub trait EntryContent: Read {
         Extras::default()
     }
 
+    /// The PAX records of its extended attributes and ACLs, once.
+    #[doc(hidden)]
+    fn take_attributes(&mut self) -> crate::tarball::Pax {
+        crate::tarball::Pax::default()
+    }
+
     #[doc(hidden)]
     fn extraction_digest(&self) -> Option<&crate::manifest::ExtractionDigest> {
         None

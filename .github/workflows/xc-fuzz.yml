@@ -6,9 +6,9 @@ name: xc fuzzing
 on:
   push:
     branches: [main]
-    paths: ['xc/crates/xc-core/**', 'xc/fuzz/**', '.github/workflows/xc-fuzz.yml', 'scripts/fetch.sh', 'rust-toolchain.toml']
+    paths: ['xc/crates/xc-core/**', 'xc/crates/xc-cli/src/signing.rs', 'xc/crates/xc-cli/src/signing/**', 'xc/fuzz/**', '.github/workflows/xc-fuzz.yml', 'scripts/fetch.sh', 'rust-toolchain.toml']
   pull_request:
-    paths: ['xc/crates/xc-core/**', 'xc/fuzz/**', '.github/workflows/xc-fuzz.yml', 'scripts/fetch.sh', 'rust-toolchain.toml']
+    paths: ['xc/crates/xc-core/**', 'xc/crates/xc-cli/src/signing.rs', 'xc/crates/xc-cli/src/signing/**', 'xc/fuzz/**', '.github/workflows/xc-fuzz.yml', 'scripts/fetch.sh', 'rust-toolchain.toml']
   schedule:
     - cron: '23 2 * * *'
   workflow_dispatch:

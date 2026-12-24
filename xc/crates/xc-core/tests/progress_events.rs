@@ -68,7 +68,7 @@ fn collect(format: Format, tree: &Path, destination: &Path) -> Vec<Event> {
 }
 
 #[test]
-fn conversion_keeps_staging_separate_from_output_counters() {
+fn conversion_counts_every_member_once() {
     let scratch = tempfile::tempdir().unwrap();
     let (tree, total) = tree(scratch.path());
     let archive = scratch.path().join("source.tar");
@@ -86,6 +86,7 @@ fn conversion_keeps_staging_separate_from_output_counters() {
     }));
     job::run(
         &Request::Convert(Convert {
+            rar: None,
             archive,
             output: scratch.path().join("converted.tar.gz"),
             format: None,
@@ -98,13 +99,14 @@ fn conversion_keeps_staging_separate_from_output_counters() {
     .unwrap();
 
     let events = events.lock().unwrap();
-    assert_eq!(events[0], Event::Phase(Phase::StagingConversion));
-    check_stream("conversion output", &events[1..], total, true);
+    assert_eq!(events[0], Event::Phase(Phase::Scanning));
+    // The folders and links of the archive count too, unlike those on a disk.
+    check_stream("conversion output", &events[1..], (total, 7), true);
 }
 
 /// Every property a consumer may rely on, checked on one stream. `complete`
 /// is false for a coalesced stream, which may skip entry events.
-fn check_stream(name: &str, events: &[Event], total: u64, complete: bool) {
+fn check_stream(name: &str, events: &[Event], (total, entries): (u64, u64), complete: bool) {
     assert_eq!(
         events.first(),
         Some(&Event::Totals {
@@ -122,7 +124,7 @@ fn check_stream(name: &str, events: &[Event], total: u64, complete: bool) {
         panic!("{name}: the stream must end with Finished: {events:?}");
     };
     assert_eq!(summary.input, total, "{name}: every input byte is counted");
-    assert_eq!(summary.entries, 4, "{name}");
+    assert_eq!(summary.entries, entries, "{name}");
     assert_eq!(
         events
             .iter()
@@ -188,7 +190,7 @@ fn every_format_reports_a_truthful_event_stream() {
     for (format, suffix) in formats() {
         let destination = scratch.path().join(format!("out.{suffix}"));
         let events = collect(format, &tree, &destination);
-        check_stream(suffix, &events, total, true);
+        check_stream(suffix, &events, (total, 4), true);
         let Some(Event::Finished(summary)) = events.last() else {
             unreachable!()
         };
@@ -228,7 +230,7 @@ fn a_stalled_consumer_gets_a_coalesced_but_consistent_stream() {
         );
         // Nothing was read while the job ran.
         let events: Vec<Event> = receiver.collect();
-        check_stream(suffix, &events, total, false);
+        check_stream(suffix, &events, (total, 4), false);
     }
 }
 

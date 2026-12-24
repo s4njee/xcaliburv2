@@ -186,6 +186,17 @@ impl Omissions {
 
 impl ExtractPlan {
     pub(super) fn prepare(
+        request: Request,
+        here: bool,
+        publication: ExtractPublication,
+        skip_mac_metadata: bool,
+    ) -> Result<Self> {
+        crate::browse::with_name_encoding(request.name_encoding(), || {
+            Self::prepare_named(request, here, publication, skip_mac_metadata)
+        })
+    }
+
+    fn prepare_named(
         mut request: Request,
         here: bool,
         publication: ExtractPublication,

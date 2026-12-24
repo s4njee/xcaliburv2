@@ -183,31 +183,7 @@ impl ErrorKind {
 
     /// What the user can do about it, in English, when there is something.
     pub fn suggestion(&self) -> Option<&'static str> {
-        Some(match self {
-            Self::PasswordRequired => "Enter the archive's password.",
-            Self::WrongPassword => "Check the password or key and try again.",
-            Self::UnknownSigner { .. } => {
-                "Confirm the public key through a trusted channel before using xc key trust."
-            }
-            Self::SignerOutOfScope { .. } => {
-                "Check the archive's name and the trust rule for this signer."
-            }
-            Self::Corrupt { .. } | Self::Truncated => {
-                "The archive is damaged. Get a fresh copy, or extract what can be read."
-            }
-            Self::Conflict => "Choose another destination, or allow replacing it.",
-            Self::SourceChanged => "Wait until the files stop changing, then try again.",
-            Self::NoSpace => "Free some space on the destination, then try again.",
-            Self::PermissionDenied => "Check the permissions of the files involved.",
-            Self::WorkerCrashed { .. } => {
-                "The archive may be damaged or hostile. Your files are safe; try another copy."
-            }
-            Self::TimedOut => "The archive may be damaged. Try again, or try another copy.",
-            Self::HelperMissing { helper: "rar" } => {
-                "Install RARLAB rar and put it on PATH to create RAR archives."
-            }
-            _ => return None,
-        })
+        crate::messages::suggestion(self).map(|message| message.english)
     }
 
     fn from_io(error: &io::Error) -> Self {

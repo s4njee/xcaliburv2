@@ -1,4 +1,4 @@
-//! Per-job cancellation.
+//! Per-job cancellation and pause.
 //!
 //! A [`CancelToken`] belongs to one job. The engine checks the token of the
 //! job running on the current thread between bounded units of work: buffer
@@ -11,6 +11,10 @@
 //! current for the duration of a call; work started outside any scope can
 //! never be cancelled. Cancelling one token never affects work that runs
 //! under another.
+//!
+//! A token can also be [paused](CancelToken::pause): the same checks then wait until it is resumed or
+//! cancelled. Whatever the job had begun stays as it is, such as a temporary file that is half written.
+//! Compression threads finish the blocks they have, and a program that xc started runs on.
 //!
 //! # Example
 //!
@@ -39,10 +43,20 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-/// A shared cancellation flag for one job. Clones refer to the same flag.
+/// Shared flags to cancel and pause one job. Clones refer to the same flags.
 #[derive(Clone, Debug, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken(Arc<Flags>);
+
+#[derive(Debug, Default)]
+struct Flags {
+    cancelled: AtomicBool,
+    paused: AtomicBool,
+}
+
+/// How often a paused job looks whether it may go on.
+const PAUSED: Duration = Duration::from_millis(20);
 
 impl CancelToken {
     /// A token that is not cancelled.
@@ -53,12 +67,28 @@ impl CancelToken {
     /// Ask the job to stop at its next check. This only performs a
     /// lock-free atomic store, so a signal handler may call it.
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.0.cancelled.store(true, Ordering::Relaxed);
     }
 
     /// Whether [`CancelToken::cancel`] was called on this token or a clone.
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.0.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// Ask the job to wait at its next check, until [`CancelToken::resume`] or
+    /// [`CancelToken::cancel`].
+    pub fn pause(&self) {
+        self.0.paused.store(true, Ordering::Relaxed);
+    }
+
+    /// Let a paused job go on.
+    pub fn resume(&self) {
+        self.0.paused.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether the job is to wait.
+    pub fn is_paused(&self) -> bool {
+        self.0.paused.load(Ordering::Relaxed)
     }
 }
 
@@ -86,13 +116,15 @@ pub fn current() -> Option<CancelToken> {
     CURRENT.with(|current| current.borrow().clone())
 }
 
-/// Fail with [`Cancelled`] if the current job was cancelled.
+/// Fail with [`Cancelled`] if the current job was cancelled. While it is paused, wait.
 pub fn check() -> io::Result<()> {
-    let cancelled = CURRENT.with(|current| {
-        current
-            .borrow()
-            .as_ref()
-            .is_some_and(CancelToken::is_cancelled)
+    let cancelled = CURRENT.with_borrow(|current| {
+        current.as_ref().is_some_and(|token| {
+            while token.is_paused() && !token.is_cancelled() {
+                std::thread::sleep(PAUSED);
+            }
+            token.is_cancelled()
+        })
     });
     if cancelled {
         // Not ErrorKind::Interrupted: std::io retries those.
@@ -185,6 +217,26 @@ mod tests {
             assert_eq!(error.to_string(), "interrupted");
         });
         assert!(check().is_ok());
+    }
+
+    #[test]
+    fn a_paused_job_waits_until_it_is_resumed_or_cancelled() {
+        for cancel in [false, true] {
+            let token = CancelToken::new();
+            token.pause();
+            let job = std::thread::spawn({
+                let token = token.clone();
+                move || scope(&token, check)
+            });
+            std::thread::sleep(3 * PAUSED);
+            assert!(!job.is_finished());
+            if cancel {
+                token.cancel();
+            } else {
+                token.resume();
+            }
+            assert_eq!(job.join().unwrap().is_err(), cancel);
+        }
     }
 
     #[test]

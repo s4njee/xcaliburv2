@@ -132,6 +132,7 @@ pub fn note(kind: Kind, message: impl AsRef<str>) {
             show
         })
     });
+    crate::report::warning(kind.name(), &message);
     if crate::events::on() {
         crate::events::warning(kind.name(), &message);
     } else if show {
@@ -161,6 +162,10 @@ pub fn engine_warning(warning: &Warning) {
         Warning::SelinuxRead { path, reason, .. } | Warning::SelinuxWrite { path, reason, .. } => (
             Kind::SecurityContext,
             format!("{}: {reason}", path.display()),
+        ),
+        Warning::AttributeNotStored { path, name, reason } => (
+            Kind::Other,
+            format!("{}: left out {name}: {reason}", path.display()),
         ),
         other => (Kind::Other, format!("{other:?}")),
     };

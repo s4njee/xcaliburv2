@@ -58,6 +58,7 @@
 //! ```
 
 use crate::archive::{self, Format};
+use crate::browse::{Encoding, with_name_encoding};
 use crate::cancel::{self, CancelToken};
 use crate::capabilities::Attribute;
 use crate::capabilities::{self, Support};
@@ -65,28 +66,32 @@ use crate::codec::Filter;
 use crate::diagnostics;
 use crate::diagnostics::Warning;
 use crate::downloaded::Mark;
-use crate::entry::{self, Destination, EntryContent, Extractor, Kind, Restore};
+use crate::entry::{self, Destination, EntryContent, Extractor, Kind};
 use crate::error::Context;
 use crate::progress::{self, Phase, Progress};
 use crate::progress::{Event, Observer};
 use crate::questions::{
-    self, Answer, Asker, Conflict, ConflictKind, FileKind, Mailbox, OnConflict, QuestionId,
+    self, Action, Answer, Asker, Conflict, ConflictKind, FileKind, Mailbox, OnConflict, QuestionId,
     QuestionKind, Resolution, Scope, Snapshot,
 };
+use crate::tarball::Attributes;
 use crate::{Error, ErrorKind, ErrorReport, Result, Sink, tarball};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-mod conflicts;
+mod check;
+pub(crate) mod conflicts;
 mod create;
 mod integrity;
 mod limits;
 pub(crate) mod names;
 mod preflight;
+mod rewrite;
 mod salvage;
 pub(crate) mod selection;
+mod sync;
 pub use crate::questions::OnConflict as ConflictPolicy;
 #[doc(hidden)]
 pub use conflicts::Comparison;
@@ -99,10 +104,18 @@ pub use preflight::{
     PlannedAction, PlannedEntry,
 };
 #[doc(hidden)]
+pub use rewrite::{
+    Changes, check_editable, check_not_age, clean_name, clean_names, conversion_losses,
+    emit_member, kept_comment,
+};
+pub use rewrite::{Loss, Renaming};
+#[doc(hidden)]
 pub use salvage::salvage_frontend;
 #[doc(hidden)]
 pub use selection::{Exclusions, Selected};
-pub use selection::{ExtractSelected, Matching, MemberSelector};
+pub use selection::{ExtractSelected, Matching, MemberSelector, SpecialPermissions};
+#[doc(hidden)]
+pub use sync::{Leftover, leftovers, remove_leftovers};
 
 /// Synchronous frontend for the same conflict questions used by a worker.
 #[doc(hidden)]
@@ -132,6 +145,9 @@ pub struct ExtractOptions<'a> {
     /// It stays unset where the destination cannot hold an undo journal.
     pub undo: Option<Arc<AtomicBool>>,
     pub before_publish: Option<BeforePublish>,
+    /// Which extended attributes and ACLs of a tar to restore. By default, the attributes of the
+    /// files' owner and no ACLs.
+    pub attributes: Option<crate::tarball::Attributes>,
 }
 
 /// Called once, before anything is written where others can see it: with `true` when everything was
@@ -163,17 +179,18 @@ pub struct LeftOut {
 }
 
 impl LeftOut {
-    fn add(&mut self, entry: &entry::Entry, extras: entry::Extras) {
+    fn add(&mut self, entry: &entry::Entry, extras: entry::Extras, set_id: bool) {
         let user = rustix::process::geteuid().as_raw();
         self.owner += u64::from(extras.uid.is_some_and(|uid| uid != u64::from(user)));
         self.attributes += u64::from(extras.attributes);
         // The mode of a link says nothing: a hard link has that of its file.
         self.special_permissions += u64::from(
-            matches!(entry.kind, Kind::File | Kind::Directory) && entry.mode & 0o7000 != 0,
+            matches!(entry.kind, Kind::File | Kind::Directory)
+                && entry.mode & if set_id { 0o1000 } else { 0o7000 } != 0,
         );
     }
 
-    fn limitations(self) -> Vec<Limitation> {
+    pub(crate) fn limitations(self) -> Vec<Limitation> {
         [
             (Attribute::Owner, self.owner),
             (Attribute::SpecialPermissions, self.special_permissions),
@@ -216,7 +233,7 @@ pub enum Request {
     Test(Test),
     /// Check selected members of an archive.
     TestSelected(TestSelected),
-    /// Change an archive's members (not implemented yet).
+    /// Change an archive's members.
     Edit(Edit),
     /// Rewrite an archive in another format.
     Convert(Convert),
@@ -316,18 +333,33 @@ impl TestSelected {
     }
 }
 
-/// Add members to an archive or remove them. Not implemented yet (backlog
-/// CRT-4): starting it fails with `UnsupportedFormat`.
+/// Change an archive's members: remove some, give some new names, and add files, in this order. The
+/// archive is written again beside the old one, which it replaces only when everything went well.
+///
+/// Tar, ZIP and 7z can be changed. An encrypted archive is refused, and so is one with an embedded
+/// manifest or a manifest beside it, which `xc add`, `rm` and `mv` keep up to date.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edit {
     /// The archive to change.
     pub archive: PathBuf,
+    /// Files and directories to add under their own names. A member with the same name is replaced.
     #[serde(default)]
-    /// Files and directories to add.
     pub add: Vec<PathBuf>,
+    /// Files and directories to add under other names.
     #[serde(default)]
-    /// Member names to remove.
+    pub add_as: Vec<SourceMapping>,
+    /// Members to remove, each with everything below it.
+    #[serde(default)]
     pub remove: Vec<PathBuf>,
+    /// Members to rename or move.
+    #[serde(default)]
+    pub rename: Vec<Renaming>,
+    /// The new comment of a ZIP archive. An empty one takes it away, and by default it stays.
+    #[serde(default)]
+    pub comment: Option<String>,
+    /// Read the new archive back before it replaces the old one. See [`CreateEncoding::verify`].
+    #[serde(default)]
+    pub verify: bool,
 }
 
 /// Rewrite an archive in another format.
@@ -346,6 +378,9 @@ pub struct Convert {
     #[serde(default)]
     /// Replace an existing output.
     pub overwrite: bool,
+    /// The RARLAB `rar` that writes a RAR archive. By default the one on `PATH`.
+    #[serde(default)]
+    pub rar: Option<PathBuf>,
 }
 
 /// Compress one stream without wrapping it in an archive.
@@ -390,6 +425,9 @@ pub struct Member {
     pub size: u64,
     /// Its permission bits.
     pub mode: u32,
+    /// When it was last modified, when the archive says so.
+    #[serde(default)]
+    pub modified: Option<questions::Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -473,6 +511,13 @@ pub enum Outcome {
         /// Members read from the original.
         entries: u64,
     },
+    /// The archive's members were changed.
+    Edited {
+        /// The archive's format.
+        format: Format,
+        /// Members it has now.
+        entries: u64,
+    },
     /// The stream was compressed.
     Compressed {
         /// The codec used.
@@ -507,9 +552,7 @@ impl Request {
             }
             Self::ExtractSelected(request) => request.validate(),
             Self::TestSelected(request) => request.selectors().map(drop),
-            Self::Edit(_) => Err(Error::unsupported_format(
-                "editing archives is not implemented yet",
-            )),
+            Self::Edit(edit) => edit.validate(),
             Self::Open(_)
             | Self::List(_)
             | Self::Extract(_)
@@ -528,9 +571,19 @@ impl Request {
             Self::Extract(extract) => extract.conflicts == OnConflict::Ask,
             Self::ExtractSelected(request) | Self::Salvage(request) => {
                 request.extract.conflicts == OnConflict::Ask
+                    || request.special_permissions == SpecialPermissions::Ask
             }
             Self::CreateMapped(create) => create.asks_questions(),
             _ => false,
+        }
+    }
+
+    /// The encoding that the caller chose for the archive's names.
+    fn name_encoding(&self) -> Option<Encoding> {
+        match self {
+            Self::ExtractSelected(request) | Self::Salvage(request) => request.matching.encoding,
+            Self::TestSelected(request) => request.matching.encoding,
+            _ => None,
         }
     }
 
@@ -719,6 +772,8 @@ pub fn stage_selection(
         },
         selection: members.into_iter().map(MemberSelector::Id).collect(),
         re_root: false,
+        flatten: false,
+        special_permissions: Default::default(),
         matching: Matching::default(),
     };
     let selected = Selected::for_members(index, &request)?;
@@ -806,6 +861,7 @@ fn restore_selection(
         report_restored: true,
         limits: request.limits,
         publication,
+        special_permissions: selected.special_permissions,
         // The caller of a bounded one cleans up its own destination.
         undoable: frontend
             .as_ref()
@@ -1009,6 +1065,8 @@ struct Ledger {
     restored_bytes: u64,
     left_out: LeftOut,
     unchecked: bool,
+    /// What writing an archive again did not carry over.
+    losses: Vec<Limitation>,
 }
 
 impl Ledger {
@@ -1033,6 +1091,18 @@ impl Ledger {
 }
 
 fn run_recording(
+    request: &Request,
+    stdout: Option<&mut Stdout<'_>>,
+    progress: &Progress,
+    asker: Option<&Asker>,
+    ledger: &mut Ledger,
+) -> Result<Outcome> {
+    with_name_encoding(request.name_encoding(), || {
+        run_request(request, stdout, progress, asker, ledger)
+    })
+}
+
+fn run_request(
     request: &Request,
     mut stdout: Option<&mut Stdout<'_>>,
     progress: &Progress,
@@ -1069,6 +1139,7 @@ fn run_recording(
                     kind: MemberKind::from(&entry.kind),
                     size: entry.size,
                     mode: entry.mode,
+                    modified: entry.mtime.map(Into::into),
                 });
                 Ok(())
             })?;
@@ -1131,51 +1202,7 @@ fn run_recording(
             Ok(Outcome::Created { format })
         }
         Request::CreateMapped(create) => create.run(&mut stdout, progress, asker, ledger),
-        Request::Convert(convert) => {
-            let format = archive_format(convert.format, &convert.output)?;
-            // Stage the members on disk, then create from them (CRT-5 will
-            // stream from one format to the other). The output archive owns
-            // the progress counters and the single Finished event.
-            progress.phase(Phase::StagingConversion);
-            crate::check_interrupt()?;
-            let staging = tempfile::tempdir().context("creating a staging directory")?;
-            let entries = extract_into(
-                (&convert.archive, None),
-                staging.path(),
-                Selection::default(),
-                &Progress::default(),
-                None,
-                None,
-                &mut Ledger::default(),
-            )?;
-            crate::check_interrupt()?;
-            let mut tops = fs::read_dir(staging.path())?
-                .map(|entry| {
-                    crate::check_interrupt()?;
-                    Ok(entry?.path())
-                })
-                .collect::<Result<Vec<_>>>()?;
-            tops.sort();
-            if tops.is_empty() {
-                return Err(Error::invalid_request(
-                    "the archive has no members to convert",
-                ));
-            }
-            // Each staged top-level entry keeps its own name as a member.
-            let roots = tops.into_iter().map(|disk| {
-                let name = PathBuf::from(disk.file_name().expect("a directory entry"));
-                (disk, name)
-            });
-            format.create(
-                sink(&mut stdout, &convert.output)?,
-                convert.level,
-                roots,
-                convert.overwrite,
-                progress,
-            )?;
-            ledger.wrote(&convert.output);
-            Ok(Outcome::Converted { format, entries })
-        }
+        Request::Convert(convert) => convert.run(&mut stdout, progress, ledger),
         Request::Compress(compress) => {
             let format = stream_format(compress.format, &compress.output)?;
             compress_stream(compress, format, &mut stdout, progress)?;
@@ -1187,7 +1214,7 @@ fn run_recording(
             ledger.wrote(&decompress.output);
             Ok(Outcome::Decompressed { format })
         }
-        Request::Edit(_) => unreachable!("validation refuses edits"),
+        Request::Edit(edit) => edit.run(progress, ledger),
     }
 }
 
@@ -1432,6 +1459,7 @@ struct Selection<'a> {
     limits: Limits,
     skip_root_marker: bool,
     publication: Option<ExtractPublication>,
+    special_permissions: SpecialPermissions,
     /// Without a publication mode: undo everything on failure, where the destination allows it.
     undoable: bool,
 }
@@ -1448,6 +1476,7 @@ impl<'a> From<&'a Extract> for Selection<'a> {
             limits: request.limits,
             skip_root_marker: false,
             publication: None,
+            special_permissions: SpecialPermissions::default(),
             undoable: !request.keep_going,
         }
     }
@@ -1501,24 +1530,35 @@ fn extract_into(
     frontend: Option<ExtractOptions<'_>>,
     ledger: &mut Ledger,
 ) -> Result<u64> {
-    let opened = match file {
-        Some(file) => Some(file),
-        None if archive == Path::new("-") => None,
-        None => {
-            Some(File::open(archive).with_context(|| format!("opening {}", archive.display()))?)
-        }
+    let size_hint = frontend.as_ref().and_then(|options| options.size_hint);
+    let named = match &file {
+        Some(file) => file.metadata()?.is_file(),
+        None => archive != Path::new("-") && fs::metadata(archive).is_ok_and(|m| m.is_file()),
     };
-    if let Some(file) = opened.as_ref()
-        && file.metadata()?.is_file()
-    {
+    let opened = archive::Input::open(archive, file, Some((progress, size_hint)))?;
+    let (file, stream) = match opened {
+        archive::Input::File(file) => (Some(file), None),
+        archive::Input::Stream(stream) => (None, Some(stream)),
+    };
+    if let Some(file) = &file {
         authenticate_archive(archive, file, &selection)?;
     }
-    let size_hint = frontend.as_ref().and_then(|options| options.size_hint);
+    let mut frontend = frontend;
+    if !named && let Some(options) = &mut frontend {
+        // The caller could not look at the format of a pipe.
+        options.skip_mac_metadata &= match &file {
+            Some(file) => is_zip(file)?,
+            None => false,
+        };
+    }
     let verify_manifest = frontend
         .as_ref()
         .is_some_and(|options| options.verify_manifest);
-    let archive_bytes = archive_size(archive, opened.as_ref()).or(size_hint);
-    let mark = Mark::read(archive, opened.as_ref())?;
+    let archive_bytes = match &file {
+        Some(file) => Some(file.metadata()?.len()),
+        None => size_hint,
+    };
+    let mark = Mark::read(archive, file.as_ref())?;
     restore_entries(
         destination,
         selection,
@@ -1528,16 +1568,23 @@ fn extract_into(
         (
             archive_bytes,
             mark,
-            opened.as_ref().and_then(|file| identity(file.metadata())),
+            file.as_ref().and_then(|file| identity(file.metadata())),
         ),
         ledger,
         |visit| {
             if verify_manifest {
-                return integrity::read_archive(archive, opened, progress, size_hint, visit);
+                let input = match stream {
+                    Some(stream) => archive::Input::Stream(stream),
+                    None => archive::Input::open(archive, file, None)?,
+                };
+                return integrity::read_archive(archive, input, progress, size_hint, visit);
+            }
+            if let Some(stream) = stream {
+                return stream.visit(Some((progress, Phase::Extracting, size_hint)), visit);
             }
             archive::visit_with_progress_hint(
                 archive,
-                opened,
+                file,
                 progress,
                 Phase::Extracting,
                 size_hint,
@@ -1552,6 +1599,13 @@ fn identity(archive: io::Result<fs::Metadata>) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let metadata = archive.ok().filter(fs::Metadata::is_file)?;
     Some((metadata.dev(), metadata.ino()))
+}
+
+fn is_zip(file: &File) -> Result<bool> {
+    use std::os::unix::fs::FileExt;
+    let mut prefix = [0; 8];
+    let len = file.read_at(&mut prefix, 0)?;
+    Ok(Format::detect(&prefix[..len]) == Format::Zip)
 }
 
 fn authenticate_archive(archive: &Path, file: &File, selection: &Selection<'_>) -> Result<()> {
@@ -1608,7 +1662,7 @@ fn restore_entries(
     // After the destination exists, so that its free space can be read.
     let mut budget = limits::Budget::new(selection.limits, archive_bytes, destination);
     if selection.conflicts == OnConflict::Backup {
-        extractor.keep_backups();
+        extractor.keep_backups(true);
     }
     extractor.mark_downloaded(mark);
     if selection.publication != Some(ExtractPublication::PerFile) {
@@ -1630,6 +1684,10 @@ fn restore_entries(
         return Err(error);
     }
     extractor.protect_archive(identity);
+    let attributes = frontend
+        .as_mut()
+        .and_then(|options| options.attributes.take())
+        .unwrap_or_else(|| Attributes::everyday(true, false));
     let compare = frontend
         .as_ref()
         .is_some_and(|options| options.skip_identical);
@@ -1755,7 +1813,15 @@ fn restore_entries(
                 }
             },
         };
-        let extras = data.extras();
+        let mut extras = data.extras();
+        let stored = data.take_attributes();
+        let known = stored.records().next().is_some();
+        let (restore, missed) = attributes
+            .restore_stored(&entry.kind, stored)
+            .map_err(|error| error.at_member(&entry.path))?;
+        if known {
+            extras.attributes = missed;
+        }
         // Otherwise it could be linked to an older file with that name.
         if selection.salvage
             && let Kind::Hardlink(target) = &entry.kind
@@ -1773,7 +1839,15 @@ fn restore_entries(
             progress.file_failed();
             return Ok(());
         }
-        match extractor.restore_entry(entry, &mut data, Restore::default()) {
+        let set_id = selection.special_permissions == SpecialPermissions::Ask
+            && matches!(entry.kind, Kind::File)
+            && entry.mode & 0o6000 != 0
+            && allow_set_id(entry, asker)?;
+        extractor.keep_set_id(set_id);
+        if selection.conflicts == OnConflict::Ask {
+            extractor.keep_backups(resolver.as_ref().is_some_and(|resolver| resolver.back_up));
+        }
+        match extractor.restore_entry(entry, &mut data, restore) {
             Ok(outcome) => {
                 if let Some(resolver) = &mut resolver
                     && matches!(entry.kind, Kind::Directory)
@@ -1783,8 +1857,16 @@ fn restore_entries(
                 if per_file {
                     extractor.commit_member()?;
                 }
-                entries += 1;
-                ledger.left_out.add(entry, extras);
+                if compare
+                    && resolver
+                        .as_ref()
+                        .is_some_and(|resolver| resolver.folder_matches)
+                {
+                    ledger.unchanged += 1;
+                } else {
+                    entries += 1;
+                }
+                ledger.left_out.add(entry, extras, set_id);
                 if matches!(entry.kind, Kind::File) {
                     ledger.restored_bytes = ledger.restored_bytes.saturating_add(entry.size);
                 }
@@ -1844,6 +1926,7 @@ fn restore_entries(
     if let Err(error) = checked.and_then(|()| extractor.complete()) {
         return Err(undo(&mut extractor, error, ledger));
     }
+    ledger.left_out.attributes += extractor.without_attributes();
     if entries > 0 {
         ledger.wrote(destination);
     }
@@ -1851,8 +1934,48 @@ fn restore_entries(
     Ok(entries)
 }
 
+/// Ask whether `entry` keeps its setuid and setgid bits. No answer in time means no.
+fn allow_set_id(entry: &entry::Entry, asker: Option<&Asker>) -> Result<bool> {
+    let bits = match entry.mode & 0o6000 {
+        0o4000 => "setuid bit",
+        0o2000 => "setgid bit",
+        _ => "setuid and setgid bits",
+    };
+    let answer = asker
+        .ok_or_else(|| Error::invalid_request(NO_ANSWERS))?
+        .ask(QuestionKind::Confirmation {
+            action: Action::KeepSpecialPermissions,
+            path: entry.path.clone(),
+            message: format!(
+                "Keep the {bits} of {}? Whoever runs it then does so with your rights.",
+                entry.path.display()
+            ),
+        })?;
+    Ok(matches!(answer, Some(Answer::Confirm { yes: true })))
+}
+
+/// Whether two paths in `root` are one regular file.
+fn same_file(root: &entry::Destination, one: &Path, other: &Path) -> bool {
+    use cap_std::fs::MetadataExt;
+    let file = |path| root.symlink_metadata(path).ok().filter(|m| m.is_file());
+    file(one)
+        .zip(file(other))
+        .is_some_and(|(one, other)| (one.dev(), one.ino()) == (other.dev(), other.ino()))
+}
+
+/// Whether a folder has the time and permissions of `entry`, but for those the umask takes away.
+fn same_folder(there: &cap_std::fs::Metadata, entry: &entry::Entry) -> bool {
+    use cap_std::fs::MetadataExt;
+    let mode = there.mode();
+    entry
+        .mtime
+        .is_none_or(|time| time.unix_seconds() == there.mtime())
+        && (mode ^ entry.mode) & 0o700 == 0
+        && mode & !entry.mode & 0o777 == 0
+}
+
 /// Where an entry goes, after conflicts are settled.
-enum Placement {
+pub(crate) enum Placement {
     Write,
     /// Change the entry path or its hardlink target. Count only explicit renames.
     Rewrite {
@@ -1874,7 +1997,7 @@ struct Remembered {
 
 /// Settles conflicts during one extraction: by policy, by a remembered
 /// answer, or by asking.
-struct Resolver<'a> {
+pub(crate) struct Resolver<'a> {
     policy: OnConflict,
     asker: Option<&'a Asker>,
     remembered: Vec<Remembered>,
@@ -1885,10 +2008,15 @@ struct Resolver<'a> {
     rules: names::NameRules,
     directory_spellings: std::collections::HashMap<PathBuf, PathBuf>,
     keep_both_first: u64,
+    /// Whether the last entry is a folder that is there already, as the archive has it. It is still
+    /// restored, because files that go into it change its time.
+    folder_matches: bool,
+    /// Whether what the last entry replaces gets a backup name.
+    pub(crate) back_up: bool,
 }
 
 impl<'a> Resolver<'a> {
-    fn new(
+    pub(crate) fn new(
         policy: OnConflict,
         asker: Option<&'a Asker>,
         rules: names::NameRules,
@@ -1903,10 +2031,12 @@ impl<'a> Resolver<'a> {
             rules,
             directory_spellings: std::collections::HashMap::new(),
             keep_both_first,
+            folder_matches: false,
+            back_up: false,
         }
     }
 
-    fn record_directory(&mut self, path: &Path, strip: usize) {
+    pub(crate) fn record_directory(&mut self, path: &Path, strip: usize) {
         if (self.rules.fold_case || self.rules.normalize)
             && let Ok(Some(path)) = entry::stripped(path, strip)
         {
@@ -1916,7 +2046,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn renamed(&self, path: PathBuf) -> PathBuf {
+    pub(crate) fn renamed(&self, path: PathBuf) -> PathBuf {
         for (from, to) in self.renames.iter().rev() {
             if let Some(rest) = self.rules.remainder(&path, from) {
                 return if rest.as_os_str().is_empty() {
@@ -1930,7 +2060,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// Decide where `entry` goes in `root`.
-    fn place(
+    pub(crate) fn place(
         &mut self,
         extractor: &mut Extractor,
         strip: usize,
@@ -1938,6 +2068,8 @@ impl<'a> Resolver<'a> {
         data: &mut conflicts::Replay<'_>,
         mut frontend: Option<&mut ExtractOptions<'_>>,
     ) -> Result<Placement> {
+        self.folder_matches = false;
+        self.back_up = false;
         // A name the extractor will refuse or ignore needs no decision.
         let Ok(Some(original)) = entry::stripped(&entry.path, strip) else {
             return Ok(Placement::Write);
@@ -1967,6 +2099,9 @@ impl<'a> Resolver<'a> {
                     .get(self.rules.key(&path).as_ref())
                     .is_none_or(|prior| *prior == path)
             {
+                self.folder_matches = extractor
+                    .look(&path)?
+                    .is_ok_and(|there| same_folder(&there, entry));
                 break;
             }
             let conflict = Conflict {
@@ -1982,12 +2117,23 @@ impl<'a> Resolver<'a> {
                     path.clone()
                 },
             };
-            if matches!(entry.kind, Kind::File)
-                && frontend
-                    .as_ref()
-                    .is_some_and(|options| options.skip_identical)
+            if frontend
+                .as_ref()
+                .is_some_and(|options| options.skip_identical)
             {
-                let identical = data.identical(extractor.destination().0, &conflict)?;
+                let root = extractor.destination().0;
+                let identical = match &entry.kind {
+                    Kind::File => data.identical(root, &conflict)?,
+                    Kind::Symlink(target) => {
+                        existing.state.kind == FileKind::Symlink
+                            && root.read_link(&path).is_ok_and(|there| there == *target)
+                    }
+                    Kind::Hardlink(target) => entry::stripped(target, strip)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|target| same_file(root, &path, &self.renamed(target))),
+                    _ => false,
+                };
                 if Snapshot::from_metadata(extractor.look(&path)?, &path)? != Some(existing) {
                     continue;
                 }
@@ -2016,6 +2162,10 @@ impl<'a> Resolver<'a> {
             };
             match resolution {
                 Resolution::Replace => break,
+                Resolution::Backup => {
+                    self.back_up = true;
+                    break;
+                }
                 Resolution::Skip => {
                     if incoming.kind == FileKind::Directory {
                         self.skipped_dirs.push(path.clone());
@@ -2473,7 +2623,11 @@ impl Engine {
                                 let password_asker = ask_password.then(|| Arc::clone(&asker));
                                 crate::archive_secret::with_questions(password_asker, || {
                                     crate::macos_metadata::scope(appledouble, || match plan {
-                                        Some(plan) => plan.execute(&progress, &asker, &mut ledger),
+                                        Some(plan) => {
+                                            with_name_encoding(request.name_encoding(), || {
+                                                plan.execute(&progress, &asker, &mut ledger)
+                                            })
+                                        }
                                         None => run_recording(
                                             &request,
                                             None,
@@ -2530,9 +2684,10 @@ impl Engine {
 /// process or in a worker (`crate::worker`).
 pub(crate) trait Control: Send + Sync {
     fn cancel(&self);
+    fn pause(&self, paused: bool);
     fn answer(&self, id: QuestionId, answer: Answer) -> Result<()>;
     /// Nobody holds the job's handle or a [`JobControl`] any more, so
-    /// nobody can answer its questions.
+    /// nobody can answer its questions, or resume it.
     fn close(&self);
 }
 
@@ -2547,11 +2702,20 @@ impl Control for Local {
         self.token.cancel();
     }
 
+    fn pause(&self, paused: bool) {
+        if paused {
+            self.token.pause();
+        } else {
+            self.token.resume();
+        }
+    }
+
     fn answer(&self, id: QuestionId, answer: Answer) -> Result<()> {
         self.mailbox.answer(id, answer)
     }
 
     fn close(&self) {
+        self.token.resume();
         self.mailbox.close();
     }
 }
@@ -2579,6 +2743,18 @@ impl JobControl {
     /// is [`Status::Cancelled`].
     pub fn cancel(&self) {
         self.0.0.cancel();
+    }
+
+    /// Ask the job to wait where it is. It does so within 250 ms, keeps its files open and its
+    /// destination as it is, and can still be cancelled. A program that it started, such as `rar`,
+    /// runs on. When nobody can resume the job any more, it goes on by itself.
+    pub fn pause(&self) {
+        self.0.0.pause(true);
+    }
+
+    /// Let a paused job go on.
+    pub fn resume(&self) {
+        self.0.0.pause(false);
     }
 
     /// Answer the question `id`, which the job asked in an
@@ -2628,6 +2804,17 @@ impl JobHandle {
     /// is [`Status::Cancelled`].
     pub fn cancel(&self) {
         self.control.cancel();
+    }
+
+    /// Ask the job to wait; see [`JobControl::pause`]. [`wait`](Self::wait) resumes it, unless there is
+    /// another [`JobControl`].
+    pub fn pause(&self) {
+        self.control.pause();
+    }
+
+    /// Let a paused job go on.
+    pub fn resume(&self) {
+        self.control.resume();
     }
 
     /// Answer the question `id`; see [`JobControl::answer`].
@@ -2704,6 +2891,13 @@ pub enum Limitation {
         /// The metadata left out.
         attribute: Attribute,
         /// How many extracted entries had it.
+        entries: u64,
+    },
+    /// The new archive does not have something that the old one had.
+    NotCopied {
+        /// What was lost.
+        loss: Loss,
+        /// How many members had it.
         entries: u64,
     },
     /// The entries were salvaged from an archive that has no checksum for each of its parts or
@@ -2816,8 +3010,10 @@ impl JobResult {
                     attribute,
                     format: *format,
                 })
+                .chain(ledger.losses)
                 .collect()
             }
+            (Some(Outcome::Edited { .. }), _) => ledger.losses,
             (Some(Outcome::Extracted { .. }), _) => {
                 let mut limitations = ledger.left_out.limitations();
                 limitations.extend(ledger.unchecked.then_some(Limitation::NotChecked));

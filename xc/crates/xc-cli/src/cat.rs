@@ -45,11 +45,18 @@ pub fn run(
     let index = (if crate::remote::is_url(archive) {
         crate::remote::index(archive, progress)
     } else {
-        ArchiveIndex::open_with(archive, &options)
+        let names: Vec<&[u8]> = members
+            .iter()
+            .map(|member| member.as_os_str().as_bytes())
+            .collect();
+        ArchiveIndex::open_cached_files(archive, &names, &options).and_then(|index| match index {
+            Some(index) => Ok(index),
+            None => ArchiveIndex::open_with(archive, &options),
+        })
     })
     .map_err(|error| diagnostics::archive_error(archive, error))?;
     progress.phase(Phase::Reading);
-    let zip = index.format() == Format::Zip;
+    let zip = index.names_are_decoded();
     let mut out = stdout::stdout();
     for member in members {
         let wanted = plain(member.as_os_str().as_bytes());
@@ -103,6 +110,12 @@ pub fn run(
             (entry.kind == EntryKind::File).then_some(entry.size),
         );
         let mut input = index.read(entry.id)?;
+        if verify && crate::age_args::header(archive)?.is_some() {
+            return Err(Diagnostic::with_hint(
+                Error::invalid_request("--verify is not for an archive inside age"),
+                "Leave it out: xc never shows a byte from such an archive that was changed.",
+            ));
+        }
         if verify {
             let declared = manifest_member(archive, index.format(), &entry)
                 .map_err(|error| error.at_member(member))?;

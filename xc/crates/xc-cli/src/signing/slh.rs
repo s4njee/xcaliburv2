@@ -39,3 +39,45 @@ pub(super) fn verify(key: &PublicKey, message: &[u8], signature: &[u8]) -> Resul
     key.try_verify_with_context(message, CONTEXT, &signature)
         .map_err(|_| Error::corrupt("SLH-DSA manifest signature failed"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// NIST's ACVP vectors for key generation, which hold most of the hashing in SLH-DSA.
+    #[test]
+    fn keys_are_the_ones_nist_expects() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Vector {
+            tc_id: u64,
+            sk_seed: String,
+            sk_prf: String,
+            pk_seed: String,
+            pk: String,
+        }
+        fn bytes(hex: &str) -> Vec<u8> {
+            (0..hex.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+                .collect()
+        }
+        let vectors: Vec<Vector> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/signatures/slh-dsa-sha2-192f-keygen.json"
+        ))
+        .unwrap();
+        assert_eq!(vectors.len(), 10);
+        for vector in vectors {
+            let [seed, prf, public] =
+                [&vector.sk_seed, &vector.sk_prf, &vector.pk_seed].map(|hex| bytes(hex));
+            let key = SecretKey::slh_keygen_internal(&seed, &prf, &public);
+            let made: &PublicKey = key.as_ref();
+            assert_eq!(
+                made.to_bytes().to_vec(),
+                bytes(&vector.pk),
+                "case {}",
+                vector.tc_id
+            );
+        }
+    }
+}

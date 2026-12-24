@@ -125,8 +125,9 @@ fn every_resolution_does_what_it_says() {
         ("d", "new d"),
         ("e", "new e"),
         ("f", "new f"),
+        ("g", "new g"),
     ]);
-    for name in ["a", "b", "c.txt", "d", "e", "f"] {
+    for name in ["a", "b", "c.txt", "d", "e", "f", "g"] {
         fx.existing(name, &format!("old {name}"));
     }
     // `e` is older than the archive's copy, `f` newer.
@@ -155,12 +156,17 @@ fn every_resolution_does_what_it_says() {
                 name: "d.renamed".into(),
             },
             "e" | "f" => Resolution::ReplaceIfNewer,
+            "g" => Resolution::Backup,
             other => panic!("unexpected conflict {other}"),
         };
         resolve(resolution, Scope::Item)
     });
     assert_eq!(result.status, Status::Succeeded, "{result:?}");
-    assert_eq!(questions.len(), 6);
+    assert_eq!(questions.len(), 7);
+    // Only what the answer was about gets a backup.
+    assert_eq!(fx.read("g"), "new g");
+    assert_eq!(fx.read("g~"), "old g");
+    assert_eq!(fs::read_dir(&fx.out).unwrap().count(), 10);
     assert_eq!(fx.read("a"), "new a");
     assert_eq!(fx.read("b"), "old b");
     assert_eq!(fx.read("c.txt"), "old c.txt");
@@ -182,8 +188,8 @@ fn every_resolution_does_what_it_says() {
             .iter()
             .all(|entry| entry.reason.kind == ErrorKind::Conflict)
     );
-    // a, c (1).txt, d.renamed and e, and the source directory itself.
-    assert_eq!(result.entries, 5);
+    // a, c (1).txt, d.renamed, e and g, and the source directory itself.
+    assert_eq!(result.entries, 6);
 }
 
 #[test]
