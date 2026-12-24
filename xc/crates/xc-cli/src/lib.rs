@@ -18,6 +18,7 @@ mod catalog;
 mod complete;
 mod config;
 mod config_view;
+mod desktop;
 mod diagnostics;
 mod diff;
 mod doctor;
@@ -634,6 +635,15 @@ enum Action {
         /// Write one JSON document on stdout.
         #[arg(long)]
         json: bool,
+    },
+    /// Extract and compress from the menus of Finder, Dolphin and GNOME Files.
+    ///
+    /// The menus never replace a file. They ask for passwords in a dialog, and show how it goes in
+    /// notifications. On Linux these need notify-send, and zenity or kdialog.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::DESKTOP_EXAMPLES)]
+    Desktop {
+        #[command(subcommand)]
+        action: desktop::Action,
     },
     /// List entries in an archive, detecting the format from its contents.
     ///
@@ -1534,6 +1544,13 @@ fn run(cli: Cli) -> Result<()> {
             places,
             options,
         } => return find::run(&wanted, &places, &options),
+        Action::Desktop { action } => {
+            let code = desktop::run(action)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            return Ok(());
+        }
         Action::Catalog { places, json } => return catalog::run(&places, json),
         Action::Sum {
             archive,

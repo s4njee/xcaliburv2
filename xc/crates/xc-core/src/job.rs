@@ -99,6 +99,8 @@ pub use create::{CreateEncoding, CreateMapped, OverwritePolicy, SourceMapping};
 pub use limits::{
     DECODER_MEMORY, Limits, RATIO_FLOOR, Totals as LimitTotals, free_bytes, name as limit_name,
 };
+#[doc(hidden)]
+pub use preflight::archive_stem;
 pub use preflight::{
     DestinationChoice, ExtractPlan, ExtractPreview, ExtractPublication, MetadataOmission,
     PlannedAction, PlannedEntry,

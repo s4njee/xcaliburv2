@@ -698,6 +698,7 @@ bench/            progress and streaming benchmarks
 - **[Browsing archives](docs/browsing.md)** without extracting them
 - **[Embedding xc-core](docs/integration.md)** and its **[API stability policy](docs/api-stability.md)**
 - **[Installation](docs/install.md)**
+- **[Archives in the file manager](docs/desktop.md)**
 - **[Interoperability matrix](docs/interoperability.md)** and **[performance](docs/performance.md)**
 - **[GNU tar compatibility inventory](docs/xct-compatibility.md)** for `xct`
 - **[Working on xc](CONTRIBUTING.md)**: building, tests and conventions

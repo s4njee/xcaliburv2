@@ -33,6 +33,11 @@ These change what existing commands do.
   name the option and the value that are wrong.
 - `xct` writes and restores incremental archives with `--transform` and `--one-top-level`, and moves
   directories with `--strip-components`. It refuses names with which a restore would delete files.
+- `xc desktop install` puts "Extract here" and "Compress" into the menus of Finder, Dolphin and GNOME
+  Files, and `--open-archives` makes xc open archives on Linux. Nothing is replaced from a menu, and
+  passwords are asked for in a dialog.
+- `letter.tar.zst.age` extracts into a folder called `letter`. It was `letter.tar.zst`.
+- `--password-fd` opens archives in an age file. It said that the password was empty.
 - A sound 7z is no longer called truncated when one of its files is taken out, or when it is listed and has
   symlinks. libarchive's reader does so for some file sizes, and xc now reads such an archive another way.
 - `xc rm` of a file that hard links name leaves the links linked to each other. Each became a copy before.

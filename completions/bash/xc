@@ -49,6 +49,9 @@ _xc() {
             xc,decompress)
                 cmd="xc__subcmd__decompress"
                 ;;
+            xc,desktop)
+                cmd="xc__subcmd__desktop"
+                ;;
             xc,diff)
                 cmd="xc__subcmd__diff"
                 ;;
@@ -124,6 +127,15 @@ _xc() {
             xc,x)
                 cmd="xc__subcmd__extract"
                 ;;
+            xc__subcmd__desktop,install)
+                cmd="xc__subcmd__desktop__subcmd__install"
+                ;;
+            xc__subcmd__desktop,remove)
+                cmd="xc__subcmd__desktop__subcmd__remove"
+                ;;
+            xc__subcmd__desktop,run)
+                cmd="xc__subcmd__desktop__subcmd__run"
+                ;;
             xc__subcmd__key,add-recipient)
                 cmd="xc__subcmd__key__subcmd__add__subcmd__recipient"
                 ;;
@@ -158,7 +170,7 @@ _xc() {
 
     case "${cmd}" in
         xc)
-            opts="-q -v -h -V --quiet --verbose --strict --warnings-file --color --no-config --error-format --progress --help --version create c verify sign key rekey manifest convert recompress append add rm mv grep sum diff find catalog list l ls info i cat view browse extract x compress decompress test t worker config doctor help"
+            opts="-q -v -h -V --quiet --verbose --strict --warnings-file --color --no-config --error-format --progress --help --version create c verify sign key rekey manifest convert recompress append add rm mv grep sum diff find catalog desktop list l ls info i cat view browse extract x compress decompress test t worker config doctor help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -771,6 +783,114 @@ _xc() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        xc__subcmd__desktop)
+            opts="-q -v -h --quiet --verbose --strict --warnings-file --color --no-config --error-format --help install remove run"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --warnings-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -W "auto always never" -- "${cur}"))
+                    return 0
+                    ;;
+                --error-format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xc__subcmd__desktop__subcmd__install)
+            opts="-q -v -h --for --open-archives --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --for)
+                    COMPREPLY=($(compgen -W "finder dolphin nautilus" -- "${cur}"))
+                    return 0
+                    ;;
+                --warnings-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -W "auto always never" -- "${cur}"))
+                    return 0
+                    ;;
+                --error-format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xc__subcmd__desktop__subcmd__remove)
+            opts="-q -v -h --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --warnings-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -W "auto always never" -- "${cur}"))
+                    return 0
+                    ;;
+                --error-format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xc__subcmd__desktop__subcmd__run)
+            opts="-q -v -h --quiet --verbose --strict --warnings-file --color --no-config --error-format --help extract-here extract-to-folder compress encrypt"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --warnings-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -W "auto always never" -- "${cur}"))
+                    return 0
+                    ;;
+                --error-format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         xc__subcmd__diff)
             opts="-q -v -h --content --read --json --password-file --password-fd --identity --identity-fd --encoding --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
@@ -1034,7 +1154,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__help)
-            opts="-q -v -h --quiet --verbose --strict --warnings-file --color --no-config --error-format --help create verify sign key rekey manifest convert recompress append add rm mv grep diff find sum catalog list info cat view browse extract compress decompress test worker config doctor help formats levels presets"
+            opts="-q -v -h --quiet --verbose --strict --warnings-file --color --no-config --error-format --help create verify sign key rekey manifest convert recompress append add rm mv grep diff find sum catalog desktop list info cat view browse extract compress decompress test worker config doctor help formats levels presets"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

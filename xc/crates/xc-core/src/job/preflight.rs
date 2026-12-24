@@ -659,7 +659,19 @@ fn choose_destination(
     unreachable!("exhausted wrapper names")
 }
 
-fn archive_stem(archive: &Path) -> OsString {
+/// The name of an archive without what tells its format, that it is encrypted, or which part it is.
+#[doc(hidden)]
+pub fn archive_stem(archive_path: &Path) -> OsString {
+    let archive = crate::browse::volumes::whole_name(archive_path);
+    let archive = archive.as_ref().map_or(archive_path, Path::new);
+    let sealed = archive
+        .extension()
+        .is_some_and(|end| end.eq_ignore_ascii_case("age"));
+    let archive = if sealed {
+        Path::new(archive.file_stem().unwrap_or_default())
+    } else {
+        archive
+    };
     let Some(name) = archive.file_name() else {
         return "archive".into();
     };

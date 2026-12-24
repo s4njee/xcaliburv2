@@ -13,6 +13,7 @@ const LIMIT: Duration = Duration::from_secs(10);
 fn run(root: &Path, program: &str, args: &[&str]) -> Output {
     let mut child = Command::new(program)
         .current_dir(root)
+        .env("HOME", root)
         .env("XDG_CACHE_HOME", root.join("cache"))
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_DATA_HOME", root.join("data"))
@@ -104,6 +105,7 @@ fn no_command_waits_when_standard_input_is_closed() {
         &["find", "--name", "a"],
         &["sum", "a.tar.zst"],
         &["catalog", "."],
+        &["desktop", "remove"],
         &["list", "a.tar.zst"],
         &["list", "-"],
         &["list", "s.tar.age"],

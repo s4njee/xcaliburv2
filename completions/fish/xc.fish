@@ -59,6 +59,7 @@ complete -c xc -n "__fish_xc_needs_command" -f -a "sum" -d 'Write checksums of t
 complete -c xc -n "__fish_xc_needs_command" -f -a "diff" -d 'Show what changed between two archives, or between an archive and a folder'
 complete -c xc -n "__fish_xc_needs_command" -f -a "find" -d 'Find which archives hold a file, by its contents or its name'
 complete -c xc -n "__fish_xc_needs_command" -f -a "catalog" -d 'Show the archives in a folder: their size, age, contents and who signed them'
+complete -c xc -n "__fish_xc_needs_command" -f -a "desktop" -d 'Extract and compress from the menus of Finder, Dolphin and GNOME Files'
 complete -c xc -n "__fish_xc_needs_command" -f -a "list" -d 'List entries in an archive, detecting the format from its contents'
 complete -c xc -n "__fish_xc_needs_command" -f -a "l" -d 'List entries in an archive, detecting the format from its contents'
 complete -c xc -n "__fish_xc_needs_command" -f -a "ls" -d 'List entries in an archive, detecting the format from its contents'
@@ -803,6 +804,57 @@ complete -c xc -n "__fish_xc_using_subcommand catalog" -s v -l verbose -d 'Print
 complete -c xc -n "__fish_xc_using_subcommand catalog" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand catalog" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand catalog" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -f -a "install" -d 'Add xc to the menus of file managers, for the current user'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -f -a "remove" -d 'Take xc out of the menus again'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -f -a "run" -d 'What the menus run'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -l for -d 'Which ones. The default is all that this system can have' -r -f -a "finder\t'Quick Actions on macOS'
+dolphin\t'Service menus of KDE'
+nautilus\t'Scripts of GNOME Files'"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -l open-archives -d 'Also open archives with xc when they are double-clicked (Linux). It says what opened them before, and `xc desktop remove` brings that back'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -s h -l help -d 'Print help'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -s h -l help -d 'Print help'
 complete -c xc -n "__fish_xc_using_subcommand list" -l glob -d 'Match a glob against archive paths. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand list" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand list" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
