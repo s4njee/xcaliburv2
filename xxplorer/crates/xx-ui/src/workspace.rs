@@ -1026,6 +1026,14 @@ impl Workspace {
         }
     }
 
+    /// Whether a pane is at `root` or inside it.
+    pub(crate) fn shows(&self, root: &Path, cx: &App) -> bool {
+        let at = |pane: &Pane| pane.browser.read(cx).location().starts_with(root);
+        self.tabs
+            .iter()
+            .any(|tab| at(&tab.left) || tab.split.as_ref().is_some_and(|split| at(&split.right)))
+    }
+
     /// A device just plugged in (MAC-E8): open it in a tab, and start Import Photos… on it if
     /// `import`.
     pub(crate) fn open_plugged(

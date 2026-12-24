@@ -147,11 +147,15 @@ struct Filesystem {
 
 #[zbus::interface(name = "org.freedesktop.UDisks2.Filesystem")]
 impl Filesystem {
-    fn mount(&self, _options: HashMap<String, OwnedValue>) -> String {
+    fn mount(&self, options: HashMap<String, OwnedValue>) -> String {
+        let quietly = match options.contains_key("auth.no_user_interaction") {
+            true => " quietly",
+            false => "",
+        };
         self.log
             .lock()
             .unwrap()
-            .push(format!("mount {}", self.name));
+            .push(format!("mount {}{quietly}", self.name));
         format!("/run/media/me/{}", self.name)
     }
     fn unmount(&self, _options: HashMap<String, OwnedValue>) -> Result<(), UError> {
@@ -284,6 +288,9 @@ fn snapshot_mount_unlock_and_eject() {
         .mount("/org/freedesktop/UDisks2/block_devices/sdz1")
         .unwrap();
     assert_eq!(at, std::path::PathBuf::from("/run/media/me/DATA"));
+    // One nobody asked for just now never asks for a password.
+    u.mount_quietly("/org/freedesktop/UDisks2/block_devices/sdz1")
+        .unwrap();
 
     let wrong = u.unlock_and_mount("/org/freedesktop/UDisks2/block_devices/sdz2", "guess");
     assert!(wrong.is_err());
@@ -302,6 +309,7 @@ fn snapshot_mount_unlock_and_eject() {
         *log.lock().unwrap(),
         [
             "mount DATA",
+            "mount DATA quietly",
             "unlock vault",
             "mount vault",
             "unmount DATA",

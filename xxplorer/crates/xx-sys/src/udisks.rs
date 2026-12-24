@@ -424,13 +424,19 @@ impl UDisks {
 
     /// Mount a filesystem block; returns where udisks2 mounted it.
     pub fn mount(&self, block: &str) -> zbus::Result<PathBuf> {
-        let reply = self.conn.call_method(
-            Some(BUS),
-            block,
-            Some(FILESYSTEM),
-            "Mount",
-            &(Options::new(),),
-        )?;
+        self.mount_with(block, Options::new())
+    }
+
+    /// The same, but fail sooner than ask for a password: nobody asked for this mount just now.
+    pub fn mount_quietly(&self, block: &str) -> zbus::Result<PathBuf> {
+        let quietly = Options::from([("auth.no_user_interaction", Value::from(true))]);
+        self.mount_with(block, quietly)
+    }
+
+    fn mount_with(&self, block: &str, options: Options) -> zbus::Result<PathBuf> {
+        let reply =
+            self.conn
+                .call_method(Some(BUS), block, Some(FILESYSTEM), "Mount", &(options,))?;
         Ok(PathBuf::from(reply.body().deserialize::<String>()?))
     }
 
