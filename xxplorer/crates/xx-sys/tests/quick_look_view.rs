@@ -1,6 +1,6 @@
 //! The system's preview in a window. Views need the main thread, so there is no test harness.
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn main() {}
 
 #[cfg(target_os = "macos")]

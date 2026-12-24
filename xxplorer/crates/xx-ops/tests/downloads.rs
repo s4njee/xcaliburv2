@@ -1,4 +1,5 @@
 //! The download queue against a loopback server that misbehaves on request (DL-02).
+#![cfg(unix)]
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};

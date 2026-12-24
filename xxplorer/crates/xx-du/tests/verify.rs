@@ -1,5 +1,6 @@
 //! plan-ncdu.md D4's fault-injection exit: a target changed between the scan and an action is
 //! refused. Every way it can change is tried on a real tree.
+#![cfg(unix)]
 
 use std::path::Path;
 use std::sync::Arc;

@@ -47,7 +47,7 @@ pub fn of(file: &Path) -> Vec<Version> {
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub fn of(_: &Path) -> Vec<Version> {
     Vec::new()
 }

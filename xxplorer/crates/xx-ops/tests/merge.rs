@@ -1,5 +1,7 @@
 //! Folder conflicts resolved by merging (plan §6.5 "Merge for folders").
 
+#![cfg(unix)]
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};

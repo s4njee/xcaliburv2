@@ -191,8 +191,11 @@ mod tests {
                 .status()
                 .is_ok_and(|status| status.success())
         };
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let checker = Checker::new(dir.path());
         let user = "Test Images <images@example.org>";
         let made = gpg(&["--quick-gen-key", user, "ed25519", "sign", "never"]);

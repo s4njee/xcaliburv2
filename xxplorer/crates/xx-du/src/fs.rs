@@ -6,21 +6,29 @@
 
 #[cfg(target_os = "linux")]
 use std::cell::RefCell;
-use std::ffi::OsStr;
-use std::io::{self, Read};
+use std::io;
 #[cfg(target_os = "linux")]
 use std::mem::MaybeUninit;
-use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+#[cfg(unix)]
+use std::{
+    ffi::OsStr,
+    io::Read,
+    os::{fd::OwnedFd, unix::ffi::OsStrExt},
+};
 
+#[cfg(unix)]
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 #[cfg(target_os = "linux")]
 use rustix::fs::{RawDir, StatxFlags};
-
+#[cfg(unix)]
 use xx_core::cloud;
 
-use crate::tree::Kind;
+use crate::tree::{DeviceId, FileId, Kind};
+
+#[cfg(windows)]
+#[path = "fs_windows.rs"]
+mod windows;
 
 /// What the scanner records of an entry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,11 +38,21 @@ pub struct Stat {
     pub allocated: u64,
     /// Seconds since the Unix epoch.
     pub mtime: i64,
-    pub dev: u64,
-    pub ino: u64,
+    pub dev: DeviceId,
+    pub ino: FileId,
     pub nlink: u64,
     /// The BSD file flags (`st_flags`; macOS only, 0 elsewhere).
     pub bsd_flags: u32,
+    #[cfg(windows)]
+    pub hidden: bool,
+    #[cfg(windows)]
+    pub online_only: bool,
+    #[cfg(windows)]
+    pub volume_mount: bool,
+    #[cfg(windows)]
+    pub system_area: bool,
+    #[cfg(windows)]
+    pub windows_installation: bool,
 }
 
 /// macOS: the file's data is in the cloud only (an evicted iCloud Drive file).
@@ -51,6 +69,9 @@ pub struct CloneInfo {
     pub private: u64,
 }
 
+#[cfg(windows)]
+pub type Entries = Vec<(Vec<u8>, io::Result<Stat>)>;
+
 pub trait Fs: Send + Sync + 'static {
     type Dir: Send;
 
@@ -59,17 +80,28 @@ pub trait Fs: Send + Sync + 'static {
     /// Open a folder without following a symlink in its last component.
     fn open_dir(&self, path: &Path) -> io::Result<Self::Dir>;
     /// The open folder's (device, inode), to check it is the folder that was listed.
-    fn dir_id(&self, dir: &Self::Dir) -> io::Result<(u64, u64)>;
+    fn dir_id(&self, dir: &Self::Dir) -> io::Result<(DeviceId, FileId)>;
     /// The folder's entry names, without `.` and `..`.
+    #[cfg(unix)]
     fn read_names(&self, dir: &mut Self::Dir) -> io::Result<Vec<Vec<u8>>>;
     /// `lstat` of an entry of an open folder.
+    #[cfg(unix)]
     fn stat_at(&self, dir: &Self::Dir, name: &[u8]) -> io::Result<Stat>;
     /// Up to `limit` bytes of a small file in an open folder (a `.hidden` list).
+    #[cfg(unix)]
     fn read_at(&self, dir: &Self::Dir, name: &[u8], limit: usize) -> io::Result<Vec<u8>>;
     /// A file's clone information, when it may share blocks with another (APFS).
     fn clone_info(&self, _dir: &Self::Dir, _name: &[u8]) -> Option<CloneInfo> {
         None
     }
+
+    /// Native names and metadata returned together, without opening ordinary entries or reading file data.
+    #[cfg(windows)]
+    fn read_entries(
+        &self,
+        dir: &mut Self::Dir,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> io::Result<Entries>;
 }
 
 /// The real filesystem.
@@ -104,6 +136,7 @@ fn from_statx(st: &rustix::fs::Statx) -> Stat {
     }
 }
 
+#[cfg(unix)]
 fn kind(mode: u32) -> Kind {
     match FileType::from_raw_mode(mode as _) {
         FileType::Directory => Kind::Dir,
@@ -127,6 +160,7 @@ fn from_stat(st: &fs::Stat) -> Stat {
     }
 }
 
+#[cfg(unix)]
 impl Fs for RealFs {
     type Dir = OwnedFd;
 

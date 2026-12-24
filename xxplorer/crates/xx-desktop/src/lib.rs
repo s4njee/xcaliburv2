@@ -1,5 +1,8 @@
 //! Freedesktop integration (plan §6.1–6.2): everything here is headless and testable against
 //! fixture directories; nothing depends on GPUI.
+//!
+//! Windows has none of the freedesktop files, so what reads them finds nothing there. Its own
+//! sources: known folders in `places`, file names in `executables`, the built-in types in `mime`.
 
 pub mod address;
 pub mod apps;
@@ -22,6 +25,15 @@ pub mod uti;
 #[cfg(target_os = "linux")]
 pub mod wallpaper;
 pub mod xdg;
+
+/// Whether a file with this metadata may be run. Windows goes by the name alone.
+pub(crate) fn runnable(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    let allowed = std::os::unix::fs::MetadataExt::mode(meta) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let allowed = true;
+    meta.is_file() && allowed
+}
 
 /// Text of an entity reference event (`&amp;`, `&#38;`); quick-xml ≥ 0.38 reports them
 /// separately from the surrounding text.

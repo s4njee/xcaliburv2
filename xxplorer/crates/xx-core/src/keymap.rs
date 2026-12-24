@@ -1,5 +1,5 @@
 //! Keymaps (plan §4.5, settings backlog S37, M7): a preset (Dolphin, Finder or Explorer) and
-//! the user's own changes, in `~/.config/xxplorer/keymap.toml`:
+//! the user's own changes, in the platform's xxplorer config directory:
 //!
 //! ```toml
 //! preset = "finder"
@@ -11,8 +11,9 @@
 //! ```
 //!
 //! Keys are GPUI keystroke text (`ctrl-shift-n`; space-separated for a sequence). The app's
-//! built-in bindings are the Dolphin preset; a preset or an entry here replaces every key of
-//! that action. Headless: the UI turns the resolved map into key bindings.
+//! base bindings are the Dolphin preset. Windows defaults to applying the Explorer preset.
+//! A preset or an entry here replaces every key of that action. Headless: the UI turns the
+//! resolved map into key bindings.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -30,6 +31,7 @@ pub enum Preset {
     Finder,
     /// Windows File Explorer's: Alt+P preview, Ctrl+E or F3 search, Alt+D the location bar,
     /// Ctrl+D Recycle, Ctrl+Shift+2/6 icons/details.
+    #[cfg_attr(windows, default)]
     Explorer,
 }
 
@@ -149,7 +151,7 @@ pub struct Keymap {
 }
 
 impl Keymap {
-    /// Read `file`; a missing or unreadable file uses the platform’s default preset.
+    /// Read `file`; missing or unreadable settings use the platform's default preset.
     pub fn load(file: PathBuf) -> Self {
         let doc = std::fs::read_to_string(&file)
             .ok()
@@ -224,9 +226,6 @@ impl Keymap {
     }
 
     pub fn save(&self) -> io::Result<()> {
-        if let Some(dir) = self.file.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
         let mut doc = DocumentMut::new();
         doc.insert("preset", value(self.preset.token()));
         let mut table = Table::new();
@@ -238,13 +237,24 @@ impl Keymap {
             table.insert(action, value(array));
         }
         doc.insert("bindings", Item::Table(table));
-        let tmp = self.file.with_extension("toml.tmp");
-        std::fs::write(&tmp, doc.to_string())?;
-        std::fs::rename(&tmp, &self.file)
+        #[cfg(windows)]
+        {
+            crate::windows_state::replace(&self.file, &doc.to_string())
+        }
+        #[cfg(unix)]
+        {
+            if let Some(dir) = self.file.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let tmp = self.file.with_extension("toml.tmp");
+            std::fs::write(&tmp, doc.to_string())?;
+            std::fs::rename(&tmp, &self.file)
+        }
     }
 }
 
 /// The default file: `$XDG_CONFIG_HOME/xxplorer/keymap.toml`.
+#[cfg(unix)]
 pub fn default_file() -> PathBuf {
     crate::paths::config_home().join("xxplorer/keymap.toml")
 }
@@ -254,13 +264,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_file_uses_the_platform_default_without_overrides() {
-        let map = Keymap::load(PathBuf::from("/nonexistent/keymap.toml"));
+    fn missing_file_uses_the_platform_default_without_user_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let map = Keymap::load(dir.path().join("keymap.toml"));
+        assert!(map.overrides.is_empty());
         #[cfg(target_os = "linux")]
         assert_eq!(map.preset, Preset::Dolphin);
         #[cfg(target_os = "macos")]
         assert_eq!(map.preset, Preset::Finder);
-        assert!(map.overrides.is_empty());
+        #[cfg(windows)]
+        assert_eq!(map.preset, Preset::Explorer);
     }
 
     #[test]
@@ -289,6 +302,8 @@ mod tests {
         let mut map = again;
         map.reset("GoUp");
         assert_eq!(map.resolved()["GoUp"], ["ctrl-up"]);
+        map.save().unwrap();
+        assert_eq!(Keymap::load(map.file().to_owned()), map);
     }
 
     #[test]

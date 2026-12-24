@@ -5,8 +5,6 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use md5::{Digest, Md5};
@@ -62,7 +60,14 @@ impl Flavor {
     }
 }
 
+/// Our own folder in this user's local app data.
+#[cfg(windows)]
+pub fn cache_root() -> PathBuf {
+    xx_core::paths::cache_home().join("thumbnails")
+}
+
 /// `$XDG_CACHE_HOME/thumbnails`. Nobody shares it on a Mac, so there it is in our own folder.
+#[cfg(unix)]
 pub fn cache_root() -> PathBuf {
     let own = if cfg!(target_os = "macos") {
         "xxplorer/thumbnails"
@@ -182,7 +187,11 @@ pub fn clear(root: &Path) -> Usage {
 /// every byte percent-encoded except unreserved characters and `!$&'()*+,;=:@/`.
 pub fn file_uri(path: &Path) -> String {
     let mut out = String::from("file://");
-    for &b in path.as_os_str().as_bytes() {
+    #[cfg(unix)]
+    let bytes = path.as_os_str().as_encoded_bytes();
+    #[cfg(windows)]
+    let bytes = &*windows_uri_path(path);
+    for &b in bytes {
         let keep = b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/".contains(&b);
         if keep {
             out.push(b as char);
@@ -191,6 +200,20 @@ pub fn file_uri(path: &Path) -> String {
         }
     }
     out
+}
+
+/// `/C:/a/b` or, on another computer, `server/share/b`: what follows `file://`. Half a UTF-16
+/// pair keeps its three bytes, so two such names stay different.
+#[cfg(windows)]
+fn windows_uri_path(path: &Path) -> Vec<u8> {
+    let slashes: Vec<u8> = (path.as_os_str().as_encoded_bytes().iter())
+        .map(|&b| if b == b'\\' { b'/' } else { b })
+        .collect();
+    let plain = slashes.strip_prefix(b"//?/").unwrap_or(&slashes);
+    if let Some(share) = plain.strip_prefix(b"UNC/").or(plain.strip_prefix(b"//")) {
+        return share.to_vec();
+    }
+    [b"/", plain].concat()
 }
 
 pub fn hash_name(uri: &str) -> String {
@@ -207,8 +230,14 @@ pub fn hash_name(uri: &str) -> String {
 /// xxplorer's own cache rather than the shared thumbnail directories.
 pub const FULL_SIZE: u32 = 4096;
 
+#[cfg(unix)]
 pub fn full_root() -> PathBuf {
     xx_desktop::xdg::cache_home().join("xxplorer/full")
+}
+
+#[cfg(windows)]
+pub fn full_root() -> PathBuf {
+    xx_core::paths::cache_home().join("full")
 }
 
 /// A current full-size render of `src` in `full_root`, if any.
@@ -259,10 +288,24 @@ impl Source {
         Ok(Self {
             path: path.to_path_buf(),
             uri: file_uri(path),
-            mtime: meta.mtime(),
+            mtime: whole_seconds(&meta)?,
             size: meta.len(),
         })
     }
+}
+
+#[cfg(unix)]
+fn whole_seconds(meta: &fs::Metadata) -> io::Result<i64> {
+    Ok(std::os::unix::fs::MetadataExt::mtime(meta))
+}
+
+#[cfg(not(unix))]
+fn whole_seconds(meta: &fs::Metadata) -> io::Result<i64> {
+    let since = meta.modified()?.duration_since(std::time::UNIX_EPOCH);
+    Ok(since.map_or_else(
+        |before| -(before.duration().as_secs() as i64),
+        |since| since.as_secs() as i64,
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -338,10 +381,11 @@ pub fn lookup(root: &Path, flavor: Flavor, src: &Source) -> Lookup {
 }
 
 pub(crate) fn ensure_dir(dir: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(dir)
+    let mut builder = fs::DirBuilder::new();
+    // On Windows it inherits the app data folder's access, which is this user's.
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(dir)
 }
 
 /// Write an RGBA thumbnail atomically (private temp file, then rename), mode 0600 as the spec
@@ -401,10 +445,12 @@ fn write_png(
 ) -> io::Result<PathBuf> {
     let dir = target.parent().expect("cache paths have a parent");
     ensure_dir(dir)?;
-    let mut tmp = tempfile::Builder::new()
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
+    let mut tmp = builder
         .prefix(".xxplorer-")
         .suffix(".png")
-        .permissions(fs::Permissions::from_mode(0o600))
         .tempfile_in(dir)?;
     {
         let mut enc = png::Encoder::new(tmp.as_file_mut(), width, height);
@@ -438,7 +484,7 @@ pub fn should_skip(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
         || path
             .file_name()
-            .is_some_and(|n| n.as_bytes().starts_with(b".xxpart-"))
+            .is_some_and(|n| n.as_encoded_bytes().starts_with(b".xxpart-"))
 }
 
 #[cfg(test)]
@@ -471,8 +517,12 @@ mod tests {
             write(r.join("fail/gnome-thumbnail-factory/d.png"), 40),
             write(r.join("fail").join(FAIL_DIR).join("e.png"), 50),
         ];
-        std::os::unix::fs::symlink(&kept[4], r.join("normal/link.png")).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path(), r.join("x-large")).unwrap();
+        #[cfg(unix)]
+        use std::os::unix::fs::{symlink as symlink_dir, symlink as symlink_file};
+        #[cfg(windows)]
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        symlink_file(&kept[4], r.join("normal/link.png")).unwrap();
+        symlink_dir(elsewhere.path(), r.join("x-large")).unwrap();
         assert_eq!(
             usage(r),
             Usage {
@@ -497,7 +547,6 @@ mod tests {
         assert_eq!(usage(r), Usage::default());
         assert_eq!(usage(&r.join("missing")), Usage::default());
     }
-    use std::ffi::OsStr;
 
     #[test]
     fn pruning_takes_the_oldest_and_only_pictures() {
@@ -522,8 +571,21 @@ mod tests {
         assert!(!old.exists() && new.exists() && other.exists());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_uris_name_the_drive_or_the_server() {
+        let uri = |path: &str| file_uri(Path::new(path));
+        assert_eq!(uri(r"C:\Users\u\a b.png"), "file:///C:/Users/u/a%20b.png");
+        assert_eq!(uri(r"\\?\C:\a.png"), "file:///C:/a.png");
+        assert_eq!(uri(r"\\nas\media\é.png"), "file://nas/media/%C3%A9.png");
+        assert_eq!(uri(r"\\?\UNC\nas\media\x"), "file://nas/media/x");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn uris_escape_like_glib_and_kio() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
         assert_eq!(
             file_uri(Path::new("/home/u/a b.png")),
             "file:///home/u/a%20b.png"
@@ -570,11 +632,13 @@ mod tests {
         .unwrap();
         assert_eq!(image_dimensions(&p), Some((4000, 2000)));
         assert_eq!(p.parent().unwrap(), root.join("large"));
-        assert_eq!(fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
-        assert_eq!(
-            fs::metadata(root.join("large")).unwrap().mode() & 0o777,
-            0o700
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o777;
+            assert_eq!(mode(&p), 0o600);
+            assert_eq!(mode(&root.join("large")), 0o700);
+        }
         // A larger flavor satisfies a smaller request, not the other way round.
         assert_eq!(
             lookup(&root, Flavor::Normal, &src),

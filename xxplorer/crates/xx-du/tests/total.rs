@@ -1,5 +1,6 @@
 //! Totals for Properties (`xx_du::total`): the same numbers as the one-thread reference walk,
 //! several roots at once, and faults (plan-ncdu.md §3.7).
+#![cfg(unix)]
 
 use std::collections::{HashMap, HashSet};
 use std::io;

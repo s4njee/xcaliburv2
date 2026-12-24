@@ -11,16 +11,22 @@ publish = false
 test-socket = []
 
 [dependencies]
+async-channel.workspace = true
+percent-encoding.workspace = true
+serde_json.workspace = true
+url.workspace = true
 xx-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+serde = { workspace = true, features = ["derive"] }
+xx-winapi.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 jiff.workspace = true
 zbus = { workspace = true, features = ["default"] }
-async-channel.workspace = true
-url.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
 futures-lite.workspace = true
-percent-encoding.workspace = true
-serde_json.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "process"] }
 # xs folders, and copies onto and off SFTP folders; the names in hosts.toml.
 xs-browse = { path = "../../../xs/rs/xs-browse" }
@@ -71,7 +77,7 @@ objc2-core-services = { version = "0.3.2", default-features = false, features = 
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "bitflags", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 objc2-disk-arbitration = { version = "0.3.2", default-features = false, features = ["std", "libc", "DADisk", "DASession"] }
 
-[dev-dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 # The loopback NFS bridge's own tests run on Linux too.
 nessie-nfsserve = "=0.4.4"
 async-trait = "0.1"

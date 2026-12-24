@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 //! Plasma job tracker and desktop notifications (polish backlog B5) against a fake plasmashell
 //! on a private dbus-daemon (`scripts/e2e/session.conf`: no service activation).
 

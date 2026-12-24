@@ -19,8 +19,12 @@
 //! by themselves; the list says which don't.
 
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
@@ -58,6 +62,16 @@ pub enum What {
     AppCaches,
     /// Disk images in Downloads, untouched for [`OLD_DOWNLOAD_DAYS`] days.
     OldDiskImages,
+    #[cfg(windows)]
+    DotNetBin,
+    #[cfg(windows)]
+    DotNetObj,
+    #[cfg(windows)]
+    NuGetPackages,
+    #[cfg(windows)]
+    NuGetHttpCache,
+    #[cfg(windows)]
+    PipCache,
 }
 
 /// Downloaded disk images older than this are offered (MAC-D9).
@@ -89,6 +103,16 @@ impl What {
             What::HomebrewCache => "Homebrew downloads",
             What::AppCaches => "App caches",
             What::OldDiskImages => "Old disk images in Downloads",
+            #[cfg(windows)]
+            What::DotNetBin => ".NET build output",
+            #[cfg(windows)]
+            What::DotNetObj => ".NET intermediate output",
+            #[cfg(windows)]
+            What::NuGetPackages => "NuGet packages",
+            #[cfg(windows)]
+            What::NuGetHttpCache => "NuGet HTTP cache",
+            #[cfg(windows)]
+            What::PipCache => "pip cache",
         }
     }
 
@@ -104,7 +128,7 @@ impl What {
 
     /// A cache every project shares, rather than one project's output.
     pub fn shared(self) -> bool {
-        matches!(
+        let shared = matches!(
             self,
             What::GoBuildCache
                 | What::GoModCache
@@ -118,7 +142,14 @@ impl What {
                 | What::HomebrewCache
                 | What::AppCaches
                 | What::OldDiskImages
-        )
+        );
+        #[cfg(windows)]
+        let shared = shared
+            || matches!(
+                self,
+                What::NuGetPackages | What::NuGetHttpCache | What::PipCache
+            );
+        shared
     }
 }
 
@@ -151,26 +182,120 @@ const GIT: u16 = 1 << 8;
 /// one, since `.next/` keeps its own.
 const SOURCES: u16 = CARGO | POM | GRADLE | PYTHON | CMAKE_LISTS | GIT;
 
-fn marker(name: &[u8]) -> u16 {
-    match name {
-        b"Cargo.toml" => CARGO,
-        b"pom.xml" => POM,
-        b"package.json" => PACKAGE_JSON,
-        b"build.gradle" | b"build.gradle.kts" | b"settings.gradle" | b"settings.gradle.kts" => {
-            GRADLE
-        }
-        b"pyproject.toml" | b"setup.py" | b"setup.cfg" | b"requirements.txt" | b"Pipfile"
-        | b"tox.ini" => PYTHON,
-        b"pyvenv.cfg" => PYVENV,
-        b"CMakeCache.txt" => CMAKE_CACHE,
-        b"CMakeLists.txt" => CMAKE_LISTS,
-        b".git" => GIT,
-        _ => 0,
+#[cfg(windows)]
+const DOTNET: u16 = 1 << 9;
+
+fn named(raw: &[u8], literal: &[u8]) -> bool {
+    #[cfg(unix)]
+    {
+        raw == literal
+    }
+    #[cfg(windows)]
+    {
+        // Tool conventions are ASCII. Match case-insensitively in the UTF-16 arena
+        // without converting or normalizing a single component of the actual path.
+        raw.len() == literal.len() * 2
+            && raw
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(literal)
+                .all(|(unit, letter)| unit[1] == 0 && unit[0].eq_ignore_ascii_case(letter))
     }
 }
 
+const MARKERS: &[(&[u8], u16)] = &[
+    (b"Cargo.toml", CARGO),
+    (b"pom.xml", POM),
+    (b"package.json", PACKAGE_JSON),
+    (b"build.gradle", GRADLE),
+    (b"build.gradle.kts", GRADLE),
+    (b"settings.gradle", GRADLE),
+    (b"settings.gradle.kts", GRADLE),
+    (b"pyproject.toml", PYTHON),
+    (b"setup.py", PYTHON),
+    (b"setup.cfg", PYTHON),
+    (b"requirements.txt", PYTHON),
+    (b"Pipfile", PYTHON),
+    (b"tox.ini", PYTHON),
+    (b"pyvenv.cfg", PYVENV),
+    (b"CMakeCache.txt", CMAKE_CACHE),
+    (b"CMakeLists.txt", CMAKE_LISTS),
+    (b".git", GIT),
+];
+
+fn marker(name: &[u8]) -> u16 {
+    MARKERS
+        .iter()
+        .find_map(|&(literal, marker)| named(name, literal).then_some(marker))
+        .unwrap_or(0)
+}
+
 fn markers(tree: &Tree, dir: NodeId) -> u16 {
-    tree.children(dir).fold(0, |m, c| m | marker(tree.name(c)))
+    tree.children(dir).fold(0, |m, c| {
+        let flag = marker(tree.name(c));
+        #[cfg(windows)]
+        {
+            if tree.kind(c) == crate::Kind::File && !blocked(tree, c) {
+                let dotnet = [b".csproj".as_slice(), b".fsproj", b".vbproj"]
+                    .iter()
+                    .any(|s| suffix(tree.name(c), s));
+                m | flag | if dotnet { DOTNET } else { 0 }
+            } else {
+                // A .git worktree pointer can be either a file or a directory.
+                // An opaque marker is not evidence that a project produces output.
+                m | (flag & GIT)
+            }
+        }
+        #[cfg(unix)]
+        {
+            m | flag
+        }
+    })
+}
+
+#[cfg(windows)]
+fn suffix(name: &[u8], suffix: &[u8]) -> bool {
+    name.len()
+        .checked_sub(suffix.len() * 2)
+        .is_some_and(|start| named(&name[start..], suffix))
+}
+
+#[cfg(windows)]
+fn blocked(tree: &Tree, id: NodeId) -> bool {
+    use crate::flags;
+    tree.flags(id)
+        & (flags::SKIPPED
+            | flags::ONLINE_ONLY
+            | flags::READ_ERROR
+            | flags::CHANGED
+            | flags::INCOMPLETE
+            | flags::WINDOWS_INSTALLATION
+            | flags::REMOVED)
+        != 0
+}
+
+#[cfg(windows)]
+fn dotnet_bin(tree: &Tree, dir: NodeId) -> bool {
+    // A hand-written bin directory is common. Only accept the whole folder if
+    // every direct child is a standard profile with a generated .NET receipt.
+    let mut profiles = tree.children(dir).peekable();
+    profiles.peek().is_some()
+        && profiles.all(|p| {
+            tree.is_dir(p)
+                && (named(tree.name(p), b"Debug") || named(tree.name(p), b"Release"))
+                && (dotnet_receipt(tree, p)
+                    || tree
+                        .children(p)
+                        .filter(|&f| tree.is_dir(f))
+                        .any(|f| dotnet_receipt(tree, f)))
+        })
+}
+
+#[cfg(windows)]
+fn dotnet_receipt(tree: &Tree, dir: NodeId) -> bool {
+    tree.children(dir)
+        .any(|c| tree.kind(c) == crate::Kind::File && suffix(tree.name(c), b".deps.json"))
 }
 
 /// A folder entered on the way down.
@@ -182,8 +307,19 @@ struct Open {
 }
 
 /// What `dir` is, from its name, its own entries and its parents'.
-fn classify(tree: &Tree, dir: NodeId, own: u16, up: &[Open], mac: bool) -> Option<What> {
+fn classify(
+    tree: &Tree,
+    dir: NodeId,
+    own: u16,
+    up: &[Open],
+    mac: bool,
+    #[cfg(windows)] local_app_data: Option<&Path>,
+) -> Option<What> {
     if own & SOURCES != 0 {
+        return None;
+    }
+    #[cfg(windows)]
+    if own & DOTNET != 0 {
         return None;
     }
     if mac && let Some(what) = classify_mac(tree, dir, up) {
@@ -196,29 +332,85 @@ fn classify(tree: &Tree, dir: NodeId, own: u16, up: &[Open], mac: bool) -> Optio
         return Some(What::CMakeBuild);
     }
     let parent = up.last()?;
-    let name_at = |back: usize| {
+    let name_at = |back: usize, expected: &[u8]| {
         up.len()
             .checked_sub(back + 1)
-            .map(|i| tree.name(up[i].id))
-            .unwrap_or_default()
+            .is_some_and(|i| named(tree.name(up[i].id), expected))
     };
+    let is = |s: &[u8]| named(tree.name(dir), s);
     let has = |m: u16| parent.markers & m != 0;
-    Some(match tree.name(dir) {
-        b"target" if has(CARGO) => What::RustTarget,
-        b"target" if has(POM) => What::MavenTarget,
-        b"node_modules" if has(PACKAGE_JSON) => What::NodeModules,
-        b".next" if has(PACKAGE_JSON) => What::NextBuild,
-        b"__pycache__" => What::PythonBytecode,
-        b".tox" if has(PYTHON) => What::Tox,
-        b"build" if has(GRADLE) => What::GradleBuild,
-        b".gradle" if has(GRADLE) => What::GradleProjectCache,
-        b"go-build" if name_at(0) == b".cache" => What::GoBuildCache,
-        b"mod" if name_at(0) == b"pkg" && name_at(1) == b"go" => What::GoModCache,
-        b"repository" if name_at(0) == b".m2" => What::MavenRepository,
-        b"caches" if name_at(0) == b".gradle" => What::GradleCaches,
-        b"DerivedData" if name_at(0) == b"Xcode" => What::XcodeDerivedData,
-        _ => return None,
-    })
+    #[cfg(windows)]
+    {
+        use xx_winapi::directory::rename::NameCase;
+        let at_local_app_data = |n: NodeId| {
+            local_app_data.is_some_and(|root| {
+                NameCase::Insensitive
+                    .same_name(tree.path(n).as_os_str(), root.as_os_str())
+                    .unwrap_or(false)
+            })
+        };
+        if has(DOTNET) {
+            if is(b"bin") && dotnet_bin(tree, dir) {
+                return Some(What::DotNetBin);
+            }
+            if is(b"obj")
+                && tree.children(dir).any(|c| {
+                    tree.kind(c) == crate::Kind::File && named(tree.name(c), b"project.assets.json")
+                })
+            {
+                return Some(What::DotNetObj);
+            }
+        }
+        if is(b"packages") && name_at(0, b".nuget") {
+            return Some(What::NuGetPackages);
+        }
+        if is(b"v3-cache")
+            && name_at(0, b"NuGet")
+            && tree.parent(parent.id).is_some_and(at_local_app_data)
+        {
+            return Some(What::NuGetHttpCache);
+        }
+        if is(b"Cache")
+            && name_at(0, b"pip")
+            && tree.parent(parent.id).is_some_and(at_local_app_data)
+        {
+            return Some(What::PipCache);
+        }
+        if is(b"go-build") && at_local_app_data(parent.id) {
+            return Some(What::GoBuildCache);
+        }
+    }
+
+    let what = if is(b"target") && has(CARGO) {
+        What::RustTarget
+    } else if is(b"target") && has(POM) {
+        What::MavenTarget
+    } else if is(b"node_modules") && has(PACKAGE_JSON) {
+        What::NodeModules
+    } else if is(b".next") && has(PACKAGE_JSON) {
+        What::NextBuild
+    } else if is(b"__pycache__") {
+        What::PythonBytecode
+    } else if is(b".tox") && has(PYTHON) {
+        What::Tox
+    } else if is(b"build") && has(GRADLE) {
+        What::GradleBuild
+    } else if is(b".gradle") && has(GRADLE) {
+        What::GradleProjectCache
+    } else if is(b"go-build") && name_at(0, b".cache") {
+        What::GoBuildCache
+    } else if is(b"mod") && name_at(0, b"pkg") && name_at(1, b"go") {
+        What::GoModCache
+    } else if is(b"repository") && name_at(0, b".m2") {
+        What::MavenRepository
+    } else if is(b"caches") && name_at(0, b".gradle") {
+        What::GradleCaches
+    } else if is(b"DerivedData") && name_at(0, b"Xcode") {
+        What::XcodeDerivedData
+    } else {
+        return None;
+    };
+    Some(what)
 }
 
 /// The Mac's own places (MAC-D9), by the names of the folders above.
@@ -270,11 +462,15 @@ fn old_download(tree: &Tree, file: NodeId, up: &[Open], now: SystemTime) -> bool
 /// project (the Trash, installed Python packages, git's own store).
 fn skipped(tree: &Tree, dir: NodeId, up: &[Open]) -> bool {
     let name = tree.name(dir);
-    name.starts_with(b".Trash")
-        || (name == b"Trash" && up.last().is_some_and(|p| tree.name(p.id) == b"share"))
-        || name == b"site-packages"
-        || name == b"dist-packages"
-        || name == b".git"
+    #[cfg(unix)]
+    let trash = name.starts_with(b".Trash");
+    #[cfg(windows)]
+    let trash = named(name, b"$Recycle.Bin");
+    trash
+        || (named(name, b"Trash") && up.last().is_some_and(|p| named(tree.name(p.id), b"share")))
+        || named(name, b"site-packages")
+        || named(name, b"dist-packages")
+        || named(name, b".git")
 }
 
 fn seconds(t: Option<SystemTime>) -> i64 {
@@ -287,14 +483,22 @@ fn time(secs: i64) -> Option<SystemTime> {
 }
 
 /// Build output and caches below `root` (not `root` itself), largest first. One pass over the
-/// tree; nothing below a found folder is looked at.
+/// tree, handing a recognized subtree to the Windows shape check instead of
+/// enumerating it again for classification.
 pub fn find(tree: &Tree, root: NodeId, mode: SizeMode) -> Vec<Item> {
+    #[cfg(windows)]
+    let local_app_data = xx_winapi::known_folders::KnownFolder::LocalAppData
+        .path()
+        .ok()
+        .and_then(|p| xx_core::windows_path::resolve_folder_argument(&p).ok());
     find_with(
         tree,
         root,
         mode,
         cfg!(target_os = "macos"),
         SystemTime::now(),
+        #[cfg(windows)]
+        local_app_data.as_deref(),
     )
 }
 
@@ -305,7 +509,15 @@ pub fn find_with(
     mode: SizeMode,
     mac: bool,
     now: SystemTime,
+    #[cfg(windows)] local_app_data: Option<&Path>,
 ) -> Vec<Item> {
+    #[cfg(windows)]
+    if tree.info.cancelled
+        || (!tree.info.complete && tree.info.duration.is_zero())
+        || (tree.info.imported && tree.root_id.is_none())
+    {
+        return Vec::new();
+    }
     enum Step {
         Enter(NodeId),
         Exit,
@@ -329,6 +541,10 @@ pub fn find_with(
                 continue;
             }
         };
+        #[cfg(windows)]
+        if blocked(tree, id) || !matches!(tree.kind(id), crate::Kind::File | crate::Kind::Dir) {
+            continue;
+        }
         if !tree.is_dir(id) {
             if mac && old_download(tree, id, &up, now) {
                 found.push((What::OldDiskImages, None, id));
@@ -341,7 +557,21 @@ pub fn find_with(
         }
         let own = markers(tree, id);
         if id != root {
-            if let Some(what) = classify(tree, id, own, &up, mac) {
+            if let Some(what) = classify(
+                tree,
+                id,
+                own,
+                &up,
+                mac,
+                #[cfg(windows)]
+                local_app_data,
+            ) {
+                #[cfg(windows)]
+                if crate::verify::check_displayed(tree, id).is_err() {
+                    // This subtree isn't a safe cleanup target. Don't propose its
+                    // descendants separately, or use its times to date the project.
+                    continue;
+                }
                 let project = if what.shared() {
                     None
                 } else if what == What::PythonBytecode {
@@ -405,6 +635,7 @@ pub fn find_with(
 }
 
 /// A project's own way of emptying its build output, run without a shell.
+#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CleanCommand {
     /// The program's name, found on `PATH` (or a usual install place) when run.
@@ -416,6 +647,7 @@ pub struct CleanCommand {
     pub label: &'static str,
 }
 
+#[cfg(unix)]
 impl CleanCommand {
     /// The command for `item`, if its kind has one. Every path is given in full, so a
     /// `CARGO_TARGET_DIR` or `GOCACHE` elsewhere can't point it at another folder.
@@ -609,12 +841,15 @@ mod tests {
         tree.path(id)
             .strip_prefix(&tree.info.root)
             .unwrap()
-            .display()
-            .to_string()
+            .components()
+            .map(|p| p.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/")
     }
 
     /// The Mac's places (MAC-D9): found only with `mac`, Apple's caches left alone, and only
     /// old images in Downloads.
+    #[cfg(unix)]
     #[test]
     fn finds_the_macs_caches_and_old_downloads() {
         let d = tempfile::tempdir().unwrap();
@@ -887,6 +1122,139 @@ mod tests {
         assert!(m2.touched >= time(1_700_000_000));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_developer_tree_requires_real_markers_and_keeps_native_paths() {
+        use std::os::windows::ffi::OsStringExt;
+        let d = tempfile::tempdir().unwrap();
+        let r = &d.path().canonicalize().unwrap();
+        write(r, "mixed/CARGO.TOML", 30);
+        write(r, "mixed/TaRgEt/debug/x.exe", 16_384);
+        write(r, "net/App.CSPROJ", 10);
+        write(r, "net/BIN/DeBuG/net8.0/app.deps.json", 100);
+        write(r, "net/BIN/DeBuG/net8.0/app.dll", 16_384);
+        write(r, "net/obj/project.assets.JSON", 8192);
+        write(r, "scripts/App.csproj", 10);
+        write(r, "scripts/bin/Debug/net8.0/app.deps.json", 100);
+        write(r, "scripts/bin/run.cmd", 8192); // hand-written sibling: don't offer the bin
+        write(r, "scripts/obj/sources.cs", 8192); // no generated assets
+        write(r, "library/bin/Debug/net8.0/app.deps.json", 100); // no project marker
+        write(r, "fake/Cargo.toml/readme", 10);
+        write(r, "fake/target/important", 8192); // marker is a directory, not a manifest
+        write(r, "nested/Cargo.toml", 10);
+        write(r, "nested/target/Own.csproj", 10); // a project itself
+        write(r, "nested/target/Program.cs", 8192);
+        write(r, ".NuGeT/PACKAGES/dep/1.0/dep.nupkg", 8192);
+        write(r, "redirected/nuget/v3-cache/index.dat", 8192);
+        write(r, "redirected/go-build/cache.bin", 8192);
+        write(r, "redirected/pip/Cache/cache.bin", 8192);
+        write(r, "other/local/go-build/do-not-offer.bin", 8192);
+        write(r, "$Recycle.Bin/P/pYprojecT.TOML", 10);
+        write(r, "$Recycle.Bin/P/__pycache__/a.pyc", 100);
+        let raw = std::ffi::OsString::from_wide(&[b'p' as u16, 0xd800, 46, 32]);
+        let raw_root = r.join(raw);
+        write(&raw_root, "pyproject.toml", 10);
+        write(&raw_root, "a/__PYCACHE__/one.pyc", 8192);
+        write(&raw_root, "b/__pycache__/two.pyc", 8192);
+
+        let tree = scan(r);
+        let items = find_with(
+            &tree,
+            crate::ROOT,
+            SizeMode::Apparent,
+            false,
+            SystemTime::now(),
+            Some(&r.join("redirected")),
+        );
+        let mut paths: Vec<_> = items
+            .iter()
+            .flat_map(|i| i.folders.iter().map(|&f| (i.what, tree.path(f))))
+            .collect();
+        paths.sort();
+        let mut expected = vec![
+            (What::RustTarget, r.join("mixed/TaRgEt")),
+            (What::DotNetBin, r.join("net/BIN")),
+            (What::DotNetObj, r.join("net/obj")),
+            (What::NuGetPackages, r.join(".NuGeT/PACKAGES")),
+            (What::NuGetHttpCache, r.join("redirected/nuget/v3-cache")),
+            (What::GoBuildCache, r.join("redirected/go-build")),
+            (What::PipCache, r.join("redirected/pip/Cache")),
+            (What::PythonBytecode, raw_root.join("a/__PYCACHE__")),
+            (What::PythonBytecode, raw_root.join("b/__pycache__")),
+        ];
+        expected.sort();
+        assert_eq!(paths, expected);
+        let py = items
+            .iter()
+            .find(|i| i.what == What::PythonBytecode)
+            .unwrap();
+        assert_eq!(tree.path(py.project.unwrap()), raw_root);
+        assert_eq!((py.folders.len(), py.items, py.size), (2, 4, 16_384));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_cleanup_excludes_unsafe_contents_and_preflights_the_whole_group() {
+        let d = tempfile::tempdir().unwrap();
+        let r = &d.path().canonicalize().unwrap();
+        write(r, "python/pyproject.toml", 10);
+        write(r, "python/a/__pycache__/a.pyc", 8192);
+        write(r, "python/b/__pycache__/b.pyc", 8192);
+        write(r, "protected/Cargo.toml", 10);
+        write(r, "protected/target/output.bin", 8192);
+        write(r, "opaque/package.json", 10);
+        write(r, "opaque/node_modules/cache.bin", 8192);
+        write(r, "opaque/node_modules/offline.bin", 8192);
+        let mut tree = scan(r);
+        let protected = tree.find(&r.join("protected")).unwrap();
+        let offline = tree
+            .find(&r.join("opaque/node_modules/offline.bin"))
+            .unwrap();
+        tree.set_flags(protected, crate::flags::WINDOWS_INSTALLATION);
+        tree.set_flags(offline, crate::flags::ONLINE_ONLY);
+        let items = find(&tree, crate::ROOT, SizeMode::Apparent);
+        let [row] = items.as_slice() else {
+            panic!("{items:?}")
+        };
+        let folder = r.join("python/b/__pycache__");
+        let new_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_650_000_000);
+        // Make the live folder differ from the snapshot.
+        let ordinary = folder.join("new.pyc");
+        std::fs::write(&ordinary, b"new").unwrap();
+        let second = tree.find(&folder).unwrap();
+        // Keep the simulated scan older independent of the filesystem timestamp resolution.
+        tree.nodes.get_mut(second).mtime =
+            (seconds(Some(new_time)) - crate::tree::EPOCH_2000) as u32;
+        assert!(crate::verify::prepare_recycle(&tree, row.folders.iter().copied()).is_err());
+        assert!(r.join("python/a/__pycache__/a.pyc").exists());
+        assert!(r.join("python/b/__pycache__/b.pyc").exists());
+        assert!(ordinary.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_cleanup_uses_native_cached_scans_but_not_ncdu_reports() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        write(&root, "rust/Cargo.toml", 16);
+        write(&root, "rust/target/app.exe", 8192);
+        let live = scan(&root);
+        let storage = tempfile::tempdir().unwrap();
+        crate::cache::save(storage.path(), &live).unwrap();
+        let (cached, _) = crate::cache::load(storage.path(), &root).unwrap();
+        let rows = find(&cached, crate::ROOT, SizeMode::Apparent);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].what, What::RustTarget);
+        assert_eq!(cached.path(rows[0].folders[0]), root.join("rust/target"));
+        assert_eq!(rows[0].size, 8192);
+
+        let mut report = Vec::new();
+        crate::ncdu::export(&live, &mut report).unwrap();
+        let imported = crate::ncdu::import(&report).unwrap();
+        assert!(find(&imported, crate::ROOT, SizeMode::Apparent).is_empty());
+    }
+
+    #[cfg(unix)]
     fn fake_program(dir: &Path, name: &str, script: &str) {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join(name);
@@ -895,6 +1263,7 @@ mod tests {
     }
 
     /// Commands name every path in full, resolve their program, and report how they failed.
+    #[cfg(unix)]
     #[test]
     fn clean_commands() {
         let d = tempfile::tempdir().unwrap();

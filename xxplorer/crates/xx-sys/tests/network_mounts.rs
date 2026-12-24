@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 //! Opt-in integration tests for the loopback services in the M6 network spike.
 
 #![cfg(target_os = "linux")]

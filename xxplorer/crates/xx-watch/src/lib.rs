@@ -261,7 +261,7 @@ fn coalesce_loop(
                     for p in &ev.paths {
                         #[cfg(target_os = "linux")]
                         let dir = p.parent().unwrap_or(p).to_path_buf();
-                        #[cfg(target_os = "macos")]
+                        #[cfg(not(target_os = "linux"))]
                         let dir = p.clone();
                         pending.insert(Change::Rescan(dir));
                     }
@@ -308,9 +308,10 @@ mod tests {
                 // FSEvents may combine the create, rename and delete of one inode.
                 break;
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             if all.contains(&Change::Path(a.clone())) && all.contains(&Change::Path(b.clone())) {
                 // Everything happened within one coalescing window: one batch, deduplicated.
+                #[cfg(target_os = "linux")]
                 assert_eq!(got.lock().unwrap().len(), 1);
                 break;
             }

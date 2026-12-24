@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::apps::{DesktopEntry, list, unescape, which};
@@ -114,7 +113,7 @@ fn load_from(dirs: &[(PathBuf, bool)], locale: &str) -> Vec<ServiceMenu> {
                 continue;
             }
             let Ok(meta) = path.metadata() else { continue };
-            if !meta.is_file() || (*user && meta.mode() & 0o111 == 0) {
+            if !meta.is_file() || (*user && !crate::runnable(&meta)) {
                 continue;
             }
             let Ok(text) = fs::read_to_string(&path) else {
@@ -238,7 +237,7 @@ fn parse(id: &str, path: &Path, text: &str, locale: &str) -> Option<ServiceMenu>
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
