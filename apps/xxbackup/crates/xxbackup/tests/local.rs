@@ -378,3 +378,62 @@ fn a_backup_goes_to_a_server_and_comes_back() {
     assert_eq!(files(&place.below("out", "src")), files(&place.path("src")));
     run(&["unlock", "--remove-all"], 0);
 }
+
+#[test]
+fn forget_follows_rules_and_names() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    fs::remove_file(place.path("src/large")).unwrap();
+    for (time, tag) in [
+        ("2026-01-05T10:00:00Z", "a"),
+        ("2026-01-06T10:00:00Z", "a"),
+        ("2026-01-06T12:00:00Z", "b"),
+        ("2026-01-07T10:00:00Z", "b"),
+    ] {
+        place.run(&["backup", "src", "--time", time, "--tag", tag, "-q"], 0);
+    }
+    let ids = || -> Vec<String> {
+        let listed = place.json(&["snapshots", "--json"]);
+        let listed = listed.as_array().unwrap().iter();
+        listed
+            .map(|snapshot| snapshot["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let all = ids();
+    // No rule, rules that keep nothing, and mixtures are refused.
+    for args in [
+        &["forget"][..],
+        &["forget", "--keep-last", "0"],
+        &["forget", "--keep-tag", "none"],
+        &["forget", "--unsafe-allow-remove-all"],
+        &["forget", &all[0], "--keep-last", "1"],
+        &["forget", "ffff"],
+    ] {
+        place.run(args, 1);
+    }
+    let shown = place.text(&["forget", "--keep-last", "2", "-n"]);
+    assert!(shown.contains("2 snapshots would be forgotten"), "{shown}");
+    assert!(shown.contains("last snapshot"), "{shown}");
+    assert_eq!(ids(), all);
+
+    let plan = place.json(&["forget", "-l", "1", "--keep-tag", "a", "--json"]);
+    let group = &plan["groups"][0];
+    assert_eq!(group["keep"].as_array().unwrap().len(), 3);
+    assert_eq!(group["keep"][0]["reasons"][0], "has tags a");
+    assert_eq!(group["remove"][0]["id"], all[2].as_str());
+    let left = [all[0].clone(), all[1].clone(), all[3].clone()];
+    assert_eq!(ids(), left);
+    // What was forgotten cannot be named any more, and the rest still works.
+    place.run(&["restore", &all[2], "-t", "out"], 1);
+    place.run(&["check", "-q"], 0);
+    let random = all[0].split_once('-').unwrap().1;
+    let shown = place.text(&["forget", &random[..8]]);
+    assert!(shown.contains("Forgot 1 snapshot."), "{shown}");
+    assert_eq!(ids(), left[1..]);
+    place.run(
+        &["forget", "--tag", "a", "--unsafe-allow-remove-all", "-q"],
+        0,
+    );
+    assert_eq!(ids(), left[2..]);
+    place.run(&["restore", "latest", "-t", "out", "-q"], 0);
+}

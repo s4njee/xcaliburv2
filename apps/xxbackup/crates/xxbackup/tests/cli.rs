@@ -37,7 +37,6 @@ fn help_lists_the_commands_and_each_stub_fails_closed() {
         "dump",
         "mount",
         "stats",
-        "forget",
         "prune",
         "repair",
         "copy",
@@ -60,7 +59,7 @@ fn help_lists_the_commands_and_each_stub_fails_closed() {
         assert!(out.stdout.is_empty());
         assert!(String::from_utf8_lossy(&out.stderr).contains("not yet"));
     }
-    for name in ["init", "backup", "snapshots", "restore", "check", "unlock"] {
+    for name in ["init", "backup", "snapshots", "restore", "check", "forget", "unlock"] {
         let line = help
             .lines()
             .find(|line| line.split_whitespace().next() == Some(name))

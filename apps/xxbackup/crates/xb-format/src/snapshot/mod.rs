@@ -228,7 +228,8 @@ impl Config {
         format!("{extension}{compression}{}", self.age_suffix())
     }
 
-    fn age_suffix(&self) -> &'static str {
+    /// What the names of encrypted objects end with.
+    pub fn age_suffix(&self) -> &'static str {
         if self.encryption == Encryption::Age {
             ".age"
         } else {

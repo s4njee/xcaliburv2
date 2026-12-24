@@ -20,9 +20,10 @@ use xb_core::job::{
 };
 use xb_core::repository::Repository;
 use xb_core::restore::{Overwrite, RestoreOptions};
+use xb_core::retention::Policy;
 use xb_core::select::{Excludes, files_from};
 use xb_core::snapshots::{self, Filter};
-use xb_core::{lock, password, repository};
+use xb_core::{ledger, lock, password, repository};
 use xb_format::snapshot::Compression;
 #[cfg(feature = "fuse")]
 use xb_fuse as _;
@@ -77,6 +78,7 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
         "snapshots" => list(&parsed(args), options),
         "restore" => restore(parsed(args), options),
         "check" => check(&parsed(args), options),
+        "forget" => forget(&parsed(args), options),
         "unlock" => unlock(&parsed(args), options),
         "fake-job" => {
             let path = args.get_one::<PathBuf>("PATH").expect("default entry");
@@ -254,15 +256,17 @@ fn filter(select: &Select) -> Result<Filter> {
     });
     Ok(Filter {
         hosts: select.host.clone(),
-        tags: select
-            .tag
-            .iter()
-            .map(|set| set.split(',').map(Into::into).collect())
-            .collect(),
+        tags: tag_sets(&select.tag),
         paths: job_paths(paths),
         after: time(&select.after)?,
         before: time(&select.before)?,
     })
+}
+
+fn tag_sets(sets: &[String]) -> Vec<Vec<String>> {
+    sets.iter()
+        .map(|set| set.split(',').map(Into::into).collect())
+        .collect()
 }
 
 fn list(args: &cli::Snapshots, options: &Options) -> Result<ExitCode> {
@@ -329,6 +333,64 @@ fn check(args: &cli::Check, options: &Options) -> Result<ExitCode> {
     };
     let access = access(options, args.no_lock);
     follow(engine::start(request, access)?, options)
+}
+
+fn forget(args: &cli::Forget, options: &Options) -> Result<ExitCode> {
+    let keep = &args.keep;
+    let policy = Policy {
+        last: keep.keep_last,
+        hourly: keep.keep_hourly,
+        daily: keep.keep_daily,
+        weekly: keep.keep_weekly,
+        monthly: keep.keep_monthly,
+        yearly: keep.keep_yearly,
+        within: keep.keep_within.unwrap_or_default(),
+        within_hourly: keep.keep_within_hourly.unwrap_or_default(),
+        within_daily: keep.keep_within_daily.unwrap_or_default(),
+        within_weekly: keep.keep_within_weekly.unwrap_or_default(),
+        within_monthly: keep.keep_within_monthly.unwrap_or_default(),
+        within_yearly: keep.keep_within_yearly.unwrap_or_default(),
+        tags: tag_sets(&keep.keep_tag),
+    };
+    let filter = filter(&args.select)?;
+    if args.unsafe_allow_remove_all && filter == Filter::default() {
+        return Err(Error::invalid_request(
+            "--unsafe-allow-remove-all needs --host, --tag, --path, --after or --before",
+        ));
+    }
+    let (access, repo) = open(options)?;
+    let _lease = (!args.dry_run)
+        .then(|| access.lock_shared(&repo))
+        .transpose()?;
+    let mut found = snapshots::list(&repo, access.caches(&repo).ok().as_ref())?;
+    found.retain(|snapshot| filter.matches(snapshot));
+    let plan = if args.snapshots.is_empty() {
+        policy.plan(found, args.group_by, args.unsafe_allow_remove_all)?
+    } else {
+        let mut named = Vec::new();
+        for name in &args.snapshots {
+            let snapshot = snapshots::resolve(&found, name)?;
+            if !named.contains(snapshot) {
+                named.push(snapshot.clone());
+            }
+        }
+        // Without rules nothing gets a reason to stay.
+        let one: snapshots::GroupBy = "".parse().expect("this is no group");
+        Policy::default().plan(named, one, true)?
+    };
+    let gone = plan
+        .iter()
+        .flat_map(|(_, decisions)| decisions)
+        .filter(|decision| !decision.is_kept())
+        .map(|decision| Ok(decision.snapshot.id.parse()?))
+        .collect::<Result<Vec<_>>>()?;
+    if !args.dry_run {
+        ledger::forget(&repo, &gone, ledger::GRACE)?;
+    }
+    if options.json || !options.quiet {
+        output::forget(&plan, args.dry_run, options.json)?;
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn unlock(args: &cli::Unlock, options: &Options) -> Result<ExitCode> {

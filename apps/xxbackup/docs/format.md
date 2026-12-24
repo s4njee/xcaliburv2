@@ -533,6 +533,9 @@ Do not rely on the last command of a pipe to detect a decoder failure.
   nonempty `objects`, each with a unique exact repository-relative `path` and
   unkeyed `b3` of the stored bytes. No globs, directory deletion, config or
   root documents. A ledger records candidates, never authority to delete.
+  A ledger that names a commit retires that snapshot, which needs shared
+  access only. Listings leave a retired snapshot out. It stays complete, and
+  its objects stay protected, until the commit is deleted.
 * After grace, reacquire exclusive access, confirm the retention decision,
   validate exact names and hashes and recompute reachability across retained
   commits, checkpoints and leases. Remove eligible retired commits before

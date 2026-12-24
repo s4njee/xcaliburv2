@@ -3,6 +3,7 @@
 use clap::{Args, Command, ValueEnum, ValueHint, arg, builder::OsStringValueParser, value_parser};
 use std::{ffi::OsString, path::PathBuf, time::Duration};
 use xb_core::check::Subset;
+use xb_core::retention::{Count, Within};
 use xb_core::snapshots::GroupBy;
 
 #[derive(Args)]
@@ -239,6 +240,107 @@ pub struct Check {
 }
 
 #[derive(Args)]
+pub struct Forget {
+    /// Forget these snapshots: IDs, or how they start
+    #[arg(value_name = "SNAPSHOT", conflicts_with_all = ["keep", "group_by"])]
+    pub snapshots: Vec<String>,
+    #[command(flatten)]
+    pub keep: Keep,
+    /// Apply the rules to each group that shares host, paths or tags ("" for one group)
+    #[arg(long, value_name = "FIELDS", default_value = "host,paths")]
+    pub group_by: GroupBy,
+    /// Forget all snapshots that --host, --tag, --path or the times select
+    #[arg(long, conflicts_with = "snapshots")]
+    pub unsafe_allow_remove_all: bool,
+    /// Show what would be forgotten and why the others stay
+    #[arg(long, short = 'n')]
+    pub dry_run: bool,
+    #[command(flatten)]
+    pub select: Select,
+}
+
+/// A snapshot stays if any of these wants it.
+#[derive(Args)]
+#[group(id = "keep", multiple = true)]
+pub struct Keep {
+    /// Keep the N newest snapshots (or unlimited)
+    #[arg(
+        long,
+        short = 'l',
+        value_name = "N",
+        default_value = "0",
+        hide_default_value = true
+    )]
+    pub keep_last: Count,
+    /// Keep the newest snapshot of each of the last N hours that have one
+    #[arg(
+        long,
+        short = 'H',
+        value_name = "N",
+        default_value = "0",
+        hide_default_value = true
+    )]
+    pub keep_hourly: Count,
+    /// The same for days
+    #[arg(
+        long,
+        short = 'd',
+        value_name = "N",
+        default_value = "0",
+        hide_default_value = true
+    )]
+    pub keep_daily: Count,
+    /// The same for weeks, which start on Monday
+    #[arg(
+        long,
+        short = 'w',
+        value_name = "N",
+        default_value = "0",
+        hide_default_value = true
+    )]
+    pub keep_weekly: Count,
+    /// The same for months
+    #[arg(
+        long,
+        short = 'm',
+        value_name = "N",
+        default_value = "0",
+        hide_default_value = true
+    )]
+    pub keep_monthly: Count,
+    /// The same for years
+    #[arg(
+        long,
+        short = 'y',
+        value_name = "N",
+        default_value = "0",
+        hide_default_value = true
+    )]
+    pub keep_yearly: Count,
+    /// Keep all snapshots of the last TIME (2y5m7d3h) before the newest
+    #[arg(long, value_name = "TIME")]
+    pub keep_within: Option<Within>,
+    /// Keep the newest snapshot of each hour in that TIME
+    #[arg(long, value_name = "TIME")]
+    pub keep_within_hourly: Option<Within>,
+    /// The same for days
+    #[arg(long, value_name = "TIME")]
+    pub keep_within_daily: Option<Within>,
+    /// The same for weeks
+    #[arg(long, value_name = "TIME")]
+    pub keep_within_weekly: Option<Within>,
+    /// The same for months
+    #[arg(long, value_name = "TIME")]
+    pub keep_within_monthly: Option<Within>,
+    /// The same for years
+    #[arg(long, value_name = "TIME")]
+    pub keep_within_yearly: Option<Within>,
+    /// Keep snapshots with all of these tags ("" for those without)
+    #[arg(long, value_name = "TAG[,TAG...]")]
+    pub keep_tag: Vec<String>,
+}
+
+#[derive(Args)]
 pub struct Unlock {
     /// Remove every lock. Safe only when nothing else uses the repository
     #[arg(long)]
@@ -289,10 +391,6 @@ const STUBS: &[(&str, &str)] = &[
     ("dump", "Stream a file or directory from a snapshot"),
     ("mount", "Mount snapshots read-only with FUSE"),
     ("stats", "Show repository size and deduplication statistics"),
-    (
-        "forget",
-        "Select snapshots for removal under a retention policy",
-    ),
     ("prune", "Remove unreferenced data and repack parts"),
     ("repair", "Rebuild an index or repair damaged snapshots"),
     ("copy", "Copy snapshots between repositories"),
@@ -337,6 +435,9 @@ pub fn command() -> Command {
         )))
         .subcommand(Check::augment_args(Command::new("check").about(
             "Verify repository structure and stored data",
+        )))
+        .subcommand(Forget::augment_args(Command::new("forget").about(
+            "Remove snapshots, by name or with rules for what to keep",
         )))
         .subcommand(Unlock::augment_args(Command::new("unlock").about(
             "Remove stale repository locks",

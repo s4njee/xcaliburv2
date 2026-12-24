@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
 use xb_core::job::{Event, JobResult};
+use xb_core::retention::Decision;
 use xb_core::snapshots::{Group, GroupBy, Summary};
 
 const REFRESH: Duration = Duration::from_millis(200);
@@ -178,6 +179,73 @@ pub fn snapshots(
     }
     let noun = if count == 1 { "snapshot" } else { "snapshots" };
     let _ = writeln!(text, "{count} {noun}");
+    io::stdout().lock().write_all(text.as_bytes())
+}
+
+/// What `forget` keeps and why, and what goes.
+pub fn forget(plan: &[(Group, Vec<Decision>)], dry_run: bool, as_json: bool) -> io::Result<()> {
+    let split = |decisions: &[Decision]| {
+        decisions
+            .iter()
+            .cloned()
+            .partition::<Vec<_>, _>(Decision::is_kept)
+    };
+    if as_json {
+        let groups: Vec<_> = plan
+            .iter()
+            .map(|(group, decisions)| {
+                let (kept, gone) = split(decisions);
+                let kept: Vec<_> = kept
+                    .iter()
+                    .map(|kept| {
+                        serde_json::json!({"snapshot": kept.snapshot, "reasons": kept.reasons})
+                    })
+                    .collect();
+                let gone: Vec<_> = gone.iter().map(|gone| &gone.snapshot).collect();
+                serde_json::json!({"group": group, "keep": kept, "remove": gone})
+            })
+            .collect();
+        return json(&serde_json::json!({"dry_run": dry_run, "groups": groups}));
+    }
+    let mut text = String::new();
+    let mut total = 0;
+    for (group, decisions) in plan {
+        let (kept, gone) = split(decisions);
+        total += gone.len();
+        let _ = writeln!(text, "Snapshots of {}:", title(group));
+        for (word, decisions) in [("Keep", kept), ("Forget", gone)] {
+            if decisions.is_empty() {
+                continue;
+            }
+            let _ = writeln!(text, "{word} {}:", decisions.len());
+            let mut titles = vec!["ID", "Time", "Host", "Tags", "Paths"];
+            if word == "Keep" {
+                titles.push("Reasons");
+            }
+            let mut lines = vec![titles.into_iter().map(str::to_owned).collect::<Vec<_>>()];
+            for Decision { snapshot, reasons } in &decisions {
+                let mut line = vec![
+                    snapshot.short_id().to_owned(),
+                    local(snapshot),
+                    clean(&snapshot.host),
+                    clean(&snapshot.tags.join(",")),
+                    names(snapshot).join(", "),
+                ];
+                if !reasons.is_empty() {
+                    line.push(clean(&reasons.join(", ")));
+                }
+                lines.push(line);
+            }
+            table(&lines, &mut text);
+        }
+        text.push('\n');
+    }
+    let noun = if total == 1 { "snapshot" } else { "snapshots" };
+    let _ = match (total, dry_run) {
+        (0, _) => writeln!(text, "There is nothing to forget"),
+        (_, true) => writeln!(text, "{total} {noun} would be forgotten"),
+        (_, false) => writeln!(text, "Forgot {total} {noun}. Prune frees the space"),
+    };
     io::stdout().lock().write_all(text.as_bytes())
 }
 

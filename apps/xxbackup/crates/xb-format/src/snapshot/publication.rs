@@ -184,6 +184,26 @@ impl<S: Store> Repository<S> {
         format!("{}{}", key(id, name), self.config.age_suffix())
     }
 
+    /// Where the commit of a snapshot is.
+    pub fn commit_key(&self, id: &SnapshotId) -> String {
+        self.snapshot_key(id, "snapshot.json")
+    }
+
+    /// Publish a record at `key`, to which encryption adds its suffix.
+    pub fn put_record(&self, key: &str, value: &impl Serialize) -> io::Result<()> {
+        let mut plain = spooled_tempfile(1 << 20);
+        json_line(BufWriter::new(&mut plain), value)?;
+        let mut stored = self.encrypt(plain)?;
+        stored.rewind()?;
+        let key = format!("{key}{}", self.config.age_suffix());
+        self.store.put_once(&key, &mut stored)
+    }
+
+    pub fn read_record<T: DeserializeOwned>(&self, key: &str) -> io::Result<T> {
+        let key = format!("{key}{}", self.config.age_suffix());
+        read_json(self.decrypt(self.store.open(&key)?)?)
+    }
+
     pub(super) fn decrypt(&self, object: Box<dyn Object>) -> io::Result<Box<dyn Object>> {
         match &self.identity {
             Some(identity) => identity.decrypt(object),

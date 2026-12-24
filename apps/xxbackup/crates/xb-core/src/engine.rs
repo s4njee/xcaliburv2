@@ -110,14 +110,28 @@ impl Access {
     }
 
     fn lock(&self, repo: &Repository, mode: Mode, ctx: &JobContext) -> Result<Lease> {
+        self.acquire(repo, mode, &mut || ctx.check_cancelled())
+    }
+
+    fn acquire(
+        &self,
+        repo: &Repository,
+        mode: Mode,
+        check: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<Lease> {
         Lease::acquire(
             Arc::clone(repo.store()),
             &repo.config().repo_id,
             &host_name(),
             mode,
             self.retry_lock,
-            &mut || ctx.check_cancelled(),
+            check,
         )
+    }
+
+    /// A lock for commands that are not jobs.
+    pub fn lock_shared(&self, repo: &Repository) -> Result<Lease> {
+        self.acquire(repo, Mode::Shared, &mut || Ok(()))
     }
 
     fn lock_to_read(&self, repo: &Repository, ctx: &JobContext) -> Result<Option<Lease>> {

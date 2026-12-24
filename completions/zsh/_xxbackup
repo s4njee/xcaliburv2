@@ -165,24 +165,6 @@ _arguments "${_arguments_options[@]}" : \
 '*::OPERAND -- Reserved command arguments:_default' \
 && ret=0
 ;;
-(forget)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
-'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
-'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
-'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
-'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
-'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
 (prune)
 _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
@@ -550,6 +532,52 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(forget)
+_arguments "${_arguments_options[@]}" : \
+'-l+[Keep the N newest snapshots (or unlimited)]:N:_default' \
+'--keep-last=[Keep the N newest snapshots (or unlimited)]:N:_default' \
+'-H+[Keep the newest snapshot of each of the last N hours that have one]:N:_default' \
+'--keep-hourly=[Keep the newest snapshot of each of the last N hours that have one]:N:_default' \
+'-d+[The same for days]:N:_default' \
+'--keep-daily=[The same for days]:N:_default' \
+'-w+[The same for weeks, which start on Monday]:N:_default' \
+'--keep-weekly=[The same for weeks, which start on Monday]:N:_default' \
+'-m+[The same for months]:N:_default' \
+'--keep-monthly=[The same for months]:N:_default' \
+'-y+[The same for years]:N:_default' \
+'--keep-yearly=[The same for years]:N:_default' \
+'--keep-within=[Keep all snapshots of the last TIME (2y5m7d3h) before the newest]:TIME:_default' \
+'--keep-within-hourly=[Keep the newest snapshot of each hour in that TIME]:TIME:_default' \
+'--keep-within-daily=[The same for days]:TIME:_default' \
+'--keep-within-weekly=[The same for weeks]:TIME:_default' \
+'--keep-within-monthly=[The same for months]:TIME:_default' \
+'--keep-within-yearly=[The same for years]:TIME:_default' \
+'*--keep-tag=[Keep snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'--group-by=[Apply the rules to each group that shares host, paths or tags ("" for one group)]:FIELDS:_default' \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'()--unsafe-allow-remove-all[Forget all snapshots that --host, --tag, --path or the times select]' \
+'-n[Show what would be forgotten and why the others stay]' \
+'--dry-run[Show what would be forgotten and why the others stay]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::snapshots -- Forget these snapshots\: IDs, or how they start:_default' \
+&& ret=0
+;;
 (unlock)
 _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
@@ -602,7 +630,6 @@ _xxbackup_commands() {
 'dump:Stream a file or directory from a snapshot (not yet implemented)' \
 'mount:Mount snapshots read-only with FUSE (not yet implemented)' \
 'stats:Show repository size and deduplication statistics (not yet implemented)' \
-'forget:Select snapshots for removal under a retention policy (not yet implemented)' \
 'prune:Remove unreferenced data and repack parts (not yet implemented)' \
 'repair:Rebuild an index or repair damaged snapshots (not yet implemented)' \
 'copy:Copy snapshots between repositories (not yet implemented)' \
@@ -620,6 +647,7 @@ _xxbackup_commands() {
 'snapshots:List and filter snapshots' \
 'restore:Restore a snapshot or selected paths' \
 'check:Verify repository structure and stored data' \
+'forget:A snapshot stays if any of these wants it' \
 'unlock:Remove stale repository locks' \
 'fake-job:Simulate a backup to test progress and exit codes without accessing files' \
     )

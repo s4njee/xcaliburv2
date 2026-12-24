@@ -1586,6 +1586,19 @@ a second builder, minisign-signed releases.
 parity).
 **Done when:** table tests reproduce restic's documented examples exactly.
 
+**Status report · 2026-12-24 · Implemented**
+
+- [`retention`](crates/xb-core/src/retention.rs) has restic's rules, with `--keep-within-hourly`
+  to `-yearly` as well. [Tests](crates/xb-core/tests/retention.rs) reproduce the two tables and the 100-year
+  example of restic's manual, also with the reasons.
+- `forget` deletes nothing. It writes a [ledger](crates/xb-core/src/ledger.rs) in
+  `pending-deletes/` that names the commits. Commands treat these snapshots as gone, and prune
+  (RET-2) deletes them after 24 hours. There is no command to take a `forget` back.
+- Rules that would leave nothing of a group are refused, also where restic refuses only
+  `--keep-tag`. `--unsafe-allow-remove-all` needs a filter, as in restic.
+- **Differs:** a month before March 31 is the end of February here and March 3 in
+  restic, so `--keep-within` can keep a few days more.
+
 **RET-2 — Prune and repack** · M2 · L · RET-1, BAK-3
 Two-phase: mark unreferenced parts and parts below `--max-unused` live ratio, repack live members
 into new parts, write a `pending-deletes` ledger, delete after a grace period (default 24 h) once no
@@ -1991,5 +2004,6 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | Passphrase wrappers use scrypt work factor 18. Readers accept up to 22. No repository layout changed. |
 | 2026-12-24 | A commit takes its entries as an `EntryList` on disk and leaves out parts that no entry needs. The kit has one builder, inside the commit. |
 | 2026-12-24 | STO-2: S3 through OpenDAL 0.60, tested with Versity Gateway because MinIO is archived. Repositories are `s3://` addresses, and credentials never go in them. |
+| 2026-12-24 | RET-1: `forget` writes a ledger that retires snapshots and deletes nothing, because only prune deletes. |
 | 2026-12-24 | BAK-5: checkpoints are Zstandard-compressed, a change to the unreleased v1 draft that no repository is affected by. Each one lists all entries, so they get rarer as a backup gets longer. |
 | 2026-12-24 | STO-4: SFTP through the system's `ssh` with `russh-sftp`, not OpenDAL, so ssh's configuration applies and no rename replaces an object. |
