@@ -1351,7 +1351,10 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
     // Listed in parts, the first part's listing goes on to each later one, less the
     // names compared so far.
     let in_parts = more || split.is_some();
-    if opts.del && opts.filters.has_merges() {
+    if parent_plus1 == 0 && flags & protocol::DF_ATTRS != 0 {
+        r.root_sent.store(true, Ordering::Relaxed);
+    }
+    if opts.del && opts.filters.is_local() {
         r.rules_in(&dir_path, &rel);
     }
     let (mut listing, listed_key) = match (&r.index, created) {

@@ -1710,6 +1710,53 @@ def link_replaced(t):
 case("backup_link_dest_symlink", link_replaced, "-ab --link-dest=../prev src/ dst/", verify=present("dst/link~"))
 
 
+# Which rules hold where, and sources named in more than one way.
+def rule_files(t):
+    """Rule files at the source's root, inside it, above it, and in the destination."""
+    t.f(".rules", b"- above\n")
+    for top in ("src", "dst"):
+        t.f(top + "/.rules", b"- *.log\n- /only\n")
+        for d in ("", "/sub", "/sub/deep"):
+            for name in ("x.log", "only", "above", "keep"):
+                t.f(top + d + "/" + name, (top + d + name).encode(), mtime=T1 if top == "src" else T2)
+    t.f("src/sub/.rules", b"- /keep\n")
+    t.f("dst/gone/y.log", b"y\n")
+    t.f("dst/gone/z", b"z\n")
+
+
+for name, rule in (("inherited", ": .rules"), ("not_inherited", ":n .rules"), ("from_above", ": /.rules"),
+                   ("left_out", ":e .rules"), ("sender_only", ":s .rules"), ("receiver_only", ":r .rules")):
+    for when in ("--delete", "--delete-after", "--delete-excluded"):
+        case("rule_file_%s_%s" % (name, when[2:].replace("-", "_")), rule_files, ["-rti", when, "--filter=" + rule, "src/", "dst/"])
+    case("rule_file_%s_push" % name, rule_files, "-rti --delete '--filter=%s' %s src/ fakehost:{ROOT}/dst/" % (rule, R))
+    case("rule_file_%s_pull" % name, rule_files, "-rti --delete '--filter=%s' %s fakehost:{ROOT}/src/ dst/" % (rule, R))
+    case("rule_file_%s_named" % name, rule_files, ["-rti", "--filter=" + rule, "src/sub", "new/"])
+    case("rule_file_%s_relative" % name, rule_files, ["-rtiR", "--filter=" + rule, "src/sub/deep", "new/"])
+case("rule_anchored_relative", rule_files, "-rtiR --exclude=/sub --exclude=/src/only src/sub src/only new/")
+case("rule_cleared_in_a_file", B(rule_files, lambda t: t.f("src/sub/deep/.rules", b"!\n- above\n")), ["-rti", "--filter=: .rules", "src/", "new/"])
+for when in ("--delete", "--delete-excluded"):
+    for way, args in (("local", "src/ dst/"), ("push", R + " src/ fakehost:{ROOT}/dst/"), ("pull", R + " fakehost:{ROOT}/src/ dst/")):
+        case("cvs_%s_%s" % (when[2:].replace("-", "_"), way),
+             lambda t: (t.f("src/a.o", b"o", mtime=T1), t.f("src/a.c", b"c", mtime=T1), t.f("src/.cvsignore", b"ig\n", mtime=T1),
+                        t.f("dst/b.o", b"o", mtime=T1), t.f("dst/ig", b"i", mtime=T1), t.f("dst/plain", b"p", mtime=T1)),
+             "-rtiC %s %s" % (when, args))
+
+
+def overlapping(t):
+    t.f("src/a/b/f", b"new\n", mtime=T1)
+    t.f("src/a/g", b"g\n", mtime=T1)
+    t.f("dst/a/b/f", b"old\n", mtime=T2)
+
+
+# A file, and a directory above it: it is sent once, and -b keeps what was there before.
+case("relative_overlap", overlapping, "-aiRb src/./a/b/f src/./a dst/")
+case("relative_overlap_other_way", overlapping, "-aiRb src/./a src/./a/b/f dst/")
+case("relative_overlap_push", overlapping, "-aiRb %s src/./a/b/f src/./a fakehost:{ROOT}/dst/" % R)
+case("relative_overlap_pull", overlapping, "-aiRb %s fakehost:{ROOT}/src/./a/b/f fakehost:{ROOT}/src/./a dst/" % R)
+case("relative_same_twice", overlapping, "-rR src/./a/g src/./a/g new")
+case("relative_dot_twice", basic, "-aiR ./src/./sub/ new")
+
+
 case("symlink_modes", symlink_modes, "-a src/ dst/")
 case("symlink_modes_no_perms", symlink_modes, "-rlt src/ dst/")
 case("copy_links", B(symlinks_safe, emptydst), "-aL src/ dst/",

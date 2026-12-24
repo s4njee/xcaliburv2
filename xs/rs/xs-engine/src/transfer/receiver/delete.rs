@@ -49,7 +49,9 @@ pub(super) fn note_extras<'l>(
             continue;
         }
         let rel = scan::join_rel(rel, name);
-        if filters.protected(&rel, is_dir, r.opts.delete_excluded, false) {
+        // --delete-after goes by the merge files the transfer brings: asked in `run`.
+        let later = r.opts.delete_after && r.opts.filters.is_local();
+        if !later && filters.protected(&rel, is_dir, r.opts.delete_excluded, false) {
             continue;
         }
         let path = dir.join(std::ffi::OsStr::from_bytes(name));
@@ -70,6 +72,15 @@ pub(super) fn run(r: &Receiving, sender_failed: bool) {
     if sender_failed && !r.opts.ignore_errors {
         crate::progress::eprint("xs: IO error encountered -- skipping file deletion");
         return;
+    }
+    if r.opts.delete_after && r.opts.filters.is_local() {
+        r.rules.lock().unwrap().clear();
+        // Asked of every one before any goes: a merge file may be among them.
+        candidates.retain(|(candidate, _)| {
+            let above = candidate.rel.iter().rposition(|&byte| byte == b'/').map_or(&b""[..], |at| &candidate.rel[..at]);
+            let folder = candidate.path.parent().unwrap_or(Path::new("."));
+            !r.rules_in(folder, above).protected(&candidate.rel, candidate.is_dir, r.opts.delete_excluded, false)
+        });
     }
     if let Some(share) = r.opts.max_delete_share {
         if !within_share(r, &candidates, share) {
@@ -126,20 +137,21 @@ impl Receiving<'_> {
             return found.clone();
         }
         let inside = |filters: &FilterList| {
-            if filters.has_merges() {
+            if filters.is_local() {
                 filters.in_directory(path, rel, true)
             } else {
                 filters.clone()
             }
         };
         let own = Arc::new(match (rel, path.parent()) {
+            (b"" | b".", _) if !self.root_sent.load(Ordering::Relaxed) => self.opts.filters.at(path),
             (b"" | b".", _) | (_, None) => inside(&self.opts.filters),
             (_, Some(parent)) => {
                 let above = rel.iter().rposition(|&byte| byte == b'/').map_or(&b""[..], |at| &rel[..at]);
                 inside(&self.rules_in(parent, above))
             }
         });
-        if own.has_merges() {
+        if own.is_local() {
             self.rules.lock().unwrap().entry(rel.to_vec()).or_insert(own).clone()
         } else {
             own

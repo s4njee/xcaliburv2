@@ -108,13 +108,12 @@ pub fn walk(sources: &[OsString], opts: &Options, emit: &mut dyn FnMut(Event) ->
     } else {
         scan::build_root(&sources, opts)?
     };
+    let root_filters = root.rules(opts);
     let selection = root.selection.as_ref();
     if let Some(attrs) = &root.attrs {
         let source = root.base.join(".");
         emit(Event::Item(item(opts, b".".to_vec(), T_DIR, attrs, attrs.size, Vec::new(), &source)))?;
     }
-    let root_filters =
-        if selection.is_some() { FilterList::default() } else { opts.filters.in_directory(&root.base, b"", false) };
     let root_dev = root.attrs.as_ref().map_or(0, |attrs| attrs.hdev);
     let mut stack = vec![Frame {
         entries: prepare(opts, root.entries, b"", &root_filters, selection.is_some(), root_dev),

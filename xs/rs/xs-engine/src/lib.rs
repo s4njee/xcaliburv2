@@ -2738,6 +2738,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
             let _ = child.wait();
             return Ok(1);
         }
+        if cli.options.cvs_exclude {
+            cli.options.filters.keep_cvs_ignored();
+        }
     }
 
     if cli.verbose > 0 {
