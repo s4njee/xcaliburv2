@@ -25,6 +25,7 @@ These change what existing commands do.
 - **Formats that xc only reads.** `.tar.lzma` and `.tar.Z` open too. A single `.lzma`, `.Z` or `.lz` file is
   refused as no archive; before, it could look like a damaged list of files. The complete list is in
   [Formats](docs/formats.md#what-each-format-can-do).
+- **`xc grep`** searches on all processors, at about the speed at which the archive is decompressed.
 - **`xc diff`** compares two archives in any formats, or an archive and a folder: what was added, removed,
   renamed and changed, and with `--content` the lines of text. Manifests make it instant. **`xc find`** says which
   archives below a folder hold a file, by its contents or name, from their manifests. See

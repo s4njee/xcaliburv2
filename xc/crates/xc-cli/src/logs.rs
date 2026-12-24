@@ -1,8 +1,10 @@
 //! Streaming search and append for archived logs.
+mod search;
+
 use crate::diagnostics::{self, Result};
 use crate::progress::{self, Job, Kind, Mode};
+use search::{Queue, Search};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use xc_core::archive::{self, Format};
 use xc_core::browse::{ArchiveIndex, EntryKind, OpenOptions, TempArea};
@@ -111,81 +113,6 @@ pub(crate) struct GrepOptions {
     #[arg(long)]
     nested: bool,
 }
-struct Search<'a> {
-    regex: regex::bytes::Regex,
-    opts: GrepOptions,
-    filter: globset::GlobSet,
-    any: bool,
-    out: &'a mut dyn Write,
-}
-impl Search<'_> {
-    fn member(&mut self, archive: &Path, name: &Path, input: &mut dyn Read) -> CoreResult<()> {
-        if !self.filter.is_empty() && !self.filter.is_match(name) {
-            return Ok(());
-        }
-        let mut input = BufReader::new(input);
-        if !self.opts.text && input.fill_buf()?.contains(&0) {
-            return Ok(());
-        }
-        let prefix = format!(
-            "{}:{}",
-            crate::listing::safe(&archive.to_string_lossy()),
-            crate::listing::safe(&name.to_string_lossy())
-        );
-        let mut bytes = Vec::new();
-        let mut line = 0;
-        let mut matches = 0;
-        loop {
-            xc_core::check_interrupt()?;
-            bytes.clear();
-            if input.read_until(b'\n', &mut bytes)? == 0 {
-                break;
-            }
-            line += 1;
-            let text = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
-            if !self.regex.is_match(text) {
-                continue;
-            }
-            self.any = true;
-            matches += 1;
-            if self.opts.files_with_matches {
-                writeln!(self.out, "{prefix}")?;
-                break;
-            }
-            if !self.opts.count {
-                if self.opts.line_number {
-                    write!(self.out, "{prefix}:{line}:")?;
-                } else {
-                    write!(self.out, "{prefix}:")?;
-                }
-                self.out.write_all(text)?;
-                self.out.write_all(b"\n")?;
-            }
-        }
-        if self.opts.count && matches > 0 {
-            writeln!(self.out, "{prefix}:{matches}")?;
-        }
-        Ok(())
-    }
-    fn index(&mut self, index: &ArchiveIndex, area: &TempArea) -> CoreResult<()> {
-        for entry in index
-            .entries()
-            .filter(|entry| entry.kind == EntryKind::File)
-        {
-            xc_core::check_interrupt()?;
-            let path = Path::new(&entry.name);
-            if Format::from_path(path).is_some()
-                && let Ok(inner) = index.open_member(entry.id, area, &OpenOptions::new())
-            {
-                self.index(&inner, area)?;
-                continue;
-            }
-            self.member(index.path(), path, &mut index.read(entry.id)?)?;
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct NoMatches;
 
@@ -198,39 +125,58 @@ impl std::fmt::Display for NoMatches {
 impl std::error::Error for NoMatches {}
 
 pub(crate) fn grep(pattern: &str, archives: &[PathBuf], options: GrepOptions) -> Result<bool> {
-    let regex = regex::bytes::RegexBuilder::new(pattern)
-        .case_insensitive(options.ignore_case)
-        .build()
-        .map_err(|error| Error::invalid_request(error.to_string()))?;
-    let mut glob = globset::GlobSetBuilder::new();
+    let search = Search::new(pattern, &options)?;
+    let mut filter = globset::GlobSetBuilder::new();
     for pattern in &options.member {
-        glob.add(globset::Glob::new(pattern).map_err(|e| Error::invalid_request(e.to_string()))?);
+        filter.add(globset::Glob::new(pattern).map_err(|e| Error::invalid_request(e.to_string()))?);
     }
-    let filter = glob
+    let filter = filter
         .build()
         .map_err(|e| Error::invalid_request(e.to_string()))?;
     let mut stdout = crate::stdout::stdout();
-    let mut search = Search {
-        regex,
-        opts: options,
-        filter,
-        any: false,
-        out: &mut stdout,
-    };
-    for path in archives {
-        if search.opts.nested {
-            let index =
-                ArchiveIndex::open(path).map_err(|e| diagnostics::archive_error(path, e))?;
-            search.index(&index, &TempArea::default())?;
-        } else {
-            archive::visit(path, |entry, mut data| {
-                if matches!(entry.kind, EntryKindOnDisk::File) {
-                    search.member(path, &entry.path, &mut data)?;
-                }
-                Ok(())
-            })
-            .map_err(|e| diagnostics::archive_error(path, e))?;
+    search::in_parallel(&search, &mut stdout, |queue| {
+        for path in archives {
+            if options.nested {
+                let index =
+                    ArchiveIndex::open(path).map_err(|e| diagnostics::archive_error(path, e))?;
+                nested(&index, &TempArea::default(), &filter, queue)?;
+            } else {
+                archive::visit(path, |entry, mut data| {
+                    if matches!(entry.kind, EntryKindOnDisk::File)
+                        && (filter.is_empty() || filter.is_match(&entry.path))
+                    {
+                        queue.member(path, &entry.path, &mut data)?;
+                    }
+                    Ok(())
+                })
+                .map_err(|e| diagnostics::archive_error(path, e))?;
+            }
+        }
+        Ok(())
+    })
+}
+
+fn nested(
+    index: &ArchiveIndex,
+    area: &TempArea,
+    filter: &globset::GlobSet,
+    queue: &mut Queue<'_>,
+) -> CoreResult<()> {
+    for entry in index
+        .entries()
+        .filter(|entry| entry.kind == EntryKind::File)
+    {
+        xc_core::check_interrupt()?;
+        let path = Path::new(&entry.name);
+        if Format::from_path(path).is_some()
+            && let Ok(inner) = index.open_member(entry.id, area, &OpenOptions::new())
+        {
+            nested(&inner, area, filter, queue)?;
+            continue;
+        }
+        if filter.is_empty() || filter.is_match(path) {
+            queue.member(index.path(), path, &mut index.read(entry.id)?)?;
         }
     }
-    Ok(search.any)
+    Ok(())
 }

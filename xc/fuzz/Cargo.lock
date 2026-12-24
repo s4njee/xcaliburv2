@@ -4277,6 +4277,7 @@ dependencies = [
  "globset",
  "keyring",
  "libc",
+ "memchr",
  "minisign",
  "oo7",
  "qrcode",
