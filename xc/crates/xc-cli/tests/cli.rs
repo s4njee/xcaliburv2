@@ -4513,8 +4513,9 @@ fn gnu_tar_finishes_later_members_after_a_source_shrinks_or_changes() {
         (false, Some("gnu")),
         (false, Some("posix")),
     ] {
+        // When APFS writes out a file of up to 16 MiB, it fills the holes, and the file is not sparse any more.
         let declared = if sparse_style.is_some() {
-            4 * 1024 * 1024
+            32 * 1024 * 1024
         } else {
             1024 * 1024
         };
@@ -4554,6 +4555,11 @@ fn gnu_tar_finishes_later_members_after_a_source_shrinks_or_changes() {
                     file.write_all(&vec![b'u'; 256 * 1024]).unwrap();
                     file.seek(SeekFrom::End(-4096)).unwrap();
                     file.write_all(&[b'z'; 4096]).unwrap();
+                    file.sync_all().unwrap();
+                    assert!(
+                        file.metadata().unwrap().blocks() * 512 < declared,
+                        "the file system filled the hole"
+                    );
                 }
                 xc_core::times::set_file_mtime(&input, filetime::FileTime::from_unix_time(100, 0))
                     .unwrap();
