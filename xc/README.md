@@ -292,7 +292,9 @@ xc says how many files and folders it left out, and `-vv` names them.
 
 ### Trying it first
 
-`xc create --dry-run` lists what would go into the archive and asks for no password. `xc extract
+`xc create --dry-run` lists what would go into the archive and asks for no password. For a compressed
+tar of 1 MiB or more it then compresses samples for a few seconds, and says about how large the archive
+will be, between which sizes that is likely to be, and how long it takes on this machine. `xc extract
 --dry-run` lists what would be written, replaced, skipped or refused, and where, by the conflict
 policy you give. It ends with the exit status that the extraction would have, so a script can use
 it as a check. Neither writes anything. A dry run reads the names and sizes in the archive and

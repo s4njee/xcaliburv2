@@ -75,6 +75,9 @@ New elsewhere:
   `xc compress` to `.zst` also uses all processors, and adds a seek table to large files.
 - **Faster archives of many small files.** xc looks up each owner's name once, not for every file, and
   makes fewer system calls. 46,715 files took 0.83 s instead of 1.39 s on Linux.
+- **Estimates.** `xc create --dry-run` says about how large a compressed tar will be and how long it
+  takes, from samples of the input. For programs there are `codec::calibrate` and
+  `codec::looks_incompressible`.
 - **Presets.** `--fast`, `--balanced` and `--smallest` choose a level that suits the output's format, in
   `create`, `compress`, `convert`, `recompress` and `append`. `xc help presets` has the measurements.
 - **Larger bzip3 blocks.** `--level` goes up to 511 MiB for bzip3, instead of 32, and xc reads such

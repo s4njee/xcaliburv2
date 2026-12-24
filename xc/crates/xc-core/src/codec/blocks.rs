@@ -2,6 +2,7 @@
 //! its own, and they are joined into one ordinary stream. The output depends on the level and the
 //! block size, never on the number of threads.
 
+use super::Filter;
 use super::ordered::{Check, Ordered, Work};
 use crate::resources;
 use std::io::{self, Write};
@@ -62,25 +63,61 @@ pub(super) struct Writer<W> {
     work: Ordered<Block, Vec<Packed>>,
 }
 
+fn gzip_cut() -> Cut {
+    Cut {
+        block: gzip::BLOCK,
+        threads: resources::threads_for(1 << 20, 0),
+    }
+}
+
+fn bzip2_cut(level: u32) -> Cut {
+    Cut {
+        block: bzip2::block(level),
+        threads: resources::threads_for(20 << 20, 0),
+    }
+}
+
+#[cfg(feature = "experimental-bzip3")]
+fn bzip3_cut(block: usize) -> Cut {
+    Cut {
+        block,
+        threads: super::bzip3::threads(block),
+    }
+}
+
+/// The size of a block of an archive, and how many threads work on them.
+pub(super) fn shape(filter: Filter, level: Option<u32>) -> (usize, usize) {
+    let cut = match filter {
+        Filter::Gzip => gzip_cut(),
+        Filter::Bzip2 => bzip2_cut(level.unwrap_or(6).max(1)),
+        Filter::Xz => xz::cut(level.unwrap_or(6)),
+        #[cfg(feature = "experimental-bzip3")]
+        Filter::Bzip3 => bzip3_cut((level.unwrap_or(16) as usize) << 20),
+        #[cfg(not(feature = "experimental-bzip3"))]
+        Filter::Bzip3 => return (1 << 20, 1),
+        Filter::Zstd => {
+            let plan = resources::zstd_plan(level.unwrap_or(3));
+            return (plan.frame_size, plan.threads);
+        }
+        Filter::None => return (1 << 20, 1),
+    };
+    (cut.block, cut.threads)
+}
+
 impl<W: Write> Writer<W> {
     pub(super) fn gzip(output: W, level: u32) -> Self {
-        let cut = Cut {
-            block: gzip::BLOCK,
-            threads: resources::threads_for(1 << 20, 0),
-        };
-        Self::new(output, gzip::Gzip::new(level), cut, move || {
+        Self::new(output, gzip::Gzip::new(level), gzip_cut(), move || {
             Ok(gzip::pack(level))
         })
     }
 
     pub(super) fn bzip2(output: W, level: u32) -> Self {
-        let cut = Cut {
-            block: bzip2::block(level),
-            threads: resources::threads_for(20 << 20, 0),
-        };
-        Self::new(output, bzip2::Bzip2::new(level), cut, move || {
-            Ok(bzip2::pack(level))
-        })
+        Self::new(
+            output,
+            bzip2::Bzip2::new(level),
+            bzip2_cut(level),
+            move || Ok(bzip2::pack(level)),
+        )
     }
 
     pub(super) fn xz(output: W, level: u32) -> Self {
@@ -92,13 +129,12 @@ impl<W: Write> Writer<W> {
     #[cfg(feature = "experimental-bzip3")]
     pub(super) fn bzip3(output: W, block_mib: u32) -> Self {
         let block = (block_mib as usize) << 20;
-        let cut = Cut {
-            block,
-            threads: super::bzip3::threads(block),
-        };
-        Self::new(output, bzip3::Bzip3::new(block), cut, move || {
-            bzip3::pack(block)
-        })
+        Self::new(
+            output,
+            bzip3::Bzip3::new(block),
+            bzip3_cut(block),
+            move || bzip3::pack(block),
+        )
     }
 
     fn new(

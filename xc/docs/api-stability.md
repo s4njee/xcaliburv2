@@ -21,6 +21,7 @@ supported:
 | `error` | `Error`, `ErrorKind`, `ErrorReport`, `Result` |
 | `archive::Format` | Formats, with `from_path`, `detect`, `support` and `check_create` |
 | `codec::Filter` | Compression filters, with `detect`, `from_suffix`, `levels`, `reader` and the checks |
+| `codec::{calibrate, looks_incompressible}` | Speed and ratio of codecs on a sample, and whether data is worth compressing |
 
 The crate root re-exports `Error`, `ErrorKind`, `ErrorReport` and `Result`,
 and `check_interrupt`.

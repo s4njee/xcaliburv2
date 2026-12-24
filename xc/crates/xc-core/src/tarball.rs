@@ -2,6 +2,7 @@ pub mod input;
 mod metadata;
 mod pax_options;
 pub(crate) mod reader;
+mod sample;
 mod source;
 mod sparse;
 pub mod volume;
@@ -14,6 +15,7 @@ pub use reader::{
     index_stream, index_volumes, parse_time,
 };
 pub use reader::{Pax, Payload};
+pub use sample::estimate;
 pub use sparse::{HoleDetection, SparseOptions};
 pub use volume::Label as ArchiveLabel;
 pub use wire::{FilterEvent, FilterIo};

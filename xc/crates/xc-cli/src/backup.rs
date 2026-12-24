@@ -7,12 +7,13 @@ use std::io::{self, BufWriter, Read, Seek, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use xc_core::archive::{self, Format};
+use xc_core::codec;
 use xc_core::entry::{self, Source, WalkDecision, WalkSettings};
 use xc_core::error::Context;
 use xc_core::job::{Create, Request};
 use xc_core::manifest::{self, ArchiveWriter};
 use xc_core::stream::tap::{Sha256, TapWriter};
-use xc_core::{Error, ErrorKind};
+use xc_core::{Error, ErrorKind, tarball};
 
 #[derive(clap::Args, Default)]
 pub(crate) struct Options {
@@ -618,7 +619,12 @@ struct Creation {
 }
 
 /// The end of a dry run (SEL-4): what the archive would hold.
-fn show_sources(archive: &Path, sources: &[Source]) -> xc_core::Result<()> {
+fn show_sources(
+    archive: &Path,
+    sources: &[Source],
+    format: Format,
+    level: Option<u32>,
+) -> xc_core::Result<()> {
     let mut out = crate::stdout::stdout();
     let mut bytes = 0u64;
     for source in sources {
@@ -645,8 +651,31 @@ fn show_sources(archive: &Path, sources: &[Source]) -> xc_core::Result<()> {
         progress::amount(bytes)
     )?;
     out.flush()?;
+    if let Format::Tar(filter) = format
+        && filter != codec::Filter::None
+        && bytes >= WORTH_ESTIMATING
+    {
+        let guess = tarball::estimate(sources, filter, level, PATIENCE)?;
+        let time = match guess.time {
+            time if time.as_secs() == 0 => "less than a second".to_owned(),
+            time => format!("about {}", x_term::fmt::elapsed(time)),
+        };
+        writeln!(
+            out,
+            "Estimate: about {} compressed (between {} and {}), in {time}.",
+            progress::amount(guess.size),
+            progress::amount(guess.at_least),
+            progress::amount(guess.at_most),
+        )?;
+        out.flush()?;
+    }
     Ok(())
 }
+
+/// Less than this is compressed at once, so that nobody needs to know beforehand.
+const WORTH_ESTIMATING: u64 = 1 << 20;
+/// How long an estimate may look at samples.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn run_create(
     request: &Create,
@@ -808,7 +837,7 @@ fn run_create(
     }
     if options.dry_run {
         display.clear_live_rows();
-        show_sources(&request.archive, &sources)?;
+        show_sources(&request.archive, &sources, format, request.level)?;
         return Ok(Creation {
             dry_run: true,
             ..Creation::default()

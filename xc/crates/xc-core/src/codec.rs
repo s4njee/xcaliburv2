@@ -10,8 +10,11 @@ use std::path::Path;
 mod blocks;
 #[cfg(feature = "experimental-bzip3")]
 mod bzip3;
+mod estimate;
 mod ordered;
 pub(crate) mod seekable;
+pub(crate) use estimate::estimate;
+pub use estimate::{Estimate, Throughput, calibrate, looks_incompressible};
 #[doc(hidden)]
 pub use seekable::ZstdSeekIndex;
 

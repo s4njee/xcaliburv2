@@ -198,6 +198,28 @@ gets its accounts from a network or from systemd than it did here. It also wrote
 padding separately. Opening files ahead on two to four threads made this slower on Linux, and only a
 little faster on macOS, so xc doesn't.
 
+## Estimates
+
+`xc create --dry-run` compresses pieces from all over the input with the codec you chose, compares each
+with zstd level 1 on the same piece, and takes many more pieces with level 1 alone. Measured on
+2026-12-23 on a 10-core Mac with archives of source code (645 MB), the Rust libraries (703 MB on disk)
+and the Rust documentation (923 MB on disk). The numbers say how far the estimate was from the real size:
+
+| Codec | Source | Programs | Documentation |
+|---|---:|---:|---:|
+| gzip 6 | -1.6% | -0.4% | -0.3% |
+| bzip2 6 | -0.4% | -1.3% | -5.6% |
+| zstd 3 | +1.5% | +1.6% | +3.5% |
+| zstd 9 | -3.4% | +1.5% | -8.4% |
+| zstd 19 | +0.7% | +3.1% | +5.3% |
+| xz 3 | -4.8% | +2.4% | -5.9% |
+| xz 6 | -1.5% | +4.6% | -0.2% |
+
+The pieces depend on how much time there is, so a second estimate can differ by a few percent. All real
+sizes were within the range that xc gives. Its times were not tested: other work kept the machine busy,
+and they were often less than half of what the archive then took. They leave out waiting for the disk
+where samples were still in memory. `codec::calibrate` took 1.7 s for six zstd levels on 64 MiB.
+
 ## Extraction
 
 Measured on 2026-12-23 on a 10-core Mac (macOS, APFS on the internal SSD) that was doing other work
