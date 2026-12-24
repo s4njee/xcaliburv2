@@ -48,6 +48,7 @@ lzma-sys.workspace = true
 encoding_rs.workspace = true
 xattr.workspace = true
 zeroize.workspace = true
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 zstd = { workspace = true, features = ["default"] }
 
 [dev-dependencies]

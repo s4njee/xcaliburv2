@@ -31,8 +31,9 @@ use crate::archive::{Format, Metadata, ReadAccess, WriteAccess};
 use crate::codec::Filter;
 use crate::error::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::fs;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -299,6 +300,19 @@ impl Build {
                 HelperState::Unknown
             },
             ..Self::compiled()
+        }
+    }
+
+    /// Use this `rar` instead of the one on `PATH`, and run it to ask its version. For a program that
+    /// the user has chosen, which a job then names in [`crate::job::CreateEncoding::rar`].
+    pub fn with_rar(self, program: &Path) -> Self {
+        Self {
+            rar: if runs(program) {
+                rar_version(program.to_owned())
+            } else {
+                HelperState::Missing
+            },
+            ..self
         }
     }
 
@@ -591,21 +605,62 @@ pub fn of_archive(path: &Path) -> Result<ArchiveSupport> {
 
 /// Look for RARLAB `rar` on `PATH` and ask its version.
 fn find_rar() -> HelperState {
-    let Some(path) = std::env::var_os("PATH") else {
-        return HelperState::Missing;
-    };
-    let Some(program) = std::env::split_paths(&path)
+    rar_on_path().map_or(HelperState::Missing, rar_version)
+}
+
+fn runs(candidate: &Path) -> bool {
+    fs::metadata(candidate)
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+fn rar_on_path() -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join("rar"))
-        .find(|candidate| {
-            fs::metadata(candidate).is_ok_and(|meta| {
-                !meta.file_type().is_dir()
-                    && !meta.file_type().is_fifo()
-                    && meta.permissions().mode() & 0o111 != 0
-            })
-        })
-    else {
-        return HelperState::Missing;
+        .find(|candidate| runs(candidate))
+}
+
+thread_local! {
+    static RAR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Run `f` with `program`, if there is one, in the place of the `rar` on `PATH`.
+pub(crate) fn with_rar<T>(program: Option<&Path>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<PathBuf>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RAR.set(self.0.take());
+        }
+    }
+    let _restore = Restore(RAR.replace(program.map(Path::to_owned)));
+    f()
+}
+
+/// The program that writes RAR archives: the one that the job names, or else the one on `PATH`.
+#[cfg(feature = "rar-create")]
+pub(crate) fn rar_program() -> crate::Result<PathBuf> {
+    let missing =
+        |text: String| crate::Error::new(crate::ErrorKind::HelperMissing { helper: "rar" }, text);
+    let program = match RAR.with_borrow(Clone::clone) {
+        Some(chosen) if runs(&chosen) => chosen,
+        Some(chosen) => {
+            return Err(missing(format!(
+                "{} is not a program that can run",
+                chosen.display()
+            )));
+        }
+        None => rar_on_path().ok_or_else(|| {
+            missing(
+                "RARLAB rar not found (install rar and put it on PATH to create RAR archives)"
+                    .into(),
+            )
+        })?,
     };
+    // The archive is made in another directory, where a relative path means something else.
+    fs::canonicalize(&program)
+        .map_err(|error| crate::Error::io(error, "locating RARLAB rar at", &program))
+}
+
+fn rar_version(program: PathBuf) -> HelperState {
     // `rar` with no arguments prints "RAR 7.01   Copyright ..." first.
     let version = Command::new(&program)
         .stdin(Stdio::null())

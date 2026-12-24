@@ -17,7 +17,7 @@ use crate::progress::Progress;
 use crate::tarball;
 use crate::{Error, ErrorKind};
 use std::fs::File;
-use std::io::{BufReader, Cursor, Read, Write};
+use std::io::{BufReader, Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -363,6 +363,7 @@ impl Format {
             output,
             level,
             crate::codec::ArchiveCompression::default(),
+            None,
             sources,
             progress,
         )
@@ -382,6 +383,7 @@ impl Format {
             output,
             level,
             crate::codec::ArchiveCompression::default(),
+            None,
             sources,
             progress,
         )
@@ -392,6 +394,7 @@ impl Format {
         output: &mut dyn Write,
         level: Option<u32>,
         compression: crate::codec::ArchiveCompression,
+        reproducible: Option<filetime::FileTime>,
         sources: &[Source],
         progress: &Progress,
     ) -> Result<Option<crate::codec::ZstdSeekIndex>> {
@@ -401,9 +404,25 @@ impl Format {
                     output,
                     level,
                     compression,
-                    |writer| tarball::create_everyday(writer, sources, progress),
+                    |writer| match reproducible {
+                        Some(stamp) => {
+                            let metadata = crate::reproducible::metadata(stamp)?;
+                            let settings =
+                                tarball::CreateSettings::new(tarball::Style::Gnu, &metadata);
+                            tarball::create_with(writer, sources, progress, None, settings)
+                        }
+                        None => tarball::create_everyday(writer, sources, progress),
+                    },
                     || progress.phase(crate::progress::Phase::FinishingCompression),
                 );
+            }
+            Self::Zip if reproducible.is_some() => {
+                // Its writer goes back to fill in sizes.
+                let mut staged = tempfile::tempfile()?;
+                crate::reproducible::write_zip(&mut staged, level, sources, progress, None)?;
+                staged.rewind()?;
+                crate::copy(&mut staged, output)?;
+                Ok(())
             }
             #[cfg(feature = "libarchive")]
             Self::Zip => native::create(output, Container::Zip, level, sources, progress),

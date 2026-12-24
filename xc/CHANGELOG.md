@@ -15,6 +15,9 @@ These change what existing commands do.
   what was done, and `--jsonl` for a line per entry. `list` has `--jsonl`, `--format '{path}\t{size}'`
   and `-0`. `--error-format=json` writes the error that ends any command as JSON. Every document has a
   `schema_version` and a schema; see [JSON for scripts](docs/json.md).
+- **Engine: reproducible archives and a chosen `rar`.** `CreateEncoding::reproducible` makes the archives
+  that `xc create --reproducible` does. `CreateEncoding::rar` and `Convert::rar` name the program that
+  writes RAR archives, and `Build::with_rar` tells its version.
 - **Engine: editing and converting.** `Request::Edit` removes, renames and adds members of tar, ZIP and 7z
   archives. `Request::Convert` no longer unpacks to disk, and `JobResult::limitations` says what the new
   archive lacks. `Phase::StagingConversion` is gone.

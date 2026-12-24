@@ -83,6 +83,7 @@ fn every_request(dir: &Path) -> Vec<Request> {
             }],
         }),
         Request::Convert(Convert {
+            rar: None,
             archive: p("a.tar"),
             output: p("a.zip"),
             format: Some(Format::Zip),
@@ -169,6 +170,7 @@ fn invalid_requests_fail_before_any_io() {
             overwrite: false,
         }),
         Request::Convert(Convert {
+            rar: None,
             archive: missing.clone(),
             output: dir.path().join("out.rar"),
             format: None,
@@ -338,6 +340,7 @@ fn jobs_run_on_their_own_threads_and_report_events() {
 
     let converted = engine
         .run(Request::Convert(Convert {
+            rar: None,
             archive: archive.clone(),
             output: dir.path().join("tree.tar.xz"),
             format: None,

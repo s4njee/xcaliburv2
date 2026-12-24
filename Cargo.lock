@@ -14569,6 +14569,7 @@ dependencies = [
  "xc-sevenz-rust2",
  "xz2",
  "zeroize",
+ "zip",
  "zstd 0.13.6",
 ]
 

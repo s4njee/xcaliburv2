@@ -121,6 +121,7 @@ fn scenarios(inputs: &Path, root: &Path) -> Vec<(&'static str, Request)> {
         (
             "convert",
             Request::Convert(Convert {
+                rar: None,
                 archive: archive.clone(),
                 output: out("tree.tar.zst"),
                 format: None,

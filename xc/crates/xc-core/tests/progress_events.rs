@@ -86,6 +86,7 @@ fn conversion_counts_every_member_once() {
     }));
     job::run(
         &Request::Convert(Convert {
+            rar: None,
             archive,
             output: scratch.path().join("converted.tar.gz"),
             format: None,

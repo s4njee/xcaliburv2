@@ -522,6 +522,7 @@ fn cancel_at_create_verify_and_convert_phase_boundaries() {
         archive: archive.clone(),
     });
     let convert = Request::Convert(Convert {
+        rar: None,
         archive: archive.clone(),
         output: output.clone(),
         format: None,

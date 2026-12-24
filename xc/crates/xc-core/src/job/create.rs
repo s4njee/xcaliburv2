@@ -8,6 +8,7 @@ use crate::entry::{self, Kind, WalkDecision, WalkSettings};
 use crate::progress::{Phase, Progress};
 use crate::questions::{Action, Answer, FileKind, QuestionKind, Snapshot};
 use crate::{Error, ErrorKind, Result};
+use filetime::FileTime;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -67,6 +68,12 @@ pub struct CreateEncoding {
     pub block_bytes: Option<u64>,
     /// Maximum number of compression threads for a compressed tar. Not with `dictionary_bytes`.
     pub threads: Option<usize>,
+    /// Make archives that are identical for the same names, contents and permissions, for tar and
+    /// ZIP. Every member gets this time, in seconds since 1970, and owner 0; a file is executable or
+    /// not; and extended attributes are left out.
+    pub reproducible: Option<i64>,
+    /// The RARLAB `rar` that writes a RAR archive. By default the one on `PATH`.
+    pub rar: Option<PathBuf>,
 }
 
 /// Publication policy for an archive whose output name is already taken.
@@ -165,7 +172,7 @@ impl CreateMapped {
             ));
         }
         progress.phase(Phase::Scanning);
-        let sources = entry::walk_sources(
+        let mut sources = entry::walk_sources(
             request.roots,
             &outputs,
             WalkSettings {
@@ -186,6 +193,11 @@ impl CreateMapped {
             |_, _, _| true,
         )?;
         check_members(&sources)?;
+        let stamp =
+            (self.encoding.reproducible).map(|seconds| FileTime::from_unix_time(seconds, 0));
+        if let Some(stamp) = stamp {
+            crate::reproducible::normalize(&mut sources, stamp);
+        }
         progress.start(request.format.payload_total(&sources)?);
         crate::write_output_checked(
             destination,
@@ -193,16 +205,17 @@ impl CreateMapped {
             None,
             None,
             |output| {
-                request
-                    .format
-                    .encode_with(
+                crate::capabilities::with_rar(self.encoding.rar.as_deref(), || {
+                    request.format.encode_with(
                         &mut progress.writer(output),
                         request.level,
                         request.compression,
+                        stamp,
                         &sources,
                         progress,
                     )
-                    .map(|_| ())
+                })
+                .map(|_| ())
             },
         )?;
         progress.finish();
@@ -282,6 +295,19 @@ impl CreateEncoding {
                 ));
             }
             level = Some(blocks as u32);
+        }
+        if self.rar.is_some() && format != Format::Rar {
+            return Err(unsupported_setting(format, "a rar program"));
+        }
+        if let Some(seconds) = self.reproducible {
+            if !matches!(format, Format::Tar(_) | Format::Zip) {
+                return Err(unsupported_setting(format, "reproducible output"));
+            }
+            if seconds < 0 {
+                return Err(Error::invalid_request(
+                    "the time for a reproducible archive must not be before 1970",
+                ));
+            }
         }
         if let Some(threads) = self.threads {
             if !matches!(format, Format::Tar(filter) if filter != Filter::None)

@@ -49,6 +49,7 @@ fn create(archive: &Path, source: &Path) {
 
 fn convert(archive: &Path, output: &Path) -> JobResult {
     run(Request::Convert(Convert {
+        rar: None,
         archive: archive.into(),
         output: output.into(),
         format: None,
@@ -447,6 +448,7 @@ fn a_conversion_reads_a_pipe_and_refuses_an_empty_archive() {
     let empty = dir.path().join("empty.tar");
     fs::write(&empty, [0; 1024]).unwrap();
     let request = Request::Convert(Convert {
+        rar: None,
         archive: empty,
         output: dir.path().join("out.tar.gz"),
         format: Some(Format::Tar(Filter::Gzip)),

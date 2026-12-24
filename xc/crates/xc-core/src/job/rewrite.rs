@@ -221,25 +221,27 @@ impl Convert {
             self.overwrite,
             None,
             |output| {
-                archive::encode_members(
-                    format,
-                    &mut progress.writer(output),
-                    self.level,
-                    progress,
-                    |emit| {
-                        rewrite((&self.archive, &file), &index, format, emit, |entry| {
-                            budget
-                                .admit(entry)
-                                .map_err(|error| error.at_member(&entry.path))?;
-                            if matches!(entry.kind, Kind::Unsupported) {
-                                ledger.skipped.push(special(entry));
-                            } else {
-                                entries += 1;
-                            }
-                            Ok(Some(entry.clone()))
-                        })
-                    },
-                )?;
+                crate::capabilities::with_rar(self.rar.as_deref(), || {
+                    archive::encode_members(
+                        format,
+                        &mut progress.writer(output),
+                        self.level,
+                        progress,
+                        |emit| {
+                            rewrite((&self.archive, &file), &index, format, emit, |entry| {
+                                budget
+                                    .admit(entry)
+                                    .map_err(|error| error.at_member(&entry.path))?;
+                                if matches!(entry.kind, Kind::Unsupported) {
+                                    ledger.skipped.push(special(entry));
+                                } else {
+                                    entries += 1;
+                                }
+                                Ok(Some(entry.clone()))
+                            })
+                        },
+                    )
+                })?;
                 unchanged(&before, &file.metadata()?)
             },
         )

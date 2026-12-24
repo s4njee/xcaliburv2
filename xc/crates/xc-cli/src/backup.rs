@@ -905,7 +905,7 @@ fn run_create(
     crate::warnings::check()?;
     crate::release::check_collisions(&mut sources)?;
     if let Some(epoch) = epoch {
-        crate::release::normalize(&mut sources, epoch);
+        xc_core::reproducible::normalize(&mut sources, epoch);
     }
     if options.dry_run {
         display.clear_live_rows();

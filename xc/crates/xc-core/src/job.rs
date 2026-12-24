@@ -368,6 +368,9 @@ pub struct Convert {
     #[serde(default)]
     /// Replace an existing output.
     pub overwrite: bool,
+    /// The RARLAB `rar` that writes a RAR archive. By default the one on `PATH`.
+    #[serde(default)]
+    pub rar: Option<PathBuf>,
 }
 
 /// Compress one stream without wrapping it in an archive.

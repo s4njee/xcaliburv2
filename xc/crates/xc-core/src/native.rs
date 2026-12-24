@@ -1180,7 +1180,7 @@ pub fn rar_create(
         ErrorKind::InvalidRequest,
         "RAR compression level must be between 0 and 5"
     );
-    let program = rar_executable()?;
+    let program = crate::capabilities::rar_program()?;
     let locale = Utf8Locale::select()?;
     let workspace = tempfile::tempdir()?;
     let stage = workspace.path().join("input");
@@ -1259,24 +1259,6 @@ pub fn rar_create(
     progress.phase(crate::progress::Phase::FinalizingArchive);
     crate::copy(&mut std::fs::File::open(archive)?, output)?;
     Ok(())
-}
-
-#[cfg(feature = "rar-create")]
-fn rar_executable() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
-            let candidate = dir.join("rar");
-            if fs::metadata(&candidate).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0) {
-                // Resolve relative PATH entries before changing to the staging directory.
-                return fs::canonicalize(&candidate)
-                    .with_context(|| format!("locating RARLAB rar at {}", candidate.display()));
-            }
-        }
-    }
-    fail!(
-        ErrorKind::HelperMissing { helper: "rar" },
-        "RARLAB rar not found (install rar and put it on PATH to create RAR archives)"
-    )
 }
 
 #[cfg(feature = "rar-create")]

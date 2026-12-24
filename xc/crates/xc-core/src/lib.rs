@@ -54,6 +54,8 @@ pub mod mutation;
 mod native;
 pub mod progress;
 pub mod questions;
+#[doc(hidden)]
+pub mod reproducible;
 pub mod resources;
 #[doc(hidden)]
 pub mod sandbox;

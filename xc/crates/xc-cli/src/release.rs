@@ -13,7 +13,7 @@ use xc_core::archive::Format;
 use xc_core::codec::ZstdSeekIndex;
 use xc_core::entry::{self, Kind, Source};
 use xc_core::progress::{Phase, Progress};
-use xc_core::tarball::{self, Account, CreateMetadata, CreateSettings, NameKind, Style};
+use xc_core::tarball::{self, CreateMetadata, CreateSettings, Style};
 use xc_core::{Error, Result};
 
 pub(crate) fn tracked(paths: &[PathBuf], directory: Option<&Path>) -> Result<Vec<PathBuf>> {
@@ -297,20 +297,6 @@ pub(crate) fn timestamp() -> Result<FileTime> {
     }
 }
 
-pub(crate) fn normalize(sources: &mut [Source], stamp: FileTime) {
-    sources.sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
-    for source in sources {
-        let executable = source.entry.mode & 0o111 != 0;
-        source.entry.mtime = Some(stamp);
-        source.entry.mode = match source.entry.kind {
-            Kind::Directory => 0o755,
-            Kind::Symlink(_) => 0o777,
-            Kind::File if executable => 0o755,
-            _ => 0o644,
-        };
-    }
-}
-
 /// What the headers of a tar say about each file.
 #[derive(Clone, Copy)]
 pub(crate) enum Headers {
@@ -380,17 +366,7 @@ pub(crate) fn write(
         }
     }
     let (style, metadata) = match headers {
-        Headers::Reproducible(stamp) => (
-            Style::Gnu,
-            CreateMetadata {
-                reproducible: true,
-                owner: Some(Account::parse(OsStr::new("0"), NameKind::User, None)?),
-                group: Some(Account::parse(OsStr::new("0"), NameKind::Group, None)?),
-                numeric_owner: true,
-                time: Some(stamp),
-                ..CreateMetadata::default()
-            },
-        ),
+        Headers::Reproducible(stamp) => (Style::Gnu, xc_core::reproducible::metadata(stamp)?),
         Headers::Everything { attributes } => (Style::Pax, CreateMetadata::everyday(attributes)),
     };
     let options = manifest_member.as_ref().map(|recorder| recorder.options);

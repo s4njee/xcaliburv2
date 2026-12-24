@@ -2735,6 +2735,7 @@ dependencies = [
  "xattr",
  "xz2",
  "zeroize",
+ "zip",
  "zstd 0.13.6",
 ]
 

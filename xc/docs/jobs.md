@@ -160,6 +160,11 @@ behavior against the selected writer. XZ accepts a dictionary size,
 experimental bzip3 accepts a block size, and seekable tar.zst accepts a
 compression-thread cap.
 
+`CreateEncoding::reproducible` makes a tar or ZIP that is identical for the same names, contents and
+permissions, as `xc create --reproducible` does. `rar` names the RARLAB program for a RAR archive, and
+`Convert` has the same field. To show the user the version of a program they chose, use
+`Build::compiled().with_rar(path)`.
+
 `OverwritePolicy::Ask` gives the job a `ReplaceArchive` confirmation. If the
 destination changes while the question waits or before publication, a fresh
 confirmation is needed. Use `Engine::start` and answer through the normal
