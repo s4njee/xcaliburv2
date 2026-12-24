@@ -50,6 +50,20 @@ fn main() {
         save("stream", name, &from_sender);
         save("receiver", name, &from_sender);
         save("sender", name, &from_receiver);
+        if name == "plain" {
+            // --dedup's question comes before the data that it is about.
+            let mut question = Encoder::new();
+            question.var(0).var(1).var(0).var(2);
+            let mut stream = header(features, bits);
+            let mut question = Some(Frame::new(frame_type::TWIN_REQUEST, question.into_bytes()));
+            for frame in frames(&from_sender[HEADER..]) {
+                if frame.kind == frame_type::DATA {
+                    stream.extend(question.take().map(|question| question.to_bytes()).unwrap_or_default());
+                }
+                stream.extend(frame.to_bytes());
+            }
+            save("receiver", "dedup", &stream);
+        }
         // The delta signatures of the run, for the decoder alone.
         for (index, frame) in frames(&from_receiver[HEADER..]).iter().enumerate() {
             if frame.kind == frame_type::DELTA_SIGNATURE {
