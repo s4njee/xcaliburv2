@@ -15,6 +15,7 @@ It needs the pinned toolchain and libarchive; `cargo fuzz` is not required.
 | Target | What it reads |
 |---|---|
 | `manifest` | Manifests. What parses must be written back as the same bytes |
+| `signature` | Signature files and signing public keys |
 | `codec` | gzip, bzip2, xz and Zstandard streams |
 | `frames` | The list of frames at the end of a Zstandard or xz stream, and single frames |
 | `verify` | Checking a compressed tar for damage, and finding members after it |

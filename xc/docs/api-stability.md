@@ -19,6 +19,7 @@ supported:
 | `cancel` | `CancelToken`, `scope`, `check`, `Cancelled` |
 | `diagnostics` | `Warning` and `scope` |
 | `envelope::{Seal, Sealer, Unsealer, Recipient, Identity}` | Files inside age: write them, and read them from the start or at any offset |
+| `envelope::{PluginScope, PluginPrompts, PluginKey}` | Letting keys use age plugins, and how those ask a person |
 | `stream::frame` | Compressing in independent frames, and reading from the middle |
 | `restore` | Putting members back one at a time |
 | `stream::meta` | Everything a tar can say about a member, read from a file or an archive |

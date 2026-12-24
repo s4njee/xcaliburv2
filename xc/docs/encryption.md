@@ -99,7 +99,44 @@ xc says which keys it took from the first two. A passphrase given with `--passwo
   setting `encrypt.require-pq = true` refuses such keys altogether.
 - **Mixing the two kinds is refused.** Whoever breaks the X25519 key could read the archive, so
   the post-quantum key would protect nothing.
-- **SSH keys and age plugins aren't accepted yet** (PQ3.7).
+- **SSH keys aren't accepted.**
+- **Hardware keys** are below.
+
+### Hardware keys
+
+A key on a YubiKey, in a TPM or in a Mac's Secure Enclave never leaves it. xc uses one through its
+[age plugin](https://github.com/FiloSottile/awesome-age#plugins), a program called `age-plugin-NAME`
+that has to be on the `PATH`. There are two ways, and they protect different things.
+
+**The hardware protects a key that xc keeps.** This is the one to use:
+
+```sh
+age-plugin-yubikey --identity > yubikey.txt        # what finds the key on the YubiKey, not the key
+xc key new laptop --plugin yubikey.txt
+xc key export laptop --paper                       # for a drawer: a lost YubiKey is a lost key
+xc create plan.tar.zst.age plan/ -r laptop
+```
+
+Archives are encrypted to the post-quantum key `laptop`, and only opening one needs the YubiKey. The
+private half, `laptop.key`, is encrypted to the hardware, and `laptop.plugin` beside it is a copy of
+`yubikey.txt`. Both together open archives with stock tools: `age -d -i laptop.plugin laptop.key` gives
+the private key.
+
+- `xc key protect NAME --plugin FILE` does it to a key that is there, also to a signing key with
+  `--sign`. xc opens the result with the hardware once before it replaces the file.
+- It protects the key while it is stored. While xc uses the key, it is in memory, as any other.
+- Somebody with a quantum computer, and a copy of `laptop.key`, could open that. A copy of an archive
+  is not enough.
+
+**An archive is encrypted to the hardware itself**, with `-r age1yubikey1…`, and opened with
+`--identity yubikey.txt`. The private key never reaches the computer's memory. But the plugins use
+classical keys, so a copy of the archive is open to a future quantum computer. That is why it needs
+`--classic-ok`, can't be mixed with post-quantum recipients, and is refused with
+`encrypt.require-pq = true`.
+
+xc shows what the plugin says, such as that it waits for a touch, and asks for a PIN on the terminal.
+With `--no-input` it doesn't ask. Neither an archive nor its header can choose a plugin: only the keys and
+recipients that you name do.
 
 ### Changing who can open an archive
 

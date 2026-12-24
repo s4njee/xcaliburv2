@@ -20,7 +20,7 @@ experimental-bzip3 = ["dep:pkg-config"]
 
 [dependencies]
 x-config.workspace = true
-age = { workspace = true, features = ["armor", "legacy"] }
+age = { workspace = true, features = ["armor", "legacy", "plugin"] }
 age-core.workspace = true
 anyhow.workspace = true
 base64.workspace = true

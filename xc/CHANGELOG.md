@@ -11,6 +11,10 @@ These change what existing commands do.
   allows, usually 0644; they were always 0600. An output made from one file (`compress`,
   `decompress`, `convert`, `recompress`) gets no permission that file lacks, except that its owner
   can always read and write it. A replaced file keeps its permissions.
+- **Hardware keys.** `xc key new`, `protect` and `import` take `--plugin FILE` to encrypt a private key to
+  a YubiKey, a TPM or another device with an age plugin. Archives can also go to `age1NAME1…` recipients
+  themselves, with `--classic-ok`, and `--identity` reads a plugin's identity file. See
+  [Hardware keys](docs/encryption.md#hardware-keys).
 - **JSON for scripts.** `create`, `extract`, `test` and `convert` take `--json` for one document that says
   what was done, and `--jsonl` for a line per entry. `list` has `--jsonl`, `--format '{path}\t{size}'`
   and `-0`. `--error-format=json` writes the error that ends any command as JSON. Every document has a

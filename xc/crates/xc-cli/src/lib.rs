@@ -945,10 +945,17 @@ impl From<Format> for ArchiveFormat {
     }
 }
 
+/// The parsers of signature files and public keys, for `xc/fuzz`.
+#[doc(hidden)]
+pub fn fuzz_signature(bytes: &[u8]) {
+    signing::fuzz(bytes);
+}
+
 /// `xc`: the whole program, as the `xc` binary and the `xcalibur` multicall binary run it.
 pub fn main() {
     extract::CONFINE.store(true, std::sync::atomic::Ordering::Relaxed);
     passwd::reject_argv();
+    let _plugins = keys::plugin::allow();
     tar_habit::check();
     let cli = Cli::try_parse().unwrap_or_else(|error| end_usage(&error));
     if matches!(cli.error_format, ErrorFormat::Json) {

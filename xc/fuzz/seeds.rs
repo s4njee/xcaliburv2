@@ -27,6 +27,22 @@ fn main() {
         }
     };
 
+    // The lengths are right, and the contents are not: decoding doesn't check them.
+    let minisign = b"untrusted comment: x\nAAAA\ntrusted comment: xc manifest v1\nAAAA\n";
+    for version in 1..=3u8 {
+        let mut bytes = [&b"XCMFSIG\0"[..], &[version]].concat();
+        if version > 1 {
+            bytes.extend([&b"Ed"[..], &[1; 40], &[2; 1952]].concat());
+            bytes.extend([3; 48].iter().filter(|_| version == 3));
+            bytes.extend(b"\x05\0a.tar");
+        }
+        bytes.extend((minisign.len() as u16).to_le_bytes());
+        bytes.extend(minisign);
+        bytes.extend([4; 3309]);
+        bytes.extend([5; 35_664].iter().filter(|_| version == 3));
+        save("signature", &format!("v{version}"), &bytes);
+    }
+
     let work = common::work().join("seeds");
     fs::create_dir_all(work.join("t/dir")).unwrap();
     fs::write(work.join("t/a"), "some text\n".repeat(50)).unwrap();

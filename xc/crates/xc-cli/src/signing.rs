@@ -57,6 +57,11 @@ impl Sidecars {
     }
 }
 
+/// See [`crate::fuzz_signature`].
+pub(crate) fn fuzz(bytes: &[u8]) {
+    format::fuzz(bytes);
+}
+
 pub(crate) struct PublicKeys {
     ed25519: minisign::PublicKey,
     ml_dsa: Vec<u8>,

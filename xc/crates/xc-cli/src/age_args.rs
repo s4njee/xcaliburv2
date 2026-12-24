@@ -79,6 +79,9 @@ impl Open {
         } else {
             None
         };
+        if !allow_prompt {
+            crate::keys::plugin::no_questions();
+        }
         let mut keys = Keys::new(unlocks, allow_prompt && terminal());
         for name in &self.identities {
             keys.named(name)?;
@@ -170,8 +173,8 @@ fn show(path: &Path) -> String {
 /// Who can open an archive from now on.
 #[derive(clap::Args, Default)]
 pub(crate) struct To {
-    /// Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or
-    /// age1… (X25519). Repeat for more; each can open the archive alone. The default is the
+    /// Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum),
+    /// age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the
     /// nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase.
     #[arg(short = 'r', long = "recipient", value_name = "RECIPIENT")]
     recipients: Vec<String>,
@@ -182,7 +185,8 @@ pub(crate) struct To {
     /// that takes about a second on this machine.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(10..=22))]
     work_factor: Option<u8>,
-    /// Do not warn that X25519 recipients are open to a future quantum computer.
+    /// Accept that a future quantum computer could open what goes to X25519 recipients, without a
+    /// warning, or to hardware keys, which are refused otherwise.
     #[arg(long)]
     classic_ok: bool,
 }
@@ -308,6 +312,26 @@ impl To {
                 "--work-factor is for a passphrase, not recipients",
             )
             .into());
+        }
+        if let Some(plugin) = recipients.iter().find_map(|key| key.plugin.as_deref()) {
+            if crate::config::get().encrypt_require_pq() {
+                return Err(Error::invalid_request(format!(
+                    "encrypt.require-pq refuses the age-plugin-{plugin} recipient: hardware keys are \
+                     not safe against a future quantum computer"
+                ))
+                .into());
+            }
+            if !self.classic_ok {
+                return Err(Diagnostic::with_hint(
+                    Error::invalid_request(format!(
+                        "an archive for age-plugin-{plugin} is not safe against a future quantum \
+                         computer"
+                    )),
+                    "Let the hardware protect a post-quantum key: xc key new NAME --plugin FILE. Or \
+                     accept it with --classic-ok.",
+                ));
+            }
+            return Ok(());
         }
         // A mix of both kinds is refused when the file is written; warn only for X25519 alone.
         if recipients.iter().any(|recipient| recipient.post_quantum) {

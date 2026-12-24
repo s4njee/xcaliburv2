@@ -12,6 +12,7 @@
 
 mod padding;
 mod payload;
+mod plugin;
 mod rekey;
 mod scratch;
 mod unsealer;
@@ -19,6 +20,7 @@ mod unsealer;
 pub(crate) use padding::zeros;
 pub use padding::{can_pad, pad, padded_size};
 pub use payload::Sealer;
+pub use plugin::{PluginKey, PluginPrompts, PluginScope};
 pub use rekey::{Change, Rekeyed, reseal, rewrap};
 pub(crate) use scratch::Scratch;
 pub use unsealer::{Unsealed, UnsealedFile, Unsealer};
@@ -36,6 +38,7 @@ use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, OnceLock};
+use zeroize::Zeroizing;
 
 /// The first line of a binary age v1 file.
 pub const MAGIC: &[u8] = b"age-encryption.org/v1\n";
@@ -301,7 +304,8 @@ impl age::Identity for Locked {
             for Slot { key, unlocked } in &self.0 {
                 let fits = key
                     .recipient()
-                    .is_none_or(|key| stanzas.iter().any(|stanza| stanza.tag == key.stanza));
+                    .and_then(|key| key.stanza)
+                    .is_none_or(|kind| stanzas.iter().any(|stanza| stanza.tag == kind));
                 // The first round has tried every key that is unlocked.
                 if !fits || ask && unlocked.get().is_some() {
                     continue;
@@ -332,14 +336,44 @@ pub fn check_identities(input: impl Read) -> Result<()> {
     decrypt(input).map(|_| ())
 }
 
+/// An identity file larger than this is something else.
+const MAX_IDENTITIES: u64 = 1 << 24;
+
 /// The identities in an age identity file: `AGE-SECRET-KEY-1…` and `AGE-SECRET-KEY-PQ-1…`
-/// lines, with `#` comments.
+/// lines, with `#` comments. In a [`PluginScope`] also `AGE-PLUGIN-NAME-1…` lines, for keys that the
+/// program `age-plugin-NAME` holds.
 pub fn parse_identities(text: impl BufRead) -> Result<Vec<Identity>> {
-    let file = age::IdentityFile::from_buffer(text)
-        .map_err(|error| Error::invalid_request(format!("not an age identity file: {error}")))?;
-    let identities = file.into_identities().map_err(|error| {
-        Error::invalid_request(format!("the identity file can't be used: {error}"))
-    })?;
+    let mut identities: Vec<Identity> = Vec::new();
+    let mut text = text.take(MAX_IDENTITIES);
+    let mut line = Zeroizing::new(String::new());
+    for number in 1.. {
+        line.clear();
+        // No message repeats the text, which may be a key with a typing mistake.
+        let bad = || {
+            Error::invalid_request(format!(
+                "not an age identity file: line {number} is no identity"
+            ))
+        };
+        match text.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(bad()),
+            Err(error) => return Err(error.into()),
+        }
+        let key = line.trim();
+        if key.is_empty() || key.starts_with('#') {
+            continue;
+        }
+        #[allow(deprecated)] // See KINDS.
+        let classic = age::x25519::Identity::from_str(key);
+        identities.push(if let Ok(identity) = age::pq::Identity::from_str(key) {
+            Box::new(identity)
+        } else if let Ok(identity) = classic {
+            Box::new(identity)
+        } else {
+            plugin::identity(key)?.ok_or_else(bad)?
+        });
+    }
     if identities.is_empty() {
         return Err(Error::invalid_request(
             "the identity file holds no identities",
@@ -782,17 +816,21 @@ impl Source for AgeSource {
 /// A recipient an archive can be encrypted to.
 pub struct Recipient {
     key: Box<dyn age::Recipient + Send + Sync>,
-    stanza: &'static str,
+    /// The type of its stanza in a header. A plugin chooses its own.
+    stanza: Option<&'static str>,
     /// The key as text: `age1pq1…` or `age1…`.
     pub text: String,
     /// Whether it resists a quantum computer: ML-KEM-768 + X25519, not X25519 alone.
     pub post_quantum: bool,
+    /// The age plugin that encrypts to it: `yubikey` for `age-plugin-yubikey`.
+    pub plugin: Option<String>,
 }
 
 impl Recipient {
     /// Whether a file with `header` may be encrypted to this key: it has a stanza of its kind.
     pub fn may_open(&self, header: &Header) -> bool {
-        header.stanzas.iter().any(|stanza| stanza == self.stanza)
+        self.stanza
+            .is_none_or(|kind| header.stanzas.iter().any(|stanza| stanza == kind))
     }
 
     /// A short name for the key, to compare with what its owner reads out.
@@ -849,7 +887,8 @@ pub fn identity_recipient(identity: &str) -> Result<Recipient> {
     Err(Error::invalid_request("not an age identity"))
 }
 
-/// Parse one recipient: `age1pq1…` (post-quantum) or `age1…` (X25519).
+/// Parse one recipient: `age1pq1…` (post-quantum), `age1…` (X25519), or `age1NAME1…`, for which the
+/// program `age-plugin-NAME` encrypts, in a [`PluginScope`].
 pub fn parse_recipient(text: &str) -> Result<Recipient> {
     let text = text.trim();
     for kind in &KINDS {
@@ -858,9 +897,13 @@ pub fn parse_recipient(text: &str) -> Result<Recipient> {
                 key,
                 text: text.to_owned(),
                 post_quantum: kind.post_quantum,
-                stanza: kind.stanza,
+                stanza: Some(kind.stanza),
+                plugin: None,
             });
         }
+    }
+    if let Some(recipient) = plugin::recipient(text)? {
+        return Ok(recipient);
     }
     if text.starts_with("ssh-") {
         return Err(Error::invalid_request(

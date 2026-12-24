@@ -188,10 +188,10 @@ Options:
       --password-file <FILE>    Read one password from a file. A final newline is optional
       --password-fd <FD>        Read the password from an already-open descriptor
       --weak-ok                 Accept a new passphrase or password that is easy to guess
-  -r, --recipient <RECIPIENT>   Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+  -r, --recipient <RECIPIENT>   Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
   -R, --recipients-file <FILE>  Encrypt to every recipient in FILE, one a line, as age -R reads it
       --work-factor <N>         For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
-      --classic-ok              Do not warn that X25519 recipients are open to a future quantum computer
+      --classic-ok              Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
       --armor                   Write the age file as text, for mail and paste. For archives up to 16 MiB
       --pad                     Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false
       --no-pad                  Do not pad the archive
@@ -405,7 +405,7 @@ Options:
           Accept a new passphrase or password that is easy to guess
 
   -r, --recipient <RECIPIENT>
-          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
 
   -R, --recipients-file <FILE>
           Encrypt to every recipient in FILE, one a line, as age -R reads it
@@ -414,7 +414,7 @@ Options:
           For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
 
       --classic-ok
-          Do not warn that X25519 recipients are open to a future quantum computer
+          Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
 
       --armor
           Write the age file as text, for mail and paste. For archives up to 16 MiB
@@ -765,10 +765,10 @@ Options:
       --keep-going                Go on with the next archive after a failure
       --no-config                 Ignore the configuration file. XC_* variables still apply
       --error-format <FORMAT>     Write the error that ends a command as text or as a line of JSON [possible values: text, json]
-  -r, --recipient <RECIPIENT>     Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+  -r, --recipient <RECIPIENT>     Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
   -R, --recipients-file <FILE>    Encrypt to every recipient in FILE, one a line, as age -R reads it
       --work-factor <N>           For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
-      --classic-ok                Do not warn that X25519 recipients are open to a future quantum computer
+      --classic-ok                Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
       --new-password-file <FILE>  Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive
       --weak-ok                   Accept a new passphrase or password that is easy to guess
       --password-file <FILE>      Read one password from a file. A final newline is optional
@@ -834,7 +834,7 @@ Options:
           [possible values: text, json]
 
   -r, --recipient <RECIPIENT>
-          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
 
   -R, --recipients-file <FILE>
           Encrypt to every recipient in FILE, one a line, as age -R reads it
@@ -843,7 +843,7 @@ Options:
           For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
 
       --classic-ok
-          Do not warn that X25519 recipients are open to a future quantum computer
+          Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
 
       --new-password-file <FILE>
           Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive
@@ -1040,10 +1040,10 @@ Options:
       --password-fd <FD>          Read the password from an already-open descriptor
       --identity <NAME|FILE>      Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
       --identity-fd <FD>          Read age identities from an already-open descriptor
-  -r, --recipient <RECIPIENT>     Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+  -r, --recipient <RECIPIENT>     Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
   -R, --recipients-file <FILE>    Encrypt to every recipient in FILE, one a line, as age -R reads it
       --work-factor <N>           For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
-      --classic-ok                Do not warn that X25519 recipients are open to a future quantum computer
+      --classic-ok                Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
       --armor                     Write the age file as text, for mail and paste. For archives up to 16 MiB
       --pad                       Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false
       --no-pad                    Do not pad the archive
@@ -1138,7 +1138,7 @@ Options:
           Read age identities from an already-open descriptor
 
   -r, --recipient <RECIPIENT>
-          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
 
   -R, --recipients-file <FILE>
           Encrypt to every recipient in FILE, one a line, as age -R reads it
@@ -1147,7 +1147,7 @@ Options:
           For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
 
       --classic-ok
-          Do not warn that X25519 recipients are open to a future quantum computer
+          Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
 
       --armor
           Write the age file as text, for mail and paste. For archives up to 16 MiB

@@ -115,7 +115,7 @@ Open an age\-encrypted archive with this key: a name from xc key list, or a file
 Read age identities from an already\-open descriptor
 .TP
 \fB\-r\fR, \fB\-\-recipient\fR \fI<RECIPIENT>\fR
-Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1\[u2026] (post\-quantum) or age1\[u2026] (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc\-recipients file, then the setting encrypt.recipients, then a passphrase
+Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1\[u2026] (post\-quantum), age1\[u2026] (X25519) or age1NAME1\[u2026] (hardware, with age\-plugin\-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc\-recipients file, then the setting encrypt.recipients, then a passphrase
 .TP
 \fB\-R\fR, \fB\-\-recipients\-file\fR \fI<FILE>\fR
 Encrypt to every recipient in FILE, one a line, as age \-R reads it
@@ -124,7 +124,7 @@ Encrypt to every recipient in FILE, one a line, as age \-R reads it
 For a passphrase, scrypt\*(Aqs work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
 .TP
 \fB\-\-classic\-ok\fR
-Do not warn that X25519 recipients are open to a future quantum computer
+Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
 .TP
 \fB\-\-armor\fR
 Write the age file as text, for mail and paste. For archives up to 16 MiB

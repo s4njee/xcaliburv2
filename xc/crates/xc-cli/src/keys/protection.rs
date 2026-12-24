@@ -1,8 +1,49 @@
 use super::{Kind, keyring, paper};
 use age::secrecy::{ExposeSecret, SecretString};
 use std::io::Write;
+use xc_core::envelope::PluginKey;
 use xc_core::{Error, ErrorKind, Result};
 use zeroize::Zeroizing;
+
+/// What protects a private key.
+pub(super) enum Guard {
+    Passphrase(SecretString),
+    /// A key on hardware.
+    Plugin(PluginKey),
+}
+
+impl Guard {
+    pub(super) fn encrypt(&self, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let plugin = match self {
+            Self::Passphrase(password) => return encrypt(bytes, password),
+            Self::Plugin(plugin) => plugin,
+        };
+        let sealed = Zeroizing::new(plugin.protect(bytes)?);
+        // Whether the hardware opens it has to be known before the key exists nowhere else.
+        if *open(plugin, &sealed)? != *bytes {
+            return Err(Error::corrupt(format!(
+                "age-plugin-{} did not give back what it protected",
+                plugin.plugin()
+            )));
+        }
+        Ok(sealed)
+    }
+}
+
+/// Whether `bytes` are encrypted, and not with a passphrase.
+pub(super) fn needs_plugin(bytes: &[u8]) -> bool {
+    matches!(xc_core::envelope::Header::read(bytes), Ok(Some(header)) if !header.is_passphrase())
+}
+
+/// Open a private key that `plugin` protects.
+pub(super) fn open(plugin: &PluginKey, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let limit = paper::LIMIT + 1;
+    let plain = Zeroizing::new(plugin.open(bytes, limit)?);
+    if plain.len() == limit {
+        return Err(Error::corrupt("decrypted key exceeds its size limit"));
+    }
+    Ok(plain)
+}
 
 pub(super) fn protected(bytes: &[u8]) -> bool {
     bytes.starts_with(b"age-encryption.org/")

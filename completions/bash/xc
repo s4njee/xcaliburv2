@@ -1029,13 +1029,17 @@ _xc() {
             return 0
             ;;
         xc__subcmd__key__subcmd__import)
-            opts="-q -v -h --sign --paper --input --protect --json --password-file --password-fd --weak-ok --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-q -v -h --sign --paper --input --protect --plugin --json --password-file --password-fd --weak-ok --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --input)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --plugin)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1093,7 +1097,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__key__subcmd__new)
-            opts="-q -v -h --sign --sign-also --classic --protect --json --password-file --password-fd --weak-ok --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-q -v -h --sign --sign-also --classic --protect --plugin --json --password-file --password-fd --weak-ok --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1101,6 +1105,10 @@ _xc() {
             case "${prev}" in
                 --sign-also)
                     COMPREPLY=($(compgen -W "slh-dsa" -- "${cur}"))
+                    return 0
+                    ;;
+                --plugin)
+                    COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --password-file)
@@ -1157,12 +1165,16 @@ _xc() {
             return 0
             ;;
         xc__subcmd__key__subcmd__protect)
-            opts="-q -v -h --sign --keyring --password-file --password-fd --weak-ok --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-q -v -h --sign --keyring --plugin --password-file --password-fd --weak-ok --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --plugin)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --password-file)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
