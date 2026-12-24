@@ -1,8 +1,8 @@
-# xxvnc design reference
+# xxv design reference
 
-The source of truth for how xxvnc looks. Drawn on 2026-12-23 with xxplorer's design system. Nothing
+The source of truth for how xxv looks. Drawn on 2026-12-23 with xxplorer's design system. Nothing
 here needs access to claude.ai. The owner also has the screens on a private canvas,
-"xxvnc screens" (`https://claude.ai/artifact/SwHEjphuVmpbfGJ9wETnJ4`); the files here win if the two differ.
+"xxv screens" (`https://claude.ai/artifact/SwHEjphuVmpbfGJ9wETnJ4`); the files here win if the two differ.
 
 ## Screens
 

@@ -1,4 +1,4 @@
-/* Every theme of crates/gui/blackbird/src/theme.rs, with xxvnc's teal accent under Blackbird. Generated once from the source; the source wins. */
+/* Every theme of crates/gui/blackbird/src/theme.rs, with xxv's teal accent under Blackbird. Generated once from the source; the source wins. */
 :root, [data-theme="dark"] {
   --bg-canvas: #080808;
   --bg-app: #161616;

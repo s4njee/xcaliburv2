@@ -4,7 +4,7 @@
   "v": 1,
   "at": "2026-12-24T02:20:00Z"
  },
- "title": "xxvnc screens",
+ "title": "xxv screens",
  "launch": {
   "view": "canvas"
  },
@@ -140,7 +140,7 @@
    "y": 3780,
    "w": 1280,
    "h": 800,
-   "title": "Machines in Blackbird, with xxvnc’s teal",
+   "title": "Machines in Blackbird, with xxv’s teal",
    "radius": 10,
    "expand": "fill"
   }

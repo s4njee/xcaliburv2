@@ -1,4 +1,4 @@
-# xxvnc: plan
+# xxv: plan
 
 **Goal.** A desktop app for [xv](../../tools/xv/), the suite's remote desktop, that is as good to use
 as the stream is to watch. It opens to your machines, connects with one click and stays out of
@@ -11,8 +11,8 @@ here has been built or measured, except the Qt spike (G1.5).
 This plan replaces the root [backlog-xv.md](../../backlog-xv.md) as the place to work from. It keeps
 that file's story IDs. Stories marked **new** were added here.
 
-**A note on the name.** xxvnc speaks xv's own protocol. It does not connect to VNC servers, and
-nothing here plans for that.
+**The name.** xxv is the app for `xv`, as `xxdu` is for `xdu`. It was called xxvnc for a day, in the
+first drafts. It speaks xv's own protocol, not VNC.
 
 ---
 
@@ -82,11 +82,11 @@ The owner chose B on 2026-12-23 (§10).
 
 ```
 ┌────────────────────────┐   JSON lines (stdin/stdout)   ┌──────────────────────┐
-│ xxvnc (GPUI)           │ ────── commands ───────────▶  │ xv HOST              │  one per session
+│ xxv (GPUI)           │ ────── commands ───────────▶  │ xv HOST              │  one per session
 │  machines, sharing,    │ ◀───── events ──────────────  │  video, sound, input │  its own window
 │  transfers, settings   │                               └──────────────────────┘
 │                        │   xv … --json                 ┌──────────────────────┐
-│ xxvnc-core (headless)  │ ───────────────────────────▶  │ xv list, hosts, last │
+│ xxv-core (headless)  │ ───────────────────────────▶  │ xv list, hosts, last │
 │  state, xv client      │                               └──────────────────────┘
 │                        │   xv-ctl socket               ┌──────────────────────┐
 │                        │ ◀──────────────────────────▶  │ xv server            │  this computer
@@ -95,8 +95,8 @@ The owner chose B on 2026-12-23 (§10).
 
 | Crate | What | May depend on |
 |---|---|---|
-| `apps/xxvnc/crates/xxvnc-core` | Machines, sessions, sharing and transfers as plain state; runs `xv`, reads its JSON, talks to `xv-ctl` | `xv-ctl`, serde. No GUI, no Streetlight |
-| `apps/xxvnc/crates/xxvnc` | The app and the tray item | `xxvnc-core`, GPUI, mkit, `crates/gui/blackbird` |
+| `apps/xxv/crates/xxv-core` | Machines, sessions, sharing and transfers as plain state; runs `xv`, reads its JSON, talks to `xv-ctl` | `xv-ctl`, serde. No GUI, no Streetlight |
+| `apps/xxv/crates/xxv` | The app and the tray item | `xxv-core`, GPUI, mkit, `crates/gui/blackbird` |
 
 Asking the `xv` command rather than linking its crate costs a process per question and buys a
 clean build. It also keeps the suite's rule that everything in an app is reachable from the command
@@ -180,12 +180,12 @@ G2 needs G0. G4 needs G1. G3 and G7 need G2. G5 and G6 need G4. G11 runs alongsi
 *As the owner, I have an app that builds, opens and looks like its siblings before it does anything.*
 
 **G0.1 · Crates that build.** (P1, S)
-As a developer, I can build and test xxvnc by itself.
+As a developer, I can build and test xxv by itself.
 - **Done when:**
-  - `apps/xxvnc/crates/xxvnc-core` and `apps/xxvnc/crates/xxvnc` are in the root `Cargo.toml`, and
-    `apps/xxvnc` is in `PROJECTS` in `.github/scripts/changed-projects.py`.
+  - `apps/xxv/crates/xxv-core` and `apps/xxv/crates/xxv` are in the root `Cargo.toml`, and
+    `apps/xxv` is in `PROJECTS` in `.github/scripts/changed-projects.py`.
   - A `justfile` has `build`, `test`, `check` and `run`.
-  - `cargo tree -p xxvnc -i streetlight-host` finds nothing.
+  - `cargo tree -p xxv -i streetlight-host` finds nothing.
   - `just run` opens an empty window with the kit's frame.
 
 **G0.2 · The screens.** (P1, M) **Drawn 2026-12-23, waiting for the owner's approval.**
@@ -194,7 +194,7 @@ As the owner, I approve the screens before they are built.
   the `.dc.html` and the PNG.
 
 **G0.3 · A teal accent.** (P1, S)
-As a user, I can tell xxvnc from xxplorer (amber), xxtract (red) and xxbackup (indigo).
+As a user, I can tell xxv from xxplorer (amber), xxtract (red) and xxbackup (indigo).
 - **Done when:** `Accent` in `crates/gui/blackbird/src/theme.rs` has a teal variant with the values in
   `design/README.md`, the kit's contrast test passes for it, and `docs/themes.md` names it.
 
@@ -204,7 +204,7 @@ As a user, a session's bar and menu match the app, though another process draws 
   GPUI, `xv-viewer` paints with it, and a test checks that both sides agree in all seven themes.
 
 **G0.5 · Name, icon, launcher.** (P1, S)
-As a user, I open xxvnc from my desktop's menu.
+As a user, I open xxv from my desktop's menu.
 - **Done when:** Linux has a `.desktop` file, icons and an install script like
   `xxplorer/scripts/install-local.sh`. The session window has the same app ID and icon.
 
@@ -563,7 +563,7 @@ As the owner, §1 is a set of results, not hopes.
 
 **G11.3 · Tested without real machines.** (P1, M)
 As a developer, I can test pairing and a lost network at my desk.
-- **Done when:** `xxvnc-core` has tests against the fake server for connecting, pairing, refusing,
+- **Done when:** `xxv-core` has tests against the fake server for connecting, pairing, refusing,
   reconnecting and a crashed session. Each screen has a test for empty, loading, failed and full.
 
 **G11.4 · When it goes wrong.** (P2, S)
@@ -598,7 +598,6 @@ As a user, I can read how to do each thing.
 |---|---|---|
 | Are the screens right? | | Phase 2 |
 | Is teal the accent? | Yes | G0.3 |
-| Keep the name xxvnc, though it does not speak VNC? | Yours to say. The folder, crates and app ID carry it, so change it before phase 1 | G0.1 |
 | May the app save the last frame of each session as the tile's picture? | Yes, readable only by you, with a switch to turn it off | G2.3 |
 
 Work goes on with the recommended answers until the owner says otherwise.
@@ -609,9 +608,10 @@ Work goes on with the recommended answers until the owner says otherwise.
 
 | Date | Decision | By |
 |---|---|---|
-| 2026-12-23 | The app is called xxvnc, is planned as epics and user stories, and carries its own copy of xxplorer's design so that another agent can build it. | Owner |
+| 2026-12-23 | The app is planned as epics and user stories, and carries its own copy of xxplorer's design so that another agent can build it. | Owner |
 | 2026-12-23 | The screens use xxplorer's design system. | Owner |
-| 2026-12-23 | It lives in `apps/xxvnc/`, beside the other desktop apps. | Proposed |
+| 2026-12-23 | It lives in `apps/xxv/`, beside the other desktop apps. | Proposed |
 | 2026-12-23 | Default theme System; screens drawn in Dark. | Proposed |
 | 2026-12-23 | Shape B: each session is an `xv HOST` process driven over a pipe. | Owner |
 | 2026-12-23 | The app asks the `xv` command and `xv-ctl`, and links no other xv crate. | Proposed |
+| 2026-12-23 | The app is called xxv. | Owner |

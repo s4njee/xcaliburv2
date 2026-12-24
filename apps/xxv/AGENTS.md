@@ -1,4 +1,4 @@
-# xxvnc
+# xxv
 
 A desktop app for xv, the suite's remote desktop, in Rust on GPUI with the look of xxplorer.
 
@@ -8,7 +8,7 @@ chrome. Everything needed is in this repository; no chat history or claude.ai ac
 
 - The app never links `xv`, `xv-server`, `xv-viewer` or any Streetlight crate. It talks to xv through
   the `xv` command's JSON output, the session pipe (G1.3) and `xv-ctl` (plan.md §3).
-- Only the `xxvnc` crate may use GPUI, mkit or `crates/gui/blackbird`. `xxvnc-core` stays headless and tested.
+- Only the `xxv` crate may use GPUI, mkit or `crates/gui/blackbird`. `xxv-core` stays headless and tested.
 - Every action in the app has a command that does the same. If xv has no such command, add it to
   xv first, with its tests and docs.
 - PINs and keys never go into arguments, logs or debug output. Pair through `xv-ctl` or the pipe.
