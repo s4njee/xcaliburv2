@@ -251,22 +251,30 @@ fn changes_and_converts_an_archive() {
 }
 
 #[test]
-fn cancelling_leaves_nothing() {
+fn cancelling_leaves_what_was_there() {
     story(|desk, act| {
-        desk.write("big", vec![7; 8 << 20]);
+        // Each job waits with a question, so it cannot be over before the cancel gets to it.
+        // The engine's own tests cancel in the middle of the work.
+        desk.write("big", vec![7; 1 << 20]);
+        desk.write("big.tar.xz", "not to be replaced");
         let shown = act(
             json!({"do": "create", "archive": "$/big.tar.xz", "sources": ["$/big"],
             "cancel": true}),
         );
         assert_eq!(only(&shown, "result")["status"], "cancelled");
-        assert_eq!(desk.names("."), ["big"]);
+        assert_eq!(desk.names("."), ["big", "big.tar.xz"]);
+        let kept = std::fs::read(desk.dir.join("big.tar.xz")).unwrap();
+        assert_eq!(kept, b"not to be replaced");
         done(&act(
             json!({"do": "create", "archive": "$/big.tar", "sources": ["$/big"]}),
         ));
         act(json!({"do": "open", "archive": "$/big.tar"}));
+        std::fs::create_dir(desk.dir.join("out")).unwrap();
+        desk.write("out/big", "mine");
         let shown = act(json!({"do": "extract", "destination": "$/out", "cancel": true}));
         assert_eq!(only(&shown, "result")["status"], "cancelled");
-        assert!(!desk.dir.join("out/big").exists());
+        assert_eq!(std::fs::read(desk.dir.join("out/big")).unwrap(), b"mine");
+        assert_eq!(desk.names("out"), ["big"]);
     });
 }
 
