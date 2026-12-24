@@ -44,6 +44,7 @@ use crate::codec::blocks::{self, xz};
 use crate::codec::seekable::{self, FrameSizes, MAX_FRAME_SIZE, MAX_FRAMES};
 use crate::codec::{self, Filter};
 use crate::error::{Error, ErrorKind, Result};
+use crate::resources::{self, Resources};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt;
@@ -288,6 +289,10 @@ pub struct FrameSettings {
     pub frame_size: Option<usize>,
     /// How many threads compress. By default as many as the processor has and the memory allows.
     pub threads: Option<usize>,
+    /// The most memory in bytes that compression takes. By default 2 GiB, or half of what there is.
+    /// Fewer threads compress when it is short. When it is short for one thread, frames get smaller,
+    /// unless `frame_size` is set, and that changes the output.
+    pub memory: Option<u64>,
 }
 
 impl FrameSettings {
@@ -298,6 +303,7 @@ impl FrameSettings {
             level: None,
             frame_size: None,
             threads: None,
+            memory: None,
         }
     }
 }
@@ -324,6 +330,7 @@ impl<W: Write> FramedEncoder<W> {
             level,
             frame_size,
             threads,
+            memory,
         } = settings;
         filter.check_level(level)?;
         if frame_size.is_some_and(|size| size == 0 || size > MAX_FRAME_SIZE) || threads == Some(0) {
@@ -331,19 +338,33 @@ impl<W: Write> FramedEncoder<W> {
                 "a frame has 1 byte to 1 GiB, and at least one thread compresses",
             ));
         }
-        let (usual_size, usual_threads) = blocks::shape(filter, level);
-        let threads = threads.unwrap_or(usual_threads);
+        let budget = Resources {
+            threads,
+            memory_limit: memory,
+            ..Resources::default()
+        };
+        resources::scope(budget, || Self::within(output, filter, level, frame_size))
+    }
+
+    /// Make it with the threads and memory that [`resources::get`] allows.
+    fn within(
+        output: W,
+        filter: Filter,
+        level: Option<u32>,
+        frame_size: Option<usize>,
+    ) -> Result<Self> {
+        let (frame_size, threads) = blocks::framed(filter, level, frame_size);
         let inner = match filter {
             Filter::Zstd => Encoder::Zstd(seekable::Writer::new(
                 output,
                 level.unwrap_or(3) as i32,
-                frame_size.unwrap_or(usual_size),
+                frame_size,
                 threads,
             )?),
             Filter::Xz => Encoder::Xz(blocks::Writer::xz_blocks(
                 output,
                 level.unwrap_or(6),
-                frame_size,
+                Some(frame_size),
                 threads,
             )),
             Filter::None => Encoder::Plain(output),

@@ -16,7 +16,8 @@ supported:
 | `browse` | `ArchiveIndex`, `EntryInfo` and the other browsing types |
 | `worker` | `Worker`, `Limits`, `serve` and the worker protocol types |
 | `progress` | `Event`, `Progress`, `Observer`, `channel`, `Meter` |
-| `cancel` | `CancelToken`, `scope`, `check`, `Cancelled` |
+| `cancel` | `CancelToken`, also to pause, `scope`, `check`, `Cancelled` |
+| `resources::{Resources, Frames, scope}` | Threads and memory for the work of one thread |
 | `diagnostics` | `Warning` and `scope` |
 | `envelope::{Seal, Sealer, Unsealer, Recipient, Identity}` | Files inside age: write them, and read them from the start or at any offset |
 | `envelope::{PluginScope, PluginPrompts, PluginKey}` | Letting keys use age plugins, and how those ask a person |

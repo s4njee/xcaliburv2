@@ -2654,9 +2654,10 @@ impl Engine {
 /// process or in a worker (`crate::worker`).
 pub(crate) trait Control: Send + Sync {
     fn cancel(&self);
+    fn pause(&self, paused: bool);
     fn answer(&self, id: QuestionId, answer: Answer) -> Result<()>;
     /// Nobody holds the job's handle or a [`JobControl`] any more, so
-    /// nobody can answer its questions.
+    /// nobody can answer its questions, or resume it.
     fn close(&self);
 }
 
@@ -2671,11 +2672,20 @@ impl Control for Local {
         self.token.cancel();
     }
 
+    fn pause(&self, paused: bool) {
+        if paused {
+            self.token.pause();
+        } else {
+            self.token.resume();
+        }
+    }
+
     fn answer(&self, id: QuestionId, answer: Answer) -> Result<()> {
         self.mailbox.answer(id, answer)
     }
 
     fn close(&self) {
+        self.token.resume();
         self.mailbox.close();
     }
 }
@@ -2703,6 +2713,18 @@ impl JobControl {
     /// is [`Status::Cancelled`].
     pub fn cancel(&self) {
         self.0.0.cancel();
+    }
+
+    /// Ask the job to wait where it is. It does so within 250 ms, keeps its files open and its
+    /// destination as it is, and can still be cancelled. A program that it started, such as `rar`,
+    /// runs on. When nobody can resume the job any more, it goes on by itself.
+    pub fn pause(&self) {
+        self.0.0.pause(true);
+    }
+
+    /// Let a paused job go on.
+    pub fn resume(&self) {
+        self.0.0.pause(false);
     }
 
     /// Answer the question `id`, which the job asked in an
@@ -2752,6 +2774,17 @@ impl JobHandle {
     /// is [`Status::Cancelled`].
     pub fn cancel(&self) {
         self.control.cancel();
+    }
+
+    /// Ask the job to wait; see [`JobControl::pause`]. [`wait`](Self::wait) resumes it, unless there is
+    /// another [`JobControl`].
+    pub fn pause(&self) {
+        self.control.pause();
+    }
+
+    /// Let a paused job go on.
+    pub fn resume(&self) {
+        self.control.resume();
     }
 
     /// Answer the question `id`; see [`JobControl::answer`].

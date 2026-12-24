@@ -18,6 +18,7 @@
 //! assert!(plan.memory <= 256 << 20);
 //! ```
 
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -56,8 +57,37 @@ pub fn set(resources: Resources) {
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = resources;
 }
 
-/// The limits [`set`] last set.
+thread_local! {
+    static SCOPED: Cell<Option<Resources>> = const { Cell::new(None) };
+}
+
+/// Run `f` with limits of its own: those of `resources` that are set, and for the others what
+/// [`set`] says. They hold for what `f` starts on this thread. Scopes nest.
+pub fn scope<T>(resources: Resources, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Resources>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPED.set(self.0);
+        }
+    }
+    let outside = get();
+    let inside = Resources {
+        threads: resources.threads.filter(|&n| n > 0).or(outside.threads),
+        memory_limit: resources.memory_limit.or(outside.memory_limit),
+        frames: match resources.frames {
+            Frames::ByLevel => outside.frames,
+            frames => frames,
+        },
+    };
+    let _restore = Restore(SCOPED.replace(Some(inside)));
+    f()
+}
+
+/// The limits of the [`scope`] around this call, else those that [`set`] last set.
 pub fn get() -> Resources {
+    if let Some(scoped) = SCOPED.get() {
+        return scoped;
+    }
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner())
 }
 

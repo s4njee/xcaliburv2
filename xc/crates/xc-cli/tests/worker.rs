@@ -334,6 +334,50 @@ fn a_worker_job_can_be_cancelled() {
 }
 
 #[test]
+fn a_job_can_be_paused_in_process_and_through_the_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut request, archive) = big_create(dir.path());
+    if let Request::Create(create) = &mut request {
+        create.level = Some(0);
+    }
+    // Its silence while it waits is not taken for a hang.
+    let quick = Worker::new(XC).idle_timeout(Some(Duration::from_secs(4)));
+    let start: [&dyn Fn() -> JobHandle; 2] =
+        [&|| Engine::new().start(request.clone()).unwrap(), &|| {
+            quick.start(request.clone()).unwrap()
+        }];
+    let mut made = Vec::new();
+    for start in start {
+        let job = start();
+        job.pause();
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(!job.is_finished());
+        while job.events().try_recv().is_some() {}
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(job.events().try_recv().is_none(), "it does nothing");
+        job.resume();
+        let result = job.wait();
+        assert_eq!(result.status, Status::Succeeded, "{:?}", result.error);
+        made.push(fs::read(&archive).unwrap());
+        fs::remove_file(&archive).unwrap();
+
+        // Nobody is left who could resume it.
+        let job = start();
+        job.pause();
+        assert_eq!(job.wait().status, Status::Succeeded);
+        fs::remove_file(&archive).unwrap();
+
+        let job = start();
+        job.pause();
+        std::thread::sleep(Duration::from_millis(200));
+        job.cancel();
+        assert_eq!(job.wait().status, Status::Cancelled);
+        assert!(!archive.exists());
+    }
+    assert!(made[0] == made[1]);
+}
+
+#[test]
 fn a_worker_killed_by_its_cpu_limit_is_a_typed_crash() {
     let dir = tempfile::tempdir().unwrap();
     let (request, archive) = big_create(dir.path());

@@ -335,3 +335,70 @@ fn settings_that_make_no_sense_are_refused() {
     wrong.threads = Some(0);
     assert_eq!(refused(wrong), ErrorKind::InvalidRequest);
 }
+
+#[test]
+fn a_memory_limit_changes_the_threads_and_not_frames_of_a_given_size() {
+    let data: Vec<u8> = (0..3_000_000u32)
+        .map(|n| (n.wrapping_mul(n) >> 13) as u8)
+        .collect();
+    for filter in [Filter::Zstd, Filter::Xz] {
+        let make = |frame_size, memory, threads| {
+            let mut settings = FrameSettings::new(filter);
+            settings.frame_size = frame_size;
+            settings.memory = memory;
+            settings.threads = threads;
+            let mut encoder = FramedEncoder::new(Vec::new(), settings).unwrap();
+            encoder.write_all(&data).unwrap();
+            encoder.finish().unwrap()
+        };
+        let (usual, _) = make(Some(500_000), None, None);
+        for memory in [1, 100 << 20, 1 << 30] {
+            assert!(make(Some(500_000), Some(memory), Some(3)).0 == usual);
+        }
+        // Without a size, little memory means small frames.
+        assert_eq!(make(None, None, None).1.frames().len(), 1);
+        assert!(make(None, Some(20 << 20), None).1.frames().len() > 1);
+    }
+}
+
+#[test]
+fn a_paused_encoder_waits() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+    use xc_core::cancel::{CancelToken, scope};
+
+    let data = vec![7u8; 100_000];
+    let make = |token: &CancelToken, written: &AtomicU64| {
+        scope(token, || {
+            let mut settings = FrameSettings::new(Filter::Zstd);
+            settings.frame_size = Some(10_000);
+            let mut tar = xc_core::stream::tar::TarWriter::new(
+                FramedEncoder::new(Vec::new(), settings).unwrap(),
+            );
+            for number in 0..40 {
+                tar.append_bytes(format!("{number}"), &data).unwrap();
+                written.fetch_add(1, Ordering::SeqCst);
+            }
+            tar.finish().unwrap().finish().unwrap().0
+        })
+    };
+    let usual = make(&CancelToken::new(), &AtomicU64::new(0));
+    let (token, written) = (CancelToken::new(), AtomicU64::new(0));
+    token.pause();
+    std::thread::scope(|threads| {
+        let job = threads.spawn(|| make(&token, &written));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(written.load(Ordering::SeqCst), 0);
+        token.resume();
+        while written.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        token.pause();
+        std::thread::sleep(Duration::from_millis(100));
+        let before = written.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(written.load(Ordering::SeqCst), before);
+        token.resume();
+        assert!(job.join().unwrap() == usual);
+    });
+}

@@ -29,16 +29,28 @@ pub(super) fn cut(level: u32) -> Cut {
     // SAFETY: it only computes a number.
     let encoder = unsafe { lzma_sys::lzma_easy_encoder_memusage(level) };
     let mut block = (3 * dictionary).max(1 << 20);
-    // A thread has the input and output of its block. Two more blocks wait, and one fills.
-    let needs = |block: usize| (encoder + 2 * block as u64, 3 * block as u64);
-    while block > 1 << 20 && !resources::fits(needs(block).0 + needs(block).1) {
+    while block > 1 << 20 && !resources::fits(needs(encoder, block).0 + needs(encoder, block).1) {
         block /= 2;
     }
-    let (thread, shared) = needs(block);
+    let (thread, shared) = needs(encoder, block);
     Cut {
         block,
         threads: resources::threads_for(thread, shared),
     }
+}
+
+/// The memory of a thread, and of all of them together. A thread has the input and output of its
+/// block. Two more blocks wait, and one fills.
+fn needs(encoder: u64, block: usize) -> (u64, u64) {
+    (encoder + 2 * block as u64, 3 * block as u64)
+}
+
+/// How many threads fit the budget with blocks of `block` bytes.
+pub(super) fn threads(level: u32, block: usize) -> usize {
+    // SAFETY: it only computes a number.
+    let encoder = unsafe { lzma_sys::lzma_easy_encoder_memusage(level) };
+    let (thread, shared) = needs(encoder, block);
+    resources::threads_for(thread, shared)
 }
 
 #[derive(Default)]

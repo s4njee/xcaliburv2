@@ -30,7 +30,8 @@ nothing else there, and nothing to a terminal.
    [event](events.md), including questions.
 5. While the job runs, the client may send
    `{"type": "answer", "question": 1, "answer": {...}}` and
-   `{"type": "cancel"}`. An answer the job does not take comes back as
+   `{"type": "cancel"}`, `{"type": "pause"}` and `{"type": "resume"}`. A worker of an earlier
+   version ignores the last two. An answer the job does not take comes back as
    `{"type": "answer_refused", "question": 1, "error": {...}}`; the Rust
    client checks answers itself first, as an in-process job does.
 6. The worker sends `{"type": "result", "result": {...}}`, the

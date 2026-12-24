@@ -30,6 +30,9 @@ These change what existing commands do.
   order and under any names, with the same protections and conflict policies as extraction. It can also
   restore owners, exact permissions, setuid bits, labels, pipes and devices, and counts what the system
   didn't allow. A file that doesn't get its owner doesn't get its setuid or setgid bit.
+- **Engine: pause, and memory for one job.** `CancelToken`, `JobHandle` and `JobControl` have `pause` and
+  `resume`, also for jobs in `xc worker`. `FrameSettings::memory` limits what compression takes, and
+  `resources::scope` sets limits for one thread's work instead of the whole process.
 - **Engine: checking a part.** `xc_core::stream::verify::verify` reads a compressed tar once and reports the
   frames that don't decode, which bytes of which members that damages, the members it can't find, and a
   digest of each good one.

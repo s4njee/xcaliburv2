@@ -102,6 +102,10 @@ pub enum ToWorker {
     },
     /// Cancel the job.
     Cancel,
+    /// Let the job wait. A worker of an earlier version ignores it.
+    Pause,
+    /// Let a paused job go on.
+    Resume,
 }
 
 /// A message from the worker.
@@ -312,6 +316,14 @@ pub fn serve(
                         control.cancel();
                         continue;
                     }
+                    Ok(ToWorker::Pause) => {
+                        control.pause();
+                        continue;
+                    }
+                    Ok(ToWorker::Resume) => {
+                        control.resume();
+                        continue;
+                    }
                     // Ignore what does not belong here; a client that
                     // sends nonsense can still cancel.
                     Ok(_) | Err(_) => continue,
@@ -514,6 +526,7 @@ impl Worker {
             password_key: Mutex::new(None),
             closed: AtomicBool::new(false),
             cancelled: Mutex::new(None),
+            pause: Mutex::default(),
         });
         let id = JobId(self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
         let (sender, events) = progress::channel();
@@ -568,9 +581,37 @@ struct Remote {
     closed: AtomicBool,
     /// When the caller cancelled.
     cancelled: Mutex<Option<Instant>>,
+    pause: Mutex<Pause>,
+}
+
+#[derive(Default)]
+struct Pause {
+    /// The worker is to wait, so its silence means nothing.
+    paused: bool,
+    /// The worker has its job, and listens.
+    started: bool,
 }
 
 impl Remote {
+    /// Tell the worker about a change, once it listens. The lock keeps the messages in order.
+    fn pause(&self, change: impl FnOnce(&mut Pause)) {
+        let mut pause = self.pause.lock().unwrap_or_else(|p| p.into_inner());
+        let before = pause.paused && pause.started;
+        change(&mut pause);
+        if pause.started && pause.paused != before {
+            // A worker that already ended needs no message.
+            let _ = self.send(if pause.paused {
+                &ToWorker::Pause
+            } else {
+                &ToWorker::Resume
+            });
+        }
+    }
+
+    fn is_paused(&self) -> bool {
+        self.pause.lock().unwrap_or_else(|p| p.into_inner()).paused
+    }
+
     fn send(&self, message: &impl Serialize) -> Result<()> {
         let mut stdin = self.stdin.lock().unwrap_or_else(|p| p.into_inner());
         let Some(stdin) = stdin.as_mut() else {
@@ -601,6 +642,10 @@ struct RemoteControl(Arc<Remote>);
 impl Control for RemoteControl {
     fn cancel(&self) {
         self.0.cancel();
+    }
+
+    fn pause(&self, paused: bool) {
+        self.0.pause(|pause| pause.paused = paused);
     }
 
     fn answer(&self, id: QuestionId, answer: Answer) -> Result<()> {
@@ -641,6 +686,7 @@ impl Control for RemoteControl {
 
     fn close(&self) {
         self.0.closed.store(true, Ordering::SeqCst);
+        self.pause(false);
         if self.0.question_waiting() {
             self.0.cancel();
         }
@@ -677,6 +723,9 @@ impl Session {
                 .spawn(move || {
                     while !done.load(Ordering::SeqCst) {
                         thread::sleep(Duration::from_millis(50));
+                        if remote.is_paused() {
+                            *last_heard.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+                        }
                         let quiet = last_heard
                             .lock()
                             .unwrap_or_else(|p| p.into_inner())
@@ -806,6 +855,7 @@ impl Session {
                     if self.remote.send(&start).is_err() {
                         return Ok(None);
                     }
+                    self.remote.pause(|pause| pause.started = true);
                 }
                 FromWorker::Refused { error } => return Err(error.to_error()),
                 message if !greeted => {

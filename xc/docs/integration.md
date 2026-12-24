@@ -188,6 +188,9 @@ Decoding has a fixed memory limit that no setting raises (`decoder memory`).
 - Cancellation is checked between bounded units of work: buffer copies,
   archive entries, codec blocks, directory entries and helper polls.
   Cancelling one job never affects another.
+- `pause()` makes a job wait at the same points until `resume()`, or until it is cancelled. Nothing is
+  removed or published while it waits, and an idle timeout of a worker doesn't count. Programs that the
+  job started, such as `rar`, run on.
 - An archive or stream written to a named file is published atomically,
   through a temporary file in the same directory. A cancelled or failed
   create, convert or compress leaves no output, and any file that was

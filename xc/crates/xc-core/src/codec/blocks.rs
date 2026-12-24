@@ -109,6 +109,31 @@ pub(crate) fn shape(filter: Filter, level: Option<u32>) -> (usize, usize) {
     (cut.block, cut.threads)
 }
 
+/// Like [`shape`] for zstd and xz, with blocks of `size` bytes if given, whatever memory they need.
+pub(crate) fn framed(filter: Filter, level: Option<u32>, size: Option<usize>) -> (usize, usize) {
+    let Some(size) = size else {
+        return shape(filter, level);
+    };
+    let threads = match filter {
+        Filter::Zstd => {
+            let limits = resources::Resources {
+                frames: resources::Frames::Size(size),
+                ..resources::get()
+            };
+            let plan = resources::plan(level.unwrap_or(3), limits, resources::detect());
+            // With frames of this size not even one thread fits.
+            if plan.frame_size < size {
+                1
+            } else {
+                plan.threads
+            }
+        }
+        Filter::Xz => xz::threads(level.unwrap_or(6), size),
+        _ => 1,
+    };
+    (size, threads)
+}
+
 impl<W: Write> Writer<W> {
     pub(super) fn gzip(output: W, level: u32) -> Self {
         Self::new(output, gzip::Gzip::new(level), gzip_cut(), move || {
