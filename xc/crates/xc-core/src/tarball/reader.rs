@@ -461,6 +461,8 @@ pub(crate) struct FoundMember {
     pub data: u64,
     /// Where the next member starts.
     pub end: u64,
+    /// Which piece of a file from the volume before this is.
+    pub continues: Option<volume::Continuation>,
 }
 
 /// The member whose headers `input` starts with, at `offset` of a tar. `None` at the end of the
@@ -471,12 +473,21 @@ pub(crate) fn member_at(input: impl Read, offset: u64) -> Result<Option<FoundMem
     let result = walk(
         input,
         ReadOptions::default(),
-        false,
+        true,
         false,
         || {},
         // This ends the walk before it reads the data.
-        |_, _| Err(Error::corrupt("done")),
+        |_, _| {
+            if taken.get() {
+                return Err(Error::corrupt("done"));
+            }
+            Ok(())
+        },
         |entry, header, pax, data, span| {
+            if header.entry_type().as_byte() == b'V' {
+                // The name of the volume, which has no data.
+                return Ok(());
+            }
             let ranges = data.sparse.as_ref().map(|layout| {
                 layout
                     .extents
@@ -484,7 +495,21 @@ pub(crate) fn member_at(input: impl Read, offset: u64) -> Result<Option<FoundMem
                     .map(|extent| extent.offset..extent.offset + extent.length)
                     .collect()
             });
+            let number = |key: &[u8]| pax.get(key).map(decimal).transpose();
+            let continues = match (
+                pax.get(b"GNU.volume.filename"),
+                number(b"GNU.volume.size")?,
+                number(b"GNU.volume.offset")?,
+            ) {
+                (Some(name), Some(remaining), Some(offset)) => Some(volume::Continuation {
+                    name: OsStr::from_bytes(name).into(),
+                    remaining,
+                    offset,
+                }),
+                _ => None,
+            };
             found = Some(FoundMember {
+                continues,
                 meta: super::member::decode(entry, header, pax, ranges)?,
                 data: offset + span.sparse.map_or(span.data, |sparse| sparse.data_start),
                 end: offset + span.end,

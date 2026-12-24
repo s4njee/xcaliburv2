@@ -238,6 +238,13 @@ pub(crate) fn decode(
             None => Ok(field.map_err(corrupt)?.unwrap_or(0)),
         }
     };
+    // Some headers that no file is behind leave them blank, which means 0.
+    let id = |field: &[u8], number: std::io::Result<u64>| {
+        if field.iter().all(|byte| matches!(byte, 0 | b' ')) {
+            return Ok(0);
+        }
+        number.map_err(corrupt)
+    };
     let numbers = || -> Result<(u32, u32)> {
         Ok((
             device("SCHILY.devmajor", header.device_major())?,
@@ -282,8 +289,8 @@ pub(crate) fn decode(
             0
         },
         mode: entry.mode & 0o7777,
-        uid: header.uid().map_err(corrupt)?,
-        gid: header.gid().map_err(corrupt)?,
+        uid: id(&header.as_old().uid, header.uid())?,
+        gid: id(&header.as_old().gid, header.gid())?,
         user: name(b"uname", header.username_bytes()),
         group: name(b"gname", header.groupname_bytes()),
         modified: entry.mtime.map(stamp),

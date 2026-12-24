@@ -96,12 +96,19 @@ pub struct TarWriter<W> {
     broken: bool,
     links: Option<HashMap<(u64, u64), PathBuf>>,
     buffer: Vec<u8>,
+    /// Told between the headers of a member and its contents, with the size of the headers.
+    observer: fn(&mut W, &MemberMeta, u64),
 }
 
 impl<W: Write> TarWriter<W> {
     /// Write to `output`.
     pub fn new(output: W) -> Self {
+        Self::observed(output, |_, _, _| {})
+    }
+
+    pub(super) fn observed(output: W, observer: fn(&mut W, &MemberMeta, u64)) -> Self {
         Self {
+            observer,
             output,
             position: 0,
             broken: false,
@@ -121,6 +128,41 @@ impl<W: Write> TarWriter<W> {
     /// How many bytes were written so far: where the next member goes.
     pub fn position(&self) -> u64 {
         self.position
+    }
+
+    /// The next member is this far into a tar, which can be another one.
+    pub(super) fn start_at(&mut self, position: u64) {
+        self.position = position;
+    }
+
+    /// Make no links to the members so far.
+    pub(super) fn forget_links(&mut self) {
+        if let Some(links) = &mut self.links {
+            links.clear();
+        }
+    }
+
+    pub(super) fn break_off(&mut self) {
+        self.broken = true;
+    }
+
+    pub(super) fn is_broken(&self) -> bool {
+        self.broken
+    }
+
+    /// Fail if an earlier error left the output unusable.
+    pub(super) fn check(&self) -> Result<()> {
+        if self.broken {
+            return Err(Error::invalid_request(
+                "an earlier error left this tar with half a member",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The output.
+    pub fn get_ref(&self) -> &W {
+        &self.output
     }
 
     /// The output, for instance to [end a frame](super::frame::FramedEncoder::cut) between members.
@@ -222,17 +264,14 @@ impl<W: Write> TarWriter<W> {
         input: Input<'_, R>,
         tap: &mut impl Tap,
     ) -> Result<MemberRecord> {
-        if self.broken {
-            return Err(Error::invalid_request(
-                "an earlier error left this tar with half a member",
-            ));
-        }
+        self.check()?;
         crate::check_interrupt()?;
         meta.as_stored();
         let head = member::encode(&meta)?;
         self.broken = true;
         let offset = self.position;
         self.output.write_all(&head.bytes)?;
+        (self.observer)(&mut self.output, &meta, head.bytes.len() as u64);
         let data_offset = offset + head.bytes.len() as u64;
         let mut source = Contents {
             input,
@@ -275,11 +314,7 @@ impl<W: Write> TarWriter<W> {
 
     /// Write the end of the archive, and return the output.
     pub fn finish(mut self) -> Result<W> {
-        if self.broken {
-            return Err(Error::invalid_request(
-                "an earlier error left this tar with half a member",
-            ));
-        }
+        self.check()?;
         self.output.write_all(&[0; 2 * BLOCK as usize])?;
         self.output.flush()?;
         Ok(self.output)
@@ -463,12 +498,17 @@ impl<R: Read + Seek> Read for MemberReader<R> {
 
 impl<R: Read + Seek> Seek for MemberReader<R> {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        self.position = match to {
-            SeekFrom::Start(offset) => Some(offset),
-            SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
-            SeekFrom::End(delta) => self.size.checked_add_signed(delta),
-        }
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before the start"))?;
+        self.position = seek_to(to, self.position, self.size)?;
         Ok(self.position)
     }
+}
+
+/// Where `to` is in something of `size` bytes, from `position`.
+pub(super) fn seek_to(to: SeekFrom, position: u64, size: u64) -> io::Result<u64> {
+    match to {
+        SeekFrom::Start(offset) => Some(offset),
+        SeekFrom::Current(delta) => position.checked_add_signed(delta),
+        SeekFrom::End(delta) => size.checked_add_signed(delta),
+    }
+    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before the start"))
 }

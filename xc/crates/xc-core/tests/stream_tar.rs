@@ -536,3 +536,31 @@ fn records_of_the_callers_own_need_a_vendor() {
         .unwrap_err();
     assert_eq!(error.kind(), &ErrorKind::InvalidRequest);
 }
+
+#[test]
+fn a_volume_label_and_global_records_are_no_members() {
+    let (tar, _) = write(&[file("a", 5)]);
+    let mut label = tar::Header::new_gnu();
+    label.set_entry_type(tar::EntryType::new(b'V'));
+    label.set_path("a label").unwrap();
+    label.set_size(0);
+    label.set_cksum();
+    let mut global = tar::Header::new_ustar();
+    global.set_entry_type(tar::EntryType::XGlobalHeader);
+    global.set_path("global").unwrap();
+    let records = b"17 comment=hello\n";
+    global.set_size(records.len() as u64);
+    global.set_cksum();
+    let mut block = records.to_vec();
+    block.resize(512, 0);
+    for before in [
+        label.as_bytes().to_vec(),
+        [global.as_bytes(), &block[..]].concat(),
+    ] {
+        let (meta, mut reader) =
+            MemberReader::at(Cursor::new([before, tar.clone()].concat()), 0).unwrap();
+        let mut read = Vec::new();
+        reader.read_to_end(&mut read).unwrap();
+        assert_eq!((meta.path.to_str(), &read[..]), (Some("a"), &b"xxxxx"[..]));
+    }
+}
