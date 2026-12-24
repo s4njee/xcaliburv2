@@ -143,6 +143,15 @@ impl<S: Store> Repository<S> {
         )
     }
 
+    /// A fresh hasher for content IDs: keyed in encrypted repositories, plain
+    /// BLAKE3 otherwise. It matches the IDs the part writer records.
+    pub fn id_hasher(&self) -> blake3::Hasher {
+        match &self.content_key {
+            Some(key) => blake3::Hasher::new_keyed(key),
+            None => blake3::Hasher::new(),
+        }
+    }
+
     fn snapshot_key(&self, id: &SnapshotId, name: &str) -> String {
         format!("{}{}", key(id, name), self.config.age_suffix())
     }
