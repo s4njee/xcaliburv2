@@ -446,6 +446,7 @@ mod tests {
         assert!(!empty.contains_key("percent") && !empty.contains_key("destUrl"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn byte_names_keep_their_bytes_in_the_url() {
         use std::os::unix::ffi::OsStrExt;

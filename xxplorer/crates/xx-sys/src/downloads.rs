@@ -19,6 +19,7 @@ const ASK_EVERY: usize = 5;
 /// How macOS marks an item its user wants kept: Finder's "Keep Downloaded". There is no public
 /// call for it. **Measured on macOS 26.6:** the system's own code asks only whether the mark is
 /// there, and writes "1".
+#[cfg(unix)]
 const KEPT: &str = "com.apple.fileprovider.pinned#PX";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +55,20 @@ trait Provider {
 }
 
 struct System;
+
+/// Nothing asks Windows' providers yet, and [`may_need`] says so.
+#[cfg(windows)]
+impl Provider for System {
+    fn start(&self, _path: &Path) -> anyhow::Result<()> {
+        anyhow::bail!("Downloading from the cloud isn't available on Windows yet")
+    }
+    fn remove(&self, _path: &Path) -> anyhow::Result<()> {
+        anyhow::bail!("Removing downloads isn't available on Windows yet")
+    }
+    fn fraction(&self, _path: &Path) -> Option<f64> {
+        None
+    }
+}
 
 /// Whether copying `path` could need a download. Asks about the item only, so it's quick.
 pub fn may_need(path: &Path) -> bool {
@@ -100,9 +115,25 @@ pub fn kept_by(path: &Path) -> Option<&Path> {
         .enumerate()
         .take_while(|(up, at)| *up == 0 || cloud::below_a_root(at))
         .map(|(_, at)| at)
-        .find(|at| rustix::fs::lgetxattr(*at, mark(), &mut [0_u8; 0][..]).is_ok())
+        .find(|at| marked(at))
 }
 
+#[cfg(unix)]
+fn marked(at: &Path) -> bool {
+    rustix::fs::lgetxattr(at, mark(), &mut [0_u8; 0][..]).is_ok()
+}
+
+#[cfg(windows)]
+fn marked(_at: &Path) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn set_kept(_path: &Path, _kept: bool) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(unix)]
 pub fn set_kept(path: &Path, kept: bool) -> io::Result<()> {
     if kept {
         rustix::fs::lsetxattr(path, mark(), b"1", rustix::fs::XattrFlags::empty())?;
@@ -120,6 +151,7 @@ pub fn set_kept(path: &Path, kept: bool) -> io::Result<()> {
 }
 
 /// Linux only has the mark in tests, where it must be in the user's namespace.
+#[cfg(unix)]
 fn mark() -> String {
     if cfg!(target_os = "macos") {
         KEPT.into()
@@ -311,7 +343,7 @@ fn explain(error: objc2::rc::Retained<objc2_foundation::NSError>) -> anyhow::Err
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::cell::RefCell;

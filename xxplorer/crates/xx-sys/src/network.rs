@@ -2,13 +2,15 @@
 //! read-only in xxplorer while it goes through GVfs (share backlog N6, `xx_core::shares`).
 
 // Loopback NFS on the Mac (MAC-N5); tested on Linux too.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 mod nfs_bridge;
 #[cfg(target_os = "macos")]
 pub(crate) use nfs_bridge::bridged;
 #[cfg(target_os = "linux")]
 pub mod leftovers;
+#[cfg_attr(windows, path = "network/sftp_windows.rs")]
 pub mod sftp;
+#[cfg_attr(windows, path = "network/xs_windows.rs")]
 pub mod xs;
 
 #[cfg(target_os = "macos")]

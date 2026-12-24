@@ -123,6 +123,24 @@ pub use keychain::Keyring;
 #[cfg(target_os = "linux")]
 pub use secret_service::Keyring;
 
+/// No place for them on Windows yet, so none is saved.
+#[cfg(windows)]
+#[derive(Default)]
+pub struct Keyring;
+
+#[cfg(windows)]
+impl Keyring {
+    fn save(&self, _: &SiteHeader, _: &str) -> Result<(), String> {
+        Err("Saving headers isn't available on Windows yet".into())
+    }
+    fn forget(&self, _: &SiteHeader) -> Result<(), String> {
+        Ok(())
+    }
+    fn value(&self, _: &SiteHeader) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod keychain {
     use security_framework::os::macos::keychain::SecKeychain;

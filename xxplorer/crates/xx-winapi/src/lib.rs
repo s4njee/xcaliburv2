@@ -3,6 +3,7 @@
 #![cfg(windows)]
 
 pub mod apartment;
+pub mod clipboard;
 pub mod directory;
 pub mod errors;
 pub mod file_identity;

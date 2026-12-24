@@ -5,7 +5,14 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, Prefix};
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    GetVolumeNameForVolumeMountPointW,
+};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetThreadErrorMode,
+};
+use windows_sys::Win32::System::SystemServices::FILE_READ_ONLY_VOLUME;
 
 /// `DRIVE_REMOTE` of `GetDriveTypeW`.
 const REMOTE: u32 = 4;
@@ -48,9 +55,122 @@ pub fn is_remote(path: &Path) -> bool {
     }
 }
 
+/// What kind of drive a letter stands for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DriveKind {
+    Fixed,
+    Removable,
+    Optical,
+    Remote,
+    Ram,
+}
+
+/// A drive letter in use, `C:\` and so on.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DriveLetter {
+    pub letter: char,
+    pub kind: DriveKind,
+    /// What is in it. None for an empty card reader, and for another computer's drive, which
+    /// isn't asked.
+    pub volume: Option<VolumeInfo>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VolumeInfo {
+    pub label: String,
+    pub filesystem: String,
+    pub read_only: bool,
+    /// `\\?\Volume{…}\`, which stays when the letter changes.
+    pub name: Option<String>,
+}
+
+/// The letters in use, a bit each from A. Quick.
+pub fn letters() -> u32 {
+    // SAFETY: the call takes nothing.
+    unsafe { GetLogicalDrives() }
+}
+
+/// The drives with a letter, in order. A slow drive is waited for.
+pub fn drive_letters() -> Vec<DriveLetter> {
+    let mask = letters();
+    (0..26_u8)
+        .filter(|bit| mask & (1 << bit) != 0)
+        .filter_map(|bit| {
+            let letter = char::from(b'A' + bit);
+            let root = [letter as u16, u16::from(b':'), u16::from(b'\\'), 0];
+            // SAFETY: `root` is NUL-terminated and outlives the call.
+            let kind = match unsafe { GetDriveTypeW(root.as_ptr()) } {
+                2 => DriveKind::Removable,
+                3 => DriveKind::Fixed,
+                REMOTE => DriveKind::Remote,
+                5 => DriveKind::Optical,
+                6 => DriveKind::Ram,
+                _ => return None,
+            };
+            let volume = (kind != DriveKind::Remote).then(|| volume_info(&root));
+            Some(DriveLetter {
+                letter,
+                kind,
+                volume: volume.flatten(),
+            })
+        })
+        .collect()
+}
+
+fn volume_info(root: &[u16; 4]) -> Option<VolumeInfo> {
+    let text = |wide: &[u16]| {
+        let end = wide.iter().position(|&unit| unit == 0);
+        String::from_utf16_lossy(&wide[..end.unwrap_or(wide.len())])
+    };
+    let (mut label, mut filesystem, mut name) = ([0; 261], [0; 261], [0; 64]);
+    let (mut flags, mut before) = (0, 0);
+    // SAFETY: `root` is NUL-terminated, every buffer is as long as it is said to be, and the
+    // results that aren't wanted may be null. The error mode is this thread's, and is put back:
+    // without it an empty card reader would show Windows' own "no disk" message.
+    let found = unsafe {
+        SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &mut before);
+        let found = GetVolumeInformationW(
+            root.as_ptr(),
+            label.as_mut_ptr(),
+            label.len() as u32,
+            null_mut(),
+            null_mut(),
+            &mut flags,
+            filesystem.as_mut_ptr(),
+            filesystem.len() as u32,
+        );
+        SetThreadErrorMode(before, null_mut());
+        found
+    };
+    // SAFETY: as above.
+    let named = unsafe {
+        GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), name.len() as u32)
+    };
+    (found != 0).then(|| VolumeInfo {
+        label: text(&label),
+        filesystem: text(&filesystem),
+        read_only: flags & FILE_READ_ONLY_VOLUME != 0,
+        name: (named != 0).then(|| text(&name)),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_drive_has_a_letter_and_a_filesystem() {
+        let system = std::env::var("SystemDrive").unwrap();
+        let drives = drive_letters();
+        let drive = (drives.iter())
+            .find(|drive| system.starts_with(drive.letter))
+            .unwrap();
+        assert_eq!(drive.kind, DriveKind::Fixed);
+        let volume = drive.volume.as_ref().unwrap();
+        assert_eq!(volume.filesystem, "NTFS");
+        assert!(!volume.read_only);
+        assert!(volume.name.as_ref().unwrap().starts_with(r"\\?\Volume{"));
+    }
 
     #[test]
     fn the_temporary_folder_has_space_and_shares_are_remote() {
