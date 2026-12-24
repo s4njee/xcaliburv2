@@ -79,8 +79,8 @@ zipcrypto\:""
 age\:"The whole archive inside an age file, as a name ending in .age chooses"))' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*-r+[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
-'*--recipient=[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*-r+[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*--recipient=[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
 '*-R+[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
 '*--recipients-file=[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
 '--work-factor=[For a passphrase, scrypt'\''s work factor\: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine]:N:_default' \
@@ -115,10 +115,10 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--no-xcignore[Do not read .xcignore files]' \
 '--git[Archive tracked working-tree files, ignoring untracked files]' \
 '--weak-ok[Accept a new passphrase or password that is easy to guess]' \
+'--classic-ok[Do not warn that X25519 recipients are open to a future quantum computer]' \
 '--armor[Write the age file as text, for mail and paste. For archives up to 16 MiB]' \
 '--pad[Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false]' \
 '--no-pad[Do not pad the archive]' \
-'--classic-ok[Do not warn that X25519 recipients are open to a future quantum computer]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -169,8 +169,8 @@ zipcrypto\:""
 age\:"The whole archive inside an age file, as a name ending in .age chooses"))' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*-r+[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
-'*--recipient=[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*-r+[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*--recipient=[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
 '*-R+[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
 '*--recipients-file=[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
 '--work-factor=[For a passphrase, scrypt'\''s work factor\: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine]:N:_default' \
@@ -205,10 +205,10 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--no-xcignore[Do not read .xcignore files]' \
 '--git[Archive tracked working-tree files, ignoring untracked files]' \
 '--weak-ok[Accept a new passphrase or password that is easy to guess]' \
+'--classic-ok[Do not warn that X25519 recipients are open to a future quantum computer]' \
 '--armor[Write the age file as text, for mail and paste. For archives up to 16 MiB]' \
 '--pad[Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false]' \
 '--no-pad[Do not pad the archive]' \
-'--classic-ok[Do not warn that X25519 recipients are open to a future quantum computer]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -465,6 +465,44 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(rekey)
+_arguments "${_arguments_options[@]}" : \
+'*--remove=[Take away the key NAME, or the one in FILE. An age header does not say whose it is, so this needs the private key. Without it, give everyone who may stay with -r]:NAME|FILE:_files' \
+'*-r+[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*--recipient=[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*-R+[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
+'*--recipients-file=[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
+'--work-factor=[For a passphrase, scrypt'\''s work factor\: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine]:N:_default' \
+'--new-password-file=[Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive]:FILE:_files' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--add[Let the recipients given with -r and -R open the archive too, and keep the others]' \
+'(--header-only --add --remove)--fresh-key[Encrypt the contents again under a new key. This is the default when an archive changes from X25519 to post-quantum recipients]' \
+'--header-only[Change only the header, which is fast. Someone who knew the contents'\'' key still does]' \
+'--recursive[Change every archive under a directory whose name ends as .tar.zst.age or .zip.age does]' \
+'--keep-going[Go on with the next archive after a failure]' \
+'--classic-ok[Do not warn that X25519 recipients are open to a future quantum computer]' \
+'--weak-ok[Accept a new passphrase or password that is easy to guess]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'*::archives -- Archives to change, or directories with --recursive:_files' \
+&& ret=0
+;;
 (manifest)
 _arguments "${_arguments_options[@]}" : \
 '(--hash --outboard)--export=[Export a verification file for a restored directory]:FORMAT:(b3sum sha256sum mtree)' \
@@ -513,6 +551,16 @@ zip\:""
 7z\:""
 rar\:""))' \
 '--level=[Override the output codec'\''s default level]:LEVEL:_default' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
+'*-r+[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*--recipient=[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*-R+[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
+'*--recipients-file=[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
+'--work-factor=[For a passphrase, scrypt'\''s work factor\: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine]:N:_default' \
+'--new-password-file=[Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive]:FILE:_files' \
 '-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
@@ -527,6 +575,11 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '(--level)--balanced[Compress well in reasonable time]' \
 '(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '--overwrite[Replace an existing output after verification]' \
+'--classic-ok[Do not warn that X25519 recipients are open to a future quantum computer]' \
+'--armor[Write the age file as text, for mail and paste. For archives up to 16 MiB]' \
+'--pad[Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false]' \
+'--no-pad[Do not pad the archive]' \
+'--weak-ok[Accept a new passphrase or password that is easy to guess]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -1299,7 +1352,7 @@ _arguments "${_arguments_options[@]}" : \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-'::topic -- Command or topic to explain. Omit to show top-level help:(create verify sign key manifest convert recompress append add rm mv grep list info cat view browse extract compress decompress test worker config help formats levels presets)' \
+'::topic -- Command or topic to explain. Omit to show top-level help:(create verify sign key rekey manifest convert recompress append add rm mv grep list info cat view browse extract compress decompress test worker config help formats levels presets)' \
 && ret=0
 ;;
         esac
@@ -1315,6 +1368,7 @@ _xc_commands() {
 'verify:Check an archive or restored directory against a manifest' \
 'sign:Sign an archive manifest with Ed25519 and ML-DSA-65' \
 'key:Manage named keys for encryption and signing, and other people'\''s public keys' \
+'rekey:Change who can open an archive that is encrypted with age' \
 'manifest:Generate an archive and member manifest on stdout' \
 'convert:Convert an archive to another writable format' \
 'recompress:Compress an archive again, keeping the original' \
@@ -1487,6 +1541,11 @@ _xc__subcmd__mv_commands() {
 _xc__subcmd__recompress_commands() {
     local commands; commands=()
     _describe -t commands 'xc recompress commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__rekey_commands] )) ||
+_xc__subcmd__rekey_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc rekey commands' commands "$@"
 }
 (( $+functions[_xc__subcmd__rm_commands] )) ||
 _xc__subcmd__rm_commands() {

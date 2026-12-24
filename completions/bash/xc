@@ -82,6 +82,9 @@ _xc() {
             xc,recompress)
                 cmd="xc__subcmd__recompress"
                 ;;
+            xc,rekey)
+                cmd="xc__subcmd__rekey"
+                ;;
             xc,rm)
                 cmd="xc__subcmd__rm"
                 ;;
@@ -140,7 +143,7 @@ _xc() {
 
     case "${cmd}" in
         xc)
-            opts="-q -v -h -V --quiet --verbose --strict --warnings-file --color --no-config --progress --help --version create c verify sign key manifest convert recompress append add rm mv grep list l ls info i cat view browse extract x compress decompress test t worker config help"
+            opts="-q -v -h -V --quiet --verbose --strict --warnings-file --color --no-config --progress --help --version create c verify sign key rekey manifest convert recompress append add rm mv grep list l ls info i cat view browse extract x compress decompress test t worker config help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -418,7 +421,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__convert)
-            opts="-f -T -q -v -h --format --level --fast --balanced --smallest --overwrite --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
+            opts="-f -r -R -T -q -v -h --format --level --fast --balanced --smallest --overwrite --password-file --password-fd --identity --identity-fd --recipient --recipients-file --work-factor --classic-ok --armor --pad --no-pad --new-password-file --weak-ok --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -433,6 +436,46 @@ _xc() {
                     return 0
                     ;;
                 --level)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-fd)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity-fd)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --recipient)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -r)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --recipients-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -R)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --work-factor)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --new-password-file)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -468,7 +511,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__create)
-            opts="-f -C -r -R -T -q -v -h --format --level --fast --balanced --smallest --overwrite --frame-size --no-seekable --dry-run --verify --no-verify --checksum --manifest --no-manifest --sign --sign-also --hash --outboard --for --keep-mac-metadata --print-size-hint --reproducible --directory --as --absolute-names --prefix --exclude --exclude-from --exclude-vcs --gitignore --no-xcignore --git --split-size --encrypt --password-file --password-fd --weak-ok --recipient --recipients-file --work-factor --armor --pad --no-pad --classic-ok --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
+            opts="-f -C -r -R -T -q -v -h --format --level --fast --balanced --smallest --overwrite --frame-size --no-seekable --dry-run --verify --no-verify --checksum --manifest --no-manifest --sign --sign-also --hash --outboard --for --keep-mac-metadata --print-size-hint --reproducible --directory --as --absolute-names --prefix --exclude --exclude-from --exclude-vcs --gitignore --no-xcignore --git --split-size --encrypt --password-file --password-fd --weak-ok --recipient --recipients-file --work-factor --classic-ok --armor --pad --no-pad --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -768,7 +811,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__help)
-            opts="-q -v -h --quiet --verbose --strict --warnings-file --color --no-config --help create verify sign key manifest convert recompress append add rm mv grep list info cat view browse extract compress decompress test worker config help formats levels presets"
+            opts="-q -v -h --quiet --verbose --strict --warnings-file --color --no-config --help create verify sign key rekey manifest convert recompress append add rm mv grep list info cat view browse extract compress decompress test worker config help formats levels presets"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1289,6 +1332,76 @@ _xc() {
                     return 0
                     ;;
                 --memory-limit)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --progress)
+                    COMPREPLY=($(compgen -W "auto always plain never json" -- "${cur}"))
+                    return 0
+                    ;;
+                --warnings-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -W "auto always never" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xc__subcmd__rekey)
+            opts="-r -R -q -v -h --add --remove --fresh-key --header-only --recursive --keep-going --recipient --recipients-file --work-factor --classic-ok --new-password-file --weak-ok --password-file --password-fd --identity --identity-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --remove)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --recipient)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -r)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --recipients-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -R)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --work-factor)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --new-password-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-fd)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity-fd)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

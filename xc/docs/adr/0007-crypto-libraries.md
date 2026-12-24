@@ -49,6 +49,10 @@ both before the error. The specification's 143 vectors pass.
 It is still code of our own in a place that matters, and the outside review (CR1.5) has to cover it.
 Going back means deleting that file and using the crate's `StreamWriter` and `StreamReader`.
 
+The same day, `xc rekey` (PQ6.1) needed a header for a key that exists, which the crate can't write.
+`envelope/rekey.rs` writes the text of the header and its HMAC-SHA-256 with `ring`. The recipients
+still wrap the key, and the crate has to read the new file before it replaces the old one.
+
 ## Consequences
 
 - The post-quantum half of a hybrid key rests on unaudited code. The classical half, X25519, does

@@ -35,6 +35,7 @@ mod pager;
 mod passwd;
 mod progress;
 mod prompt;
+mod rekey;
 mod release;
 mod remote;
 mod rewrite;
@@ -174,6 +175,16 @@ struct ProgressOptions {
     /// Control progress on stderr (default: auto).
     #[arg(long, value_enum, value_name = "MODE")]
     progress: Option<Mode>,
+}
+
+/// A new passphrase for a command that also takes the old one.
+#[derive(Args, Default)]
+struct NewPassphrase {
+    /// Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive.
+    #[arg(long, value_name = "FILE")]
+    new_password_file: Option<PathBuf>,
+    #[command(flatten)]
+    weak: strength::Weak,
 }
 
 #[derive(Args)]
@@ -337,6 +348,22 @@ enum Action {
         #[command(subcommand)]
         command: keys::Command,
     },
+    /// Change who can open an archive that is encrypted with age.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::REKEY_EXAMPLES)]
+    Rekey {
+        #[command(flatten)]
+        options: rekey::Options,
+        #[command(flatten)]
+        to: age_args::To,
+        #[command(flatten)]
+        new: NewPassphrase,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
+        #[command(flatten)]
+        progress: ProgressOptions,
+    },
     /// Generate an archive and member manifest on stdout.
     #[command(after_help = help::SEE_ALSO, after_long_help = help::MANIFEST_EXAMPLES)]
     Manifest {
@@ -374,6 +401,14 @@ enum Action {
         /// Replace an existing output after verification.
         #[arg(long)]
         overwrite: bool,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
+        #[command(flatten)]
+        seal: age_args::Seal,
+        #[command(flatten)]
+        new: NewPassphrase,
         #[command(flatten)]
         limits: Limits,
         #[command(flatten)]
@@ -1269,18 +1304,55 @@ fn run(cli: Cli) -> Result<()> {
             format,
             level,
             overwrite,
+            password,
+            open,
+            seal,
+            new,
             progress,
             ..
         } => {
-            return rewrite::run(
-                input,
-                Some(output),
-                format.map(ArchiveFormat::from),
-                level,
-                overwrite,
-                false,
-                progress.mode(root),
-            );
+            let mut format = format.map(ArchiveFormat::from);
+            let sealing = if let Some(inner) = age_args::inner_name(&output) {
+                let inside = format
+                    .or_else(|| ArchiveFormat::from_path(&inner))
+                    .unwrap_or(ArchiveFormat::Tar(Filter::Zstd));
+                seal.check_format(inside)?;
+                format = Some(inside);
+                let passphrase = passwd::Input::from_file(new.new_password_file);
+                let sources = std::slice::from_ref(&input);
+                Some(seal.sealing(&passphrase, new.weak.weak_ok, &output, sources)?)
+            } else {
+                seal.check_unused("Name the output NAME.tar.zst.age.")?;
+                if new.new_password_file.is_some() || new.weak.weak_ok {
+                    return Err(xc_core::Error::invalid_request(
+                        "--new-password-file and --weak-ok are for an output inside age",
+                    )
+                    .into());
+                }
+                None
+            };
+            let _keys = open.install(&password, &input, true)?;
+            return password.access(&input.clone(), true, || {
+                rewrite::run(
+                    input,
+                    Some(output),
+                    format,
+                    level,
+                    overwrite,
+                    rewrite::How::Convert(sealing.as_ref()),
+                    progress.mode(root),
+                )
+            });
+        }
+        Action::Rekey {
+            options,
+            to,
+            new,
+            password,
+            open,
+            progress,
+        } => {
+            return rekey::run(&options, &to, new, &password, &open, progress.mode(root));
         }
         Action::Recompress {
             input,
@@ -1297,7 +1369,7 @@ fn run(cli: Cli) -> Result<()> {
                 format.map(ArchiveFormat::from),
                 level,
                 overwrite,
-                true,
+                rewrite::How::Recompress,
                 progress.mode(root),
             );
         }

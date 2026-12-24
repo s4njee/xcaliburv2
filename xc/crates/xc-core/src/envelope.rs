@@ -12,10 +12,12 @@
 
 mod padding;
 mod payload;
+mod rekey;
 
 pub(crate) use padding::zeros;
 pub use padding::{can_pad, pad, padded_size};
 pub use payload::Sealer;
+pub use rekey::{Change, Rekeyed, reseal, rewrap};
 
 use crate::browse::Source;
 use crate::error::{Error, ErrorKind, Result};
@@ -383,13 +385,27 @@ fn open_error(error: age::DecryptError, passphrase: bool) -> Error {
 /// Decrypt the age file `input` with this thread's identities, as a stream.
 pub(crate) fn decrypt<R: Read>(input: R) -> Result<Plain<R>> {
     let mut input = ArmoredReader::new(input);
-    let (key, _) = unlock(&mut input)?;
+    let key = unlock(&mut input)?.key();
     Ok(payload::Opener::new(key, input))
 }
 
-/// Read the header with this thread's identities. Returns the key of what follows it, and where
-/// that starts.
-fn unlock(input: &mut impl BufRead) -> Result<(payload::Key, u64)> {
+/// What a header holds for who can open it.
+struct Opened {
+    file_key: FileKey,
+    stanzas: Vec<Stanza>,
+    salt: [u8; payload::SALT],
+    /// Where the chunks start, after the salt.
+    start: u64,
+}
+
+impl Opened {
+    fn key(&self) -> payload::Key {
+        payload::Key::new(&self.file_key, &self.salt)
+    }
+}
+
+/// Read the header with this thread's identities.
+fn unlock(input: &mut impl BufRead) -> Result<Opened> {
     let mut input = Tail {
         input,
         read: 0,
@@ -402,6 +418,7 @@ fn unlock(input: &mut impl BufRead) -> Result<(payload::Key, u64)> {
         .filter(|identities| !identities.is_empty())
         .ok_or_else(|| needs_key(passphrase))?;
     let kept = RefCell::new(None);
+    let look = Look(RefCell::default());
     let keepers: Vec<Keep<'_, dyn age::Identity>> = identities
         .iter()
         .map(|identity| Keep {
@@ -411,10 +428,54 @@ fn unlock(input: &mut impl BufRead) -> Result<(payload::Key, u64)> {
         .collect();
     // This also checks the header against the key.
     decryptor
-        .decrypt(keepers.iter().map(|keeper| keeper as &dyn age::Identity))
+        .decrypt(
+            std::iter::once(&look as &dyn age::Identity)
+                .chain(keepers.iter().map(|keeper| keeper as &dyn age::Identity)),
+        )
         .map_err(|error| open_error(error, passphrase))?;
-    let file_key = kept.take().expect("an identity gave the key");
-    Ok((payload::Key::new(&file_key, &input.tail), input.read))
+    Ok(Opened {
+        file_key: kept.take().expect("an identity gave the key"),
+        stanzas: look.0.take(),
+        salt: input.tail,
+        start: input.read,
+    })
+}
+
+/// An identity that opens nothing and remembers the header's stanzas, which the `age` crate shows
+/// to nothing else.
+struct Look(RefCell<Vec<Stanza>>);
+
+impl age::Identity for Look {
+    fn unwrap_stanza(&self, _: &Stanza) -> Option<Unwrapped> {
+        None
+    }
+
+    fn unwrap_stanzas(&self, stanzas: &[Stanza]) -> Option<Unwrapped> {
+        self.0.replace(
+            stanzas
+                .iter()
+                .map(|stanza| Stanza {
+                    tag: stanza.tag.clone(),
+                    args: stanza.args.clone(),
+                    body: stanza.body.clone(),
+                })
+                .collect(),
+        );
+        None
+    }
+}
+
+/// The key of one file, which opens it whoever it is encrypted to.
+struct FileIdentity(FileKey);
+
+impl age::Identity for FileIdentity {
+    fn unwrap_stanza(&self, _: &Stanza) -> Option<Unwrapped> {
+        Some(Ok(copy_key(&self.0)))
+    }
+}
+
+fn copy_key(key: &FileKey) -> FileKey {
+    FileKey::init_with_mut(|copy| copy.copy_from_slice(key.expose_secret()))
 }
 
 /// Remembers the last bytes that were read, and how many there were.
@@ -463,9 +524,7 @@ struct Keep<'a, T: ?Sized> {
 
 impl<T: ?Sized> Keep<'_, T> {
     fn keep(&self, key: &FileKey) {
-        self.kept.replace(Some(FileKey::init_with_mut(|copy| {
-            copy.copy_from_slice(key.expose_secret());
-        })));
+        self.kept.replace(Some(copy_key(key)));
     }
 }
 
@@ -575,13 +634,17 @@ pub(crate) struct Unlocked {
 
 impl Unlocked {
     pub(crate) fn open(source: Arc<dyn Source>) -> Result<Self> {
+        Ok(Self::open_header(source)?.0)
+    }
+
+    fn open_header(source: Arc<dyn Source>) -> Result<(Self, Opened)> {
         let mut magic = [0; 8];
         let count = source.read_at(&mut magic, 0)?;
         let mut reader = ArmoredReader::new(SourceReader {
             source: Arc::clone(&source),
             at: 0,
         });
-        let (key, start) = unlock(&mut reader)?;
+        let opened = unlock(&mut reader)?;
         let source = if MAGIC.starts_with(&magic[..count]) {
             source
         } else {
@@ -591,7 +654,12 @@ impl Unlocked {
                 len,
             })
         };
-        Ok(Self { source, start, key })
+        let unlocked = Self {
+            source,
+            start: opened.start,
+            key: opened.key(),
+        };
+        Ok((unlocked, opened))
     }
 
     /// The plaintext from its start, as far as the file is whole.
@@ -773,14 +841,21 @@ impl Seal {
 
     /// Encrypt what is written to the returned writer into `output`. Call [`Sealer::finish`] at
     /// the end, or the file is cut short.
-    pub fn wrap<W: Write>(&self, mut output: W) -> Result<Sealer<W>> {
-        let (header, key) = self.header()?;
-        output.write_all(&header)?;
-        Ok(Sealer::new(key, output))
+    pub fn wrap<W: Write>(&self, output: W) -> Result<Sealer<W>> {
+        Ok(self.wrap_known(output)?.0)
     }
 
-    /// A new header, with the salt after it, and the key of what follows.
-    fn header(&self) -> Result<(Vec<u8>, payload::Key)> {
+    /// Like [`wrap`](Self::wrap), and return an identity that opens this one file, to check it with.
+    pub fn wrap_known<W: Write>(&self, mut output: W) -> Result<(Sealer<W>, Identity)> {
+        let (header, file_key) = self.header()?;
+        output.write_all(&header)?;
+        let salt = &header[header.len() - payload::SALT..];
+        let sealer = Sealer::new(payload::Key::new(&file_key, salt), output);
+        Ok((sealer, Box::new(FileIdentity(file_key))))
+    }
+
+    /// A new header, with the salt after it, and the key that it holds.
+    fn header(&self) -> Result<(Vec<u8>, FileKey)> {
         let kept = RefCell::new(None);
         let keep = |inner| Keep { inner, kept: &kept };
         let encryptor = match self {
@@ -807,9 +882,7 @@ impl Seal {
         // The chunks would come next, from a writer that is not used.
         encryptor.wrap_output(&mut header)?;
         let file_key = kept.take().expect("a recipient was given the key");
-        let salt = &header[header.len() - payload::SALT..];
-        let key = payload::Key::new(&file_key, salt);
-        Ok((header, key))
+        Ok((header, file_key))
     }
 }
 
@@ -852,13 +925,17 @@ impl<W: Write> Write for Armor<W> {
     }
 }
 
+fn mixed() -> Error {
+    Error::invalid_request(
+        "post-quantum and classical recipients can't share an archive: whoever breaks the \
+         classical key reads it, so the post-quantum protection would be lost",
+    )
+}
+
 fn seal_error(error: age::EncryptError) -> Error {
     use age::EncryptError as E;
     match error {
-        E::IncompatibleRecipients { .. } => Error::invalid_request(
-            "post-quantum and classical recipients can't share an archive: whoever breaks the \
-             classical key reads it, so the post-quantum protection would be lost",
-        ),
+        E::IncompatibleRecipients { .. } => mixed(),
         E::MissingRecipients => Error::invalid_request("no recipients to encrypt to"),
         E::MixedRecipientAndPassphrase => {
             Error::invalid_request("a passphrase can't share an archive with recipients")

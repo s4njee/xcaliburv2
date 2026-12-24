@@ -48,6 +48,12 @@ pub const KEY_EXAMPLES: &str = examples!(
     "xc key show --sign release > release.xc-sign.pub",
     "xc key trust release release.xc-sign.pub --for 'release-*.tar.zst'",
 );
+pub const REKEY_EXAMPLES: &str = examples!(
+    "xc rekey private.tar.zst.age --add -r new-laptop",
+    "xc rekey private.tar.zst.age -r laptop -r new-laptop",
+    "xc rekey private.tar.zst.age --fresh-key -r laptop",
+    "xc rekey backups/ --recursive --keep-going -r laptop",
+);
 pub const MANIFEST_EXAMPLES: &str = examples!(
     "xc manifest backup.tar.gz --hash blake3,sha256 > backup.tar.gz.manifest",
     "xc manifest backup.tar.zst --export sha256sum > restored.sha256",
@@ -57,6 +63,7 @@ pub const MANIFEST_EXAMPLES: &str = examples!(
 pub const CONVERT_EXAMPLES: &str = examples!(
     "xc convert backup.tar.gz converted.tar.zst",
     "xc convert backup.tar.zst converted.tar.gz",
+    "xc convert backup.zip private.tar.zst.age -r laptop",
 );
 pub const RECOMPRESS_EXAMPLES: &str = examples!(
     "xc recompress backup.tar.gz --format tar.zst -o smaller.tar.zst",
@@ -132,6 +139,7 @@ pub enum Topic {
     Verify,
     Sign,
     Key,
+    Rekey,
     Manifest,
     Convert,
     Recompress,

@@ -8,6 +8,7 @@ Commands:
   verify      Check an archive or restored directory against a manifest
   sign        Sign an archive manifest with Ed25519 and ML-DSA-65
   key         Manage named keys for encryption and signing, and other people's public keys
+  rekey       Change who can open an archive that is encrypted with age
   manifest    Generate an archive and member manifest on stdout
   convert     Convert an archive to another writable format
   recompress  Compress an archive again, keeping the original
@@ -52,6 +53,7 @@ Commands:
   verify      Check an archive or restored directory against a manifest
   sign        Sign an archive manifest with Ed25519 and ML-DSA-65
   key         Manage named keys for encryption and signing, and other people's public keys
+  rekey       Change who can open an archive that is encrypted with age
   manifest    Generate an archive and member manifest on stdout
   convert     Convert an archive to another writable format
   recompress  Compress an archive again, keeping the original
@@ -174,13 +176,13 @@ Options:
       --password-file <FILE>    Read one password from a file. A final newline is optional
       --password-fd <FD>        Read the password from an already-open descriptor
       --weak-ok                 Accept a new passphrase or password that is easy to guess
-  -r, --recipient <RECIPIENT>   Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+  -r, --recipient <RECIPIENT>   Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
   -R, --recipients-file <FILE>  Encrypt to every recipient in FILE, one a line, as age -R reads it
       --work-factor <N>         For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+      --classic-ok              Do not warn that X25519 recipients are open to a future quantum computer
       --armor                   Write the age file as text, for mail and paste. For archives up to 16 MiB
       --pad                     Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false
       --no-pad                  Do not pad the archive
-      --classic-ok              Do not warn that X25519 recipients are open to a future quantum computer
   -T, --threads <N>             Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>     Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --progress <MODE>         Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
@@ -369,13 +371,16 @@ Options:
           Accept a new passphrase or password that is easy to guess
 
   -r, --recipient <RECIPIENT>
-          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
 
   -R, --recipients-file <FILE>
           Encrypt to every recipient in FILE, one a line, as age -R reads it
 
       --work-factor <N>
           For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+
+      --classic-ok
+          Do not warn that X25519 recipients are open to a future quantum computer
 
       --armor
           Write the age file as text, for mail and paste. For archives up to 16 MiB
@@ -385,9 +390,6 @@ Options:
 
       --no-pad
           Do not pad the archive
-
-      --classic-ok
-          Do not warn that X25519 recipients are open to a future quantum computer
 
   -T, --threads <N>
           Use at most N compression and hashing workers (default: one per processor)
@@ -666,6 +668,141 @@ Examples:
 
 See also: man xc.
 
+[xc rekey -h]
+Change who can open an archive that is encrypted with age
+
+Usage: xc rekey [OPTIONS] <ARCHIVE>...
+
+Arguments:
+  <ARCHIVE>...  Archives to change, or directories with --recursive
+
+Options:
+      --add                       Let the recipients given with -r and -R open the archive too, and keep the others
+  -q, --quiet                     Hide progress and routine messages. Errors and warning summaries still print
+      --remove <NAME|FILE>        Take away the key NAME, or the one in FILE. An age header does not say whose it is, so this needs the private key. Without it, give everyone who may stay with -r
+  -v, --verbose...                Print processed entries to stderr. Repeat to explain decisions
+      --fresh-key                 Encrypt the contents again under a new key. This is the default when an archive changes from X25519 to post-quantum recipients
+      --strict                    Fail if the operation encounters any warnings
+      --header-only               Change only the header, which is fast. Someone who knew the contents' key still does
+      --warnings-file <FILE>      Write every warning to a new file
+      --color <WHEN>              Control terminal color (default: auto) [possible values: auto, always, never]
+      --recursive                 Change every archive under a directory whose name ends as .tar.zst.age or .zip.age does
+      --keep-going                Go on with the next archive after a failure
+      --no-config                 Ignore the configuration file. XC_* variables still apply
+  -r, --recipient <RECIPIENT>     Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+  -R, --recipients-file <FILE>    Encrypt to every recipient in FILE, one a line, as age -R reads it
+      --work-factor <N>           For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+      --classic-ok                Do not warn that X25519 recipients are open to a future quantum computer
+      --new-password-file <FILE>  Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive
+      --weak-ok                   Accept a new passphrase or password that is easy to guess
+      --password-file <FILE>      Read one password from a file. A final newline is optional
+      --password-fd <FD>          Read the password from an already-open descriptor
+      --identity <NAME|FILE>      Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>          Read age identities from an already-open descriptor
+      --progress <MODE>           Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                      Print help (see more with '--help')
+
+See also: man xc.
+
+[xc rekey --help]
+Change who can open an archive that is encrypted with age
+
+Usage: xc rekey [OPTIONS] <ARCHIVE>...
+
+Arguments:
+  <ARCHIVE>...
+          Archives to change, or directories with --recursive
+
+Options:
+      --add
+          Let the recipients given with -r and -R open the archive too, and keep the others
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --remove <NAME|FILE>
+          Take away the key NAME, or the one in FILE. An age header does not say whose it is, so this needs the private key. Without it, give everyone who may stay with -r
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --fresh-key
+          Encrypt the contents again under a new key. This is the default when an archive changes from X25519 to post-quantum recipients
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --header-only
+          Change only the header, which is fast. Someone who knew the contents' key still does
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --recursive
+          Change every archive under a directory whose name ends as .tar.zst.age or .zip.age does
+
+      --keep-going
+          Go on with the next archive after a failure
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+  -r, --recipient <RECIPIENT>
+          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+
+  -R, --recipients-file <FILE>
+          Encrypt to every recipient in FILE, one a line, as age -R reads it
+
+      --work-factor <N>
+          For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+
+      --classic-ok
+          Do not warn that X25519 recipients are open to a future quantum computer
+
+      --new-password-file <FILE>
+          Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive
+
+      --weak-ok
+          Accept a new passphrase or password that is easy to guess
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc rekey private.tar.zst.age --add -r new-laptop
+  xc rekey private.tar.zst.age -r laptop -r new-laptop
+  xc rekey private.tar.zst.age --fresh-key -r laptop
+  xc rekey backups/ --recursive --keep-going -r laptop
+
+See also: man xc.
+
 [xc manifest -h]
 Generate an archive and member manifest on stdout
 
@@ -775,22 +912,35 @@ Arguments:
   <OUTPUT>  New archive to write and verify
 
 Options:
-  -f, --format <FORMAT>       Choose a format instead of inferring it from the output suffix [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, zip, 7z, rar]
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --level <LEVEL>         Override the output codec's default level
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --fast                  Compress quickly, for a larger result
-      --strict                Fail if the operation encounters any warnings
-      --balanced              Compress well in reasonable time
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --smallest              Compress as small as is practical, which can take long. See xc help presets
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --overwrite             Replace an existing output after verification
-  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
-      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+  -f, --format <FORMAT>           Choose a format instead of inferring it from the output suffix [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, zip, 7z, rar]
+  -q, --quiet                     Hide progress and routine messages. Errors and warning summaries still print
+      --level <LEVEL>             Override the output codec's default level
+  -v, --verbose...                Print processed entries to stderr. Repeat to explain decisions
+      --fast                      Compress quickly, for a larger result
+      --strict                    Fail if the operation encounters any warnings
+      --balanced                  Compress well in reasonable time
+      --warnings-file <FILE>      Write every warning to a new file
+      --color <WHEN>              Control terminal color (default: auto) [possible values: auto, always, never]
+      --smallest                  Compress as small as is practical, which can take long. See xc help presets
+      --no-config                 Ignore the configuration file. XC_* variables still apply
+      --overwrite                 Replace an existing output after verification
+      --password-file <FILE>      Read one password from a file. A final newline is optional
+      --password-fd <FD>          Read the password from an already-open descriptor
+      --identity <NAME|FILE>      Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>          Read age identities from an already-open descriptor
+  -r, --recipient <RECIPIENT>     Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+  -R, --recipients-file <FILE>    Encrypt to every recipient in FILE, one a line, as age -R reads it
+      --work-factor <N>           For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+      --classic-ok                Do not warn that X25519 recipients are open to a future quantum computer
+      --armor                     Write the age file as text, for mail and paste. For archives up to 16 MiB
+      --pad                       Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false
+      --no-pad                    Do not pad the archive
+      --new-password-file <FILE>  Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive
+      --weak-ok                   Accept a new passphrase or password that is easy to guess
+  -T, --threads <N>               Use at most N compression and hashing workers (default: one per processor)
+      --memory-limit <SIZE>       Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --progress <MODE>           Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                      Print help (see more with '--help')
 
 See also: man xc.
 
@@ -856,6 +1006,45 @@ Options:
       --overwrite
           Replace an existing output after verification
 
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
+  -r, --recipient <RECIPIENT>
+          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+
+  -R, --recipients-file <FILE>
+          Encrypt to every recipient in FILE, one a line, as age -R reads it
+
+      --work-factor <N>
+          For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+
+      --classic-ok
+          Do not warn that X25519 recipients are open to a future quantum computer
+
+      --armor
+          Write the age file as text, for mail and paste. For archives up to 16 MiB
+
+      --pad
+          Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false
+
+      --no-pad
+          Do not pad the archive
+
+      --new-password-file <FILE>
+          Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive
+
+      --weak-ok
+          Accept a new passphrase or password that is easy to guess
+
   -T, --threads <N>
           Use at most N compression and hashing workers (default: one per processor)
 
@@ -878,6 +1067,7 @@ Options:
 Examples:
   xc convert backup.tar.gz converted.tar.zst
   xc convert backup.tar.zst converted.tar.gz
+  xc convert backup.zip private.tar.zst.age -r laptop
 
 See also: man xc.
 
@@ -2724,7 +2914,7 @@ Show help for a command or a topic such as formats, levels, or presets
 Usage: xc help [OPTIONS] [TOPIC]
 
 Arguments:
-  [TOPIC]  Command or topic to explain. Omit to show top-level help [possible values: create, verify, sign, key, manifest, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, help, formats, levels, presets]
+  [TOPIC]  Command or topic to explain. Omit to show top-level help [possible values: create, verify, sign, key, rekey, manifest, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, help, formats, levels, presets]
 
 Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
@@ -2746,7 +2936,7 @@ Arguments:
   [TOPIC]
           Command or topic to explain. Omit to show top-level help
 
-          [possible values: create, verify, sign, key, manifest, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, help, formats, levels, presets]
+          [possible values: create, verify, sign, key, rekey, manifest, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, help, formats, levels, presets]
 
 Options:
   -q, --quiet

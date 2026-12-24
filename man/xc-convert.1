@@ -8,7 +8,7 @@ xc\-convert \- Convert an archive to another writable format
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc convert\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-fast\fR] [\fB\-\-strict\fR] [\fB\-\-balanced\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-smallest\fR] [\fB\-\-no\-config\fR] [\fB\-\-overwrite\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIINPUT\fR> <\fIOUTPUT\fR> 
+\fBxc convert\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-fast\fR] [\fB\-\-strict\fR] [\fB\-\-balanced\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-smallest\fR] [\fB\-\-no\-config\fR] [\fB\-\-overwrite\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-classic\-ok\fR] [\fB\-\-armor\fR] [\fB\-\-pad\fR] [\fB\-\-no\-pad\fR] [\fB\-\-new\-password\-file\fR] [\fB\-\-weak\-ok\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIINPUT\fR> <\fIOUTPUT\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -88,6 +88,45 @@ Ignore the configuration file. XC_* variables still apply
 .TP
 \fB\-\-overwrite\fR
 Replace an existing output after verification
+.TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read one password from a file. A final newline is optional
+.TP
+\fB\-\-password\-fd\fR \fI<FD>\fR
+Read the password from an already\-open descriptor
+.TP
+\fB\-\-identity\fR \fI<NAME|FILE>\fR
+Open an age\-encrypted archive with this key: a name from xc key list, or a file of age identities as age\-keygen writes it. Repeat for more. By default xc tries its own keys
+.TP
+\fB\-\-identity\-fd\fR \fI<FD>\fR
+Read age identities from an already\-open descriptor
+.TP
+\fB\-r\fR, \fB\-\-recipient\fR \fI<RECIPIENT>\fR
+Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1\[u2026] (post\-quantum) or age1\[u2026] (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc\-recipients file, then the setting encrypt.recipients, then a passphrase
+.TP
+\fB\-R\fR, \fB\-\-recipients\-file\fR \fI<FILE>\fR
+Encrypt to every recipient in FILE, one a line, as age \-R reads it
+.TP
+\fB\-\-work\-factor\fR \fI<N>\fR
+For a passphrase, scrypt\*(Aqs work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+.TP
+\fB\-\-classic\-ok\fR
+Do not warn that X25519 recipients are open to a future quantum computer
+.TP
+\fB\-\-armor\fR
+Write the age file as text, for mail and paste. For archives up to 16 MiB
+.TP
+\fB\-\-pad\fR
+Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false
+.TP
+\fB\-\-no\-pad\fR
+Do not pad the archive
+.TP
+\fB\-\-new\-password\-file\fR \fI<FILE>\fR
+Encrypt to the new passphrase in FILE. \-\-password\-file has the one that opens the archive
+.TP
+\fB\-\-weak\-ok\fR
+Accept a new passphrase or password that is easy to guess
 .TP
 \fB\-T\fR, \fB\-\-threads\fR \fI<N>\fR
 Use at most N compression and hashing workers (default: one per processor)

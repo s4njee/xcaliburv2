@@ -37,15 +37,26 @@ pub(crate) fn output_name(input: &Path, old: Format, new: Format) -> PathBuf {
     input.with_file_name(basename)
 }
 
+/// Which command writes the new archive.
+pub(crate) enum How<'a> {
+    /// `convert`, which may put it inside age.
+    Convert(Option<&'a crate::age_args::Sealed>),
+    Recompress,
+}
+
 pub(crate) fn run(
     input: PathBuf,
     output: Option<PathBuf>,
     format: Option<Format>,
     level: Option<u32>,
     overwrite: bool,
-    recompress: bool,
+    how: How<'_>,
     mode: Mode,
 ) -> Result<()> {
+    let (recompress, sealing) = match how {
+        How::Convert(sealing) => (false, sealing),
+        How::Recompress => (true, None),
+    };
     let source_before = fs::metadata(&input)?;
     let index =
         ArchiveIndex::open(&input).map_err(|error| diagnostics::archive_error(&input, error))?;
@@ -63,7 +74,29 @@ pub(crate) fn run(
     let dest = xc_core::canonical_output(&path)?
         .ok_or_else(|| Error::invalid_request("conversion needs a named output"))?;
     protect_input(&input, &dest)?;
-    let mut source_manifest = original_manifest(&input, index.format())?;
+    if sealing.is_none() && crate::age_args::inner_name(&dest).is_some() {
+        return Err(diagnostics::Diagnostic::with_hint(
+            Error::invalid_request("the output would not be encrypted, but its name ends in .age"),
+            "Use xc convert to put an archive inside age.",
+        ));
+    }
+    // A manifest beside an encrypted archive would give its names away.
+    let mut source_manifest = if sealing.is_some() {
+        let beside = crate::backup::manifest_path(&dest);
+        if fs::symlink_metadata(&beside).is_ok() {
+            return Err(Error::new(
+                xc_core::ErrorKind::Conflict,
+                format!(
+                    "{} belongs to another archive",
+                    crate::listing::safe(&beside.to_string_lossy())
+                ),
+            )
+            .into());
+        }
+        None
+    } else {
+        original_manifest(&input, index.format())?
+    };
     let preserve_manifest = source_manifest.is_some();
     let output_targets = Targets::new(&dest, overwrite, preserve_manifest)?;
     let header = match &source_manifest {
@@ -102,6 +135,7 @@ pub(crate) fn run(
         target,
         level,
         header.as_ref().map(manifest::Header::member_options),
+        sealing,
         |writer| {
             let progress = display.progress();
             if let Some((source, destination)) = tar_recode {
@@ -200,11 +234,13 @@ impl StagedRewrite {
         format: Format,
         level: Option<u32>,
         options: Option<manifest::MemberOptions<'_>>,
+        sealing: Option<&crate::age_args::Sealed>,
         encode: impl FnOnce(&mut dyn Write) -> CoreResult<Option<xc_core::codec::ZstdSeekIndex>>,
     ) -> CoreResult<Self> {
         let archive = xc_core::stage_output(dest, Some(source))
             .with_context(|| format!("staging {}", dest.display()))?;
         let mut writer = crate::backup::Hashing::new(archive.reopen()?);
+        let mut opens = None;
         let manifest = if let Some(options) = options {
             options.validate()?;
             let mut digested =
@@ -233,12 +269,19 @@ impl StagedRewrite {
             sidecar.as_file().sync_all()?;
             Some(sidecar)
         } else {
-            encode(&mut writer)?;
+            let mut encode = Some(encode);
+            opens = crate::backup::sealed_write(sealing, format, &mut writer, &mut |output| {
+                encode.take().expect("written once")(output)
+            })?;
             None
         };
         writer.flush()?;
         let sha256 = writer.hex();
-        let count = crate::backup::inspect_build(archive.path(), &sha256)?;
+        let inspect = || crate::backup::inspect_build(archive.path(), &sha256);
+        let count = match opens {
+            Some(identity) => xc_core::envelope::with_identities(vec![identity], inspect),
+            None => inspect(),
+        }?;
         Ok(Self {
             archive,
             manifest,

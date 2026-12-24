@@ -331,7 +331,7 @@ impl<W> Hashing<W> {
     }
 }
 
-fn sha256(input: &mut dyn Read) -> xc_core::Result<String> {
+pub(crate) fn sha256(input: &mut dyn Read) -> xc_core::Result<String> {
     let mut hashing = Hashing::new(io::sink());
     xc_core::copy(input, &mut hashing)?;
     Ok(hashing.hex())
@@ -388,13 +388,10 @@ pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> R
     // PQ1.1: a name ending in .age, or --encrypt age, puts the archive in an age file.
     let inner = crate::age_args::inner_name(&request.archive);
     let sealed = inner.is_some() || matches!(options.encrypt, Some(crate::passwd::Encryption::Age));
-    if !sealed && options.age.given() {
-        return Err(diagnostics::Diagnostic::with_hint(
-            Error::invalid_request(
-                "-r, -R, --armor, --pad, --classic-ok and --work-factor are for age-encrypted archives",
-            ),
-            "Name the archive NAME.tar.zst.age, or add --encrypt age.",
-        ));
+    if !sealed {
+        options
+            .age
+            .check_unused("Name the archive NAME.tar.zst.age, or add --encrypt age.")?;
     }
     if sealed {
         seal_request(&mut request, &mut options, inner.as_deref())?;
@@ -475,28 +472,13 @@ fn seal_request(request: &mut Create, options: &mut Options, inner: Option<&Path
             .or_else(|| crate::config::get().create_format())
             .or(Some(Format::Tar(xc_core::codec::Filter::Zstd)));
     }
-    match request.format {
-        Some(Format::Zip) if options.reproducible => {
-            return Err(Error::invalid_request(
-                "--reproducible is not available for a ZIP inside age",
-            )
-            .into());
-        }
-        Some(Format::Tar(_) | Format::Zip) => {}
-        // Both writers go back to change what they wrote, so they keep the archive in a file.
-        _ => {
-            return Err(diagnostics::Diagnostic::with_hint(
-                Error::invalid_request("xc can put a tar or a ZIP inside age, but no 7z or RAR"),
-                "Making one would leave a copy on the disk that is not encrypted. Name it NAME.tar.zst.age.",
-            ));
-        }
+    let format = request.format.expect("the format was settled");
+    if format == Format::Zip && options.reproducible {
+        return Err(
+            Error::invalid_request("--reproducible is not available for a ZIP inside age").into(),
+        );
     }
-    if options.age.pad && !request.format.is_some_and(xc_core::envelope::can_pad) {
-        return Err(Error::invalid_request(
-            "--pad is for tar, tar.zst, tar.gz and tar.xz archives inside age",
-        )
-        .into());
-    }
+    options.age.check_format(format)?;
     if !options.dry_run {
         options.sealing = Some(options.age.sealing(
             &options.password,
@@ -508,26 +490,28 @@ fn seal_request(request: &mut Create, options: &mut Options, inner: Option<&Path
     Ok(())
 }
 
-/// Write the archive through `encode` into `output`, inside age when `sealing` says so.
-fn sealed_write(
+/// Write the archive through `encode` into `output`, inside age when `sealing` says so. Then the
+/// result opens the archive, to check it.
+pub(crate) fn sealed_write(
     sealing: Option<&crate::age_args::Sealed>,
     format: Format,
     output: &mut dyn Write,
     encode: &mut Encode<'_>,
-) -> xc_core::Result<()> {
+) -> xc_core::Result<Option<xc_core::envelope::Identity>> {
     let Some(seal) = sealing else {
-        return encode(output).map(|_| ());
+        return encode(output).map(|_| None);
     };
     if seal.armor {
-        let mut sealed = seal.to.wrap(xc_core::envelope::armor(output)?)?;
+        let (mut sealed, identity) = seal.to.wrap_known(xc_core::envelope::armor(output)?)?;
         padded_write(seal.pad, format, &mut sealed, encode)?;
         sealed.finish()?.finish()?;
+        Ok(Some(identity))
     } else {
-        let mut sealed = seal.to.wrap(output)?;
+        let (mut sealed, identity) = seal.to.wrap_known(output)?;
         padded_write(seal.pad, format, &mut sealed, encode)?;
         sealed.finish()?;
+        Ok(Some(identity))
     }
-    Ok(())
 }
 
 /// Writes an archive, and returns the index of a seekable tar.zst.

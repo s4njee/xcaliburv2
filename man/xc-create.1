@@ -8,7 +8,7 @@ xc\-create \- Create an archive from one or more files or directories
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-fast\fR] [\fB\-\-strict\fR] [\fB\-\-balanced\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-smallest\fR] [\fB\-\-no\-config\fR] [\fB\-\-overwrite\fR] [\fB\-\-frame\-size\fR] [\fB\-\-no\-seekable\fR] [\fB\-\-dry\-run\fR] [\fB\-\-verify\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-manifest\fR] [\fB\-\-no\-manifest\fR] [\fB\-\-sign\fR] [\fB\-\-sign\-also\fR] [\fB\-\-hash\fR] [\fB\-\-outboard\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-\-as\fR] [\fB\-\-absolute\-names\fR] [\fB\-\-prefix\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-exclude\-vcs\fR] [\fB\-\-gitignore\fR] [\fB\-\-no\-xcignore\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-weak\-ok\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-armor\fR] [\fB\-\-pad\fR] [\fB\-\-no\-pad\fR] [\fB\-\-classic\-ok\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
+\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-fast\fR] [\fB\-\-strict\fR] [\fB\-\-balanced\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-smallest\fR] [\fB\-\-no\-config\fR] [\fB\-\-overwrite\fR] [\fB\-\-frame\-size\fR] [\fB\-\-no\-seekable\fR] [\fB\-\-dry\-run\fR] [\fB\-\-verify\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-manifest\fR] [\fB\-\-no\-manifest\fR] [\fB\-\-sign\fR] [\fB\-\-sign\-also\fR] [\fB\-\-hash\fR] [\fB\-\-outboard\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-\-as\fR] [\fB\-\-absolute\-names\fR] [\fB\-\-prefix\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-exclude\-vcs\fR] [\fB\-\-gitignore\fR] [\fB\-\-no\-xcignore\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-weak\-ok\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-classic\-ok\fR] [\fB\-\-armor\fR] [\fB\-\-pad\fR] [\fB\-\-no\-pad\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -243,13 +243,16 @@ Read the password from an already\-open descriptor
 Accept a new passphrase or password that is easy to guess
 .TP
 \fB\-r\fR, \fB\-\-recipient\fR \fI<RECIPIENT>\fR
-Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1\[u2026] (post\-quantum) or age1\[u2026] (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or \-\-encrypt age. The default is the nearest .xc\-recipients file, then the setting encrypt.recipients, then a passphrase
+Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1\[u2026] (post\-quantum) or age1\[u2026] (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc\-recipients file, then the setting encrypt.recipients, then a passphrase
 .TP
 \fB\-R\fR, \fB\-\-recipients\-file\fR \fI<FILE>\fR
 Encrypt to every recipient in FILE, one a line, as age \-R reads it
 .TP
 \fB\-\-work\-factor\fR \fI<N>\fR
 For a passphrase, scrypt\*(Aqs work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+.TP
+\fB\-\-classic\-ok\fR
+Do not warn that X25519 recipients are open to a future quantum computer
 .TP
 \fB\-\-armor\fR
 Write the age file as text, for mail and paste. For archives up to 16 MiB
@@ -259,9 +262,6 @@ Pad the archive to one of a few sizes, so that the size of the file says little 
 .TP
 \fB\-\-no\-pad\fR
 Do not pad the archive
-.TP
-\fB\-\-classic\-ok\fR
-Do not warn that X25519 recipients are open to a future quantum computer
 .TP
 \fB\-T\fR, \fB\-\-threads\fR \fI<N>\fR
 Use at most N compression and hashing workers (default: one per processor)

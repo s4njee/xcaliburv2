@@ -300,6 +300,7 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
         header
             .as_ref()
             .map(xc_core::manifest::Header::member_options),
+        None,
         |writer| {
             archive::encode_members_with_index(
                 target,

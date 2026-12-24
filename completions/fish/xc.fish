@@ -44,6 +44,7 @@ complete -c xc -n "__fish_xc_needs_command" -f -a "c" -d 'Create an archive from
 complete -c xc -n "__fish_xc_needs_command" -f -a "verify" -d 'Check an archive or restored directory against a manifest'
 complete -c xc -n "__fish_xc_needs_command" -f -a "sign" -d 'Sign an archive manifest with Ed25519 and ML-DSA-65'
 complete -c xc -n "__fish_xc_needs_command" -f -a "key" -d 'Manage named keys for encryption and signing, and other people\'s public keys'
+complete -c xc -n "__fish_xc_needs_command" -f -a "rekey" -d 'Change who can open an archive that is encrypted with age'
 complete -c xc -n "__fish_xc_needs_command" -f -a "manifest" -d 'Generate an archive and member manifest on stdout'
 complete -c xc -n "__fish_xc_needs_command" -f -a "convert" -d 'Convert an archive to another writable format'
 complete -c xc -n "__fish_xc_needs_command" -f -a "recompress" -d 'Compress an archive again, keeping the original'
@@ -100,7 +101,7 @@ zipcrypto\t''
 age\t'The whole archive inside an age file, as a name ending in .age chooses'"
 complete -c xc -n "__fish_xc_using_subcommand create" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l password-fd -d 'Read the password from an already-open descriptor' -r
-complete -c xc -n "__fish_xc_using_subcommand create" -s r -l recipient -d 'Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -s r -l recipient -d 'Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -s R -l recipients-file -d 'Encrypt to every recipient in FILE, one a line, as age -R reads it' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l work-factor -d 'For a passphrase, scrypt\'s work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
@@ -135,10 +136,10 @@ complete -c xc -n "__fish_xc_using_subcommand create" -l gitignore -d 'Leave out
 complete -c xc -n "__fish_xc_using_subcommand create" -l no-xcignore -d 'Do not read .xcignore files'
 complete -c xc -n "__fish_xc_using_subcommand create" -l git -d 'Archive tracked working-tree files, ignoring untracked files'
 complete -c xc -n "__fish_xc_using_subcommand create" -l weak-ok -d 'Accept a new passphrase or password that is easy to guess'
+complete -c xc -n "__fish_xc_using_subcommand create" -l classic-ok -d 'Do not warn that X25519 recipients are open to a future quantum computer'
 complete -c xc -n "__fish_xc_using_subcommand create" -l armor -d 'Write the age file as text, for mail and paste. For archives up to 16 MiB'
 complete -c xc -n "__fish_xc_using_subcommand create" -l pad -d 'Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false'
 complete -c xc -n "__fish_xc_using_subcommand create" -l no-pad -d 'Do not pad the archive'
-complete -c xc -n "__fish_xc_using_subcommand create" -l classic-ok -d 'Do not warn that X25519 recipients are open to a future quantum computer'
 complete -c xc -n "__fish_xc_using_subcommand create" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand create" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand create" -l strict -d 'Fail if the operation encounters any warnings'
@@ -175,7 +176,7 @@ zipcrypto\t''
 age\t'The whole archive inside an age file, as a name ending in .age chooses'"
 complete -c xc -n "__fish_xc_using_subcommand c" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l password-fd -d 'Read the password from an already-open descriptor' -r
-complete -c xc -n "__fish_xc_using_subcommand c" -s r -l recipient -d 'Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -s r -l recipient -d 'Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -s R -l recipients-file -d 'Encrypt to every recipient in FILE, one a line, as age -R reads it' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l work-factor -d 'For a passphrase, scrypt\'s work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
@@ -210,10 +211,10 @@ complete -c xc -n "__fish_xc_using_subcommand c" -l gitignore -d 'Leave out what
 complete -c xc -n "__fish_xc_using_subcommand c" -l no-xcignore -d 'Do not read .xcignore files'
 complete -c xc -n "__fish_xc_using_subcommand c" -l git -d 'Archive tracked working-tree files, ignoring untracked files'
 complete -c xc -n "__fish_xc_using_subcommand c" -l weak-ok -d 'Accept a new passphrase or password that is easy to guess'
+complete -c xc -n "__fish_xc_using_subcommand c" -l classic-ok -d 'Do not warn that X25519 recipients are open to a future quantum computer'
 complete -c xc -n "__fish_xc_using_subcommand c" -l armor -d 'Write the age file as text, for mail and paste. For archives up to 16 MiB'
 complete -c xc -n "__fish_xc_using_subcommand c" -l pad -d 'Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false'
 complete -c xc -n "__fish_xc_using_subcommand c" -l no-pad -d 'Do not pad the archive'
-complete -c xc -n "__fish_xc_using_subcommand c" -l classic-ok -d 'Do not warn that X25519 recipients are open to a future quantum computer'
 complete -c xc -n "__fish_xc_using_subcommand c" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand c" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand c" -l strict -d 'Fail if the operation encounters any warnings'
@@ -389,6 +390,36 @@ complete -c xc -n "__fish_xc_using_subcommand key; and __fish_seen_subcommand_fr
 complete -c xc -n "__fish_xc_using_subcommand key; and __fish_seen_subcommand_from import" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand key; and __fish_seen_subcommand_from import" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand key; and __fish_seen_subcommand_from import" -s h -l help -d 'Print help'
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l remove -d 'Take away the key NAME, or the one in FILE. An age header does not say whose it is, so this needs the private key. Without it, give everyone who may stay with -r' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rekey" -s r -l recipient -d 'Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase' -r
+complete -c xc -n "__fish_xc_using_subcommand rekey" -s R -l recipients-file -d 'Encrypt to every recipient in FILE, one a line, as age -R reads it' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l work-factor -d 'For a passphrase, scrypt\'s work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine' -r
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l new-password-file -d 'Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l add -d 'Let the recipients given with -r and -R open the archive too, and keep the others'
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l fresh-key -d 'Encrypt the contents again under a new key. This is the default when an archive changes from X25519 to post-quantum recipients'
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l header-only -d 'Change only the header, which is fast. Someone who knew the contents\' key still does'
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l recursive -d 'Change every archive under a directory whose name ends as .tar.zst.age or .zip.age does'
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l keep-going -d 'Go on with the next archive after a failure'
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l classic-ok -d 'Do not warn that X25519 recipients are open to a future quantum computer'
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l weak-ok -d 'Accept a new passphrase or password that is easy to guess'
+complete -c xc -n "__fish_xc_using_subcommand rekey" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand rekey" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand rekey" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand rekey" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand manifest" -l export -d 'Export a verification file for a restored directory' -r -f -a "b3sum\t''
 sha256sum\t''
 mtree\t''"
@@ -424,6 +455,14 @@ zip\t''
 7z\t''
 rar\t''"
 complete -c xc -n "__fish_xc_using_subcommand convert" -l level -d 'Override the output codec\'s default level' -r
+complete -c xc -n "__fish_xc_using_subcommand convert" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand convert" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand convert" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
+complete -c xc -n "__fish_xc_using_subcommand convert" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand convert" -s r -l recipient -d 'Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase' -r
+complete -c xc -n "__fish_xc_using_subcommand convert" -s R -l recipients-file -d 'Encrypt to every recipient in FILE, one a line, as age -R reads it' -r -F
+complete -c xc -n "__fish_xc_using_subcommand convert" -l work-factor -d 'For a passphrase, scrypt\'s work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine' -r
+complete -c xc -n "__fish_xc_using_subcommand convert" -l new-password-file -d 'Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive' -r -F
 complete -c xc -n "__fish_xc_using_subcommand convert" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand convert" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
 complete -c xc -n "__fish_xc_using_subcommand convert" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -439,6 +478,11 @@ complete -c xc -n "__fish_xc_using_subcommand convert" -l fast -d 'Compress quic
 complete -c xc -n "__fish_xc_using_subcommand convert" -l balanced -d 'Compress well in reasonable time'
 complete -c xc -n "__fish_xc_using_subcommand convert" -l smallest -d 'Compress as small as is practical, which can take long. See xc help presets'
 complete -c xc -n "__fish_xc_using_subcommand convert" -l overwrite -d 'Replace an existing output after verification'
+complete -c xc -n "__fish_xc_using_subcommand convert" -l classic-ok -d 'Do not warn that X25519 recipients are open to a future quantum computer'
+complete -c xc -n "__fish_xc_using_subcommand convert" -l armor -d 'Write the age file as text, for mail and paste. For archives up to 16 MiB'
+complete -c xc -n "__fish_xc_using_subcommand convert" -l pad -d 'Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false'
+complete -c xc -n "__fish_xc_using_subcommand convert" -l no-pad -d 'Do not pad the archive'
+complete -c xc -n "__fish_xc_using_subcommand convert" -l weak-ok -d 'Accept a new passphrase or password that is easy to guess'
 complete -c xc -n "__fish_xc_using_subcommand convert" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand convert" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand convert" -l strict -d 'Fail if the operation encounters any warnings'

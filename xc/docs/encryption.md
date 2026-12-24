@@ -102,6 +102,39 @@ xc says which keys it took from the first two. A passphrase given with `--passwo
   the post-quantum key would protect nothing.
 - **SSH keys and age plugins aren't accepted yet** (PQ3.7).
 
+### Changing who can open an archive
+
+`xc rekey` replaces the archive in place, once the new one is complete and has been checked. It
+needs a key, or the passphrase, that opens the archive now.
+
+```sh
+xc rekey a.tar.zst.age -r laptop -r anna          # these two, and nobody else
+xc rekey a.tar.zst.age --add -r anna              # everyone who can now, and anna
+xc rekey a.tar.zst.age --remove old-laptop        # everyone who can now, but not old-laptop
+xc rekey backups/ --recursive --keep-going -r laptop
+```
+
+- **Header only.** The contents stay as they are, under the same key, so it is fast: 0.1 s for 2 GB.
+  When the header gets longer, macOS has to copy the file, and so does Linux where the file system
+  can't share blocks.
+- **`--fresh-key`** encrypts the contents again under a new key. It is the default when an archive
+  goes from X25519 to post-quantum recipients: whoever breaks the old header has the old key.
+  `--header-only` changes just the header there too. The output says which of the two was done.
+- **`--remove`** needs the private key of whoever goes. An age header does not say whose it is, so
+  nothing else shows which part belongs to them. Without that key, list everyone who stays.
+- **Passphrases.** `--password-file` has the old one, and `--new-password-file` the new one. Without
+  recipients and without that file, xc asks.
+- **Folders.** `--recursive` changes files named like archives, such as `NAME.tar.zst.age`, and
+  leaves other age files alone.
+- A `.sha256` file beside the archive is updated.
+
+No rekey reaches a copy that somebody already has: the old keys still open it.
+
+`xc convert secret.zip secret.tar.zst.age -r laptop` moves an archive with a password into age. It
+reads the ZIP or 7z and writes ciphertext, with no plaintext on the disk. The other way, `xc convert
+a.tar.zst.age a.zip` writes an archive that is not encrypted. The original stays, so delete it when
+the new one has been tried.
+
 ### Passphrases
 
 Without recipients, xc encrypts with a passphrase:
@@ -209,7 +242,7 @@ Use age for anything private. Use ZIP only when the recipient can't install anyt
 | --- | --- | --- | --- |
 | age file format | age v1 | [age-encryption.org/v1](https://age-encryption.org/v1) | `age` 0.13.0, pinned |
 | Payload | ChaCha20-Poly1305, STREAM, 64 KiB chunks | RFC 8439 | `ring`; tests compare it with `age` |
-| Header MAC and key derivation | HMAC-SHA-256, HKDF-SHA-256 | RFC 2104, RFC 5869 | RustCrypto, through `age` |
+| Header MAC and key derivation | HMAC-SHA-256, HKDF-SHA-256 | RFC 2104, RFC 5869 | RustCrypto, through `age`; `ring` for the MAC in `xc rekey` |
 | Post-quantum recipient | HPKE with hybrid ML-KEM-768 + X25519 | FIPS 203, RFC 7748, RFC 9180 | RustCrypto `ml-kem` and `x25519-dalek`, through `age` |
 | X25519 recipient | X25519 | RFC 7748 | `x25519-dalek`, through `age` |
 | Passphrase | scrypt, r = 8, p = 1 | RFC 7914 | `scrypt`, through `age` |

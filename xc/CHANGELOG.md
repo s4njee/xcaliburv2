@@ -54,6 +54,10 @@ Encryption, still a preview (see [docs/encryption.md](docs/encryption.md)):
 - An archive inside age is padded to one of a few sizes, 9% larger on average and 19% at most, so that
   the size of the file says little about what is inside. `--no-pad` or `encrypt.pad = false` turns
   that off ([details](docs/encryption.md#size-pq52)).
+- `xc rekey` changes who can open an archive, or every archive in a folder, without encrypting it
+  again, or under a new key with `--fresh-key`
+  ([details](docs/encryption.md#changing-who-can-open-an-archive)).
+- `xc convert` reads encrypted archives and writes into age, such as a password ZIP to `.tar.zst.age`.
 - `NAME.zip.age` makes a ZIP inside age. Any archive that xc reads can also be extracted and tested
   from inside age; before, only tars could.
 - Passwords are locked out of swap where the system allows it, and xc leaves no core file once it
