@@ -602,7 +602,7 @@ fn send_part(
     } else {
         entries
             .into_iter()
-            .filter(|entry| !filters.excluded(&scan::join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR))
+            .filter(|entry| !filters.hides(&scan::join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR))
             .collect()
     };
     for entry in &mut entries {

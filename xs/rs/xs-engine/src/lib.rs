@@ -2691,6 +2691,11 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     if cli.verbose > 0 {
         let line: &[u8] = if push { b"sending incremental file list\n" } else { b"receiving incremental file list\n" };
         progress::ui_write(false, line);
+        if cli.verbose > 1 {
+            let delta = features & feature::DELTA != 0;
+            let line = if delta { "delta-transmission enabled\n" } else { "delta-transmission disabled for local transfer or --whole-file\n" };
+            progress::ui_write(false, line.as_bytes());
+        }
     }
     let mut events = output::Output::new(&cli.options, cli.verbose);
     if !push {
@@ -3278,6 +3283,46 @@ const DOWNLOAD_OPTIONS: &[x_docs::Opt] = &[
 #[cfg(test)]
 mod docs_tests {
     use super::{DOWNLOAD_OPTIONS, HELP, OPTIONS};
+
+    /// docs/features.md says what works: the parser takes those options, and refuses those the
+    /// document's last section names (XS-N2).
+    #[test]
+    fn the_feature_list_follows_the_parser() {
+        let text = include_str!("../../../docs/features.md");
+        let (works, refused) = text.split_once("## 17. Not supported").unwrap();
+        let options = |cell: &str| -> Vec<String> {
+            let quoted = cell.split('`').skip(1).step_by(2).map(str::to_string);
+            quoted.filter(|word| word.starts_with('-')).collect()
+        };
+        let known = |word: &str| {
+            let parse = |args: &[&str]| crate::cli::parse(args.iter().map(Into::into).collect());
+            let bare = word.split(['=', '[', ' ']).next().unwrap();
+            let tries: [&[&str]; 3] = [&[bare, "src/", "dst/"], &[bare, "1", "src/", "dst/"], &[word, "src/", "dst/"]];
+            // Left out on this platform is not unknown.
+            tries.iter().any(|args| match parse(args) {
+                Err(error) => !error.contains("unknown option") && !error.contains("is not supported by"),
+                Ok(_) => true,
+            })
+        };
+        let mut seen = 0;
+        for row in works.lines().filter(|line| line.starts_with("| ")) {
+            let cells: Vec<&str> = row.split(" | ").collect();
+            let works = cells.get(2).is_some_and(|status| status.starts_with("Available") || status.starts_with("Partial"));
+            // Options of the suite's other commands are not xs's.
+            if !works || cells[1].contains("`xs backup") || cells[1].contains("`xs-helper") {
+                continue;
+            }
+            for option in options(cells[1]) {
+                assert!(known(&option), "{option} does not work: {row}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 80, "only {seen} options found");
+        let (table, _) = refused.split_once("Accepted and without effect").unwrap();
+        for option in table.lines().filter(|line| line.starts_with("| `")).flat_map(|row| options(row.split(" | ").next().unwrap())) {
+            assert!(!known(&option), "{option} is said not to be supported");
+        }
+    }
 
     /// The man page and completions follow [`OPTIONS`], and the parser and `--help` agree with it.
     #[test]

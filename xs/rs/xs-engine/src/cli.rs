@@ -272,6 +272,7 @@ impl Cli {
                     };
                     self.options.delete_before = name == "delete-before";
                     self.options.delete_after = name == "delete-after";
+                    self.options.deletions_last = matches!(name, "delete-after" | "delete-delay");
                 }
             }
             "open-noatime" => self.options.open_noatime = on,
@@ -1707,6 +1708,8 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     }
     let itemized = cli.options.itemize_level > 0 || has_escape(&cli.options.out_format, b'i');
     cli.options.announce_created = cli.verbose_given > 0 || itemized;
+    cli.options.name_unchanged = cli.verbose > 1;
+    cli.options.filters.say = cli.verbose > 1 && !cli.server;
     cli.options.configure_output();
     // UX-U30, where no option says what becomes of a file whose copy stops, or how it is
     // written. rsync keeps nothing it was not asked to.

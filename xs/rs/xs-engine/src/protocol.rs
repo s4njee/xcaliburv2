@@ -618,6 +618,8 @@ pub struct Options {
     pub out_format_set: bool,
     pub output_attrs: bool,
     pub output_unchanged: bool,
+    /// `-vv`: files left as they are get a line too.
+    pub name_unchanged: bool,
     pub mkpath: bool,
     pub prune_empty: bool,
     pub delete_before: bool,
@@ -680,6 +682,8 @@ pub struct Options {
     /// `--delete` and its timings: remove what the source does not have.
     pub del: bool,
     pub delete_after: bool,
+    /// `--delete-delay` or `-after`: rsync lists deletions after the files, else before them.
+    pub deletions_last: bool,
     pub delete_excluded: bool,
     /// `--force`: a directory in the way of a non-directory may be removed with its contents.
     pub force: bool,
@@ -815,6 +819,7 @@ impl Default for Options {
             out_format_set: false,
             output_attrs: false,
             output_unchanged: false,
+            name_unchanged: false,
             mkpath: false,
             prune_empty: false,
             delete_before: false,
@@ -853,6 +858,7 @@ impl Default for Options {
             one_fs: 0,
             del: false,
             delete_after: false,
+            deletions_last: false,
             delete_excluded: false,
             force: false,
             max_delete: -1,
@@ -987,12 +993,12 @@ impl Options {
         self.itemize_level > 0 || verbose > 0 || self.out_format_set
     }
 
-    /// `output_configure`: `-i` and a format with `%i` need attributes, `-ii` unchanged rows.
+    /// `output_configure`: `-i` and a format with `%i` need attributes, `-ii` and `-vv` unchanged rows.
     pub fn configure_output(&mut self) {
         self.output_attrs = self.itemize_level > 0
             || self.out_format.contains(&b'i')
             || self.log_format.as_ref().is_some_and(|format| format.contains(&b'i'));
-        self.output_unchanged = self.itemize_level > 1;
+        self.output_unchanged = self.itemize_level > 1 || self.name_unchanged;
     }
 }
 

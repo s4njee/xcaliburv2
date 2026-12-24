@@ -1074,6 +1074,26 @@ fn makes_parents(opts: &Options) -> bool {
     if opts.am_server { opts.extended & xs_wire::consts::extended::MAKE_PARENTS != 0 } else { opts.make_parents }
 }
 
+/// rsync's line for `--mkpath`, where folders are missing up to and including `folder`.
+fn announce_path(r: &Receiving, folder: &Path) -> bool {
+    if !(r.opts.mkpath && r.opts.announce_created) {
+        return false;
+    }
+    let count = folder.ancestors().take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists()).count();
+    if count > 0 {
+        let word = if count == 1 { "directory" } else { "directories" };
+        r.notice(format!("created {count} {word} for {}", shown(folder)));
+    }
+    count > 0
+}
+
+/// A folder as it was given, without the slashes at its end, as rsync names it.
+fn shown(folder: &Path) -> String {
+    let name = folder.as_os_str().as_bytes();
+    let end = name.iter().rposition(|&byte| byte != b'/').map_or(1.min(name.len()), |last| last + 1);
+    String::from_utf8_lossy(&name[..end]).into_owned()
+}
+
 /// Make `dir` and what leads to it, and unless `--mkpath` asked for that, say where it began:
 /// a mistyped path is then seen, and is easy to remove.
 fn make_parents(r: &Receiving, dir: &Path) -> io::Result<()> {
@@ -1140,6 +1160,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 return bad("protocol error: bad single-file destination");
             }
             if opts.mkpath || makes_parents(opts) {
+                announce_path(r, parent);
                 make_parents(r, parent).map_err(|error| write_error(parent, error))?;
             } else {
                 let found = fs::metadata(parent).and_then(|entry| {
@@ -1160,6 +1181,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 }
                 false
             } else {
+                let announced = announce_path(r, dest_arg);
                 if opts.mkpath || makes_parents(opts) {
                     let parent = dest_arg.parent().filter(|parent| !parent.as_os_str().is_empty());
                     parent.map_or(Ok(()), |parent| make_parents(r, parent)).map_err(|error| write_error(dest_arg, error))?;
@@ -1173,11 +1195,9 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     }
                 }
                 r.created_dirs.fetch_add(1, Ordering::Relaxed);
-                if opts.announce_created {
-                    // As rsync: the destination as given, without trailing slashes.
-                    let shown = dest_arg.as_os_str().as_bytes();
-                    let end = shown.iter().rposition(|&byte| byte != b'/').map_or(1.min(shown.len()), |last| last + 1);
-                    r.notice(format!("created directory {}", String::from_utf8_lossy(&shown[..end])));
+                // rsync says it twice in a dry run.
+                if opts.announce_created && (!announced || opts.dry_run) {
+                    r.notice(format!("created directory {}", shown(dest_arg)));
                 }
                 true
             };

@@ -370,7 +370,7 @@ impl DirRuns {
             DirRuns::Listed(entries) => entries.by_ref().take(count).collect(),
         };
         follow_links(&mut entries, rel, opts);
-        entries.retain(|entry| !filters.excluded(&join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR));
+        entries.retain(|entry| !filters.hides(&join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR));
         entries
     }
 }
@@ -669,7 +669,7 @@ pub fn scan_dir_filtered(path: &Path, opts: &Options, filters: &FilterList, rel:
     follow_links(&mut entries, rel, opts);
     entries.retain(|entry| {
         let child_rel = join_rel(rel, &entry.meta.name);
-        !filters.excluded(&child_rel, entry.meta.kind == T_DIR)
+        !filters.hides(&child_rel, entry.meta.kind == T_DIR)
     });
     Ok(entries)
 }
@@ -752,7 +752,7 @@ pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &O
         if kind == T_DIR && !opts.recursive && !opts.dir_requested {
             continue;
         }
-        if !path.logical.is_empty() && filters.excluded(&path.logical, kind == T_DIR) {
+        if !path.logical.is_empty() && filters.hides(&path.logical, kind == T_DIR) {
             continue;
         }
         let mut logical = Vec::new();
@@ -831,7 +831,7 @@ pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &O
             }
         }
         let context = if names.is_some() { FilterList::default() } else { filters.in_directory(&path.physical, b"", false) };
-        if context.excluded(&entry.meta.name, entry.meta.kind == T_DIR) {
+        if context.hides(&entry.meta.name, entry.meta.kind == T_DIR) {
             continue;
         }
         insert_entry(&mut selection, &logical, entry);

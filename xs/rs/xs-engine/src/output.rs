@@ -136,8 +136,86 @@ pub struct Output {
     destination: Option<PathBuf>,
     chmod_rules: Vec<crate::perms::PermissionRule>,
     ordered: bool,
-    lines: Vec<(Vec<u8>, Vec<u8>)>,
-    log_lines: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Items left as they are read `NAME is uptodate` (`-vv` without `-i`).
+    uptodate: bool,
+    log_unchanged: bool,
+    deletions_last: bool,
+    lines: Vec<Line>,
+    log_lines: Vec<Line>,
+}
+
+/// A line kept until the end, to be printed in rsync's order.
+struct Line {
+    path: Vec<u8>,
+    is_dir: bool,
+    deletion: bool,
+    text: Vec<u8>,
+}
+
+/// rsync's order of two names in a transfer: a directory, then its files, then the
+/// directories in it with what they hold.
+fn name_order(left: (&[u8], bool), right: (&[u8], bool)) -> std::cmp::Ordering {
+    fn parts<'a>((path, is_dir): (&'a [u8], bool)) -> impl Iterator<Item = (bool, &'a [u8])> {
+        let path = if path == b"." { &b""[..] } else { path };
+        let last = path.iter().filter(|&&byte| byte == b'/').count();
+        path.split(|&byte| byte == b'/').enumerate().map(move |(at, name)| (at < last || is_dir, name)).filter(|(_, name)| !name.is_empty())
+    }
+    let (mut left, mut right) = (parts(left), parts(right));
+    loop {
+        let ((is_dir, name), (other_dir, other)) = match (left.next(), right.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, _) => return std::cmp::Ordering::Less,
+            (_, None) => return std::cmp::Ordering::Greater,
+            (Some(left), Some(right)) => (left, right),
+        };
+        // Directories compare with a slash at the end, so `a.b/` comes before `a/`.
+        let slash = |is_dir: bool| is_dir.then_some(&b'/');
+        let order = is_dir.cmp(&other_dir).then_with(|| name.iter().chain(slash(is_dir)).cmp(other.iter().chain(slash(other_dir))));
+        if order.is_ne() {
+            return order;
+        }
+    }
+}
+
+/// Put lines in the order rsync prints them: each directory's deletions together, last name
+/// first and contents before their directory, all before the items or all after them.
+fn rsync_order(lines: &mut Vec<Line>, deletions_last: bool) {
+    let (gone, mut items): (Vec<Line>, Vec<Line>) = lines.drain(..).partition(|line| line.deletion);
+    items.sort_by(|a, b| name_order((&a.path, a.is_dir), (&b.path, b.is_dir)).then_with(|| a.text.cmp(&b.text)));
+    let folders: std::collections::HashSet<Vec<u8>> = gone.iter().filter(|line| line.is_dir).map(|line| line.path.clone()).collect();
+    // How much of a path names the directory that stays: up to the first part that went.
+    let stays = |path: &[u8]| {
+        let ends = path.iter().enumerate().filter(|(_, &byte)| byte == b'/').map(|(at, _)| at);
+        let whole = path.iter().rposition(|&byte| byte == b'/').unwrap_or(0);
+        ends.into_iter().find(|&end| folders.contains(&path[..end])).map_or(whole, |end| {
+            path[..end].iter().rposition(|&byte| byte == b'/').unwrap_or(0)
+        })
+    };
+    let mut gone: Vec<(usize, Line)> = gone.into_iter().map(|line| (stays(&line.path), line)).collect();
+    gone.sort_by(|(from, a), (other, b)| {
+        let folders = name_order((&a.path[..*from], true), (&b.path[..*other], true));
+        folders.then_with(|| name_order((&b.path, b.is_dir), (&a.path, a.is_dir)))
+    });
+    let mut gone: Vec<Line> = gone.into_iter().map(|(_, line)| line).collect();
+    if deletions_last {
+        items.append(&mut gone);
+        *lines = items;
+    } else {
+        gone.append(&mut items);
+        *lines = gone;
+    }
+}
+
+impl Line {
+    fn of(event: &OutputEvent, text: Vec<u8>) -> Self {
+        let deletion = event.code.starts_with(b"*deleting");
+        Self { path: event.path.clone(), is_dir: event.kind == file_type::DIR, deletion, text }
+    }
+}
+
+/// An item whose code says that nothing about it changes.
+fn unchanged(event: &OutputEvent) -> bool {
+    event.code.len() > 2 && event.code[0] == b'.' && event.code[2..].iter().all(|&byte| byte == b' ')
 }
 
 impl Output {
@@ -155,6 +233,9 @@ impl Output {
             destination: None,
             chmod_rules: options.chmod_rules.clone(),
             ordered: !io::stdout().is_terminal(),
+            uptodate: options.name_unchanged && options.itemize_level == 0 && !options.output_attrs,
+            log_unchanged: options.itemize_level > 1,
+            deletions_last: options.deletions_last,
             lines: Vec::new(),
             log_lines: Vec::new(),
         }
@@ -181,7 +262,7 @@ impl Output {
             text.extend(self.render(format, &event));
             text.push(b'\n');
             if self.ordered {
-                self.log_lines.push((event.path.clone(), text));
+                self.log_lines.push(Line::of(&event, text));
             } else {
                 crate::logfile::raw(&text);
             }
@@ -196,13 +277,21 @@ impl Output {
         } else {
             b"%n%L"
         };
-        let mut text = self.render(format, &event);
+        let same = unchanged(&event);
+        if same && self.uptodate && event.kind == file_type::DIR {
+            return;
+        }
+        let mut text = if same && self.uptodate {
+            [&escape_name(&event.path, self.raw_names)[..], b" is uptodate"].concat()
+        } else {
+            self.render(format, &event)
+        };
         if !self.format_set && !self.itemize && event.code.starts_with(b"*deleting") {
             text.splice(0..0, b"deleting ".iter().copied());
         }
         text.push(b'\n');
         if self.ordered {
-            self.lines.push((event.path, text));
+            self.lines.push(Line::of(&event, text));
         } else {
             crate::progress::ui_write(false, &text);
         }
@@ -215,24 +304,23 @@ impl Output {
         if event.code.starts_with(b"*deleting") {
             return (self.log_deletions || self.destination.is_some()) && !self.dry_run;
         }
-        !(self.dry_run && event.kind == file_type::REG)
+        !(self.dry_run && event.kind == file_type::REG) && (self.log_unchanged || !unchanged(event))
     }
 
     pub fn flush(&mut self) {
-        let order = |left: &(Vec<u8>, Vec<u8>), right: &(Vec<u8>, Vec<u8>)| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1));
-        self.log_lines.sort_by(order);
-        for (_, text) in self.log_lines.drain(..) {
+        rsync_order(&mut self.log_lines, self.deletions_last);
+        for Line { text, .. } in self.log_lines.drain(..) {
             crate::logfile::raw(&text);
         }
-        self.lines.sort_by(order);
+        rsync_order(&mut self.lines, self.deletions_last);
         if crate::context::with(|context| context.sink.is_some()) {
-            for (_, text) in self.lines.drain(..) {
+            for Line { text, .. } in self.lines.drain(..) {
                 crate::progress::ui_write(false, &text);
             }
             return;
         }
         let mut stdout = io::stdout().lock();
-        for (_, text) in self.lines.drain(..) {
+        for Line { text, .. } in self.lines.drain(..) {
             if stdout.write_all(&text).is_err() {
                 break;
             }
@@ -466,7 +554,30 @@ pub(crate) fn escape_name(name: &[u8], raw_names: bool) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use super::{rsync_order, Line};
     use super::{fmt_count, fmt_num, fmt_num_at, fmt_size, fmt_size_at, permission_string, sum_hex};
+
+    /// As rsync 3.5.1 printed them for this tree, with each `--delete-WHEN` (P2-4).
+    #[test]
+    fn lines_come_in_rsyncs_order() {
+        let gone = [
+            "m/n/o", "m/n/", "m/", "x2", "x1", "b.txt", "a.txt", "a/gone/v", "a/gone/", "a/y1", "a/b/old/deep/w", "a/b/old/deep/", "a/b/old/",
+            "a/b/q", "z/zz",
+        ];
+        let items = ["./", "f", "a.b/", "a.b/x", "a/", "a/g", "a/b/", "a/b/h", "z/k"];
+        for last in [false, true] {
+            let line = |name: &&str, deletion| {
+                let path = if *name == "./" { "" } else { name.trim_end_matches('/') };
+                Line { path: path.into(), is_dir: name.ends_with('/'), deletion, text: name.as_bytes().to_vec() }
+            };
+            let mut lines: Vec<Line> = gone.iter().map(|name| line(name, true)).chain(items.iter().map(|name| line(name, false))).collect();
+            lines.sort_by(|a, b| a.text.cmp(&b.text));
+            rsync_order(&mut lines, last);
+            let got: Vec<&str> = lines.iter().map(|line| std::str::from_utf8(&line.text).unwrap()).collect();
+            let want = if last { [&items[..], &gone[..]].concat() } else { [&gone[..], &items[..]].concat() };
+            assert_eq!(got, want);
+        }
+    }
 
     #[test]
     fn permissions_and_checksums_read_as_rsyncs_log_escapes() {
