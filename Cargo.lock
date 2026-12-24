@@ -15994,6 +15994,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "xx-core",
+ "xx-winapi",
 ]
 
 [[package]]

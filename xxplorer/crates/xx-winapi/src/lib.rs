@@ -9,6 +9,7 @@ pub mod console;
 pub mod directory;
 pub mod errors;
 pub mod file_identity;
+pub mod folder_watch;
 pub mod instance_pipe;
 mod journal_lock;
 pub mod known_folders;
