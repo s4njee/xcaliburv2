@@ -35,7 +35,8 @@ pub enum Decision {
     Ask,
 }
 
-/// Whether opening `path` would run it. An installer package counts: it runs its own steps.
+/// Whether opening `path` would run it. An installer package counts: it runs its own steps. So
+/// does a shortcut, which can hold any command.
 #[cfg(windows)]
 pub fn program(path: &Path) -> Option<Program> {
     // Windows drops dots and spaces at the end of a name when it opens it.
@@ -44,7 +45,7 @@ pub fn program(path: &Path) -> Option<Program> {
     let found = match &*extension.to_ascii_lowercase() {
         "exe" | "com" | "scr" | "pif" | "cpl" | "msi" | "msp" | "appref-ms" => Program::Elf,
         "bat" | "cmd" | "js" | "jse" | "vbs" | "vbe" | "wsf" | "wsh" | "hta" | "msc" | "reg"
-        | "ps1" => Program::Script,
+        | "ps1" | "lnk" | "url" => Program::Script,
         _ => return None,
     };
     std::fs::metadata(path)
