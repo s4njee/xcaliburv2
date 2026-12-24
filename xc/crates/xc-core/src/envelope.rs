@@ -1,22 +1,27 @@
 //! Archives inside age (PQ1): a `.tar.zst.age` is a plain archive encrypted as one age v1 file,
 //! so stock `age -d backup.tar.zst.age | tar -x --zstd` restores it without xc.
 //!
-//! Writing wraps the archive's output in age's [`StreamWriter`]: nothing but ciphertext reaches
-//! the disk. Reading has two ways in. A stream decrypts as it goes (`decrypt`), for
-//! extraction. A file decrypts at any offset (`AgeSource`), for browsing: age authenticates
-//! each 64 KiB chunk on its own, so `xc cat` of one member of a seekable `.tar.zst.age` reads
-//! and checks only the chunks that hold it.
+//! Writing wraps the archive's output in a [`Sealer`]: nothing but ciphertext reaches the disk.
+//! Reading has two ways in. A stream decrypts as it goes (`decrypt`), for extraction. A file
+//! decrypts at any offset (`AgeSource`), for browsing: age authenticates each 64 KiB chunk on
+//! its own, so `xc cat` of one member of a seekable `.tar.zst.age` reads and checks only the
+//! chunks that hold it.
 //!
 //! The keys that open an archive are scoped to the calling thread ([`with_identities`]), like
 //! archive passwords, and never serialized.
+
+mod payload;
+
+pub use payload::Sealer;
 
 use crate::browse::Source;
 use crate::error::{Error, ErrorKind, Result};
 use age::armor::{ArmoredReader, ArmoredWriter};
 use age::secrecy::SecretString;
-use age::stream::{StreamReader, StreamWriter};
-use age_core::format::Stanza;
+use age_core::format::{FileKey, Stanza};
+use age_core::secrecy::ExposeSecret;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::str::FromStr;
@@ -180,7 +185,10 @@ fn damaged_armor(error: io::Error, doing: &'static str) -> Error {
 }
 
 /// An age file as its decryptor reads it: any ASCII armour removed, a plain file as it is.
-pub(crate) type Plain<R> = StreamReader<ArmoredReader<BufReader<R>>>;
+type Unarmored<R> = ArmoredReader<BufReader<R>>;
+
+/// The plaintext of an age file, as it decrypts.
+pub(crate) type Plain<R> = payload::Opener<Unarmored<R>>;
 
 /// A key that opens age files: an X25519 or post-quantum identity, or a passphrase.
 pub type Identity = Box<dyn age::Identity + Send + Sync>;
@@ -247,14 +255,14 @@ struct Slot {
 
 struct Locked(Vec<Slot>);
 
-type FileKey = std::result::Result<age_core::format::FileKey, age::DecryptError>;
+type Unwrapped = std::result::Result<FileKey, age::DecryptError>;
 
 impl age::Identity for Locked {
-    fn unwrap_stanza(&self, stanza: &Stanza) -> Option<FileKey> {
+    fn unwrap_stanza(&self, stanza: &Stanza) -> Option<Unwrapped> {
         self.unwrap_stanzas(std::slice::from_ref(stanza))
     }
 
-    fn unwrap_stanzas(&self, stanzas: &[Stanza]) -> Option<FileKey> {
+    fn unwrap_stanzas(&self, stanzas: &[Stanza]) -> Option<Unwrapped> {
         // A passphrase is no one's key.
         if stanzas.iter().any(|stanza| stanza.tag == "scrypt") {
             return None;
@@ -371,20 +379,115 @@ fn open_error(error: age::DecryptError, passphrase: bool) -> Error {
 
 /// Decrypt the age file `input` with this thread's identities, as a stream.
 pub(crate) fn decrypt<R: Read>(input: R) -> Result<Plain<R>> {
-    let input = ArmoredReader::new(input);
+    let mut input = ArmoredReader::new(input);
+    let (key, _) = unlock(&mut input)?;
+    Ok(payload::Opener::new(key, input))
+}
+
+/// Read the header with this thread's identities. Returns the key of what follows it, and where
+/// that starts.
+fn unlock(input: &mut impl BufRead) -> Result<(payload::Key, u64)> {
+    let mut input = Tail {
+        input,
+        read: 0,
+        tail: [0; payload::SALT],
+    };
     let decryptor =
-        age::Decryptor::new_buffered(input).map_err(|error| open_error(error, false))?;
+        age::Decryptor::new_buffered(&mut input).map_err(|error| open_error(error, false))?;
     let passphrase = decryptor.is_scrypt();
     let identities = identities()
         .filter(|identities| !identities.is_empty())
         .ok_or_else(|| needs_key(passphrase))?;
+    let kept = RefCell::new(None);
+    let keepers: Vec<Keep<'_, dyn age::Identity>> = identities
+        .iter()
+        .map(|identity| Keep {
+            inner: identity.as_ref() as &dyn age::Identity,
+            kept: &kept,
+        })
+        .collect();
+    // This also checks the header against the key.
     decryptor
-        .decrypt(
-            identities
-                .iter()
-                .map(|identity| identity.as_ref() as &dyn age::Identity),
-        )
-        .map_err(|error| open_error(error, passphrase))
+        .decrypt(keepers.iter().map(|keeper| keeper as &dyn age::Identity))
+        .map_err(|error| open_error(error, passphrase))?;
+    let file_key = kept.take().expect("an identity gave the key");
+    Ok((payload::Key::new(&file_key, &input.tail), input.read))
+}
+
+/// Remembers the last bytes that were read, and how many there were.
+struct Tail<'a, R> {
+    input: &'a mut R,
+    read: u64,
+    tail: [u8; payload::SALT],
+}
+
+impl<R: BufRead> Read for Tail<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut available = self.fill_buf()?;
+        let count = available.read(buf)?;
+        self.consume(count);
+        Ok(count)
+    }
+}
+
+impl<R: BufRead> BufRead for Tail<'_, R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.input.fill_buf()
+    }
+
+    fn consume(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        // What was filled is still there until it is consumed.
+        if let Ok(filled) = self.input.fill_buf() {
+            let new = &filled[count.saturating_sub(self.tail.len())..count];
+            self.tail.rotate_left(new.len());
+            let start = self.tail.len() - new.len();
+            self.tail[start..].copy_from_slice(new);
+        }
+        self.read += count as u64;
+        self.input.consume(count);
+    }
+}
+
+/// Keeps the file key that passes through an identity or a recipient: the `age` crate has no other
+/// way to get it, and [`payload`] needs it.
+struct Keep<'a, T: ?Sized> {
+    inner: &'a T,
+    kept: &'a RefCell<Option<FileKey>>,
+}
+
+impl<T: ?Sized> Keep<'_, T> {
+    fn keep(&self, key: &FileKey) {
+        self.kept.replace(Some(FileKey::init_with_mut(|copy| {
+            copy.copy_from_slice(key.expose_secret());
+        })));
+    }
+}
+
+impl age::Identity for Keep<'_, dyn age::Identity + '_> {
+    fn unwrap_stanza(&self, stanza: &Stanza) -> Option<Unwrapped> {
+        self.unwrap_stanzas(std::slice::from_ref(stanza))
+    }
+
+    fn unwrap_stanzas(&self, stanzas: &[Stanza]) -> Option<Unwrapped> {
+        let unwrapped = self.inner.unwrap_stanzas(stanzas);
+        if let Some(Ok(key)) = &unwrapped {
+            self.keep(key);
+        }
+        unwrapped
+    }
+}
+
+impl age::Recipient for Keep<'_, dyn age::Recipient + '_> {
+    fn wrap_file_key(
+        &self,
+        key: &FileKey,
+    ) -> std::result::Result<(Vec<Stanza>, HashSet<String>), age::EncryptError> {
+        self.keep(key);
+        self.inner.wrap_file_key(key)
+    }
 }
 
 fn needs_key(passphrase: bool) -> Error {
@@ -422,35 +525,20 @@ impl Seek for SourceReader {
     }
 }
 
-/// The plaintext of an age file, readable at any offset. Each read decrypts and authenticates
-/// the chunks it touches; the length comes from the last chunk, which is authenticated too.
-pub(crate) struct AgeSource {
-    reader: Mutex<Plain<SourceReader>>,
+/// An age file without its ASCII armour.
+struct Armored {
+    reader: Mutex<Unarmored<SourceReader>>,
     len: u64,
 }
 
-impl AgeSource {
-    pub(crate) fn open(source: Arc<dyn Source>) -> Result<Self> {
-        let mut reader = decrypt(SourceReader { source, at: 0 })?;
-        let len = reader.seek(SeekFrom::End(0))?;
-        Ok(Self {
-            reader: Mutex::new(reader),
-            len,
-        })
-    }
-}
-
-impl fmt::Debug for AgeSource {
+impl fmt::Debug for Armored {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AgeSource").field("len", &self.len).finish()
+        f.debug_struct("Armored").field("len", &self.len).finish()
     }
 }
 
-impl Source for AgeSource {
+impl Source for Armored {
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-        if offset >= self.len || buf.is_empty() {
-            return Ok(0);
-        }
         let mut reader = self
             .reader
             .lock()
@@ -461,6 +549,82 @@ impl Source for AgeSource {
 
     fn len(&self) -> u64 {
         self.len
+    }
+}
+
+/// The plaintext of an age file, readable at any offset.
+pub(crate) struct AgeSource(payload::Chunks);
+
+impl AgeSource {
+    pub(crate) fn open(source: Arc<dyn Source>) -> Result<Self> {
+        Unlocked::open(source)?.seekable()
+    }
+}
+
+/// An age file that one of this thread's identities opened.
+pub(crate) struct Unlocked {
+    /// The file, without armour.
+    source: Arc<dyn Source>,
+    /// Where the chunks start.
+    start: u64,
+    key: payload::Key,
+}
+
+impl Unlocked {
+    pub(crate) fn open(source: Arc<dyn Source>) -> Result<Self> {
+        let mut magic = [0; 8];
+        let count = source.read_at(&mut magic, 0)?;
+        let mut reader = ArmoredReader::new(SourceReader {
+            source: Arc::clone(&source),
+            at: 0,
+        });
+        let (key, start) = unlock(&mut reader)?;
+        let source = if MAGIC.starts_with(&magic[..count]) {
+            source
+        } else {
+            let len = reader.seek(SeekFrom::End(0))?;
+            Arc::new(Armored {
+                reader: Mutex::new(reader),
+                len,
+            })
+        };
+        Ok(Self { source, start, key })
+    }
+
+    /// The plaintext from its start, as far as the file is whole.
+    pub(crate) fn stream(&self) -> payload::Opener<impl Read + use<>> {
+        let input = SourceReader {
+            source: Arc::clone(&self.source),
+            at: self.start,
+        };
+        payload::Opener::new(self.key.clone(), input)
+    }
+
+    /// The plaintext at any offset. The end of the file has to be there.
+    pub(crate) fn seekable(self) -> Result<AgeSource> {
+        Ok(AgeSource(payload::Chunks::new(
+            self.source,
+            self.start,
+            self.key,
+        )?))
+    }
+}
+
+impl fmt::Debug for AgeSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AgeSource")
+            .field("len", &self.len())
+            .finish()
+    }
+}
+
+impl Source for AgeSource {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        self.0.read_at(buf, offset)
+    }
+
+    fn len(&self) -> u64 {
+        self.0.len()
     }
 }
 
@@ -604,25 +768,45 @@ impl Seal {
         }
     }
 
-    /// Encrypt what is written to the returned writer into `output`. Call
-    /// [`StreamWriter::finish`] at the end, or the file is cut short.
-    pub fn wrap<W: Write>(&self, output: W) -> Result<StreamWriter<W>> {
+    /// Encrypt what is written to the returned writer into `output`. Call [`Sealer::finish`] at
+    /// the end, or the file is cut short.
+    pub fn wrap<W: Write>(&self, mut output: W) -> Result<Sealer<W>> {
+        let (header, key) = self.header()?;
+        output.write_all(&header)?;
+        Ok(Sealer::new(key, output))
+    }
+
+    /// A new header, with the salt after it, and the key of what follows.
+    fn header(&self) -> Result<(Vec<u8>, payload::Key)> {
+        let kept = RefCell::new(None);
+        let keep = |inner| Keep { inner, kept: &kept };
         let encryptor = match self {
             Self::Passphrase(passphrase, work_factor) => {
                 let mut recipient = age::scrypt::Recipient::new(passphrase.clone());
                 if let Some(log_n) = work_factor {
                     recipient.set_work_factor(*log_n);
                 }
-                age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+                let keeper = keep(&recipient as &dyn age::Recipient);
+                age::Encryptor::with_recipients(std::iter::once(&keeper as &dyn age::Recipient))
             }
-            Self::Recipients(recipients) => age::Encryptor::with_recipients(
-                recipients
+            Self::Recipients(recipients) => {
+                let keepers: Vec<_> = recipients
                     .iter()
-                    .map(|recipient| recipient.key.as_ref() as &dyn age::Recipient),
-            ),
+                    .map(|recipient| keep(recipient.key.as_ref() as &dyn age::Recipient))
+                    .collect();
+                age::Encryptor::with_recipients(
+                    keepers.iter().map(|keeper| keeper as &dyn age::Recipient),
+                )
+            }
         }
         .map_err(seal_error)?;
-        Ok(encryptor.wrap_output(output)?)
+        let mut header = Vec::new();
+        // The chunks would come next, from a writer that is not used.
+        encryptor.wrap_output(&mut header)?;
+        let file_key = kept.take().expect("a recipient was given the key");
+        let salt = &header[header.len() - payload::SALT..];
+        let key = payload::Key::new(&file_key, salt);
+        Ok((header, key))
     }
 }
 
@@ -733,7 +917,7 @@ mod tests {
     }
 
     #[derive(Debug)]
-    struct Bytes(Vec<u8>);
+    pub(super) struct Bytes(pub(super) Vec<u8>);
     impl Source for Bytes {
         fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
             let at = (offset as usize).min(self.0.len());
@@ -928,5 +1112,67 @@ mod tests {
             assert_eq!(&buf[..n], &plain[131_000..131_000 + n]);
             assert_eq!(source.read_at(&mut buf, plain.len() as u64).unwrap(), 0);
         });
+    }
+
+    /// PQ4.1, PQ4.4: little of a large encrypted archive is read to list it or to read one member.
+    #[test]
+    fn an_encrypted_archive_is_read_only_where_it_has_to_be() {
+        use crate::browse::source::recording::Recording;
+        use crate::browse::{ArchiveIndex, OpenOptions};
+        use crate::job::{Create, Engine, Request};
+
+        let temp = tempfile::tempdir().unwrap();
+        let sources = temp.path().join("s");
+        std::fs::create_dir(&sources).unwrap();
+        std::fs::write(sources.join("small"), "what is wanted").unwrap();
+        let mut noise = vec![0; 64 << 20];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut noise).unwrap();
+        std::fs::write(sources.join("large"), noise).unwrap();
+        for name in ["a.tar", "a.zip", "a.tar.zst"] {
+            if name == "a.zip" && !cfg!(feature = "libarchive") {
+                continue;
+            }
+            let archive = temp.path().join(name);
+            Engine::new()
+                .run(Request::Create(Create {
+                    archive: archive.clone(),
+                    sources: vec![sources.clone()],
+                    format: None,
+                    level: None,
+                    overwrite: false,
+                }))
+                .into_outcome()
+                .unwrap();
+            let identity = age::pq::Identity::generate();
+            let mut sealed = Seal::Recipients(vec![post_quantum(&identity)])
+                .wrap(Vec::new())
+                .unwrap();
+            sealed.write_all(&std::fs::read(archive).unwrap()).unwrap();
+            let file = Recording::new(sealed.finish().unwrap());
+            with_identities(vec![Box::new(identity)], || {
+                let source = Arc::new(AgeSource::open(file.clone()).unwrap());
+                let index =
+                    ArchiveIndex::open_source("a".as_ref(), source, None, &OpenOptions::new())
+                        .unwrap();
+                let size = file.len() as usize;
+                let read = || file.take().iter().map(|(_, len)| len).sum::<usize>();
+                let listing = read();
+                // A tar.zst has no list of its members: it is decoded once, and then seeks.
+                assert!(
+                    name == "a.tar.zst" || listing < size / 50,
+                    "{name}: {listing}"
+                );
+                let small = index.entries().find(|entry| entry.name.ends_with("small"));
+                let mut plain = String::new();
+                index
+                    .read(small.unwrap().id)
+                    .unwrap()
+                    .read_to_string(&mut plain)
+                    .unwrap();
+                assert_eq!(plain, "what is wanted");
+                let member = read();
+                assert!(member < size / 3, "{name}: {member} of {size}");
+            });
+        }
     }
 }

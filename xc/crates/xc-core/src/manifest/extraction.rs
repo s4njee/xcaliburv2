@@ -1,5 +1,7 @@
 use super::{Digests, Hashers, Kind, Reader, decode_path, embedded_tar_zstd, tree::ExpectedTree};
 use crate::archive::Format;
+#[cfg(feature = "libarchive")]
+use crate::browse::source::FileSource;
 use crate::codec::Filter;
 use crate::entry::{self, Entry, EntryContent, FileOutput};
 use crate::stream::tap::{Tap, TapWriter};
@@ -70,8 +72,10 @@ impl ExtractionVerifier {
                 }
             }
             #[cfg(feature = "libarchive")]
-            let zip_names = (reader.header().format == "zip")
-                .then(|| file.as_deref().and_then(crate::browse::zip_name_encoding));
+            let zip_names = (reader.header().format == "zip").then(|| {
+                let source = FileSource::open(file.as_deref()?.try_clone().ok()?).ok()?;
+                crate::browse::zip_name_encoding(&source)
+            });
             return Ok(Some(Self {
                 expected,
                 #[cfg(feature = "libarchive")]

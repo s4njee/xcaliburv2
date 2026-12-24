@@ -33,7 +33,7 @@ mod read;
 pub(crate) mod salvage;
 mod scan;
 mod sevenzip;
-mod source;
+pub(crate) mod source;
 mod store;
 mod temp;
 mod tree;
@@ -135,17 +135,13 @@ pub struct ArchiveInfo {
 
 /// The encoding of a ZIP file's names that are not marked UTF-8, guessed
 /// from its central directory, for jobs that list or extract it through
-/// libarchive. Leaves the file at its start. None when the directory
+/// libarchive. None when the directory
 /// cannot be read.
 #[cfg(feature = "libarchive")]
-pub(crate) fn zip_name_encoding(file: &File) -> Option<Encoding> {
-    use std::io::Seek;
-    let len = file.metadata().ok()?.len();
-    let mut input = file;
+pub(crate) fn zip_name_encoding(source: &Arc<dyn Source>) -> Option<Encoding> {
     let mut builder = store::Builder::default();
-    let scanned = zip::scan(&mut input, len, &mut builder, |_| {});
-    input.rewind().ok()?;
-    scanned.ok()?;
+    let mut input = source::Cursor::whole(source.clone());
+    zip::scan(&mut input, source.len(), &mut builder, |_| {}).ok()?;
     Some(guess_encoding(&builder.finish()).encoding)
 }
 

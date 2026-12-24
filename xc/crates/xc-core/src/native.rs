@@ -10,9 +10,7 @@ use libc::{c_char, c_int, c_long, c_uint, c_void, mode_t, time_t};
 use std::ffi::{CStr, CString, OsStr};
 #[cfg(feature = "rar-create")]
 use std::fs;
-use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 #[cfg(feature = "rar-create")]
@@ -21,6 +19,7 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "rar-create")]
 use std::process::{Command, Stdio};
 use std::ptr::{self, NonNull};
+use std::sync::Arc;
 #[cfg(feature = "rar-create")]
 use std::time::Duration;
 
@@ -64,7 +63,6 @@ unsafe extern "C" {
     fn archive_read_support_format_7zip(a: *mut Archive) -> c_int;
     fn archive_read_support_format_rar(a: *mut Archive) -> c_int;
     fn archive_read_support_format_rar5(a: *mut Archive) -> c_int;
-    fn archive_read_open_fd(a: *mut Archive, fd: c_int, block_size: usize) -> c_int;
     fn archive_read_next_header(a: *mut Archive, e: *mut *mut ArchiveEntry) -> c_int;
     fn archive_read_data(a: *mut Archive, buffer: *mut c_void, len: usize) -> isize;
     fn archive_write_new() -> *mut Archive;
@@ -325,47 +323,20 @@ unsafe fn path(ptr: *const c_char) -> Option<PathBuf> {
 }
 
 /// The current entry's data, from a source reader.
-struct SourceData<'r, 'a>(&'r mut SourceReader<'a>);
-
-impl Read for SourceData<'_, '_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let a = self.0.reader.0;
-        // SAFETY: The reader is borrowed for this entry and buf is writable for its stated size.
-        let n = unsafe { archive_read_data(a.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
-        if n < 0 {
-            Err(self
-                .0
-                .client
-                .error
-                .take()
-                .unwrap_or_else(|| read_failure(a)))
-        } else {
-            Ok(n as usize)
-        }
-    }
-}
-
-struct EntryData<'a> {
-    reader: &'a mut Reader,
+struct EntryData<'r, 'a> {
+    reader: &'r mut SourceReader<'a>,
     uid: Option<u64>,
     #[cfg(target_os = "macos")]
     mac_metadata: Option<Vec<u8>>,
 }
 
-impl Read for EntryData<'_> {
+impl Read for EntryData<'_, '_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let handle = self.reader.0;
-        // SAFETY: The reader is borrowed for this entry and buf is writable for its stated size.
-        let n = unsafe { archive_read_data(handle.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
-        if n < 0 {
-            Err(read_failure(handle))
-        } else {
-            Ok(n as usize)
-        }
+        self.reader.read(buf)
     }
 }
 
-impl crate::entry::EntryContent for EntryData<'_> {
+impl crate::entry::EntryContent for EntryData<'_, '_> {
     fn extras(&self) -> crate::entry::Extras {
         crate::entry::Extras {
             uid: self.uid,
@@ -524,10 +495,25 @@ impl SourceReader<'_> {
     }
 }
 
+/// Reads the data of the current entry.
+impl Read for SourceReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let a = self.reader.0;
+        // SAFETY: The reader is borrowed for this entry and buf is writable for its stated size.
+        let n = unsafe { archive_read_data(a.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+        if n < 0 {
+            Err(self.client.error.take().unwrap_or_else(|| read_failure(a)))
+        } else {
+            Ok(n as usize)
+        }
+    }
+}
+
 fn open_source(
     source: &dyn Source,
     format: Format,
     seekable_zip: bool,
+    mac_metadata: bool,
 ) -> Result<SourceReader<'_>> {
     // SAFETY: The handle is checked for null, then uniquely owned by the wrapper.
     let reader =
@@ -559,8 +545,10 @@ fn open_source(
         }
         #[cfg(target_os = "macos")]
         if format == Format::Zip {
-            zip_metadata(a, false)?;
+            zip_metadata(a, mac_metadata)?;
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = mac_metadata;
         if let Some(password) = crate::archive_secret::current() {
             read_status(
                 a,
@@ -595,7 +583,7 @@ pub(crate) fn scan(
     mut visit: impl FnMut(Scanned<'_>, u64) -> Result<()>,
 ) -> Result<ScanFacts> {
     let _locale = Utf8Locale::select()?;
-    let mut reader = open_source(source, format, false)?;
+    let mut reader = open_source(source, format, false, false)?;
     let a = reader.reader.0;
     let mut format_name = None;
     let mut exact = ExactNames::default();
@@ -708,7 +696,7 @@ pub(crate) fn read_entry(
     read: impl FnOnce(&mut dyn Read) -> Result<()>,
 ) -> Result<()> {
     let _locale = Utf8Locale::select()?;
-    let mut reader = open_source(source, format, true)?;
+    let mut reader = open_source(source, format, true, false)?;
     let a = reader.reader.0;
     let mut at = 0u32;
     loop {
@@ -732,8 +720,7 @@ pub(crate) fn read_entry(
                     "cannot read an encrypted archive member without a password",
                 ));
             }
-            let mut data = SourceData(&mut reader);
-            return read(&mut data);
+            return read(&mut reader);
         }
         at += 1;
     }
@@ -741,8 +728,8 @@ pub(crate) fn read_entry(
 
 /// With `past_damage`, `visit` reads each member to its end and keeps count of the damaged ones
 /// itself; damage met again in what it left unread does not end the visit.
-pub fn visit(
-    file: File,
+pub(crate) fn visit(
+    source: &Arc<dyn Source>,
     format: Format,
     stored_names: bool,
     past_damage: bool,
@@ -753,7 +740,7 @@ pub fn visit(
     // ZIP names not marked UTF-8 arrive as bytes in an unknown code page:
     // guess it once for the whole archive (backlog BRW-6).
     let zip =
-        (format == Format::Zip && !stored_names).then(|| crate::browse::zip_name_encoding(&file));
+        (format == Format::Zip && !stored_names).then(|| crate::browse::zip_name_encoding(source));
     // SAFETY: A null pointer or a NUL-terminated string from libarchive.
     let named = |utf8: *const c_char, raw: *const c_char| unsafe {
         if stored_names {
@@ -770,39 +757,12 @@ pub fn visit(
         }
     };
     let mut exact = ExactNames::default();
-    // SAFETY: The handle is checked for null, then uniquely owned by the wrapper.
-    let mut reader =
-        Reader(NonNull::new(unsafe { archive_read_new() }).context("allocating archive reader")?);
-    let a = reader.0;
-    // SAFETY: Read configuration precedes opening, and file stays live until after close/free.
-    unsafe {
-        match format {
-            Format::Zip => status(a, archive_read_support_format_zip(a.as_ptr()))?,
-            Format::SevenZip => status(a, archive_read_support_format_7zip(a.as_ptr()))?,
-            Format::ReadOnly => {
-                status(a, archive_read_support_format_all(a.as_ptr()))?;
-                status(a, archive_read_support_filter_all(a.as_ptr()))?;
-            }
-            Format::Rar => {
-                status(a, archive_read_support_format_rar(a.as_ptr()))?;
-                status(a, archive_read_support_format_rar5(a.as_ptr()))?;
-            }
-        }
-        #[cfg(target_os = "macos")]
-        if format == Format::Zip {
-            zip_metadata(a, crate::macos_metadata::enabled())?;
-        }
-        if let Some(password) = crate::archive_secret::current() {
-            read_status(
-                a,
-                archive_read_add_passphrase(a.as_ptr(), password.as_ptr()),
-            )?;
-        }
-        read_status(
-            a,
-            archive_read_open_fd(a.as_ptr(), file.as_raw_fd(), 64 * 1024),
-        )?;
-    }
+    #[cfg(target_os = "macos")]
+    let mac_metadata = crate::macos_metadata::enabled();
+    #[cfg(not(target_os = "macos"))]
+    let mac_metadata = false;
+    let mut reader = open_source(&**source, format, false, mac_metadata)?;
+    let a = reader.reader.0;
     loop {
         crate::check_interrupt()?;
         let mut raw = ptr::null_mut();
@@ -812,7 +772,7 @@ pub fn visit(
             if result == 1 {
                 break;
             } // ARCHIVE_EOF
-            read_status(a, result)?;
+            reader.failure(result)?;
             let name = named(
                 archive_entry_pathname_utf8(raw),
                 archive_entry_pathname(raw),
@@ -820,8 +780,8 @@ pub fn visit(
             .ok_or_else(|| Error::corrupt("missing archive member name"))?;
             let name = exact
                 .name(name.as_os_str().as_bytes(), || match format {
-                    Format::Zip => exact_names::zip_names(&file),
-                    Format::SevenZip => exact_names::seven_zip_file_names(&file),
+                    Format::Zip => exact_names::zip_names(source),
+                    Format::SevenZip => exact_names::seven_zip_names(&**source),
                     _ => None,
                 })
                 .map_or(name, PathBuf::from);
@@ -844,8 +804,8 @@ pub fn visit(
                         Kind::Symlink(
                             exact
                                 .link(target.as_os_str().as_bytes(), || match format {
-                                    Format::Zip => exact_names::zip_links(&file),
-                                    Format::SevenZip => exact_names::seven_zip_file_links(&file),
+                                    Format::Zip => exact_names::zip_links(source),
+                                    Format::SevenZip => exact_names::seven_zip_links(&**source),
                                     _ => None,
                                 })
                                 .map_or(target, PathBuf::from),
@@ -913,14 +873,13 @@ pub fn visit(
             }
         }
     }
-    // SAFETY: This live handle still owns the detected format name and the file descriptor is valid.
-    let format_name = unsafe {
-        let name = archive_format_name(a.as_ptr());
-        let detected =
-            (!name.is_null()).then(|| CStr::from_ptr(name).to_string_lossy().into_owned());
-        read_status(a, archive_read_close(a.as_ptr()))?;
-        detected
+    // SAFETY: This live handle still owns the detected format name.
+    let (format_name, code) = unsafe {
+        let name = bytes(archive_format_name(a.as_ptr()));
+        let name = name.map(|name| String::from_utf8_lossy(name).into_owned());
+        (name, archive_read_close(a.as_ptr()))
     };
+    reader.failure(code)?;
     Ok(format_name)
 }
 
@@ -1294,7 +1253,7 @@ pub fn rar_create(
     run_rar(verify)?;
     progress.external_input(bytes);
     progress.phase(crate::progress::Phase::FinalizingArchive);
-    crate::copy(&mut File::open(archive)?, output)?;
+    crate::copy(&mut std::fs::File::open(archive)?, output)?;
     Ok(())
 }
 
@@ -1355,6 +1314,7 @@ fn run_rar(mut command: Command) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::fs::File;
     use std::io::{Seek, SeekFrom};
     use std::process::Command;
 

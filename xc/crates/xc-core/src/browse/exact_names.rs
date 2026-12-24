@@ -4,11 +4,10 @@
 //! macOS, and "e" and an accent as "é" elsewhere. That is another name to everything that
 //! compares bytes, so look up the stored spelling in the archive's own directory.
 
-use super::source::{Cursor, FileSource, Identity, Source};
+use super::source::{Cursor, Source};
 use super::store::{Builder, Store};
 use super::{protected_7z, scan, sevenzip, zip};
 use std::collections::{HashMap, VecDeque};
-use std::fs::File;
 use std::sync::Arc;
 use unicode_normalization::UnicodeNormalization;
 
@@ -82,14 +81,6 @@ impl ExactNames {
     }
 }
 
-fn source(file: &File) -> Option<FileSource> {
-    // It reads by position: libarchive is reading through the same open file.
-    Some(FileSource {
-        file: file.try_clone().ok()?,
-        identity: Identity::of(file).ok()?,
-    })
-}
-
 fn utf8(bytes: &[u8]) -> Option<String> {
     String::from_utf8(bytes.to_vec()).ok()
 }
@@ -110,17 +101,16 @@ fn zip_store(source: &Arc<dyn Source>) -> Option<Store> {
     Some(store)
 }
 
-pub(crate) fn zip_names(file: &File) -> Option<Vec<String>> {
-    let store = zip_store(&(Arc::new(source(file)?) as _))?;
+pub(crate) fn zip_names(source: &Arc<dyn Source>) -> Option<Vec<String>> {
+    let store = zip_store(source)?;
     let names = store.records.iter().map(|record| store.name(record));
     Some(names.filter_map(utf8).collect())
 }
 
-pub(crate) fn zip_links(file: &File) -> Option<Vec<String>> {
-    let source: Arc<dyn Source> = Arc::new(source(file)?);
-    let mut store = zip_store(&source)?;
+pub(crate) fn zip_links(source: &Arc<dyn Source>) -> Option<Vec<String>> {
+    let mut store = zip_store(source)?;
     // A damaged link is reported when libarchive gets to it.
-    let _ = scan::zip_links(&mut store, &source);
+    let _ = scan::zip_links(&mut store, source);
     let links = store.records.iter().filter_map(|record| store.link(record));
     Some(links.filter_map(utf8).collect())
 }
@@ -134,16 +124,9 @@ pub(crate) fn seven_zip_links(source: &dyn Source) -> Option<Vec<String>> {
     Some(links.iter().filter_map(|link| utf8(link)).collect())
 }
 
-pub(crate) fn seven_zip_file_names(file: &File) -> Option<Vec<String>> {
-    seven_zip_names(&source(file)?)
-}
-
-pub(crate) fn seven_zip_file_links(file: &File) -> Option<Vec<String>> {
-    seven_zip_links(&source(file)?)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::source::FileSource;
     use super::*;
     use crate::job::{Create, Engine, Request};
 
@@ -159,8 +142,13 @@ mod tests {
         std::fs::write(root.join("b"), "between the links").unwrap();
         std::fs::write(root.join("empty"), "").unwrap();
         for (format, read) in [
-            (crate::archive::Format::Zip, zip_links as fn(&File) -> _),
-            (crate::archive::Format::SevenZip, seven_zip_file_links),
+            (
+                crate::archive::Format::Zip,
+                zip_links as fn(&Arc<dyn Source>) -> _,
+            ),
+            (crate::archive::Format::SevenZip, |source| {
+                seven_zip_links(&**source)
+            }),
         ] {
             let archive = temp.path().join(format!("{format:?}"));
             Engine::new()
@@ -173,7 +161,8 @@ mod tests {
                 }))
                 .into_outcome()
                 .unwrap();
-            let mut links: Vec<String> = read(&File::open(&archive).unwrap()).unwrap();
+            let mut links: Vec<String> =
+                read(&FileSource::open(std::fs::File::open(&archive).unwrap()).unwrap()).unwrap();
             links.sort();
             assert_eq!(links, ["caf\u{e9}", "nai\u{308}ve", "plain"], "{format:?}");
         }

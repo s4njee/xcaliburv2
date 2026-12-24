@@ -475,11 +475,21 @@ fn seal_request(request: &mut Create, options: &mut Options, inner: Option<&Path
             .or_else(|| crate::config::get().create_format())
             .or(Some(Format::Tar(xc_core::codec::Filter::Zstd)));
     }
-    if !matches!(request.format, Some(Format::Tar(_))) {
-        return Err(diagnostics::Diagnostic::with_hint(
-            Error::invalid_request("an age-encrypted archive holds a tar archive for now"),
-            "Name it NAME.tar.zst.age, or encrypt a ZIP with --encrypt aes.",
-        ));
+    match request.format {
+        Some(Format::Zip) if options.reproducible => {
+            return Err(Error::invalid_request(
+                "--reproducible is not available for a ZIP inside age",
+            )
+            .into());
+        }
+        Some(Format::Tar(_) | Format::Zip) => {}
+        // Both writers go back to change what they wrote, so they keep the archive in a file.
+        _ => {
+            return Err(diagnostics::Diagnostic::with_hint(
+                Error::invalid_request("xc can put a tar or a ZIP inside age, but no 7z or RAR"),
+                "Making one would leave a copy on the disk that is not encrypted. Name it NAME.tar.zst.age.",
+            ));
+        }
     }
     if !options.dry_run {
         options.sealing = Some(options.age.sealing(

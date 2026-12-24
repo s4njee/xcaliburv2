@@ -423,9 +423,16 @@ fn encrypted_archives_refuse_what_would_leave_plaintext_beside_them() {
         args.extend_from_slice(&pass);
         fails(root, &args, words);
     }
-    let mut args = vec!["create", "r.zip.age", "src"];
-    args.extend_from_slice(&pass);
-    fails(root, &args, "holds a tar archive");
+    for (name, extra, words) in [
+        ("r.7z.age", &[][..], "no 7z or RAR"),
+        ("r.zip.age", &["--reproducible"][..], "--reproducible"),
+    ] {
+        let mut args = vec!["create", name, "src"];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&pass);
+        fails(root, &args, words);
+        assert!(!root.join(name).exists());
+    }
     fails(
         root,
         &["create", "plain.tar.zst", "src", "-r", "age1pq1x"],
@@ -437,6 +444,85 @@ fn encrypted_archives_refuse_what_would_leave_plaintext_beside_them() {
         "SSH",
     );
     assert!(!root.join("r.tar.zst.age").exists());
+}
+
+/// PQ4.4: what is inside age can be any archive that xc reads.
+#[cfg(feature = "libarchive")]
+#[test]
+fn every_format_opens_inside_age() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    tree(root);
+    std::os::unix::fs::symlink("sub/noise.bin", root.join("src/link")).unwrap();
+    fs::write(root.join("src/caf\u{e9}.txt"), "accent").unwrap();
+    ok(root, &["key", "new", "me"]);
+    let noise = fs::read(root.join("src/sub/noise.bin")).unwrap();
+    // `age` makes any of them. xc makes the tars and the ZIP itself.
+    let age = |name: &str| {
+        let recipient = stdout(&ok(root, &["key", "show", "me"]));
+        let recipient = recipient
+            .lines()
+            .find(|line| line.starts_with("age1"))
+            .expect("a public key");
+        let recipient = xc_core::envelope::parse_recipient(recipient).unwrap();
+        let seal = xc_core::envelope::Seal::Recipients(vec![recipient]);
+        let mut sealed = seal
+            .wrap(fs::File::create(root.join(format!("{name}.age"))).unwrap())
+            .unwrap();
+        let mut plain = fs::File::open(root.join(name)).unwrap();
+        std::io::copy(&mut plain, &mut sealed).unwrap();
+        sealed.finish().unwrap();
+    };
+    for format in ["tar", "tar.zst", "tar.gz", "zip", "7z"] {
+        let name = format!("a.{format}.age");
+        if format == "7z" {
+            ok(root, &["create", "a.7z", "src"]);
+            age("a.7z");
+        } else {
+            ok(root, &["create", &name, "src", "-r", "me"]);
+        }
+        let listed = stdout(&ok(root, &["list", &name]));
+        assert!(listed.contains("src/caf\u{e9}.txt"), "{listed}");
+        let cat = ok(root, &["cat", &name, "src/sub/noise.bin"]);
+        assert!(cat.stdout == noise, "{format}");
+        ok(root, &["test", &name]);
+        ok(root, &["test", &name, "src/sub"]);
+        let all = format!("all.{format}");
+        ok(root, &["extract", &name, "-C", &all]);
+        assert!(fs::read(root.join(&all).join("src/sub/noise.bin")).unwrap() == noise);
+        assert_eq!(
+            fs::read_link(root.join(&all).join("src/link")).unwrap(),
+            Path::new("sub/noise.bin")
+        );
+        let some = format!("some.{format}");
+        ok(root, &["extract", &name, "-C", &some, "src/caf\u{e9}.txt"]);
+        let some = root.join(some).join("src");
+        assert_eq!(fs::read(some.join("caf\u{e9}.txt")).unwrap(), b"accent");
+        assert!(!some.join("sub").exists(), "{format}");
+
+        // One changed byte in the middle is noticed, whoever reads it.
+        let mut damaged = fs::read(root.join(&name)).unwrap();
+        let middle = damaged.len() / 2;
+        damaged[middle] ^= 1;
+        let changed = format!("changed.{format}.age");
+        fs::write(root.join(&changed), damaged).unwrap();
+        fails(root, &["test", &changed], "encrypted data is damaged");
+        let into = format!("changed.{format}");
+        fails(root, &["extract", &changed, "-C", &into], "encrypted data");
+    }
+    let archive = fs::File::open(root.join("a.zip.age")).unwrap();
+    let piped = Command::new(XC)
+        .current_dir(root)
+        .env("XDG_DATA_HOME", root.join("data"))
+        .args(["--no-config", "extract", "-", "-C", "piped"])
+        .stdin(archive)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&piped.stderr);
+    assert!(
+        !piped.status.success() && stderr.contains("needs an archive file"),
+        "{stderr}"
+    );
 }
 
 /// PQ1.6: list, info, cat and test keep the plaintext in memory. Creating writes only

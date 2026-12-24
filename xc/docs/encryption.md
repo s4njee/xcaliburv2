@@ -23,9 +23,14 @@ can't be signed yet (MF5.3).
 ## Archives inside age
 
 A name ending in `.age` puts the whole archive inside an age file. For standard output, use
-`--encrypt age` with `--format`. The archive inside is a tar, as the name minus `.age` says
-(`.tar`, `.tar.zst`, `.tar.gz` and the others). xc reads any age file whatever its name. Every
-reading command takes it: `list`, `info`, `cat`, `view`, `extract` and `test`.
+`--encrypt age` with `--format`. The archive inside is what the name minus `.age` says: a tar
+(`.tar`, `.tar.zst`, `.tar.gz` and the others) or a ZIP. xc reads any age file whatever its name,
+with any archive inside that it reads without age. Every reading command takes it: `list`, `info`,
+`cat`, `view`, `extract` and `test`. Only a tar can come from a pipe.
+
+Encryption costs little time: up to four threads encrypt and decrypt. A plain tar, a ZIP and a
+seekable `.tar.zst` are read only where a command needs them, and every 64 KiB that is read is
+checked first.
 
 ```sh
 xc key new laptop                                 # once: a post-quantum key
@@ -135,13 +140,15 @@ passphrases one after the other.
 | Someone learns roughly how big the archive is | **No.** The file is the archive's size plus about 0.03%. Padding is planned (PQ5.2). |
 | Someone learns how many recipients there are, and of which kinds | **No.** The header lists one stanza per recipient. `xc info` shows them without a key; it never shows the keys. |
 | Someone proves who made the archive | **No.** Anyone with a recipient's public key can make a valid file for it. Signing an encrypted archive is planned (MF5.3). |
-| Plaintext left on disk by xc | **None** when creating, listing, showing, reading or testing. Extraction writes what you ask it to. See below. |
+| Plaintext left on disk by xc | **None** when creating, listing, showing, reading or testing, but for one exception on macOS. Extraction writes what you ask it to. See below. |
 | Malware on the machine while the archive is open | **No.** Encryption can't help once the key is in use. |
 
 ### Plaintext on disk (PQ1.6)
 
 - **Creating.** The staged file beside the archive receives only ciphertext, so a crash leaves no
-  plaintext behind.
+  plaintext behind. On macOS, a ZIP carries the extended attributes and access lists of its files.
+  The system writes those to a file only, so they pass through a temporary one that has no name.
+  Names and contents of members never do.
 - **Reading.** `list`, `info`, `cat` and `view` decrypt in memory. xc never caches the index of
   an encrypted archive, because the index holds names and sizes.
 - **Pipes.** An archive read from a pipe is spooled to a temporary file as ciphertext.
@@ -154,8 +161,10 @@ passphrases one after the other.
   other process of yours can read its memory.
 - Passwords are kept on pages that are locked out of swap, where the system's limit allows it, and
   overwritten when they are dropped.
-- Inside the `age` crate, identities, passphrases and the key of the file are overwritten when they
-  are dropped, but not locked: they could reach swap. Encrypt swap if that matters.
+- The key of the archive's contents is on such pages too, apart from short-lived copies that are
+  overwritten. Inside the `age` crate, identities, passphrases and the file key it comes from are
+  overwritten when they are dropped, but not locked: they could reach swap. Encrypt swap if that
+  matters.
 - A test runs the commands with a known password and a known private key, and searches output,
   events, manifests and every file they leave for both (ENC-3).
 
@@ -163,9 +172,9 @@ passphrases one after the other.
 
 | Limitation | Planned in |
 | --- | --- |
-| Only a tar can go inside age. | PQ4.4 |
+| xc makes no 7z or RAR inside age, because their writers need a copy on the disk. It reads them. | |
 | `--manifest`, `--sign`, `--verify`, `--split-size` and `--for` are refused with `.age`, because their output would sit beside the archive in the clear. | MF1.3, MF5 |
-| Reading one member seeks as it does without age: seekable `.tar.zst` and plain tar jump to it, other compressed tars decode from the start. Nobody has measured this against PQ4.1's targets. | PQ4.1 |
+| Reading one member seeks as it does without age: seekable `.tar.zst` and plain tar jump to it, other compressed tars decode from the start. | |
 | Jobs that run through the engine without a terminal, such as xxtract, can't be given a key yet. | API-6 |
 
 ## ZIP passwords
@@ -186,7 +195,7 @@ Use age for anything private. Use ZIP only when the recipient can't install anyt
 | Use | Algorithm | Standard | Library |
 | --- | --- | --- | --- |
 | age file format | age v1 | [age-encryption.org/v1](https://age-encryption.org/v1) | `age` 0.13.0, pinned |
-| Payload | ChaCha20-Poly1305, STREAM, 64 KiB chunks | RFC 8439 | `chacha20poly1305`, through `age` |
+| Payload | ChaCha20-Poly1305, STREAM, 64 KiB chunks | RFC 8439 | `ring`; tests compare it with `age` |
 | Header MAC and key derivation | HMAC-SHA-256, HKDF-SHA-256 | RFC 2104, RFC 5869 | RustCrypto, through `age` |
 | Post-quantum recipient | HPKE with hybrid ML-KEM-768 + X25519 | FIPS 203, RFC 7748, RFC 9180 | RustCrypto `ml-kem` and `x25519-dalek`, through `age` |
 | X25519 recipient | X25519 | RFC 7748 | `x25519-dalek`, through `age` |

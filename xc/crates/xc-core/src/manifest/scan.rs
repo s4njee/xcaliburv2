@@ -413,7 +413,7 @@ pub(super) fn visit_native_members(
         let mut ordinal = 0;
         let mut hashing = MemberHashing::new(crate::resources::manifest_hash_threads());
         crate::native::visit(
-            file,
+            &crate::browse::source::FileSource::open(file)?,
             container,
             true,
             false,

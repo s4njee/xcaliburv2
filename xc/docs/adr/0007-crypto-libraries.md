@@ -16,8 +16,9 @@ which wraps AWS-LC, `libcrux`, and the RustCrypto crates.
 
 ## Decision
 
-- **Encrypted archives use the `age` crate, whole.** xc calls no primitive itself: not ML-KEM, not
-  X25519, not ChaCha20-Poly1305 and not scrypt. So the library for ML-KEM is the one `age` uses,
+- **Encrypted archives use the `age` crate for everything about keys.** xc doesn't call ML-KEM,
+  X25519, scrypt or the header's MAC itself. The contents were left to the crate too, until the
+  change below. So the library for ML-KEM is the one `age` uses,
   RustCrypto's `ml-kem` through `hpke`. Swapping it for `aws-lc-rs` would mean writing age's
   recipient ourselves, and code of our own that only this project reads is a greater risk than a
   shared implementation without an audit.
@@ -29,6 +30,24 @@ which wraps AWS-LC, `libcrux`, and the RustCrypto crates.
 
 `age`, `aws-lc-rs`, `minisign` and `slh-dsa` are pinned to exact versions in the root
 `Cargo.toml`, and `Cargo.lock` fixes what they bring. `cargo deny` checks the advisories in CI.
+
+## Changed on 2026-12-23: the contents use `ring`
+
+PQ4.2 asks for encryption on several threads, and the `age` crate has one: 0.45 GB/s on an M1 Max.
+So `xc-core/src/envelope/payload.rs` seals and opens the 64 KiB chunks itself, with
+ChaCha20-Poly1305 from `ring`, which the workspace had already.
+
+What xc now does on its own is small: it derives the payload key with age's own HKDF function, counts
+the chunks in the nonce and marks the last one. Each file has a new random key, which the `age` crate
+makes, so no nonce is used twice. xc gets that key by passing its own recipient or identity to the
+crate, which calls the real one.
+
+The tests hold this to the crate's own code. What xc writes is the same, byte for byte, as what the
+crate writes with the same key. A file that is cut, changed or continued gives out the same bytes from
+both before the error. The specification's 143 vectors pass.
+
+It is still code of our own in a place that matters, and the outside review (CR1.5) has to cover it.
+Going back means deleting that file and using the crate's `StreamWriter` and `StreamReader`.
 
 ## Consequences
 

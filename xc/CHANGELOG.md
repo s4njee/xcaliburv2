@@ -49,6 +49,10 @@ Encryption, still a preview (see [docs/encryption.md](docs/encryption.md)):
   goes from 10 to 22.
 - An encrypted ZIP comes with a note that its names, sizes and dates stay readable.
 - A private key given to `-r` by mistake was repeated in the error message. It no longer is.
+- Archives are encrypted and decrypted on up to four threads. 2 GB of random data took 1.1 s to encrypt
+  instead of 4.8 s, and 1.3 s to test instead of 4.5 s, on an M1 Max. The file format is the same.
+- `NAME.zip.age` makes a ZIP inside age. Any archive that xc reads can also be extracted and tested
+  from inside age; before, only tars could.
 - Passwords are locked out of swap where the system allows it, and xc leaves no core file once it
   holds a password or a key.
 
