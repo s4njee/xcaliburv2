@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Per-project CI settings. `deny` makes clippy warnings fail the job, as each project's own CI
 # did before the monorepo; projects that had no CI start with warnings allowed. `fmt` checks
-# formatting; xdis and xs were never rustfmt-clean, and reformatting them would conflict with
-# their open branches (docs/migration.md), so they are checked once those land.
+# formatting; xdis was never rustfmt-clean, and reformatting it would conflict with its open
+# branches (docs/migration.md), so it is checked once those land.
 PROJECTS = {
     # The suite's shared crates (crates/common): x-config, x-hosts, x-term, x-time. Every tool that uses one is checked
     # when it changes, through the path dependencies below.
@@ -38,7 +38,7 @@ PROJECTS = {
     "tools/xnet": {"run": "-p xnet --bin xnet", "deny": True, "fmt": True, "apt": "base"},
     "tools/xon": {"run": "-p xon --bin xon", "deny": True, "fmt": True, "apt": "multicall"},
     "tools/xq": {"run": "-p xq --bin xq", "deny": True, "fmt": True, "apt": "base"},
-    "xs": {"run": "-p xs --bin xs", "deny": False, "fmt": False, "apt": "xs"},
+    "xs": {"run": "-p xs --bin xs", "deny": False, "fmt": True, "apt": "xs"},
     "tools/xsend": {"run": "-p xsend --bin xsend", "deny": True, "fmt": True, "apt": "xs"},
     "tools/xsh": {"run": "-p xsh --bin xsh", "deny": True, "fmt": True, "apt": "xs"},
     "tools/xsum": {"run": "-p xsum --bin xsum", "deny": True, "fmt": True, "apt": "base"},
