@@ -586,6 +586,9 @@ pub struct Options {
     /// leaves it out, or copies it from there when it matches.
     pub alt_dest: u8,
     pub alt_dirs: Vec<std::path::PathBuf>,
+    /// The receiver's: what `alt_dirs` are when the destination turns out to be the new name of
+    /// one entry, and they are its parent's.
+    pub beside: Option<std::sync::Arc<Beside>>,
     /// `-b`: the receiver keeps what it replaces or deletes, as name + `backup_suffix`, or in
     /// `backup_dir` (relative to the destination unless absolute) under its own path.
     pub backup: bool,
@@ -798,6 +801,7 @@ impl Default for Options {
             append: 0,
             alt_dest: 0,
             alt_dirs: Vec::new(),
+            beside: None,
             backup: false,
             remove_source: false,
             backup_dir: None,
@@ -911,7 +915,23 @@ pub(crate) const KEEP_LARGE_FILE: i64 = 64 << 20;
 const KEEP_LARGE_START: i64 = 8 << 20;
 pub(crate) const KEEP_LARGE_DIR: &[u8] = b".xs-partial";
 
+/// `Options::beside`.
+#[derive(Debug, Default)]
+pub struct Beside {
+    pub renamed: std::sync::atomic::AtomicBool,
+    pub alt_dirs: Vec<std::path::PathBuf>,
+}
+
 impl Options {
+    fn renamed(&self) -> Option<&Beside> {
+        self.beside.as_deref().filter(|beside| beside.renamed.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// The folders of `--link-dest`, `--compare-dest` and `--copy-dest`, in order.
+    pub(crate) fn alternates(&self) -> &[std::path::PathBuf] {
+        self.renamed().map_or(&self.alt_dirs, |beside| &beside.alt_dirs)
+    }
+
     /// Whether the destination gets owners: `-o` alone says only that they are sent.
     pub fn sets_owner(&self) -> bool {
         self.owner && self.plain_disk.is_none()

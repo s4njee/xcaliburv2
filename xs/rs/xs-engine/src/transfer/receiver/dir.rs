@@ -40,7 +40,7 @@ use crate::transfer::file::{
     destination_listing, make_dir, note_added, refused, remove_or_keep, set_dir_working_mode, set_dir_working_mode_with,
     write_error, DestDir, MetadataDiffers, Stat,
 };
-use crate::transfer::hardlink::{hardlink_member, HardLinks};
+use crate::transfer::hardlink::{hardlink_member, HLinkMember, HardLinks};
 use crate::transfer::restart;
 use crate::trash::run::{is_trash, Had};
 
@@ -722,6 +722,8 @@ pub(super) struct RecvDir {
     pub(super) delta_candidates: HashSet<u32>,
     /// `--fuzzy`: the names here that new files are compared with.
     pub(super) similar: HashMap<u32, std::ffi::OsString>,
+    /// `--link-dest` and its like: what an alternate directory has of files still to come.
+    pub(super) alternates: HashMap<u32, (PathBuf, Stat)>,
     pub(super) delta_requested: HashSet<u32>,
     pub(super) bases: HashMap<u32, Arc<delta::DeltaBasis>>,
     /// The directory, open while files it needs are still to come.
@@ -730,6 +732,17 @@ pub(super) struct RecvDir {
 }
 
 impl RecvDir {
+    /// Whether there was no file of this entry's name here.
+    pub(super) fn lacks(&self, idx: u32) -> bool {
+        self.existing.get(idx as usize).and_then(Option::as_ref).is_none_or(|m| !m.is_file())
+    }
+
+    /// What a sent file is compared with for the output, and has its mode from without `-p`:
+    /// the file that was here, else an alternate directory's.
+    pub(super) fn compared<'a>(&'a self, idx: u32, before: Option<&'a Stat>) -> Option<&'a Stat> {
+        before.filter(|m| m.is_file()).or(self.alternates.get(&idx).map(|(_, stat)| stat)).or(before)
+    }
+
     /// A needed entry has arrived (or failed): once none is left, let the directory go.
     pub(super) fn received(&mut self, idx: u32) {
         self.need.remove(&idx);
@@ -1052,52 +1065,209 @@ fn set_owner_and_perms(opts: &Options, target: &Path, kind: u8, before: &Stat, a
     }
 }
 
-/// `--link-dest`, `--compare-dest` and `--copy-dest`: the first alternate directory's entry
-/// at `rel`/name that matches what the sender has, contents (a symlink's `target`) and the
-/// attributes this transfer keeps, as rsync's `try_dests_reg` looks before a transfer. A file
-/// that matches in contents only is sent, as any other.
-fn alt_match(opts: &Options, digest: FileDigest, rel: &[u8], entry: &EntryMeta, target: &[u8]) -> Option<PathBuf> {
-    opts.alt_dirs.iter().find_map(|dir| {
-        let path = dir.join(OsStr::from_bytes(rel)).join(OsStr::from_bytes(&entry.name));
-        let mut stat = Stat::of(opts, &path, &fs::symlink_metadata(&path).ok()?);
+/// How well an alternate directory's entry stands in for the source's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Match {
+    /// The same name and type: something to compare with, and to take blocks from.
+    Basis,
+    /// The same contents, or link target, or device.
+    Contents,
+    /// And every attribute this transfer keeps.
+    Everything,
+}
+
+struct Alternate {
+    path: PathBuf,
+    stat: Stat,
+    level: Match,
+}
+
+impl Alternate {
+    /// Whether the destination has this very inode already.
+    fn is(&self, existing: Option<&Stat>) -> bool {
+        existing.is_some_and(|m| (m.dev(), m.ino()) == (self.stat.dev(), self.stat.ino()))
+    }
+}
+
+/// `--link-dest`, `--compare-dest` and `--copy-dest`: the best of the alternate directories'
+/// entries at `rel`/name, the first of equals, as rsync's `try_dests_reg` and
+/// `try_dests_non` look before a transfer. `target` is a symlink's.
+fn alternate(opts: &Options, digest: FileDigest, rel: &[u8], name: &[u8], entry: &EntryMeta, target: &[u8]) -> Option<Alternate> {
+    let mut best: Option<Alternate> = None;
+    for dir in opts.alternates() {
+        let path = dir.join(OsStr::from_bytes(rel)).join(OsStr::from_bytes(name));
+        let Ok(found) = fs::symlink_metadata(&path) else { continue };
+        let mut stat = Stat::of(opts, &path, &found);
+        if stat.kind() != entry.kind {
+            continue;
+        }
         let contents = match entry.kind {
-            T_REG if stat.is_file() => up_to_date(opts, digest, &stat, entry, &path),
-            T_LNK if stat.is_symlink() => fs::read_link(&path).is_ok_and(|link| link.as_os_str().as_bytes() == target),
+            T_REG => up_to_date(opts, digest, &stat, entry, &path),
+            T_LNK => fs::read_link(&path).is_ok_and(|link| link.as_os_str().as_bytes() == target),
+            T_CHR | T_BLK => device_at(opts, &path) == Some(entry.rdev),
+            T_FIFO | T_SOCK => true,
             _ => false,
         };
         let (uid, gid) = idmap::targets(opts, &entry.attrs);
-        let attrs = contents
-            && wanted_perms(opts, entry.kind, &stat, entry.attrs.mode).is_none_or(|mode| mode == stat.mode() & 0o7777)
-            && (!opts.preserve_mtime(entry.kind) || same_time(opts, &stat, entry))
-            && uid.is_none_or(|id| id == stat.uid())
-            && gid.is_none_or(|id| id == stat.gid())
-            && {
-                note_metadata(opts, &mut stat, &path, entry.kind, &entry.attrs, None);
-                !(stat.differs().acl || stat.differs().xattr)
-            };
-        attrs.then_some(path)
-    })
+        let level = if !contents {
+            Match::Basis
+        } else {
+            note_metadata(opts, &mut stat, &path, entry.kind, &entry.attrs, None);
+            let same = wanted_perms(opts, entry.kind, &stat, entry.attrs.mode).is_none_or(|mode| mode == stat.mode() & 0o7777)
+                && (!opts.preserve_mtime(entry.kind) || same_time(opts, &stat, entry))
+                && uid.is_none_or(|id| id == stat.uid())
+                && gid.is_none_or(|id| id == stat.gid())
+                && !(stat.differs().acl || stat.differs().xattr);
+            if same {
+                Match::Everything
+            } else {
+                Match::Contents
+            }
+        };
+        if best.as_ref().is_none_or(|best| level > best.level) {
+            best = Some(Alternate { path, stat, level });
+        }
+        if level == Match::Everything {
+            break;
+        }
+    }
+    best
 }
 
-/// What a matching alternate entry `alt` does for `target`: it is hard-linked there
-/// (`--link-dest`), copied there (`--copy-dest`), or stands in for it, so a different file
-/// there goes (`--compare-dest`, as rsync's). `None` when that failed and the file is to be
-/// sent after all; otherwise whether `target` changed.
-fn use_alt(opts: &Options, alt: &Path, target: &Path, existing: Option<&Stat>, entry: &EntryMeta) -> Option<bool> {
+/// `-H`: a name whose data came from an alternate directory holds it for the names linked to
+/// it. One that --compare-dest left out holds nothing.
+fn register_alternate(
+    r: &Receiving,
+    key: Option<&protocol::HardlinkKey>,
+    found: &Alternate,
+    mut member: HLinkMember,
+    would_change: Option<xs_wire::OutputEvent>,
+) -> io::Result<()> {
+    let Some(key) = key else { return Ok(()) };
+    let everything = found.level == Match::Everything;
+    if everything && r.opts.alt_dest == 2 {
+        return r.hardlinks.lock().unwrap().register_omitted(key.clone(), member);
+    }
+    if let Some(event) = would_change {
+        member.would_change(event);
+    }
+    let inode = (everything && r.opts.alt_dest == 1 && !member.existed).then(|| (found.stat.dev(), found.stat.ino()));
+    member.found_in_alternate(inode, r.opts.alt_dest != 1);
+    r.hardlinks.lock().unwrap().register_ready(key.clone(), member)
+}
+
+/// Use an alternate entry with the source's contents for `target`: with every attribute too,
+/// it is hard-linked there (`--link-dest`), or stands in for it, so a different file there
+/// goes (`--compare-dest`, as rsync's); otherwise, and with `--copy-dest`, it is copied there
+/// and given the source's attributes. `None` when that failed and the file is to be sent after
+/// all; otherwise whether `target` changed.
+fn use_alternate(
+    opts: &Options,
+    found: &Alternate,
+    target: &Path,
+    existing: Option<&Stat>,
+    entry: &EntryMeta,
+    linked: bool,
+) -> Option<bool> {
     if opts.dry_run {
         return Some(false);
     }
     match opts.alt_dest {
-        // rsync keeps a link that another takes the place of, and not a file.
-        1 if opts.backup && existing.is_some_and(Stat::is_symlink) && remove_or_keep(opts, target).is_err() => None,
-        1 => crate::transfer::hardlink::publish_hardlink(alt, target, opts).ok().map(|()| true),
-        2 => Some(existing.filter(|m| !m.is_dir()).is_some_and(|_| remove_or_keep(opts, target).is_ok())),
+        1 if found.level == Match::Everything => {
+            // rsync keeps no regular file here, but does keep one that becomes a link to
+            // another name. Which name of a group is the first is not known yet, so all are.
+            let kept = opts.backup && existing.is_some_and(|m| !m.is_dir() && (linked || !m.is_file()));
+            if kept && remove_or_keep(opts, target).is_err() {
+                return None;
+            }
+            crate::transfer::hardlink::publish_hardlink(&found.path, target, opts).ok().map(|()| true)
+        }
+        // With -b what goes is kept, which rsync does not do for a file.
+        2 if found.level == Match::Everything => {
+            Some(existing.filter(|m| !m.is_dir()).is_some_and(|_| remove_or_keep(opts, target).is_ok()))
+        }
+        _ if entry.kind != T_REG => None,
         _ => {
             let mut attrs = entry.attrs.clone();
             attrs.mode = crate::transfer::file::file_mode(opts, entry.attrs.mode, existing);
-            crate::transfer::file::copy_from(alt, target, &attrs, opts).ok().map(|()| true)
+            crate::transfer::file::copy_from(&found.path, target, &attrs, opts).ok().map(|()| true)
         }
     }
+}
+
+/// How the output shows an entry taken from an alternate directory: `h` for one linked
+/// there, `c` for one made here from it, `.` for one it only stands in for, then what of its
+/// attributes had to change.
+fn report_alternate(
+    r: &Receiving,
+    found: &Alternate,
+    entry: &EntryMeta,
+    event_path: &[u8],
+    link_key: Option<&protocol::HardlinkKey>,
+) -> io::Result<()> {
+    let opts = r.opts;
+    if found.level == Match::Everything && !opts.output_unchanged && (entry.kind != T_REG || opts.alt_dest != 3 || opts.times) {
+        return Ok(());
+    }
+    let mut code = b"c..........".to_vec();
+    // Its mode is reported apart from its ACL here.
+    let mut stat = found.stat;
+    stat.set_differs(MetadataDiffers { access_acl: false, ..stat.differs() });
+    if found.level == Match::Everything {
+        code[0] = match opts.alt_dest {
+            1 => b'h',
+            2 => b'.',
+            _ => b'c',
+        };
+        code[2..].fill(b' ');
+    } else if let Some(changes) = metadata_code(&Options { output_attrs: true, ..opts.clone() }, entry.kind, &stat, entry) {
+        code[2..].copy_from_slice(&changes[2..]);
+    }
+    let made = found.level != Match::Everything;
+    if made && entry.kind != T_REG {
+        code[2..].iter_mut().filter(|column| **column == b' ').for_each(|column| *column = b'.');
+        code[2] = b'c';
+    }
+    if !opts.preserve_mtime(entry.kind) && (made && entry.kind != T_FIFO || entry.kind == T_REG && opts.alt_dest == 3) {
+        code[2..].iter_mut().filter(|column| **column == b' ').for_each(|column| *column = b'.');
+        code[4] = if opts.times { b't' } else { b'T' };
+    }
+    code[1] = crate::transfer::hardlink::kind_letter(entry.kind);
+    let mut event = taken_event(&code, event_path, &entry.output_source, entry.kind, entry.size, 0);
+    event.target = if entry.kind == T_LNK { entry.link.clone() } else { Vec::new() };
+    r.emit_or_defer(link_key, event_path, event)
+}
+
+/// The output's line for a directory. One made here that an alternate directory has too is
+/// compared with that one, as rsync's is.
+fn report_directory(
+    r: &Receiving,
+    rel: &[u8],
+    source: &[u8],
+    attrs: &Attrs,
+    before: Option<&Stat>,
+    created: bool,
+) -> io::Result<()> {
+    let opts = r.opts;
+    if created && opts.alt_dest != 0 {
+        let alternate = opts.alternates().iter().find_map(|dir| {
+            let path = dir.join(OsStr::from_bytes(rel));
+            let found = if rel.is_empty() { fs::metadata(&path) } else { fs::symlink_metadata(&path) };
+            found.ok().filter(|m| m.is_dir()).map(|m| Stat::of(opts, &path, &m))
+        });
+        if let Some(stat) = alternate {
+            // Here rsync compares the times whatever -O says.
+            let shown = Options { omit_dir_times: false, ..opts.clone() };
+            return match directory_event(&shown, rel, source, attrs, Some(&stat), false) {
+                Some(mut event) => {
+                    event.code[0] = b'c';
+                    r.emit(event)
+                }
+                None => Ok(()),
+            };
+        }
+    }
+    directory_event(opts, rel, source, attrs, before, created).map_or(Ok(()), |event| r.emit(event))
 }
 
 /// Whether the destination's parents are made without `--mkpath`.
@@ -1195,6 +1365,9 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 let name = dest_arg.file_name().map(|n| n.as_bytes().to_vec()).unwrap_or_default();
                 if name.is_empty() {
                     return bad("protocol error: bad single-file destination");
+                }
+                if let Some(beside) = &opts.beside {
+                    beside.renamed.store(true, Ordering::Relaxed);
                 }
                 if opts.mkpath || makes_parents(opts) {
                     announce_path(r, parent);
@@ -1342,9 +1515,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
     // something transferred: nothing to report, as rsync reports nothing.
     if rename_to.is_none() && apply_attrs && split.is_none() {
         let source = if attr_source.is_empty() { dir_path.as_os_str().as_bytes() } else { &attr_source };
-        if let Some(event) = directory_event(opts, &rel, source, &attrs, before.as_ref(), created) {
-            r.emit(event)?;
-        }
+        report_directory(r, &rel, source, &attrs, before.as_ref(), created)?;
     }
 
     // A directory made just now is empty: nothing to list (`if (!w.created)`, fs.cpp).
@@ -1401,6 +1572,8 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         }
     }
     let mut need = Vec::new();
+    // --link-dest and its like: what an alternate directory has of a file this one lacks.
+    let mut alternates: HashMap<u32, Alternate> = HashMap::new();
     // --remove-source-files: entries in place without data (up to date, made here).
     let mut placed = Vec::new();
     let mut existing_entries = Vec::with_capacity(entries.len());
@@ -1578,7 +1751,31 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     existing_entries.push(before);
                     continue;
                 }
-                let same = existing.filter(|m| m.is_file()).is_some_and(|m| up_to_date(opts, digest, m, entry, &target));
+                let mut same = existing.filter(|m| m.is_file()).is_some_and(|m| up_to_date(opts, digest, m, entry, &target));
+                // As rsync, --copy-dest is for a file that is not there at all.
+                let looked_for = opts.alt_dest != 3 || !existing.is_some_and(|m| m.is_file());
+                if opts.alt_dest != 0 && looked_for {
+                    // Over a file that is there, only one that is right in every way counts.
+                    let usable = |found: &Alternate| found.level == Match::Everything || !existing.is_some_and(|m| m.is_file());
+                    if let Some(found) = alternate(opts, digest, &rel, &name, entry, b"").filter(usable) {
+                        // --link-dest and --compare-dest prefer an exact match there even to a
+                        // file that is right already, unless it is that very file.
+                        if same && found.level == Match::Everything && !found.is(existing) {
+                            same = false;
+                        }
+                        alternates.insert(index as u32, found);
+                    }
+                }
+                // A directory in the way of what an alternate directory has goes first.
+                let cleared = match existing
+                    .filter(|m| m.is_dir() && alternates.get(&(index as u32)).is_some_and(|found| found.level >= Match::Contents))
+                {
+                    Some(m) if !make_way(r, &target, m, "regular file", &event_path)? => {
+                        existing_entries.push(before);
+                        continue;
+                    }
+                    found => found.is_some(),
+                };
                 if same {
                     if let (Some(metadata), false) = (existing, opts.dry_run) {
                         if opts.trash.is_some() && metadata_differs(opts, T_REG, metadata, entry) {
@@ -1614,34 +1811,36 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                             r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
                         }
                     }
+                } else if let Some((found, changed)) = alternates
+                    .get(&(index as u32))
+                    .filter(|found| found.level >= Match::Contents)
+                    .filter(|_| !existing.is_some_and(|m| m.is_dir()) || cleared)
+                    .and_then(|found| {
+                        use_alternate(opts, found, &target, existing, entry, link_key.is_some()).map(|changed| (found, changed))
+                    })
+                {
+                    dir_modified |= changed || cleared;
+                    let changes = existing.filter(|m| link_key.is_some() && m.is_file()).map(|m| {
+                        let code = transferred_code(opts, Some(m), entry);
+                        taken_event(&code, &event_path, &entry.output_source, T_REG, entry.size, 0)
+                    });
+                    let member = hardlink_member(entry, &event_path, &target, existing);
+                    register_alternate(r, link_key.as_ref(), found, member, changes)?;
+                    report_alternate(r, found, entry, &event_path, link_key.as_ref())?;
+                    existing_entries.push(if changed && opts.alt_dest == 2 { None } else { before });
+                    placed.push(index as u32);
+                    continue;
                 } else if opts.append != 0
                     && existing.is_some_and(|m| m.is_file() && m.len() >= u64::try_from(entry.size).unwrap_or(0))
                 {
                     // --append leaves a destination file as long as the source, or longer, alone.
                     existing_entries.push(before);
                     continue;
-                // A hard-linked file too is linked from --link-dest: `finalize_hardlinks` then
-                // joins its names, should the alternate directory have them apart.
-                } else if let Some((changed, alt)) = (opts.alt_dest == 1 || opts.alt_dest != 0 && link_key.is_none())
-                    .then(|| alt_match(opts, digest, &rel, entry, b""))
-                    .flatten()
-                    .and_then(|alt| use_alt(opts, &alt, &target, existing, entry).map(|changed| (changed, alt)))
-                {
-                    if let Some(key) = link_key.clone() {
-                        // As one that was there: names that were linked before are not news.
-                        let before = fs::symlink_metadata(&alt).ok().map(|meta| Stat::from(&meta));
-                        let member = hardlink_member(entry, &event_path, &target, before.as_ref());
-                        r.hardlinks.lock().unwrap().register_ready(key, member)?;
-                    }
-                    dir_modified |= changed;
-                    existing_entries.push(if changed && opts.alt_dest == 2 { None } else { before });
-                    placed.push(index as u32);
-                    continue;
                 } else {
                     dir_modified = true;
                     // --write-devices writes into a device where the file goes, not over it.
                     let into_device = opts.write_devices && existing.is_some_and(|m| matches!(m.kind(), T_CHR | T_BLK));
-                    if let Some(m) = existing.filter(|m| !m.is_file() && !into_device) {
+                    if let Some(m) = existing.filter(|m| !m.is_file() && !into_device && !cleared) {
                         if !make_way(r, &target, m, "regular file", &event_path)? {
                             existing_entries.push(before);
                             continue;
@@ -1689,11 +1888,17 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 }
                 // --link-dest links a matching symlink and --compare-dest leaves it out, as
                 // rsync's do; --copy-dest makes it as usual.
-                if !same && matches!(opts.alt_dest, 1 | 2) && link_key.is_none() {
-                    if let Some(changed) =
-                        alt_match(opts, digest, &rel, entry, value).and_then(|alt| use_alt(opts, &alt, &target, existing, entry))
-                    {
+                let found = (existing.is_none() && opts.alt_dest != 0)
+                    .then(|| alternate(opts, digest, &rel, &name, entry, value))
+                    .flatten();
+                if let Some(found) = found.as_ref().filter(|found| opts.alt_dest != 3 && found.level == Match::Everything) {
+                    if let Some(changed) = use_alternate(opts, found, &target, existing, entry, link_key.is_some()) {
                         dir_modified |= changed;
+                        let member = hardlink_member(entry, &event_path, &target, existing);
+                        register_alternate(r, link_key.as_ref(), found, member, None)?;
+                        report_alternate(r, found, entry, &event_path, link_key.as_ref())?;
+                        // Not `placed`: as rsync, --remove-source-files keeps what only an
+                        // alternate directory has.
                         existing_entries.push(if changed && opts.alt_dest == 2 { None } else { before });
                         continue;
                     }
@@ -1725,10 +1930,14 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                         }
                     }
                     r.created_links.fetch_add(1, Ordering::Relaxed);
-                    let code = link_code(opts, existing, entry);
-                    let mut event = taken_event(&code, &event_path, &entry.output_source, T_LNK, entry.size, 0);
-                    event.target = entry.link.clone();
-                    r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
+                    if let Some(found) = &found {
+                        report_alternate(r, found, entry, &event_path, link_key.as_ref())?;
+                    } else {
+                        let code = link_code(opts, existing, entry);
+                        let mut event = taken_event(&code, &event_path, &entry.output_source, T_LNK, entry.size, 0);
+                        event.target = entry.link.clone();
+                        r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
+                    }
                 } else if let Some(before) = existing {
                     if let Some(code) = metadata_code(opts, T_LNK, before, entry) {
                         let mut event = taken_event(&code, &event_path, &entry.output_source, T_LNK, entry.size, 0);
@@ -1767,6 +1976,21 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     existing_entries.push(before);
                     continue;
                 }
+                let found = (existing.is_none() && opts.alt_dest != 0)
+                    .then(|| alternate(opts, digest, &rel, &name, entry, b""))
+                    .flatten();
+                if let Some(found) = found.as_ref().filter(|found| opts.alt_dest != 3 && found.level == Match::Everything) {
+                    if let Some(changed) = use_alternate(opts, found, &target, existing, entry, link_key.is_some()) {
+                        dir_modified |= changed;
+                        let member = hardlink_member(entry, &event_path, &target, existing);
+                        register_alternate(r, link_key.as_ref(), found, member, None)?;
+                        report_alternate(r, found, entry, &event_path, link_key.as_ref())?;
+                        // Not `placed`: as rsync, --remove-source-files keeps what only an
+                        // alternate directory has.
+                        existing_entries.push(if changed && opts.alt_dest == 2 { None } else { before });
+                        continue;
+                    }
+                }
                 if let (false, Some(m)) = (same, existing) {
                     if !make_way(r, &target, m, if device { "device file" } else { "special file" }, &event_path)? {
                         existing_entries.push(before);
@@ -1803,9 +2027,13 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                             continue;
                         }
                     }
-                    let code = if device { b"cD+++++++++" } else { b"cS+++++++++" };
-                    let event = taken_event(code, &event_path, &entry.output_source, entry.kind, entry.size, 0);
-                    r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
+                    if let Some(found) = &found {
+                        report_alternate(r, found, entry, &event_path, link_key.as_ref())?;
+                    } else {
+                        let code = if device { b"cD+++++++++" } else { b"cS+++++++++" };
+                        let event = taken_event(code, &event_path, &entry.output_source, entry.kind, entry.size, 0);
+                        r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
+                    }
                 } else if let Some(before) = existing {
                     if let Some(code) = metadata_code(opts, entry.kind, before, entry) {
                         touched.insert((before.dev(), before.ino()));
@@ -1990,7 +2218,9 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         for &index in &need {
             let entry = &entries[index as usize];
             let event_path = scan::join_rel(&rel, &entry.name);
-            let code = transferred_code(opts, existing_entries[index as usize].as_ref(), entry);
+            let existing = existing_entries[index as usize].as_ref();
+            let compared = existing.filter(|m| m.is_file()).or(alternates.get(&index).map(|found| &found.stat)).or(existing);
+            let code = transferred_code(opts, compared, entry);
             r.progress_bytes.fetch_add(u64::try_from(entry.size).unwrap_or(0), Ordering::Relaxed);
             r.created_files.fetch_add(1, Ordering::Relaxed);
             crate::progress::stats().done_bytes.fetch_add(u64::try_from(entry.size).unwrap_or(0), Ordering::Relaxed);
@@ -2062,7 +2292,8 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         }
         if delta_enabled {
             let eligible = existing_entries[index as usize].as_ref().map(|m| m.is_file()).unwrap_or(false)
-                || similar.contains_key(&index) && !prefixes.contains_key(&index);
+                || (similar.contains_key(&index) || opts.append == 0 && alternates.contains_key(&index))
+                    && !prefixes.contains_key(&index);
             f.byte(u8::from(eligible));
             if eligible {
                 delta_candidates.insert(index);
@@ -2072,6 +2303,11 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
     // Known before its NEED goes out, since data for it may follow at once; then its
     // children may run.
     let need_set: HashSet<u32> = need.iter().copied().collect();
+    let alternates: HashMap<u32, (PathBuf, Stat)> = alternates
+        .into_iter()
+        .filter(|(index, _)| need_set.contains(index))
+        .map(|(index, found)| (index, (found.path, found.stat)))
+        .collect();
     let out = (!need_set.is_empty()).then(|| Arc::new(DestDir::open(&dir_path).when_done(files_done(r, id))));
     let files = out.is_some();
     let children = {
@@ -2108,6 +2344,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 prefixes,
                 delta_candidates,
                 similar,
+                alternates,
                 delta_requested: HashSet::new(),
                 bases: HashMap::new(),
                 _charge: charge,

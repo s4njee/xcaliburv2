@@ -357,7 +357,10 @@ pub(super) fn process_delta_request(
         return bad("protocol error: duplicate delta request");
     }
     let name = dir.rename_to.clone().unwrap_or_else(|| entry.name.clone());
-    let path = dir.dest.join(dir.similar.get(&idx).map_or(OsStr::from_bytes(&name), |similar| similar.as_os_str()));
+    let path = match dir.alternates.get(&idx).filter(|_| dir.lacks(idx)) {
+        Some((path, _)) => path.clone(),
+        None => dir.dest.join(dir.similar.get(&idx).map_or(OsStr::from_bytes(&name), |similar| similar.as_os_str())),
+    };
     let checksums = ChecksumSuite::from_features(features).delta;
     let basis =
         delta::destination_basis(&path, checksums, opts.delta_seed, opts.inplace, opts.block_size).ok().flatten().map(Arc::new);
@@ -455,7 +458,7 @@ pub(super) fn process_data(
                 }
                 crate::perms::apply_attrs(&opts.chmod_rules, &mut attrs, T_REG);
                 ids.apply(&mut attrs, opts);
-                attrs.mode = file_mode(opts, attrs.mode, before.as_ref());
+                attrs.mode = file_mode(opts, attrs.mode, dir.compared(idx, before.as_ref()));
                 let (contents, size) = match source {
                     // Counted as they are written.
                     Some((path, total)) => (Contents::Local(path, total), total as i64),
@@ -470,7 +473,7 @@ pub(super) fn process_data(
                 let final_path = dir.dest.join(OsStr::from_bytes(&name));
                 let target = dir.out.clone().unwrap_or_else(|| Arc::new(DestDir::by_path(&dir.dest)));
                 dir.received(idx);
-                let code = transferred_code(opts, before.as_ref(), &entry);
+                let code = transferred_code(opts, dir.compared(idx, before.as_ref()), &entry);
                 let mut event = taken_event(&code, &event_path, &event_source, T_REG, size, size);
                 if let (true, Contents::Records(_, bytes)) = (r.digests, &contents) {
                     event.digest = delta::bytes_digest(&records[bytes.clone()]).ok();
@@ -706,7 +709,7 @@ pub(super) fn process_data(
                     }
                 }
                 infile.total = Some(total);
-                attrs.mode = file_mode(opts, attrs.mode, infile.before.as_ref());
+                attrs.mode = file_mode(opts, attrs.mode, dir.compared(idx, infile.before.as_ref()));
                 infile.attrs = Some(attrs);
                 infile.status = Some(status);
                 infile.delta_sum = delta_sum;
@@ -866,11 +869,12 @@ pub(super) fn finish_ready(
     // XDO-05.1: what is now on disk, whichever workers wrote its ranges.
     let digest = if r.digests && !infile.device { delta::file_digest(&infile.file, total).ok().flatten() } else { None };
     let entry = infile.entry.clone();
-    let before = infile.before;
+    let mut before = infile.before;
     let event_path = infile.event_path.clone();
     let link_key = infile.link_key.clone();
     infiles.remove(&key);
     if let Some(dir) = dirs.get_mut(key.0 as usize).and_then(Option::as_mut) {
+        before = dir.compared(key.1, before.as_ref()).cloned();
         dir.received(key.1);
         dir.bases.remove(&key.1);
     }

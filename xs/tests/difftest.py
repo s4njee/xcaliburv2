@@ -1636,6 +1636,64 @@ case("link_dest_with_compare_dest", snapshots, "-a --link-dest=../prev --compare
 case("link_dest_too_many", snapshots,
      "-a " + " ".join("--link-dest=../p%d" % i for i in range(21)) + " src/ dst/", rc=1)
 
+
+def alternates(t):
+    for name, mode, when in (("same", 0o644, T1), ("mode", 0o600, T1), ("time", 0o644, T2)):
+        t.f("src/" + name, b"contents\n", mtime=T1)
+        t.f("prev/" + name, b"contents\n", mode=mode, mtime=when)
+    t.f("src/near", b"contents\n" * 9, mtime=T1)
+    t.f("prev/near", b"contents\n", mode=0o600, mtime=T2)
+    t.ln("src/link", "same", mtime=T1)
+    t.ln("prev/link", "same", mtime=T1)
+    t.ln("src/link2", "same", mtime=T1)
+    t.ln("prev/link2", "other", mtime=T1)
+    t.fifo("src/fifo", mtime=T1)
+    t.fifo("prev/fifo", mtime=T1)
+    t.d("dst", mtime=T2)
+
+
+def alternates_over(t):
+    alternates(t)
+    for name in ("same", "mode", "time"):
+        t.f("dst/" + name, b"old\n", mtime=T2)
+    t.ln("dst/link", "elsewhere", mtime=T2)
+
+
+for kind in ("copy", "link", "compare"):
+    for flags in ("-a", "-rlD", "-ab", "-aO", "-a --remove-source-files"):
+        tag = "%s_dest%s" % (kind, re.sub(r"\W+", "_", flags))
+        case(tag + "_fresh", alternates, "%s -ii --%s-dest=../prev src/ dst/" % (flags, kind))
+        # xs keeps what --compare-dest removes under -b; rsync does not.
+        if (kind, flags) != ("compare", "-ab"):
+            case(tag + "_over", alternates_over, "%s -ii --%s-dest=../prev src/ dst/" % (flags, kind))
+    case(kind + "_dest_new_name", alternates, "-ai --%s-dest=../prev src/near dst/same" % kind)
+
+
+def linked_alternates(t):
+    for top in ("src", "prev"):
+        t.f(top + "/a/1", b"one\n", mtime=T1)
+        t.hl(top + "/a/2", top + "/a/1")
+        t.f(top + "/b/3", b"three\n", mtime=T1)
+    t.hl("src/b/4", "src/b/3")
+    t.f("src/new", b"new\n", mtime=T1)
+    t.hl("src/a/new", "src/new")
+    t.d("dst")
+
+
+def linked_over(t):
+    linked_alternates(t)
+    t.f("dst/a/1", b"was one\n", mtime=T2)
+    t.f("dst/a/2", b"was two\n", mtime=T2)
+    t.f("dst/b/4", b"three\n", mode=0o600, mtime=T1)
+
+
+for kind in ("copy", "link", "compare"):
+    # Versions before 3.5.2 can wait for ever for the names --compare-dest left out.
+    case("linked_%s_dest" % kind, linked_alternates, "-aHi --%s-dest=../prev src/ dst/" % kind, since=(3, 5, 2) if kind == "compare" else (0,))
+    case("linked_%s_dest_over" % kind, linked_over, "-aHi --%s-dest=../prev src/ dst/" % kind, since=(3, 5, 2) if kind == "compare" else (0,))
+case("linked_link_dest_order", lambda t: (t.f("src/d/a/1", b"x\n", mtime=T1), t.hl("src/d/a-b/2", "src/d/a/1"), t.f("dst/d/a/1", b"x\n", mtime=T1),
+                                         t.f("prev/d/a-b/2", b"x\n", mtime=T1)), "-aHi --link-dest=../prev src/ dst/")
+
 # P1-13: -b keeps what a transfer replaces or deletes.
 def backups(t):
     t.f("src/f.txt", b"new content\n")
