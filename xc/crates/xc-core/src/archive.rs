@@ -507,6 +507,7 @@ pub fn encode_members_with_index(
                     progress.file_done();
                     Ok(())
                 })?;
+                progress.phase(Phase::FinalizingArchive);
                 archive.finish()?;
                 Ok(())
             },

@@ -60,7 +60,6 @@ data is tagged by `warning`, such as
 | `Compressing` | Compressing | entry and byte counts |
 | `FinishingCompression` | Finishing compression | output only |
 | `FinalizingArchive` | Finalizing archive | output only |
-| `StagingConversion` | Extracting files for conversion | none. Counts start when the new archive is encoded |
 | `StagingForRar` | Staging inputs for rar | none (external) |
 | `CompressingWithRar` | Compressing with rar | none (external) |
 | `VerifyingRar` | Verifying RAR archive | none (external) |

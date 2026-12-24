@@ -509,6 +509,10 @@ impl Format {
                 Availability::not_implemented("FMT-1"),
             ),
         };
+        let edit = match self {
+            Self::ReadOnly | Self::Rar => Unsupported,
+            _ => create.clone(),
+        };
         Support {
             format: self,
             convert: create.clone(),
@@ -516,7 +520,7 @@ impl Format {
             list: read.clone(),
             extract: read.clone(),
             test: read,
-            edit: Availability::not_implemented("CRT-4"),
+            edit,
             read_encrypted,
             write_encrypted,
             volumes,

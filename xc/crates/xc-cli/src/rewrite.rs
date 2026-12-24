@@ -3,12 +3,13 @@
 use crate::diagnostics::{self, Result};
 use crate::progress::{self, Job, Kind as ProgressKind, Mode};
 use std::fs::{self, File, Metadata};
-use std::io::{self, BufRead, BufReader, Read, Seek, Write};
+use std::io::{self, BufRead, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
 use xc_core::archive::{self, Format, MemberSink};
-use xc_core::browse::{ArchiveIndex, EntryId, EntryKind};
-use xc_core::entry::{self, Entry, Kind};
+use xc_core::browse::{ArchiveIndex, EntryId};
+use xc_core::entry::{self, Entry};
 use xc_core::error::Context;
+use xc_core::job::emit_member;
 use xc_core::manifest::{self, Member, Reader};
 use xc_core::progress::Progress;
 use xc_core::{Error, Result as CoreResult};
@@ -123,9 +124,7 @@ pub(crate) fn run(
         _ => None,
     };
     if tar_recode.is_none() {
-        for warning in losses(&index, target) {
-            crate::warnings::note(crate::warnings::Kind::MetadataLoss, warning);
-        }
+        warn_of_losses(&index, target);
     }
     crate::warnings::check()?;
     display.progress().start(Some(info.unpacked_size));
@@ -458,52 +457,11 @@ fn compare_members(
     }
 }
 
-pub(crate) fn losses(index: &ArchiveIndex, target: Format) -> Vec<&'static str> {
-    let mut ownership = false;
-    let mut owner_names = false;
-    let mut symlinks = false;
-    let mut hardlinks = false;
-    let mut comments = index.info().comment.is_some();
-    let mut unsupported = false;
-    let mut attributes = false;
-    let mut exact_times = false;
-    for entry in index.entries() {
-        ownership |= entry.uid.is_some_and(|uid| uid != 0) || entry.gid.is_some_and(|gid| gid != 0);
-        owner_names |= entry.user.as_deref().is_some_and(|name| !name.is_empty())
-            || entry.group.as_deref().is_some_and(|name| !name.is_empty());
-        symlinks |= entry.kind == EntryKind::Symlink;
-        hardlinks |= entry.kind == EntryKind::Hardlink;
-        unsupported |= entry.kind == EntryKind::Other;
-        comments |= entry.comment.is_some();
-        attributes |= index.has_attributes(entry.id);
-        exact_times |= entry.modified.is_some_and(|time| time.nanoseconds != 0);
+/// Warn about what writing the members of `index` as `target` loses.
+pub(crate) fn warn_of_losses(index: &ArchiveIndex, target: Format) {
+    for (loss, _) in xc_core::job::conversion_losses(index, target) {
+        crate::warnings::note(crate::warnings::Kind::MetadataLoss, loss.message());
     }
-    let mut result = Vec::new();
-    if ownership && matches!(target, Format::SevenZip | Format::Rar) {
-        result.push("numeric Unix ownership was not stored in the output");
-    }
-    if owner_names {
-        result.push("user and group names were not copied");
-    }
-    if symlinks && target == Format::Rar {
-        result.push("symbolic link targets were stored as text files");
-    }
-    if hardlinks && !matches!(target, Format::Tar(_)) {
-        result.push("hard-linked members were written as independent files");
-    }
-    if attributes && !matches!(target, Format::Tar(_)) {
-        result.push("extended attributes and ACLs were not copied");
-    }
-    if exact_times && target == Format::Zip {
-        result.push("times were shortened to whole seconds");
-    }
-    if comments {
-        result.push("archive and member comments were not copied");
-    }
-    if unsupported {
-        result.push("special filesystem entries were skipped");
-    }
-    result
 }
 
 pub(crate) fn visit_index(
@@ -519,10 +477,9 @@ pub(crate) fn visit_index(
     let mut visit = |original: &Entry, data: &mut dyn entry::EntryContent| {
         let id = EntryId(seen);
         seen += 1;
-        let Some(mut entry) = transform(original)? else {
+        let Some(entry) = transform(original)? else {
             return Ok(());
         };
-        let info = index.entry(id);
         let owner = if let Some(declared) = declared.as_deref_mut() {
             let member = declared
                 .next_member()?
@@ -544,31 +501,11 @@ pub(crate) fn visit_index(
                 })
                 .transpose()?
         } else {
-            info.as_ref()
+            index
+                .entry(id)
                 .and_then(|entry| Some((entry.uid?, entry.gid?)))
         };
-        if matches!(entry.kind, Kind::Unsupported) {
-            return Ok(());
-        }
-        let _ = entry::stripped(&entry.path, 0)?;
-        if matches!(original.kind, Kind::Hardlink(_))
-            && (matches!(entry.kind, Kind::File) || !matches!(target, Format::Tar(_)))
-        {
-            let mut reader = index.read(id)?;
-            let size = reader.size();
-            entry.kind = Kind::File;
-            entry.size = size;
-            return emit(&entry, owner, &mut (&mut reader as &mut dyn Read));
-        }
-        if let Kind::Symlink(target_path) = &entry.kind
-            && target == Format::Rar
-        {
-            let payload = target_path.as_os_str().as_encoded_bytes().to_vec();
-            entry.kind = Kind::File;
-            entry.size = payload.len() as u64;
-            return emit(&entry, owner, &mut (&mut &payload[..] as &mut dyn Read));
-        }
-        emit(&entry, owner, data)
+        emit_member((index, id), original, entry, owner, data, target, emit)
     };
     if preserve_manifest {
         archive::visit_stored(input, &mut visit)

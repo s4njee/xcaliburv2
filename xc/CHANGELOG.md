@@ -15,6 +15,12 @@ These change what existing commands do.
   what was done, and `--jsonl` for a line per entry. `list` has `--jsonl`, `--format '{path}\t{size}'`
   and `-0`. `--error-format=json` writes the error that ends any command as JSON. Every document has a
   `schema_version` and a schema; see [JSON for scripts](docs/json.md).
+- **Engine: editing and converting.** `Request::Edit` removes, renames and adds members of tar, ZIP and 7z
+  archives. `Request::Convert` no longer unpacks to disk, and `JobResult::limitations` says what the new
+  archive lacks. `Phase::StagingConversion` is gone.
+- **`xc add`, `rm` and `mv`** refuse an archive with special files, which they dropped without a word,
+  and say why they can't change an encrypted one instead of asking for its password. Other things that
+  writing the archive again loses, such as user names, give a warning.
 - **`xc extract --sync`** removes what the archive doesn't have from the folders that it holds, after
   everything was extracted. `--dry-run` lists it.
 - **Damaged tar headers** are always reported as damage, with exit status 5. Some were an unknown error.

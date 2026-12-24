@@ -533,7 +533,7 @@ fn cancel_at_create_verify_and_convert_phase_boundaries() {
         (&creation, Phase::FinalizingArchive),
         (&creation, Phase::FinishingCompression),
         (&verify, Phase::Reading),
-        (&convert, Phase::StagingConversion),
+        (&convert, Phase::Scanning),
         (&convert, Phase::FinalizingArchive),
     ];
     let rar = Request::Create(Create {

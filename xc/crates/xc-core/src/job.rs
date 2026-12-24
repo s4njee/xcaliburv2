@@ -86,6 +86,7 @@ mod integrity;
 mod limits;
 pub(crate) mod names;
 mod preflight;
+mod rewrite;
 mod salvage;
 pub(crate) mod selection;
 mod sync;
@@ -100,6 +101,11 @@ pub use preflight::{
     DestinationChoice, ExtractPlan, ExtractPreview, ExtractPublication, MetadataOmission,
     PlannedAction, PlannedEntry,
 };
+#[doc(hidden)]
+pub use rewrite::{
+    Changes, check_editable, check_not_age, clean_name, clean_names, conversion_losses, emit_member,
+};
+pub use rewrite::{Loss, Renaming};
 #[doc(hidden)]
 pub use salvage::salvage_frontend;
 #[doc(hidden)]
@@ -223,7 +229,7 @@ pub enum Request {
     Test(Test),
     /// Check selected members of an archive.
     TestSelected(TestSelected),
-    /// Change an archive's members (not implemented yet).
+    /// Change an archive's members.
     Edit(Edit),
     /// Rewrite an archive in another format.
     Convert(Convert),
@@ -323,18 +329,27 @@ impl TestSelected {
     }
 }
 
-/// Add members to an archive or remove them. Not implemented yet (backlog
-/// CRT-4): starting it fails with `UnsupportedFormat`.
+/// Change an archive's members: remove some, give some new names, and add files, in this order. The
+/// archive is written again beside the old one, which it replaces only when everything went well.
+///
+/// Tar, ZIP and 7z can be changed. An encrypted archive is refused, and so is one with an embedded
+/// manifest or a manifest beside it, which `xc add`, `rm` and `mv` keep up to date.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edit {
     /// The archive to change.
     pub archive: PathBuf,
+    /// Files and directories to add under their own names. A member with the same name is replaced.
     #[serde(default)]
-    /// Files and directories to add.
     pub add: Vec<PathBuf>,
+    /// Files and directories to add under other names.
     #[serde(default)]
-    /// Member names to remove.
+    pub add_as: Vec<SourceMapping>,
+    /// Members to remove, each with everything below it.
+    #[serde(default)]
     pub remove: Vec<PathBuf>,
+    /// Members to rename or move.
+    #[serde(default)]
+    pub rename: Vec<Renaming>,
 }
 
 /// Rewrite an archive in another format.
@@ -480,6 +495,13 @@ pub enum Outcome {
         /// Members read from the original.
         entries: u64,
     },
+    /// The archive's members were changed.
+    Edited {
+        /// The archive's format.
+        format: Format,
+        /// Members it has now.
+        entries: u64,
+    },
     /// The stream was compressed.
     Compressed {
         /// The codec used.
@@ -514,9 +536,7 @@ impl Request {
             }
             Self::ExtractSelected(request) => request.validate(),
             Self::TestSelected(request) => request.selectors().map(drop),
-            Self::Edit(_) => Err(Error::unsupported_format(
-                "editing archives is not implemented yet",
-            )),
+            Self::Edit(edit) => edit.validate(),
             Self::Open(_)
             | Self::List(_)
             | Self::Extract(_)
@@ -1016,6 +1036,8 @@ struct Ledger {
     restored_bytes: u64,
     left_out: LeftOut,
     unchecked: bool,
+    /// What writing an archive again did not carry over.
+    losses: Vec<Limitation>,
 }
 
 impl Ledger {
@@ -1138,51 +1160,7 @@ fn run_recording(
             Ok(Outcome::Created { format })
         }
         Request::CreateMapped(create) => create.run(&mut stdout, progress, asker, ledger),
-        Request::Convert(convert) => {
-            let format = archive_format(convert.format, &convert.output)?;
-            // Stage the members on disk, then create from them (CRT-5 will
-            // stream from one format to the other). The output archive owns
-            // the progress counters and the single Finished event.
-            progress.phase(Phase::StagingConversion);
-            crate::check_interrupt()?;
-            let staging = tempfile::tempdir().context("creating a staging directory")?;
-            let entries = extract_into(
-                (&convert.archive, None),
-                staging.path(),
-                Selection::default(),
-                &Progress::default(),
-                None,
-                None,
-                &mut Ledger::default(),
-            )?;
-            crate::check_interrupt()?;
-            let mut tops = fs::read_dir(staging.path())?
-                .map(|entry| {
-                    crate::check_interrupt()?;
-                    Ok(entry?.path())
-                })
-                .collect::<Result<Vec<_>>>()?;
-            tops.sort();
-            if tops.is_empty() {
-                return Err(Error::invalid_request(
-                    "the archive has no members to convert",
-                ));
-            }
-            // Each staged top-level entry keeps its own name as a member.
-            let roots = tops.into_iter().map(|disk| {
-                let name = PathBuf::from(disk.file_name().expect("a directory entry"));
-                (disk, name)
-            });
-            format.create(
-                sink(&mut stdout, &convert.output)?,
-                convert.level,
-                roots,
-                convert.overwrite,
-                progress,
-            )?;
-            ledger.wrote(&convert.output);
-            Ok(Outcome::Converted { format, entries })
-        }
+        Request::Convert(convert) => convert.run(&mut stdout, progress, ledger),
         Request::Compress(compress) => {
             let format = stream_format(compress.format, &compress.output)?;
             compress_stream(compress, format, &mut stdout, progress)?;
@@ -1194,7 +1172,7 @@ fn run_recording(
             ledger.wrote(&decompress.output);
             Ok(Outcome::Decompressed { format })
         }
-        Request::Edit(_) => unreachable!("validation refuses edits"),
+        Request::Edit(edit) => edit.run(progress, ledger),
     }
 }
 
@@ -2798,6 +2776,13 @@ pub enum Limitation {
         /// How many extracted entries had it.
         entries: u64,
     },
+    /// The new archive does not have something that the old one had.
+    NotCopied {
+        /// What was lost.
+        loss: Loss,
+        /// How many members had it.
+        entries: u64,
+    },
     /// The entries were salvaged from an archive that has no checksum for each of its parts or
     /// members, so damage inside some of them can have gone unseen.
     NotChecked,
@@ -2908,8 +2893,10 @@ impl JobResult {
                     attribute,
                     format: *format,
                 })
+                .chain(ledger.losses)
                 .collect()
             }
+            (Some(Outcome::Edited { .. }), _) => ledger.losses,
             (Some(Outcome::Extracted { .. }), _) => {
                 let mut limitations = ledger.left_out.limitations();
                 limitations.extend(ledger.unchecked.then_some(Limitation::NotChecked));

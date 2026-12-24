@@ -162,8 +162,6 @@ pub enum Phase {
     FinishingCompression,
     /// Writing indexes, headers or trailers after the last entry.
     FinalizingArchive,
-    /// Extracting input members to a temporary directory before encoding them.
-    StagingConversion,
     /// Copying inputs to a staging directory for RARLAB's `rar`.
     StagingForRar,
     /// RARLAB's `rar` is compressing the staged inputs.
@@ -188,7 +186,6 @@ impl Phase {
             Self::Compressing => "Compressing",
             Self::FinishingCompression => "Finishing compression",
             Self::FinalizingArchive => "Finalizing archive",
-            Self::StagingConversion => "Extracting files for conversion",
             Self::StagingForRar => "Staging inputs for rar",
             Self::CompressingWithRar => "Compressing with rar",
             Self::VerifyingRar => "Verifying RAR archive",

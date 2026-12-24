@@ -25,17 +25,23 @@ so a GUI can persist its queue or hand a job to a worker process:
 | `Convert { archive, output, format, level, overwrite }` | Rewrites an archive in another format. | `Converted { format, entries }` |
 | `Compress { input, output, format, level, overwrite }` | Compresses one stream. | `Compressed { format }` |
 | `Decompress { input, output, overwrite }` | Decompresses one stream, detecting the codec. | `Decompressed { format }` |
-| `Edit { archive, add, remove }` | Not implemented yet (CRT-4): refused with `UnsupportedFormat`. | — |
+| `Edit { archive, add, add_as, remove, rename }` | Removes members, gives some new names and adds files, in this order. Tar, ZIP and 7z. | `Edited { format, entries }` |
 
 Options a request leaves out take their defaults: `false`, `0` or none. An
 input path of `-` is standard input. An output path of `-`, and
 `print_names`, write to standard output, which only `job::run` callers
 provide: the engine never writes to the process's own standard output.
 
-`Convert` currently extracts into a temporary directory and creates the new
-archive from it, so the result gains entries for parent directories the
-original only implied, and keeps what extraction restores (CRT-5 will stream
-between formats).
+`Convert` reads the old archive member by member into the new one, without unpacking it to disk; only
+RAR output needs a temporary folder. `JobResult::limitations` has a `NotCopied { loss, entries }` for
+each thing that the old archive had and the new one doesn't, such as `owner_names`. Special files are in
+`skipped`.
+
+`Edit` writes the archive again beside the old one and then puts it in its place, so a cancelled or
+failed edit leaves the archive as it was. A member keeps its place, contents, times, mode, owner numbers
+and attributes. What the writer can't carry over, such as user names and comments, is in
+`limitations`. An edit is refused for an archive that is encrypted, has a manifest, holds
+special files, or is in several volumes. For an archive with a manifest, use `xc add`, `rm` and `mv`.
 
 ## Validation
 

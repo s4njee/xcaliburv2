@@ -72,7 +72,15 @@ fn every_request(dir: &Path) -> Vec<Request> {
         Request::Edit(Edit {
             archive: p("a.tar"),
             add: vec![p("new")],
+            add_as: vec![xc_core::job::SourceMapping {
+                source: p("other"),
+                member: "folder/other".into(),
+            }],
             remove: vec![PathBuf::from("old")],
+            rename: vec![xc_core::job::Renaming {
+                from: "a".into(),
+                to: "b".into(),
+            }],
         }),
         Request::Convert(Convert {
             archive: p("a.tar"),
@@ -181,7 +189,14 @@ fn invalid_requests_fail_before_any_io() {
         }),
     ];
     let engine = Engine::new();
-    for request in invalid {
+    let nothing_to_change = Request::Edit(Edit {
+        archive: missing,
+        add: vec![],
+        add_as: vec![],
+        remove: vec![],
+        rename: vec![],
+    });
+    for request in invalid.into_iter().chain([nothing_to_change]) {
         let error = engine.start(request.clone()).err().expect("refused");
         // The missing input would have been an I/O error had the job run.
         assert_eq!(
@@ -190,15 +205,6 @@ fn invalid_requests_fail_before_any_io() {
             "{request:?}: {error:#}"
         );
     }
-    let edit = engine
-        .start(Request::Edit(Edit {
-            archive: missing,
-            add: vec![],
-            remove: vec![],
-        }))
-        .err()
-        .expect("refused");
-    assert_eq!(edit.kind(), &ErrorKind::UnsupportedFormat);
     assert_eq!(
         fs::read_dir(dir.path()).unwrap().count(),
         0,

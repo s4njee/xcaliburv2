@@ -485,7 +485,7 @@ impl entry::EntryContent for BoundedContent<'_> {
     }
 }
 
-fn source(path: &Path) -> Result<File> {
+pub(super) fn source(path: &Path) -> Result<File> {
     fn spool(mut input: impl Read) -> Result<File> {
         let mut file = tempfile::tempfile()?;
         crate::copy(&mut input, &mut file)?;
