@@ -15974,6 +15974,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xx-winapi"
+version = "0.0.1"
+dependencies = [
+ "tempfile",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "xxbackup"
 version = "0.0.1"
 dependencies = [
