@@ -35,6 +35,8 @@ enum Command {
     Setup(crate::setup::Args),
     /// Encode samples of a file with several settings, to choose one.
     Compare(crate::compare::Args),
+    /// Find out which episodes the files of a disc are, and write a recipe that names them.
+    Names(crate::names::Args),
     /// Plan and submit every file of a title to xq.
     Add(crate::queue::AddArgs),
     /// Queue new files in the folders of the settings file as they arrive.
@@ -71,6 +73,9 @@ enum Command {
     /// Copies of the ledger, which knows every job and published file.
     #[command(subcommand)]
     Ledger(crate::ledger::LedgerCommand),
+    /// Move the coordinator to another machine.
+    #[command(subcommand)]
+    Coordinator(crate::coordinator::CoordinatorCommand),
     /// Install systemd user units for socket activation.
     #[command(subcommand)]
     Service(crate::service::ServiceCommand),
@@ -324,6 +329,15 @@ impl Env {
         Store::open_with(backups, &path).with_context(|| format!("open {}", path.display()))
     }
 
+    /// Where the coordinator keeps its files, unless `--scratch` says otherwise.
+    pub fn scratch(&self) -> Result<PathBuf> {
+        let named = self.config.fleet.coordinator_scratch.as_ref();
+        named
+            .map(|p| xdis_pipeline::tools::expand(&p.to_string_lossy()))
+            .or_else(|| self.cache())
+            .context("no coordinator scratch directory; pass --scratch")
+    }
+
     pub fn cache(&self) -> Option<PathBuf> {
         Some(x_config::Dirs::new()?.cache("xdis2"))
     }
@@ -421,9 +435,11 @@ pub fn main() -> Result<i32> {
         Command::Verify(args) => crate::verify::run(&env, &args),
         Command::Redo(command) => crate::redo::run(&env, command),
         Command::Setup(args) => crate::setup::run(&env, &args),
+        Command::Names(args) => crate::names::run(&env, &args),
         Command::Compare(args) => crate::compare::run(&env, &args),
         Command::Report(args) => crate::report::run(&env, &args),
         Command::Ledger(command) => crate::ledger::run(&env, command),
+        Command::Coordinator(command) => crate::coordinator::run(&env, command),
         Command::Doctor(args) => crate::doctor::run(&env, args),
         Command::Service(crate::service::ServiceCommand::Install) => crate::service::install(&env),
         Command::Agent(args) => crate::agent::serve(&env, args),

@@ -214,7 +214,8 @@ impl Tuner<'_> {
         let (mut memory, mut temp) = (None::<u64>, None::<f32>);
         let mut said = String::new();
         let every = LOOK_EVERY.min(self.args.span / 8);
-        while meter.time < self.args.span {
+        // No frame at all is no measurement: the machine has not said how far it is.
+        while meter.time < self.args.span || meter.frames == 0 {
             if self.cancel.is_cancelled() {
                 return Ok(None);
             }

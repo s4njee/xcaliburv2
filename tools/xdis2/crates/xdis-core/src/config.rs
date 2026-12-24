@@ -325,6 +325,8 @@ pub struct Recipe {
     /// The recipe's own `video`, `audio`, `subtitles` and `output_name`.
     pub overrides: toml::Table,
     pub output_names: BTreeMap<String, String>,
+    /// Names in the place of the files' own, for `output_name` (G22.4).
+    pub names: BTreeMap<String, String>,
     pub tools: Tools,
     /// Notes for the user about legacy keys that were read and ignored.
     pub notes: Vec<String>,
@@ -394,6 +396,12 @@ impl Recipe {
                 .try_into()
                 .map_err(|e: toml::de::Error| invalid(origin, format!("output_names: {e}")))?,
         };
+        let names: BTreeMap<String, String> = match table.remove("names") {
+            None => BTreeMap::new(),
+            Some(v) => v
+                .try_into()
+                .map_err(|e: toml::de::Error| invalid(origin, format!("names: {e}")))?,
+        };
         let tools: Tools = match table.remove("tools") {
             None => Tools::default(),
             Some(v) => {
@@ -429,6 +437,10 @@ impl Recipe {
             crate::naming::check_output_name(target)
                 .map_err(|m| invalid(origin, format!("output_names[{source:?}]: {m}")))?;
         }
+        for (source, name) in &names {
+            crate::naming::check_output_name(&format!("{name}.mkv"))
+                .map_err(|m| invalid(origin, format!("names[{source:?}]: {m}")))?;
+        }
         Ok(Recipe {
             name,
             input,
@@ -436,6 +448,7 @@ impl Recipe {
             profile,
             overrides,
             output_names,
+            names,
             tools,
             notes,
         })

@@ -82,6 +82,26 @@ _arguments "${_arguments_options[@]}" : \
 ':file -- The video file to take samples from:_files' \
 && ret=0
 ;;
+(names)
+_arguments "${_arguments_options[@]}" : \
+'--show=[The show'\''s name. It is sent to TVmaze (tvmaze.com) to get the season'\''s episodes. A number is a show'\''s number there, for one that the name does not find]:NAME:_default' \
+'--season=[The season on the discs]:N:_default' \
+'--from=[The first episode on the discs]:N:_default' \
+'-o+[The folder that the recipe publishes into]:DIR:_files' \
+'--output=[The folder that the recipe publishes into]:DIR:_files' \
+'-p+[The profile that the recipe names]:PROFILE:_default' \
+'--profile=[The profile that the recipe names]:PROFILE:_default' \
+'--recipe=[The recipe to write \[default\: the show and the season, here\]]:FILE:_files' \
+'--database=[Another server with TVmaze'\''s API]:URL:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--yes[Write the recipe without asking]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::inputs -- The files of the season, or the folders of its discs, in the discs'\'' order:_files' \
+&& ret=0
+;;
 (add)
 _arguments "${_arguments_options[@]}" : \
 '-o+[The folder to publish into (with files and folders)]:DIR:_files' \
@@ -1116,6 +1136,90 @@ esac
     ;;
 esac
 ;;
+(coordinator)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xdis2__subcmd__coordinator_commands" \
+"*::: :->coordinator" \
+&& ret=0
+
+    case $state in
+    (coordinator)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-coordinator-command-$line[1]:"
+        case $line[1] in
+            (move)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--check[Only say whether it could move, and what would be different]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':host -- A machine from hosts.toml:_default' \
+&& ret=0
+;;
+(keep)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--force[Also when the other machine does not answer. If it has the ledger, two coordinators would use the same machines]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(take)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--check[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis2__subcmd__coordinator__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-coordinator-help-command-$line[1]:"
+        case $line[1] in
+            (move)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(keep)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(take)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
 (service)
 _arguments "${_arguments_options[@]}" : \
 '--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
@@ -1206,6 +1310,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (compare)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(names)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -1501,6 +1609,34 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(coordinator)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis2__subcmd__help__subcmd__coordinator_commands" \
+"*::: :->coordinator" \
+&& ret=0
+
+    case $state in
+    (coordinator)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-help-coordinator-command-$line[1]:"
+        case $line[1] in
+            (move)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(keep)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(take)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (service)
 _arguments "${_arguments_options[@]}" : \
 ":: :_xdis2__subcmd__help__subcmd__service_commands" \
@@ -1544,6 +1680,7 @@ _xdis2_commands() {
 'plan:List what a title would make, one line per file, without adding or running anything' \
 'setup:Set xdis2 up on this machine and others, with a few questions' \
 'compare:Encode samples of a file with several settings, to choose one' \
+'names:Find out which episodes the files of a disc are, and write a recipe that names them' \
 'add:Plan and submit every file of a title to xq' \
 'watch:Queue new files in the folders of the settings file as they arrive' \
 'migrate:Turn a legacy runner'\''s job.json into a recipe of the episodes it has not published' \
@@ -1560,6 +1697,7 @@ _xdis2_commands() {
 'redo:Make a part of published files again, without encoding them' \
 'report:What a title took\: sizes, hours, each machine'\''s share, retries and energy' \
 'ledger:Copies of the ledger, which knows every job and published file' \
+'coordinator:Move the coordinator to another machine' \
 'service:Install systemd user units for socket activation' \
 'agent-worker:' \
 'help:Print this message or the help of the given subcommand(s)' \
@@ -1585,6 +1723,61 @@ _xdis2__subcmd__agent-worker_commands() {
 _xdis2__subcmd__compare_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 compare commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__coordinator_commands] )) ||
+_xdis2__subcmd__coordinator_commands() {
+    local commands; commands=(
+'move:Hand the ledger, the queue and the checked chunks to another machine of the fleet' \
+'keep:Stay the coordinator after a move that did not finish' \
+'take:The other side of \`move\`' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis2 coordinator commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__coordinator__subcmd__help_commands] )) ||
+_xdis2__subcmd__coordinator__subcmd__help_commands() {
+    local commands; commands=(
+'move:Hand the ledger, the queue and the checked chunks to another machine of the fleet' \
+'keep:Stay the coordinator after a move that did not finish' \
+'take:The other side of \`move\`' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis2 coordinator help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__coordinator__subcmd__help__subcmd__help_commands] )) ||
+_xdis2__subcmd__coordinator__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 coordinator help help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__coordinator__subcmd__help__subcmd__keep_commands] )) ||
+_xdis2__subcmd__coordinator__subcmd__help__subcmd__keep_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 coordinator help keep commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__coordinator__subcmd__help__subcmd__move_commands] )) ||
+_xdis2__subcmd__coordinator__subcmd__help__subcmd__move_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 coordinator help move commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__coordinator__subcmd__help__subcmd__take_commands] )) ||
+_xdis2__subcmd__coordinator__subcmd__help__subcmd__take_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 coordinator help take commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__coordinator__subcmd__keep_commands] )) ||
+_xdis2__subcmd__coordinator__subcmd__keep_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 coordinator keep commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__coordinator__subcmd__move_commands] )) ||
+_xdis2__subcmd__coordinator__subcmd__move_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 coordinator move commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__coordinator__subcmd__take_commands] )) ||
+_xdis2__subcmd__coordinator__subcmd__take_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 coordinator take commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__daemon_commands] )) ||
 _xdis2__subcmd__daemon_commands() {
@@ -1758,6 +1951,7 @@ _xdis2__subcmd__help_commands() {
 'plan:List what a title would make, one line per file, without adding or running anything' \
 'setup:Set xdis2 up on this machine and others, with a few questions' \
 'compare:Encode samples of a file with several settings, to choose one' \
+'names:Find out which episodes the files of a disc are, and write a recipe that names them' \
 'add:Plan and submit every file of a title to xq' \
 'watch:Queue new files in the folders of the settings file as they arrive' \
 'migrate:Turn a legacy runner'\''s job.json into a recipe of the episodes it has not published' \
@@ -1774,6 +1968,7 @@ _xdis2__subcmd__help_commands() {
 'redo:Make a part of published files again, without encoding them' \
 'report:What a title took\: sizes, hours, each machine'\''s share, retries and energy' \
 'ledger:Copies of the ledger, which knows every job and published file' \
+'coordinator:Move the coordinator to another machine' \
 'service:Install systemd user units for socket activation' \
 'agent-worker:' \
 'help:Print this message or the help of the given subcommand(s)' \
@@ -1799,6 +1994,30 @@ _xdis2__subcmd__help__subcmd__agent-worker_commands() {
 _xdis2__subcmd__help__subcmd__compare_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 help compare commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__coordinator_commands] )) ||
+_xdis2__subcmd__help__subcmd__coordinator_commands() {
+    local commands; commands=(
+'move:Hand the ledger, the queue and the checked chunks to another machine of the fleet' \
+'keep:Stay the coordinator after a move that did not finish' \
+'take:The other side of \`move\`' \
+    )
+    _describe -t commands 'xdis2 help coordinator commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__coordinator__subcmd__keep_commands] )) ||
+_xdis2__subcmd__help__subcmd__coordinator__subcmd__keep_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help coordinator keep commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__coordinator__subcmd__move_commands] )) ||
+_xdis2__subcmd__help__subcmd__coordinator__subcmd__move_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help coordinator move commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__coordinator__subcmd__take_commands] )) ||
+_xdis2__subcmd__help__subcmd__coordinator__subcmd__take_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help coordinator take commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__help__subcmd__daemon_commands] )) ||
 _xdis2__subcmd__help__subcmd__daemon_commands() {
@@ -2015,6 +2234,11 @@ _xdis2__subcmd__help__subcmd__migrate_commands() {
 _xdis2__subcmd__help__subcmd__monitor_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 help monitor commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__names_commands] )) ||
+_xdis2__subcmd__help__subcmd__names_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help names commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__help__subcmd__plan_commands] )) ||
 _xdis2__subcmd__help__subcmd__plan_commands() {
@@ -2388,6 +2612,11 @@ _xdis2__subcmd__migrate_commands() {
 _xdis2__subcmd__monitor_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 monitor commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__names_commands] )) ||
+_xdis2__subcmd__names_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 names commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__plan_commands] )) ||
 _xdis2__subcmd__plan_commands() {

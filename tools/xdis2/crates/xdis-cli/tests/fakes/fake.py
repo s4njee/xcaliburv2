@@ -11,7 +11,9 @@ Test knobs, from the environment:
   XDIS2_FAKE_LOG    append one line per encode, audio, OCR and mux run
   XDIS2_FAKE_FAIL   an encode whose output path contains this fails, with "broken frame"
   XDIS2_FAKE_DELAY  seconds to sleep per progress block of an encode
+  XDIS2_FAKE_STEPS  progress blocks of an encode, 3 without it
   XDIS2_FAKE_HOLD   an encode waits after its first progress block until this file exists
+  XDIS2_FAKE_HOLD_ONLY  and only if its output path contains this
   XDIS2_FAKE_NO_READER  languages without a model to read them
   XDIS2_FAKE_BAD_PIECE  every piece decodes without its sixth frame
 """
@@ -71,7 +73,7 @@ def doubled(rate):
 
 def progress(frames, total_size, rate, delay=0.0):
     n, d = (int(x) for x in rate.split("/"))
-    step = max(1, frames // 3)
+    step = max(1, frames // int(os.environ.get("XDIS2_FAKE_STEPS", "3")))
     done = 0
     while True:
         done = min(frames, done + step)
@@ -86,6 +88,8 @@ def progress(frames, total_size, rate, delay=0.0):
 
 def hold():
     path = os.environ.get("XDIS2_FAKE_HOLD")
+    if os.environ.get("XDIS2_FAKE_HOLD_ONLY", "") not in sys.argv[-1]:
+        return
     while path and not os.path.exists(path):
         if not os.path.isdir(os.path.dirname(path)):
             die("the test has ended")
@@ -107,6 +111,10 @@ def ffprobe(args):
         if "-count_frames" in args:
             s["nb_read_frames"] = str(packets // 2 if s.get("test_field_packets") else packets)
         streams.append(s)
+    if value(args, "-show_entries") == "format=duration":
+        video = streams[0]
+        print(media.get("duration", float(video.get("nb_read_packets", 0)) or 12.5))
+        return
     sel = value(args, "-select_streams")
     if sel is not None:
         if sel.startswith("v:"):

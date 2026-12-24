@@ -101,6 +101,7 @@ pub(crate) fn serve(env: &Env, args: AgentArgs) -> Result<i32> {
         batch_push: true,
         sensors: true,
         remote_mux: true,
+        peer_copies: true,
         pieces: true,
         live_limits: true,
         cpu_share: xdis_agent::quota::possible(),

@@ -36,6 +36,23 @@ fn parsed(tools: &ResolvedTools, json: Vec<u8>) -> Result<Probe, ToolError> {
     })
 }
 
+/// The file's length in seconds, as its container says.
+pub fn duration(tools: &ResolvedTools, path: &Path) -> Result<f64, ToolError> {
+    let args = ["-v", "error", "-show_entries", "format=duration"];
+    let args = args.into_iter().chain(["-of", "default=nw=1:nk=1"]);
+    let mut args: Vec<&std::ffi::OsStr> = args.map(std::ffi::OsStr::new).collect();
+    args.push(path.as_os_str());
+    let said = run(tools, &args)?;
+    let said = String::from_utf8_lossy(&said);
+    let seconds = said.trim().parse().ok();
+    seconds
+        .filter(|s: &f64| s.is_finite() && *s > 0.0)
+        .ok_or_else(|| ToolError::Output {
+            tool: tools.ffprobe.display().to_string(),
+            message: format!("the file has no length: {:?}", said.trim()),
+        })
+}
+
 /// Streams and chapters, without reading the whole file. `count`: also every stream's packets.
 pub fn probe(tools: &ResolvedTools, path: &Path, count: bool) -> Result<Probe, ToolError> {
     let mut args: Vec<&std::ffi::OsStr> = vec!["-v".as_ref(), "error".as_ref()];

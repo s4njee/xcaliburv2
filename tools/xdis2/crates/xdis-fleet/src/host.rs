@@ -58,6 +58,8 @@ pub(crate) struct Options {
     /// `"pieces"`, the default for a machine without `library`: chunks come as pieces of their
     /// source (backlog.md G27). `"whole"`: the whole source is staged.
     staging: Option<String>,
+    /// The ssh address under which other workers may copy sources from it (G25.3).
+    peer: Option<String>,
     /// Such as `"50M"`: the most that copies to it take a second, and those from it.
     bandwidth: Option<String>,
     optional: bool,
@@ -120,6 +122,8 @@ pub(crate) struct Target {
     /// Tasks run at the lowest priority, so that other programs go first.
     pub yields: bool,
     pub lp: Option<u8>,
+    /// Where other workers may copy its sources from.
+    pub peer: Option<String>,
     /// In percent of the processor, or no limit.
     pub cpu: Option<u8>,
     pub scratch_floor: u64,
@@ -527,6 +531,18 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
         "{}: xdis lp is 1 to 6",
         host.name
     );
+    ensure!(
+        options.peer.as_deref().is_none_or(|peer| {
+            !local
+                && !peer.is_empty()
+                && !peer.starts_with('-')
+                && peer
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"@._-".contains(&b))
+        }),
+        "{}: xdis peer is the ssh address of a worker, such as \"me@192.168.1.5\"",
+        host.name
+    );
     let cpu = options
         .cpu
         .map(Percent::number)
@@ -564,6 +580,7 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
         busy,
         others: Default::default(),
         lp: options.lp,
+        peer: options.peer,
         most: heat::Limits {
             max_temp: options.max_temp.map(f64::from),
             max_watts: options.max_watts.map(f64::from),

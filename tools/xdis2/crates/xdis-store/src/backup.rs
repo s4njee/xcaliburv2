@@ -242,6 +242,25 @@ impl Backups {
         Ok(())
     }
 
+    /// Adds the receipts that came with a ledger of another machine.
+    pub fn add_receipts(&self, from: &Path) -> Result<()> {
+        let text = match fs::read(from) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            text => text.map_err(io_error(from))?,
+        };
+        for line in text.split(|byte| *byte == b'\n') {
+            if let Ok(receipt) = serde_json::from_slice::<Receipt>(line) {
+                self.record(&receipt).map_err(io_error(from))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Where the receipts beside the ledger are.
+    pub fn receipts_file(&self) -> PathBuf {
+        self.beside().join(RECEIPTS)
+    }
+
     /// The newest receipt of each output. A line that a crash cut short is left out.
     pub fn receipts(&self) -> Vec<Receipt> {
         let mut newest: BTreeMap<PathBuf, Receipt> = BTreeMap::new();

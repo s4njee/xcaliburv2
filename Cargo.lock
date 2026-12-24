@@ -14702,6 +14702,7 @@ dependencies = [
  "xdis-pipeline",
  "xdis-sched",
  "xdis-wire",
+ "xs-engine",
  "xxhash-rust",
 ]
 
@@ -14734,6 +14735,7 @@ dependencies = [
  "xdis-store",
  "xdis-wire",
  "xq",
+ "xs-download",
  "xxhash-rust",
 ]
 

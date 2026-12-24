@@ -629,9 +629,13 @@ would do before.
   remembers the files. The report goes to its output and the event log. Test: `a_watched_folder_queues_its_new_files`.
   The systemd unit was not tried.
 
-**G22.4 Names from a title database.** P3 · M
+**G22.4 Names from a title database.** P3 · M · **done 2026-12-23**
 - AC: a source named `title_t03.mkv` gets its season, episode and title from its length and the disc's order, as a
   proposal that you confirm.
+- Done as `xdis2 names`, which asks TVmaze for the season (no account needed; it gets the show's name) and writes a
+  recipe after a yes. The new `[names]` of a recipe gives files a name in the place of their own, so `output_name`
+  works with them. The lengths can only show extras, double episodes and a wrong start: episodes of one length are told
+  apart by their order alone. Not tried with a real disc. Test: `files_of_a_disc_are_named_from_a_list_of_episodes`.
 
 ---
 
@@ -648,9 +652,14 @@ would do before.
   numbers new jobs far after the old ones, so that they never find another job's scratch files. Tests: `backup.rs` in
   xdis-store, `a_restored_ledger_finds_files_published_after_the_copy`.
 
-**G23.2 Move the coordinator.** P2 · M
+**G23.2 Move the coordinator.** P2 · M · **done 2026-12-23**
 - AC: `xdis2 coordinator move workstation1` hands the ledger and the queue to a machine that can read the library.
   Running chunks carry on. There is never a moment with two coordinators.
+- Done. The new machine checks first that it can do the work, and nothing changes if it cannot. The ledger here is
+  closed before the copy, so when the connection breaks in between nothing coordinates until the same command ends the
+  move, or `xdis2 coordinator keep` takes it back. Chunks carry on when the new coordinator uses the scratch folder
+  that the machine had as a worker. Not tried on real machines or with systemd. Test:
+  `the_coordinator_moves_to_another_machine_while_a_chunk_runs`.
 
 **G23.3 Enough space before the start.** P1 · S · **done 2026-12-23**
 - AC: `plan` and `add` compare the sources and the expected output with the free space of every disk involved, and
@@ -711,9 +720,13 @@ would do before.
 - Built: a machine leaves the chunks alone when the others are done with all that is left before it would finish one,
   by a tenth and half a minute at least. `xdis2 fleet` then says why it is idle. Test: `the_last_chunks_do_not_go_to_a_slow_host`.
 
-**G25.3 Copy from worker to worker.** P3 · M
+**G25.3 Copy from worker to worker.** P3 · M · **done 2026-12-23**
 - AC: the second worker can take a source from the first, so that the coordinator's link is not used twice. Checked
   against the same hash.
+- Done, for machines whose hosts.toml entry has `peer`, because a worker needs its own ssh login for it. While one
+  worker gets a source, the others wait for it. If the copy fails, the coordinator sends the source, and that pair
+  is not tried again for ten minutes. Only whole sources: pieces go to one machine each. A new `bandwidth` counts from
+  the next such copy. Not measured on a real network. Test: `a_worker_copies_the_source_from_another_worker`.
 
 **G25.4 Limit the copies.** P1 · S · **done 2026-12-23**
 - AC: `xdis2 fleet set workstation1 bandwidth=50M` limits copies to and from it, live. The copy engine already has
@@ -878,6 +891,13 @@ not the controls of part 1. G27.1 comes first and decides the rest: if the check
 
 From part 2, ~~**G23.1** and **G22.1**~~ (done 2026-12-23) protect finished work. **G19.1** and
 **G20.1** replace things that are done by hand now. **G18** comes before anyone else is invited.
+
+Open on 2026-12-23, and what each waits for:
+
+- **G21.4** (DVDs), **G21.6** (Dolby Vision and HDR10+; cuts at scene changes) and **G27.4** (pieces with QTGMC): real
+  films, VapourSynth and `dovi_tool` to check the result frame by frame.
+- **G26.1** (window) and **G26.3** (panel icon): left for later. The terminal monitor does the same.
+- **G18.1**, **G18.3**, **G18.4** and **G26.2**: a container and licences, the releases, and the owner's yes.
 
 ## Not planned
 

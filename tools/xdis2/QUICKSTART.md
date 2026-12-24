@@ -328,6 +328,18 @@ output_name = "{title}.S{season:02}E{episode:02}.{height}p.AV1.mkv"
 
 This works when the source names contain the season and episode, such as `My.Show.S01E01.mkv`.
 
+Files of a disc often have names such as `title_t03.mkv`. `names` proposes an episode for each one, from the season's
+list on [TVmaze](https://www.tvmaze.com), the order of the files and their lengths. It sends TVmaze the name of the show
+and nothing else:
+
+```bash
+xdis2 names --show "My Show" --season 2 -p tv -o /media/encodes/tv /media/rips/disc1 /media/rips/disc2
+```
+
+Check the list, because episodes of the same length can only be told apart by their order. After your `y` it writes a
+recipe with the names, which you can correct before you add it. When the discs start later in the season, say so with
+`--from 5`.
+
 ## Settings by the clock
 
 A machine can have other settings at some hours. Put this under its `[host.xdis]` table in `hosts.toml`:
@@ -389,6 +401,19 @@ when a machine has no sensor for a limit. This works best with the control group
 `lp = 5` in a machine's `[host.xdis]` entry replaces the profile's `video.lp` there, from 1 to 6, for chunks that start
 from then on. The made file is the same with every number. `xdis2 fleet tune` can tell what it did for the speed.
 
+## Copy sources between workers
+
+Machines that get whole sources (`staging = "whole"`, or a film that cannot be cut into pieces) can take them from each
+other, so that this machine sends each one once. Name the ssh address of a worker as the others see it:
+
+```toml
+[host.xdis]
+peer = "me@192.168.1.5"
+```
+
+The other workers must be able to log in there without a question: try `ssh me@192.168.1.5 true` on each of them once.
+When that does not work, the source comes from this machine as before.
+
 ## Queue new files by themselves
 
 Name the folder in `xdis2.toml`, and where its files go:
@@ -410,6 +435,25 @@ xdis2 watch
 It looks once a minute, and queues a file that has not changed for two minutes. A file that cannot be encoded is
 reported once, and again when the file or the settings change. The output must be outside the watched folder.
 `xdis2 watch --once` looks one time, and `xdis2 service install` keeps it running when a folder is named.
+
+## Move the coordinator to another machine
+
+When another machine should lead the fleet, for example because this one is switched off at night:
+
+```sh
+xdis2 coordinator move workstation1 --check
+xdis2 coordinator move workstation1
+```
+
+The first command only says whether it can. The other machine needs its own `hosts.toml`, where it has no `ssh` and this
+machine has one, its own `xdis2.toml`, and the library and the output folders under the same paths. The second hands over
+the ledger, the checked chunks and the queue. Chunks that run carry on. After it, use `xdis2` on the other machine.
+
+With systemd, turn the socket off here with `systemctl --user disable --now xdis2.socket`, and run
+`xdis2 service install` there.
+
+If the connection breaks in the middle, run the same command again. `xdis2 coordinator keep` takes the ledger back if
+the other machine does not have it yet.
 
 ## While it runs
 

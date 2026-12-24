@@ -49,6 +49,12 @@ impl Pace {
         self.limit.store(limit, Ordering::SeqCst);
     }
 
+    /// The lower of two limits, or 0 without any.
+    pub(crate) fn lowest(&self, other: &Self) -> u64 {
+        let limits = [self, other].map(|pace| pace.limit.load(Ordering::SeqCst));
+        limits.into_iter().filter(|n| *n > 0).min().unwrap_or(0)
+    }
+
     fn run(&self, way: Way, transfer: &Transfer, cancel: &Cancel) -> Report {
         let gate = match way {
             Way::To => &self.to,
@@ -353,6 +359,8 @@ pub(crate) struct StageRequest {
     pub files: Vec<StageFile>,
     pub uploads: Option<PathBuf>,
     pub remote: Remote,
+    /// Another worker gives the files, so they are only hashed here.
+    pub peer: bool,
 }
 
 pub(crate) struct StageFile {
@@ -378,6 +386,7 @@ pub(crate) fn stage(request: StageRequest, output: SyncSender<Completion>) -> Ca
             files,
             uploads,
             remote,
+            peer,
         } = request;
         let begin = Instant::now();
         let mut files: Vec<_> = files
@@ -391,7 +400,9 @@ pub(crate) fn stage(request: StageRequest, output: SyncSender<Completion>) -> Ca
                         size,
                         xxh3,
                     };
-                    let uploaded = if uploads.is_some() {
+                    let uploaded = if peer {
+                        None
+                    } else if uploads.is_some() {
                         Some(file.from.strip_prefix("/")?.to_owned())
                     } else {
                         remote.put(file.from, &file.to, &token)?;
