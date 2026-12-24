@@ -13,6 +13,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/release.yml'
+      - '.github/scripts/check-release-versions.sh'
       - 'xs/rs/scripts/**'
       - 'xxplorer/scripts/bundle-macos.sh'
       - 'xxplorer/scripts/fetch-libarchive.sh'
@@ -36,8 +37,23 @@ env:
   CARGO_PROFILE_RELEASE_STRIP: symbols
 
 jobs:
+  # Stops a release before the builds when a program's version doesn't match the tag.
+  versions:
+    name: Versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Compare the versions with the tag
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: .github/scripts/check-release-versions.sh "$TAG"
+
   xs:
     name: xs (${{ matrix.name }})
+    needs: versions
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -122,6 +138,7 @@ jobs:
 
   xxplorer-linux:
     name: xxplorer (linux-${{ matrix.arch }})
+    needs: versions
     # The programs need this release's glibc (2.39) or newer.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -168,6 +185,7 @@ jobs:
 
   xxplorer-macos:
     name: xxplorer (macos-universal)
+    needs: versions
     runs-on: macos-15
     timeout-minutes: 120
     env:
