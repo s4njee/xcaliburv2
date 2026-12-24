@@ -32,6 +32,7 @@ xs -a --delete host:photos/ ~/photos/                    # pull, removing what t
 xs mirror ~/photos/ /mnt/backup/photos/                  # -aHAX --delete, with guards against a mass delete
 xs backup ~/photos/ /mnt/backup/photos/                  # a dated folder each time, sharing unchanged files
 xs mv ~/photos/2019 nas:archive/                          # move: the source goes once its copy is checked
+xs import --then-delete /media/card/DCIM ~/photos/         # new photos into folders by date, then off the card
 xs -a --delete --trash src/ dst/                          # keep what is replaced or deleted; xs undo dst/ takes it back
 xs --plan=p -a --delete src/ host:dst/                    # save what it would change; then: xs --apply=p
 xs --install host                                        # put xs on a remote host

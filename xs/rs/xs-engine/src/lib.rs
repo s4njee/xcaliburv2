@@ -47,6 +47,7 @@ pub mod fuzz;
 mod help;
 mod hints;
 mod idmap;
+mod import;
 pub mod inbox;
 mod job_display;
 mod journal;
@@ -3011,6 +3012,7 @@ pub fn main() {
     let command = args.first().and_then(|arg| arg.to_str()).filter(|_| !cli::as_rsync());
     let run: Option<fn(&[OsString]) -> i32> = match command {
         Some("mv") => Some(mv::run),
+        Some("import") => Some(import::run),
         Some("trash") => Some(trash::run),
         Some("undo") => Some(trash::undo),
         Some("help") => Some(help::run),
@@ -3256,6 +3258,7 @@ usage: xs [options] SRC... DEST
        xs mirror [options] SRC/ DST/
        xs backup [options] SRC... DST (xs backup --help)
        xs mv [options] SRC... DST (xs mv --help)
+       xs import [options] SRC... DST (xs import --help)
        xs trash list|restore|empty DST (xs trash --help)
        xs undo DST (xs undo --help)
        xs diff [options] A B (xs diff --help)
@@ -3603,7 +3606,7 @@ mod docs_tests {
         let cmd = x_docs::command(
             "xs",
             "copy files like rsync, faster, over ssh",
-            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs get [options] HOST:PATH... FOLDER\n       xs place add|list|remove\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
+            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs import [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs get [options] HOST:PATH... FOLDER\n       xs place add|list|remove\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
             &all,
             Some("SRC... DEST"),
         );

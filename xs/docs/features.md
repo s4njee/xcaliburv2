@@ -287,6 +287,7 @@ source and reads the destination's folders in full.
 | Keep what a copy replaces or deletes | `--trash`, `xs trash list`, `restore`, `empty` | Available | In `DST/.xs-trash/DATE/`; an older xs or rsync with `--delete` at the other end would delete that folder (UX-U7) |
 | Undo the last copy | `xs undo DST` | Available | After a copy with `--trash`; leaves files that changed since, unless `--force` (UX-U17) |
 | Move with a check | `xs mv SRC... DST` | Available | Renames on one disk. Otherwise compares by content and writes to disk before the source goes (UX-U8) |
+| Import a camera or phone | `xs import SRC... DST` | Available | Into `DST/2026/12/08/` by the EXIF day, or the file's own for videos and for raws without readable EXIF, such as CR3. Skips what is anywhere in DST, numbers a name that is taken, and `--then-delete` removes only what was read back. Folders on this computer only (UX-U16) |
 | Backups of replaced files | `-b`, `--backup-dir`, `--suffix` | Available | |
 | Filesystem snapshots around a run | `--snapshot-dest` | Partial (F4) | ZFS, after a copy. Before a copy, and btrfs, are left |
 | A deduplicating backup store | | Planned (F6) | |

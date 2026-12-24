@@ -15195,6 +15195,7 @@ dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
  "blake3",
+ "kamadak-exif",
  "libc",
  "percent-encoding",
  "rustls",
