@@ -231,6 +231,14 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         );
         return;
     }
+    if app.config.debug && !app.searching {
+        let mut text = format!(" {}ms", app.snapshot.collection_ms);
+        for (stage, micros) in &app.snapshot.stages {
+            text.push_str(&format!(" | {stage} {:.1}", *micros as f64 / 1000.0));
+        }
+        frame.render_widget(Paragraph::new(text).style(theme.muted()), area);
+        return;
+    }
     if app.searching || !app.query.is_empty() {
         let prefix = if app.searching { "/ " } else { "filter: " };
         let available = area.width.saturating_sub(25) as usize;
@@ -1154,6 +1162,21 @@ fn draw_io(frame: &mut Frame, area: Rect, app: &App, disk: bool) {
             theme,
         );
     }
+    let old = app.snapshot.mount_status.as_ref().filter(|_| disk);
+    if let Some(status) = old
+        && h >= 5
+    {
+        // In place of the first file system, whose numbers may be old too.
+        let y = if h > 12 { h - 6 } else { h - 1 };
+        let status = truncate(status, inner.width as usize, theme.ascii);
+        let status = format!("{status:width$}", width = inner.width as usize);
+        line(
+            frame,
+            inner,
+            y,
+            Line::from(status).style(theme.accent(theme.usage(Some(1.0)))),
+        );
+    }
     if stats.read.is_none() {
         line(
             frame,
@@ -1370,6 +1393,7 @@ fn draw_processes(frame: &mut Frame, area: Rect, app: &mut App) {
     let window_end = app.visible.len().min(offset + body_height.max(1));
     let ram = ram_mib(app);
     let io_scale = process_io_scale(app);
+    let histories = app.histories();
     let rows = app.visible[offset.min(window_end)..window_end]
         .iter()
         .enumerate()
@@ -1415,7 +1439,7 @@ fn draw_processes(frame: &mut Frame, area: Rect, app: &mut App) {
                         && app.config.view.sparklines
                         && name_width > 9
                     {
-                        let mut spans = sparkline(&process.history, theme.ascii)
+                        let mut spans = sparkline(&histories.cpu(process.id), theme.ascii)
                             .map(|(glyph, value)| {
                                 Span::styled(
                                     glyph,
@@ -1766,8 +1790,11 @@ fn draw_detail(frame: &mut Frame, area: Rect, app: &App) {
     }
     let mut metadata_y = 7;
     if inner.height >= 20 {
-        let cpu_max = process
-            .history
+        let (history, memory_history) = (
+            app.histories().cpu(process.id),
+            app.histories().rss(process.id),
+        );
+        let cpu_max = history
             .iter()
             .flatten()
             .copied()
@@ -1782,7 +1809,7 @@ fn draw_detail(frame: &mut Frame, area: Rect, app: &App) {
         );
         frame.render_widget(
             History {
-                values: &process.history,
+                values: &history,
                 max: cpu_max,
                 color_max: 100.0,
                 theme,
@@ -1790,8 +1817,7 @@ fn draw_detail(frame: &mut Frame, area: Rect, app: &App) {
             },
             Rect::new(inner.x, inner.y + 8, inner.width, 3),
         );
-        let mem_max = process
-            .memory_history
+        let mem_max = memory_history
             .iter()
             .flatten()
             .copied()
@@ -1806,7 +1832,7 @@ fn draw_detail(frame: &mut Frame, area: Rect, app: &App) {
         );
         frame.render_widget(
             History {
-                values: &process.memory_history,
+                values: &memory_history,
                 max: mem_max,
                 color_max: ram,
                 theme,

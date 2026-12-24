@@ -145,6 +145,8 @@ pub struct Config {
     pub interval: Duration,
     pub interface: Option<String>,
     pub fixture: bool,
+    /// Show in the footer what each part of a sample costs.
+    pub debug: bool,
     pub themes: ThemeCatalog,
     pub layout: LayoutPreset,
     pub columns: Columns,
@@ -171,6 +173,7 @@ impl Default for Config {
             interval: Duration::from_secs(1),
             interface: None,
             fixture: false,
+            debug: false,
             themes: ThemeCatalog::default(),
             layout: LayoutPreset::Auto,
             columns: Columns::default(),
@@ -186,6 +189,7 @@ pub enum Command {
     Run(Config),
     Remote(Config, Remote),
     Sample(Config, SampleKind),
+    Diagnose(Config),
     Help,
     Version,
     Themes(ThemeCatalog),
@@ -224,6 +228,7 @@ impl Config {
         let mut interval_override = None;
         let mut layout_override = None;
         let mut list_themes = false;
+        let mut diagnose = false;
         let mut btop_theme = None;
         let mut remote = None;
         let mut sample = None;
@@ -235,6 +240,8 @@ impl Config {
                 "--ascii" => config.ascii = true,
                 "--no-mouse" => config.mouse = false,
                 "--fixture" => config.fixture = true,
+                "--debug" => config.debug = true,
+                "--diagnose" => diagnose = true,
                 "--host" | "--hosts" => {
                     let value = args
                         .next()
@@ -344,6 +351,12 @@ impl Config {
         }
         if list_themes {
             return Ok(Command::Themes(config.themes));
+        }
+        if diagnose {
+            if remote.is_some() || config.fixture {
+                return Err("--diagnose reads this machine; run it on the other one".into());
+            }
+            return Ok(Command::Diagnose(config));
         }
         if let Some(kind) = sample {
             return Ok(Command::Sample(config, kind));
@@ -558,7 +571,7 @@ fn parse_color(value: &str) -> Result<ColorMode, String> {
     }
 }
 
-pub const HELP: &str = "xtop — compact terminal resource monitor\n\nUsage: xtop [OPTIONS]\n\n  --interval SEC Sampling interval: 0.5, 1, 2, or 5 (default: 1)\n  --interface IF Network interface (default: automatic selection)\n  --host HOST    Watch another machine, over ssh or xsh\n  --hosts WHICH  Show a panel for each machine: all, or names and @groups\n                 from hosts.toml, as in apollo,@gpu\n  --sample WHAT  Write samples for another xtop to stdout until stdin ends:\n                 full, or host for the machine's totals\n  --fixture      Display deterministic sample data instead of live metrics\n  --btop-theme PATH  Import a btop .theme file\n  --theme NAME   Initial theme (default: xtop, or YAML preference)\n  --config PATH  Settings/theme YAML (default: ~/.config/xcalibur/xtop.yaml, or\n                 ~/.config/xtop/config.yaml while only that exists)\n  --list-themes  List bundled and configured themes\n  --layout MODE  auto, compact, or processes (default: auto)\n  --color MODE   auto, rgb, indexed, or never (default: auto)\n  --ascii        Use ASCII borders, meters, and graphs\n  --no-mouse     Keep the terminal's normal mouse behavior\n  -h, --help     Show this help\n  -V, --version  Show version\n\nUse t / T to cycle themes, q or Ctrl+C to quit, ? for keys,\narrows/j/k to select, and Enter for detail.\n";
+pub const HELP: &str = "xtop — compact terminal resource monitor\n\nUsage: xtop [OPTIONS]\n\n  --interval SEC Sampling interval: 0.5, 1, 2, or 5 (default: 1)\n  --interface IF Network interface (default: automatic selection)\n  --host HOST    Watch another machine, over ssh or xsh\n  --hosts WHICH  Show a panel for each machine: all, or names and @groups\n                 from hosts.toml, as in apollo,@gpu\n  --sample WHAT  Write samples for another xtop to stdout until stdin ends:\n                 full, or host for the machine's totals\n  --fixture      Display deterministic sample data instead of live metrics\n  --diagnose     Say what xtop can read here and what that costs, then exit\n  --debug        Show in the footer what each part of a sample costs\n  --btop-theme PATH  Import a btop .theme file\n  --theme NAME   Initial theme (default: xtop, or YAML preference)\n  --config PATH  Settings/theme YAML (default: ~/.config/xcalibur/xtop.yaml, or\n                 ~/.config/xtop/config.yaml while only that exists)\n  --list-themes  List bundled and configured themes\n  --layout MODE  auto, compact, or processes (default: auto)\n  --color MODE   auto, rgb, indexed, or never (default: auto)\n  --ascii        Use ASCII borders, meters, and graphs\n  --no-mouse     Keep the terminal's normal mouse behavior\n  -h, --help     Show this help\n  -V, --version  Show version\n\nUse t / T to cycle themes, q or Ctrl+C to quit, ? for keys,\narrows/j/k to select, and Enter for detail.\n";
 
 #[cfg(test)]
 mod default_path_tests {
@@ -599,6 +612,16 @@ mod default_path_tests {
             None,
             "fixture",
             "Display deterministic sample data instead of live metrics",
+        ),
+        x_docs::Opt::flag(
+            None,
+            "diagnose",
+            "Say what xtop can read here and what that costs, then exit",
+        ),
+        x_docs::Opt::flag(
+            None,
+            "debug",
+            "Show in the footer what each part of a sample costs",
         ),
         x_docs::Opt::value(None, "btop-theme", "PATH", "Import a btop .theme file"),
         x_docs::Opt::value(

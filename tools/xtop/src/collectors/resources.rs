@@ -1,7 +1,7 @@
 //! Resource counters and histories shared by native platform adapters.
 use crate::{
     history::{CounterRate, Series, autoscale},
-    model::{IoStats, MemoryStats, Mount, Snapshot},
+    model::{IoStats, MemoryStats, Snapshot},
 };
 use std::{collections::HashMap, time::Duration};
 
@@ -78,8 +78,7 @@ pub(super) struct Resources {
     previous: Option<Vec<[u64; 5]>>,
     cores: Vec<Series>,
     disks: HashMap<String, IoState>,
-    mounts: sysinfo::Disks,
-    refreshed: Option<Duration>,
+    mounts: super::mounts::Mounts,
     hostname: String,
 }
 impl Default for Resources {
@@ -88,8 +87,7 @@ impl Default for Resources {
             previous: None,
             cores: Vec::new(),
             disks: HashMap::new(),
-            mounts: sysinfo::Disks::new(),
-            refreshed: None,
+            mounts: super::mounts::Mounts::start(),
             hostname: sysinfo::System::host_name()
                 .map(|s| crate::model::safe_text(&s))
                 .unwrap_or_default(),
@@ -173,27 +171,7 @@ impl Resources {
             })
             .collect();
         snapshot.disks.sort_by(|a, b| a.label.cmp(&b.label));
-        // Mount discovery and filesystem capacity queries need not run at UI frequency.
-        if self
-            .refreshed
-            .is_none_or(|at| now.saturating_sub(at) >= Duration::from_secs(10))
-        {
-            self.mounts
-                .refresh_specifics(true, sysinfo::DiskRefreshKind::nothing().with_storage());
-            self.refreshed = Some(now);
-        }
-        snapshot.mounts = self
-            .mounts
-            .list()
-            .iter()
-            .filter(|d| d.total_space() > 0)
-            .map(|d| Mount {
-                name: crate::model::safe_text(&d.mount_point().to_string_lossy()),
-                device: crate::model::safe_text(&d.name().to_string_lossy()),
-                total: d.total_space(),
-                free: d.available_space(),
-            })
-            .collect();
+        (snapshot.mounts, snapshot.mount_status) = self.mounts.latest();
     }
 }
 

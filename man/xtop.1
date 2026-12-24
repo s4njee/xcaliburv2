@@ -8,7 +8,7 @@ xtop \- compact terminal resource monitor
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxtop\fR [\fB\-\-interval\fR] [\fB\-\-interface\fR] [\fB\-\-host\fR] [\fB\-\-hosts\fR] [\fB\-\-sample\fR] [\fB\-\-fixture\fR] [\fB\-\-btop\-theme\fR] [\fB\-\-theme\fR] [\fB\-\-config\fR] [\fB\-\-list\-themes\fR] [\fB\-\-layout\fR] [\fB\-\-color\fR] [\fB\-\-ascii\fR] [\fB\-\-no\-mouse\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
+\fBxtop\fR [\fB\-\-interval\fR] [\fB\-\-interface\fR] [\fB\-\-host\fR] [\fB\-\-hosts\fR] [\fB\-\-sample\fR] [\fB\-\-fixture\fR] [\fB\-\-diagnose\fR] [\fB\-\-debug\fR] [\fB\-\-btop\-theme\fR] [\fB\-\-theme\fR] [\fB\-\-config\fR] [\fB\-\-list\-themes\fR] [\fB\-\-layout\fR] [\fB\-\-color\fR] [\fB\-\-ascii\fR] [\fB\-\-no\-mouse\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
 .SH DESCRIPTION
 .B xtop
 is a compact terminal resource monitor for macOS and Linux: CPU and GPU panels across the top,
@@ -43,6 +43,12 @@ Write samples for another xtop to stdout until stdin ends: full, or host for the
 .TP
 \fB\-\-fixture\fR
 Display deterministic sample data instead of live metrics
+.TP
+\fB\-\-diagnose\fR
+Say what xtop can read here and what that costs, then exit
+.TP
+\fB\-\-debug\fR
+Show in the footer what each part of a sample costs
 .TP
 \fB\-\-btop\-theme\fR \fI<PATH>\fR
 Import a btop .theme file

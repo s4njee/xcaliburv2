@@ -9,6 +9,8 @@ complete -c xtop -l config -d 'Settings/theme YAML (default: ~/.config/xcalibur/
 complete -c xtop -l layout -d 'auto, compact, or processes (default: auto)' -r
 complete -c xtop -l color -d 'auto, rgb, indexed, or never (default: auto)' -r
 complete -c xtop -l fixture -d 'Display deterministic sample data instead of live metrics'
+complete -c xtop -l diagnose -d 'Say what xtop can read here and what that costs, then exit'
+complete -c xtop -l debug -d 'Show in the footer what each part of a sample costs'
 complete -c xtop -l list-themes -d 'List bundled and configured themes'
 complete -c xtop -l ascii -d 'Use ASCII borders, meters, and graphs'
 complete -c xtop -l no-mouse -d 'Keep the terminal\'s normal mouse behavior'

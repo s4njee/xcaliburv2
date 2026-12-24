@@ -1,6 +1,7 @@
 use crate::{
     actions::{ActionRequest, ProcessAction, current_uid},
     config::{Config, FilterMode},
+    history::Histories,
     model::{Process, ProcessId, Snapshot},
     theme::Theme,
 };
@@ -161,6 +162,9 @@ pub struct App {
     pub nested: bool,
     pub back: bool,
     latest_processes: Option<Vec<Process>>,
+    histories: Histories,
+    /// The histories as they were when the processes were paused.
+    frozen: Option<Histories>,
     all_disk: crate::model::IoStats,
     auto_select_first_cpu: bool,
 }
@@ -222,6 +226,8 @@ impl App {
             nested: false,
             back: false,
             latest_processes: None,
+            histories: Histories::default(),
+            frozen: None,
             all_disk: Default::default(),
             auto_select_first_cpu: true,
         };
@@ -241,6 +247,11 @@ impl App {
             self.selected = None;
             self.auto_select_first_cpu = false;
         }
+        if snapshot.fixture {
+            self.histories = Histories::fixture(&snapshot.processes);
+        } else {
+            self.histories.push(snapshot.at, &snapshot.processes);
+        }
         if self.paused {
             self.latest_processes = Some(std::mem::take(&mut snapshot.processes));
             snapshot.processes = std::mem::take(&mut self.snapshot.processes);
@@ -252,6 +263,11 @@ impl App {
         self.select_gpu();
         self.select_resources();
         self.rebuild();
+    }
+
+    /// The last minute of the processes on screen.
+    pub fn histories(&self) -> &Histories {
+        self.frozen.as_ref().unwrap_or(&self.histories)
     }
 
     fn select_gpu(&mut self) {
@@ -274,6 +290,7 @@ impl App {
 
     pub fn toggle_pause(&mut self) {
         self.paused = !self.paused;
+        self.frozen = self.paused.then(|| self.histories.clone());
         if !self.paused {
             if let Some(processes) = self.latest_processes.take() {
                 self.snapshot.processes = processes;

@@ -26,6 +26,8 @@ _xtop() {
 '*--layout=[auto, compact, or processes (default\: auto)]:MODE:_default' \
 '*--color=[auto, rgb, indexed, or never (default\: auto)]:MODE:_default' \
 '--fixture[Display deterministic sample data instead of live metrics]' \
+'--diagnose[Say what xtop can read here and what that costs, then exit]' \
+'--debug[Show in the footer what each part of a sample costs]' \
 '--list-themes[List bundled and configured themes]' \
 '--ascii[Use ASCII borders, meters, and graphs]' \
 '--no-mouse[Keep the terminal'\''s normal mouse behavior]' \

@@ -46,7 +46,7 @@ fn pause_freezes_process_metrics_and_history_while_system_updates_then_resumes_l
     let mut app = fixture();
     let id = app.selected.unwrap();
     let cpu = app.selected_process().unwrap().cpu;
-    let memory = app.selected_process().unwrap().memory_history.clone();
+    let memory = app.histories().rss(id);
     ch(&mut app, 'p');
     let mut next = Snapshot::fixture();
     next.cpu_total = Some(91.0);
@@ -56,12 +56,12 @@ fn pause_freezes_process_metrics_and_history_while_system_updates_then_resumes_l
         .iter_mut()
         .find(|p| p.id == id)
         .unwrap()
-        .memory_history = vec![Some(123); 60];
+        .rss_mib = Some(123);
     app.update_snapshot(next.clone());
     assert_eq!(app.snapshot.cpu_total, Some(91.0));
     assert_eq!(app.snapshot.gpu.utilization, Some(99));
     assert_eq!(app.selected_process().unwrap().cpu, cpu);
-    assert_eq!(app.selected_process().unwrap().memory_history, memory);
+    assert_eq!(app.histories().rss(id), memory);
     assert!(screen(&mut app, 120, 40).contains("PAUSED"));
     next.processes.iter_mut().find(|p| p.id == id).unwrap().cpu = Some(5.0);
     app.update_snapshot(next);
@@ -69,10 +69,7 @@ fn pause_freezes_process_metrics_and_history_while_system_updates_then_resumes_l
     assert!(!app.paused);
     assert_eq!(app.selected, Some(id));
     assert_eq!(app.selected_process().unwrap().cpu, Some(5.0));
-    assert_eq!(
-        app.selected_process().unwrap().memory_history,
-        vec![Some(123); 60]
-    );
+    assert_eq!(app.histories().rss(id), vec![Some(123); 60]);
 }
 #[test]
 fn scopes_use_numeric_uid_and_search_remains_text_in_every_workflow() {

@@ -106,7 +106,7 @@ fn native_process_metadata_and_rss_history_are_collected_for_our_own_process() {
     assert_eq!(own.parent, Some(unsafe { libc::getppid() } as u32));
     assert!(!own.status.is_empty());
     assert!(own.command.as_ref().is_some_and(|c| !c.is_empty()));
-    assert_eq!(own.memory_history.last(), Some(&own.rss_mib));
+    assert!(own.rss_mib.is_some());
     assert_eq!(own.id.started, macos::process(own.id.pid).unwrap().started);
 }
 
