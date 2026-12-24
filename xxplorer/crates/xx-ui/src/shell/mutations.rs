@@ -819,8 +819,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         // Only a Mac has locked items, or can tell beforehand that a disk has no Trash. Looking
-        // may wait for a slow disk.
-        if cfg!(target_os = "linux") && !xx_sys::cloud::available() {
+        // may wait for a slow disk. The Trash of a folder that Nextcloud syncs is on this computer.
+        if cfg!(target_os = "linux") && !xx_sys::cloud::can_be_online_only() {
             self.trash_checked(paths, Vec::new(), None, window, cx);
             return;
         }

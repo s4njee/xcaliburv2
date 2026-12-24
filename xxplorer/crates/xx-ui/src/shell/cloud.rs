@@ -93,6 +93,10 @@ impl Shell {
 
     /// Finder's commands for cloud items (MAC-C3). A folder can hold both kinds, so it gets both.
     pub(super) fn cloud_menu(&self) -> Vec<MenuItem> {
+        #[cfg(target_os = "linux")]
+        if let Some(menu) = self.sync_client_menu() {
+            return menu;
+        }
         let items = self.selected_cloud_items();
         if items.is_empty() {
             return Vec::new();
@@ -133,7 +137,49 @@ impl Shell {
         menu
     }
 
+    /// What Nextcloud or ownCloud offers for the selection, under the client's name as in Dolphin
+    /// (V19). None if no client has it.
+    #[cfg(target_os = "linux")]
+    fn sync_client_menu(&self) -> Option<Vec<MenuItem>> {
+        let clients = xx_sys::sync_clients::session();
+        let paths = self.selected_paths();
+        clients.name_of(paths.first()?)?;
+        let menu = clients.menu(&paths).map(|menu| {
+            let rows = (menu.actions.iter()).map(|action| {
+                MenuItem::new(format!("cloud-client:{}", action.command), &action.label)
+                    .disabled(!action.enabled)
+            });
+            MenuItem::new("cloud-client", menu.title)
+                .icon("icons/cloud.svg")
+                .submenu(rows.collect::<Vec<_>>())
+        });
+        Some(menu.into_iter().collect())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_sync_client_item(&mut self, command: &str, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        for path in &paths {
+            self.cloud_item_changed(path);
+        }
+        let command = command.to_owned();
+        let task = cx
+            .background_spawn(async move { xx_sys::sync_clients::session().run(&command, &paths) });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.status_notice(format!("The sync client didn't take it · {error}"), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn run_cloud_item(&mut self, id: &str, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if let Some(command) = id.strip_prefix("cloud-client:") {
+            return self.run_sync_client_item(command, cx);
+        }
         let action = match id {
             "cloud-get" => CloudAction::Download,
             "cloud-remove" => CloudAction::Remove,
@@ -304,7 +350,9 @@ pub(super) fn badge(e: &Entry, p: Palette, cx: &App) -> Option<AnyElement> {
     let name = match state {
         CloudState::Downloaded => return None,
         CloudState::Problem => "cloud-alert",
-        CloudState::WaitingToUpload | CloudState::WaitingToDownload => "cloud-waiting",
+        CloudState::WaitingToUpload | CloudState::WaitingToDownload | CloudState::Syncing => {
+            "cloud-waiting"
+        }
         CloudState::Uploading => "cloud-upload",
         CloudState::Downloading => "cloud-download",
         CloudState::OnlineOnly => "cloud",
