@@ -124,6 +124,8 @@ pub struct App {
     pub searching: bool,
     pub overlay: Option<Overlay>,
     pub quit: bool,
+    /// Ctrl+Z: stop until the shell continues xtop.
+    pub suspend: bool,
     pub table_rows: Rect,
     pub paused: bool,
     pub scope: Scope,
@@ -187,6 +189,7 @@ impl App {
             searching: false,
             overlay: None,
             quit: false,
+            suspend: false,
             table_rows: Rect::default(),
             paused: false,
             scope: Scope::All,
@@ -513,6 +516,10 @@ impl App {
                 self.auto_select_first_cpu = false;
                 if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
                     self.quit = true;
+                    return true;
+                }
+                if key.code == KeyCode::Char('z') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                    self.suspend = true;
                     return true;
                 }
                 if self.overlay.is_some() {
