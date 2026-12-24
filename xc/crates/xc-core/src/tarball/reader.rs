@@ -454,6 +454,67 @@ pub(crate) fn read_member(
     )
 }
 
+/// A member that was found by its offset.
+pub(crate) struct FoundMember {
+    pub meta: crate::stream::meta::MemberMeta,
+    /// Where its stored data starts, after the map of its holes.
+    pub data: u64,
+    /// Where the next member starts.
+    pub end: u64,
+}
+
+/// The member whose headers `input` starts with, at `offset` of a tar. `None` at the end of the
+/// archive. Its data isn't read.
+pub(crate) fn member_at(input: impl Read, offset: u64) -> Result<Option<FoundMember>> {
+    let mut found = None;
+    let taken = Cell::new(false);
+    let result = walk(
+        input,
+        ReadOptions::default(),
+        false,
+        false,
+        || {},
+        // This ends the walk before it reads the data.
+        |_, _| Err(Error::corrupt("done")),
+        |entry, header, pax, data, span| {
+            let ranges = data.sparse.as_ref().map(|layout| {
+                layout
+                    .extents
+                    .iter()
+                    .map(|extent| extent.offset..extent.offset + extent.length)
+                    .collect()
+            });
+            found = Some(FoundMember {
+                meta: super::member::decode(entry, header, pax, ranges)?,
+                data: offset + span.sparse.map_or(span.data, |sparse| sparse.data_start),
+                end: offset + span.end,
+            });
+            taken.set(true);
+            Ok(())
+        },
+    );
+    match result {
+        Err(error) if !taken.get() => Err(match error.kind() {
+            ErrorKind::NotAnArchive => error.with_kind(ErrorKind::Corrupt {
+                entry: None,
+                offset: Some(offset),
+            }),
+            ErrorKind::Corrupt {
+                entry,
+                offset: Some(within),
+            } => {
+                let kind = ErrorKind::Corrupt {
+                    entry: entry.clone(),
+                    offset: Some(offset + within),
+                };
+                error.with_kind(kind)
+            }
+            _ => error,
+        }),
+        _ => Ok(found),
+    }
+}
+
 pub fn index_file<R: Read + Seek>(
     file: &mut BufReader<R>,
     length: u64,

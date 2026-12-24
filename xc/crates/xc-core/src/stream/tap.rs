@@ -79,6 +79,38 @@ impl Tap for Sha256 {
     }
 }
 
+/// Looks at nothing.
+impl Tap for () {
+    type Digest = ();
+
+    fn update(&mut self, _: &[u8]) {}
+
+    fn update_zeros(&mut self, _: u64) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn finish(self) {}
+}
+
+/// Two taps at once.
+impl<A: Tap, B: Tap> Tap for (A, B) {
+    type Digest = (A::Digest, B::Digest);
+
+    fn update(&mut self, bytes: &[u8]) {
+        Tap::update(&mut self.0, bytes);
+        Tap::update(&mut self.1, bytes);
+    }
+
+    fn update_zeros(&mut self, size: u64) -> io::Result<()> {
+        self.0.update_zeros(size)?;
+        self.1.update_zeros(size)
+    }
+
+    fn finish(self) -> Self::Digest {
+        (Tap::finish(self.0), Tap::finish(self.1))
+    }
+}
+
 /// Feeds a tap the bytes successfully returned by a reader.
 pub struct TapReader<'a, R, T> {
     inner: R,

@@ -1,4 +1,5 @@
 pub mod input;
+pub(crate) mod member;
 mod metadata;
 mod pax_options;
 pub(crate) mod reader;

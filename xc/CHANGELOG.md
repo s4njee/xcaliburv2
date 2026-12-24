@@ -18,6 +18,10 @@ These change what existing commands do.
 - **Engine: frames and hashes for other programs.** `xc_core::stream::frame` compresses in independent
   zstd frames or xz blocks, with a level for each, and `SeekableDecoder` reads from anywhere in the result
   and decodes only what it touches. `xc_core::stream::tap` hashes what is read or written.
+- **Engine: tars member by member.** `xc_core::stream::tar::TarWriter` writes the tar that `xc create`
+  does, with members from files, readers and memory, PAX records of the caller's own, and a record of where
+  each one is and whether its source changed meanwhile. `MemberReader` reads one from its offset.
+  `xc_core::stream::meta::MemberMeta` describes a member completely and can be serialized.
 - **Engine: a reference client.** `examples/reference_client` does what a file manager does with
   archives, in process or through `xc worker`, and `docs/integration.md` links each section to it.
 - **Engine: message IDs for translation.** `xc_core::messages` lists every error, warning, question,

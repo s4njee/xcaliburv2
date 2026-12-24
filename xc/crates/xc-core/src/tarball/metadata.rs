@@ -100,6 +100,24 @@ impl Attributes {
         }
     }
 
+    /// Every attribute that can be read. What the kernel has in a form of its own, ACLs and labels,
+    /// isn't also stored as an extended attribute.
+    pub fn all() -> Self {
+        let names = |names: &[&CStr]| names.iter().map(|&name| name.into()).collect();
+        Self {
+            xattrs: true,
+            acls: true,
+            selinux: true,
+            include: names(&[c"*"]),
+            exclude: names(&[
+                c"system.posix_acl_*",
+                c"security.selinux",
+                c"com.apple.system.*",
+            ]),
+            lenient: true,
+        }
+    }
+
     /// What to restore of `stored`, the attributes of a member of `kind`, and whether that leaves
     /// any out.
     pub(crate) fn restore_stored(
@@ -743,7 +761,7 @@ impl Accounts {
     }
 }
 
-fn local_name(id: u32, kind: NameKind) -> Option<Vec<u8>> {
+pub(super) fn local_name(id: u32, kind: NameKind) -> Option<Vec<u8>> {
     Accounts::with(|known| {
         known
             .names

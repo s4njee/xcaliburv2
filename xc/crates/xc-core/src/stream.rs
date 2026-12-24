@@ -3,7 +3,13 @@
 //! The [`job`](crate::job) API works on whole archives. This works on what they consist of:
 //!
 //! - [`frame`] compresses in independent frames, and reads from the middle of the result.
+//! - [`meta`] describes a member, or a file that can become one.
+//! - [`tar`] writes a tar member by member, and reads single members.
+//! - [`walk`] finds files.
 //! - [`tap`] hashes what passes through.
 
 pub mod frame;
+pub mod meta;
 pub mod tap;
+pub mod tar;
+pub mod walk;
