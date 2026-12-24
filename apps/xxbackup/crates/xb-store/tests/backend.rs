@@ -61,6 +61,21 @@ fn conformance(backend: &dyn Backend) {
     expect_error(backend.get(key), ErrorKind::NotFound);
     expect_error(backend.stat(key), ErrorKind::NotFound);
     expect_error(backend.delete(key), ErrorKind::NotFound);
+
+    assert!(backend.snapshot_names().unwrap().is_empty());
+    assert!(backend.checkpoint_names().unwrap().is_empty());
+    for path in [
+        "snapshots/one/a",
+        "snapshots/one/b",
+        "snapshots/two.1.checkpoint.zst",
+    ] {
+        backend.put_once(path, &mut b"x".as_slice()).unwrap();
+    }
+    assert_eq!(backend.snapshot_names().unwrap(), ["one"]);
+    assert_eq!(
+        backend.checkpoint_names().unwrap(),
+        ["two.1.checkpoint.zst"]
+    );
 }
 
 #[test]

@@ -241,13 +241,23 @@ impl Store for RemoteStore {
     }
 
     fn snapshot_names(&self) -> io::Result<Vec<String>> {
+        self.in_snapshots(true)
+    }
+
+    fn checkpoint_names(&self) -> io::Result<Vec<String>> {
+        self.in_snapshots(false)
+    }
+}
+
+impl RemoteStore {
+    fn in_snapshots(&self, directories: bool) -> io::Result<Vec<String>> {
         let entries = self
             .runtime
             .block_on(self.operator().list("snapshots/"))
             .map_err(failed)?;
         Ok(entries
             .iter()
-            .filter(|entry| entry.metadata().is_dir())
+            .filter(|entry| entry.metadata().is_dir() == directories)
             .filter_map(|entry| entry.path().strip_prefix("snapshots/"))
             .map(|name| name.trim_end_matches('/'))
             .filter(|name| key::valid_segment(name))

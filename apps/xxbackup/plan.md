@@ -283,7 +283,7 @@ who has never heard of xxbackup. Where they disagree, fix this section.
       parts.b3                        `b3sum --check` list for the stored part objects (never encrypted)
       restore-kit.tar[.age]           restore.sh + NUL-separated member lists (§4.6)
       snapshot.sig[.age]              detached minisign signature over the stored commit (SEC-4)
-  snapshots/<snap-id>.<sequence>.checkpoint[.age]   immutable progress record (BAK-5)
+  snapshots/<snap-id>.<sequence>.checkpoint.zst[.age]   immutable progress record (BAK-5)
   locks/<lock-id>.json                one immutable lease event (RET-8)
   pending-deletes/<prune-id>.json[.age]   two-phase prune ledger (RET-2)
 ```
@@ -1254,6 +1254,28 @@ uploaded parts and finished files; an interrupted backup resumes without re-read
 **Done when:** killing a 50 GiB backup at random points and re-running finishes with ≤ 1 part of
 repeated upload; prune removes stale checkpoints after the grace period.
 
+**Status report · 2026-12-24 · Implemented; removing old checkpoints is RET-2**
+
+- [`checkpoint`](crates/xb-format/src/snapshot/checkpoint.rs) writes and reads the
+  records. A backup makes one when a part has arrived and 5 seconds have passed, or 1% of
+  the time spent so far, or 20 times what the last one took, whichever is longest. It
+  makes one more when it is cancelled.
+- An entry is in a checkpoint only when all its content is in the parts listed there.
+  `DiskIndex::sync` treats the latest checkpoint of each unfinished snapshot like a
+  snapshot. The files cache is written at each checkpoint too, so the next backup does not read
+  finished files again. Without that cache it reads them and stores nothing twice.
+- A checkpoint that cannot be read gives way to the one before it. A missing part in
+  one does not stop a backup.
+- Checkpoints are compressed now (`.checkpoint.zst[.age]`), which the draft format did not
+  have. Nothing had written one before.
+- **Tested:** the storage fails in the middle, twice; a cancelled backup; and a process
+  killed again and again until it finishes, in an encrypted repository. That one stored about one
+  part more than needed for each kill. A 6.8 GB encrypted backup at 100 MiB/s, killed after 50 seconds,
+  ended with as many parts as one that was not interrupted.
+- **Differs from the text above:** up to four parts upload at the same time, so a kill can
+  cost those and what came after the last checkpoint. The bound is not one part. No 50 GiB
+  backup was tried.
+
 **BAK-6 — Selection and excludes** · M1 · M · BAK-1
 `--exclude`, `--iexclude`, `--exclude-file` (gitignore syntax, `re:` prefix for regex),
 `--exclude-caches` (CACHEDIR.TAG), `--exclude-if-present`, `--exclude-larger-than`,
@@ -1969,4 +1991,5 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | Passphrase wrappers use scrypt work factor 18. Readers accept up to 22. No repository layout changed. |
 | 2026-12-24 | A commit takes its entries as an `EntryList` on disk and leaves out parts that no entry needs. The kit has one builder, inside the commit. |
 | 2026-12-24 | STO-2: S3 through OpenDAL 0.60, tested with Versity Gateway because MinIO is archived. Repositories are `s3://` addresses, and credentials never go in them. |
+| 2026-12-24 | BAK-5: checkpoints are Zstandard-compressed, a change to the unreleased v1 draft that no repository is affected by. Each one lists all entries, so they get rarer as a backup gets longer. |
 | 2026-12-24 | STO-4: SFTP through the system's `ssh` with `russh-sftp`, not OpenDAL, so ssh's configuration applies and no rename replaces an object. |

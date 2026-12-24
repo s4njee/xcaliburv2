@@ -542,14 +542,25 @@ impl Store for SftpStore {
     }
 
     fn snapshot_names(&self) -> io::Result<Vec<String>> {
+        self.in_snapshots(true)
+    }
+
+    fn checkpoint_names(&self) -> io::Result<Vec<String>> {
+        self.in_snapshots(false)
+    }
+}
+
+impl SftpStore {
+    fn in_snapshots(&self, directories: bool) -> io::Result<Vec<String>> {
         let found = self
             .runtime
             .block_on(Self::entries(&self.shared, self.path("snapshots")))?;
         Ok(found
             .unwrap_or_default()
             .into_iter()
-            .filter(|(_, attributes)| attributes.is_dir())
+            .filter(|(_, attributes)| attributes.is_dir() == directories)
             .map(|(name, _)| name)
+            .filter(|name| key::valid_segment(name))
             .collect())
     }
 }

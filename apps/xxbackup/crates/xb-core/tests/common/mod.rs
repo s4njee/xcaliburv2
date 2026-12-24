@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use xb_core::backup::{BackupSpec, Counters, Source, Warning, backup};
+use xb_core::backup::{BackupSpec, Counters, Pace, Source, Warning, backup};
 use xb_core::dedup::DedupIndex;
 use xb_core::files_cache::FilesCache;
 use xb_core::job::Silent;
@@ -63,6 +63,7 @@ pub fn spec(source: &Path) -> BackupSpec {
         numeric_ids: false,
         read_special: false,
         dry_run: false,
+        pace: Pace::default(),
     }
 }
 

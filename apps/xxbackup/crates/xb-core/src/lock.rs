@@ -98,7 +98,7 @@ pub struct Lease {
     refresher: Option<JoinHandle<()>>,
 }
 
-fn now() -> String {
+pub(crate) fn utc_now() -> String {
     jiff::Timestamp::now()
         .strftime("%Y-%m-%dT%H:%M:%SZ")
         .to_string()
@@ -222,7 +222,7 @@ impl Lease {
                 lease_id: random_id()?,
                 host: host.to_owned(),
                 pid: std::process::id().into(),
-                time: now(),
+                time: utc_now(),
                 mode,
                 state: State::Held,
             };
@@ -296,7 +296,7 @@ impl Shared {
             &*self.store,
             &Record {
                 lock_id: random_id()?,
-                time: now(),
+                time: utc_now(),
                 ..self.record.clone()
             },
         )?;
@@ -351,7 +351,7 @@ impl Drop for Lease {
                 &*self.shared.store,
                 &Record {
                     lock_id,
-                    time: now(),
+                    time: utc_now(),
                     state: State::Released,
                     ..self.shared.record.clone()
                 },
@@ -372,7 +372,7 @@ pub fn unlock(store: &dyn Backend, repo_id: &str, host: &str, all: bool) -> Resu
         lease_id: random_id()?,
         host: host.to_owned(),
         pid: std::process::id().into(),
-        time: now(),
+        time: utc_now(),
         mode: Mode::Shared,
         state: State::Released,
     };

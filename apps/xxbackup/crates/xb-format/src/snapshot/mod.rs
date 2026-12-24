@@ -1,10 +1,12 @@
 //! Version 1 snapshot publication and reading for plain repositories.
 //! The manifest is Zstandard-compressed independently of the part settings.
 
+mod checkpoint;
 mod manifest;
 mod publication;
 mod restore_kit;
 
+pub use checkpoint::{Checkpoint, CheckpointId};
 pub use manifest::{
     Acl, ByteName, Device, Entry, EntryList, EntryType, Extent, Location, Stats, VerificationAlias,
     Xattr,

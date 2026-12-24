@@ -263,6 +263,7 @@ fn run_backup(
         numeric_ids: options.numeric_ids,
         read_special: options.read_special,
         dry_run,
+        pace: backup::Pace::default(),
         sources,
     };
     backup::backup(

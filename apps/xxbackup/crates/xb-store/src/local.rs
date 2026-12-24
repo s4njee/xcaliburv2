@@ -114,6 +114,19 @@ impl Store for LocalStore {
     }
 
     fn snapshot_names(&self) -> io::Result<Vec<String>> {
+        self.in_snapshots(|kind| kind.is_dir())
+    }
+
+    fn checkpoint_names(&self) -> io::Result<Vec<String>> {
+        self.in_snapshots(|kind| kind.is_file())
+    }
+}
+
+impl LocalStore {
+    fn in_snapshots(
+        &self,
+        wanted: impl Fn(cap_std::fs::FileType) -> bool,
+    ) -> io::Result<Vec<String>> {
         let dir = match self.root.open_dir("snapshots") {
             Ok(dir) => dir,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(vec![]),
@@ -122,8 +135,9 @@ impl Store for LocalStore {
         let mut names = Vec::new();
         for entry in dir.entries()? {
             let entry = entry?;
-            if entry.file_type()?.is_dir()
+            if wanted(entry.file_type()?)
                 && let Ok(name) = entry.file_name().into_string()
+                && valid_segment(&name)
             {
                 names.push(name);
             }

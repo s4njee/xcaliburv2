@@ -4,10 +4,10 @@
 //! simple. [`disk::DiskIndex`] (BAK-3) keeps millions of chunks on disk with
 //! bounded memory and rebuilds from the repository's part indexes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use xb_format::snapshot::{EntryType, Location, PartRef, Repository, Snapshot, Store};
+use xb_format::snapshot::{Entry, EntryType, Location, PartRef, Repository, Snapshot, Store};
 
 pub mod disk;
 
@@ -135,6 +135,80 @@ pub fn load_snapshot<S: Store>(
     Ok(())
 }
 
+/// Whether a checkpoint can be left aside for this. It only saves work.
+fn is_unusable(error: &io::Error) -> bool {
+    use io::ErrorKind::{InvalidData, InvalidInput, NotFound, UnexpectedEof};
+    matches!(
+        error.kind(),
+        InvalidData | InvalidInput | NotFound | UnexpectedEof
+    )
+}
+
+/// What a backup that did not finish left behind.
+pub(crate) struct Leftover {
+    pub id: String,
+    pub parts: Vec<PartRef>,
+    kinds: HashMap<(String, PathBuf), Kinded>,
+}
+
+/// The latest checkpoint of each snapshot that is not in `committed`. Returns
+/// the names of those in `known`, and the others with their content.
+pub(crate) fn leftovers<S: Store>(
+    repo: &Repository<S>,
+    committed: &HashSet<String>,
+    known: &HashSet<String>,
+) -> io::Result<(HashSet<String>, Vec<Leftover>)> {
+    let mut kept = HashSet::new();
+    let mut new = Vec::new();
+    let mut done = None;
+    for id in repo.checkpoints()? {
+        let snapshot = &id.snapshot_id;
+        if done.as_ref() == Some(snapshot) || committed.contains(snapshot.as_str()) {
+            continue;
+        }
+        let name = id.to_string();
+        if known.contains(&name) {
+            kept.insert(name);
+        } else {
+            let mut kinds = HashMap::new();
+            match repo.read_checkpoint(&id, |entry| {
+                add_kind(&mut kinds, entry);
+                Ok(())
+            }) {
+                Ok(checkpoint) => new.push(Leftover {
+                    id: name,
+                    parts: checkpoint.parts,
+                    kinds,
+                }),
+                // An earlier one may do.
+                Err(error) if is_unusable(&error) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        done = Some(id.snapshot_id);
+    }
+    Ok((kept, new))
+}
+
+/// Add what a checkpoint's parts offer for reuse.
+pub(crate) fn load_leftover<S: Store>(
+    index: &mut dyn DedupIndex,
+    repo: &Repository<S>,
+    leftover: &Leftover,
+) -> io::Result<()> {
+    for part in &leftover.parts {
+        match repo.part_reader(part) {
+            Ok(reader) => {
+                index.insert_part(part)?;
+                ingest(index, part, reader.records(), &leftover.kinds, true)?;
+            }
+            Err(error) if is_unusable(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// Types of the whole members a snapshot's manifest refers to, by part and member.
 pub(crate) fn member_kinds<S: Store>(
     repo: &Repository<S>,
@@ -142,13 +216,17 @@ pub(crate) fn member_kinds<S: Store>(
 ) -> io::Result<HashMap<(String, PathBuf), Kinded>> {
     let mut kinds = HashMap::new();
     repo.read_manifest(snapshot, |entry| {
-        if let Location::Whole { part, member } = entry.loc {
-            let device = entry.device.map(|d| (d.major, d.minor));
-            kinds.insert((part, member.0), (entry.kind, device));
-        }
+        add_kind(&mut kinds, entry);
         Ok(())
     })?;
     Ok(kinds)
+}
+
+fn add_kind(kinds: &mut HashMap<(String, PathBuf), Kinded>, entry: Entry) {
+    if let Location::Whole { part, member } = entry.loc {
+        let device = entry.device.map(|d| (d.major, d.minor));
+        kinds.insert((part, member.0), (entry.kind, device));
+    }
 }
 
 /// Feed one part's records to the index. Chunks only when `chunks` is set,

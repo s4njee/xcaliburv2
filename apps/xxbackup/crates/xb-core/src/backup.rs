@@ -3,14 +3,16 @@
 //!
 //! Worker threads read and hash files. One thread owns the part writer and
 //! the snapshot, so part contents and the manifest are deterministic for a
-//! given tree and index. Uploads and checkpoints are BAK-4 and BAK-5.
+//! given tree and index. From time to time a checkpoint (BAK-5) records what is
+//! done, and `DiskIndex::sync` lets the next backup go on from there.
 
 mod read;
 
 use crate::attributes::{Attributes, Names};
 use crate::dedup::{DedupIndex, MemberKey, Span};
 use crate::files_cache::{Change, FilesCache, Stable, open_for_backup};
-use crate::job::{self, EntryOutcome, Error, Event, Phase, Reporter};
+use crate::job::{self, EntryOutcome, Error, ErrorKind, Event, Phase, Reporter};
+use crate::lock::utc_now;
 use crate::scan::{self, Item, Kind as ScanKind, ScanOptions, Scanner, Stamp, Time};
 use rayon::prelude::*;
 use read::{BUDGET, Chunk, Content, Done, Hashed, Pool, Reader, Task, WINDOW, cost};
@@ -84,6 +86,7 @@ pub struct BackupSpec {
     pub read_special: bool,
     /// Find out what would be stored without storing it.
     pub dry_run: bool,
+    pub pace: Pace,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -333,6 +336,30 @@ struct Waiting {
     entry: Entry,
     /// What the files cache can remember: the file and its stamp.
     cache: Option<(PathBuf, Stamp)>,
+    /// The number of the last part of this run that has to land first.
+    needs: Option<usize>,
+}
+
+/// When a backup records its progress. Only tests use other values.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    pub every: Duration,
+    /// Work at least this many times as long as the last checkpoint took. Each
+    /// lists all entries so far, which can be many.
+    pub share: u32,
+    /// Risk up to one part in this many of the time spent so far. A long backup
+    /// then does not leave thousands of checkpoints.
+    pub risk: u32,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            every: Duration::from_secs(5),
+            share: 20,
+            risk: 100,
+        }
+    }
 }
 
 /// Threads that encode and publish parts. More need more temporary space.
@@ -359,8 +386,18 @@ struct Run<'a, S: Store> {
     waiting: VecDeque<Waiting>,
     /// IDs of the parts of this run, by their number.
     landed: Vec<String>,
-    /// What the files cache gets after the commit.
+    cache: Option<&'a FilesCache>,
+    started: Time,
+    /// What the files cache gets with the next checkpoint or after the commit.
     remembered: Sorter,
+    /// What it could not take so far, because another backup writes to it.
+    postponed: Vec<Sorted>,
+    pace: Pace,
+    begun: Instant,
+    /// When the next checkpoint may come.
+    due: Instant,
+    /// How many parts the last checkpoint lists of this run.
+    recorded: usize,
     names_of: &'a HashMap<FileId, u32>,
     /// The first name of each file with several.
     primaries: HashMap<FileId, Entry>,
@@ -402,6 +439,7 @@ impl<S: Store> Run<'_, S> {
         let parts: Vec<SealedPart> = self.sealed.borrow_mut().drain(..).collect();
         debug_assert!(parts.len() <= 1);
         for part in parts {
+            self.land_ready()?;
             // Each has temporary files as large as itself.
             // Small files make parts with very many entries, which wait in
             // memory for the ID of their part.
@@ -425,6 +463,17 @@ impl<S: Store> Run<'_, S> {
         Ok(())
     }
 
+    /// List the parts that are there by now, without waiting for others.
+    fn land_ready(&mut self) -> io::Result<()> {
+        while let Some((stored, _)) = self.flights.front()
+            && let Ok(stored) = stored.try_recv()
+        {
+            let (_, filled) = self.flights.pop_front().expect("it is there");
+            self.landed(stored?, filled)?;
+        }
+        Ok(())
+    }
+
     /// Wait for the oldest part on its way, and list it.
     fn land(&mut self) -> io::Result<()> {
         let Some((stored, filled)) = self.flights.pop_front() else {
@@ -433,6 +482,10 @@ impl<S: Store> Run<'_, S> {
         let stored = stored
             .recv()
             .map_err(|_| io::Error::other("a part was not published"))??;
+        self.landed(stored, filled)
+    }
+
+    fn landed(&mut self, stored: NewPart, filled: Filling) -> io::Result<()> {
         let part = self.snap.list_part(stored)?;
         self.listed.insert(part.id.clone());
         debug_assert_eq!(self.landed.len(), filled.number);
@@ -447,6 +500,33 @@ impl<S: Store> Run<'_, S> {
         }
         self.counters.new_parts += 1;
         self.counters.stored_bytes += part.size + part.idx_size;
+        // The commit comes right after the last part.
+        let last = self.writer.is_none() && self.flights.is_empty();
+        if !last && Instant::now() >= self.due {
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    /// Record what is done, for the case that the backup does not finish.
+    fn checkpoint(&mut self) -> io::Result<()> {
+        if self.recorded == self.landed.len() {
+            return Ok(());
+        }
+        let begun = Instant::now();
+        self.snap.checkpoint(&utc_now(), &mut self.entries)?;
+        self.recorded = self.landed.len();
+        if let Some(cache) = self.cache {
+            // The next backup uses these rows only if it finds their parts.
+            let rows = std::mem::take(&mut self.remembered).finish()?;
+            if record(cache, &rows, self.started).is_err() {
+                self.postponed.push(rows);
+            }
+        }
+        let now = Instant::now();
+        let Pace { every, share, risk } = self.pace;
+        let risked = (now - self.begun).checked_div(risk).unwrap_or_default();
+        self.due = now + every.max(risked).max((now - begun) * share);
         Ok(())
     }
 
@@ -492,31 +572,43 @@ impl<S: Store> Run<'_, S> {
             self.primaries.insert(id, entry.clone());
         }
         let cache = stamp.map(|stamp| (scan.path.clone(), stamp));
-        self.wait(Waiting { entry, cache })
+        self.wait(entry, cache)
     }
 
-    fn wait(&mut self, waiting: Waiting) -> io::Result<()> {
+    fn wait(&mut self, entry: Entry, cache: Option<(PathBuf, Stamp)>) -> io::Result<()> {
         // A dry run has no parts to wait for and writes nothing.
         if self.writer.is_none() {
             return Ok(());
         }
-        self.waiting.push_back(waiting);
+        let needs = match &entry.loc {
+            Location::Whole { part, .. } => part
+                .strip_prefix('#')
+                .map(|number| number.parse().expect("this file made the name")),
+            Location::Chunks { chunks } => self
+                .unnamed()
+                .find(|filled| chunks.iter().any(|id| filled.chunks.contains_key(id)))
+                .map(|filled| filled.number),
+        };
+        self.waiting.push_back(Waiting {
+            entry,
+            cache,
+            needs,
+        });
         self.settle()
     }
 
-    /// Put away the entries up to the first whose part has no ID yet.
+    /// Put away the entries up to the first whose part is not there yet.
     fn settle(&mut self) -> io::Result<()> {
-        while let Some(Waiting { entry, .. }) = self.waiting.front_mut() {
-            if let Location::Whole { part, .. } = &mut entry.loc
-                && let Some(number) = part.strip_prefix('#')
-            {
-                let number = number.parse::<usize>().expect("this file made the name");
+        while let Some(Waiting { entry, needs, .. }) = self.waiting.front_mut() {
+            if let Some(number) = *needs {
                 let Some(id) = self.landed.get(number) else {
                     return Ok(());
                 };
-                part.clone_from(id);
+                if let Location::Whole { part, .. } = &mut entry.loc {
+                    part.clone_from(id);
+                }
             }
-            let Waiting { entry, cache } = self.waiting.pop_front().expect("it is there");
+            let Waiting { entry, cache, .. } = self.waiting.pop_front().expect("it is there");
             self.entries.push(&entry)?;
             if let Some((path, stamp)) = cache {
                 let mut row = serde_json::to_vec(&stamp)?;
@@ -743,7 +835,7 @@ impl<S: Store> Run<'_, S> {
         entry.kind = EntryType::Hardlink;
         entry.target = Some(first.path.clone());
         entry.path = ByteName(node.tree.clone());
-        self.wait(Waiting { entry, cache: None })?;
+        self.wait(entry, None)?;
         Ok(true)
     }
 
@@ -1024,7 +1116,14 @@ pub fn backup<S: Store + Sync>(
         entries: EntryList::new(),
         waiting: VecDeque::new(),
         landed: Vec::new(),
+        cache,
+        started,
         remembered: Sorter::new(),
+        postponed: Vec::new(),
+        pace: spec.pace,
+        begun: Instant::now(),
+        due: Instant::now() + spec.pace.every,
+        recorded: 0,
         names_of: &nodes.names,
         primaries: HashMap::new(),
         publisher: None,
@@ -1075,7 +1174,16 @@ pub fn backup<S: Store + Sync>(
             });
         }
         let outcome = store(&mut run, nodes.count, &mut planner, &mut pool, reporter)
-            .and_then(|()| Ok(run.finish()?));
+            .and_then(|()| Ok(run.finish()?))
+            .and_then(|()| reporter.cancelled());
+        if outcome
+            .as_ref()
+            .is_err_and(|error| *error.kind() == ErrorKind::Cancelled)
+        {
+            // Someone waits for the end, so parts on their way are given up.
+            // Without a checkpoint the next backup only has more to do.
+            let _ = run.land_ready().and_then(|()| run.checkpoint());
+        }
         // Without these the threads end.
         drop(pool);
         run.publisher = None;
@@ -1087,6 +1195,7 @@ pub fn backup<S: Store + Sync>(
         index,
         entries,
         remembered,
+        postponed,
         counters,
         warnings,
         ..
@@ -1107,7 +1216,7 @@ pub fn backup<S: Store + Sync>(
     // The next backup reads what is missing from the repository.
     let _ = index.committed(&snapshot).and_then(|()| index.commit());
     if let Some(cache) = cache {
-        let _ = remember(cache, spec, &nodes.seen, remembered, started);
+        let _ = remember(cache, spec, &nodes.seen, remembered, postponed, started);
     }
     reporter.report(Event::SnapshotCommitted {
         snapshot: snapshot.snapshot_id.as_str().to_owned(),
@@ -1376,17 +1485,29 @@ fn remember(
     spec: &BackupSpec,
     seen: &[u64],
     remembered: Sorter,
+    mut postponed: Vec<Sorted>,
     started: Time,
 ) -> io::Result<()> {
     let root = Path::new("/");
-    let remembered = remembered.finish()?;
+    postponed.push(remembered.finish()?);
     cache.batch(|cache| {
         for source in &spec.sources {
             cache.retain_seen(root, &source.disk, &mut |path| {
                 seen.binary_search(&path_hash(path)).is_ok()
             })?;
         }
-        for row in remembered.iter()? {
+        Ok(())
+    })?;
+    for rows in &postponed {
+        record(cache, rows, started)?;
+    }
+    Ok(())
+}
+
+/// Put finished files into the files cache.
+fn record(cache: &FilesCache, rows: &Sorted, started: Time) -> io::Result<()> {
+    cache.batch(|cache| {
+        for row in rows.iter()? {
             let (path, row) = row?;
             let end = row
                 .iter()
@@ -1394,6 +1515,7 @@ fn remember(
                 .ok_or_else(|| invalid("damaged row in a temporary file"))?;
             let stamp: Stamp = serde_json::from_slice(&row[..end])?;
             let path = OsString::from_vec(path);
+            let root = Path::new("/");
             cache.record(root, Path::new(&path), &stamp, started, &row[end + 1..])?;
         }
         Ok(())

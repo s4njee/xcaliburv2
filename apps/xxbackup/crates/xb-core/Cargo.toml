@@ -34,6 +34,7 @@ rustix = { workspace = true, features = ["fs", "process"] }
 [dev-dependencies]
 opendal = { workspace = true, features = ["layers-chaos", "layers-retry"] }
 proptest.workspace = true
+zstd.workspace = true
 tar.workspace = true
 insta.workspace = true
 tempfile.workspace = true

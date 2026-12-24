@@ -206,7 +206,7 @@ snapshots/S/manifest.jsonl.zst[.age]     complete tree
 snapshots/S/parts.b3                     public storage checksums
 snapshots/S/files.b3[.age]               restored file checksums
 snapshots/S/restore-kit.tar[.age]        portable extraction recipe
-snapshots/S.N.checkpoint[.age]           optional complete progress record
+snapshots/S.N.checkpoint.zst[.age]       optional complete progress record
 locks/L.json                             append-only lease event
 pending-deletes/D.json[.age]             immutable deletion candidates
 ```
@@ -513,8 +513,9 @@ Do not rely on the last command of a pipe to detect a decoder failure.
 * All records below require `format:1`, matching `repo_id` and UTC `time`.
   A checkpoint (schema `checkpoint`) also contains `snapshot_id` S, positive
   `sequence` N, uploaded `parts` as in §5 and sorted completed manifest
-  `entries` without a header. Each is self-contained. Highest valid sequence
-  wins for resume. Protect all referenced objects until commit or confirmed
+  `entries` without a header. All content of the entries is in these parts,
+  whose indexes are published first. The JSON is Zstandard-compressed. Each is
+  self-contained. Highest valid sequence wins for resume. Protect all referenced objects until commit or confirmed
   abandonment plus grace. A checkpoint cannot commit a snapshot.
 * A lease record (schema `lock`) also contains `lock_id` L, `lease_id`,
   nonempty `host`, positive `pid`, `mode` (`shared` or `exclusive`) and

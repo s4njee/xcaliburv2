@@ -34,7 +34,10 @@ impl<T: Read + Seek + Send> Object for T {}
 pub trait Store {
     fn open(&self, key: &str) -> io::Result<Box<dyn Object>>;
     fn put_once(&self, key: &str, data: &mut dyn Read) -> io::Result<()>;
+    /// The directories in `snapshots/`.
     fn snapshot_names(&self) -> io::Result<Vec<String>>;
+    /// The names of the objects directly in `snapshots/`.
+    fn checkpoint_names(&self) -> io::Result<Vec<String>>;
 }
 
 impl<T: Store + ?Sized> Store for Arc<T> {
@@ -46,6 +49,9 @@ impl<T: Store + ?Sized> Store for Arc<T> {
     }
     fn snapshot_names(&self) -> io::Result<Vec<String>> {
         (**self).snapshot_names()
+    }
+    fn checkpoint_names(&self) -> io::Result<Vec<String>> {
+        (**self).checkpoint_names()
     }
 }
 
@@ -178,7 +184,7 @@ impl<S: Store> Repository<S> {
         format!("{}{}", key(id, name), self.config.age_suffix())
     }
 
-    fn decrypt(&self, object: Box<dyn Object>) -> io::Result<Box<dyn Object>> {
+    pub(super) fn decrypt(&self, object: Box<dyn Object>) -> io::Result<Box<dyn Object>> {
         match &self.identity {
             Some(identity) => identity.decrypt(object),
             None => Ok(object),
@@ -234,7 +240,7 @@ impl<S: Store> Repository<S> {
         }))
     }
 
-    fn encrypt(&self, mut input: SpooledTempFile) -> io::Result<SpooledTempFile> {
+    pub(super) fn encrypt(&self, mut input: SpooledTempFile) -> io::Result<SpooledTempFile> {
         let Some(identity) = &self.identity else {
             return Ok(input);
         };
@@ -344,6 +350,7 @@ impl<S: Store> Repository<S> {
             parts: vec![],
             ids: HashSet::new(),
             records: RecordStore::default(),
+            checkpoints: 0,
         })
     }
 
@@ -516,15 +523,17 @@ struct Part {
 /// Publishes tar objects as they are added, then indexes and snapshot objects
 /// at commit. Dropping the writer can leave unreachable objects for prune.
 pub struct SnapshotWriter<'a, S> {
-    repo: &'a Repository<S>,
-    info: SnapshotInfo,
-    parts: Vec<Listed>,
+    pub(super) repo: &'a Repository<S>,
+    pub(super) info: SnapshotInfo,
+    pub(super) parts: Vec<Listed>,
     ids: HashSet<String>,
     records: RecordStore,
+    /// How many there are of this snapshot.
+    pub(super) checkpoints: u64,
 }
 
-struct Listed {
-    info: PartRef,
+pub(super) struct Listed {
+    pub(super) info: PartRef,
     /// Where the records are in the file.
     records: Range<u64>,
     sidecar: Option<Stored>,
@@ -596,6 +605,20 @@ impl<S: Store> SnapshotWriter<'_, S> {
         Ok(())
     }
 
+    /// Publish the indexes of the new parts that have none yet.
+    pub(super) fn publish_indexes(&mut self) -> io::Result<()> {
+        for part in &mut self.parts {
+            if let Some(bytes) = &mut part.sidecar {
+                bytes.put(
+                    &self.repo.store,
+                    &part.info.index_key_for(&self.repo.config)?,
+                )?;
+                part.sidecar = None;
+            }
+        }
+        Ok(())
+    }
+
     /// Check the entries against the parts, write the lists for stock tools and
     /// publish the snapshot. Parts that no entry needs are left out: a file
     /// that changed while it was read can leave chunks behind.
@@ -651,14 +674,7 @@ impl<S: Store> SnapshotWriter<'_, S> {
         }
         let restore_kit = kit.finish(&self.info.snapshot_id, &names, &sums.aliases, &suffix)?;
 
-        for part in &mut self.parts {
-            if let Some(bytes) = &mut part.sidecar {
-                bytes.put(
-                    &self.repo.store,
-                    &part.info.index_key_for(&self.repo.config)?,
-                )?;
-            }
-        }
+        self.publish_indexes()?;
         let parts: Vec<_> = self.parts.into_iter().map(|p| p.info).collect();
         let mut list = spooled_tempfile(1 << 20);
         parts_list(&self.repo.config, &parts, &mut list)?;
@@ -973,9 +989,12 @@ fn json(value: &impl Serialize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub(super) fn invalid_data(error: serde_json::Error) -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, error)
+}
+
 pub(super) fn read_json<T: DeserializeOwned>(input: impl Read) -> io::Result<T> {
-    serde_json::from_reader(BufReader::new(input))
-        .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))
+    serde_json::from_reader(BufReader::new(input)).map_err(invalid_data)
 }
 
 fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {

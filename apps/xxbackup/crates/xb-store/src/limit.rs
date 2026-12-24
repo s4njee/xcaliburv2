@@ -64,6 +64,9 @@ impl<B: Backend> Store for Limited<B> {
     fn snapshot_names(&self) -> io::Result<Vec<String>> {
         self.inner.snapshot_names()
     }
+    fn checkpoint_names(&self) -> io::Result<Vec<String>> {
+        self.inner.checkpoint_names()
+    }
 }
 
 impl<B: Backend> Backend for Limited<B> {

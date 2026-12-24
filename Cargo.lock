@@ -14812,6 +14812,7 @@ dependencies = [
  "xb-store",
  "xc-core",
  "zeroize",
+ "zstd 0.13.6",
 ]
 
 [[package]]
