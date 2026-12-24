@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
@@ -89,6 +90,16 @@ impl LruImageCache {
         self.slots.is_empty()
     }
 
+    /// The file at `path` is another picture now: read it again when it is next drawn.
+    pub fn forget(&mut self, path: PathBuf, cx: &mut App) {
+        if let Some(slot) = self.slots.remove(&key(&Resource::Path(path.into()))) {
+            self.bytes -= slot.bytes;
+            if let Some(Ok(image)) = slot.item.get() {
+                cx.drop_image(image, None);
+            }
+        }
+    }
+
     fn evict(&mut self, keep: u64, window: &mut Window, cx: &mut App) {
         while self.bytes > self.budget {
             let floor = self.tick.saturating_sub(PROTECTED);
@@ -108,6 +119,11 @@ impl LruImageCache {
             }
         }
     }
+}
+
+/// Something deferred is drawn after the window, and so outside its cache: put this around it.
+pub fn within(cx: &mut App) -> gpui::ImageCacheElement {
+    gpui::image_cache(LruImageCache::shared(cx))
 }
 
 impl ImageCache for LruImageCache {

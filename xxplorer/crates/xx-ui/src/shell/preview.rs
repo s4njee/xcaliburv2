@@ -39,6 +39,8 @@ actions!(
         /// From the grid of several items to one, and back.
         QuickLookGrid,
         QuickLookFullScreen,
+        QuickLookTurnRight,
+        QuickLookTurnLeft,
         /// Space: close, or in full screen play and pause.
         QuickLookPlay,
         Slideshow,
@@ -67,6 +69,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("space", QuickLookPlay, q),
         KeyBinding::new("enter", QuickLookGrid, q),
         KeyBinding::new("f", QuickLookFullScreen, q),
+        KeyBinding::new("r", QuickLookTurnRight, q),
+        KeyBinding::new("shift-r", QuickLookTurnLeft, q),
         KeyBinding::new("down", super::SelectNext, q),
         KeyBinding::new("up", super::SelectPrevious, q),
         KeyBinding::new("left", super::SelectLeft, q),
@@ -418,10 +422,7 @@ impl Shell {
             .min_h_0()
             .flex()
             .flex_col();
-        #[cfg(target_os = "macos")]
         let actions = self.gallery_actions(cx);
-        #[cfg(target_os = "linux")]
-        let actions: Option<AnyElement> = None;
         let Some(entry) = self.preview_target() else {
             let n = self.listing.selection_len();
             return stage
@@ -437,16 +438,11 @@ impl Shell {
                 .into_any_element();
         };
         #[cfg(target_os = "linux")]
-        let actions = self
+        let xview = self
             .xview_button("gallery-xview", &entry, p, cx)
-            .map(|button| {
-                div()
-                    .pt(px(8.))
-                    .flex()
-                    .justify_center()
-                    .child(button)
-                    .into_any_element()
-            });
+            .map(|button| div().pt(px(8.)).flex().justify_center().child(button));
+        #[cfg(target_os = "macos")]
+        let xview = None::<AnyElement>;
         // The neighbours are next, whichever way the arrows go (MAC-Q5).
         if let Some(at) = self.listing.index_of(&entry.path) {
             for near in [at + 1, at.wrapping_sub(1), at + 2] {
@@ -522,7 +518,8 @@ impl Shell {
                             .text_color(p.text_muted)
                             .child(entry.meta()),
                     )
-                    .children(actions),
+                    .children(actions)
+                    .children(xview),
             )
             .into_any_element()
     }
@@ -530,6 +527,8 @@ impl Shell {
     /// The inspector: column view's last column and the F11 pane.
     pub(super) fn render_inspector(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.listing.selected_entries();
+        // Gallery shows the item large already, with Quick Look under it.
+        let beside_picture = self.settings.mode == ViewMode::Gallery;
         let pane = div()
             .id("preview")
             .role(Role::Group)
@@ -545,14 +544,14 @@ impl Shell {
         if selected.len() > 1 {
             let bytes = self.listing.selected_bytes();
             return pane
-                .child(
+                .children((!beside_picture).then(|| {
                     div()
                         .min_h(px(120.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(self.big_glyph(selected[0], GlyphSize::Preview, p, cx)),
-                )
+                        .child(self.big_glyph(selected[0], GlyphSize::Preview, p, cx))
+                }))
                 .child(title_block(
                     format!("{} items", selected.len()),
                     format_size(bytes),
@@ -657,7 +656,7 @@ impl Shell {
         rows.push(("Where", where_, true));
         rows.push(("Permissions", e.permissions(), true));
         rows.retain(|(label, _, _)| shown(label));
-        pane.child(visual)
+        pane.when(!beside_picture, |pane| pane.child(visual))
             .child(title_block(
                 e.display_name.clone(),
                 format!("{kind} · {meta}"),
@@ -700,7 +699,11 @@ impl Shell {
                             }))
                             .child("Open"),
                     )
-                    .children(self.xview_button("preview-xview", &e, p, cx))
+                    .children(
+                        (!beside_picture)
+                            .then(|| self.xview_button("preview-xview", &e, p, cx))
+                            .flatten(),
+                    )
                     .child(
                         action_button("preview-terminal", p, false)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -723,7 +726,7 @@ impl Shell {
                             )
                         },
                     )
-                    .child(
+                    .children((!beside_picture).then(|| {
                         action_button("preview-quick-look", p, false)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.toggle_quick_look(window, cx)
@@ -734,13 +737,13 @@ impl Shell {
                                     .text_size(px(12.))
                                     .text_color(p.text_muted)
                                     .child("Space"),
-                            ),
-                    ),
+                            )
+                    })),
             )
             .into_any_element()
     }
 
-    /// The F11 pane beside the list and icon views.
+    /// The F11 pane beside the list, icon and gallery views.
     pub(super) fn render_inspector_pane(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         div()
             .relative()
@@ -990,6 +993,12 @@ impl Shell {
                 cx.notify();
             }))
             .on_action(
+                cx.listener(|this, _: &QuickLookTurnRight, _, cx| this.turn_looked_at(true, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &QuickLookTurnLeft, _, cx| this.turn_looked_at(false, cx)),
+            )
+            .on_action(
                 cx.listener(|this, _: &Slideshow, window, cx| this.start_slideshow(window, cx)),
             )
             .map(|card| {
@@ -1103,6 +1112,12 @@ impl Shell {
                         )
                     })
                     .children(copy_text.filter(|_| !in_grid))
+                    .children((!in_grid && self.can_turn(&e)).then(|| {
+                        header_button("quick-look-turn", "Rotate", "Rotate right", false, p)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.turn_looked_at(true, cx)
+                            }))
+                    }))
                     // Zoom readout for images: "Fit" or a percentage of the fitted size.
                     .when(
                         !in_grid
@@ -1174,9 +1189,12 @@ impl Shell {
             )
             .child(card);
         Some(
-            deferred(anchored().position(point(px(0.), px(0.))).child(backdrop))
-                .with_priority(mkit::core::overlay::layer::POPOVER - 2)
-                .into_any_element(),
+            deferred(
+                crate::image_lru::within(cx)
+                    .child(anchored().position(point(px(0.), px(0.))).child(backdrop)),
+            )
+            .with_priority(mkit::core::overlay::layer::POPOVER - 2)
+            .into_any_element(),
         )
     }
 }

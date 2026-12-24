@@ -248,6 +248,18 @@ impl Shell {
         self.preview.looking.opener = Some((e.path.clone(), app));
     }
 
+    /// These files changed: the set has its own copy of their dates, which pictures go by.
+    pub(super) fn looked_at_changed(&mut self, paths: &[PathBuf]) {
+        for e in (self.preview.looking.set.iter_mut()).flat_map(|set| &mut set.items) {
+            if paths.contains(&e.path)
+                && let Ok(meta) = std::fs::metadata(&e.path)
+            {
+                e.modified = meta.modified().ok();
+                e.size = meta.len();
+            }
+        }
+    }
+
     pub(super) fn open_looked_at(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((path, Some(app))) = self.preview.looking.opener.clone() {
             self.close_quick_look(window, cx);

@@ -282,6 +282,8 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
         Some((QuickLook, "Show several items as a grid")),
     ),
     ("QuickLookFullScreen", Some((QuickLook, "Full screen"))),
+    ("QuickLookTurnRight", Some((QuickLook, "Rotate right"))),
+    ("QuickLookTurnLeft", Some((QuickLook, "Rotate left"))),
     ("QuickLookZoomIn", Some((QuickLook, "Zoom in"))),
     ("QuickLookZoomOut", Some((QuickLook, "Zoom out"))),
     ("QuickLookZoomFit", Some((QuickLook, "Zoom to fit"))),

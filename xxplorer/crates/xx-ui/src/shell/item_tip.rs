@@ -232,9 +232,12 @@ impl Shell {
         // so it never steals the hover from the item beneath.
         let at = shown.at + point(px(14.), px(20.));
         Some(
-            deferred(anchored().position(at).snap_to_window().child(card))
-                .with_priority(mkit::core::overlay::layer::TOOLTIP)
-                .into_any_element(),
+            deferred(
+                crate::image_lru::within(cx)
+                    .child(anchored().position(at).snap_to_window().child(card)),
+            )
+            .with_priority(mkit::core::overlay::layer::TOOLTIP)
+            .into_any_element(),
         )
     }
 }

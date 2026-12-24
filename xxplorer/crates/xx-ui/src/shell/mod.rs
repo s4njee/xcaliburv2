@@ -59,7 +59,6 @@ mod image_text;
 mod mac_services;
 #[cfg(target_os = "macos")]
 mod native_look;
-#[cfg(target_os = "macos")]
 mod pictures;
 mod problems;
 pub(crate) mod properties;
@@ -3222,6 +3221,17 @@ impl Shell {
             // Extract Here and Extract ▸ next to the other ways in (plan-extract §2.1).
             items.extend(archives::extract_menu(&self.listing.selected_entries()));
             items.extend(conversion::menu(&self.listing.selected_entries(), cx));
+            // A Mac has it in Quick Actions.
+            #[cfg(target_os = "linux")]
+            if !self.is_trash()
+                && self
+                    .listing
+                    .selected_entries()
+                    .iter()
+                    .all(|e| !e.online_only)
+            {
+                items.extend(pictures::menu(&targets));
+            }
             #[cfg(target_os = "linux")]
             items.extend(self.wallpaper_print_items(&targets, cx));
             items.push(MenuItem::separator());
@@ -3916,7 +3926,6 @@ impl Shell {
                     self.prompt_uninstall(app, window, cx);
                 }
             }
-            #[cfg(target_os = "macos")]
             _ if id.starts_with("picture:") => {
                 self.run_picture_item(&id["picture:".len()..], &targets, cx)
             }
@@ -5389,10 +5398,8 @@ impl Shell {
             Some(duration) if self.view_fades > 0 => view_fade(body, self.view_fades, duration),
             _ => body,
         };
-        // F11: the inspector beside the list and icon views. Columns and Gallery have previews.
-        let body = if self.preview.inspector
-            && matches!(self.settings.mode, ViewMode::List | ViewMode::Icons)
-        {
+        // F11: the inspector beside the view. Columns has one, and Gallery its picture (V7).
+        let body = if self.preview.inspector && self.settings.mode != ViewMode::Columns {
             div()
                 .flex()
                 .flex_1()
@@ -6874,7 +6881,7 @@ impl Render for Shell {
             .into_any_element();
         // Every image this window draws (thumbnails, theme icons) goes through the shared,
         // byte-bounded cache.
-        let root = gpui::image_cache(crate::image_lru::LruImageCache::shared(cx))
+        let root = crate::image_lru::within(cx)
             .size_full()
             .child(root)
             .into_any_element();
