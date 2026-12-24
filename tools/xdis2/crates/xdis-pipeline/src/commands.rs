@@ -749,7 +749,7 @@ mod tests {
 
     fn spec() -> Spec {
         Spec {
-            title: "The Vietnam War".into(),
+            title: "A Documentary".into(),
             source: "/lib/E05.mkv".into(),
             source_id: SourceId {
                 dev: 1,
@@ -876,7 +876,7 @@ mod tests {
         );
     }
 
-    /// The words of the House M.D. runner's `worker.py` (2026-12): its SVT-AV1 settings follow
+    /// The words of a drama's runner's `worker.py` (2026-12): its SVT-AV1 settings follow
     /// `lp`, and the keyframe interval is the encoder's.
     #[test]
     fn the_picture_is_cropped_cleaned_and_scaled() {

@@ -4947,7 +4947,7 @@ fn one_host_indexes_and_the_other_copies_it() {
     assert!(copies[0].body["error"].is_null(), "{:?}", copies[0].body);
 }
 
-/// House S06E12 and all of season 7: over half the packets have no PTS, and BestSource takes a
+/// Some real sources: over half the packets have no PTS, and BestSource takes a
 /// wrong rate from the rest.
 #[test]
 fn restores_the_rate_of_a_source_with_missing_timestamps() {

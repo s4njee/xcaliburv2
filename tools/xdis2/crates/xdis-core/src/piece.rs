@@ -170,7 +170,7 @@ mod tests {
     #[test]
     fn pieces_are_refused_where_frames_cannot_be_placed() {
         let mut d = crate::decide::decide(
-            &crate::decide::tests::vietnam(),
+            &crate::decide::tests::interlaced(),
             156_048,
             &crate::Settings::default(),
         )

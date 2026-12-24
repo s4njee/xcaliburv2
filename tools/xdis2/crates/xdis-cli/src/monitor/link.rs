@@ -328,9 +328,9 @@ mod tests {
         assert_eq!(
             remote_script(
                 &argv(&["/opt/test bin/xdis", "--socket", "/run/user's fleet.sock"]),
-                &argv(&["fleet", "slots", "freya=2"]),
+                &argv(&["fleet", "slots", "main=2"]),
             ),
-            "exec '/opt/test bin/xdis' '--socket' '/run/user'\\''s fleet.sock' 'fleet' 'slots' 'freya=2'"
+            "exec '/opt/test bin/xdis' '--socket' '/run/user'\\''s fleet.sock' 'fleet' 'slots' 'main=2'"
         );
     }
 }

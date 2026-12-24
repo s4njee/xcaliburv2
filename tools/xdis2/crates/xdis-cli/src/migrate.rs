@@ -124,7 +124,7 @@ fn migrate(job: &Map<String, Value>) -> Result<Migration> {
         }
         Ok(())
     };
-    // The runner that has `pixel_format` (House M.D.) names its tracks, records its settings and
+    // The runner that has `pixel_format` (a drama's) names its tracks, records its settings and
     // prefers text subtitles without asking. The recipe has to ask.
     let names_tracks = job
         .get("video")
@@ -248,11 +248,11 @@ mod tests {
             fs::write(input, "source").unwrap();
         }
         let job = json!({
-            "name": "House M.D. — \"full\"", "input": inputs, "output": out, "buffer_episodes": 3,
+            "name": "My Show — \"full\"", "input": inputs, "output": out, "buffer_episodes": 3,
             "output_names": {"E01.mkv": "One.mkv", "E02.mkv": "Two.mkv"},
             "video": {"deinterlace": "none", "crf": 14, "pixel_format": "yuv420p10le", "svt_av1_params": "tune=0"},
             "audio": {"mode": "opus", "tracks": null}, "subtitles": {"mode": "tesseract", "tracks": null},
-            "workers": [{"name": "freya", "slots": 4, "min_free_mib": 7000}],
+            "workers": [{"name": "main", "slots": 4, "min_free_mib": 7000}],
         });
         let job = job.as_object().unwrap();
         fs::write(out.join("One.mkv"), "encoded").unwrap();
@@ -264,7 +264,7 @@ mod tests {
         assert_eq!((done.published, done.remaining), (1, 1));
         assert!(done.advice.contains("open = 3, prepare_ahead = 0"));
         let recipe = Recipe::parse(&done.recipe, "test", root).unwrap();
-        assert_eq!(recipe.name, "House M.D. — \"full\"");
+        assert_eq!(recipe.name, "My Show — \"full\"");
         assert_eq!(recipe.input, [root.join("E02.mkv")]);
         assert_eq!(recipe.output_names["E02.mkv"], "Two.mkv");
         assert_eq!(recipe.overrides["track_names"].as_str(), Some("clean"));
