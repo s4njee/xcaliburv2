@@ -1036,22 +1036,19 @@ impl Operations {
             self.spawn(id, Work::Refused(why), control, cx);
             return;
         }
-        // Onto or off an xs mount: an xs transfer, or why not. SFTP folders take plain copies
-        // this way and leave the rest to the job engine.
+        // Plain copies onto and off xs and SFTP folders run as xs transfers where they can. The
+        // job engine does the rest, unless the folder takes no changes.
         use xx_sys::network::xs::copy;
-        let plain = operation == Transfer::Copy && !duplicate;
-        let plan = copy::plan(&paths, &destination)
-            .filter(|plan| plain || !plan.as_ref().is_ok_and(copy::Plan::sftp_can));
-        if let Some(plan) = plan {
-            let work = match plan {
-                Ok(_) if duplicate => Work::Refused("xs folders are read-only for now".into()),
-                Ok(plan) if operation == Transfer::Copy => Work::Xs(plan),
-                Ok(_) => Work::Refused(
-                    "Only copies onto and off xs folders work yet; moves and links come later"
-                        .into(),
-                ),
+        let work = if operation == Transfer::Copy && !duplicate {
+            copy::plan(&paths, &destination).map(|plan| match plan {
+                Ok(plan) => Work::Xs(plan),
                 Err(why) => Work::Refused(why),
-            };
+            })
+        } else {
+            copy::refused(&paths, &destination, operation == Transfer::Move)
+                .map(|why| Work::Refused(why.into()))
+        };
+        if let Some(work) = work {
             self.spawn(id, work, control, cx);
             return;
         }
@@ -2535,8 +2532,8 @@ fn run(
     let work = match work {
         Work::Xs(plan) => match copy_with_xs(&plan, control, tx) {
             Ok(outcome) => return Ok(outcome),
-            Err(error) if plan.leave_to_sftp() => {
-                tracing::info!("{error:#}; copying over SFTP");
+            Err(error) if plan.leave_to_engine() => {
+                tracing::info!("{error:#}; copying through the mount");
                 Work::New {
                     paths: plan.paths,
                     destination: plan.folder,

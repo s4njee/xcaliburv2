@@ -1,6 +1,7 @@
 //! Browse another machine through an xs browse session (`xs --browse`, started over ssh like
-//! an xs transfer), mounted read-only through FUSE so the rest of xxplorer sees an ordinary
-//! folder: listing, previews, thumbnails and copies off it work unchanged.
+//! an xs transfer), mounted through FUSE so the rest of xxplorer sees an ordinary folder:
+//! listing, previews, thumbnails, copies and changes work unchanged. The mount is read-only
+//! where the server's xs is too old to take changes, or was started without leave to.
 //!
 //! Round trips are what make a remote folder slow, so:
 //! - listing a folder keeps every child's attributes for [`FRESH`], and the kernel's lookups and
@@ -8,6 +9,10 @@
 //!   "no such file" for a name the listing didn't have;
 //! - an open file is read ahead, the window doubling on sequential reads from 256 KiB to
 //!   4 MiB, so reading a file costs a few round trips instead of one per 128 KiB.
+//!
+//! A change made here drops what is kept about the items it touched. Each one is the serving
+//! machine's own call (a rename that must not replace anything is its atomic one), so the job
+//! engine's staging and recovery hold as they do on a local disk.
 //!
 //! Addresses are `xs://HOST[/PATH]`: HOST is a name from `~/.config/xcalibur/hosts.toml` or an
 //! ssh destination (`xs://user@host:port/...` too), and without a path the mount shows the
@@ -17,16 +22,18 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, ensure};
 use fuser::{
     Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, INodeNo, LockOwner, OpenFlags,
-    ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, Request,
+    RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry,
+    ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow, WriteFlags,
 };
 use percent_encoding::percent_decode_str;
-use xs_browse::{Client, Entry, Kind, Target};
+use xs_browse::{Attributes, Client, Entry, Kind, OpenHow, Refused, Replace, Stamp, Target};
 
 use super::super::sftp::filesystem::{self, Nodes, TTL, UNKNOWN_INODE, filename, local_link};
 use super::super::{Protocol, Server};
@@ -101,15 +108,16 @@ pub fn mount(
     let directory = tempfile::Builder::new()
         .prefix("host-")
         .tempdir_in(mount_root)?;
+    let read_only = !client.writes();
     let fs = XsFs::new(client, root.clone(), home);
-    let mount = filesystem::spawn(fs, directory, label, "xs", true)?;
+    let mount = filesystem::spawn(fs, directory, label, "xs", read_only)?;
     let at = mount.path().to_path_buf();
     register(Remote {
         mount: at.clone(),
         root,
         label: label.to_owned(),
         transfers,
-        browses: true,
+        read_only,
     });
     Ok(mount.hold(Box::new(Registered(at))))
 }
@@ -132,6 +140,17 @@ impl Owner {
             None => (uid, gid),
         }
     }
+
+    /// The other way: an owner to set, given as this machine's id.
+    fn unmap(&self, uid: Option<u32>, gid: Option<u32>) -> (Option<u32>, Option<u32>) {
+        let Some((ruid, rgid)) = self.remote else {
+            return (uid, gid);
+        };
+        (
+            uid.map(|uid| if uid == self.local.0 { ruid } else { uid }),
+            gid.map(|gid| if gid == self.local.1 { rgid } else { gid }),
+        )
+    }
 }
 
 struct Cached {
@@ -144,6 +163,9 @@ struct Cache {
     entries: HashMap<PathBuf, Cached>,
     /// Folders listed, and when: a name missing from a fresh listing doesn't exist.
     listed: HashMap<PathBuf, Instant>,
+    /// Counts the changes made here. What was asked before one and answered after it may be
+    /// out of date, and isn't kept.
+    changes: u64,
 }
 
 impl Cache {
@@ -163,6 +185,32 @@ impl Cache {
             && self.get(path).is_none()
     }
 
+    /// The item at `path` was changed, made or put there.
+    fn changed(&mut self, path: &Path) {
+        self.changes += 1;
+        self.entries.remove(path);
+        if let Some(parent) = path.parent() {
+            self.entries.remove(parent);
+            self.listed.remove(parent);
+        }
+    }
+
+    /// The file at `path` is gone. The listing still answers for its neighbours, and says so.
+    fn removed(&mut self, path: &Path) {
+        self.changes += 1;
+        self.entries.remove(path);
+        if let Some(parent) = path.parent() {
+            self.entries.remove(parent);
+        }
+    }
+
+    /// A folder at `path` went, or another came: so did everything in it.
+    fn moved(&mut self, path: &Path) {
+        self.changed(path);
+        self.entries.retain(|p, _| !p.starts_with(path));
+        self.listed.retain(|p, _| !p.starts_with(path));
+    }
+
     fn put(&mut self, path: PathBuf, entry: Entry, at: Instant) {
         if self.entries.len() >= CACHE_LIMIT {
             self.entries.retain(|_, c| c.at.elapsed() < FRESH);
@@ -180,6 +228,8 @@ struct Open {
     window: u64,
     /// The file ended inside `data`.
     eof: bool,
+    /// [`XsFs::writes`] when `data` was read.
+    writes: u64,
 }
 
 type DirEntries = Vec<(OsString, INodeNo, FileType)>;
@@ -189,12 +239,19 @@ pub(crate) struct XsFs {
     nodes: Mutex<Nodes>,
     cache: Mutex<Cache>,
     files: Mutex<HashMap<FileHandle, Arc<Mutex<Open>>>>,
+    /// Files open for changes: their handles on the server.
+    writing: Mutex<HashMap<FileHandle, u64>>,
+    /// Counts what was written to any file here, which makes what was read ahead out of date.
+    writes: AtomicU64,
     dirs: Mutex<HashMap<FileHandle, DirEntries>>,
     next: Mutex<u64>,
     owner: Owner,
 }
 
 fn errno(error: std::io::Error) -> Errno {
+    if let Some(failure) = Refused::failure(&error) {
+        return Errno::from_i32(failure.errno());
+    }
     if let Some(code) = error.raw_os_error() {
         return Errno::from_i32(code);
     }
@@ -268,6 +325,8 @@ impl XsFs {
             nodes: Mutex::new(Nodes::new(root)),
             cache: Mutex::default(),
             files: Mutex::default(),
+            writing: Mutex::default(),
+            writes: AtomicU64::new(0),
             dirs: Mutex::default(),
             next: Mutex::new(0),
             owner: Owner {
@@ -311,7 +370,7 @@ impl XsFs {
 
     /// The item at `path`: from a fresh listing, else asked for.
     fn entry(&self, path: &Path) -> Result<Entry, Errno> {
-        {
+        let changes = {
             let cache = self.cache.lock().unwrap();
             if let Some(entry) = cache.get(path) {
                 return Ok(entry);
@@ -319,27 +378,32 @@ impl XsFs {
             if cache.known_missing(path) {
                 return Err(Errno::ENOENT);
             }
-        }
+            cache.changes
+        };
         let asked = Instant::now();
         let entry = self
             .client
             .stat(path.as_os_str().as_bytes(), false)
             .map_err(errno)?;
-        self.cache
-            .lock()
-            .unwrap()
-            .put(path.to_path_buf(), entry.clone(), asked);
+        let mut cache = self.cache.lock().unwrap();
+        if cache.changes == changes {
+            cache.put(path.to_path_buf(), entry.clone(), asked);
+        }
         Ok(entry)
     }
 
     /// List a folder, keeping its children's attributes.
     fn list(&self, dir: &Path) -> Result<Vec<Entry>, Errno> {
         let asked = Instant::now();
+        let changes = self.cache.lock().unwrap().changes;
         let entries = self
             .client
             .list(dir.as_os_str().as_bytes())
             .map_err(errno)?;
         let mut cache = self.cache.lock().unwrap();
+        if cache.changes != changes {
+            return Ok(entries);
+        }
         for entry in &entries {
             cache.put(
                 dir.join(OsStr::from_bytes(&entry.name)),
@@ -354,7 +418,10 @@ impl XsFs {
     /// `size` bytes at `offset`, from what was read ahead when it covers them.
     fn read_at(&self, open: &mut Open, offset: u64, size: u64) -> Result<Vec<u8>, Errno> {
         let end = open.start + open.data.len() as u64;
-        let covered = offset >= open.start && (offset + size <= end || (open.eof && offset <= end));
+        let writes = self.writes.load(Ordering::Acquire);
+        let covered = open.writes == writes
+            && offset >= open.start
+            && (offset + size <= end || (open.eof && offset <= end));
         if !covered {
             // Sequential (this read starts where the last window ended): widen the window.
             open.window = if offset == end {
@@ -365,11 +432,109 @@ impl XsFs {
             let want = open.window.max(size);
             open.data = self.client.read(&open.path, offset, want).map_err(errno)?;
             open.start = offset;
+            open.writes = writes;
             open.eof = (open.data.len() as u64) < want;
         }
         let from = (offset - open.start) as usize;
         let to = (from + size as usize).min(open.data.len());
         Ok(open.data.get(from..to).unwrap_or_default().to_vec())
+    }
+
+    fn child(&self, parent: INodeNo, name: &OsStr) -> Result<PathBuf, Errno> {
+        if !filename(name) {
+            return Err(Errno::EINVAL);
+        }
+        Ok(self.path(parent)?.join(name))
+    }
+
+    /// The entry of an item just made at `path`.
+    fn made(&self, path: PathBuf) -> Result<FileAttr, Errno> {
+        self.cache.lock().unwrap().changed(&path);
+        let entry = self.entry(&path)?;
+        let ino = self.nodes.lock().unwrap().insert(path);
+        Ok(self.attr(ino, &entry))
+    }
+
+    /// An open file, and its handle on the server if it is open for changes.
+    fn opened(&self, path: PathBuf, server: Option<u64>) -> FileHandle {
+        let handle = self.handle();
+        let open = Open {
+            path: path.into_os_string().into_vec(),
+            start: 0,
+            data: Vec::new(),
+            window: WINDOW_MIN / 2,
+            eof: false,
+            writes: 0,
+        };
+        (self.files.lock().unwrap()).insert(handle, Arc::new(Mutex::new(open)));
+        if let Some(server) = server {
+            self.writing.lock().unwrap().insert(handle, server);
+        }
+        handle
+    }
+
+    fn server_handle(&self, handle: FileHandle) -> Option<u64> {
+        self.writing.lock().unwrap().get(&handle).copied()
+    }
+
+    /// The bytes of the file at `path` changed.
+    fn wrote(&self, path: Option<&Path>) {
+        self.writes.fetch_add(1, Ordering::Release);
+        let mut cache = self.cache.lock().unwrap();
+        cache.changes += 1;
+        if let Some(path) = path {
+            cache.entries.remove(path);
+        }
+    }
+
+    fn rename_item(&self, from: &Path, to: &Path, flags: RenameFlags) -> Result<(), Errno> {
+        let replace = if flags.is_empty() {
+            Replace::Yes
+        } else if flags == RenameFlags::RENAME_NOREPLACE {
+            Replace::No
+        } else {
+            // Exchanging would need two inodes to change places; the job engine does without.
+            return Err(Errno::EINVAL);
+        };
+        self.client
+            .rename(
+                from.as_os_str().as_bytes(),
+                to.as_os_str().as_bytes(),
+                replace,
+            )
+            .map_err(errno)?;
+        self.nodes.lock().unwrap().rename(from, to);
+        let mut cache = self.cache.lock().unwrap();
+        cache.moved(from);
+        cache.moved(to);
+        Ok(())
+    }
+}
+
+fn open_how(flags: i32) -> OpenHow {
+    let access = flags & 0o3;
+    OpenHow {
+        read: access != 1,
+        write: access != 0,
+        create: false,
+        exclusive: flags & 0o200 != 0,
+        truncate: flags & 0o1000 != 0,
+    }
+}
+
+fn stamp(time: TimeOrNow) -> Stamp {
+    match time {
+        TimeOrNow::Now => Stamp::Now,
+        TimeOrNow::SpecificTime(at) => match at.duration_since(UNIX_EPOCH) {
+            Ok(since) => Stamp::At(since.as_secs() as i64, since.subsec_nanos()),
+            Err(before) => {
+                let before = before.duration();
+                match before.subsec_nanos() {
+                    0 => Stamp::At(-(before.as_secs() as i64), 0),
+                    nanos => Stamp::At(-(before.as_secs() as i64) - 1, 1_000_000_000 - nanos),
+                }
+            }
+        },
     }
 }
 
@@ -421,27 +586,296 @@ impl Filesystem for XsFs {
 
     fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, _kill: bool, reply: ReplyOpen) {
         // O_ACCMODE is 3 and O_RDONLY 0 on Linux.
-        if flags.0 & 0o3 != 0 {
-            reply.error(Errno::EROFS);
-            return;
-        }
-        match self.path(ino) {
-            Ok(path) => {
-                let handle = self.handle();
-                let open = Open {
-                    path: path.into_os_string().into_vec(),
-                    start: 0,
-                    data: Vec::new(),
-                    window: WINDOW_MIN / 2,
-                    eof: false,
-                };
-                self.files
-                    .lock()
-                    .unwrap()
-                    .insert(handle, Arc::new(Mutex::new(open)));
-                // The kernel may cache pages: the mount is read-only from here.
-                reply.opened(handle, FopenFlags::FOPEN_KEEP_CACHE);
+        let result = self.path(ino).and_then(|path| {
+            if flags.0 & 0o3 == 0 {
+                return Ok((self.opened(path, None), !self.client.writes()));
             }
+            let how = open_how(flags.0);
+            let server = (self.client)
+                .open(path.as_os_str().as_bytes(), how, 0)
+                .map_err(errno)?;
+            if how.truncate {
+                self.wrote(Some(&path));
+            }
+            Ok((self.opened(path, Some(server)), false))
+        });
+        match result {
+            // On a read-only mount the kernel may keep a file's pages from one open to the next.
+            Ok((handle, true)) => reply.opened(handle, FopenFlags::FOPEN_KEEP_CACHE),
+            Ok((handle, false)) => reply.opened(handle, FopenFlags::empty()),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn create(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        mode: u32,
+        umask: u32,
+        flags: i32,
+        _kill_suid_gid: bool,
+        _owner: fuser::Owner,
+        reply: ReplyCreate,
+    ) {
+        let result = (|| {
+            let path = self.child(parent, name)?;
+            let how = OpenHow {
+                create: true,
+                ..open_how(flags)
+            };
+            let server = (self.client)
+                .open(path.as_os_str().as_bytes(), how, mode & !umask & 0o7777)
+                .map_err(errno)?;
+            self.wrote(None);
+            match self.made(path.clone()) {
+                Ok(attr) => Ok((attr, self.opened(path, Some(server)))),
+                Err(error) => {
+                    let _ = self.client.close(server);
+                    Err(error)
+                }
+            }
+        })();
+        match result {
+            Ok((attr, handle)) => reply.created(
+                &TTL,
+                &attr,
+                fuser::Generation(0),
+                handle,
+                FopenFlags::empty(),
+            ),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn write(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        fh: FileHandle,
+        offset: u64,
+        data: &[u8],
+        _write_flags: WriteFlags,
+        _flags: OpenFlags,
+        _owner: Option<LockOwner>,
+        reply: ReplyWrite,
+    ) {
+        let result = (self.server_handle(fh).ok_or(Errno::EBADF))
+            .and_then(|server| self.client.write(server, offset, data).map_err(errno));
+        // Also after a failure, which may have written some of it.
+        self.wrote(self.path(ino).ok().as_deref());
+        match result {
+            Ok(()) => reply.written(data.len() as u32),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    /// Every write was answered by the server already: closing has nothing left to report.
+    fn flush(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _fh: FileHandle,
+        _owner: LockOwner,
+        reply: ReplyEmpty,
+    ) {
+        reply.ok();
+    }
+
+    fn fsync(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        fh: FileHandle,
+        _datasync: bool,
+        reply: ReplyEmpty,
+    ) {
+        // Nothing was written through a file opened for reading.
+        match self
+            .server_handle(fh)
+            .map(|server| self.client.sync(server))
+        {
+            None | Some(Ok(())) => reply.ok(),
+            Some(Err(error)) => reply.error(errno(error)),
+        }
+    }
+
+    fn fsyncdir(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        _fh: FileHandle,
+        _datasync: bool,
+        reply: ReplyEmpty,
+    ) {
+        let result = self
+            .path(ino)
+            .and_then(|path| (self.client.sync_dir(path.as_os_str().as_bytes())).map_err(errno));
+        match result {
+            Ok(()) => reply.ok(),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn setattr(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        mode: Option<u32>,
+        uid: Option<u32>,
+        gid: Option<u32>,
+        size: Option<u64>,
+        atime: Option<TimeOrNow>,
+        mtime: Option<TimeOrNow>,
+        _ctime: Option<SystemTime>,
+        fh: Option<FileHandle>,
+        _crtime: Option<SystemTime>,
+        _chgtime: Option<SystemTime>,
+        _bkuptime: Option<SystemTime>,
+        _flags: Option<fuser::BsdFileFlags>,
+        _kill_suid_gid: bool,
+        reply: ReplyAttr,
+    ) {
+        let result = (|| {
+            let path = self.path(ino)?;
+            let (uid, gid) = self.owner.unmap(uid, gid);
+            let to = Attributes {
+                size,
+                mode: mode.map(|mode| mode & 0o7777),
+                uid,
+                gid,
+                atime: atime.map(stamp),
+                mtime: mtime.map(stamp),
+            };
+            let server = fh.and_then(|fh| self.server_handle(fh));
+            let done = (self.client).set_attributes(path.as_os_str().as_bytes(), server, &to);
+            if size.is_some() {
+                self.wrote(Some(&path));
+            }
+            let mut cache = self.cache.lock().unwrap();
+            cache.changes += 1;
+            cache.entries.remove(&path);
+            drop(cache);
+            done.map_err(errno)?;
+            Ok(self.attr(ino, &self.entry(&path)?))
+        })();
+        match result {
+            Ok(attr) => reply.attr(&TTL, &attr),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn mkdir(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        mode: u32,
+        umask: u32,
+        _owner: fuser::Owner,
+        reply: ReplyEntry,
+    ) {
+        let result = self.child(parent, name).and_then(|path| {
+            (self.client)
+                .make_dir(path.as_os_str().as_bytes(), mode & !umask & 0o7777)
+                .map_err(errno)?;
+            self.made(path)
+        });
+        match result {
+            Ok(attr) => reply.entry(&TTL, &attr, fuser::Generation(0)),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        let result = self.child(parent, name).and_then(|path| {
+            (self.client.remove_file(path.as_os_str().as_bytes())).map_err(errno)?;
+            self.nodes.lock().unwrap().remove(&path);
+            self.cache.lock().unwrap().removed(&path);
+            Ok(())
+        });
+        match result {
+            Ok(()) => reply.ok(),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        let result = self.child(parent, name).and_then(|path| {
+            (self.client.remove_dir(path.as_os_str().as_bytes())).map_err(errno)?;
+            self.nodes.lock().unwrap().remove(&path);
+            let mut cache = self.cache.lock().unwrap();
+            cache.removed(&path);
+            cache.listed.remove(&path);
+            Ok(())
+        });
+        match result {
+            Ok(()) => reply.ok(),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn rename(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        newparent: INodeNo,
+        newname: &OsStr,
+        flags: RenameFlags,
+        _owner: Option<fuser::Owner>,
+        reply: ReplyEmpty,
+    ) {
+        let result = self
+            .child(parent, name)
+            .and_then(|from| self.rename_item(&from, &self.child(newparent, newname)?, flags));
+        match result {
+            Ok(()) => reply.ok(),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn symlink(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        link_name: &OsStr,
+        target: &Path,
+        _owner: fuser::Owner,
+        reply: ReplyEntry,
+    ) {
+        let result = self.child(parent, link_name).and_then(|path| {
+            (self.client)
+                .symlink(path.as_os_str().as_bytes(), target.as_os_str().as_bytes())
+                .map_err(errno)?;
+            self.made(path)
+        });
+        match result {
+            Ok(attr) => reply.entry(&TTL, &attr, fuser::Generation(0)),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn link(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        newparent: INodeNo,
+        newname: &OsStr,
+        reply: ReplyEntry,
+    ) {
+        let result = self.path(ino).and_then(|from| {
+            let to = self.child(newparent, newname)?;
+            (self.client)
+                .hard_link(from.as_os_str().as_bytes(), to.as_os_str().as_bytes())
+                .map_err(errno)?;
+            // Its count of names changed too.
+            self.cache.lock().unwrap().changed(&from);
+            self.made(to)
+        });
+        match result {
+            Ok(attr) => reply.entry(&TTL, &attr, fuser::Generation(0)),
             Err(error) => reply.error(error),
         }
     }
@@ -480,6 +914,10 @@ impl Filesystem for XsFs {
         reply: ReplyEmpty,
     ) {
         self.files.lock().unwrap().remove(&fh);
+        let server = self.writing.lock().unwrap().remove(&fh);
+        if let Some(server) = server {
+            let _ = self.client.close(server);
+        }
         reply.ok();
     }
 
@@ -618,6 +1056,18 @@ mod tests {
             !cache.known_missing(Path::new("/d/c")),
             "stale listing proves nothing"
         );
+
+        // A change made here.
+        cache.put("/d/a".into(), entry(b"a"), now);
+        cache.put("/d/sub/x".into(), entry(b"x"), now);
+        cache.listed.insert("/d".into(), now);
+        cache.removed(Path::new("/d/a"));
+        assert!(cache.known_missing(Path::new("/d/a")));
+        cache.changed(Path::new("/d/a"));
+        assert!(!cache.known_missing(Path::new("/d/a")), "made again");
+        assert!(cache.get(Path::new("/d/sub/x")).is_some());
+        cache.moved(Path::new("/d/sub"));
+        assert!(cache.get(Path::new("/d/sub/x")).is_none());
     }
 
     #[test]
@@ -629,6 +1079,16 @@ mod tests {
         assert_eq!(owner.map(501, 20), (1000, 1000));
         assert_eq!(owner.map(0, 0), (0, 0));
         assert_eq!(Owner::default().map(501, 20), (501, 20));
+        assert_eq!(owner.unmap(Some(1000), None), (Some(501), None));
+        assert_eq!(owner.unmap(Some(0), Some(1000)), (Some(0), Some(20)));
+    }
+
+    #[test]
+    fn times_before_1970_are_set_as_they_are() {
+        let at = |time| stamp(TimeOrNow::SpecificTime(time));
+        assert_eq!(at(time(12, 34)), Stamp::At(12, 34));
+        assert_eq!(at(time(-5, 0)), Stamp::At(-5, 0));
+        assert_eq!(at(time(-5, 7)), Stamp::At(-5, 7));
     }
 
     #[test]

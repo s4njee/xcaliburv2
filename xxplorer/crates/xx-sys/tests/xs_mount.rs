@@ -30,10 +30,14 @@ fn transfers() -> xx_sys::network::xs::Transfers {
 }
 
 fn session() -> Client {
+    session_that(false)
+}
+
+fn session_that(writes: bool) -> Client {
     let (near, far) = UnixStream::pair().unwrap();
     let far_out = far.try_clone().unwrap();
     thread::spawn(move || {
-        let _ = xs_browse::server::serve(far, far_out);
+        let _ = xs_browse::server::serve_with(far, far_out, writes);
     });
     let near_out = near.try_clone().unwrap();
     Client::over(near, near_out, "loopback").unwrap()
@@ -299,15 +303,17 @@ fn copies_onto_and_off_a_mount_run_as_xs_transfers() {
     assert_eq!(fs::read(remote.join("album/x:y/p.txt")).unwrap(), b"pushed");
     assert_eq!(fs::read(at.join("album/x:y/p.txt")).unwrap(), b"pushed");
 
-    // Never replaces: a name already there is refused before anything runs.
-    let refused = copy::plan(&[at.join("solo.txt")], &local)
+    // Never replaces. A name already there is refused before anything runs where only xs could
+    // copy, and left to the job engine, which asks, where it can.
+    assert!(copy::plan(&[at.join("solo.txt")], &local).is_none());
+    let refused = copy::plan(&[local.join("solo.txt")], &at)
         .unwrap()
         .unwrap_err();
     assert!(refused.contains("already in"), "{refused}");
     assert_eq!(fs::read(local.join("solo.txt")).unwrap(), b"already here");
 
     // A failure says where it happened, in a sentence.
-    let gone = copy::plan(&[at.join("album")], &work.path().join("missing/deeper")).unwrap();
+    let gone = copy::plan(&[at.join("album")], &local.join("solo.txt/deeper")).unwrap();
     let error = copy::run(&gone.unwrap(), &program, &|| false, &mut |_| {}).unwrap_err();
     assert!(
         format!("{error:#}").starts_with("Copying from loopback failed: "),
@@ -407,4 +413,225 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
         out.push(path);
     }
     out
+}
+
+fn mounted(writes: bool, root: &Path, mounts: &Path) -> xx_sys::network::xs::Mount {
+    let root = root.as_os_str().as_encoded_bytes().to_vec();
+    xx_sys::network::xs::mount(
+        session_that(writes),
+        Some(root),
+        "loopback",
+        mounts,
+        transfers(),
+    )
+    .unwrap()
+}
+
+/// A folder of a server that takes changes: everything a file manager does to files there.
+#[test]
+fn a_remote_folder_takes_changes() {
+    use std::io::Write;
+    use std::os::unix::fs::{FileExt, PermissionsExt};
+    if !fuse_available() {
+        eprintln!("skipped: no FUSE here");
+        return;
+    }
+    let remote = tempfile::tempdir().unwrap();
+    let root = remote.path();
+    fs::write(root.join("old.txt"), b"old").unwrap();
+    let mounts = tempfile::tempdir_in(std::env::var_os("XDG_RUNTIME_DIR").unwrap()).unwrap();
+    let mount = mounted(true, root, mounts.path());
+    let at = mount.path().to_path_buf();
+
+    // Made, written in pieces, read back while still open, and synced.
+    fs::create_dir(at.join("folder")).unwrap();
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(at.join("folder/new.bin"))
+        .unwrap();
+    let data: Vec<u8> = (0..(5 << 20) + 3).map(|i| (i * 7 % 251) as u8).collect();
+    for piece in data.chunks(700_001) {
+        file.write_all(piece).unwrap();
+    }
+    file.write_all_at(b"changed", 10).unwrap();
+    let mut back = vec![0; 20];
+    file.read_exact_at(&mut back, 5).unwrap();
+    assert_eq!(&back[5..12], b"changed");
+    file.sync_all().unwrap();
+    fs::File::open(at.join("folder"))
+        .unwrap()
+        .sync_all()
+        .unwrap();
+    // Renamed while open: what is written next goes to the same file.
+    fs::rename(at.join("folder/new.bin"), at.join("folder/named.bin")).unwrap();
+    file.write_all_at(b"later", 0).unwrap();
+    drop(file);
+    let mut expected = data.clone();
+    expected[10..17].copy_from_slice(b"changed");
+    expected[..5].copy_from_slice(b"later");
+    assert!(fs::read(root.join("folder/named.bin")).unwrap() == expected);
+    assert!(fs::read(at.join("folder/named.bin")).unwrap() == expected);
+    assert!(!at.join("folder/new.bin").exists());
+
+    // What was read before a change isn't shown after it.
+    assert_eq!(fs::read(at.join("old.txt")).unwrap(), b"old");
+    fs::write(at.join("old.txt"), b"new words").unwrap();
+    assert_eq!(fs::read(at.join("old.txt")).unwrap(), b"new words");
+    assert_eq!(fs::metadata(at.join("old.txt")).unwrap().len(), 9);
+
+    // Nothing is replaced unasked, and a plain rename replaces.
+    let rename = |flags| {
+        let (from, to) = (at.join("old.txt"), at.join("folder/named.bin"));
+        rustix::fs::renameat_with(rustix::fs::CWD, &from, rustix::fs::CWD, &to, flags)
+    };
+    let refused = rename(rustix::fs::RenameFlags::NOREPLACE).unwrap_err();
+    assert_eq!(refused, rustix::io::Errno::EXIST);
+    rename(rustix::fs::RenameFlags::empty()).unwrap();
+    assert_eq!(
+        fs::read(root.join("folder/named.bin")).unwrap(),
+        b"new words"
+    );
+
+    // Modes, times and links.
+    let named = at.join("folder/named.bin");
+    fs::set_permissions(&named, fs::Permissions::from_mode(0o600)).unwrap();
+    let time = std::time::UNIX_EPOCH + std::time::Duration::new(1_000_000_000, 5);
+    let open = fs::File::options().write(true).open(&named).unwrap();
+    open.set_modified(time).unwrap();
+    drop(open);
+    let meta = fs::metadata(root.join("folder/named.bin")).unwrap();
+    assert_eq!(
+        (meta.mode() & 0o777, meta.modified().unwrap()),
+        (0o600, time)
+    );
+    symlink("folder/named.bin", at.join("link")).unwrap();
+    assert_eq!(fs::read(at.join("link")).unwrap(), b"new words");
+    fs::hard_link(&named, at.join("same")).unwrap();
+    assert_eq!(fs::metadata(root.join("same")).unwrap().nlink(), 2);
+
+    // A renamed folder takes its files along.
+    fs::rename(at.join("folder"), at.join("moved")).unwrap();
+    assert_eq!(fs::read(at.join("moved/named.bin")).unwrap(), b"new words");
+    let refused = fs::remove_dir(at.join("moved")).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::DirectoryNotEmpty);
+    fs::remove_dir_all(at.join("moved")).unwrap();
+    fs::remove_file(at.join("link")).unwrap();
+    let left: Vec<_> = (fs::read_dir(root).unwrap())
+        .map(|item| item.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["same"]);
+    mount.disconnect().unwrap();
+}
+
+/// The job engine between two mounted folders, which no xs transfer does, and within one.
+#[test]
+fn the_job_engine_copies_and_moves_between_mounts() {
+    use xx_sys::network::xs::copy;
+    if !fuse_available() {
+        eprintln!("skipped: no FUSE here");
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let (a, b, fixed) = (
+        work.path().join("a"),
+        work.path().join("b"),
+        work.path().join("fixed"),
+    );
+    for folder in [&a, &b, &fixed] {
+        fs::create_dir(folder).unwrap();
+    }
+    fs::create_dir(a.join("album")).unwrap();
+    let big: Vec<u8> = (0..(9 << 20) + 5).map(|i| (i % 251) as u8).collect();
+    fs::write(a.join("album/big.raw"), &big).unwrap();
+    fs::write(a.join("album/small"), b"small").unwrap();
+    let mounts = tempfile::tempdir_in(std::env::var_os("XDG_RUNTIME_DIR").unwrap()).unwrap();
+    let (from, to, old) = (
+        mounted(true, &a, mounts.path()),
+        mounted(true, &b, mounts.path()),
+        mounted(false, &fixed, mounts.path()),
+    );
+    let (at_a, at_b) = (from.path().to_path_buf(), to.path().to_path_buf());
+
+    let album = [at_a.join("album")];
+    assert!(
+        copy::plan(&album, &at_b).is_none(),
+        "left to the job engine"
+    );
+    assert!(copy::refused(&album, &at_b, true).is_none());
+    assert!(copy::refused(&album, old.path(), false).is_some());
+    assert!(copy::plan(&album, old.path()).unwrap().is_err());
+    assert!(copy::refused(&[old.path().join("x")], &at_b, true).is_some());
+    assert!(copy::refused(&[old.path().join("x")], &at_b, false).is_none());
+
+    let journals = work.path().join("jobs");
+    let run = |operation, source: &Path, destination: &Path| {
+        let sources = [source.to_path_buf()];
+        let mut job =
+            xx_ops::Job::create(&journals, &sources, destination, operation, |_| Ok(())).unwrap();
+        let outcome = job.run(|_| Ok(())).unwrap();
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    };
+    run(xx_ops::Transfer::Copy, &album[0], &at_b);
+    assert!(fs::read(b.join("album/big.raw")).unwrap() == big);
+    fs::create_dir(at_a.join("sub")).unwrap();
+    run(xx_ops::Transfer::Move, &album[0], &at_a.join("sub"));
+    assert!(fs::read(a.join("sub/album/big.raw")).unwrap() == big);
+    run(xx_ops::Transfer::Move, &at_b.join("album/small"), &at_a);
+    assert_eq!(fs::read(a.join("small")).unwrap(), b"small");
+    assert!(!b.join("album/small").exists());
+    for mount in [from, to, old] {
+        mount.disconnect().unwrap();
+    }
+}
+
+/// The connection goes halfway through a move onto the server: the source is untouched, and
+/// what arrived isn't shown under the item's name.
+#[test]
+fn a_move_that_loses_the_server_loses_no_files() {
+    if !fuse_available() {
+        eprintln!("skipped: no FUSE here");
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let (local, remote) = (work.path().join("local"), work.path().join("remote"));
+    fs::create_dir(&local).unwrap();
+    fs::create_dir(&remote).unwrap();
+    let big: Vec<u8> = (0..32 << 20).map(|i| (i % 251) as u8).collect();
+    fs::write(local.join("big"), &big).unwrap();
+    let (near, far) = UnixStream::pair().unwrap();
+    let (far_out, line) = (far.try_clone().unwrap(), far.try_clone().unwrap());
+    thread::spawn(move || {
+        let _ = xs_browse::server::serve_with(far, far_out, true);
+    });
+    let client = Client::over(near.try_clone().unwrap(), near, "loopback").unwrap();
+    let mounts = tempfile::tempdir_in(std::env::var_os("XDG_RUNTIME_DIR").unwrap()).unwrap();
+    let root = remote.as_os_str().as_encoded_bytes().to_vec();
+    let mount =
+        xx_sys::network::xs::mount(client, Some(root), "l", mounts.path(), transfers()).unwrap();
+    let mut job = xx_ops::Job::create(
+        &work.path().join("jobs"),
+        &[local.join("big")],
+        mount.path(),
+        xx_ops::Transfer::Move,
+        |_| Ok(()),
+    )
+    .unwrap();
+    let mut cut = false;
+    let result = job.run(|progress| {
+        if let xx_ops::JobProgress::Copying { bytes, .. } = progress
+            && bytes > 8 << 20
+            && !cut
+        {
+            cut = true;
+            line.shutdown(std::net::Shutdown::Both).unwrap();
+        }
+        Ok(())
+    });
+    assert!(cut, "the copy was under way");
+    assert!(result.map_or(true, |outcome| !outcome.errors.is_empty()));
+    assert!(fs::read(local.join("big")).unwrap() == big);
+    assert!(!remote.join("big").exists());
+    mount.disconnect().unwrap();
 }
