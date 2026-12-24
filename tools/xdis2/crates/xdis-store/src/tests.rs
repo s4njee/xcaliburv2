@@ -16,6 +16,7 @@ pub(crate) fn spec(output: &str) -> Spec {
         },
         output: PathBuf::from(output),
         source_sample: None,
+        reuse: None,
         settings: Settings::default(),
         decision: Decision {
             video_index: 0,
@@ -27,6 +28,8 @@ pub(crate) fn spec(output: &str) -> Spec {
             pix_fmt: "yuv420p".into(),
             width: 64,
             height: 48,
+            crop: None,
+            script: None,
             color_args: vec![],
             hdr: None,
             dropped: Vec::new(),
@@ -87,7 +90,11 @@ fn an_outage_notifies_once_after_five_minutes_across_restarts() {
             .is_none()
     );
     assert_eq!(s.events(0, 10).unwrap()[0].body, notice);
-    s.host_online("windows").unwrap();
+    assert_eq!(
+        s.host_online("windows").unwrap().unwrap()["kind"],
+        "host-online"
+    );
+    assert!(s.host_online("windows").unwrap().is_none());
     assert!(
         s.host_offline("windows", 800_000, 800_000, None)
             .unwrap()
@@ -780,4 +787,127 @@ fn a_ledger_from_before_keeps_its_numbers_as_live_changes() {
     })
     .unwrap();
     assert_eq!(s.hosts().unwrap()[0].slots, 6);
+}
+
+#[test]
+fn a_concern_is_told_once_and_once_when_it_is_over() {
+    let (dir, mut s) = store();
+    let told = |s: &mut Store, message| s.concern("disk-1", None, message).unwrap();
+    assert!(told(&mut s, None).is_none());
+    assert_eq!(told(&mut s, Some("full")).unwrap()["kind"], "attention");
+    assert!(told(&mut s, Some("fuller")).is_none());
+    drop(s);
+    let mut s = Store::open(&dir.path().join("fleet.db")).unwrap();
+    assert!(told(&mut s, Some("fuller")).is_none());
+    let over = told(&mut s, None).unwrap();
+    assert_eq!(
+        (&over["kind"], &over["message"]),
+        (&"attention-over".into(), &"over: fuller".into())
+    );
+    assert!(told(&mut s, None).is_none());
+    assert_eq!(s.events(0, 10).unwrap().len(), 2);
+}
+
+#[test]
+fn a_report_has_what_was_added_up_and_what_failed() {
+    let (_dir, mut s) = store();
+    let t = s.add_title("T", "q", None).unwrap();
+    let job = s.add_job(t, &spec("/o/x.mkv"), "i", "v").unwrap().id();
+    s.ensure_tasks(job, &[encode(0)]).unwrap();
+    let copied = |job, ms, amount| Usage {
+        job,
+        host: "north".into(),
+        what: Used::In,
+        ms,
+        amount,
+    };
+    s.add_usage(&[copied(job, 5, 100), copied(job, 7, 200), copied(999, 1, 1)])
+        .unwrap();
+    assert_eq!(s.usage(job).unwrap(), [copied(job, 12, 300)]);
+    assert!(s.usage(999).unwrap().is_empty());
+
+    let task = s.tasks(job).unwrap()[0].id;
+    let epoch = s.lease(task, "north").unwrap();
+    s.started(task, epoch).unwrap();
+    s.failed(task, epoch, FailureClass::Transient, "went away")
+        .unwrap();
+    let failures = s.failures(job).unwrap();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].host.as_deref(), Some("north"));
+    assert_eq!(failures[0].message, "went away");
+
+    for value in ["8.0", "8.0", "8.1"] {
+        s.host_uses("north", "FFmpeg", value).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let changes = s.host_changes().unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[1].before.as_deref(), Some("8.0"));
+}
+
+#[test]
+fn speeds_come_from_like_chunks_and_enough_copies() {
+    let (_dir, mut s) = store();
+    let t = s.add_title("T", "q", None).unwrap();
+    let first = s.add_job(t, &spec("/o/1.mkv"), "1", "v").unwrap().id();
+    let second = s.add_job(t, &spec("/o/2.mkv"), "2", "v").unwrap().id();
+    let mut small = spec("/o/3.mkv");
+    small.decision.height += 100;
+    let third = s.add_job(t, &small, "3", "v").unwrap().id();
+    s.ensure_tasks(first, &[encode(0)]).unwrap();
+    let task = s.tasks(first).unwrap()[0].id;
+    let epoch = s.lease(task, "north").unwrap();
+    s.started(task, epoch).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    s.returned(task, epoch, None).unwrap();
+    s.verified(task, epoch).unwrap();
+    let speed = s.chunk_speed("north", first).unwrap().unwrap();
+    assert!(speed > 0.0 && speed <= 2500.0, "{speed}");
+    assert_eq!(s.chunk_speed("north", second).unwrap(), Some(speed));
+    assert_eq!(s.chunk_speed("north", third).unwrap(), None);
+    assert_eq!(s.chunk_speed("south", first).unwrap(), None);
+
+    let copied = |job, ms, amount| Usage {
+        job,
+        host: "north".into(),
+        what: Used::In,
+        ms,
+        amount,
+    };
+    s.add_usage(&[copied(first, 1, 1000)]).unwrap();
+    assert_eq!(s.copy_rate("north").unwrap(), None);
+    s.add_usage(&[copied(second, 2000, 100 << 20)]).unwrap();
+    assert_eq!(s.copy_rate("north").unwrap(), Some((50 << 20) as f64));
+}
+
+#[test]
+fn an_episode_much_larger_than_the_others_is_found() {
+    let (_dir, mut s) = store();
+    let t = s.add_title("T", "q", None).unwrap();
+    let add = |s: &mut Store, n: usize, sizes: [u64; 2]| {
+        let output = format!("/o/{n}.mkv");
+        let job = s.add_job(t, &spec(&output), &output, &output).unwrap().id();
+        s.ensure_tasks(job, &[encode(0), encode(1)]).unwrap();
+        for (task, size) in s.tasks(job).unwrap().iter().zip(sizes) {
+            let epoch = s.lease(task.id, "freya").unwrap();
+            s.started(task.id, epoch).unwrap();
+            let chunk = Artifact {
+                host: "freya".into(),
+                path: "/s/chunk.mkv".into(),
+                size,
+                xxh3: "ab".into(),
+            };
+            s.return_verified(task.id, epoch, Some(&chunk)).unwrap();
+        }
+        job
+    };
+    let first = add(&mut s, 1, [100, 100]);
+    let big = add(&mut s, 2, [110, 500]);
+    assert_eq!(s.oversize(big).unwrap(), None, "one other says little");
+    add(&mut s, 3, [90, 120]);
+    let over = s.oversize(big).unwrap().unwrap();
+    assert!((2.8..3.1).contains(&over.times), "{over:?}");
+    assert_eq!(over.chunks.len(), 1);
+    assert_eq!(over.chunks[0].0, 1);
+    assert_eq!(s.oversize(first).unwrap(), None);
 }

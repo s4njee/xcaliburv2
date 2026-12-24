@@ -19,12 +19,16 @@ use xdis_store::{JobRow, Store};
 use xq::ledger::{Group, Job, NewJob, Retry, State, Why};
 use xq::proto::{Request, Response};
 
-use crate::cli::{Env, TitleArgs};
+use crate::cli::{AimArgs, Env, ReplaceArgs, TitleArgs};
 
 #[derive(Debug, Args)]
 pub(crate) struct AddArgs {
     #[command(flatten)]
     pub title: TitleArgs,
+    #[command(flatten)]
+    pub aim: AimArgs,
+    #[command(flatten)]
+    pub replace: ReplaceArgs,
     /// xq job priority within the group
     #[arg(long, allow_negative_numbers = true)]
     priority: Option<i64>,
@@ -34,6 +38,23 @@ pub(crate) struct AddArgs {
     /// Wait until this time or delay (xq --at syntax)
     #[arg(long, value_name = "TIME")]
     at: Option<String>,
+}
+
+impl AddArgs {
+    /// Files that are added as they are, now.
+    pub fn plain(title: TitleArgs) -> Self {
+        Self {
+            title,
+            aim: AimArgs::default(),
+            replace: ReplaceArgs {
+                replace: false,
+                keep_old: None,
+            },
+            priority: None,
+            after: Vec::new(),
+            at: None,
+        }
+    }
 }
 
 pub(crate) struct Submission {

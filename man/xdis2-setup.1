@@ -1,0 +1,38 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS2-SETUP 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis2\-setup \- Set xdis2 up on this machine and others, with a few questions
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis2 setup\fR [\fB\-\-config\fR] [\fB\-\-yes\fR] [\fB\-\-db\fR] [\fB\-\-socket\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIMACHINES\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Set xdis2 up on this machine and others, with a few questions
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
+.TP
+\fB\-\-yes\fR
+Take the proposed answer to every question, and add only the machines named here
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]
+.TP
+\fB\-\-socket\fR \fI<PATH>\fR
+Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIMACHINES\fR]
+Machines to add, as ssh knows them [default: asks]
+.SH "SEE ALSO"
+.BR xdis2 (1)

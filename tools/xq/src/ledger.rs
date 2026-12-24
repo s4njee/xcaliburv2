@@ -8,8 +8,10 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use crate::spec::{Grant, Spec, Usage};
+
 /// Never edit a released migration: append one.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
 
 const V1: &str = r#"
 CREATE TABLE groups (
@@ -92,6 +94,16 @@ CREATE TABLE delegated_attempts (
     peer TEXT NOT NULL,
     key TEXT NOT NULL
 ) STRICT;
+"#;
+
+/// Phase 2: what a job may use and needs, what it was given, what it cost, and why it ended.
+const V5: &str = r#"
+ALTER TABLE jobs ADD COLUMN spec TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE jobs ADD COLUMN granted TEXT;
+ALTER TABLE jobs ADD COLUMN usage TEXT;
+ALTER TABLE jobs ADD COLUMN reason TEXT;
+ALTER TABLE attempts ADD COLUMN usage TEXT;
+ALTER TABLE attempts ADD COLUMN reason TEXT;
 "#;
 
 /// A delegated job is added held so the scheduler can safely cancel or release it.
@@ -257,6 +269,8 @@ pub struct NewJob {
     pub hooks: Hooks,
     #[serde(default)]
     pub notify: bool,
+    #[serde(default)]
+    pub spec: Spec,
 }
 
 /// Why a queued job has not started (computed by the daemon, never stored).
@@ -284,6 +298,10 @@ pub enum Why {
     },
     /// Every host it may use is full.
     HostsFull,
+    /// Cores, memory or GPUs that other jobs have: what it lacks, in words.
+    Resources {
+        lacks: String,
+    },
     /// Jobs ahead of it in its group.
     Behind {
         ahead: u32,
@@ -328,6 +346,17 @@ pub struct Job {
     pub failures: u32,
     pub hooks: Hooks,
     pub notify: bool,
+    #[serde(default)]
+    pub spec: Spec,
+    /// What it has of the machine while it runs, and had when it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted: Option<Grant>,
+    /// What its last attempt used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    /// Why it ended, when its state does not say: `out of memory`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<Why>,
 }
@@ -384,6 +413,29 @@ pub struct Attempt {
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
     pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// How an attempt ended.
+#[derive(Debug, Clone, Default)]
+pub struct End {
+    pub state: State,
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    pub usage: Option<Usage>,
+    pub reason: Option<String>,
+}
+
+impl End {
+    pub fn new(state: State) -> End {
+        End {
+            state,
+            ..End::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -397,6 +449,16 @@ pub type Result<T> = std::result::Result<T, String>;
 
 fn sql(e: rusqlite::Error) -> String {
     format!("ledger: {e}")
+}
+
+/// One attempt's part of `xq stats`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Cost {
+    pub group: String,
+    pub command: String,
+    pub started_ms: i64,
+    pub finished_ms: i64,
+    pub usage: Option<Usage>,
 }
 
 /// Words, each followed by a NUL: how argv and the environment are stored (bytes, never text).
@@ -433,6 +495,14 @@ fn env_join(env: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
     join(&pairs)
 }
 
+fn from_json<T: for<'de> Deserialize<'de>>(text: Option<String>) -> Option<T> {
+    serde_json::from_str(&text?).ok()
+}
+
+fn to_json(value: Option<&impl Serialize>) -> Option<String> {
+    serde_json::to_string(value?).ok()
+}
+
 fn ids_text(ids: &[i64]) -> String {
     ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
 }
@@ -447,7 +517,8 @@ const COLUMNS: &str = "id, grp, label, shell, argv, cwd, env, state, added_ms, s
                        started_ms, finished_ms, exit_code, signal, after, after_any, \
                        retry_interrupted, on_host, host, pid, pid_start, attempts, name, priority, \
                        position, immediate, timeout_ms, retries, retry_delay_ms, backoff, \
-                       retry_on, failures, hooks, notify";
+                       retry_on, failures, hooks, notify, spec, granted, usage, \
+                       reason";
 
 const LIVE: &str = "state IN ('queued', 'running', 'paused')";
 
@@ -491,6 +562,10 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
         failures: row.get::<_, i64>(31)?.max(0) as u32,
         hooks: serde_json::from_str(&hooks).unwrap_or_default(),
         notify: row.get(33)?,
+        spec: serde_json::from_str(&row.get::<_, String>(34)?).unwrap_or_default(),
+        granted: from_json(row.get(35)?),
+        usage: from_json(row.get(36)?),
+        reason: row.get(37)?,
         why: None,
     })
 }
@@ -614,9 +689,9 @@ impl Ledger {
         tx.execute(
             "INSERT INTO jobs (grp, label, shell, argv, cwd, env, state, added_ms, start_at_ms, \
              after, after_any, retry_interrupted, on_host, name, priority, position, immediate, \
-             timeout_ms, retries, retry_delay_ms, backoff, retry_on, hooks, notify) \
+             timeout_ms, retries, retry_delay_ms, backoff, retry_on, hooks, notify, spec) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-             ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+             ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
             params![
                 job.group,
                 job.label,
@@ -641,6 +716,7 @@ impl Ledger {
                 job.retry.on,
                 serde_json::to_string(&job.hooks).unwrap_or_else(|_| "{}".into()),
                 job.notify,
+                serde_json::to_string(&job.spec).unwrap_or_else(|_| "{}".into()),
             ],
         )
         .map_err(sql)?;
@@ -757,7 +833,8 @@ impl Ledger {
         let mut stmt = self
             .conn
             .prepare_cached(
-                "SELECT n, started_ms, finished_ms, state, exit_code, signal, host FROM attempts \
+                "SELECT n, started_ms, finished_ms, state, exit_code, signal, host, usage, reason \
+                 FROM attempts \
                  WHERE job = ?1 ORDER BY n",
             )
             .map_err(sql)?;
@@ -771,6 +848,8 @@ impl Ledger {
                     exit_code: r.get(4)?,
                     signal: r.get(5)?,
                     host: r.get(6)?,
+                    usage: from_json(r.get(7)?),
+                    reason: r.get(8)?,
                 })
             })
             .map_err(sql)?;
@@ -781,7 +860,8 @@ impl Ledger {
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO attempts (job, n, started_ms, finished_ms, state, \
-                 exit_code, signal, host) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 exit_code, signal, host, usage, reason) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     id,
                     attempt.n,
@@ -791,6 +871,8 @@ impl Ledger {
                     attempt.exit_code,
                     attempt.signal,
                     attempt.host,
+                    to_json(attempt.usage.as_ref()),
+                    attempt.reason,
                 ],
             )
             .map(drop)
@@ -825,6 +907,11 @@ impl Ledger {
             )
             .map(drop)
             .map_err(sql)
+    }
+
+    /// Makes sure there is a group of this name.
+    pub fn add_group(&mut self, group: &str) -> Result<()> {
+        Self::ensure_group(&self.conn, group, 1)
     }
 
     pub fn remove_group(&mut self, group: &str) -> Result<()> {
@@ -940,6 +1027,45 @@ impl Ledger {
             .map_err(sql)
     }
 
+    /// What running job `id` has of the machine.
+    pub fn set_granted(&mut self, id: i64, grant: &Grant) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE jobs SET granted = ?2 WHERE id = ?1",
+                params![id, to_json(Some(grant))],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+
+    /// Every ended attempt's cost, with what `xq stats` groups by.
+    pub fn costs(&self, since_ms: i64) -> Result<Vec<Cost>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT j.grp, j.shell, j.argv, a.started_ms, a.finished_ms, a.usage \
+                 FROM attempts a JOIN jobs j ON j.id = a.job WHERE a.finished_ms >= ?1",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([since_ms], |r| {
+                Ok(Cost {
+                    group: r.get(0)?,
+                    command: Job {
+                        shell: r.get(1)?,
+                        argv: split(&r.get::<_, Vec<u8>>(2)?),
+                        ..Job::default()
+                    }
+                    .command_line(),
+                    started_ms: r.get(3)?,
+                    finished_ms: r.get(4)?,
+                    usage: from_json(r.get(5)?),
+                })
+            })
+            .map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
     pub fn set_pid(&mut self, id: i64, pid: i64) -> Result<()> {
         self.conn
             .execute("UPDATE jobs SET pid = ?2 WHERE id = ?1", params![id, pid])
@@ -957,19 +1083,20 @@ impl Ledger {
             .map_err(sql)
     }
 
-    pub fn finished(
-        &mut self,
-        id: i64,
-        state: State,
-        exit_code: Option<i32>,
-        signal: Option<i32>,
-        now_ms: i64,
-    ) -> Result<()> {
+    pub fn finished(&mut self, id: i64, end: &End, now_ms: i64) -> Result<()> {
         self.conn
             .execute(
-                "UPDATE jobs SET state = ?2, exit_code = ?3, signal = ?4, finished_ms = ?5 \
-                 WHERE id = ?1",
-                params![id, state.name(), exit_code, signal, now_ms],
+                "UPDATE jobs SET state = ?2, exit_code = ?3, signal = ?4, finished_ms = ?5, \
+                 usage = ?6, reason = ?7 WHERE id = ?1",
+                params![
+                    id,
+                    end.state.name(),
+                    end.code,
+                    end.signal,
+                    now_ms,
+                    to_json(end.usage.as_ref()),
+                    end.reason,
+                ],
             )
             .map(drop)
             .map_err(sql)
@@ -981,6 +1108,7 @@ impl Ledger {
         self.conn
             .execute(
                 "UPDATE jobs SET state = 'queued', started_ms = NULL, finished_ms = NULL, \
+                 granted = NULL, usage = NULL, reason = NULL, \
                  exit_code = NULL, signal = NULL, pid = NULL, pid_start = NULL, host = NULL, \
                  failures = CASE WHEN ?2 THEN 0 ELSE failures END WHERE id = ?1",
                 params![id, fresh],
@@ -1007,7 +1135,7 @@ impl Ledger {
         self.conn
             .execute(
                 "UPDATE jobs SET state = 'queued', start_at_ms = ?4, failures = failures + 1, \
-                 exit_code = ?2, signal = ?3, started_ms = NULL, pid = NULL, pid_start = NULL, \
+                 exit_code = ?2, signal = ?3, started_ms = NULL, granted = NULL, pid = NULL, pid_start = NULL, \
                  host = NULL WHERE id = ?1",
                 params![id, exit_code, signal, at_ms],
             )
@@ -1105,7 +1233,14 @@ mod tests {
 
         ledger.started(id, None, Some(42), Some(7), 2000).unwrap();
         ledger
-            .finished(id, State::Failed, Some(3), None, 3000)
+            .finished(
+                id,
+                &End {
+                    code: Some(3),
+                    ..End::new(State::Failed)
+                },
+                3000,
+            )
             .unwrap();
         ledger
             .record_attempt(
@@ -1118,9 +1253,15 @@ mod tests {
                     exit_code: Some(3),
                     signal: None,
                     host: None,
+                    usage: Some(Usage {
+                        cpu_ms: 7,
+                        ..Usage::default()
+                    }),
+                    reason: None,
                 },
             )
             .unwrap();
+        assert_eq!(ledger.costs(0).unwrap()[0].usage.unwrap().cpu_ms, 7);
         let got = ledger.job(id).unwrap().unwrap();
         assert_eq!(
             (got.state, got.exit_code, got.attempts, got.finished_ms),

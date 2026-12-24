@@ -1,5 +1,7 @@
 //! The iroh endpoint shared by xs-helper and the xsend inbox protocol.
 
+pub mod lan;
+
 use std::sync::Arc;
 
 use iroh::{

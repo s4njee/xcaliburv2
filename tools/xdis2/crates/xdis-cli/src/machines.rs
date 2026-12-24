@@ -23,13 +23,14 @@ const PROGRAM: &str = "~/.local/bin/xdis2";
 const ROOMY_MIB: u64 = 100 << 10;
 /// Memory for an encode of an interlaced source, the most that the scheduler counts for a chunk.
 const CHUNK_MIB: u64 = 3500;
-/// More threads than this do little for one chunk.
-const CHUNK_THREADS: u32 = 4;
+/// What QUICKSTART.md advises for each slot.
+const CHUNK_THREADS: u32 = 6;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct AddArgs {
-    /// Its name in the fleet, and in hosts.toml
-    name: String,
+    /// Its name in the fleet, and in hosts.toml [default: list the machines there that could be
+    /// added]
+    name: Option<String>,
     /// The ssh destination [default: the one in hosts.toml, else the name]
     #[arg(long, value_name = "DEST")]
     ssh: Option<String>,
@@ -46,6 +47,34 @@ pub(crate) struct AddArgs {
     /// copied to ~/.local/bin/xdis2]
     #[arg(long, value_name = "PATH")]
     agent: Option<String>,
+}
+
+impl AddArgs {
+    pub fn is_question(&self) -> bool {
+        self.name.is_none()
+    }
+
+    /// A machine as `xdis2 fleet add NAME` adds it.
+    pub fn named(name: &str) -> Self {
+        Self {
+            name: Some(name.to_owned()),
+            ssh: None,
+            slots: None,
+            min_free: None,
+            scratch: None,
+            agent: None,
+        }
+    }
+}
+
+pub(crate) fn check_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.is_empty()
+            && !name.contains(|c: char| c == '/' || c == '=' || c.is_whitespace())
+            && name != "all",
+        "{name:?} cannot be the name of a machine"
+    );
+    Ok(())
 }
 
 #[derive(Debug, clap::Args)]
@@ -67,14 +96,14 @@ impl UpgradeArgs {
     }
 }
 
-struct Proposal {
-    slots: u16,
-    min_free_mib: u64,
+pub(crate) struct Proposal {
+    pub slots: u16,
+    pub min_free_mib: u64,
     scratch: String,
-    why: String,
+    pub why: String,
 }
 
-fn propose(found: &Resources) -> Proposal {
+pub(crate) fn propose(found: &Resources) -> Proposal {
     let min_free_mib = (found.memory_mib / 8).clamp(2048, 8192) / 256 * 256;
     let by_threads = found.threads / CHUNK_THREADS;
     let by_memory = found.memory_mib.saturating_sub(min_free_mib) / CHUNK_MIB;
@@ -108,16 +137,22 @@ fn step(name: &str, detail: &str) {
     println!("  {name}: {detail}");
 }
 
+/// The machines in hosts.toml that `add` could add.
+pub(crate) fn addable() -> Result<Vec<String>> {
+    let hosts = Hosts::load()?.unwrap_or_default();
+    let can = |host: &&Host| {
+        !host.has_role("xdis") && host.ssh.is_some() && host.transport != Transport::Xsh
+    };
+    Ok(hosts.iter().filter(can).map(|h| h.name.clone()).collect())
+}
+
 /// Everything that has to work before the machine gets a chunk, one step after another. hosts.toml
 /// is written last. Copies that are there already are not made again.
 pub(crate) fn add(env: &Env, args: AddArgs) -> Result<Vec<String>> {
     let path = x_hosts::default_path().context("no home for hosts.toml")?;
     let hosts = Hosts::load()?.unwrap_or_default();
-    let name = &args.name;
-    ensure!(
-        !name.is_empty() && !name.contains(['/', '=']) && name != "all",
-        "{name:?} cannot be the name of a machine"
-    );
+    let name = args.name.as_ref().context("name a machine")?;
+    check_name(name)?;
     let mut host = match hosts.get(name) {
         Some(host) => {
             ensure!(
@@ -238,7 +273,7 @@ pub(crate) fn add(env: &Env, args: AddArgs) -> Result<Vec<String>> {
         );
     }
     let ssh = host.ssh.as_deref().unwrap_or_default();
-    hosts_file::add(&path, name, ssh, &settings)?;
+    hosts_file::add(&path, name, Some(ssh), &settings)?;
     Ok(vec![format!("{name} is in {}", path.display())])
 }
 
@@ -339,7 +374,7 @@ mod tests {
                 .collect(),
         };
         let big = propose(&found(32, 65536, &[(500 << 10, "/home/me")]));
-        assert_eq!((big.slots, big.min_free_mib), (8, 8192));
+        assert_eq!((big.slots, big.min_free_mib), (5, 8192));
         assert_eq!(big.scratch, "~/.cache");
         // Memory is the limit, and the home folder is nearly full.
         let small = propose(&found(

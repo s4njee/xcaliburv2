@@ -8,6 +8,7 @@ publish = false
 description = "xdis2: runs tasks on a host: process groups, live FFmpeg progress, results with manifests"
 
 [dependencies]
+anyhow.workspace = true
 x-hosts.workspace = true
 x-process.workspace = true
 nix = { workspace = true, features = ["signal", "process", "sched", "fs"] }

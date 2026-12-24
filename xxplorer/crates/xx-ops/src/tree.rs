@@ -630,6 +630,7 @@ impl Dir {
         Ok(rfs::openat(&self.0, name, flags, Mode::empty())?.into())
     }
 
+    #[cfg_attr(not(feature = "archives"), allow(dead_code))]
     pub fn read_link(&self, name: &OsStr) -> io::Result<PathBuf> {
         let target = rfs::readlinkat(&self.0, name, Vec::new())?;
         Ok(PathBuf::from(OsString::from_vec(target.into_bytes())))

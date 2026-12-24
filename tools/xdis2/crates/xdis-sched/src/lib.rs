@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use xdis_core::{FailureClass, QueuePolicy, Schedule, TaskKind, TaskState};
 
+mod finish;
+
 pub const RESERVATION_WINDOW: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,6 +77,10 @@ pub struct Host {
     /// Gets a chunk's piece of its source, not the whole source, for jobs that allow it
     /// (backlog.md G27).
     pub pieces: bool,
+    /// Seconds that each running encode still takes, for those where it is known.
+    pub busy: Vec<f64>,
+    /// Bytes a second of copies to it lately.
+    pub copy_rate: Option<f64>,
 }
 
 impl Host {
@@ -102,6 +108,8 @@ pub struct Task {
     pub ready: bool,
     pub cost: u16,
     pub memory_mib: u64,
+    /// Of an encode, or 0.
+    pub frames: u64,
     /// Used to account for starts within the same pass. Later passes use measured time.
     pub estimate_ms: u64,
     pub tools: BTreeSet<String>,
@@ -139,6 +147,9 @@ pub struct Job {
     /// Its chunks can go as pieces (G27): no QTGMC, timestamps that place frames, chunks and not
     /// whole files, and no piece that failed its check.
     pub pieces: bool,
+    pub source_bytes: u64,
+    /// Frames a second of one slot with chunks like this job's, by host, where it is known.
+    pub fps: BTreeMap<String, f64>,
     pub tasks: Vec<Task>,
 }
 
@@ -293,6 +304,15 @@ pub fn idle(state: &State, host: &Host) -> Option<String> {
                         None => "its free memory is not known yet".to_owned(),
                     };
                     note(6, &memory);
+                } else if finish::better_without(
+                    state,
+                    &state.hosts,
+                    &BTreeSet::new(),
+                    host,
+                    job,
+                    task,
+                ) {
+                    note(5, "the other machines finish what is left sooner");
                 } else if source == SourceState::Indexed || piece {
                     return None;
                 } else if by_piece(state, host, job) {
@@ -395,6 +415,7 @@ fn send_pieces(state: &State, hosts: &[Host], assigned: &BTreeSet<i64>, actions:
                             && !chosen.contains(&task.id)
                             && task.tools.is_subset(&host.tools)
                             && !task.excluded_hosts.contains(&host.name)
+                            && !finish::better_without(state, hosts, assigned, host, job, task)
                     }) else {
                         continue;
                     };
@@ -438,7 +459,7 @@ fn next_assignment<'a>(
                             && !assigned.contains(&task.id)
                     })
                     .find_map(|task| {
-                        assignment_host(hosts, queue, job, task, files)
+                        assignment_host(state, hosts, assigned, queue, job, task, files)
                             .map(|hi| (qi, job, task, hi))
                     })
             })
@@ -463,7 +484,9 @@ fn queue_order(state: &State, served: &[u128], a: usize, b: usize) -> Ordering {
 }
 
 fn assignment_host(
+    state: &State,
     hosts: &[Host],
+    assigned: &BTreeSet<i64>,
     queue: &Queue,
     job: &Job,
     task: &Task,
@@ -512,7 +535,9 @@ fn assignment_host(
             && ready
             && !(alternative && task.failed_on.as_ref() == Some(&host.name))
             && (task.cost == 0 || task.cost <= host.slots.saturating_sub(host.running_slots))
-            && host.memory.allows(task.memory_mib))
+            && host.memory.allows(task.memory_mib)
+            && !(task.kind == TaskKind::Encode
+                && finish::better_without(state, hosts, assigned, host, job, task)))
         .then_some(hi)
     })
 }
@@ -630,6 +655,7 @@ fn prepare_sources(
     };
     let indexed = keys(SourceState::Indexed, hosts);
     let mut indexing = keys(SourceState::Indexing, hosts);
+    let mut before = Vec::new();
     // Open jobs across all queues take precedence over any ahead-of-time work.
     for wanted in [JobStatus::Open, JobStatus::Queued] {
         for &qi in &queue_indices {
@@ -639,12 +665,15 @@ fn prepare_sources(
                 let wants_pieces = hosts
                     .iter()
                     .any(|host| by_piece(state, host, job) && can_prepare(host, queue, job));
+                let skipped = finish::not_worth_a_copy(hosts, &before, queue, job);
+                before.push((queue, job));
                 for (hi, host) in hosts.iter_mut().enumerate() {
                     let cutter =
                         wants_pieces && state.cutter.as_ref() == Some(&host.name) && host.accepting;
                     let for_encode = cutter
                         || (can_prepare(host, queue, job)
                             && !(host.pieces && job.pieces && state.cutter.is_some())
+                            && !skipped.contains(&host.name)
                             && files
                                 .for_job(queue, job)
                                 .is_none_or(|target| target == host.name));

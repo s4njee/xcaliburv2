@@ -168,6 +168,7 @@ pub(super) fn open_infile(
     prefix: ResumePrefix,
     resume_digest: FileDigest,
     delta: bool,
+    moved: Option<&delta::DeltaBasis>,
     attempt: u32,
     r: &Receiving,
 ) -> io::Result<InFile> {
@@ -220,7 +221,7 @@ pub(super) fn open_infile(
             Err(error) => Err(error),
         }
     };
-    let (temp, file, denied) = match opened {
+    let (temp, mut file, denied) = match opened {
         Ok((temp, file)) => (temp, file, false),
         // Only this file is lost: what comes for it is read and dropped, as when the prefix of
         // a file written in place has changed.
@@ -231,6 +232,17 @@ pub(super) fn open_infile(
         }
         Err(error) => return Err(named(&final_path, error)),
     };
+    // A moved file shares its old one's storage where the filesystem can do that. The finished
+    // file is compared with the sender's as a whole all the same.
+    let whole = |basis: &&delta::DeltaBasis| basis.signature.size == total && !opts.sparse && !opts.preallocate && !opts.no_clone;
+    let mut cloned = false;
+    if let Some(basis) = moved.filter(whole).filter(|_| !(device || inplace || direct || in_place) && prefix.is_empty()) {
+        let metadata = basis.file.metadata()?;
+        if let Some(clone) = local::clone(&basis.file, &metadata, &temp, &file).map_err(|error| named(&final_path, error))? {
+            file = clone;
+            cloned = true;
+        }
+    }
     let basis = if in_place { &temp } else { earlier.unwrap_or(&final_path) };
     let prefix_ok = !denied && (prefix.is_empty()
         || (!device && resume::restore_prefix(&file, basis, &prefix, resume_digest, inplace || in_place).is_ok()));
@@ -273,6 +285,7 @@ pub(super) fn open_infile(
         prefix_ok,
         chunks: Default::default(),
         delta,
+        cloned,
         delta_sum: [0, 0],
         ok: true,
         slot: crate::progress::FileSlot::claim(&scan::join_rel(&dir.rel, &entry.name), total),
@@ -384,6 +397,8 @@ pub(super) fn process_data(
         } else {
             None
         };
+        // Another file that this one likely is, under a new name.
+        let moved = basis.as_deref().filter(|_| dir.similar.contains_key(&idx));
         match kind {
             rec::WHOLE | rec::LOCAL => {
                 // Only a local copy's own peer agreed to read a path the sender names.
@@ -496,7 +511,7 @@ pub(super) fn process_data(
                             added_bytes += prefix.size as u64;
                         }
                         let restore = if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
-                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, attempt, r)?)
+                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, moved, attempt, r)?)
                     }
                 };
                 if infile.total != Some(total) {
@@ -524,7 +539,10 @@ pub(super) fn process_data(
                 if is_delta {
                     let basis = basis.as_ref().unwrap();
                     if infile.ok {
-                        let written = if count != 0 {
+                        let block = i64::from(basis.signature.block_size);
+                        let written = if count != 0 && infile.cloned && offset == i64::from(first) * block {
+                            Ok(())
+                        } else if count != 0 {
                             let mut scratch = Vec::new();
                             let mut at = offset;
                             let mut written = Ok(());
@@ -604,7 +622,7 @@ pub(super) fn process_data(
                             added_bytes += prefix.size as u64;
                         }
                         let restore = if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
-                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, attempt, r)?)
+                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, moved, attempt, r)?)
                     }
                 };
                 if infile.prefix != prefix.size || infile.delta != is_delta {

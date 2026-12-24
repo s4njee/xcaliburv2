@@ -39,7 +39,8 @@ impl CancelToken {
         self.paused.store(usize::from(paused), Ordering::SeqCst);
     }
 
-    pub(crate) fn register_signals(&self) -> io::Result<()> {
+    /// Ctrl-C and SIGTERM cancel from now on.
+    pub fn register_signals(&self) -> io::Result<()> {
         use signal_hook::{consts::signal::*, flag};
         flag::register(SIGTERM, self.cancelled.clone())?;
         flag::register(SIGINT, self.cancelled.clone())?;

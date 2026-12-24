@@ -5,6 +5,7 @@
 //! Phase 1 runs it in-process on the coordinator. Phase 2 puts it behind `xdis agent --stdio`.
 
 pub mod process;
+pub mod quota;
 pub mod service;
 mod system;
 
@@ -99,6 +100,8 @@ pub struct Agent {
     pub host: String,
     pub tools: ResolvedTools,
     pub layout: Layout,
+    /// The encoder's `lp` here, instead of the job's.
+    pub lp: Option<u8>,
 }
 
 impl Agent {
@@ -108,6 +111,7 @@ impl Agent {
             host: host.to_string(),
             tools,
             layout,
+            lp: None,
         })
     }
 
@@ -119,6 +123,7 @@ impl Agent {
             layout: &self.layout,
             job,
             index: None,
+            lp: self.lp,
         }
     }
 
@@ -163,6 +168,9 @@ impl Agent {
     ) -> Result<Option<Manifest>, TaskError> {
         let log = self.log_path(job, task);
         let ctx = self.ctx(job, spec, source);
+        self.layout
+            .install_picture(&spec.decision)
+            .map_err(process::io_failed)?;
         match task {
             Task::Index => self.index(&ctx, &log, cancel).map(|()| None),
             Task::Encode(c) => self.encode(&ctx, c, &log, cancel, progress).map(Some),
@@ -321,7 +329,7 @@ impl Agent {
         std::fs::create_dir_all(dest.parent().unwrap()).map_err(process::io_failed)?;
         let part = Layout::partial(&dest);
         process::run(
-            &mut commands::cut(&self.tools, &spec.source, &cut, &part),
+            &mut commands::cut(&self.tools, &spec.source, &cut, &[], &part),
             &log,
             cancel,
             |_| {},
@@ -588,6 +596,20 @@ impl Agent {
                 track.ordinal
             )));
         }
+        let read = sup.with_extension("json");
+        if read.is_file() {
+            std::fs::rename(&read, self.layout.reading(ctx.job, track.ordinal))
+                .map_err(process::io_failed)?;
+        }
+        if !track.corrections.is_empty() {
+            let text = std::fs::read_to_string(&srt).map_err(process::io_failed)?;
+            let text = xdis_pipeline::cues::correct(&text, &track.corrections);
+            std::fs::write(&srt, text).map_err(process::io_failed)?;
+            note(
+                log,
+                &format!("{} lines as you corrected them", track.corrections.len()),
+            );
+        }
         std::fs::rename(&srt, &dest).map_err(process::io_failed)?;
         let _ = std::fs::remove_file(&sup);
         manifest(&dest)
@@ -658,7 +680,8 @@ impl Agent {
             })
         };
         let mut names = Vec::with_capacity(spec.decision.chunks.len());
-        for c in &spec.decision.chunks {
+        let encoded = spec.decision.chunks.iter().filter(|_| spec.reuse.is_none());
+        for c in encoded {
             let path = input(xdis_core::TaskKind::Encode, c.index)?;
             let name = path
                 .file_name()
@@ -685,14 +708,21 @@ impl Agent {
             .filter(|t| matches!(t.action, SubAction::Ocr { .. }))
             .map(|t| Ok((t.ordinal, input(xdis_core::TaskKind::Subs, t.ordinal)?)))
             .collect::<Result<_, TaskError>>()?;
+        let mut srts = srts;
+        if spec.reuse.as_ref().is_some_and(|reuse| reuse.same_text) {
+            self.check_text(ctx, log, cancel, &srts)?;
+        }
+        self.style_subtitles(ctx, log, cancel, &mut srts)?;
         let subs: BTreeMap<u32, &Path> = srts.iter().map(|(n, p)| (*n, p.as_path())).collect();
         let concat = if collected.is_some() {
             self.layout.collection(job).join("encoded.ffconcat")
         } else {
             self.layout.concat(job)
         };
-        files::write_atomic(&concat, commands::concat_list_named(spec, names).as_bytes())
-            .map_err(process::io_failed)?;
+        if spec.reuse.is_none() {
+            files::write_atomic(&concat, commands::concat_list_named(spec, names).as_bytes())
+                .map_err(process::io_failed)?;
+        }
         let part = Layout::partial(&dest);
         std::fs::create_dir_all(dest.parent().unwrap()).map_err(process::io_failed)?;
         let reader = Mutex::new(ProgressReader::default());
@@ -702,7 +732,16 @@ impl Agent {
             .settings_tag
             .then(|| self.svt_version())
             .flatten();
-        let mut cmd = commands::mux(ctx, &concat, audio.as_deref(), &subs, svt.as_deref(), &part);
+        let attached = source_probe.of("attachment").len();
+        let mut cmd = commands::mux(
+            ctx,
+            &concat,
+            audio.as_deref(),
+            &subs,
+            svt.as_deref(),
+            attached,
+            &part,
+        );
         process::run(&mut cmd, log, cancel, |l| {
             let mut r = reader.lock().unwrap();
             if r.line(l) {
@@ -710,8 +749,117 @@ impl Agent {
             }
         })?;
         check(&part)?;
+        if let Some(reuse) = &spec.reuse {
+            let audio = reuse.audio && !spec.decision.audio.is_empty();
+            let before = self.stream_hashes(ctx, &reuse.file, audio, log, cancel)?;
+            let after = self.stream_hashes(ctx, &part, audio, log, cancel)?;
+            if before != after || before.is_empty() {
+                return Err(check_failed(
+                    "the picture or the sound is not that of the published file".into(),
+                ));
+            }
+        }
         std::fs::rename(&part, &dest).map_err(process::io_failed)?;
         manifest(&dest)
+    }
+
+    /// Whether the text that was read again is complete: compared with the published file's.
+    fn check_text(
+        &self,
+        ctx: &Ctx,
+        log: &Path,
+        cancel: &CancelToken,
+        subs: &[(u32, PathBuf)],
+    ) -> Result<(), TaskError> {
+        let Some(reuse) = &ctx.spec.reuse else {
+            return Ok(());
+        };
+        for (place, track) in ctx.spec.decision.subtitles.iter().enumerate() {
+            let Some((_, new)) = subs.iter().find(|(ordinal, _)| *ordinal == track.ordinal) else {
+                continue;
+            };
+            let old = self
+                .layout
+                .sub(ctx.job, track.ordinal)
+                .with_extension("old.srt");
+            std::fs::create_dir_all(self.layout.subs_dir(ctx.job)).map_err(process::io_failed)?;
+            let mut command = commands::text_of(&self.tools, &reuse.file, place, &old);
+            process::run(&mut command, log, cancel, |_| {})?;
+            let read = |path: &Path| std::fs::read_to_string(path).map_err(process::io_failed);
+            xdis_pipeline::cues::complete(&read(&old)?, &read(new)?)
+                .map_err(|why| check_failed(format!("subtitle track {}: {why}", track.ordinal)))?;
+        }
+        Ok(())
+    }
+
+    /// Makes ASS of every track that gets a look, in place of its text in `subs`, and moves copied
+    /// pictures onto a cropped picture.
+    fn style_subtitles(
+        &self,
+        ctx: &Ctx,
+        log: &Path,
+        cancel: &CancelToken,
+        subs: &mut Vec<(u32, PathBuf)>,
+    ) -> Result<(), TaskError> {
+        for track in &ctx.spec.decision.subtitles {
+            if track.look.is_none() {
+                continue;
+            }
+            let made = self.layout.styled(ctx.job, track.ordinal);
+            std::fs::create_dir_all(self.layout.subs_dir(ctx.job)).map_err(process::io_failed)?;
+            let decision = &ctx.spec.decision;
+            if track.is_pgs() {
+                let Some(crop) = &decision.crop else { continue };
+                let whole = made.with_extension("whole.sup");
+                let made = made.with_extension("sup");
+                let mut command = commands::extract_pgs(ctx, track.ordinal, &whole);
+                process::run(&mut command, log, cancel, |_| {})?;
+                let sup = std::fs::read(&whole).map_err(process::io_failed)?;
+                let sup = xdis_pipeline::crop::moved(&sup, crop, (decision.width, decision.height))
+                    .ok_or_else(|| {
+                        check_failed(format!("subtitle track {} is not whole", track.ordinal))
+                    })?;
+                files::write_atomic(&made, &sup).map_err(process::io_failed)?;
+                let _ = std::fs::remove_file(&whole);
+                subs.push((track.ordinal, made));
+                continue;
+            }
+            let plain = made.with_extension("plain.ass");
+            let text = subs
+                .iter_mut()
+                .find(|(ordinal, _)| *ordinal == track.ordinal);
+            let from = text.as_ref().map(|(_, path)| path.as_path());
+            let mut command = commands::plain_ass(ctx, from, track.ordinal, &plain);
+            process::run(&mut command, log, cancel, |_| {})?;
+            let lines = std::fs::read_to_string(&plain).map_err(process::io_failed)?;
+            let styled =
+                xdis_pipeline::ass::styled(&lines, ctx.spec.picture()).ok_or_else(|| {
+                    check_failed(format!("subtitle track {} has no lines", track.ordinal))
+                })?;
+            files::write_atomic(&made, styled.as_bytes()).map_err(process::io_failed)?;
+            let _ = std::fs::remove_file(&plain);
+            match text {
+                Some((_, path)) => *path = made,
+                None => subs.push((track.ordinal, made)),
+            }
+        }
+        Ok(())
+    }
+
+    fn stream_hashes(
+        &self,
+        ctx: &Ctx,
+        file: &Path,
+        audio: bool,
+        log: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, TaskError> {
+        let lines = Mutex::new(Vec::new());
+        let mut command = commands::stream_hashes(&self.tools, ctx.spec, file, audio);
+        process::run(&mut command, log, cancel, |line| {
+            lines.lock().unwrap().push(line.to_owned());
+        })?;
+        Ok(lines.into_inner().unwrap())
     }
 }
 

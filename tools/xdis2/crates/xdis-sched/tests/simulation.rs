@@ -22,6 +22,8 @@ fn host(name: &str, slots: u16) -> Host {
         tools: BTreeSet::from(["ffmpeg/base".into()]),
         sources: BTreeMap::new(),
         pieces: false,
+        busy: Vec::new(),
+        copy_rate: None,
     }
 }
 
@@ -33,6 +35,7 @@ fn task(id: i64, kind: TaskKind) -> Task {
         ready: true,
         cost: u16::from(kind == TaskKind::Encode),
         memory_mib: if kind == TaskKind::Encode { 1600 } else { 0 },
+        frames: 0,
         estimate_ms: 5000,
         tools: BTreeSet::new(),
         on_host: None,
@@ -53,6 +56,8 @@ fn job(id: i64, tasks: i64) -> Job {
         file_host: None,
         tools: BTreeSet::from(["ffmpeg/base".into()]),
         pieces: false,
+        source_bytes: 0,
+        fps: BTreeMap::new(),
         tasks: (0..tasks)
             .map(|n| task(id * 100 + n, TaskKind::Encode))
             .collect(),
@@ -491,6 +496,96 @@ fn retry_reconciles_disconnects_and_respects_attempts_and_capabilities() {
             task: 100
         }]
     );
+}
+
+/// One queue with one job of 100-frame chunks. Freya encodes one in 10 seconds, apollo in 100.
+fn uneven(chunks: i64) -> State {
+    let mut job = job(1, chunks);
+    for task in &mut job.tasks {
+        task.frames = 100;
+    }
+    job.fps = BTreeMap::from([("freya".into(), 10.0), ("apollo".into(), 1.0)]);
+    job.source_bytes = 1000;
+    State {
+        hosts: vec![host("apollo", 1), host("freya", 1)],
+        queues: vec![queue("tv", 1, vec![job])],
+        ..State::default()
+    }
+}
+
+/// G25.2: a slow host leaves the last chunks to a fast one that is done with them sooner.
+#[test]
+fn the_last_chunks_do_not_go_to_a_slow_host() {
+    let mut state = uneven(6);
+    for host in &mut state.hosts {
+        host.sources.insert("source-1".into(), SourceState::Indexed);
+        host.sources.insert("source-2".into(), SourceState::Indexed);
+    }
+    let freya = |state: &mut State, left: f64| {
+        state.hosts[1].running_slots = 1;
+        state.hosts[1].busy = vec![left];
+    };
+    freya(&mut state, 5.0);
+    // Freya would take 5 + 6 x 10 seconds for all, and apollo 100 for one.
+    assert_eq!(plan(&state), []);
+    assert_eq!(
+        idle(&state, &state.hosts[0]).as_deref(),
+        Some("the other machines finish what is left sooner")
+    );
+    freya(&mut state, 50.0);
+    assert_eq!(plan(&state), [assign("apollo", 1, 100)]);
+    freya(&mut state, 5.0);
+    // With more to do, apollo helps.
+    let mut longer = state.clone();
+    longer.queues[0].jobs = uneven(9).queues.remove(0).jobs;
+    assert_eq!(plan(&longer), [assign("apollo", 1, 100)]);
+    // So it does while another episode waits for its turn.
+    let mut more = state.clone();
+    let mut next = job(2, 1);
+    next.status = JobStatus::Queued;
+    more.queues[0].jobs.push(next);
+    assert_eq!(plan(&more), [assign("apollo", 1, 100)]);
+    // Nobody waits for a host that may not take the chunk, or whose speed is not known.
+    let mut alone = state.clone();
+    alone.hosts[1].accepting = false;
+    assert_eq!(plan(&alone), [assign("apollo", 1, 100)]);
+    state.queues[0].jobs[0].fps.remove("freya");
+    assert_eq!(plan(&state), [assign("apollo", 1, 100)]);
+}
+
+/// G25.1: a source is copied only where a chunk of it will be done before the others did them all.
+#[test]
+fn a_source_goes_only_where_it_helps() {
+    let stage = |host: &str| Action::Stage {
+        host: host.into(),
+        job: 1,
+        source_key: "source-1".into(),
+        for_encode: true,
+    };
+    let mut state = uneven(6);
+    for host in &mut state.hosts {
+        host.copy_rate = Some(100.0);
+    }
+    // Freya has it all done after 10 + 60 seconds, and apollo one after 110.
+    assert_eq!(plan(&state), [stage("freya")]);
+    // An earlier episode keeps freya busy for longer.
+    let mut season = state.clone();
+    let mut second = uneven(20).queues.remove(0).jobs.remove(0);
+    second.id = 9;
+    second.source_key = "source-9".into();
+    season.queues[0].jobs.insert(0, second);
+    for host in &mut season.hosts {
+        host.sources.insert("source-9".into(), SourceState::Staged);
+    }
+    assert!(plan(&season).contains(&stage("apollo")));
+    // A fast link does not help a slow machine, nor a fast machine a slow link.
+    state.queues[0].jobs = uneven(20).queues.remove(0).jobs;
+    assert_eq!(plan(&state), [stage("apollo"), stage("freya")]);
+    state.hosts[0].copy_rate = Some(2.0);
+    assert_eq!(plan(&state), [stage("freya")]);
+    // Without a measured speed everyone gets it.
+    state.hosts[0].copy_rate = None;
+    assert_eq!(plan(&state), [stage("apollo"), stage("freya")]);
 }
 
 struct Rng(u64);

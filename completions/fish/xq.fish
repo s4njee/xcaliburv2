@@ -45,6 +45,9 @@ complete -c xq -n "__fish_xq_needs_command" -f -a "pause" -d 'Stop starting jobs
 complete -c xq -n "__fish_xq_needs_command" -f -a "resume" -d 'Start jobs again; with JOBS, continue those paused jobs (SIGCONT)'
 complete -c xq -n "__fish_xq_needs_command" -f -a "kill" -d 'Stop running jobs (SIGTERM, then SIGKILL after 10s); a queued job is taken out'
 complete -c xq -n "__fish_xq_needs_command" -f -a "restart" -d 'Queue finished jobs again, as they were added'
+complete -c xq -n "__fish_xq_needs_command" -f -a "stats" -d 'What jobs cost: runs, wall and CPU time, peak memory, bytes read and written'
+complete -c xq -n "__fish_xq_needs_command" -f -a "config" -d 'Check xq.toml, or say where it is'
+complete -c xq -n "__fish_xq_needs_command" -f -a "reload" -d 'Have the daemon read xq.toml and hosts.toml again (it notices edits to xq.toml by itself)'
 complete -c xq -n "__fish_xq_needs_command" -f -a "remove" -d 'Remove finished or queued jobs, and their output'
 complete -c xq -n "__fish_xq_needs_command" -f -a "clean" -d 'Remove succeeded jobs (with --all, every finished one)'
 complete -c xq -n "__fish_xq_needs_command" -f -a "wait" -d 'Wait for jobs to finish (all queued and running ones, without JOBS); exit as they did'
@@ -55,7 +58,7 @@ complete -c xq -n "__fish_xq_needs_command" -f -a "priority" -d 'Set a job\'s pr
 complete -c xq -n "__fish_xq_needs_command" -f -a "events" -d 'Print every change in the queue as it happens'
 complete -c xq -n "__fish_xq_needs_command" -f -a "daemon" -d 'Run the daemon in the foreground (clients start it when it is not running)'
 complete -c xq -n "__fish_xq_needs_command" -f -a "shutdown" -d 'Stop the daemon'
-complete -c xq -n "__fish_xq_needs_command" -f -a "service" -d 'Install or remove the systemd user units (socket activation)'
+complete -c xq -n "__fish_xq_needs_command" -f -a "service" -d 'Have systemd or launchd start the daemon when it is needed (socket activation)'
 complete -c xq -n "__fish_xq_using_subcommand add" -s g -l group -d 'The job\'s group; each group has its own number of slots' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -s n -l name -d 'A name to refer to it by, unique among jobs that have not finished' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -s l -l label -d 'A note to show in the queue' -r
@@ -72,6 +75,17 @@ complete -c xq -n "__fish_xq_using_subcommand add" -l on-success -d 'Run this sh
 complete -c xq -n "__fish_xq_using_subcommand add" -l on-failure -d 'Run this shell line when it fails, times out, or is blocked or interrupted' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -l on-finish -d 'Run this shell line when it ends, however it ends' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -s e -l env -d 'Set a variable for the job (also passed to a remote host, and kept even if excluded)' -r
+complete -c xq -n "__fish_xq_using_subcommand add" -l cpus -d 'Keep it to these logical CPUs: 0-7,16' -r
+complete -c xq -n "__fish_xq_using_subcommand add" -l cores -d 'Give it N whole physical cores that no other job with --cores has' -r
+complete -c xq -n "__fish_xq_using_subcommand add" -l nice -d 'Give way to other programs: 1 to 19 (below 0 needs the right to it)' -r
+complete -c xq -n "__fish_xq_using_subcommand add" -l ionice -d 'Disk priority: idle, best-effort or best-effort:0 to :7' -r
+complete -c xq -n "__fish_xq_using_subcommand add" -l sched -d 'CPU scheduling: batch or idle' -r
+complete -c xq -n "__fish_xq_using_subcommand add" -l mem -d 'End it when it uses more memory than this: 8G' -r
+complete -c xq -n "__fish_xq_using_subcommand add" -l cpu -d 'Most CPU time, in percent of one CPU: 400% is four CPUs\' worth' -r
+complete -c xq -n "__fish_xq_using_subcommand add" -l io-weight -d 'Its share of the disks against others\': 1 to 10000 (default 100)' -r
+complete -c xq -n "__fish_xq_using_subcommand add" -l pids-max -d 'Most processes at once' -r
+complete -c xq -n "__fish_xq_using_subcommand add" -l needs -d 'Start only when this much is free, and keep it while it runs: cores=4,mem=8G,gpu=1' -r
+complete -c xq -n "__fish_xq_using_subcommand add" -l gpus -d 'Give it N GPUs of its own (CUDA_VISIBLE_DEVICES, ROCR_VISIBLE_DEVICES)' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -l queue-host -d 'Address the queue on a paired xsh peer' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -l color -d 'Colour: auto, always or never' -r
 complete -c xq -n "__fish_xq_using_subcommand add" -l now -d 'Start at once, past its group\'s slots and pause'
@@ -136,6 +150,38 @@ complete -c xq -n "__fish_xq_using_subcommand restart" -l color -d 'Colour: auto
 complete -c xq -n "__fish_xq_using_subcommand restart" -s q -l quiet -d 'Print less: errors only'
 complete -c xq -n "__fish_xq_using_subcommand restart" -s v -l verbose -d 'Print more'
 complete -c xq -n "__fish_xq_using_subcommand restart" -s h -l help -d 'Print help'
+complete -c xq -n "__fish_xq_using_subcommand stats" -l by -d 'Sum by this' -r -f -a "group\t''
+command\t''
+day\t''"
+complete -c xq -n "__fish_xq_using_subcommand stats" -l since -d 'Only what ended since: 2d, 6h, yesterday 18:00' -r
+complete -c xq -n "__fish_xq_using_subcommand stats" -l queue-host -d 'Address the queue on a paired xsh peer' -r
+complete -c xq -n "__fish_xq_using_subcommand stats" -l color -d 'Colour: auto, always or never' -r
+complete -c xq -n "__fish_xq_using_subcommand stats" -l json -d 'Print it as JSON'
+complete -c xq -n "__fish_xq_using_subcommand stats" -s q -l quiet -d 'Print less: errors only'
+complete -c xq -n "__fish_xq_using_subcommand stats" -s v -l verbose -d 'Print more'
+complete -c xq -n "__fish_xq_using_subcommand stats" -s h -l help -d 'Print help'
+complete -c xq -n "__fish_xq_using_subcommand config; and not __fish_seen_subcommand_from check path" -l queue-host -d 'Address the queue on a paired xsh peer' -r
+complete -c xq -n "__fish_xq_using_subcommand config; and not __fish_seen_subcommand_from check path" -l color -d 'Colour: auto, always or never' -r
+complete -c xq -n "__fish_xq_using_subcommand config; and not __fish_seen_subcommand_from check path" -s q -l quiet -d 'Print less: errors only'
+complete -c xq -n "__fish_xq_using_subcommand config; and not __fish_seen_subcommand_from check path" -s v -l verbose -d 'Print more'
+complete -c xq -n "__fish_xq_using_subcommand config; and not __fish_seen_subcommand_from check path" -s h -l help -d 'Print help'
+complete -c xq -n "__fish_xq_using_subcommand config; and not __fish_seen_subcommand_from check path" -f -a "check" -d 'Say what is wrong with xq.toml, if anything'
+complete -c xq -n "__fish_xq_using_subcommand config; and not __fish_seen_subcommand_from check path" -f -a "path" -d 'Print where xq.toml is'
+complete -c xq -n "__fish_xq_using_subcommand config; and __fish_seen_subcommand_from check" -l queue-host -d 'Address the queue on a paired xsh peer' -r
+complete -c xq -n "__fish_xq_using_subcommand config; and __fish_seen_subcommand_from check" -l color -d 'Colour: auto, always or never' -r
+complete -c xq -n "__fish_xq_using_subcommand config; and __fish_seen_subcommand_from check" -s q -l quiet -d 'Print less: errors only'
+complete -c xq -n "__fish_xq_using_subcommand config; and __fish_seen_subcommand_from check" -s v -l verbose -d 'Print more'
+complete -c xq -n "__fish_xq_using_subcommand config; and __fish_seen_subcommand_from check" -s h -l help -d 'Print help'
+complete -c xq -n "__fish_xq_using_subcommand config; and __fish_seen_subcommand_from path" -l queue-host -d 'Address the queue on a paired xsh peer' -r
+complete -c xq -n "__fish_xq_using_subcommand config; and __fish_seen_subcommand_from path" -l color -d 'Colour: auto, always or never' -r
+complete -c xq -n "__fish_xq_using_subcommand config; and __fish_seen_subcommand_from path" -s q -l quiet -d 'Print less: errors only'
+complete -c xq -n "__fish_xq_using_subcommand config; and __fish_seen_subcommand_from path" -s v -l verbose -d 'Print more'
+complete -c xq -n "__fish_xq_using_subcommand config; and __fish_seen_subcommand_from path" -s h -l help -d 'Print help'
+complete -c xq -n "__fish_xq_using_subcommand reload" -l queue-host -d 'Address the queue on a paired xsh peer' -r
+complete -c xq -n "__fish_xq_using_subcommand reload" -l color -d 'Colour: auto, always or never' -r
+complete -c xq -n "__fish_xq_using_subcommand reload" -s q -l quiet -d 'Print less: errors only'
+complete -c xq -n "__fish_xq_using_subcommand reload" -s v -l verbose -d 'Print more'
+complete -c xq -n "__fish_xq_using_subcommand reload" -s h -l help -d 'Print help'
 complete -c xq -n "__fish_xq_using_subcommand remove" -l queue-host -d 'Address the queue on a paired xsh peer' -r
 complete -c xq -n "__fish_xq_using_subcommand remove" -l color -d 'Colour: auto, always or never' -r
 complete -c xq -n "__fish_xq_using_subcommand remove" -s q -l quiet -d 'Print less: errors only'
@@ -198,11 +244,11 @@ complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subco
 complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subcommand_from install uninstall" -s q -l quiet -d 'Print less: errors only'
 complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subcommand_from install uninstall" -s v -l verbose -d 'Print more'
 complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subcommand_from install uninstall" -s h -l help -d 'Print help'
-complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subcommand_from install uninstall" -f -a "install" -d 'Write xq.socket and xq.service to ~/.config/systemd/user and enable the socket'
-complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subcommand_from install uninstall" -f -a "uninstall" -d 'Disable the socket and remove the units'
+complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subcommand_from install uninstall" -f -a "install" -d 'Write and enable systemd user units (on macOS, a launchd agent)'
+complete -c xq -n "__fish_xq_using_subcommand service; and not __fish_seen_subcommand_from install uninstall" -f -a "uninstall" -d 'Disable them and remove their files'
 complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from install" -l queue-host -d 'Address the queue on a paired xsh peer' -r
 complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from install" -l color -d 'Colour: auto, always or never' -r
-complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from install" -s n -l dry-run -d 'Only print the units'
+complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from install" -s n -l dry-run -d 'Only print what it would write'
 complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from install" -s q -l quiet -d 'Print less: errors only'
 complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from install" -s v -l verbose -d 'Print more'
 complete -c xq -n "__fish_xq_using_subcommand service; and __fish_seen_subcommand_from install" -s h -l help -d 'Print help'

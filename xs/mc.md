@@ -273,6 +273,34 @@ Measured on the Galaxy Tab A11+ against freya, like the spike, at a strong link
 
 ---
 
+## 4a. What is built (2026-12-23)
+
+`xs/rs/xs-access` has the server and the client, and `xs-helper serve` runs the server with
+`~/.config/xs/serve.toml`. It departs from section 3 in these points:
+
+- **No role `A` and no feature bits.** The bits named for it are taken, and HELLO's word is full.
+  All clients come over iroh, so the session has a protocol name of its own in the TLS handshake,
+  `xs-access/1`. The C++ xs never sees it. A client also offers xs-helper's names: a helper that
+  serves transfers takes one of those, and the client says at once that no folders are offered.
+- **`xs-helper serve`, not `xs serve`.** The helper has the endpoint and the key, and xs stays
+  without iroh.
+- **Links are resolved by xs itself**, name by name from the root's descriptor and without following
+  any, on Linux and macOS alike, in place of `openat2`. A link that stays in its root works.
+- **`LIST` names a linked folder and does not go into it**, so a link to a folder above is no loop.
+- **`WATCH` names folders to list again**, not files that were added or renamed. Systems merge, repeat
+  and lose events, and a folder's listing settles all of that. The server keeps a fingerprint of every
+  folder in place of a journal of events, so a cursor never gets too old, and what changed while the
+  server was stopped is found when it starts. "Rewalk" is said when the record is new, or when the
+  names of what changed would take over 1 MiB. Changes in the 30 seconds before a stop may be told twice.
+- **A key in serve.toml that it does not know is refused.**
+- **Paired devices go into `paired.toml`** beside serve.toml, which its owner writes and the server
+  does not. The code reaches the running server through a private file. A device that is not known can
+  connect only while a code waits, and then only to use it.
+
+Not measured yet: the targets of section 4, which need the tablet and freya.
+
+---
+
 ## 5. Stories
 
 Format as in xs's backlogs: **ID — title (size).** Acceptance criteria are
@@ -284,18 +312,18 @@ checkboxes. S ≤ 1 day, M ≤ 3 days, L ≤ 1 week.
 - [ ] A C++ server and an older xs-rs refuse role `A` cleanly; the client reports "server too old".
 
 **MC1 — Access server, read path (L).**
-- [ ] `xs-rs serve` with `serve.toml` roots, iroh endpoint, allowlist; `ROOTS`, `STAT`, `OPEN`, `READ`, `CLOSE`, one stream per request.
-- [ ] Resetting a request's stream stops the server's work on it (test: reset mid-read, the next read on a new stream succeeds at once).
-- [ ] Paths can't leave a root: `..`, absolute paths, symlinks out of the root, and magic links are refused (tests for each).
-- [ ] Errors carry refusal vs failure codes.
+- [x] `xs-rs serve` with `serve.toml` roots, iroh endpoint, allowlist; `ROOTS`, `STAT`, `OPEN`, `READ`, `CLOSE`, one stream per request.
+- [x] Resetting a request's stream stops the server's work on it (test: reset mid-read, the next read on a new stream succeeds at once).
+- [x] Paths can't leave a root: `..`, absolute paths, symlinks out of the root, and magic links are refused (tests for each).
+- [x] Errors carry refusal vs failure codes.
 
 **MC2 — Client library (L).**
-- [ ] `xs-access` crate with the API in §3.8, cancel-safe, retrying failures for up to 60 s and returning refusals at once.
+- [x] `xs-access` crate with the API in §3.8, cancel-safe, retrying failures for up to 60 s and returning refusals at once.
 - [ ] C API (`xs_access_*`) and a header; builds for Android and iOS.
 - [ ] Integration test: server and client in one process; a fault-injection test drops the connection mid-read and changes the client's address.
 
 **MC3 — Listing (M).**
-- [ ] `LIST` walks with the parallel scanner and streams entries; the end frame lists unreadable directories.
+- [x] `LIST` walks with several threads and streams entries, and names the directories it cannot read.
 - [ ] On freya: tv (11,496 files) listed in ≤ 1 s to the tablet, and matching the spike's `walk` count exactly.
 
 **MC4 — mpimc integration (M).** *(in mpimc, against MC1–MC3)*
@@ -308,11 +336,11 @@ checkboxes. S ≤ 1 day, M ≤ 3 days, L ≤ 1 week.
 - [ ] 1,015 films probed from the tablet in ≤ 60 s; bounded parallelism; cached by file identity.
 
 **MC6 — Change notification (M).**
-- [ ] `WATCH` with a cursor; inotify on Linux, FSEvents on macOS; journal persisted.
+- [x] `WATCH` with a cursor; inotify on Linux, FSEvents on macOS; the record of folders persisted.
 - [ ] A file added, renamed or removed on freya reaches a watching phone within 2 s; a stale cursor gets "rewalk".
 
 **MC7 — Pairing and discovery (M).**
-- [ ] `xs-rs serve pair` shows a QR code; `PAIR` adds the client with chosen roots; a used or expired code is refused.
+- [x] `xs-helper pair` shows a QR code; `PAIR` adds the client with chosen roots; a used or expired code is refused.
 - [ ] `_xs._udp` advertised with the endpoint ID; a phone lists it within 1 s on the LAN.
 
 **MC8 — Away from home (S).**
