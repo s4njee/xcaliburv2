@@ -395,7 +395,7 @@ mod tests {
             assert_eq!(made("image/png", "a b.png"), EXIT_OK);
             assert_eq!(made("image/svg+xml", "c.svg"), EXIT_OK);
             assert_eq!(made("image/png", "bad.png"), EXIT_FAILED);
-            assert_eq!(made("video/mp4", "a b.png"), EXIT_FAILED);
+            assert_eq!(made("video/mp4", "d.mp4"), EXIT_FAILED);
             return;
         }
         let d = tempfile::tempdir().unwrap();
@@ -404,6 +404,7 @@ mod tests {
             .save(&picture)
             .unwrap();
         std::fs::write(d.path().join("bad.png"), "nope").unwrap();
+        std::fs::write(d.path().join("d.mp4"), "no thumbnailer").unwrap();
         std::fs::write(
             d.path().join("c.svg"),
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><rect width="9" height="9"/></svg>"#,
