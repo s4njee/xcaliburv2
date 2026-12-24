@@ -2313,13 +2313,31 @@ fn completed_chunks_share_a_checked_return_transfer() {
         ),
     )
     .unwrap();
-    let mut coordinator = f.daemon();
+    // They end together, whatever time each one needed to start. An agent looks every half second,
+    // so of three at least two are reported together.
+    let hold = f.fixture.root().join("release");
+    let mut coordinator = f.daemon_with(|daemon| {
+        daemon.env("XDIS2_FAKE_HOLD", &hold);
+    });
     let client = f
         .command(&["job", "run", "1"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let encodes = || {
+        f.fixture
+            .log()
+            .iter()
+            .filter(|l| l.contains(": encode "))
+            .count()
+    };
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || encodes() == 3,
+        || f.diagnostics(),
+    );
+    std::fs::write(&hold, "").unwrap();
     await_child(
         coordinator.0.as_mut().unwrap(),
         || f.fixture.output().is_file(),
@@ -5767,8 +5785,14 @@ fn a_checked_piece_outlives_a_coordinator_restart() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    await_child(&mut client, || waiting().is_some(), || f.diagnostics());
-    let kept = waiting().unwrap();
+    // A moment later it may be encoded already, so the first answer counts.
+    let kept = std::cell::Cell::new(None);
+    let seen = || {
+        kept.set(waiting());
+        kept.get().is_some()
+    };
+    await_child(&mut client, seen, || f.diagnostics());
+    let kept = kept.get().unwrap();
     first.crash();
     let _ = client.wait();
 
