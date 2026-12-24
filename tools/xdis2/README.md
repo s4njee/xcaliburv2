@@ -305,11 +305,12 @@ xdis2/
 - [QUICKSTART.md](QUICKSTART.md): setting it up and encoding a season, with HandBrake's terms translated.
 - [ARCHITECTURE.md](ARCHITECTURE.md): how and why it works, and the alternatives.
 - [docs/events.md](docs/events.md): the monitor, notifications and the event stream.
+- [docs/README.md](docs/README.md): the map of all pages, with every setting, command and file.
 - [backlog.md](backlog.md): open work on the program.
 - [backlog-docs.md](backlog-docs.md): what these pages still lack.
 - [plan.md](plan.md): the design, its decisions and the finished stories.
 
-`xdis2 help <command>` lists every option.
+`xdis2 help <command>` lists every option, as [commands.md](docs/reference/commands.md) does.
 
 ## Status
 

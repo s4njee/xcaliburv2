@@ -49,6 +49,7 @@ pub(crate) struct FleetArgs {
 enum FleetAction {
     /// Change each named host's chunk slot target, as HOST=N.
     Slots {
+        /// Machines with their numbers, such as workstation1=4
         #[arg(required = true, value_name = "HOST=N")]
         targets: Vec<String>,
         /// Give back the chunks that have done the least, instead of waiting for them
@@ -71,6 +72,7 @@ enum FleetAction {
     ///   bandwidth=50M     the most that copies to the host take a second, and those from it; or off
     #[command(verbatim_doc_comment)]
     Set {
+        /// Machines, or `all`, and then settings from the list above
         #[arg(required = true, value_name = "HOST|SETTING=VALUE")]
         words: Vec<String>,
         /// Give chunks back until the new slots and min-free fit, instead of waiting
@@ -117,6 +119,7 @@ enum FleetAction {
     /// Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and
     /// then what xdis2 made there is deleted.
     Remove {
+        /// The machine, as hosts.toml names it
         host: String,
         /// Stop its chunks and give them to other machines, instead of waiting for them
         #[arg(long)]

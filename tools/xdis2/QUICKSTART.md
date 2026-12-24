@@ -508,4 +508,5 @@ there is a mistake in them, nothing changes and `xdis2 fleet` says what is wrong
 ## More detail
 
 - `xdis2 help` and `xdis2 help <command>` list every option.
+- [The reference](docs/README.md#look-something-up) has every setting of `xdis2.toml`, `hosts.toml` and recipes, with its default.
 - [docs/events.md](docs/events.md) covers the monitor, notifications and the event stream.

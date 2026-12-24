@@ -305,3 +305,226 @@ fn help_names_every_setting() {
         assert!(queue.contains(&format!("{key}=")), "{key}: {queue}");
     }
 }
+
+/// DOC9.3: every setting is in the reference.
+#[test]
+fn the_reference_has_every_setting() {
+    use xdis_core::keys::keys;
+    let page =
+        |name: &str| std::fs::read_to_string(root().join("docs/reference").join(name)).expect(name);
+    let mut missing = Vec::new();
+    // The part of a page under one heading.
+    let mut check = |name: &str, heading: &str, keys: Vec<&str>| {
+        assert!(!keys.is_empty(), "{name} {heading}");
+        let text = page(name);
+        let (_, part) = text
+            .split_once(&format!("\n{heading}\n"))
+            .unwrap_or_else(|| panic!("{name} has no {heading}"));
+        let level = heading.split(' ').next().unwrap();
+        let part = part.split(&format!("\n{level} ")).next().unwrap();
+        for key in keys {
+            if !part.contains(&format!("`{key}`")) && !part.contains(&format!("`[{key}]`")) {
+                missing.push(format!("{name}, {heading}: {key}"));
+            }
+        }
+    };
+    let settings = "xdis2-toml.md";
+    check(settings, "## `[fleet]`", keys::<xdis_core::config::Fleet>());
+    check(
+        settings,
+        "## `[queue.NAME]`",
+        keys::<xdis_core::QueuePolicy>(),
+    );
+    check(settings, "### `video`", keys::<xdis_core::Video>());
+    check(settings, "### `audio`", keys::<xdis_core::Audio>());
+    check(settings, "### `subtitles`", keys::<xdis_core::Subtitles>());
+    check(
+        settings,
+        "## `[profile.NAME]`",
+        keys::<xdis_core::Settings>(),
+    );
+    check(settings, "## `[tools]`", keys::<xdis_core::Tools>());
+    check(
+        settings,
+        "## `[[watch]]`",
+        keys::<xdis_core::config::Watch>(),
+    );
+    check(
+        settings,
+        "## `[[sensor]]`",
+        keys::<xdis_core::config::Sensor>(),
+    );
+    let [machine, schedule, busy] = xdis_fleet::hosts_file::keys();
+    let machine: Vec<_> = machine
+        .into_iter()
+        .filter(|key| !matches!(*key, "schedule" | "busy" | "xs_rs_path"))
+        .collect();
+    check("hosts-toml.md", "## `[host.xdis]`", machine);
+    check("hosts-toml.md", "## `[[host.xdis.schedule]]`", schedule);
+    check("hosts-toml.md", "## `[host.xdis.busy]`", busy);
+    let recipe = [
+        "name",
+        "input",
+        "output",
+        "profile",
+        "output_names",
+        "names",
+        "tools",
+    ];
+    check("recipes.md", "## Keys", recipe.to_vec());
+    check("recipes.md", "## Keys", keys::<xdis_core::Settings>());
+    let fields: Vec<_> = xdis_core::naming::FIELDS
+        .iter()
+        .map(|field| format!("{{{field}}}"))
+        .collect();
+    check(
+        "recipes.md",
+        "## Name patterns",
+        fields.iter().map(String::as_str).collect(),
+    );
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+}
+
+/// The names that recipes.md promises.
+#[test]
+fn name_patterns_give_the_names_of_the_page() {
+    use xdis_core::naming::{SceneName, Template};
+    let text = std::fs::read_to_string(root().join("docs/reference/recipes.md")).unwrap();
+    let source = "My.Show.S01E04.The.Fourth.1080p.BluRay";
+    assert!(text.contains(&format!("With the source `{source}.mkv`")));
+    let scene = SceneName::parse(source);
+    let values = [
+        ("title", scene.title.unwrap()),
+        ("season", scene.season.unwrap().to_string()),
+        ("episode", scene.episode.unwrap().to_string()),
+        ("episode_name", scene.episode_name.unwrap()),
+        ("height", "1080".into()),
+        ("channels", "5.1".into()),
+        ("stem", source.into()),
+    ]
+    .into();
+    let mut found = 0;
+    for line in text.lines().filter(|line| line.starts_with("| `{title}.")) {
+        let cells: Vec<_> = line.split('`').collect();
+        let name = Template::parse(cells[1]).unwrap().fill(&values).unwrap();
+        assert_eq!(name, cells[3]);
+        found += 1;
+    }
+    assert_eq!(found, 2);
+}
+
+/// The guide of a command, which its part of the reference links to.
+const GUIDES: &[(&str, &str)] = &[];
+
+fn escaped(text: &str) -> String {
+    text.trim()
+        .replace('|', "\\|")
+        .replace('<', "&lt;")
+        .replace('\n', " ")
+}
+
+fn describe(command: &clap::Command, name: &str, page: &mut String) {
+    use std::fmt::Write;
+    let mut command = command.clone().bin_name(name);
+    let about = command.get_long_about().or(command.get_about());
+    let about = about.map(ToString::to_string).unwrap_or_default();
+    let level = "#".repeat(name.split(' ').count().min(4));
+    let _ = writeln!(page, "\n{level} {name}\n");
+    // Lines that are set out by hand, such as a list of settings, stay as they are.
+    let (mut prose, mut listed) = (String::new(), String::new());
+    for line in about.trim().lines() {
+        if line.starts_with("  ") || !listed.is_empty() {
+            let _ = writeln!(listed, "{line}");
+        } else {
+            let _ = writeln!(prose, "{}", line.trim_end().replace('<', "&lt;"));
+        }
+    }
+    let _ = writeln!(page, "{}", prose.trim());
+    if !listed.is_empty() {
+        let _ = writeln!(page, "\n```text\n{}\n```", listed.trim_end());
+    }
+    if let Some((_, guide)) = GUIDES.iter().find(|(of, _)| *of == name) {
+        let _ = writeln!(page, "\nGuide: {guide}");
+    }
+    let usage = command.render_usage().to_string();
+    let usage = usage.trim_start_matches("Usage: ").trim();
+    let _ = writeln!(page, "\n```text\n{usage}\n```");
+    let args: Vec<_> = command
+        .get_arguments()
+        .filter(|arg| !arg.is_hide_set() && !matches!(arg.get_id().as_str(), "help" | "version"))
+        .filter(|arg| {
+            name == "xdis2" || !matches!(arg.get_id().as_str(), "config" | "db" | "socket")
+        })
+        .collect();
+    if !args.is_empty() {
+        let _ = writeln!(page, "\n| | |\n|---|---|");
+        for arg in args {
+            let mut names = Vec::new();
+            let values: String = arg
+                .get_value_names()
+                .filter(|_| arg.get_action().takes_values())
+                .map(|names| names.join(" "))
+                .unwrap_or_default();
+            names.extend(arg.get_short().map(|short| format!("-{short}")));
+            names.extend(arg.get_long().map(|long| format!("--{long}")));
+            let mut shown = names.join(", ");
+            if !values.is_empty() {
+                shown = format!("{shown} {values}").trim().to_owned();
+            }
+            let help = arg.get_long_help().or(arg.get_help());
+            let mut help = escaped(&help.map(ToString::to_string).unwrap_or_default());
+            let choices: Vec<_> = arg
+                .get_possible_values()
+                .iter()
+                .filter(|_| arg.get_action().takes_values())
+                .map(|value| format!("`{}`", value.get_name()))
+                .collect();
+            if !choices.is_empty() {
+                let _ = write!(help, " One of {}.", choices.join(", "));
+            }
+            let usual: Vec<_> = arg
+                .get_default_values()
+                .iter()
+                .map(|value| value.to_string_lossy())
+                .collect();
+            if !usual.is_empty() && arg.get_action().takes_values() && !help.contains("[default") {
+                let _ = write!(help, " [default: {}]", usual.join(" "));
+            }
+            let _ = writeln!(
+                page,
+                "| `{}` | {} |",
+                shown.replace('|', "\\|"),
+                help.trim()
+            );
+        }
+    }
+    for sub in command.get_subcommands() {
+        if !sub.is_hide_set() && sub.get_name() != "help" {
+            describe(sub, &format!("{name} {}", sub.get_name()), page);
+        }
+    }
+}
+
+/// DOC5.1: `XCAL_BLESS=1` writes the page, as `scripts/gen-docs.sh` does.
+#[test]
+fn docs_tests_command_reference() {
+    let mut page = String::from(
+        "<!-- Made from the program by scripts/gen-docs.sh. Do not edit it by hand. -->\n\n\
+         # Commands\n\n\
+         Every command and option, as `xdis2 help COMMAND` prints them. The options of `xdis2` \
+         itself go before the command.\n",
+    );
+    let mut root_command = Cli::command();
+    root_command.build();
+    describe(&root_command, "xdis2", &mut page);
+    let page = page.replacen("\n# xdis2\n", "\n## xdis2\n", 1);
+    let page = page + "\n---\n\n[All pages](../README.md)\n";
+    let path = root().join("docs/reference/commands.md");
+    if std::env::var_os("XCAL_BLESS").is_some_and(|value| !value.is_empty() && value != "0") {
+        std::fs::write(&path, &page).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(&path).is_ok_and(|now| now == page),
+        "docs/reference/commands.md is out of date: run scripts/gen-docs.sh"
+    );
+}

@@ -177,3 +177,7 @@ The coordinator records notices before handing them to its background delivery w
 Webhook and command targets receive the notice JSON, which includes `kind`, `message`,
 and `host` or `queue`. Host outage notices also include `since_ms` and `reason`.
 Delivery is best effort. The ledger event remains visible if a target fails.
+
+---
+
+[All pages](README.md)

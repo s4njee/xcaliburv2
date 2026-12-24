@@ -16,6 +16,7 @@ use crate::report::escape;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
+    /// The job's number, as `xdis2 job list` shows it
     job: i64,
     /// A web page with the picture of each line, on standard output
     #[arg(long, conflicts_with = "json")]
@@ -27,6 +28,7 @@ pub(crate) struct Args {
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct CorrectArgs {
+    /// The job's number, as `xdis2 job list` shows it
     job: i64,
     /// When the subtitle starts, as `job doubts` says it, such as 0:12:03.5
     time: String,

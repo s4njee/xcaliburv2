@@ -225,12 +225,12 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcomm
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from list" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from list" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from list" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from list" -l json
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from list" -l json -d 'Output JSON'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from list" -s h -l help -d 'Print help'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from show" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from show" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from show" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from show" -l json
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from show" -l json -d 'Output JSON'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from show" -s h -l help -d 'Print help'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from doubts" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from doubts" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
@@ -283,13 +283,13 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcomm
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from piece" -l cut-only -d 'Cut the piece and print its fingerprint, and encode nothing'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from piece" -l whole -d 'Encode from the whole source, as a host without pieces does'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from piece" -s h -l help -d 'Print help'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from move" -l before -r
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from move" -l after -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from move" -l before -d 'Start it before this job' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from move" -l after -d 'Start it after this job' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from move" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from move" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from move" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from move" -s h -l help -d 'Print help'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from log" -s n -l lines -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from log" -s n -l lines -d 'How many lines, counted from the end' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from log" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from log" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from log" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
@@ -341,7 +341,7 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_sub
 complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from manifest" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from manifest" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from manifest" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from manifest" -l json
+complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from manifest" -l json -d 'Output JSON'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from manifest" -s h -l help -d 'Print help'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from help" -f -a "build" -d 'Build and install the runtime from pinned inputs'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand runtime; and __fish_seen_subcommand_from help" -f -a "pin" -d 'Write the checksums for a new set of runtime inputs to stdout'

@@ -306,9 +306,13 @@ pub(crate) struct QueueArgs {
 #[derive(Debug, Subcommand)]
 enum QueueAction {
     /// List jobs in a queue, grouped by title.
-    Show { name: String },
+    Show {
+        /// The queue
+        name: String,
+    },
     /// Set up a queue with its initial policy.
     New {
+        /// The queue
         name: String,
         #[command(flatten)]
         options: PolicyArgs,
@@ -324,16 +328,27 @@ enum QueueAction {
     ///   profile=NAME      the settings for files added later; empty for none
     #[command(verbatim_doc_comment)]
     Set {
+        /// The queue
         name: String,
+        /// Settings from the list above
         #[arg(required = true, value_name = "KEY=VALUE")]
         settings: Vec<String>,
     },
     /// Remove an unused queue and its xq group.
-    Rm { name: String },
+    Rm {
+        /// The queue
+        name: String,
+    },
     /// Pause the group's starts and fleet dispatch.
-    Pause { name: String },
+    Pause {
+        /// The queue
+        name: String,
+    },
     /// Resume the group's starts and fleet dispatch.
-    Resume { name: String },
+    Resume {
+        /// The queue
+        name: String,
+    },
 }
 
 #[derive(Debug, Args)]

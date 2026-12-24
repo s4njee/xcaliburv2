@@ -177,7 +177,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Output JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':name:_default' \
+':name -- The queue:_default' \
 && ret=0
 ;;
 (new)
@@ -194,7 +194,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Output JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':name:_default' \
+':name -- The queue:_default' \
 && ret=0
 ;;
 (set)
@@ -205,8 +205,8 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Output JSON]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-':name:_default' \
-'*::settings:_default' \
+':name -- The queue:_default' \
+'*::settings -- Settings from the list above:_default' \
 && ret=0
 ;;
 (rm)
@@ -217,7 +217,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Output JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':name:_default' \
+':name -- The queue:_default' \
 && ret=0
 ;;
 (pause)
@@ -228,7 +228,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Output JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':name:_default' \
+':name -- The queue:_default' \
 && ret=0
 ;;
 (resume)
@@ -239,7 +239,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Output JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':name:_default' \
+':name -- The queue:_default' \
 && ret=0
 ;;
 (help)
@@ -358,7 +358,7 @@ _arguments "${_arguments_options[@]}" : \
 '--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
 '--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
-'--json[]' \
+'--json[Output JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -368,10 +368,10 @@ _arguments "${_arguments_options[@]}" : \
 '--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
 '--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
-'--json[]' \
+'--json[Output JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job -- The job'\''s number, as `xdis2 job list` shows it:_default' \
 && ret=0
 ;;
 (doubts)
@@ -383,7 +383,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[One JSON object per line, with its picture]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job -- The job'\''s number, as `xdis2 job list` shows it:_default' \
 && ret=0
 ;;
 (correct)
@@ -394,7 +394,7 @@ _arguments "${_arguments_options[@]}" : \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job -- The job'\''s number, as `xdis2 job list` shows it:_default' \
 ':time -- When the subtitle starts, as `job doubts` says it, such as 0\:12\:03.5:_default' \
 '*::rows -- Its text, one argument for each row. An empty one removes the subtitle:_default' \
 && ret=0
@@ -412,7 +412,7 @@ _arguments "${_arguments_options[@]}" : \
 '--local[Run the original single-host pipeline without a fleet daemon]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job -- The job'\''s number, as `xdis2 job list` shows it:_default' \
 && ret=0
 ;;
 (stop)
@@ -422,7 +422,7 @@ _arguments "${_arguments_options[@]}" : \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job -- The job'\''s number, as `xdis2 job list` shows it:_default' \
 && ret=0
 ;;
 (rename)
@@ -432,8 +432,8 @@ _arguments "${_arguments_options[@]}" : \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
-':name:_default' \
+':job -- The job'\''s number, as `xdis2 job list` shows it:_default' \
+':name -- The new file name, which ends in .mkv:_default' \
 && ret=0
 ;;
 (pause)
@@ -443,7 +443,7 @@ _arguments "${_arguments_options[@]}" : \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job -- The job'\''s number, as `xdis2 job list` shows it:_default' \
 && ret=0
 ;;
 (resume)
@@ -453,7 +453,7 @@ _arguments "${_arguments_options[@]}" : \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job -- The job'\''s number, as `xdis2 job list` shows it:_default' \
 && ret=0
 ;;
 (retry)
@@ -463,7 +463,7 @@ _arguments "${_arguments_options[@]}" : \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job -- The job'\''s number, as `xdis2 job list` shows it:_default' \
 && ret=0
 ;;
 (piece)
@@ -484,26 +484,26 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (move)
 _arguments "${_arguments_options[@]}" : \
-'(--after)--before=[]:BEFORE:_default' \
-'(--before)--after=[]:AFTER:_default' \
+'(--after)--before=[Start it before this job]:JOB:_default' \
+'(--before)--after=[Start it after this job]:JOB:_default' \
 '--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
 '--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job -- The job'\''s number, as `xdis2 job list` shows it:_default' \
 && ret=0
 ;;
 (log)
 _arguments "${_arguments_options[@]}" : \
-'-n+[]:LINES:_default' \
-'--lines=[]:LINES:_default' \
+'-n+[How many lines, counted from the end]:LINES:_default' \
+'--lines=[How many lines, counted from the end]:LINES:_default' \
 '--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
 '--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
 '-h[Print help]' \
 '--help[Print help]' \
-':job:_default' \
+':job -- The job'\''s number, as `xdis2 job list` shows it:_default' \
 && ret=0
 ;;
 (help)
@@ -636,7 +636,7 @@ _arguments "${_arguments_options[@]}" : \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
 '-h[Print help]' \
 '--help[Print help]' \
-':host:_default' \
+':host -- The machine, as hosts.toml names it:_default' \
 && ret=0
 ;;
 (manifest)
@@ -644,7 +644,7 @@ _arguments "${_arguments_options[@]}" : \
 '--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
 '--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
-'--json[]' \
+'--json[Output JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '::dir -- The bundle \[default\: \[tools\] runtime, else ~/.local/share/xdis-runtime\]:_files' \
@@ -746,7 +746,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Print JSON\: the fleet, or the settings before and after a change]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::targets:_default' \
+'*::targets -- Machines with their numbers, such as workstation1=4:_default' \
 && ret=0
 ;;
 (set)
@@ -761,7 +761,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Print JSON\: the fleet, or the settings before and after a change]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-'*::words:_default' \
+'*::words -- Machines, or `all`, and then settings from the list above:_default' \
 && ret=0
 ;;
 (pause)
@@ -858,7 +858,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Print JSON\: the fleet, or the settings before and after a change]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':host:_default' \
+':host -- The machine, as hosts.toml names it:_default' \
 && ret=0
 ;;
 (tune)

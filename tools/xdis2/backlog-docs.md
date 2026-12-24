@@ -124,7 +124,7 @@ tools/xdis2/
 
 **P1 · M.** First, so that later stories have a place to write to.
 
-**DOC2.1 A map.** P1 · S
+**DOC2.1 A map.** P1 · S · **done** 2026-12-24, and it grows with each page
 - AC: `docs/README.md` lists every page under *Start*, *Guides*, *Reference*, *Help* and *How it works*, with one line
   each on what the reader gets there.
 - AC: every page links back to the map, and names the next useful page at its end.
@@ -224,24 +224,24 @@ tools/xdis2/
 
 **P1 · L.** Complete, short and dry. A reader comes here with a name and wants its meaning.
 
-**DOC5.1 Commands.** P1 · M
+**DOC5.1 Commands.** P1 · M · **done** 2026-12-24
 - AC: one page with every command and option, generated from the program as the man pages are, by `scripts/gen-docs.sh`,
   with a test that fails when it is old.
-- AC: each command links to its guide.
+- AC: each command links to its guide. *Open until the guides exist: `GUIDES` in `crates/xdis-cli/src/pages.rs`.*
 
-**DOC5.2 `xdis2.toml`.** P1 · M
+**DOC5.2 `xdis2.toml`.** P1 · M · **done** 2026-12-24
 - `chunk_seconds`, `mono_kbps` and `[tools] ocr_python` are in no page, and most defaults are not either.
 - AC: every key of `[fleet]`, `[queue]`, `[profile]`, `[tools]`, `[[sensor]]` and `[[watch]]` with its type, default,
   limits and one line of meaning. For keys of a profile: whether a change makes finished chunks useless.
 - AC: how the default, the profile, the recipe and the command line are put on top of each other.
 
-**DOC5.3 `hosts.toml`.** P1 · M
+**DOC5.3 `hosts.toml`.** P1 · M · **done** 2026-12-24
 - `cpus` and `keepalive` are explained in no page for users.
 - AC: every key of `[[host]]` that xdis2 uses, `[host.xdis]`, `[[host.xdis.schedule]]` and `[host.xdis.busy]`, as in
   DOC5.2, and whether a change counts at once, for new chunks, or after a new connection.
 - AC: a complete example for a desktop, a server and a WSL2 machine.
 
-**DOC5.4 Recipes and names.** P1 · S
+**DOC5.4 Recipes and names.** P1 · S · **done** 2026-12-24
 - AC: every key of a recipe, and every field of a name template with its format (`{season:02}`) and where its value
   comes from.
 
@@ -250,7 +250,7 @@ tools/xdis2/
 - AC: what a script may rely on: which fields stay, and how to go on after an interruption. Two short example scripts
   that a test runs.
 
-**DOC5.6 Files, variables and exit codes.** P1 · S
+**DOC5.6 Files, variables and exit codes.** P1 · S · **done** 2026-12-24
 - No xdis2 page has the exit codes.
 - AC: every path that xdis2 reads or writes, on the coordinator and on a worker, and whether it may be deleted.
 - AC: the environment variables for users, and the exit codes that xdis2 uses with an example of each.
@@ -333,6 +333,7 @@ tools/xdis2/
   run. A block that is only a part says so in a hidden comment.
 
 **DOC9.3 Nothing left out.** P1 · M
+- Settings, recipe fields and commands are done (2026-12-24). Kinds of events and exit codes are open.
 - AC: a test fails when a key of the settings files, a recipe field, a kind of event or an exit code is missing from its
   reference page.
 
