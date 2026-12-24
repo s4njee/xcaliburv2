@@ -106,7 +106,8 @@ impl Store {
             "UPDATE hosts SET state = 'active', slots_override = 0, min_free_override = 0,
                 slots = COALESCE(file_slots, slots),
                 min_free_mib = COALESCE(file_min_free_mib, min_free_mib),
-                staging = NULL, cores = NULL, yield = NULL, paused_ms = NULL, give_back_ms = NULL
+                staging = NULL, cores = NULL, yield = NULL, cpu = NULL,
+                bandwidth = NULL, paused_ms = NULL, give_back_ms = NULL
              WHERE name = ?1",
             [host],
         )?;

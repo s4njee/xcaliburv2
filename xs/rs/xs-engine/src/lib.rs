@@ -1774,14 +1774,11 @@ fn open_peer(
     let mut input = ActivityReader::new(WireInput::new(stdout, 256 << 10, direct_setup), control.clone());
     let mut output = BufWriter::new(progress::Counted(child.stdin.take().unwrap()));
     if let Err(error) = xs_wire::write_frame(&mut output, frame_type::HELLO, &hello).and_then(|()| output.flush()) {
-        let status = child.wait()?;
-        if ssh && status.code() == Some(remote::NOT_FOUND) {
-            return Ok(Err(remote_missing(cli, host, files_content)));
+        // It ended before it read this. What it said, or its exit status, tells why: see below.
+        if error.kind() != io::ErrorKind::BrokenPipe {
+            child.wait()?;
+            return Err(error);
         }
-        if xsh && status.code() == Some(30) {
-            return Ok(Err(peer_timeout()));
-        }
-        return Err(error);
     }
     control.note_write(true);
 

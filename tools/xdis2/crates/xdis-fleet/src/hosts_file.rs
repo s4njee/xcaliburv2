@@ -11,8 +11,8 @@ use xdis_pipeline::files;
 /// The role of the machines that encode.
 const ROLE: &str = "xdis";
 
-/// Adds a machine, or the role and settings to an entry that other tools have made already.
-pub fn add(path: &Path, name: &str, ssh: &str, settings: &[(&str, Value)]) -> Result<()> {
+/// Adds a machine (without `ssh`, this one), or the role and settings to an entry that other tools have made already.
+pub fn add(path: &Path, name: &str, ssh: Option<&str>, settings: &[(&str, Value)]) -> Result<()> {
     let before = match std::fs::read_to_string(path) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -63,13 +63,20 @@ fn find<'a>(hosts: &'a mut ArrayOfTables, name: &str) -> Option<&'a mut Table> {
         .find(|host| host.get("name").and_then(Item::as_str) == Some(name))
 }
 
-fn with_host(text: &str, name: &str, ssh: &str, settings: &[(&str, Value)]) -> Result<String> {
+fn with_host(
+    text: &str,
+    name: &str,
+    ssh: Option<&str>,
+    settings: &[(&str, Value)],
+) -> Result<String> {
     let mut doc: DocumentMut = text.parse()?;
     let list = hosts(&mut doc)?;
     if find(list, name).is_none() {
         let mut host = Table::new();
         host.insert("name", value(name));
-        host.insert("ssh", value(ssh));
+        if let Some(ssh) = ssh {
+            host.insert("ssh", value(ssh));
+        }
         list.push(host);
     }
     let host = find(list, name).expect("just added");
@@ -167,7 +174,7 @@ fast = true
 
         // Back in, on the entry that is there; and a new machine at the end.
         let settings = [("slots", Value::from(2)), ("scratch", "/fast".into())];
-        let added = with_host(&removed, "north", "other", &settings).unwrap();
+        let added = with_host(&removed, "north", Some("other"), &settings).unwrap();
         let hosts = Hosts::parse(&added, "test").unwrap();
         let north = hosts.get("north").unwrap();
         assert_eq!(north.ssh.as_deref(), Some("me@north"));
@@ -177,7 +184,7 @@ fast = true
         assert!(
             added.contains("# The big one, in the cellar.") && added.contains("# not north.lan")
         );
-        let added = with_host(&added, "south", "south.lan", &settings).unwrap();
+        let added = with_host(&added, "south", Some("south.lan"), &settings).unwrap();
         assert!(added.starts_with("# My machines.\n[[host]]\nname = \"here\""));
         let hosts = Hosts::parse(&added, "test").unwrap();
         assert_eq!(hosts.len(), 3);
@@ -186,7 +193,7 @@ fast = true
             Some("south.lan")
         );
         // A file that does not exist yet.
-        let new = with_host("", "south", "south.lan", &settings).unwrap();
+        let new = with_host("", "south", Some("south.lan"), &settings).unwrap();
         assert_eq!(Hosts::parse(&new, "test").unwrap().len(), 1);
     }
 

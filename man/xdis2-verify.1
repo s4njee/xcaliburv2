@@ -1,0 +1,41 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS2-VERIFY 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis2\-verify \- Check that published files are still there and unchanged
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis2 verify\fR [\fB\-\-config\fR] [\fB\-\-decode\fR] [\fB\-\-db\fR] [\fB\-\-json\fR] [\fB\-\-socket\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fITITLE|JOB\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Check that published files are still there and unchanged
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
+.TP
+\fB\-\-decode\fR
+Also play each file through, on this machine and every worker
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]
+.TP
+\fB\-\-json\fR
+One JSON object per file, also for the files that are fine
+.TP
+\fB\-\-socket\fR \fI<PATH>\fR
+Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fITITLE|JOB\fR]
+Titles or job numbers [default: everything that was published]
+.SH "SEE ALSO"
+.BR xdis2 (1)

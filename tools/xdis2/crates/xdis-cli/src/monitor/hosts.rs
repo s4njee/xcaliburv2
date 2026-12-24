@@ -18,13 +18,15 @@ const MIN_FREE_STEP: u64 = 512;
 pub(super) enum Setting {
     Slots,
     Cores,
+    Cpu,
     Yield,
     MinFree,
 }
 
-const SETTINGS: [Setting; 4] = [
+const SETTINGS: [Setting; 5] = [
     Setting::Slots,
     Setting::Cores,
+    Setting::Cpu,
     Setting::Yield,
     Setting::MinFree,
 ];
@@ -34,8 +36,17 @@ impl Setting {
         match self {
             Self::Slots => "slots",
             Self::Cores => "cores",
+            Self::Cpu => "cpu",
             Self::Yield => "yield",
             Self::MinFree => "min-free",
+        }
+    }
+
+    /// Its name in the ledger.
+    fn rule(self) -> &'static str {
+        match self {
+            Self::MinFree => "min_free_mib",
+            other => other.key(),
         }
     }
 
@@ -44,6 +55,7 @@ impl Setting {
         match self {
             Self::Slots => host.slots.to_string(),
             Self::Cores => host.cores.clone(),
+            Self::Cpu => format!("{}%", host.cpu.unwrap_or(100)),
             Self::Yield => on(host.yields),
             Self::MinFree => format!("{}M", host.min_free_mib),
         }
@@ -53,6 +65,7 @@ impl Setting {
         match self {
             Self::Slots => host.normal_slots.map(|n| n.to_string()),
             Self::Cores => host.normal_cores.clone(),
+            Self::Cpu => host.normal_cpu.map(|n| format!("{n}%")),
             Self::Yield => host.normal_yield.map(on),
             Self::MinFree => host.normal_min_free_mib.map(|mib| format!("{mib}M")),
         }
@@ -78,6 +91,15 @@ impl Setting {
                     }
                     .to_string(),
                 )
+            }
+            Self::Cpu => {
+                let now: u8 = value.strip_suffix('%')?.parse().ok()?;
+                let next = if up {
+                    (now / 10 + 1) * 10
+                } else {
+                    (now.saturating_sub(1) / 10 * 10).max(10)
+                };
+                Some(format!("{}%", next.min(100)))
             }
             Self::Yield => Some(on(value != "on")),
             Self::MinFree => {
@@ -292,6 +314,8 @@ impl HostControls {
             let mut note = |text: String| line.push_str(&format!("   {text}"));
             if let Some(normal) = setting.normal(host) {
                 note(format!("normally {}", setting.show(&normal)));
+            } else if let Some(rule) = host.rules.get(setting.rule()) {
+                note(format!("by {rule}"));
             }
             match setting {
                 Setting::Slots if host.running != host.slots => {
@@ -308,6 +332,11 @@ impl HostControls {
                 Setting::Cores => {
                     if let Some(stats) = &host.stats.host {
                         note(format!("{} of {} in use", stats.cores, stats.cores_total));
+                    }
+                }
+                Setting::Cpu => {
+                    if let Some(share) = host.share.as_ref().filter(|_| host.cpu.is_some()) {
+                        note(format!("by {}", share.by));
                     }
                 }
                 Setting::MinFree => {
@@ -391,7 +420,7 @@ mod tests {
             "{lines:?}"
         );
         assert_eq!(
-            line(controls.arrow(&model, 2, 0)),
+            line(controls.arrow(&model, 3, 0)),
             "fleet --source=monitor set north cores=6"
         );
         controls.arrow(&model, 0, 1);

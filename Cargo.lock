@@ -14689,6 +14689,7 @@ dependencies = [
 name = "xdis-agent"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "nix 0.32.0",
  "rustix 1.1.6",
  "serde",
@@ -14759,7 +14760,9 @@ dependencies = [
  "serde_json",
  "signal-hook 0.4.6",
  "tempfile",
+ "toml 1.2.3+spec-1.1.0",
  "toml_edit 0.25.21+spec-1.1.0",
+ "x-config",
  "x-hosts",
  "x-term",
  "x-time",
@@ -14771,6 +14774,7 @@ dependencies = [
  "xdis-wire",
  "xq",
  "xs-engine",
+ "xx-ops",
 ]
 
 [[package]]

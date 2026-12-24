@@ -227,19 +227,20 @@ fn next(server: &mut Server) -> xs_wire::Frame {
 #[test]
 fn the_rust_server_refuses_a_malformed_output_configuration_before_creating_the_destination() {
     let root = temp_root("malformed-output");
-    let mut server = open_server(feature::CORE | feature::DIR_OUTPUT, &root);
-    assert_eq!(next(&mut server).kind, frame_type::HELLO);
+    // Each to a server of its own, which ends at the first message it refuses.
     for payload in [vec![0u8; 2], vec![0u8; 5], vec![0, 0, 2, 0]] {
+        let mut server = open_server(feature::CORE | feature::DIR_OUTPUT, &root);
+        assert_eq!(next(&mut server).kind, frame_type::HELLO);
         write_frame(&mut server.input, frame_type::OUTPUT_CONFIG, &payload).unwrap();
+        let frame = next(&mut server);
+        assert_eq!(frame.kind, frame_type::MSG, "{payload:?}");
+        let message = Message::decode(&frame.payload).unwrap();
+        assert_eq!(message.kind, msg_kind::FATAL);
+        assert_eq!(message.code, 2);
+        assert!(message.text.contains("output configuration"), "{payload:?}: {}", message.text);
+        assert_eq!(server.child.wait().unwrap().code(), Some(2));
+        assert!(!root.join("target").exists());
     }
-    let frame = next(&mut server);
-    assert_eq!(frame.kind, frame_type::MSG);
-    let message = Message::decode(&frame.payload).unwrap();
-    assert_eq!(message.kind, msg_kind::FATAL);
-    assert_eq!(message.code, 2);
-    assert!(message.text.contains("output configuration"), "{}", message.text);
-    assert_eq!(server.child.wait().unwrap().code(), Some(2));
-    assert!(!root.join("target").exists());
     let _ = fs::remove_dir_all(root);
 }
 

@@ -202,7 +202,7 @@ pub fn rules_match(job: &Job, rules: &[String]) -> bool {
             "succeeded" => job.state == State::Succeeded,
             "killed" => job.state == State::Killed,
             "finished" => job.state.finished(),
-            "host-offline" | "queue-finished" => false,
+            "host-offline" | "queue-finished" | "attention" => false,
             longer => match longer.strip_prefix("longer:").map(x_time::parse_duration) {
                 Some(Ok(limit)) => match (job.started_ms, job.finished_ms) {
                     (Some(s), Some(f)) => (f - s).max(0) as u128 >= limit.as_millis(),
