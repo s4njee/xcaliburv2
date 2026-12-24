@@ -892,6 +892,13 @@ not the controls of part 1. G27.1 comes first and decides the rest: if the check
 From part 2, ~~**G23.1** and **G22.1**~~ (done 2026-12-23) protect finished work. **G19.1** and
 **G20.1** replace things that are done by hand now. **G18** comes before anyone else is invited.
 
+Open on 2026-12-23, and what each waits for:
+
+- **G21.4** (DVDs), **G21.6** (Dolby Vision and HDR10+; cuts at scene changes) and **G27.4** (pieces with QTGMC): real
+  films, VapourSynth and `dovi_tool` to check the result frame by frame.
+- **G26.1** (window) and **G26.3** (panel icon): left for later. The terminal monitor does the same.
+- **G18.1**, **G18.3**, **G18.4** and **G26.2**: a container and licences, the releases, and the owner's yes.
+
 ## Not planned
 
 - **Other codecs, and encoders on graphics cards.** One encoder keeps every chunk alike.
