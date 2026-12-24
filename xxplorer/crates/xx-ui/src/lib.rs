@@ -1,6 +1,7 @@
 //! xxplorer's GPUI views. Only this crate and the binary depend on GPUI/mkit (plan §4.1).
 
 mod about;
+mod app_window;
 pub mod assets;
 mod convert;
 pub use about::{COMMIT, VERSION};
@@ -16,7 +17,7 @@ mod folder_looks;
 pub mod gallery;
 pub mod hidden;
 pub mod image_lru;
-mod imager;
+pub mod imager;
 pub mod keymap;
 mod keymap_editor;
 pub mod mac_frame;
@@ -223,6 +224,22 @@ pub fn init_session(cx: &mut App) {
 
 /// Process-wide setup: fonts, key bindings, theme, desktop data. Call once inside
 /// `Application::run`.
+/// Whether another process may own what only one can: the download list, the saved session and
+/// the conversion queue.
+static BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn beside_xxplorer() -> bool {
+    BESIDE.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var_os("XXPLORER_MULTI_INSTANCE").is_some()
+}
+
+/// [`init`] for the apps that ship with xxplorer (`xxdu`, `xximg`), which leave to it what only
+/// one process can own, whichever started first.
+pub fn init_companion(cx: &mut App) {
+    BESIDE.store(true, std::sync::atomic::Ordering::Relaxed);
+    init(cx);
+}
+
 pub fn init(cx: &mut App) {
     assets::load_fonts(cx);
     // The built-in bindings with keymap.toml's preset and changes (plan §4.5).
