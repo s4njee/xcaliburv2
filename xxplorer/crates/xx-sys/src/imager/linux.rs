@@ -128,6 +128,36 @@ impl UDisks {
         snapshot: &Snapshot,
         target: &Target,
     ) -> Result<BlockDisk, String> {
+        self.open_for(snapshot, target, "rw")
+    }
+
+    /// The same for reading only: nothing on the drive can be changed through what this gives.
+    pub fn open_for_reading(
+        &self,
+        snapshot: &Snapshot,
+        target: &Target,
+    ) -> Result<BlockDisk, String> {
+        self.open_for(snapshot, target, "r")
+    }
+
+    /// Mount again what was mounted on `target` in `snapshot`, but for encrypted volumes.
+    pub fn mount_again(&self, snapshot: &Snapshot, target: &Target) {
+        for block in on_disk(snapshot, target) {
+            if !block.mount_points.is_empty()
+                && block.crypto_backing.is_none()
+                && let Err(e) = self.mount_quietly(&block.object)
+            {
+                tracing::info!("{} isn't mounted again: {e}", block.device.display());
+            }
+        }
+    }
+
+    fn open_for(
+        &self,
+        snapshot: &Snapshot,
+        target: &Target,
+        mode: &str,
+    ) -> Result<BlockDisk, String> {
         let blocks = on_disk(snapshot, target);
         for block in &blocks {
             // Each mount takes its own call.
@@ -142,12 +172,12 @@ impl UDisks {
             }
         }
         let object = target.block.object.as_str();
-        let (fd, direct) = match self.open_device(object, OFlags::EXCL | OFlags::DIRECT) {
+        let (fd, direct) = match self.open_device(object, mode, OFlags::EXCL | OFlags::DIRECT) {
             Ok(fd) => (fd, true),
             Err(e) if not_authorized(&e) => return Err(refused(&e)),
             // Not every drive takes O_DIRECT.
             Err(_) => (
-                self.open_device(object, OFlags::EXCL)
+                self.open_device(object, mode, OFlags::EXCL)
                     .map_err(|e| refused(&e))?,
                 false,
             ),
@@ -191,7 +221,7 @@ impl UDisks {
         }
     }
 
-    fn open_device(&self, block: &str, flags: OFlags) -> zbus::Result<OwnedFd> {
+    fn open_device(&self, block: &str, mode: &str, flags: OFlags) -> zbus::Result<OwnedFd> {
         let mut options = no_options();
         options.insert("flags", Value::I32(flags.bits() as i32));
         let reply = self.conn.call_method(
@@ -199,7 +229,7 @@ impl UDisks {
             block,
             Some(BLOCK),
             "OpenDevice",
-            &("rw", options),
+            &(mode, options),
         )?;
         let fd: zbus::zvariant::OwnedFd = reply.body().deserialize()?;
         Ok(fd.into())

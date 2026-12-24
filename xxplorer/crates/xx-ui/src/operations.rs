@@ -484,6 +484,27 @@ pub(crate) fn enqueue_flash(request: FlashRequest, cx: &mut App) -> Option<(usiz
     }))
 }
 
+/// Save a drive as an image, as a job with its own card (IMG-I5). The drive counts as its
+/// source, so nothing is written to it or erased meanwhile.
+pub(crate) fn enqueue_save_drive(request: crate::imager::save::SaveRequest, cx: &mut App) {
+    if let Some(ui) = view(cx) {
+        ui.update(cx, |ui, cx| {
+            let control = JobControl::default();
+            let id = ui.insert(Card {
+                operation: CardOperation::SaveDrive,
+                destination: request.output.clone(),
+                sources: vec![request.drive.block.device.clone()],
+                journal: None,
+                cleanup: After::default(),
+                merged: 0,
+                dialog: false,
+                state: running(control.clone()),
+            });
+            ui.spawn(id, Work::SaveDrive(Box::new(request)), control, cx);
+        });
+    }
+}
+
 pub(crate) fn templates(cx: &App) -> Vec<PathBuf> {
     view(cx).map_or_else(Vec::new, |ui| ui.read(cx).templates.clone())
 }
@@ -562,6 +583,8 @@ pub(crate) enum CardOperation {
     DiskImage,
     /// An image written to a drive (IMG-I3).
     Flash,
+    /// A drive saved as an image (IMG-I5).
+    SaveDrive,
     /// Items moved to the Trash, or deleted for good (DU-JOBS).
     Remove {
         trash: bool,
@@ -749,6 +772,7 @@ enum Work {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     DiskImage(Box<xx_sys::images::Create>),
     Flash(Box<FlashRequest>),
+    SaveDrive(Box<crate::imager::save::SaveRequest>),
     /// And where to send what it did.
     Remove(Box<RemoveRequest>, async_channel::Sender<xx_ops::Removed>),
     Attributes {
@@ -1083,6 +1107,7 @@ impl Operations {
             | CardOperation::Cloud(_)
             | CardOperation::DiskImage
             | CardOperation::Remove { .. }
+            | CardOperation::SaveDrive
             | CardOperation::Flash => return,
             CardOperation::Attributes => Work::ExistingAttributes {
                 journal,
@@ -1929,7 +1954,9 @@ impl Operations {
                     Ok(Some(_))
                         if matches!(
                             card.operation,
-                            CardOperation::Flash | CardOperation::Remove { .. }
+                            CardOperation::Flash
+                                | CardOperation::SaveDrive
+                                | CardOperation::Remove { .. }
                         ) =>
                     {
                         State::Complete(last)
@@ -1968,6 +1995,7 @@ impl Operations {
                                     | CardOperation::Cloud(_)
                                     | CardOperation::DiskImage
                                     | CardOperation::Remove { .. }
+                                    | CardOperation::SaveDrive
                                     | CardOperation::Flash => unreachable!(),
                                 },
                                 if count == 1 { "item" } else { "items" },
@@ -2322,6 +2350,7 @@ impl CardOperation {
             Self::Rename => "Renaming",
             Self::DiskImage => "Making disk image",
             Self::Flash => "Writing to a drive",
+            Self::SaveDrive => "Saving a drive",
             Self::Remove { trash: true } => "Moving to the Trash",
             Self::Remove { trash: false } => "Deleting",
         }
@@ -2529,6 +2558,17 @@ fn run(
         Work::Remove(request, done) => return remove::run(*request, done, root, control, tx),
         Work::Flash(request) => {
             return crate::imager::run(*request, control, |text, fraction| {
+                let _ = tx.try_send(Message::Status(text, fraction));
+            })
+            .map(|()| {
+                Some(JobOutcome {
+                    completed: 1,
+                    ..JobOutcome::default()
+                })
+            });
+        }
+        Work::SaveDrive(request) => {
+            return crate::imager::save::run(*request, control, |text, fraction| {
                 let _ = tx.try_send(Message::Status(text, fraction));
             })
             .map(|()| {

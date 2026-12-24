@@ -68,8 +68,8 @@ Decisions go in `plan.md` §11, and spike results in `spikes/<name>/RESULTS.md`.
     (partition, format, copy files) is a later milestone, if ever.
   - **Writing to internal disks.** Never offered, not even behind a setting (§4.1).
   - **Several sticks at once.** One target per write in v1; the engine allows more later.
-  - **Reading a drive back into an image** ("Create image from drive"). Planned for after v1
-    (§13, I5+); the engine is shaped for it.
+  - **Reading a drive back into an image** ("Create image from drive"). Built after v1
+    (§13, I5).
   - **Ventoy-style multi-ISO sticks**, persistence partitions, partitioning or formatting.
     Formatting a stick back to a plain FAT32/exFAT drive is Format… (built 2026-12-03, plan §11).
 
@@ -487,8 +487,15 @@ Left: "Open with" on a Linux desktop.
 
 ### I5 — Later
 
-Create image from drive; GPG-signed sums; several targets at once; formatting a stick back to
-FAT32/exFAT; a Windows installer path, only if a safe design exists.
+GPG-signed sums; several targets at once; a Windows installer path, only if a safe design exists.
+Formatting a stick back shipped as Format….
+
+**Create Image…** (built 2026-12-24) is in a removable drive's menu, for the drives an image may be
+written to (§4.1). It asks where, then saves the whole drive as a job. The drive is unmounted, opened
+for reading only, and mounted again at the end. The image can't go on the drive itself, needs the
+drive's full size free, and never replaces a file. It gets its name only when it is whole. Empty
+stretches become holes, so the image takes about as much space as was ever used. The drive isn't read
+a second time to compare.
 
 ## 14. Open questions
 

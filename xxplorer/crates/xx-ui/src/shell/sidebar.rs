@@ -1181,6 +1181,10 @@ impl Shell {
                     bottom.push(
                         MenuItem::new("sb-flash", "Flash Image…").icon("icons/usb-stick.svg"),
                     );
+                    bottom.push(
+                        MenuItem::new("sb-save-image", "Create Image…")
+                            .icon("icons/disk-image.svg"),
+                    );
                 }
                 // The Mac gives a hidden drive's name to the next one that is plugged in.
                 if cfg!(target_os = "linux")
@@ -1483,6 +1487,7 @@ impl Shell {
                 self.prompt_rename_drive(&volume, window, cx)
             }
             ("sb-flash", SidebarItem::Volume(volume)) => self.flash_volume(&volume, None, cx),
+            ("sb-save-image", SidebarItem::Volume(volume)) => self.save_drive(&volume, window, cx),
             ("sb-format", SidebarItem::Volume(volume)) => {
                 self.prompt_format(volume.block, window, cx)
             }
