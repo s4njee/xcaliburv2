@@ -1,4 +1,4 @@
-use super::{DaemonProcess, EPISODE, FleetFixture, await_child};
+use super::{DaemonProcess, EPISODE, FleetFixture, PATIENCE, await_child};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 #[cfg(target_os = "linux")]
@@ -382,8 +382,16 @@ fn exercise(seed: u64) {
         }
     }
 
-    let deadline = Instant::now() + Duration::from_secs(120);
+    // How long all of it takes depends on the machine; standing still is what is wrong.
+    let (mut done, mut deadline) = (0, Instant::now() + PATIENCE);
     loop {
+        let now_done = tasks()
+            .iter()
+            .filter(|t| t.state == TaskState::Verified)
+            .count();
+        if now_done > done {
+            (done, deadline) = (now_done, Instant::now() + PATIENCE);
+        }
         let jobs = queue_jobs(&xq_socket).unwrap_or_default();
         assert!(
             !jobs

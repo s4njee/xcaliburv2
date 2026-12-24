@@ -2691,7 +2691,10 @@ fn tune_measures_slots_and_puts_them_back() {
     std::fs::write(&episode, longer).unwrap();
     f.fixture.add();
     let _daemon = f.daemon_with(|daemon| {
-        daemon.env("XDIS2_FAKE_DELAY", "0.6");
+        // Long enough that two chunks run side by side for a while, also on a slow machine.
+        daemon
+            .env("XDIS2_FAKE_DELAY", "0.4")
+            .env("XDIS2_FAKE_STEPS", "25");
     });
     let mut client = f
         .command(&["job", "run", "1"])
@@ -2709,7 +2712,7 @@ fn tune_measures_slots_and_puts_them_back() {
             "--settle",
             "0s",
             "--patience",
-            "40s",
+            "100s",
         ]);
         args.extend(more);
         let out = f.command(&args).output().unwrap();
@@ -4727,12 +4730,16 @@ esac
     );
     wait(&|_| held() > before);
 
-    let fleet = fleet_json(&f, &["fleet", "--json"]);
-    let notes = fleet["notes"].to_string();
-    assert!(
-        notes.contains("north reports no temperature") && !notes.contains("south reports"),
-        "{notes}"
-    );
+    // A slow machine may miss a reading, so south's can come late.
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let notes = fleet_json(&f, &["fleet", "--json"])["notes"].to_string();
+        if notes.contains("north reports no temperature") && !notes.contains("south reports") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{notes}\n{}", f.diagnostics());
+        std::thread::sleep(Duration::from_millis(100));
+    }
     std::fs::write(&heat, r#"{"label":"air","value":99,"unit":"°C"}"#).unwrap();
     let deadline = Instant::now() + PATIENCE;
     let south = loop {

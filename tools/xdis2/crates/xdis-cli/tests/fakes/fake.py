@@ -11,6 +11,7 @@ Test knobs, from the environment:
   XDIS2_FAKE_LOG    append one line per encode, audio, OCR and mux run
   XDIS2_FAKE_FAIL   an encode whose output path contains this fails, with "broken frame"
   XDIS2_FAKE_DELAY  seconds to sleep per progress block of an encode
+  XDIS2_FAKE_STEPS  progress blocks of an encode, 3 without it
   XDIS2_FAKE_HOLD   an encode waits after its first progress block until this file exists
   XDIS2_FAKE_HOLD_ONLY  and only if its output path contains this
   XDIS2_FAKE_NO_READER  languages without a model to read them
@@ -72,7 +73,7 @@ def doubled(rate):
 
 def progress(frames, total_size, rate, delay=0.0):
     n, d = (int(x) for x in rate.split("/"))
-    step = max(1, frames // 3)
+    step = max(1, frames // int(os.environ.get("XDIS2_FAKE_STEPS", "3")))
     done = 0
     while True:
         done = min(frames, done + step)
