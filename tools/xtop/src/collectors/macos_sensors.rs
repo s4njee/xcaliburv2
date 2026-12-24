@@ -241,7 +241,25 @@ impl Hid {
     }
 }
 thread_local! {static HID:OnceCell<Option<Hid>>=const{OnceCell::new()};static SMC:OnceCell<Option<Smc>>=const{OnceCell::new()};}
+/// How long a temperature is good for. Apple Silicon has dozens of sensors, and asking them all
+/// takes tens of milliseconds, more than the rest of a sample.
+const FRESH: std::time::Duration = std::time::Duration::from_secs(3);
+
 pub(super) fn temperature() -> Option<f64> {
+    type Reading = (std::time::Duration, Option<f64>);
+    thread_local! {static LAST: std::cell::Cell<Option<Reading>> = const { std::cell::Cell::new(None) };}
+    let now = continuous_time()?;
+    if let Some((at, value)) = LAST.get()
+        && now.saturating_sub(at) < FRESH
+    {
+        return value;
+    }
+    let value = read_temperature();
+    LAST.set(Some((now, value)));
+    value
+}
+
+fn read_temperature() -> Option<f64> {
     if let Some(value) = HID.with(|cell| {
         cell.get_or_init(Hid::new)
             .as_ref()

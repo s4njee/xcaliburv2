@@ -115,8 +115,8 @@ fn process_units_sorts_and_click_targets_are_consistent() {
 fn layout_masks_and_graph_choices_fit_every_breakpoint() {
     for mask in 0..32 {
         let mut app = fixture();
-        for i in 0..5 {
-            app.config.view.boxes[i] = (mask & (1 << i)) != 0;
+        for (i, shown) in app.config.view.boxes.iter_mut().enumerate() {
+            *shown = (mask & (1 << i)) != 0;
         }
         app.config.view.cores = true;
         app.config.view.all_gpus = true;

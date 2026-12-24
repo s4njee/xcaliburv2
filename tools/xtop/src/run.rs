@@ -65,14 +65,19 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run(config: Config) -> io::Result<()> {
+    let fixture = config.fixture.then(Snapshot::fixture);
+    show(config, fixture)
+}
+
+/// The screen with this snapshot, which stays as it is, or without one this machine's.
+pub fn show(config: Config, fixture: Option<Snapshot>) -> io::Result<()> {
     let signals = Signals::register()?;
     let mut session = Session::enter(config.mouse)?;
-    let fixture = config.fixture;
-    let mut app = if fixture {
-        App::fixture(config)
-    } else {
-        App::new(config)
-    };
+    let still = fixture.is_some();
+    let mut app = App::new(config);
+    if let Some(snapshot) = fixture {
+        app.show_fixture(snapshot);
+    }
     let mut input = Input::new();
     let result = watch(
         &mut session,
@@ -80,7 +85,7 @@ fn run(config: Config) -> io::Result<()> {
         &mut input,
         &signals,
         |config, wake| {
-            if fixture {
+            if still {
                 Ok(Readings::Fixture)
             } else {
                 Sampler::start_notifying(config.clone(), wake).map(Readings::Live)

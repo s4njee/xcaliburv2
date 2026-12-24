@@ -237,9 +237,13 @@ impl App {
 
     pub fn fixture(config: Config) -> Self {
         let mut app = Self::new(config);
-        app.current_uid = Some(501); // deterministic sample-user scope on every host
-        app.update_snapshot(Snapshot::fixture());
+        app.show_fixture(Snapshot::fixture());
         app
+    }
+
+    pub(crate) fn show_fixture(&mut self, snapshot: Snapshot) {
+        self.current_uid = Some(501); // deterministic sample-user scope on every host
+        self.update_snapshot(snapshot);
     }
 
     pub fn update_snapshot(&mut self, mut snapshot: Snapshot) {

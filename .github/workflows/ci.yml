@@ -328,6 +328,9 @@ jobs:
       - name: Smoke test
         if: matrix.run
         run: cargo run --locked ${{ matrix.run }} -- --version
+      - name: What xtop can read here, as the release builds it
+        if: matrix.project == 'tools/xtop'
+        run: cargo run --locked --release -p xtop -- --diagnose
       - name: Limits and accounting with cgroups
         if: matrix.project == 'tools/xq'
         # QC-3 needs a systemd of the user's own, which a runner has once the user lingers.
@@ -477,6 +480,32 @@ jobs:
       - run: cargo test --locked -p xq
       - name: Start the daemon through launchd
         run: cargo test --locked -p xq --test queue launchd -- --ignored
+
+  # xtop on Apple silicon: it reads another system there, and its terminal tests need real ones.
+  xtop-macos:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'tools/xtop')
+    name: xtop (macOS)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install && rustup target add x86_64-apple-darwin && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xtop-macos
+      - name: Clippy
+        run: cargo clippy --locked -p xtop --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked -p xtop --no-fail-fast
+      - name: The download, installed and started
+        run: |
+          tools/xtop/scripts/package.sh macos-universal "$RUNNER_TEMP/out"
+          python3 tools/xtop/scripts/try-package.py "$RUNNER_TEMP/out/xtop-macos-universal.tar.gz"
+      - name: What it can read here
+        run: |
+          sw_vers
+          target/aarch64-apple-darwin/release/xtop --diagnose
 
   # xxplorer on Apple silicon (MAC-T1): the matrix above builds only what Linux compiles.
   xxplorer-macos:

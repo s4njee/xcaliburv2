@@ -4,6 +4,22 @@ A compact terminal resource monitor for macOS and Linux, written in Rust with ra
 
 **M1–M3 and most Tier 2 core features are implemented.** The app opens with live CPU, available GPU, process, memory/swap, physical disk and network data on both platforms. Process workflows include pause, All/My scopes, a collapsible tree, identity-pinned detail, settings, and confirmed Quit/Force Quit for owned processes. Use `--fixture` for deterministic sample data and action previews.
 
+## Install
+
+Each [release](https://github.com/s4njee/xcaliburv2/releases) has an `xtop` file for Linux (Intel/AMD and ARM) and for macOS (Apple silicon and Intel in one). Linux needs glibc 2.28 or newer (Debian 10, RHEL 8, Ubuntu 18.10); the macOS program is built for macOS 11 or newer. There is nothing else to install, and xtop runs as an ordinary user.
+
+```sh
+tar -xzf xtop-linux-x86_64.tar.gz
+install -Dm755 xtop-linux-x86_64/xtop ~/.local/bin/xtop    # on macOS: mkdir -p ~/.local/bin, then install -m755
+xtop --version
+```
+
+macOS blocks a program that a browser downloaded, because these files aren't notarized: clear that with `xattr -d com.apple.quarantine ~/.local/bin/xtop`. The archive also holds the man page `xtop.1` and completions for bash, fish and zsh.
+
+To upgrade, install the new file over the old one. Your settings are in `~/.config/xcalibur/xtop.yaml` (or the older `~/.config/xtop/config.yaml`) and stay as they are. For `--host`, upgrade the other machine too.
+
+If a reading is missing, `xtop --diagnose` says what xtop can read on this machine, why it can't read the rest, and what a sample costs. It names no processes, users or addresses, so its output can go in a bug report.
+
 ## Run
 
 With the workspace's Rust toolchain installed, run from this directory in an interactive terminal:
@@ -59,6 +75,7 @@ A machine paired with xsh that has no xtop still gets a panel, without processes
 
 | Key | Action |
 | --- | --- |
+| `Ctrl+Z` | Stop xtop and return to the shell; `fg` brings it back |
 | `q` / `Ctrl+C` | Quit; `Ctrl+C` also works in search and overlays |
 | `?` | Help |
 | Arrows / `j` / `k` | Select a process |
@@ -217,9 +234,32 @@ Unix PTY tests exercise startup, resize, quit, Ctrl+C, SIGTERM, error cleanup, a
 
 M3 tests cover pause/resume, UID scopes, exact PID search, tree ordering/collapse/cycles, pinned detail after PID reuse, confirmation, settings, YAML persistence and interval changes without restarting the sampler. Live PTY checks save and reload preferences and confirm Quit on a disposable child. Native action tests signal only their own children and verify rejection of changed identities, ownership, protected PIDs, and mismatched kernel PID versions. Workflow snapshots cover tree, detail, settings, pause, and confirmation.
 
-Build, live collection, and PTY checks ran on Apple Silicon, macOS 26.6.2, with Rust 1.97.1. The executable links with a macOS 11.0 deployment floor; runtime compatibility with older macOS releases has not been verified. Rust 1.88 is the declared dependency-compatible minimum, rather than a separately tested toolchain in this environment.
+### Where it has been run
 
-Terminal.app automation is unavailable in this environment. The actual ratatui cell buffers were visually reviewed, but emulator-specific font/Unicode rendering, tmux and suspend/resume remain later compatibility checks. Intel macOS collection and PTY behavior were verified over SSH on November 9, 2026.
+December 2026, with the pinned Rust 1.100.1, which is also the declared minimum:
+
+| System | What ran |
+| --- | --- |
+| Apple silicon, macOS 26.6 | All tests, clippy, the release program, the packed download with new and existing settings |
+| Linux on ARM (Debian 13 in a container) | All tests, clippy, the release program, the packed download with new and existing settings, tmux and ssh |
+| Linux on ARM and Intel/AMD (Debian 10 in a container, the latter emulated) | The packed download starts and samples |
+
+A container shows few processes and no GPU, temperature or battery, so those readings on Linux rest on the November checks below. The macOS program links with a deployment floor of 11.0; it has not been run on an older macOS.
+
+`scripts/smoke-terminals.sh` uses xtop in tmux, and in a shell over ssh if given one: start, `Ctrl+Z`, `fg`, help, resize and quit at 80 × 24 and 120 × 40, in full colour, in 256 colours with ASCII and no mouse, and without colour. It also closes the connection under a running xtop. A key pressed at the very moment of a resize can wait for the next key; that is crossterm's.
+
+### What it costs
+
+`scripts/bench.py` runs xtop and btop side by side at 120 × 40 with a sample every second, and measures how long a key takes to show with 5,000 made-up processes:
+
+| | xtop | btop |
+| --- | --- | --- |
+| Mac, 1,553 processes: CPU | 1.7% of one core | 2.7% |
+| Mac: memory | 28 MiB | 18 MiB |
+| Container, 5 processes: CPU | 0.9% of one core | 0.5% |
+| Container: memory | 7 MiB | 6 MiB |
+
+Key to redraw, p95: 25 to 45 ms on the Mac; 34 to 74 ms in the container, and 134 ms for switching the tree. Both ran on a Mac that was very busy with other work (a load of 245 on 10 cores), so a quiet machine should do better. On the Mac a sample's time goes to reading the processes, 12 ms at the median, and to the temperature sensors, which are read every three seconds because asking all of them takes 50 ms or more.
 
 The explicit macOS workload test allocates/touches 64 MiB, writes and syncs a disposable temporary file, transfers loopback traffic, and runs a short CPU loop. It passed with approximately 95% of one core, an RSS increase of about 65 MiB, and positive disk/network rates:
 

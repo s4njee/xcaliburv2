@@ -1656,6 +1656,7 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(block, target);
     let lines = [
         "q / Ctrl+C       quit xtop",
+        "Ctrl+Z           to the shell, and back with fg",
         "arrows / j k      select process",
         "pgup pgdn home end navigate list",
         "/                filter name, PID, owner",
