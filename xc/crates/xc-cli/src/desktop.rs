@@ -33,8 +33,10 @@ pub(crate) enum Action {
     /// What the menus run.
     #[command(hide = true)]
     Run {
+        /// What to do with the files.
         #[arg(value_enum)]
         chore: Chore,
+        /// Archives to extract, or files to compress.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
