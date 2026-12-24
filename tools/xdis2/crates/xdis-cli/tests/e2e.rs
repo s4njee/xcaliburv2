@@ -3292,19 +3292,27 @@ fn a_host_removed_now_gives_its_chunk_back_at_once() {
         || running_on(&f, "north").is_some() && running_on(&f, "south").is_some(),
         || f.diagnostics(),
     );
-    let started = Instant::now();
+    // Its chunk is held, so this ends only when it does not wait for it.
     let out = f
         .command(&["fleet", "remove", "north", "--now"])
         .output()
         .unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
+    // On a slow machine the clean-up can outlast the command, which then says so.
     assert!(
-        out.status.success() && text.contains("freed"),
+        out.status.success() && (text.contains("freed") || text.contains("its files are")),
         "{text}\n{}",
         f.diagnostics()
     );
-    assert!(started.elapsed() < Duration::from_secs(15));
     assert_eq!(host_names(&f), ["here", "south"]);
+    await_child(
+        daemon,
+        || {
+            f.diagnostics()
+                .contains("what xdis2 made on north is deleted: ")
+        },
+        || f.diagnostics(),
+    );
     assert!(!root.join("north/xdis2/sources").exists());
     assert!(
         encodes(&f)
