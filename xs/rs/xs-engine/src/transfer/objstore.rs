@@ -1064,7 +1064,7 @@ impl UpReader<'_, '_> {
                             && if opts.checksum {
                                 meta.sum == Some(entry.sum)
                             } else {
-                                !opts.ignore_times && (opts.size_only || same_secs(opts, meta.mtime, entry.attrs.mtime))
+                                opts.size_only || (!opts.ignore_times && same_secs(opts, meta.mtime, entry.attrs.mtime))
                             }
                     });
                     if same {

@@ -36,7 +36,7 @@ five minutes on [measuring it yourself](#measure-your-own-pair).
 | Compression, pushing | on while the link carries less than 256 MiB/s, at zstd level 1 to 3 | `-z`, `--no-auto-compress` |
 | Compression, pulling or local | off | `-z` |
 | Compression level with `-z` | 1 at 64 MiB/s and above, 3 between 8 and 64, 6 below 8, and lower whenever this machine cannot compress that fast | `--compress-level=N` |
-| Data that will not compress | sent as it is: rsync's suffix list, plus a sample of each block | `--skip-compress=LIST` |
+| Data that will not compress | sent as it is: rsync's suffix list and more formats, plus a sample of each block | `--skip-compress=LIST` |
 | Delta transfer | for a file over 1 MiB that the destination already has | `-W` turns it off |
 | ssh cipher | OpenSSH's own; AES-128-GCM from the second transfer on when both hosts have AES hardware | `-e 'ssh -c CIPHER'` |
 | Flushing to the device | left to the kernel; on a removable disk, as the data arrives | `--fsync` |

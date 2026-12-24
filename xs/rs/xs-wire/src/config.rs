@@ -7,7 +7,8 @@ use crate::frame::Frame;
 pub const MAX_FILES_DATA: usize = 65536;
 pub const MAX_FILTER_RULES: u64 = 10_000;
 pub const MAX_LINK_DEST: u64 = 20;
-/// The ACL style an xs of any platform speaks. Darwin ACLs are not carried yet (P2-6).
+/// The feature that carries ACLs on any platform. Between two Macs `extended::MAC_ACLS` has the
+/// records be a Mac's.
 pub const NATIVE_ACL: u64 = feature::ACL_POSIX;
 fn bad(why: &str) -> DecodeError {
     DecodeError::Invalid(why.into())
@@ -74,6 +75,7 @@ pub enum Config {
         block: Option<u64>,
         maps: Option<(Vec<u8>, Vec<u8>)>,
         run: Option<Vec<u8>>,
+        charset: Option<Vec<u8>>,
     },
 }
 
@@ -130,7 +132,7 @@ impl Config {
                 e.byte(*attrs as u8).byte(*unchanged as u8).byte(*mkpath as u8).byte(*delete_before as u8)
             }
             Self::DeleteGuard { share, unrelated } => e.var(share.map_or(0, |share| u64::from(share) + 1)).byte(*unrelated as u8),
-            Self::Extended { word, memory, age, block, maps, run } => {
+            Self::Extended { word, memory, age, block, maps, run, charset } => {
                 e.var(*word);
                 if let Some(memory) = memory {
                     e.var(*memory);
@@ -146,6 +148,9 @@ impl Config {
                 }
                 if let Some(run) = run {
                     e.str(run);
+                }
+                if let Some(charset) = charset {
+                    e.str(charset);
                 }
                 &mut e
             }
@@ -187,10 +192,12 @@ impl Config {
                 let block = if word & extended::BLOCK_SIZE != 0 { Some(d.var()?) } else { None };
                 let maps = if word & extended::ID_MAPS != 0 { Some((d.str()?.to_vec(), d.str()?.to_vec())) } else { None };
                 let run = if word & (extended::TRASH | extended::VERIFY) != 0 { Some(d.str()?.to_vec()) } else { None };
-                if !d.is_empty() || run.as_ref().is_some_and(|run| run.len() > 256) {
+                let charset = if word & extended::ICONV != 0 { Some(d.str()?.to_vec()) } else { None };
+                let bad_charset = |name: &Vec<u8>| name.is_empty() || name.len() > 256 || name.contains(&0);
+                if !d.is_empty() || charset.as_ref().is_some_and(bad_charset) || run.as_ref().is_some_and(|run| run.len() > 256) {
                     return Err(bad("malformed extended features"));
                 }
-                Self::Extended { word, memory, age, block, maps, run }
+                Self::Extended { word, memory, age, block, maps, run, charset }
             }
             frame_type::DELETE_GUARD_CONFIG => {
                 let mut d = Decoder::new(payload);
@@ -392,10 +399,22 @@ mod tests {
         case!(Config::Prune, 21, [1]);
         case!(Config::DeleteGuard { share: Some(1000), unrelated: false }, 73, [0xe9, 0x07, 0]);
         case!(Config::DeleteGuard { share: None, unrelated: true }, 73, [0, 1]);
-        case!(Config::Extended { word: 3, memory: None, age: None, block: None, maps: None, run: None }, 74, [3]);
-        case!(Config::Extended { word: 16, memory: Some(64), age: None, block: None, maps: None, run: None }, 74, [16, 64]);
+        case!(Config::Extended { word: 3, memory: None, age: None, block: None, maps: None, run: None, charset: None }, 74, [3]);
         case!(
-            Config::Extended { word: 1 << 11, memory: None, age: Some((-1, 2)), block: None, maps: None, run: None },
+            Config::Extended { word: 16, memory: Some(64), age: None, block: None, maps: None, run: None, charset: None },
+            74,
+            [16, 64]
+        );
+        case!(
+            Config::Extended {
+                word: 1 << 11,
+                memory: None,
+                age: Some((-1, 2)),
+                block: None,
+                maps: None,
+                run: None,
+                charset: None
+            },
             74,
             [128, 16, 1, 4]
         );
@@ -406,21 +425,44 @@ mod tests {
                 age: None,
                 block: None,
                 maps: Some((b"a:b".to_vec(), vec![])),
-                run: None
+                run: None,
+                charset: None
             },
             74,
             [128, 128, 1, 3, b'a', b':', b'b', 0]
         );
         case!(
-            Config::Extended { word: 1 << 12, memory: None, age: None, block: Some(4096), maps: None, run: None },
+            Config::Extended { word: 1 << 12, memory: None, age: None, block: Some(4096), maps: None, run: None, charset: None },
             74,
             [128, 32, 128, 32]
         );
         case!(
-            Config::Extended { word: 1 << 16, memory: None, age: None, block: None, maps: None, run: Some(b"1 a".to_vec()) },
+            Config::Extended {
+                word: 1 << 16,
+                memory: None,
+                age: None,
+                block: None,
+                maps: None,
+                run: Some(b"1 a".to_vec()),
+                charset: None
+            },
             74,
             [128, 128, 4, 3, b'1', b' ', b'a']
         );
+        case!(
+            Config::Extended {
+                word: extended::ICONV,
+                memory: None,
+                age: None,
+                block: None,
+                maps: None,
+                run: None,
+                charset: Some(b"l1".to_vec())
+            },
+            74,
+            [128, 128, 128, 16, 2, b'l', b'1']
+        );
+        assert!(Config::decode(74, &[128, 128, 128, 16, 0], feature::EXTENDED).is_err());
         assert!(Config::decode(74, &[128, 128, 4], feature::EXTENDED).is_err());
         assert!(Config::decode(74, &[16], feature::EXTENDED).is_err());
         assert!(Config::decode(74, &[3, 64], feature::EXTENDED).is_err());

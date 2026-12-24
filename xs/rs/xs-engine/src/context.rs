@@ -34,6 +34,10 @@ pub(crate) struct Context {
     /// `-h` level and `-q` (`output`).
     pub human: AtomicU8,
     pub quiet: AtomicBool,
+    /// The directories made in `--backup-dir`, what each mirrors, and that one's mode then.
+    pub backup_dirs: Mutex<Vec<(std::path::PathBuf, std::path::PathBuf, u32, i64)>>,
+    /// `--stderr=all` (`progress`).
+    pub all_to_stderr: AtomicBool,
     /// `--log-file` (`logfile`).
     pub log: Mutex<Option<File>>,
     /// `-v` count, for the journal's notes (`journal`).
@@ -77,6 +81,8 @@ impl Context {
             modes_unkept: AtomicBool::new(false),
             human: AtomicU8::new(0),
             quiet: AtomicBool::new(false),
+            backup_dirs: Mutex::new(Vec::new()),
+            all_to_stderr: AtomicBool::new(false),
             log: Mutex::new(None),
             verbose: AtomicI64::new(0),
             sparse: AtomicBool::new(false),

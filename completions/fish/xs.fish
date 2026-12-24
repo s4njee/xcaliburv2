@@ -7,6 +7,11 @@ complete -c xs -s B -l block-size -d 'compare changed files in blocks of SIZE, 1
 complete -c xs -l checksum-choice -d 'xxh128, xxh3 or auto, which all mean what xs uses' -r
 complete -c xs -l port -d 'the port of the remote ssh server' -r
 complete -c xs -l contimeout -d 'give up connecting over ssh after this long' -r
+complete -c xs -l stop-after -d 'stop the copy after so long, as Ctrl-C does (exit 30); the same command goes on from there' -r
+complete -c xs -l stop-at -d 'stop the copy at a time of day such as 23:30, or a date such as 2026-12-31T23:59' -r
+complete -c xs -l iconv -d 'convert file names between two charsets, such as utf-8,latin1' -r
+complete -c xs -l info -d 'choose what is said; `help` lists the names' -r
+complete -c xs -l stderr -d 'errors, or all to write everything to standard error' -r
 complete -c xs -l newer-than -d 'copy only files changed since WHEN: an age such as 7d, or a date' -r
 complete -c xs -l older-than -d 'copy only files last changed before WHEN' -r
 complete -c xs -l snapshot-dest -d 'after a copy without errors, take a snapshot of the ZFS dataset that received it, called NAME and the time' -r
@@ -53,6 +58,9 @@ complete -c xs -s y -l fuzzy -d 'compare a new file with one of a similar name i
 complete -c xs -l detect-renames -d 'do not send large files (over 1M) again that were only moved in the source'
 complete -c xs -s 4 -l ipv4 -d 'connect over IPv4 only (ssh)'
 complete -c xs -s 6 -l ipv6 -d 'connect over IPv6 only (ssh)'
+complete -c xs -l ignore-missing-args -d 'go on without a source that is not there, rather than fail'
+complete -c xs -l delete-missing-args -d 'as --ignore-missing-args, and delete it at the destination'
+complete -c xs -l no-implied-dirs -d 'with -R, leave the folders on the way to a source as they are at the destination'
 complete -c xs -l notify -d 'say on the desktop when the run has ended, or run COMMAND'
 complete -c xs -l allow-sleep -d 'let this computer sleep during a long copy'
 complete -c xs -l remote-sudo -d 'run the other end as root, where sudo needs no password for it'
