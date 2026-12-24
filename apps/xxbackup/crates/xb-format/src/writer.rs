@@ -134,6 +134,13 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
         self.add(Some(name), meta, data)
     }
 
+    /// Whether the part that is being written has a member of this name.
+    pub fn contains(&self, member: &Path) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|part| part.names.contains_key(member))
+    }
+
     /// The chosen content ID names a chunk in the decoded tar.
     pub fn append_chunk(&mut self, data: impl Read) -> io::Result<Record> {
         self.add(None, Metadata::default(), data)

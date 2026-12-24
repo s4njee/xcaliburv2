@@ -3,6 +3,7 @@
 use clap::{Args, Command, ValueEnum, ValueHint, arg, builder::OsStringValueParser, value_parser};
 use std::{ffi::OsString, path::PathBuf, time::Duration};
 use xb_core::check::Subset;
+use xb_core::prune::MaxUnused;
 use xb_core::retention::{Count, Within};
 use xb_core::snapshots::GroupBy;
 
@@ -255,8 +256,33 @@ pub struct Forget {
     /// Show what would be forgotten and why the others stay
     #[arg(long, short = 'n')]
     pub dry_run: bool,
+    /// Run prune afterwards
+    #[arg(long, conflicts_with = "dry_run")]
+    pub prune: bool,
+    #[command(flatten)]
+    pub pruning: Pruning,
     #[command(flatten)]
     pub select: Select,
+}
+
+#[derive(Args)]
+pub struct Prune {
+    /// Show what would be done
+    #[arg(long, short = 'n')]
+    pub dry_run: bool,
+    #[command(flatten)]
+    pub pruning: Pruning,
+}
+
+#[derive(Args)]
+pub struct Pruning {
+    /// Pack parts again when more than this share of all data is of no use (or unlimited).
+    /// Snapshots that used such a part get new IDs
+    #[arg(long, value_name = "P%", default_value = "10%")]
+    pub max_unused: MaxUnused,
+    /// Delete data this long after a prune found it to be of no use. 0s deletes at once
+    #[arg(long, value_name = "TIME", default_value = "24h", value_parser = duration)]
+    pub grace: Duration,
 }
 
 /// A snapshot stays if any of these wants it.
@@ -391,7 +417,6 @@ const STUBS: &[(&str, &str)] = &[
     ("dump", "Stream a file or directory from a snapshot"),
     ("mount", "Mount snapshots read-only with FUSE"),
     ("stats", "Show repository size and deduplication statistics"),
-    ("prune", "Remove unreferenced data and repack parts"),
     ("repair", "Rebuild an index or repair damaged snapshots"),
     ("copy", "Copy snapshots between repositories"),
     ("replicate", "Continuously replicate a repository"),
@@ -438,6 +463,9 @@ pub fn command() -> Command {
         )))
         .subcommand(Forget::augment_args(Command::new("forget").about(
             "Remove snapshots, by name or with rules for what to keep",
+        )))
+        .subcommand(Prune::augment_args(Command::new("prune").about(
+            "Free the space of data that no snapshot needs",
         )))
         .subcommand(Unlock::augment_args(Command::new("unlock").about(
             "Remove stale repository locks",

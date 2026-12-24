@@ -376,6 +376,31 @@ fn a_backup_goes_to_a_server_and_comes_back() {
     fs::remove_dir_all(place.path("cache")).unwrap();
     run(&["restore", "latest", "--target", "out", "--verify"], 0);
     assert_eq!(files(&place.below("out", "src")), files(&place.path("src")));
+    fs::write(place.path("src/large"), noise(20 << 20)).unwrap();
+    run(&["backup", "src"], 0);
+    let shown = run(
+        &[
+            "forget",
+            "-l",
+            "1",
+            "--prune",
+            "--grace",
+            "0s",
+            "--max-unused",
+            "0%",
+        ],
+        0,
+    );
+    assert!(shown.contains("Deleted 2 snapshots and "), "{shown}");
+    assert!(shown.contains("1 snapshot in "), "{shown}");
+    let shown = run(&["prune", "--grace", "0s"], 0);
+    assert!(shown.contains("Deleted 0 snapshots and 0 parts"), "{shown}");
+    run(&["check", "--read-data"], 0);
+    run(&["restore", "latest", "--target", "again"], 0);
+    assert_eq!(
+        files(&place.below("again", "src")),
+        files(&place.path("src"))
+    );
     run(&["unlock", "--remove-all"], 0);
 }
 
@@ -436,4 +461,40 @@ fn forget_follows_rules_and_names() {
     );
     assert_eq!(ids(), left[2..]);
     place.run(&["restore", "latest", "-t", "out", "-q"], 0);
+}
+
+#[test]
+fn prune_frees_the_space_of_forgotten_snapshots() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    let only = place.path("src/only-once");
+    fs::write(&only, noise(40 << 20)).unwrap();
+    place.run(&["backup", "src", "-q"], 0);
+    fs::remove_file(only).unwrap();
+    place.run(&["backup", "src", "-q"], 0);
+    let size = || -> u64 {
+        let all = files(&place.path("repo"));
+        all.values().map(|content| content.len() as u64).sum()
+    };
+    let before = size();
+    let shown = place.text(&["forget", "--keep-last", "1", "--prune"]);
+    assert!(shown.contains("Forgot 1 snapshot."), "{shown}");
+    assert!(shown.contains("Deleted 0 snapshots and 0 parts"), "{shown}");
+    assert!(shown.contains("can go when prune runs after"), "{shown}");
+    assert!(size() >= before);
+    let shown = place.text(&["prune", "--grace", "0s", "-n"]);
+    assert!(shown.contains("Would delete 1 snapshot and "), "{shown}");
+    assert!(size() >= before);
+    let events = place.text(&["prune", "--grace", "0s", "--max-unused", "0%", "--json"]);
+    let report = events
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|event| event["event"] == "pruned")
+        .unwrap();
+    assert_eq!(report["data"]["deleted_snapshots"], 1);
+    assert!(size() < before - (20 << 20), "{} of {before}", size());
+    place.run(&["check", "--read-data", "-q"], 0);
+    place.run(&["restore", "latest", "-t", "out", "-q"], 0);
+    assert_eq!(files(&place.below("out", "src")), files(&place.path("src")));
+    place.run(&["prune", "--max-unused", "100%"], 1);
 }

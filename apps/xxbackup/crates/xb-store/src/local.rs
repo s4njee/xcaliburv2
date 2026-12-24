@@ -6,6 +6,7 @@ use cap_std::{
 };
 use std::io::{self, ErrorKind, Read};
 use std::path::Path;
+use std::time::SystemTime;
 
 fn object_metadata(dir: &Dir, name: &str) -> io::Result<Metadata> {
     let metadata = dir.symlink_metadata(name)?;
@@ -31,6 +32,35 @@ fn publish_no_replace(dir: &Dir, temp: &str, name: &str) -> io::Result<()> {
         }
     }
     dir.hard_link(temp, dir, name)
+}
+
+/// Returns how many files went and whether something is left.
+fn clean(dir: &Dir, parent: &str, before: SystemTime) -> io::Result<(u64, bool)> {
+    let mut removed = 0;
+    let mut left = false;
+    for entry in dir.entries()? {
+        let entry = entry?;
+        let (name, kind) = (entry.file_name(), entry.file_type()?);
+        if kind.is_dir() {
+            let (count, used) = clean(&entry.open_dir()?, &name.to_string_lossy(), before)?;
+            removed += count;
+            if !used && parent == "snapshots" {
+                dir.remove_dir(&name)?;
+                continue;
+            }
+        } else if kind.is_file()
+            && name
+                .as_encoded_bytes()
+                .starts_with(PENDING_PREFIX.as_bytes())
+            && entry.metadata()?.modified()?.into_std() < before
+        {
+            dir.remove_file(&name)?;
+            removed += 1;
+            continue;
+        }
+        left = true;
+    }
+    Ok((removed, left))
 }
 
 /// Local write-once storage within an existing repository root.
@@ -213,5 +243,9 @@ impl Backend for LocalStore {
             size: metadata.len(),
             modified: metadata.modified()?.into_std(),
         })
+    }
+
+    fn clean(&self, before: SystemTime) -> io::Result<u64> {
+        clean(&self.root, "", before).map(|(removed, _)| removed)
     }
 }

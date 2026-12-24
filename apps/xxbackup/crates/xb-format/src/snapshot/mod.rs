@@ -80,6 +80,23 @@ impl SnapshotId {
         )))
     }
 
+    /// An ID for a snapshot that takes the place of this one: with the same
+    /// content and time, but other parts.
+    pub fn successor(&self) -> io::Result<Self> {
+        Ok(Self(format!(
+            "{}{}",
+            self.successor_prefix(),
+            random_hex::<4>()?
+        )))
+    }
+
+    /// What the IDs of all successors start with.
+    pub fn successor_prefix(&self) -> String {
+        let time = self.0.split_once('-').map_or("", |(time, _)| time);
+        let mark = blake3::derive_key("xxbackup v1 successor", self.0.as_bytes());
+        format!("{time}-{}", hex::encode(&mark[..4]))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

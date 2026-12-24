@@ -16,6 +16,7 @@ pub use xc_core::questions::{
 };
 
 use crate::engine::{BackupOptions, CheckOptions};
+use crate::prune::{self, PruneOptions};
 use crate::restore::RestoreOptions;
 use crate::snapshots::Filter;
 use serde::{Deserialize, Serialize};
@@ -67,6 +68,10 @@ pub enum Request {
     },
     Prune {
         repo: JobPath,
+        #[serde(default)]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: PruneOptions,
     },
     Copy {
         repo: JobPath,
@@ -111,7 +116,7 @@ impl Request {
             | Self::Restore { repo, .. }
             | Self::Check { repo, .. }
             | Self::Forget { repo, .. }
-            | Self::Prune { repo }
+            | Self::Prune { repo, .. }
             | Self::Copy { repo, .. }
             | Self::Unlock { repo } => repo,
         };
@@ -174,6 +179,7 @@ pub enum Event {
     SnapshotCommitted {
         snapshot: String,
     },
+    Pruned(prune::Report),
     Finished(Summary),
 }
 

@@ -136,7 +136,7 @@ pub fn load_snapshot<S: Store>(
 }
 
 /// Whether a checkpoint can be left aside for this. It only saves work.
-fn is_unusable(error: &io::Error) -> bool {
+pub(crate) fn is_unusable(error: &io::Error) -> bool {
     use io::ErrorKind::{InvalidData, InvalidInput, NotFound, UnexpectedEof};
     matches!(
         error.kind(),

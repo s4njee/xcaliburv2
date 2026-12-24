@@ -279,8 +279,23 @@ impl DiskIndex {
     /// when nothing changed. Safe to run on a deleted or stale cache, and
     /// after another host has added snapshots.
     pub fn sync<S: Store>(&mut self, repo: &Repository<S>) -> io::Result<SyncReport> {
+        self.sync_where(repo, |_| true)
+    }
+
+    /// The same with only some of the snapshots. A new snapshot that used the
+    /// parts of a forgotten one would keep them.
+    pub fn sync_where<S: Store>(
+        &mut self,
+        repo: &Repository<S>,
+        wanted: impl Fn(&str) -> bool,
+    ) -> io::Result<SyncReport> {
         let mut snapshots = repo.snapshots()?;
         snapshots.sort_by(|a, b| a.snapshot_id.cmp(&b.snapshot_id));
+        let committed: HashSet<String> = snapshots
+            .iter()
+            .map(|s| s.snapshot_id.as_str().to_owned())
+            .collect();
+        snapshots.retain(|s| wanted(s.snapshot_id.as_str()));
         let live_snapshots: HashSet<String> = snapshots
             .iter()
             .map(|s| s.snapshot_id.as_str().to_owned())
@@ -293,7 +308,7 @@ impl DiskIndex {
             // All members are read again, as said below.
             HashSet::new()
         };
-        let (kept, unfinished) = leftovers(repo, &live_snapshots, &seen)?;
+        let (kept, unfinished) = leftovers(repo, &committed, &seen)?;
         let mut kept_parts = Vec::new();
         for id in &kept {
             let parts: Vec<String> = self

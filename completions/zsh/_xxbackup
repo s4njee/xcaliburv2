@@ -165,24 +165,6 @@ _arguments "${_arguments_options[@]}" : \
 '*::OPERAND -- Reserved command arguments:_default' \
 && ret=0
 ;;
-(prune)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
-'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
-'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
-'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
-'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
-'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
 (repair)
 _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
@@ -554,6 +536,8 @@ _arguments "${_arguments_options[@]}" : \
 '--keep-within-yearly=[The same for years]:TIME:_default' \
 '*--keep-tag=[Keep snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
 '--group-by=[Apply the rules to each group that shares host, paths or tags ("" for one group)]:FIELDS:_default' \
+'--max-unused=[Pack parts again when more than this share of all data is of no use (or unlimited). Snapshots that used such a part get new IDs]:P%:_default' \
+'--grace=[Delete data this long after a prune found it to be of no use. 0s deletes at once]:TIME:_default' \
 '*--host=[Only snapshots of this host]:NAME:_default' \
 '*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
 '*--path=[Only snapshots of this path]:PATH:_files' \
@@ -568,6 +552,7 @@ _arguments "${_arguments_options[@]}" : \
 '()--unsafe-allow-remove-all[Forget all snapshots that --host, --tag, --path or the times select]' \
 '-n[Show what would be forgotten and why the others stay]' \
 '--dry-run[Show what would be forgotten and why the others stay]' \
+'(-n --dry-run)--prune[Run prune afterwards]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -576,6 +561,27 @@ _arguments "${_arguments_options[@]}" : \
 '-h[Print help]' \
 '--help[Print help]' \
 '*::snapshots -- Forget these snapshots\: IDs, or how they start:_default' \
+&& ret=0
+;;
+(prune)
+_arguments "${_arguments_options[@]}" : \
+'--max-unused=[Pack parts again when more than this share of all data is of no use (or unlimited). Snapshots that used such a part get new IDs]:P%:_default' \
+'--grace=[Delete data this long after a prune found it to be of no use. 0s deletes at once]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX or sftp\://USER@HOST/PATH \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'-n[Show what would be done]' \
+'--dry-run[Show what would be done]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
 && ret=0
 ;;
 (unlock)
@@ -630,7 +636,6 @@ _xxbackup_commands() {
 'dump:Stream a file or directory from a snapshot (not yet implemented)' \
 'mount:Mount snapshots read-only with FUSE (not yet implemented)' \
 'stats:Show repository size and deduplication statistics (not yet implemented)' \
-'prune:Remove unreferenced data and repack parts (not yet implemented)' \
 'repair:Rebuild an index or repair damaged snapshots (not yet implemented)' \
 'copy:Copy snapshots between repositories (not yet implemented)' \
 'replicate:Continuously replicate a repository (not yet implemented)' \
@@ -648,6 +653,7 @@ _xxbackup_commands() {
 'restore:Restore a snapshot or selected paths' \
 'check:Verify repository structure and stored data' \
 'forget:A snapshot stays if any of these wants it' \
+'prune:Free the space of data that no snapshot needs' \
 'unlock:Remove stale repository locks' \
 'fake-job:Simulate a backup to test progress and exit codes without accessing files' \
     )

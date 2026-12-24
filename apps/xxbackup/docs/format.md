@@ -535,12 +535,18 @@ Do not rely on the last command of a pipe to detect a decoder failure.
   root documents. A ledger records candidates, never authority to delete.
   A ledger that names a commit retires that snapshot, which needs shared
   access only. Listings leave a retired snapshot out. It stays complete, and
-  its objects stay protected, until the commit is deleted.
+  its objects stay protected, until the commit is deleted. The ledger stays
+  for as long as anything is left in the directory of that snapshot.
+* A snapshot whose parts are packed again gets a successor: a new commit with
+  the same time, metadata and tree. The random half of its ID starts with the
+  first 8 hex digits of BLAKE3 `derive_key("xxbackup v1 successor", old ID)`.
+  If both are there, prune was interrupted and the next one retires the old.
 * After grace, reacquire exclusive access, confirm the retention decision,
   validate exact names and hashes and recompute reachability across retained
   commits, checkpoints and leases. Remove eligible retired commits before
   their dependencies. Protect required identities and anything still live,
   locked, changed or uncertain. A missing candidate is already gone.
+  The name of a stored part is its hash, so its bytes need no reading.
   Respect object-lock holds and retry deferred objects later. Each retry
   rechecks safety. Only prune can collect expired records and completed
   ledgers. Never edit a ledger to record progress.

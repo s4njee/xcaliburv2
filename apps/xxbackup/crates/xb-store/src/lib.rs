@@ -69,6 +69,13 @@ pub trait Backend: Store + Send + Sync {
     fn delete(&self, key: &str) -> io::Result<()>;
 
     fn stat(&self, key: &str) -> io::Result<ObjectStat>;
+
+    /// Remove what is no object: temporary files of writers that ended before
+    /// the given time, and empty directories in `snapshots/`. Nobody else may
+    /// write meanwhile. Returns the number of files.
+    fn clean(&self, _before: SystemTime) -> io::Result<u64> {
+        Ok(0)
+    }
 }
 
 impl<T: Backend + ?Sized> Backend for Arc<T> {
@@ -89,6 +96,9 @@ impl<T: Backend + ?Sized> Backend for Arc<T> {
     }
     fn stat(&self, key: &str) -> io::Result<ObjectStat> {
         (**self).stat(key)
+    }
+    fn clean(&self, before: SystemTime) -> io::Result<u64> {
+        (**self).clean(before)
     }
 }
 

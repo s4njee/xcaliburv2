@@ -180,7 +180,8 @@ impl<S: Store> Repository<S> {
         }
     }
 
-    fn snapshot_key(&self, id: &SnapshotId, name: &str) -> String {
+    /// Where an object of a snapshot is that encryption applies to.
+    pub fn snapshot_key(&self, id: &SnapshotId, name: &str) -> String {
         format!("{}{}", key(id, name), self.config.age_suffix())
     }
 
@@ -258,6 +259,17 @@ impl<S: Store> Repository<S> {
             records: rows,
             sidecar: Some(sidecar),
         }))
+    }
+
+    /// Publish the index of a part that no snapshot lists yet.
+    pub fn publish_index(&self, part: NewPart) -> io::Result<PartRef> {
+        let Part {
+            info, mut sidecar, ..
+        } = part.0;
+        if let Some(bytes) = &mut sidecar {
+            bytes.put(&self.store, &info.index_key_for(&self.config)?)?;
+        }
+        Ok(info)
     }
 
     pub(super) fn encrypt(&self, mut input: SpooledTempFile) -> io::Result<SpooledTempFile> {
@@ -600,6 +612,21 @@ impl<S: Store> SnapshotWriter<'_, S> {
         })
     }
 
+    /// The same for a part whose index the caller has just read.
+    pub fn reference_known_part(&mut self, info: PartRef, records: Vec<Record>) -> io::Result<()> {
+        if self.info.standalone {
+            return Err(invalid(
+                "standalone snapshot cannot reference historical parts",
+            ));
+        }
+        self.check_part(&info)?;
+        self.add(Part {
+            info,
+            records,
+            sidecar: None,
+        })
+    }
+
     fn add(&mut self, part: Part) -> io::Result<()> {
         let records = self.records.put(&part.records)?;
         self.ids.insert(part.info.id.clone());
@@ -682,7 +709,17 @@ impl<S: Store> SnapshotWriter<'_, S> {
             .finish()?;
 
         let mut kit = Kit::new(lists)?;
-        let used = references.compare(|part, names| kit.members(part, names))?;
+        let used = references.compare(|part, records, uses| {
+            let mut names = Vec::new();
+            for (row, _) in records
+                .iter()
+                .zip(uses)
+                .filter(|(_, member)| **member == Use::Selected)
+            {
+                restore_kit::path(&mut names, &row.member)?;
+            }
+            kit.members(part, &names)
+        })?;
         let mut used = used.into_iter();
         self.parts
             .retain(|_| used.next().expect("there is one for each part"));
@@ -795,6 +832,15 @@ struct ChunkAt {
 /// A place in the kit is wanted for the member.
 const SELECTED: u8 = 1;
 
+/// What a snapshot does with a member of a part.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    None,
+    /// Only hard links need it, and the kit makes those from their primary.
+    Linked,
+    Selected,
+}
+
 /// Checks that every entry finds its content in the parts of a snapshot. Only
 /// one part index is in memory at a time.
 pub struct References<'a> {
@@ -885,15 +931,29 @@ impl<'a> References<'a> {
                 self.chunks[i].used |= self.chunks[i - 1].used;
             }
         }
-        if self.compare(|_, _| Ok(()))?.contains(&false) {
+        if self.compare(|_, _, _| Ok(()))?.contains(&false) {
             return Err(invalid("the snapshot lists a part that it does not use"));
         }
         Ok(())
     }
 
-    /// Give `each` the part IDs in their order with the NUL-terminated names of
-    /// the members to take. Returns which parts are needed.
-    fn compare(self, mut each: impl FnMut(&str, &[u8]) -> io::Result<()>) -> io::Result<Vec<bool>> {
+    /// Tell `each` which members of a part are needed, in the order of its
+    /// index. It does not hear of parts without any.
+    pub fn uses(self, mut each: impl FnMut(&str, &[bool])) -> io::Result<()> {
+        self.compare(|part, _, uses| {
+            let used: Vec<_> = uses.iter().map(|member| *member != Use::None).collect();
+            each(part, &used);
+            Ok(())
+        })
+        .map(drop)
+    }
+
+    /// Give `each` the part IDs in their order with their members and what
+    /// these are for. Returns which parts are needed.
+    fn compare(
+        self,
+        mut each: impl FnMut(&str, &[Record], &[Use]) -> io::Result<()>,
+    ) -> io::Result<Vec<bool>> {
         let missing = || invalid("missing whole member");
         let mut chunked = vec![false; self.parts.len()];
         for at in self.chunks.iter().filter(|at| at.used) {
@@ -931,31 +991,31 @@ impl<'a> References<'a> {
                 continue;
             }
             used[i] = true;
-            let mut names = Vec::new();
-            for row in self.records.get(range)? {
-                let selected = if is_chunk(&row) {
+            let records = self.records.get(range)?;
+            let mut uses = Vec::with_capacity(records.len());
+            for row in &records {
+                uses.push(if is_chunk(row) {
                     let id = id_bytes(&row.id)?;
-                    self.chunks
+                    let used = self
+                        .chunks
                         .binary_search_by_key(&(id, i as u32), |at| (at.id, at.part))
-                        .is_ok_and(|at| self.chunks[at].used)
+                        .is_ok_and(|at| self.chunks[at].used);
+                    if used { Use::Selected } else { Use::None }
                 } else if let Some((b3, selected)) =
                     members.remove(row.member.as_os_str().as_bytes())
                 {
                     if b3 != row.b3.as_bytes() {
                         return Err(invalid("whole member does not match entry"));
                     }
-                    selected
+                    if selected { Use::Selected } else { Use::Linked }
                 } else {
-                    false
-                };
-                if selected {
-                    restore_kit::path(&mut names, &row.member)?;
-                }
+                    Use::None
+                });
             }
             if !members.is_empty() {
                 return Err(missing());
             }
-            each(part, &names)?;
+            each(part, &records, &uses)?;
         }
         if rows.next().transpose()?.is_some() {
             return Err(missing());

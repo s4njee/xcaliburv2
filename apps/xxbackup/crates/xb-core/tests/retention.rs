@@ -402,11 +402,12 @@ fn forgotten_snapshots_are_not_listed_and_nothing_is_deleted() {
             .unwrap();
         }
         let caches = Caches::new(Some(&dir.path().join("cache")), &repo.config().repo_id).unwrap();
+        let start = utc("2026-12-24T12:00");
         let before = list(&repo, Some(&caches)).unwrap();
         assert_eq!(before.len(), 3);
         let objects = repo.store().list("").unwrap();
         let id = before[1].id.parse().unwrap();
-        ledger::forget(&repo, &[id], ledger::GRACE).unwrap();
+        ledger::forget(&repo, &[id], start).unwrap();
         for _ in 0..2 {
             for caches in [Some(&caches), None] {
                 let after = list(&repo, caches).unwrap();
@@ -421,11 +422,9 @@ fn forgotten_snapshots_are_not_listed_and_nothing_is_deleted() {
 
         let ledger = Ledger::read(&repo, &names[0]).unwrap();
         assert_eq!(ledger.snapshots(&repo).len(), 1);
-        let start = Timestamp::now();
-        assert!(!ledger.is_due(start + 23.hours()));
-        assert!(ledger.is_due(start + 24.hours()));
-        let soon = Ledger::write(&repo, ledger.objects, Duration::ZERO).unwrap();
-        assert!(soon.is_due(Timestamp::now()));
+        assert_eq!(ledger.due(), start + 24.hours());
+        let soon = Ledger::write(&repo, ledger.objects, start, Duration::ZERO).unwrap();
+        assert_eq!(soon.due(), start);
     }
 }
 
@@ -438,7 +437,7 @@ fn a_ledger_names_only_what_prune_may_delete() {
             path: path.into(),
             b3: "00".repeat(32),
         };
-        assert!(Ledger::write(&repo, vec![object], Duration::ZERO).is_err());
+        assert!(Ledger::write(&repo, vec![object], Timestamp::UNIX_EPOCH, Duration::ZERO).is_err());
     }
-    assert!(Ledger::write(&repo, vec![], Duration::ZERO).is_err());
+    assert!(Ledger::write(&repo, vec![], Timestamp::UNIX_EPOCH, Duration::ZERO).is_err());
 }

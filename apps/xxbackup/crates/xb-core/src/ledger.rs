@@ -3,7 +3,6 @@
 //! commands treat the snapshot as gone, and `prune` deletes it later.
 
 use crate::job::{Error, Result};
-use crate::lock::utc_now;
 use crate::repository::Repository;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -37,24 +36,41 @@ pub struct Ledger {
 
 impl Ledger {
     /// Record candidates for a time after `grace`.
-    pub fn write(repo: &Repository, objects: Vec<Candidate>, grace: Duration) -> Result<Self> {
-        let time = utc_now();
-        let delete_after = time
-            .parse::<Timestamp>()
-            .and_then(|now| now.checked_add(grace))
+    /// `now` is the time in the storage.
+    pub fn write(
+        repo: &Repository,
+        objects: Vec<Candidate>,
+        now: Timestamp,
+        grace: Duration,
+    ) -> Result<Self> {
+        let delete_after = now
+            .checked_add(grace)
             .map_err(|_| Error::invalid_request("the grace period is too long"))?;
         let ledger = Self {
             format: 1,
             repo_id: repo.config().repo_id.clone(),
             prune_id: random_id()?,
-            delete_after: delete_after.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
-            time,
+            time: utc(now),
+            delete_after: utc(delete_after),
             objects,
         };
         ledger.check(&ledger.prune_id, repo)?;
-        let name = format!("{PREFIX}{}.json", ledger.prune_id);
+        let name = Self::name(&ledger.prune_id);
         repo.put_record(&name, &ledger)?;
         Ok(ledger)
+    }
+
+    fn name(id: &str) -> String {
+        format!("{PREFIX}{id}.json")
+    }
+
+    /// Where the ledger of this name is.
+    pub fn key(repo: &Repository, name: &str) -> String {
+        format!("{}{}", Self::name(name), repo.config().age_suffix())
+    }
+
+    pub fn id(&self) -> &str {
+        &self.prune_id
     }
 
     /// The names of all ledgers.
@@ -72,7 +88,7 @@ impl Ledger {
         let damaged = |error: io::Error| {
             Error::corrupt(format!("the record {PREFIX}{name} is damaged: {error}"))
         };
-        let ledger: Self = match repo.read_record(&format!("{PREFIX}{name}.json")) {
+        let ledger: Self = match repo.read_record(&Self::name(name)) {
             Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(damaged(error)),
             other => other?,
         };
@@ -105,10 +121,11 @@ impl Ledger {
         }
     }
 
-    pub fn is_due(&self, now: Timestamp) -> bool {
+    /// When the objects may go.
+    pub fn due(&self) -> Timestamp {
         self.delete_after
-            .parse::<Timestamp>()
-            .is_ok_and(|due| now >= due)
+            .parse()
+            .expect("the time was checked when this was read")
     }
 
     /// The snapshots whose commits it names.
@@ -129,6 +146,10 @@ impl Ledger {
     }
 }
 
+fn utc(time: Timestamp) -> String {
+    time.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
 /// The stored digest of an object.
 pub fn digest(repo: &Repository, path: &str) -> io::Result<String> {
     let mut hasher = blake3::Hasher::new();
@@ -137,7 +158,7 @@ pub fn digest(repo: &Repository, path: &str) -> io::Result<String> {
 }
 
 /// Make commands treat these snapshots as gone.
-pub fn forget(repo: &Repository, ids: &[SnapshotId], grace: Duration) -> Result<()> {
+pub fn forget(repo: &Repository, ids: &[SnapshotId], now: Timestamp) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -151,5 +172,5 @@ pub fn forget(repo: &Repository, ids: &[SnapshotId], grace: Duration) -> Result<
             })
         })
         .collect::<io::Result<_>>()?;
-    Ledger::write(repo, objects, grace).map(drop)
+    Ledger::write(repo, objects, now, GRACE).map(drop)
 }

@@ -42,7 +42,6 @@ complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "diff" -d 'Compare
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "dump" -d 'Stream a file or directory from a snapshot (not yet implemented)'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "mount" -d 'Mount snapshots read-only with FUSE (not yet implemented)'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "stats" -d 'Show repository size and deduplication statistics (not yet implemented)'
-complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "prune" -d 'Remove unreferenced data and repack parts (not yet implemented)'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "repair" -d 'Rebuild an index or repair damaged snapshots (not yet implemented)'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "copy" -d 'Copy snapshots between repositories (not yet implemented)'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "replicate" -d 'Continuously replicate a repository (not yet implemented)'
@@ -60,6 +59,7 @@ complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "snapshots" -d 'Li
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "restore" -d 'Restore a snapshot or selected paths'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "check" -d 'Verify repository structure and stored data'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "forget" -d 'A snapshot stays if any of these wants it'
+complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "prune" -d 'Free the space of data that no snapshot needs'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "unlock" -d 'Remove stale repository locks'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "fake-job" -d 'Simulate a backup to test progress and exit codes without accessing files'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX or sftp://USER@HOST/PATH [environment: XXB_REPO]' -r -F
@@ -132,16 +132,6 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -l json -d 'Pri
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX or sftp://USER@HOST/PATH [environment: XXB_REPO]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s q -l quiet -d 'Suppress human-readable progress and summaries'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s h -l help -d 'Print help'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX or sftp://USER@HOST/PATH [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
@@ -371,6 +361,8 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l keep-within
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l keep-within-yearly -d 'The same for years' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l keep-tag -d 'Keep snapshots with all of these tags ("" for those without)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l group-by -d 'Apply the rules to each group that shares host, paths or tags ("" for one group)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l max-unused -d 'Pack parts again when more than this share of all data is of no use (or unlimited). Snapshots that used such a part get new IDs' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l grace -d 'Delete data this long after a prune found it to be of no use. 0s deletes at once' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l host -d 'Only snapshots of this host' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l tag -d 'Only snapshots with all of these tags ("" for those without)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l path -d 'Only snapshots of this path' -r -F
@@ -384,10 +376,24 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l retry-lock 
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l unsafe-allow-remove-all -d 'Forget all snapshots that --host, --tag, --path or the times select'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -s n -l dry-run -d 'Show what would be forgotten and why the others stay'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l prune -d 'Run prune afterwards'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l max-unused -d 'Pack parts again when more than this share of all data is of no use (or unlimited). Snapshots that used such a part get new IDs' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l grace -d 'Delete data this long after a prune found it to be of no use. 0s deletes at once' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX or sftp://USER@HOST/PATH [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s n -l dry-run -d 'Show what would be done'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s h -l help -d 'Print help'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX or sftp://USER@HOST/PATH [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l password-command -d 'Read the password from COMMAND\'s stdout' -r

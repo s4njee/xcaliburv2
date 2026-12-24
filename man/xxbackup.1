@@ -74,9 +74,6 @@ Mount snapshots read\-only with FUSE (not yet implemented)
 xxbackup\-stats(1)
 Show repository size and deduplication statistics (not yet implemented)
 .TP
-xxbackup\-prune(1)
-Remove unreferenced data and repack parts (not yet implemented)
-.TP
 xxbackup\-repair(1)
 Rebuild an index or repair damaged snapshots (not yet implemented)
 .TP
@@ -127,6 +124,9 @@ Verify repository structure and stored data
 .TP
 xxbackup\-forget(1)
 A snapshot stays if any of these wants it
+.TP
+xxbackup\-prune(1)
+Free the space of data that no snapshot needs
 .TP
 xxbackup\-unlock(1)
 Remove stale repository locks

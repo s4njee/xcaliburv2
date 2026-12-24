@@ -18,6 +18,7 @@ use xb_core::job::{
     Answer, Error, ErrorKind, Event, JobControl, JobHandle, JobPath, QuestionKind, Request, Result,
     Secret, Status,
 };
+use xb_core::prune::PruneOptions;
 use xb_core::repository::Repository;
 use xb_core::restore::{Overwrite, RestoreOptions};
 use xb_core::retention::Policy;
@@ -79,6 +80,7 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
         "restore" => restore(parsed(args), options),
         "check" => check(&parsed(args), options),
         "forget" => forget(&parsed(args), options),
+        "prune" => prune(&parsed(args), options),
         "unlock" => unlock(&parsed(args), options),
         "fake-job" => {
             let path = args.get_one::<PathBuf>("PATH").expect("default entry");
@@ -359,7 +361,7 @@ fn forget(args: &cli::Forget, options: &Options) -> Result<ExitCode> {
         ));
     }
     let (access, repo) = open(options)?;
-    let _lease = (!args.dry_run)
+    let lease = (!args.dry_run)
         .then(|| access.lock_shared(&repo))
         .transpose()?;
     let mut found = snapshots::list(&repo, access.caches(&repo).ok().as_ref())?;
@@ -384,13 +386,34 @@ fn forget(args: &cli::Forget, options: &Options) -> Result<ExitCode> {
         .filter(|decision| !decision.is_kept())
         .map(|decision| Ok(decision.snapshot.id.parse()?))
         .collect::<Result<Vec<_>>>()?;
-    if !args.dry_run {
-        ledger::forget(&repo, &gone, ledger::GRACE)?;
+    if let Some(lease) = lease {
+        ledger::forget(&repo, &gone, lease.timestamp()?)?;
     }
     if options.json || !options.quiet {
         output::forget(&plan, args.dry_run, options.json)?;
     }
+    if args.prune {
+        let path = self::repo(options)?.into();
+        let job = engine::start_prune(path, repo, access, prune_options(&args.pruning))?;
+        return follow(job, options);
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+fn prune_options(args: &cli::Pruning) -> PruneOptions {
+    PruneOptions {
+        max_unused: args.max_unused,
+        grace: args.grace.as_secs(),
+    }
+}
+
+fn prune(args: &cli::Prune, options: &Options) -> Result<ExitCode> {
+    let request = Request::Prune {
+        repo: repo(options)?.into(),
+        dry_run: args.dry_run,
+        options: prune_options(&args.pruning),
+    };
+    follow(engine::start(request, access(options, false))?, options)
 }
 
 fn unlock(args: &cli::Unlock, options: &Options) -> Result<ExitCode> {

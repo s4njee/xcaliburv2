@@ -287,6 +287,29 @@ impl Lease {
     pub fn check(&self) -> Result<()> {
         self.shared.renew()
     }
+
+    /// The time in the storage when the lease was last renewed.
+    pub fn time(&self) -> SystemTime {
+        self.shared.state.lock().unwrap().renewed
+    }
+
+    /// The same in whole seconds, as records have it.
+    pub fn timestamp(&self) -> Result<jiff::Timestamp> {
+        jiff::Timestamp::try_from(self.time())
+            .and_then(|time| jiff::Timestamp::from_second(time.as_second()))
+            .map_err(|error| Error::corrupt(format!("the storage has a strange time: {error}")))
+    }
+}
+
+/// Remove records of leases that ended before the given time. Only prune
+/// may do this.
+pub(crate) fn remove_records(store: &dyn Backend, before: SystemTime) -> io::Result<()> {
+    for key in store.list(PREFIX)? {
+        if store.stat(&key)?.modified < before {
+            store.delete(&key)?;
+        }
+    }
+    Ok(())
 }
 
 impl Shared {

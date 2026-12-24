@@ -4,7 +4,7 @@ use crate::{Backend, Capabilities, Object, ObjectStat, Store};
 use std::io::{self, Read};
 use std::ops::Range;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Another backend that is given its data at a limited average rate. All
 /// uploads share the rate. Data that has to be sent again is not counted.
@@ -87,5 +87,8 @@ impl<B: Backend> Backend for Limited<B> {
     }
     fn stat(&self, key: &str) -> io::Result<ObjectStat> {
         self.inner.stat(key)
+    }
+    fn clean(&self, before: SystemTime) -> io::Result<u64> {
+        self.inner.clean(before)
     }
 }

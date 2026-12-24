@@ -1606,6 +1606,26 @@ lock or checkpoint references them; object-lock aware.
 **Done when:** a backup running concurrently with prune never loses data (randomised concurrency
 test); `--max-unused 10%` is honoured; prune is resumable after a crash.
 
+**Status report · 2026-12-24 · Implemented**
+
+- [`prune`](crates/xb-core/src/prune.rs) holds the exclusive lock. It marks what no snapshot and no
+  recent checkpoint needs in a ledger, and deletes what was marked 24 hours ago (`--grace`). Every run
+  works out anew what is needed. If any commit cannot be read, nothing is deleted.
+- [Repacking](crates/xb-core/src/prune/repack.rs) starts with the parts that waste most and stops at
+  `--max-unused` (10% unless given) of all data, as restic counts it. Snapshots that used such a part
+  get a successor with a **new ID**, since commits never change. `forget --prune` does both steps.
+- [Tests](crates/xb-core/tests/prune.rs): prune stopped after each single change to the storage
+  loses nothing, and the next run finishes. Three writers that back up and forget beside prunes keep the
+  content of every snapshot. The limit is checked at 90%, 30%, 10% and 0%.
+- Prune also removes checkpoints that are superseded, committed or a week old, lock records and
+  temporary files older than a day, and empty snapshot directories.
+- Objects that the storage refuses to delete (object lock) are reported and tried again next time.
+- New backups do not reuse what only forgotten snapshots hold.
+- **Open:** small parts are not joined unless they waste space. Prune waits for a moment without
+  backups, and backups that overlap all the time can hold it off (`--retry-lock` sets how long it
+  tries). Reading every manifest takes long with many large snapshots. Unfinished S3 uploads of killed
+  backups need a lifecycle rule in the bucket.
+
 **RET-3 — Check and scrubbing** · M2 · M · FMT-4
 `check` (structure: every reference resolves, index agrees with `.idx`, signatures),
 `--read-data`, `--read-data-subset 1/12` or `5%` for rolling scrubs, keyless `check --storage`
@@ -2004,6 +2024,7 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | Passphrase wrappers use scrypt work factor 18. Readers accept up to 22. No repository layout changed. |
 | 2026-12-24 | A commit takes its entries as an `EntryList` on disk and leaves out parts that no entry needs. The kit has one builder, inside the commit. |
 | 2026-12-24 | STO-2: S3 through OpenDAL 0.60, tested with Versity Gateway because MinIO is archived. Repositories are `s3://` addresses, and credentials never go in them. |
+| 2026-12-24 | RET-2: repacking gives the snapshots it touches new IDs, because commits are never changed. The IDs show which snapshot they replace. |
 | 2026-12-24 | RET-1: `forget` writes a ledger that retires snapshots and deletes nothing, because only prune deletes. |
 | 2026-12-24 | BAK-5: checkpoints are Zstandard-compressed, a change to the unreleased v1 draft that no repository is affected by. Each one lists all entries, so they get rarer as a backup gets longer. |
 | 2026-12-24 | STO-4: SFTP through the system's `ssh` with `russh-sftp`, not OpenDAL, so ssh's configuration applies and no rename replaces an object. |

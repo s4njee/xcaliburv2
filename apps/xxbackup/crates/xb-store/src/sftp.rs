@@ -466,7 +466,7 @@ impl SftpStore {
                 entries
                     .into_iter()
                     .map(|file| (file.filename.to_string(), file.attrs))
-                    .filter(|(name, _)| key::valid_segment(name))
+                    .filter(|(name, _)| !matches!(name.as_str(), "." | ".."))
                     .collect(),
             )),
             Err(error) if is(&error, StatusCode::NoSuchFile) => Ok(None),
@@ -563,6 +563,39 @@ impl SftpStore {
             .filter(|name| key::valid_segment(name))
             .collect())
     }
+
+    /// All files and directories whose keys start with `prefix`, a directory
+    /// before what it holds.
+    fn walk(&self, prefix: &str) -> io::Result<Vec<(String, FileAttributes)>> {
+        let base = prefix.rfind('/').map_or("", |at| &prefix[..=at]).to_owned();
+        self.runtime.block_on(async {
+            let mut all = Vec::new();
+            let mut directories = vec![base];
+            while !directories.is_empty() {
+                let mut found = futures_util::stream::iter(directories.drain(..).map(|parent| {
+                    let path = self.path(&parent).trim_end_matches('/').to_owned();
+                    async move { (parent, Self::entries(&self.shared, path).await) }
+                }))
+                .buffer_unordered(LISTINGS);
+                let mut below = Vec::new();
+                while let Some((parent, entries)) = found.next().await {
+                    for (name, attributes) in entries?.unwrap_or_default() {
+                        let key = format!("{parent}{name}");
+                        if !key.starts_with(prefix) {
+                            continue;
+                        }
+                        if attributes.is_dir() {
+                            below.push(format!("{key}/"));
+                        }
+                        all.push((key, attributes));
+                    }
+                }
+                drop(found);
+                directories = below;
+            }
+            Ok(all)
+        })
+    }
 }
 
 impl Backend for SftpStore {
@@ -581,36 +614,14 @@ impl Backend for SftpStore {
 
     fn list(&self, prefix: &str) -> io::Result<Vec<String>> {
         key::check_prefix(prefix)?;
-        let base = prefix.rfind('/').map_or("", |at| &prefix[..=at]).to_owned();
-        self.runtime.block_on(async {
-            let mut keys = Vec::new();
-            let mut directories = vec![base];
-            while !directories.is_empty() {
-                let mut found = futures_util::stream::iter(directories.drain(..).map(|parent| {
-                    let path = self.path(&parent).trim_end_matches('/').to_owned();
-                    async move { (parent, Self::entries(&self.shared, path).await) }
-                }))
-                .buffer_unordered(LISTINGS);
-                let mut below = Vec::new();
-                while let Some((parent, entries)) = found.next().await {
-                    for (name, attributes) in entries?.unwrap_or_default() {
-                        let key = format!("{parent}{name}");
-                        if !key.starts_with(prefix) {
-                            continue;
-                        }
-                        if attributes.is_dir() {
-                            below.push(format!("{key}/"));
-                        } else if attributes.is_regular() {
-                            keys.push(key);
-                        }
-                    }
-                }
-                drop(found);
-                directories = below;
-            }
-            keys.sort_unstable();
-            Ok(keys)
-        })
+        let mut keys: Vec<_> = self
+            .walk(prefix)?
+            .into_iter()
+            .filter(|(key, attributes)| attributes.is_regular() && key::check(key).is_ok())
+            .map(|(key, _)| key)
+            .collect();
+        keys.sort_unstable();
+        Ok(keys)
     }
 
     fn delete(&self, name: &str) -> io::Result<()> {
@@ -631,6 +642,34 @@ impl Backend for SftpStore {
             size: attributes.size.unwrap_or(0),
             modified: attributes.modified().unwrap_or(SystemTime::UNIX_EPOCH),
         })
+    }
+
+    fn clean(&self, before: SystemTime) -> io::Result<u64> {
+        let mut removed = 0;
+        let mut empty = std::collections::BTreeSet::new();
+        for (key, attributes) in self.walk("")? {
+            let (parent, name) = key.rsplit_once('/').unwrap_or(("", &key));
+            if attributes.is_regular()
+                && name.starts_with(PENDING_PREFIX)
+                && attributes.modified().is_ok_and(|time| time < before)
+            {
+                self.remove(&self.path(&key))?;
+                removed += 1;
+                continue;
+            }
+            empty.remove(parent);
+            if attributes.is_dir() && parent == "snapshots" {
+                empty.insert(key);
+            }
+        }
+        for key in empty {
+            let path = self.path(&key);
+            self.made.lock().unwrap().remove(&path);
+            let path = path.as_str();
+            self.call(|link| async move { link.sftp.rmdir(path).await })?
+                .map_err(failed)?;
+        }
+        Ok(removed)
     }
 }
 

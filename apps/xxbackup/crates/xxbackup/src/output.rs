@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
 use xb_core::job::{Event, JobResult};
+use xb_core::prune::Report;
 use xb_core::retention::Decision;
 use xb_core::snapshots::{Group, GroupBy, Summary};
 
@@ -249,6 +250,59 @@ pub fn forget(plan: &[(Group, Vec<Decision>)], dry_run: bool, as_json: bool) -> 
     io::stdout().lock().write_all(text.as_bytes())
 }
 
+fn count(number: u64, noun: &str) -> String {
+    let s = if number == 1 { "" } else { "s" };
+    format!("{number} {noun}{s}")
+}
+
+fn pruned(report: &Report) -> String {
+    let (delete, pack) = if report.dry_run {
+        ("Would delete", "Would pack again")
+    } else {
+        ("Deleted", "Packed again")
+    };
+    let mut text = String::new();
+    if report.repacked_parts > 0 {
+        let _ = writeln!(
+            text,
+            "{pack} {}, {}. New IDs for {}",
+            count(report.repacked_parts, "part"),
+            size(report.repacked_bytes),
+            count(report.rewritten_snapshots, "snapshot"),
+        );
+    }
+    let _ = writeln!(
+        text,
+        "{delete} {} and {}, {}",
+        count(report.deleted_snapshots, "snapshot"),
+        count(report.deleted_parts, "part"),
+        size(report.deleted_bytes)
+    );
+    if let Some(until) = &report.waiting_until {
+        let until = until.parse().map_or_else(
+            |_| until.clone(),
+            |time: jiff::Timestamp| {
+                let time = time.to_zoned(jiff::tz::TimeZone::system());
+                time.strftime("%Y-%m-%d %H:%M").to_string()
+            },
+        );
+        let _ = writeln!(
+            text,
+            "{} more, {}, can go when prune runs after {until}",
+            count(report.waiting_parts, "part"),
+            size(report.waiting_bytes)
+        );
+    }
+    let _ = writeln!(
+        text,
+        "{} in {}, {}",
+        count(report.snapshots, "snapshot"),
+        count(report.parts, "part"),
+        size(report.bytes)
+    );
+    text
+}
+
 /// The events of a job, as JSON or for people.
 pub struct Events<'a> {
     options: &'a Options,
@@ -259,6 +313,7 @@ pub struct Events<'a> {
     entries: u64,
     bytes: u64,
     saved: u64,
+    pruned: bool,
 }
 
 impl<'a> Events<'a> {
@@ -271,6 +326,7 @@ impl<'a> Events<'a> {
             entries: 0,
             bytes: 0,
             saved: 0,
+            pruned: false,
         }
     }
 
@@ -318,6 +374,12 @@ impl<'a> Events<'a> {
                 self.clear();
                 writeln!(io::stdout(), "Processing {:?}", path.0)?;
             }
+            Event::Pruned(report) => {
+                self.clear();
+                self.pruned = true;
+                io::stdout().write_all(pruned(report).as_bytes())?;
+            }
+            Event::Finished(_) if self.pruned => {}
             Event::Finished(summary) => {
                 self.clear();
                 let noun = if summary.entries == 1 {

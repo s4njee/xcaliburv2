@@ -8,7 +8,7 @@ xxbackup\-forget \- A snapshot stays if any of these wants it
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup forget\fR [\fB\-l\fR|\fB\-\-keep\-last\fR] [\fB\-H\fR|\fB\-\-keep\-hourly\fR] [\fB\-d\fR|\fB\-\-keep\-daily\fR] [\fB\-w\fR|\fB\-\-keep\-weekly\fR] [\fB\-m\fR|\fB\-\-keep\-monthly\fR] [\fB\-y\fR|\fB\-\-keep\-yearly\fR] [\fB\-\-keep\-within\fR] [\fB\-\-keep\-within\-hourly\fR] [\fB\-\-keep\-within\-daily\fR] [\fB\-\-keep\-within\-weekly\fR] [\fB\-\-keep\-within\-monthly\fR] [\fB\-\-keep\-within\-yearly\fR] [\fB\-\-keep\-tag\fR] [\fB\-\-group\-by\fR] [\fB\-\-unsafe\-allow\-remove\-all\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-host\fR] [\fB\-\-tag\fR] [\fB\-\-path\fR] [\fB\-\-after\fR] [\fB\-\-before\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fISNAPSHOT\fR] 
+\fBxxbackup forget\fR [\fB\-l\fR|\fB\-\-keep\-last\fR] [\fB\-H\fR|\fB\-\-keep\-hourly\fR] [\fB\-d\fR|\fB\-\-keep\-daily\fR] [\fB\-w\fR|\fB\-\-keep\-weekly\fR] [\fB\-m\fR|\fB\-\-keep\-monthly\fR] [\fB\-y\fR|\fB\-\-keep\-yearly\fR] [\fB\-\-keep\-within\fR] [\fB\-\-keep\-within\-hourly\fR] [\fB\-\-keep\-within\-daily\fR] [\fB\-\-keep\-within\-weekly\fR] [\fB\-\-keep\-within\-monthly\fR] [\fB\-\-keep\-within\-yearly\fR] [\fB\-\-keep\-tag\fR] [\fB\-\-group\-by\fR] [\fB\-\-unsafe\-allow\-remove\-all\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-prune\fR] [\fB\-\-max\-unused\fR] [\fB\-\-grace\fR] [\fB\-\-host\fR] [\fB\-\-tag\fR] [\fB\-\-path\fR] [\fB\-\-after\fR] [\fB\-\-before\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fISNAPSHOT\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -64,6 +64,15 @@ Forget all snapshots that \-\-host, \-\-tag, \-\-path or the times select
 .TP
 \fB\-n\fR, \fB\-\-dry\-run\fR
 Show what would be forgotten and why the others stay
+.TP
+\fB\-\-prune\fR
+Run prune afterwards
+.TP
+\fB\-\-max\-unused\fR \fI<P%>\fR [default: 10%]
+Pack parts again when more than this share of all data is of no use (or unlimited). Snapshots that used such a part get new IDs
+.TP
+\fB\-\-grace\fR \fI<TIME>\fR [default: 24h]
+Delete data this long after a prune found it to be of no use. 0s deletes at once
 .TP
 \fB\-\-host\fR \fI<NAME>\fR
 Only snapshots of this host

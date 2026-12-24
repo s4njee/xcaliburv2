@@ -38,7 +38,7 @@ impl<S: Store> Repository<S> {
         format!(".checkpoint.zst{}", self.config().age_suffix())
     }
 
-    fn checkpoint_key(&self, id: &CheckpointId) -> String {
+    pub fn checkpoint_key(&self, id: &CheckpointId) -> String {
         format!("snapshots/{id}{}", self.checkpoint_suffix())
     }
 

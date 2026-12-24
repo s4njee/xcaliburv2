@@ -13,6 +13,7 @@ pub mod job;
 pub mod ledger;
 pub mod lock;
 pub mod password;
+pub mod prune;
 pub mod repository;
 pub mod restore;
 pub mod retention;

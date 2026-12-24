@@ -9,6 +9,7 @@ use crate::job::{
 };
 use crate::lock::{Lease, Mode};
 use crate::password;
+use crate::prune::{self, PruneOptions};
 use crate::repository::{self, Caches, Repository};
 use crate::restore::{self, RestoreOptions};
 use crate::scan::{InterimScanner, ScanOptions};
@@ -155,11 +156,14 @@ impl Access {
     }
 }
 
-/// Start a backup, restore or check. The others are quick enough to be calls.
+/// Start a backup, restore, check or prune. The others are quick enough to be calls.
 pub fn start(request: Request, access: Access) -> Result<JobHandle> {
     if !matches!(
         request,
-        Request::Backup { .. } | Request::Restore { .. } | Request::Check { .. }
+        Request::Backup { .. }
+            | Request::Restore { .. }
+            | Request::Check { .. }
+            | Request::Prune { .. }
     ) {
         return Err(Error::invalid_request("this request is not a job"));
     }
@@ -187,8 +191,51 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
             let subset = read_data.then_some(options.subset);
             check::check(&repo, subset, ctx)?.result()
         }
+        Request::Prune {
+            repo,
+            dry_run,
+            options,
+        } => {
+            let repo = access.open_for(&repo, ctx)?;
+            run_prune(&access, &repo, dry_run, options, ctx)
+        }
         _ => unreachable!("checked before the start"),
     })
+}
+
+/// Prune a repository that is open already.
+pub fn start_prune(
+    path: JobPath,
+    repo: Repository,
+    access: Access,
+    options: PruneOptions,
+) -> Result<JobHandle> {
+    let request = Request::Prune {
+        repo: path,
+        dry_run: false,
+        options,
+    };
+    job::start(request, move |_, ctx| {
+        run_prune(&access, &repo, false, options, ctx)
+    })
+}
+
+fn run_prune(
+    access: &Access,
+    repo: &Repository,
+    dry_run: bool,
+    options: PruneOptions,
+    ctx: &mut JobContext,
+) -> Result<()> {
+    // Nobody else may read or write. What a dry run says can be out of date.
+    let mode = if dry_run {
+        Mode::Shared
+    } else {
+        Mode::Exclusive
+    };
+    let lease = access.lock(repo, mode, ctx)?;
+    prune::prune(repo, options, dry_run, ctx, &lease)?;
+    Ok(())
 }
 
 fn run_backup(
@@ -248,7 +295,7 @@ fn run_backup(
     };
 
     let mut index = caches.index()?;
-    index.sync(&repo)?;
+    index.sync_where(&repo, |id| known.iter().any(|snapshot| snapshot.id == id))?;
     let disks: Vec<&Path> = sources.iter().map(|source| source.disk.as_path()).collect();
     let files = cache_mode
         .map(|mode| caches.files(&disks, mode))

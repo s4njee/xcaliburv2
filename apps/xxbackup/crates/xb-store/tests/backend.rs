@@ -78,6 +78,27 @@ fn conformance(backend: &dyn Backend) {
     );
 }
 
+/// `root` is where the backend keeps its files.
+fn cleaning(backend: &dyn Backend, root: &Path) {
+    let snapshots = root.join("snapshots");
+    for name in ["empty", "used", "left"] {
+        std::fs::create_dir_all(snapshots.join(name)).unwrap();
+    }
+    std::fs::create_dir_all(root.join("parts/00")).unwrap();
+    std::fs::write(snapshots.join("used/a"), "a").unwrap();
+    std::fs::write(snapshots.join("used/.pending-1"), "a").unwrap();
+    std::fs::write(snapshots.join("left/.pending-2"), "a").unwrap();
+    let now = std::time::SystemTime::now();
+    let hour = std::time::Duration::from_secs(3600);
+    assert_eq!(backend.clean(now - hour).unwrap(), 0);
+    assert!(snapshots.join("used/.pending-1").exists());
+    assert!(!snapshots.join("empty").exists());
+    assert_eq!(backend.clean(now + hour).unwrap(), 2);
+    assert!(!snapshots.join("left").exists());
+    assert!(root.join("parts/00").exists());
+    assert_eq!(backend.list("snapshots/").unwrap(), ["snapshots/used/a"]);
+}
+
 #[test]
 fn local_backend_conforms() {
     let root = tempfile::tempdir().unwrap();
@@ -381,4 +402,14 @@ fn killed_writer_keeps_acknowledged_object() {
         backend.put_once(CRASH_KEY, &mut b"replacement".as_slice()),
         ErrorKind::AlreadyExists,
     );
+}
+
+#[test]
+fn cleaning_takes_only_what_is_no_object() {
+    let root = tempfile::tempdir().unwrap();
+    cleaning(&LocalStore::open(root.path()).unwrap(), root.path());
+    let root = tempfile::tempdir().unwrap();
+    if let Some(backend) = sftp(root.path(), "") {
+        cleaning(&backend, &root.path().join("some/repository"));
+    }
 }
