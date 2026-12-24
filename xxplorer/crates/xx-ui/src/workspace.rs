@@ -2745,8 +2745,14 @@ mod tests {
         workspace.update_in(cx, |w, window, cx| assert!(!w.may_close(window, cx)));
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer("Cancel");
-        cx.simulate_keystrokes("ctrl-c");
-        until("its end", cx, &|t| t.shell().is_idle());
+        // A program that is just starting can miss the first one.
+        let end = Instant::now() + Duration::from_secs(20);
+        while panel.read_with(cx, |panel, _| panel.is_busy()) {
+            assert!(Instant::now() < end, "waited for its end");
+            cx.simulate_keystrokes("ctrl-c");
+            std::thread::sleep(Duration::from_millis(100));
+            cx.run_until_parked();
+        }
         cx.simulate_input("exit");
         cx.simulate_keystrokes("enter");
         let end = Instant::now() + Duration::from_secs(20);
