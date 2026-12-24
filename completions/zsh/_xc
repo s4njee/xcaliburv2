@@ -105,6 +105,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '(--level)--balanced[Compress well in reasonable time]' \
 '(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '--overwrite[Replace an existing archive after creation succeeds]' \
+'(--frame-size --no-seekable --budget)--long[Make a .tar.zst smaller by finding repetitions up to 128 MiB apart. It is one stream then, as with --no-seekable]' \
 '(--frame-size)--no-seekable[Write a .tar.zst as one stream, which reads a single file only by decoding all before it]' \
 '--dry-run[Show what would go into the archive, without writing anything]' \
 '--verify[Read back and verify every member before publishing the new archive]' \
@@ -208,6 +209,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '(--level)--balanced[Compress well in reasonable time]' \
 '(--level)--smallest[Compress as small as is practical, which can take long. See xc help presets]' \
 '--overwrite[Replace an existing archive after creation succeeds]' \
+'(--frame-size --no-seekable --budget)--long[Make a .tar.zst smaller by finding repetitions up to 128 MiB apart. It is one stream then, as with --no-seekable]' \
 '(--frame-size)--no-seekable[Write a .tar.zst as one stream, which reads a single file only by decoding all before it]' \
 '--dry-run[Show what would go into the archive, without writing anything]' \
 '--verify[Read back and verify every member before publishing the new archive]' \

@@ -160,6 +160,15 @@ struct FrameArgs {
                      the archive larger. --memory-limit can make them smaller than SIZE."
     )]
     frame_size: Option<u32>,
+    /// Make a .tar.zst smaller by finding repetitions up to 128 MiB apart. It is one stream then, as with --no-seekable.
+    #[arg(
+        long,
+        conflicts_with_all = ["frame_size", "no_seekable", "budget"],
+        long_help = "Make a .tar.zst smaller by finding repetitions up to 128 MiB apart, such as copies \
+                     of the same files.\nIt is one stream then: reading a single file decodes all before \
+                     it. zstd and tar read it without an option, and need 128 MiB of memory."
+    )]
+    long: bool,
     /// Write a .tar.zst as one stream, which reads a single file only by decoding all before it.
     #[arg(long, conflicts_with = "frame_size")]
     no_seekable: bool,
@@ -169,6 +178,7 @@ impl FrameArgs {
     fn chosen(self) -> Frames {
         match self.frame_size {
             Some(size) => Frames::Size(size as usize),
+            None if self.long => Frames::Long,
             None if self.no_seekable => Frames::Whole,
             None => Frames::ByLevel,
         }

@@ -33,6 +33,8 @@ These change what existing commands do.
   name the option and the value that are wrong.
 - `xct` writes and restores incremental archives with `--transform` and `--one-top-level`, and moves
   directories with `--strip-components`. It refuses names with which a restore would delete files.
+- `xc create --long` makes a `.tar.zst` smaller by finding repetitions up to 128 MiB apart: 16% to 32%
+  on the source code and programs that were measured.
 - `xc add`, `rm` and `mv` change archives that are encrypted with age, and the same people or the same
   passphrase open them afterwards. The three take `--json` and `--jsonl` too.
 - `xc create --budget 30s` measures the files and chooses the level that compresses best in that time.

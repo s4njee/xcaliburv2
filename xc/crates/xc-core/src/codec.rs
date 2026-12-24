@@ -3,6 +3,7 @@
 
 use crate::ErrorKind;
 use crate::error::{Result, fail};
+use crate::resources::Frames;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -219,7 +220,7 @@ impl Filter {
             }
             Self::Zstd => {
                 let mut decoder = zstd::stream::read::Decoder::new(reader)?;
-                decoder.window_log_max(27)?;
+                decoder.window_log_max(LONG_WINDOW)?;
                 Decoder::Zstd(decoder)
             }
             Self::Lz4 => Decoder::Lz4(lz4::Reader::new(io::BufReader::new(reader))),
@@ -296,8 +297,13 @@ impl Filter {
             return Ok(None);
         }
         self.check_level(level)?;
-        if crate::resources::get().frames == crate::resources::Frames::Whole {
-            let mut encoder = self.encoder(output, level)?;
+        let frames = crate::resources::get().frames;
+        if matches!(frames, Frames::Whole | Frames::Long) {
+            let mut encoder = if frames == Frames::Long {
+                Encoder(Encoding::Zstd(long(output, level.unwrap_or(3))?))
+            } else {
+                self.encoder(output, level)?
+            };
             payload(&mut encoder)?;
             finalizing();
             encoder.finish()?.flush()?;
@@ -424,6 +430,21 @@ impl Filter {
             }
         }))
     }
+}
+
+/// The window that zstd's own program and other readers accept without an option, as a power of 2.
+const LONG_WINDOW: u32 = 27;
+
+/// One stream with a window of 128 MiB. The result doesn't depend on the number of threads.
+fn long<W: Write>(output: W, level: u32) -> Result<zstd::stream::write::Encoder<'static, W>> {
+    let mut encoder = zstd::stream::write::Encoder::new(output, level as i32)?;
+    encoder.include_checksum(true)?;
+    encoder.window_log(LONG_WINDOW)?;
+    encoder.long_distance_matching(true)?;
+    // Each thread has a part of the input, what is before it, and its tables.
+    let threads = crate::resources::threads_for(4 << LONG_WINDOW, 4 << LONG_WINDOW);
+    encoder.multithread(threads as u32)?;
+    Ok(encoder)
 }
 
 const PLAIN_BUFFER: usize = 128 << 10;

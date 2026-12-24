@@ -167,6 +167,7 @@ Options:
       --overwrite               Replace an existing archive after creation succeeds
       --error-format <FORMAT>   Write the error that ends a command as text or as a line of JSON [possible values: text, json]
       --frame-size <SIZE>       Cut a .tar.zst into parts of SIZE that are compressed by themselves (default: 16M to 64M, by level)
+      --long                    Make a .tar.zst smaller by finding repetitions up to 128 MiB apart. It is one stream then, as with --no-seekable
       --no-seekable             Write a .tar.zst as one stream, which reads a single file only by decoding all before it
       --dry-run                 Show what would go into the archive, without writing anything
       --budget <TIME>           Choose the level that compresses best within TIME, such as 30s or 5m
@@ -305,6 +306,10 @@ Options:
       --frame-size <SIZE>
           Cut a .tar.zst into parts of SIZE, from 64K to 1G, that are compressed by themselves (default: 16M to 64M, by level).
           Smaller ones make it faster to read a single file, and the archive larger. --memory-limit can make them smaller than SIZE.
+
+      --long
+          Make a .tar.zst smaller by finding repetitions up to 128 MiB apart, such as copies of the same files.
+          It is one stream then: reading a single file decodes all before it. zstd and tar read it without an option, and need 128 MiB of memory.
 
       --no-seekable
           Write a .tar.zst as one stream, which reads a single file only by decoding all before it

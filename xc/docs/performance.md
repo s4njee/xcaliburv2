@@ -164,6 +164,33 @@ small files made for this (3.0 GB of tar, 75 MB compressed):
 `--no-seekable` writes one stream, which is a little smaller but has to be
 decoded from its start and is compressed on one thread.
 
+## Repetitions far apart
+
+`xc create --long` lets zstd look 128 MiB back, instead of at most one frame. Like `--no-seekable` it
+writes one stream, so reading a single file decodes what is before it. Every reader of zstd takes a
+window of this size without an option. Measured on 2026-12-24 with zstd 1.6 and xz 5.8 on 8 threads, on
+1.6 GB of source code of Rust packages, of which 22% are copies of other files, and 1.5 GB of programs
+from Homebrew, of which 3% are. Sizes in MB:
+
+| Setting | Source | Programs |
+|---|---:|---:|
+| zstd -3, with `--long=27` | 231, 156 | 377, 311 |
+| zstd -9, with `--long=27` | 179, 139 | 330, 276 |
+| zstd -19, with `--long=27` | 149, 120 | 281, 229 |
+| zstd -19 `--long=31` | 114 | 227 |
+| xz -9 | 131 | 219 |
+
+Decompression took as long as without it, and compression up to 1.3 s more at levels 3 and 9 and 20%
+more at 19. A window of 2 GiB (`--long=31`) saves 1% to 5% more at 19, but other programs refuse it
+without an option.
+
+Two other ideas were measured on the same files, and are not in xc:
+
+- **Members sorted by type, then name.** The source got 3% to 7% smaller with zstd and xz, and the
+  programs 1% to 5% larger.
+- **Copies of whole files as hard links.** The source got 13% to 20% smaller, and the programs at most
+  2%. `--long` saves more, and restores separate files.
+
 ## Compression on several threads
 
 gzip, bzip2, xz, bzip3 and LZ4 cut the input into blocks, compress them on several threads, and join them

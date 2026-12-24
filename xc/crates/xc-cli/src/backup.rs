@@ -740,6 +740,8 @@ fn show_sources(
         out.flush()?;
     } else if let Format::Tar(filter) = format
         && filter != codec::Filter::None
+        // Samples don't show what is alike far apart.
+        && xc_core::resources::get().frames != xc_core::resources::Frames::Long
         && bytes >= WORTH_ESTIMATING
     {
         let guess = tarball::estimate(sources, filter, level, PATIENCE)?;
@@ -815,7 +817,7 @@ fn run_create(
         && format != Format::Tar(codec::Filter::Zstd)
     {
         return Err(Error::invalid_request(
-            "--frame-size and --no-seekable are for tar.zst",
+            "--frame-size, --long and --no-seekable are for tar.zst",
         ));
     }
     let custom_zip = format == Format::Zip && (options.profile.is_some() || epoch.is_some());
