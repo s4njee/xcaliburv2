@@ -552,8 +552,9 @@ pseudo-terminal:
 | 4096 small files, tar.zst | 16 MiB | 15.4 → 15.4 MiB/s | 12.6 MiB | 3.2 ms |
 
 The live display costs at most about 1.6% of wall time. Every tar compression runs on all
-processors ([how much that gives](docs/performance.md#compression-on-several-threads)). Trees of many
-small files are bound by per-file overhead, which is on the [roadmap](#roadmap).
+processors ([how much that gives](docs/performance.md#compression-on-several-threads)). The
+table is older than a fix that made [trees of many small files](docs/performance.md#many-small-files)
+faster.
 
 ## Tech stack
 

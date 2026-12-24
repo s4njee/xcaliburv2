@@ -182,6 +182,22 @@ thread, except `xz -T8`.
 256 MiB are only 11 blocks for xz. On the whole 645 MB it used 6.5 processors. pigz was not at hand to
 compare with, and bzip3 is not measured.
 
+## Many small files
+
+Measured on 2026-12-23 in a Linux container (aarch64, glibc) on a 10-core Mac: creating an archive of
+46,715 source files, 645 MB as a tar. Each time is the median of nine runs. The bytes written did not
+change.
+
+| Archive | Before | xc | GNU tar |
+|---|---:|---:|---:|
+| `.tar` | 1.39 s | 0.83 s | 0.69 s |
+| `.tar.zst` | 1.18 s | 0.77 s | |
+
+Before, xc looked up the owner's and the group's name for every file. That costs more on a system that
+gets its accounts from a network or from systemd than it did here. It also wrote each header, file and
+padding separately. Opening files ahead on two to four threads made this slower on Linux, and only a
+little faster on macOS, so xc doesn't.
+
 ## Extraction
 
 Measured on 2026-12-23 on a 10-core Mac (macOS, APFS on the internal SSD) that was doing other work

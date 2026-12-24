@@ -344,7 +344,7 @@ impl Filter {
     ) -> Result<Encoder<W>> {
         self.check_level(level)?;
         Ok(Encoder(match self {
-            Self::None => Encoding::Plain(output),
+            Self::None => Encoding::Plain(io::BufWriter::with_capacity(PLAIN_BUFFER, output)),
             Self::Gzip => {
                 Encoding::Blocks(blocks::Writer::gzip(output, level.unwrap_or(6)).at_most(threads))
             }
@@ -373,12 +373,15 @@ impl Filter {
     }
 }
 
+const PLAIN_BUFFER: usize = 128 << 10;
+
 /// Compresses what is written to it.
 #[doc(hidden)]
 pub struct Encoder<W: Write>(Encoding<W>);
 
 enum Encoding<W: Write> {
-    Plain(W),
+    /// Buffered, because the members of a tar are written in small pieces.
+    Plain(io::BufWriter<W>),
     Blocks(blocks::Writer<W>),
     Zstd(zstd::stream::write::Encoder<'static, W>),
 }
@@ -386,7 +389,7 @@ enum Encoding<W: Write> {
 impl<W: Write> Encoder<W> {
     pub fn finish(self) -> io::Result<W> {
         match self.0 {
-            Encoding::Plain(w) => Ok(w),
+            Encoding::Plain(w) => w.into_inner().map_err(io::IntoInnerError::into_error),
             Encoding::Blocks(w) => w.finish(),
             Encoding::Zstd(w) => w.finish(),
         }

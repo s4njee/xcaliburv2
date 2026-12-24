@@ -3,7 +3,7 @@ use super::Style;
 use super::metadata::Fields;
 use crate::error::{Context, Result, bail, ensure};
 use crate::stream::tap::Tap;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
@@ -38,8 +38,13 @@ pub(super) struct SparseMap {
 }
 
 impl SparseOptions {
-    pub(super) fn discover(&self, file: &mut File, size: u64) -> Result<Option<SparseMap>> {
-        if !self.enabled || size == 0 || file.metadata()?.blocks().saturating_mul(512) >= size {
+    pub(super) fn discover(
+        &self,
+        file: &mut File,
+        opened: &Metadata,
+        size: u64,
+    ) -> Result<Option<SparseMap>> {
+        if !self.enabled || size == 0 || opened.blocks().saturating_mul(512) >= size {
             return Ok(None);
         }
         let mut extents = match self.detection {

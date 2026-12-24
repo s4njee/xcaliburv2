@@ -222,7 +222,7 @@ pub fn create_streaming<S: Borrow<Source>>(
     }
     let mut archive = Builder::new(&mut output);
     let mut links: HashMap<Inode, (PathBuf, bool)> = HashMap::new();
-    let mut tapped_buffer = Vec::new();
+    let mut copy_buffer = Vec::new();
     for (index, source) in sources.into_iter().enumerate() {
         crate::check_interrupt()?;
         let source = source?;
@@ -331,8 +331,8 @@ pub fn create_streaming<S: Borrow<Source>>(
         }
         // Discover sparse payloads before publishing any name records too.
         let sparse = match &mut file {
-            Some((file, _)) if style.has_gnu_extensions() => {
-                match metadata.sparse.discover(file, size) {
+            Some((file, opened)) if style.has_gnu_extensions() => {
+                match metadata.sparse.discover(file, opened, size) {
                     Ok(sparse) => sparse,
                     Err(error) => {
                         if !recover {
@@ -560,16 +560,25 @@ pub fn create_streaming<S: Borrow<Source>>(
                 let reader = progress.reader(&mut file);
                 if let Some(tap) = member_tap.as_mut() {
                     let chunk_size = tap.preferred_buffer();
-                    append_tapped(
+                    append_buffered(
                         archive.get_mut(),
                         &header,
                         TapReader::new(reader, tap),
                         size,
-                        &mut tapped_buffer,
+                        &mut copy_buffer,
                         chunk_size,
                     )?
-                } else {
+                } else if recover {
                     append_source(&mut archive, &header, reader, size, recover)?
+                } else {
+                    append_buffered(
+                        archive.get_mut(),
+                        &header,
+                        reader,
+                        size,
+                        &mut copy_buffer,
+                        COPY_BUFFER,
+                    )?
                 }
             };
             match failure.or_else(|| {
@@ -677,7 +686,10 @@ fn append_source(
     }
 }
 
-fn append_tapped(
+/// Enough to read most files at once.
+const COPY_BUFFER: usize = 128 << 10;
+
+fn append_buffered(
     output: &mut dyn Write,
     header: &Header,
     reader: impl Read,

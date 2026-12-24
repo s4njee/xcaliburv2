@@ -11,15 +11,17 @@ use crate::error::{Context, Result};
 #[cfg(target_os = "linux")]
 use crate::error::{bail, ensure};
 use filetime::FileTime;
-use std::collections::BTreeMap;
+use std::cell::RefCell;
 #[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::ptr;
+use std::time::{Duration, Instant};
 use tar::Header;
 use xattr::FileExt;
 
@@ -298,7 +300,7 @@ pub struct Account {
     name: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum NameKind {
     User,
     Group,
@@ -561,13 +563,55 @@ fn parse_id(bytes: &[u8]) -> Option<u32> {
     (id != u32::MAX).then_some(id)
 }
 
+/// Answers of the account database, which can take longer than archiving a small file.
+struct Accounts {
+    names: HashMap<(NameKind, u32), Option<Vec<u8>>>,
+    ids: HashMap<(NameKind, Vec<u8>), Option<u32>>,
+    since: Instant,
+}
+
+impl Accounts {
+    /// A program can run for days, and accounts change.
+    const LIFETIME: Duration = Duration::from_secs(5);
+    /// An archive can name any number of accounts.
+    const MOST: usize = 1024;
+
+    fn with<T>(ask: impl FnOnce(&mut Self) -> T) -> T {
+        thread_local! {
+            static KNOWN: RefCell<Option<Accounts>> = const { RefCell::new(None) };
+        }
+        KNOWN.with_borrow_mut(|known| {
+            let fresh = known.take().filter(|known| {
+                known.since.elapsed() < Self::LIFETIME
+                    && known.names.len() + known.ids.len() < Self::MOST
+            });
+            ask(known.insert(fresh.unwrap_or_else(|| Self {
+                names: HashMap::new(),
+                ids: HashMap::new(),
+                since: Instant::now(),
+            })))
+        })
+    }
+}
+
 fn local_name(id: u32, kind: NameKind) -> Option<Vec<u8>> {
-    lookup(kind, None, id).map(|(_, name)| name)
+    Accounts::with(|known| {
+        known
+            .names
+            .entry((kind, id))
+            .or_insert_with(|| lookup(kind, None, id).map(|(_, name)| name))
+            .clone()
+    })
 }
 
 fn local_id(name: &[u8], kind: NameKind) -> Option<u32> {
-    let name = CString::new(name).ok()?;
-    lookup(kind, Some(&name), 0).map(|(id, _)| id)
+    let text = CString::new(name).ok()?;
+    Accounts::with(|known| {
+        *known
+            .ids
+            .entry((kind, name.to_vec()))
+            .or_insert_with(|| lookup(kind, Some(&text), 0).map(|(id, _)| id))
+    })
 }
 
 fn lookup(kind: NameKind, name: Option<&CStr>, id: u32) -> Option<(u32, Vec<u8>)> {
