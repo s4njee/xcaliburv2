@@ -911,6 +911,12 @@ fn remote_sources(writer: &mut impl Write, paths: &[Vec<u8>], expand_globs: bool
                 sources.extend(matched);
                 continue;
             }
+            // As rsync, a name that only looks like a pattern is that name.
+            Ok(_) if std::fs::symlink_metadata(&path).is_ok() => {
+                remaining = remaining.saturating_sub(remote_glob::charge(&path));
+                sources.push(path);
+                continue;
+            }
             Ok(_) => "No such file or directory (no matches)".into(),
             Err(error) => errors::describe(&error),
         };
@@ -2550,6 +2556,23 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
             return Ok(1);
         }
     }
+    if cli.options.del && !cli.options.recursive && !cli.options.dir_requested && !list_only {
+        eprintln!("xs: --delete does not work without --recursive (-r) or --dirs (-d).");
+        return Ok(1);
+    }
+    if !local && !list_only && !specs.last().is_some_and(|spec| spec.remote) {
+        // As rsync: a pull has one far side, and every source is on it.
+        let sources = &specs[..specs.len() - 1];
+        if let Some(at) = sources.iter().position(|spec| !spec.remote) {
+            eprintln!("xs: Unexpected local arg: {}", cli.paths[at].to_string_lossy());
+            eprintln!("xs: If arg is a remote file/dir, prefix it with a colon (:).");
+            return Ok(1);
+        }
+        if sources.iter().any(|spec| !spec.host.is_empty() && spec.host != sources[0].host) {
+            eprintln!("xs: All source args must come from the same machine.");
+            return Ok(1);
+        }
+    }
     let xsh = remote_indices.iter().any(|&i| specs[i].xsh);
     if xsh {
         let host = &specs[remote_indices[0]].host;
@@ -3093,11 +3116,13 @@ pub fn main() {
     std::process::exit(code);
 }
 
-/// The status a run's result exits with: a protocol error 2, any other error 12.
+/// The status a run's result exits with: a protocol error 2, what cannot be asked 1, any other
+/// error 12.
 fn exit_code(result: &io::Result<i32>) -> i32 {
     match result {
         Ok(code) => *code,
         Err(error) if error.kind() == io::ErrorKind::InvalidData => 2,
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput && error.raw_os_error().is_none() => 1,
         Err(_) => 12,
     }
 }

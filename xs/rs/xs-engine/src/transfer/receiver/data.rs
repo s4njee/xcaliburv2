@@ -168,6 +168,10 @@ pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
             }
         }
     }
+    if r.opts.partial_dir.is_some() {
+        // What an earlier run kept of it is no use any more.
+        drop_partial(r.opts, &job.final_path);
+    }
     r.confirm(&[job.removal])?;
     r.created_files.fetch_add(1, Ordering::Relaxed);
     crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);

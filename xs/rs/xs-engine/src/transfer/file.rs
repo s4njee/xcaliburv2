@@ -800,11 +800,7 @@ pub(super) fn backup(opts: &Options, path: &Path, copy: bool) -> io::Result<bool
         return trash.keep(path).map(|()| true);
     }
     let kept = backup_path(opts, path);
-    if opts.backup_dir.is_some() {
-        if let Some(parent) = kept.parent() {
-            fs::create_dir_all(parent)?;
-        }
-    }
+    make_backup_parents(opts, &kept, path)?;
     let copied = |kept: &Path| -> io::Result<()> {
         // An earlier backup may be read-only.
         let _ = fs::remove_file(kept);
@@ -843,6 +839,51 @@ pub(super) fn keep_replaced(opts: &Options, path: &Path) -> io::Result<()> {
         backup(opts, path, false).map(|_| ())
     } else {
         Ok(())
+    }
+}
+
+/// The directories on the way to a file kept in `--backup-dir`. Each made here gets the owner and
+/// mode of the one it mirrors, as rsync's do ([`finish_backup_dirs`]): what was private stays so.
+fn make_backup_parents(opts: &Options, kept: &Path, path: &Path) -> io::Result<()> {
+    let (Some(dir), Some(parent)) = (&opts.backup_dir, kept.parent()) else { return Ok(()) };
+    if parent.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir)?;
+    let Ok(rel) = path.strip_prefix(&opts.backup_base) else { return fs::create_dir_all(parent) };
+    let (mut made, mut mirrored) = (dir.clone(), opts.backup_base.clone());
+    for part in rel.parent().into_iter().flat_map(Path::components) {
+        made.push(part);
+        mirrored.push(part);
+        let (mode, crtime) =
+            fs::metadata(&mirrored).map_or((0o755, 0), |metadata| (metadata.mode() & 0o7777, ffi::crtime(&metadata)));
+        match fs::DirBuilder::new().mode(mode | 0o700).create(&made) {
+            Ok(()) => crate::context::with(|context| {
+                context.backup_dirs.lock().unwrap().push((made.clone(), mirrored.clone(), mode, crtime));
+            }),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// At the end, when the directories themselves have theirs, give the ones made for backups the
+/// owner and mode of what they mirror.
+pub(super) fn finish_backup_dirs(opts: &Options) {
+    let made = crate::context::with(|context| std::mem::take(&mut *context.backup_dirs.lock().unwrap()));
+    for (made, mirrored, mode, crtime) in made.into_iter().rev() {
+        // One that has gone since had `mode`.
+        let now = fs::symlink_metadata(&mirrored).ok().filter(|metadata| metadata.is_dir());
+        if let Some(metadata) = now.as_ref().filter(|_| opts.as_root() && !opts.fake_super) {
+            let _ = std::os::unix::fs::lchown(&made, Some(metadata.uid()), Some(metadata.gid()));
+        }
+        let mode = now.as_ref().map_or(mode, |metadata| metadata.mode() & 0o7777);
+        let _ = fs::set_permissions(&made, fs::Permissions::from_mode(mode));
+        let crtime = now.as_ref().map_or(crtime, ffi::crtime);
+        if crtime != 0 {
+            keep_crtime(&made, &made, crate::protocol::T_DIR, &Attrs { crtime, ..Attrs::default() }, opts);
+        }
     }
 }
 

@@ -242,3 +242,34 @@ fn a_run_stops_at_its_time_and_goes_on_later() {
     assert_eq!(root.run(&["-a", "src/", &to]).0, 0);
     assert_eq!(fs::metadata(root.0.join("dst/big")).unwrap().len(), 64 << 20);
 }
+
+#[test]
+fn a_private_folder_stays_private_in_a_new_destination_and_in_the_backups() {
+    let root = Root::new();
+    root.file("src/d/f");
+    root.chmod("src", 0o700);
+    root.chmod("src/d", 0o700);
+    assert_eq!(root.run(&["-a", "src/", "dst/"]).0, 0);
+    assert_eq!((root.mode("dst"), root.mode("dst/d")), (0o700, 0o700));
+    fs::write(root.0.join("src/d/f"), "changed since").unwrap();
+    assert_eq!(root.run(&["-a", "--backup-dir=../old", "src/", "dst/"]).0, 0);
+    assert!(root.has("old/d/f"));
+    assert_eq!(root.mode("old/d"), 0o700);
+}
+
+#[test]
+fn a_pull_has_one_far_side_and_takes_names_as_they_are() {
+    let root = Root::new();
+    for name in ["src/a", "src/b", "src/x\\y", "src/xy", "src/f[1]"] {
+        root.file(name);
+    }
+    let other = root.remote("src/b").replace("host:", "other:");
+    for second in [other.as_str(), "src/b"] {
+        let (code, text) = root.run(&["-a", &root.remote("src/a"), second, "dst/"]);
+        assert_eq!(code, 1, "{text}");
+        assert!(!root.has("dst"), "{text}");
+    }
+    let (code, text) = root.run(&["-a", &root.remote("src/x\\y"), &root.remote("src/f[1]"), "dst/"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(root.has("dst/x\\y") && root.has("dst/f[1]") && !root.has("dst/xy"));
+}

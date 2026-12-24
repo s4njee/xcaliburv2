@@ -1250,10 +1250,13 @@ fn receive<R: Read, W: Write + Send + 'static>(
     let mut created_files = r.created_files.load(Ordering::Relaxed);
     let mut hardlinks = r.hardlinks.lock().unwrap();
     if hardlinks.enabled {
-        let local = r.local.lock().unwrap().take();
-        finalize_hardlinks(&mut hardlinks, output, features, opts, &mut created_files, local, &|path, error| {
+        let mut local = r.local.lock().unwrap().take();
+        let shown = local.as_deref_mut();
+        finalize_hardlinks(&mut hardlinks, output, features, opts, &mut created_files, shown, &|path, error| {
             r.write_refused(path, error)
         })?;
+        // For what --delete still has to say.
+        *r.local.lock().unwrap() = local;
         let linked = std::mem::take(&mut hardlinks.linked);
         r.confirm(&linked)?;
     }
@@ -1274,6 +1277,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
     for (final_dir, _charge) in finals {
         apply_final(opts, &final_dir);
     }
+    crate::transfer::file::finish_backup_dirs(opts);
     let mut write_failed = false;
     if let Some(filesystem) = &r.filesystem {
         if let Err(error) = filesystem.check() {

@@ -12,7 +12,7 @@ use crate::protocol::{self, feature, frame_type, Attrs, EntryMeta, Options, T_BL
 
 use super::file;
 use super::outbox::FrameOut;
-use super::receiver::dir::same_secs;
+use super::receiver::dir::{same_mtime, same_secs};
 
 pub(super) fn report_event<W: Write + Send + 'static>(
     output: &mut FrameOut<W>,
@@ -153,7 +153,7 @@ pub(super) fn directory_event(
     if created {
         code = *b"cd+++++++++";
     } else if let Some(before) = before {
-        if opts.preserve_mtime(T_DIR) && !same_secs(opts, before.mtime(), attrs.mtime) {
+        if opts.preserve_mtime(T_DIR) && !same_mtime(opts, before, attrs) {
             code[4] = b't';
             changed = true;
         }
@@ -199,7 +199,7 @@ pub(super) fn transferred_code(opts: &Options, before: Option<&file::Stat>, entr
         }
         if !opts.times {
             code[4] = b'T';
-        } else if !same_secs(opts, before.mtime(), entry.attrs.mtime) {
+        } else if !same_mtime(opts, before, &entry.attrs) {
             code[4] = b't';
         }
         // A rewritten file reports its mode as `p` whatever its ACL does (only a metadata
@@ -229,7 +229,7 @@ pub(super) fn link_code(opts: &Options, before: Option<&file::Stat>, entry: &Ent
     let mut code = *b"cLc........";
     if !opts.preserve_mtime(T_LNK) {
         code[4] = b'T';
-    } else if !same_secs(opts, before.mtime(), entry.attrs.mtime) {
+    } else if !same_mtime(opts, before, &entry.attrs) {
         code[4] = b't';
     }
     if opts.sets_group() && before.gid() != entry.attrs.gid {
@@ -257,7 +257,7 @@ fn metadata_changes(opts: &Options, kind: u8, before: &file::Stat, entry: &Entry
     let mut code = *b".f.........";
     code[1] = letter;
     let mut changed = false;
-    if opts.preserve_mtime(kind) && !same_secs(opts, before.mtime(), entry.attrs.mtime) {
+    if opts.preserve_mtime(kind) && !same_mtime(opts, before, &entry.attrs) {
         code[4] = b't';
         changed = true;
     }

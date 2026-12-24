@@ -500,7 +500,11 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
         (None, None) if also.is_empty() => {
             let (own, opened) = match read {
                 Some(read) => (filters, Ok(read)),
-                None => (Arc::new(filters.in_directory(&path, &rel, false)), scan::DirRuns::open(&path, &rel, opts)),
+                None => {
+                    let own = filters.in_directory(&path, &rel, false);
+                    let runs = scan::DirRuns::open(&path, &rel, opts, &own);
+                    (Arc::new(own), runs)
+                }
             };
             match opened {
                 Ok(mut dir) => {
