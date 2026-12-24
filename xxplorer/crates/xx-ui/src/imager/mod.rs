@@ -60,6 +60,8 @@ pub(crate) struct Start {
 pub(crate) enum FlashEvent {
     Changed,
     ShowInFolder(PathBuf),
+    /// Another tab with this image, for a drive to write meanwhile.
+    OneMore(PathBuf),
 }
 impl EventEmitter<FlashEvent> for FlashView {}
 
@@ -1198,13 +1200,31 @@ impl FlashView {
                 p,
             ))
             .child(
-                div().flex().child(
-                    Button::new("Cancel")
-                        .id(2)
-                        .variant(Variant::Outline)
-                        .disabled(stopping)
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                ),
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("Cancel")
+                            .id(2)
+                            .variant(Variant::Outline)
+                            .disabled(stopping)
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                    )
+                    // Each drive has its own question, job and result (IMG-I5).
+                    .when(!self.standalone, |d| {
+                        d.child(
+                            div().debug_selector(|| "flash-one-more".into()).child(
+                                Button::new("Flash another drive")
+                                    .id(6)
+                                    .variant(Variant::Ghost)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(image) = this.path() {
+                                            cx.emit(FlashEvent::OneMore(image.to_path_buf()));
+                                        }
+                                    })),
+                            ),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -1728,6 +1748,47 @@ mod tests {
         });
         cx.run_until_parked();
         view.read_with(cx, |view, _| assert!(view.confirm.is_none()));
+    }
+
+    #[gpui::test]
+    fn another_drive_can_be_written_meanwhile(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = image(folder.path());
+        let start = Start {
+            image: Some(path.clone()),
+            drive: None,
+        };
+        let (view, cx) = open(start, cx);
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = asked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if let FlashEvent::OneMore(image) = event {
+                    heard.borrow_mut().push(image.clone());
+                }
+            })
+            .detach()
+        });
+        view.update(cx, |view, cx| {
+            view.stage = Stage::Working {
+                control: JobControl::default(),
+                progress: Progress {
+                    phase: Phase::Writing,
+                    done: 0,
+                    total: None,
+                },
+                meter: Meter::default(),
+                wrote: None,
+            };
+            view.changed(cx);
+        });
+        cx.run_until_parked();
+        let button = cx.debug_bounds("flash-one-more").unwrap().center();
+        cx.simulate_click(button, Default::default());
+        assert_eq!(*asked.borrow(), [path]);
+        view.read_with(cx, |view, _| {
+            assert!(matches!(view.stage, Stage::Working { .. }))
+        });
     }
 
     #[gpui::test]

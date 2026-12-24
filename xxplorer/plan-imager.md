@@ -490,8 +490,12 @@ Left: "Open with" on a Linux desktop.
 
 ### I5 — Later
 
-Several targets at once; a Windows installer path, only if a safe design exists.
+A Windows installer path, only if a safe design exists.
 Formatting a stick back shipped as Format….
+
+**Several drives at once** (built 2026-12-24): while one is written, "Flash another drive" opens a
+second Flash tab with the same image. Each drive keeps its own question, naming what is on it, its
+own job and its own result; there is no single button that erases several drives.
 
 **Create Image…** (built 2026-12-24) is in a removable drive's menu, for the drives an image may be
 written to (§4.1). It asks where, then saves the whole drive as a job. The drive is unmounted, opened
