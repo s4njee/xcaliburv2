@@ -37,7 +37,9 @@ jobs:
           fetch-depth: 0
       - id: pick
         env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          # A pull request is checked as its merge into main, whose first parent is that main.
+          # base.sha can be an older main, and then what others merged since would count too.
+          BASE: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
           CI_PROJECTS: ${{ inputs.projects }}
         run: |
