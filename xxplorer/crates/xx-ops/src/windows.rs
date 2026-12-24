@@ -10,6 +10,7 @@ pub mod move_job;
 pub mod overwrite;
 pub mod rename;
 pub mod templates;
+pub mod transfer;
 pub mod trash;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};

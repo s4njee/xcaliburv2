@@ -455,23 +455,29 @@ fn validate_names(
     Ok(names)
 }
 
-#[derive(Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
+/// An item's identity and contents as far as Windows tells without reading it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Proof {
-    volume: [u8; 16],
-    serial: u64,
-    id: [u8; 16],
-    len: u64,
-    created: i64,
-    modified: i64,
-    changed: i64,
-    attributes: u32,
-    directory: bool,
-    reparse_tag: Option<u32>,
+pub(crate) struct Proof {
+    pub(super) volume: [u8; 16],
+    pub(super) serial: u64,
+    pub(super) id: [u8; 16],
+    pub(super) len: u64,
+    pub(super) created: i64,
+    pub(super) modified: i64,
+    pub(super) changed: i64,
+    pub(super) attributes: u32,
+    pub(super) directory: bool,
+    pub(super) reparse_tag: Option<u32>,
 }
 
 impl Proof {
-    fn capture(value: RenameStamp) -> io::Result<Self> {
+    /// Its size, if it is a file.
+    pub(super) fn len_of_file(self) -> u64 {
+        if self.directory { 0 } else { self.len }
+    }
+
+    pub(super) fn capture(value: RenameStamp) -> io::Result<Self> {
         let stamp = value.stamp;
         if !stamp.delete_pending
             && let (Reliability::Strong, Some(volume), FileId::Full { serial, id }) =
@@ -493,7 +499,7 @@ impl Proof {
         Err(invalid("Windows rename identity is not stable"))
     }
 
-    fn valid(self, parent: &DirectoryIdentity) -> bool {
+    pub(super) fn valid(self, parent: &DirectoryIdentity) -> bool {
         self.volume == parent.volume_guid
             && self.serial == parent.volume_serial
             && self.id != [0; 16]
@@ -503,7 +509,7 @@ impl Proof {
             && self.reparse_tag.is_some() == (self.attributes & 0x400 != 0)
     }
 
-    fn after_rename(self, stamp: RenameStamp, allow_tunnel: bool) -> io::Result<()> {
+    pub(super) fn after_rename(self, stamp: RenameStamp, allow_tunnel: bool) -> io::Result<()> {
         let live = Self::capture(stamp)?;
         // A private stage cannot have a previously removed name. The final name
         // can have an NTFS tunnel (e.g. a late collision removed before retry).
@@ -564,21 +570,21 @@ fn stage_name(id: &str) -> io::Result<String> {
     Ok(name)
 }
 
-fn encode(name: &OsStr) -> io::Result<String> {
+pub(super) fn encode(name: &OsStr) -> io::Result<String> {
     path_codec::encode_text(name).map_err(io::Error::other)
 }
 
-fn decode(name: &str) -> io::Result<OsString> {
+pub(super) fn decode(name: &str) -> io::Result<OsString> {
     path_codec::decode_text(name).map_err(io::Error::other)
 }
 
-fn json_line(value: &impl Serialize) -> io::Result<Vec<u8>> {
+pub(super) fn json_line(value: &impl Serialize) -> io::Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
     bytes.push(b'\n');
     Ok(bytes)
 }
 
-fn parse<T: serde::de::DeserializeOwned>(data: &[u8]) -> io::Result<T> {
+pub(super) fn parse<T: serde::de::DeserializeOwned>(data: &[u8]) -> io::Result<T> {
     serde_json::from_slice(data).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 

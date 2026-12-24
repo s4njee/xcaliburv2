@@ -6,7 +6,7 @@ name: xxplorer (Windows)
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/xxplorer-windows-4]
     paths:
       - 'xxplorer/crates/**'
       - 'rust-toolchain.toml'
@@ -59,6 +59,11 @@ jobs:
         # With the real permission and killed-process tests. Those that need a disk of their own
         # are ignored.
         run: cargo test --locked $PACKAGES --lib --tests --no-fail-fast
+      - name: Between drives
+        # The runner's temporary folder is on another drive than the account's.
+        run: |
+          export XXPLORER_TEST_MOVE_VOLUME="$RUNNER_TEMP"
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored
       - name: Window
         # Opens real windows: a second start hands its folder to the first.
         run: cargo test --locked -p xxplorer-windows --test activation -- --ignored --nocapture

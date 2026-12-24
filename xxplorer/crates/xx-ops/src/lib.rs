@@ -13,7 +13,6 @@ pub mod archive;
 mod archive;
 #[cfg(unix)]
 mod attributes;
-#[cfg(unix)]
 mod control;
 #[cfg(unix)]
 mod coordinate;
@@ -41,6 +40,7 @@ mod quirks;
 mod redo;
 #[cfg(unix)]
 mod remove;
+mod report;
 #[cfg(unix)]
 #[cfg(test)]
 mod share_tests;
@@ -73,13 +73,9 @@ pub use admin::{
 pub use attributes::{
     AttributeFailure, AttributeJob, AttributeOutcome, PendingAttributeJob, pending_attribute_jobs,
 };
-#[cfg(unix)]
 pub use control::JobControl;
 #[cfg(unix)]
-pub use journal::{
-    Conflict, EntryDetails, Job, JobError, JobOutcome, JobProgress, MergeRequest, NoSpace,
-    OverwritePermit, PendingJob, UnlockPermit, pending_jobs,
-};
+pub use journal::{Job, UnlockPermit, pending_jobs};
 #[cfg(unix)]
 pub use locked::{Locked, locked_items};
 #[cfg(target_os = "macos")]
@@ -97,6 +93,10 @@ pub use native::rules::{
 pub use publish::{finish_publications, publish_complete, publish_noreplace};
 #[cfg(unix)]
 pub use remove::{RemoveProgress, Removed, erase_items, trash_items};
+pub use report::{
+    Conflict, EntryDetails, JobError, JobOutcome, JobProgress, MergeRequest, NoSpace,
+    OverwritePermit, PendingJob,
+};
 #[cfg(unix)]
 pub use trash::{NoTrash, Trash, TrashEntry, TrashHidden, without_trash};
 #[cfg(unix)]
@@ -109,7 +109,10 @@ pub use undo::{
 };
 
 #[cfg(windows)]
-pub use windows::trash::{Trash, TrashEntry};
+pub use windows::{
+    transfer::{Job, UnlockPermit, pending_jobs},
+    trash::{Trash, TrashEntry},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Transfer {

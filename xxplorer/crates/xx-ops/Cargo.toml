@@ -13,6 +13,7 @@ default = ["archives"]
 archives = ["dep:bzip2", "dep:flate2", "dep:lzma-rust2", "dep:tar", "dep:xx-archive", "dep:zip", "dep:zstd"]
 
 [dependencies]
+anyhow.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 xx-core.workspace = true
@@ -25,7 +26,6 @@ xs-download.workspace = true
 rusqlite.workspace = true
 url.workspace = true
 xx-archive = { workspace = true, optional = true }
-anyhow.workspace = true
 blake3.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 tempfile.workspace = true

@@ -12,7 +12,8 @@ use std::path::Path;
 use anyhow::{Context, bail, ensure};
 use xx_core::draft::{Draft, Key, Step};
 
-use crate::journal::{Job, JobProgress};
+use crate::journal::Job;
+use crate::report::JobProgress;
 use crate::{Trash, UndoHistory};
 
 /// How far an Apply got.
