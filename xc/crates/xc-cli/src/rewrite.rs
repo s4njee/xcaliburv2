@@ -270,7 +270,7 @@ impl StagedRewrite {
             Some(sidecar)
         } else {
             let mut encode = Some(encode);
-            opens = crate::backup::sealed_write(sealing, format, &mut writer, &mut |output| {
+            opens = crate::backup::sealed_write(sealing, format, &mut writer, &mut |output, _| {
                 encode.take().expect("written once")(output)
             })?;
             None
@@ -301,6 +301,11 @@ pub(crate) fn embedded_header(path: &Path, format: Format) -> CoreResult<Option<
 }
 
 fn original_manifest(path: &Path, format: Format) -> CoreResult<Option<SourceManifest>> {
+    // The one beside an encrypted archive doesn't describe its members, and what is inside goes
+    // with the archive that it describes.
+    if crate::age_args::header(path)?.is_some() {
+        return Ok(None);
+    }
     let path_to_manifest = crate::backup::manifest_path(path);
     let sidecar = publication::open_sidecar(&path_to_manifest)?;
     let mut source = File::open(path)?;
@@ -348,6 +353,7 @@ fn original_manifest(path: &Path, format: Format) -> CoreResult<Option<SourceMan
         Some(manifest::MemberOptions {
             algorithms: &all_algorithms,
             outboard,
+            key: None,
         }),
     )?;
     if let Some(embedded) = &mut embedded {

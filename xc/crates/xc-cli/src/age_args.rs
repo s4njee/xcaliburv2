@@ -38,7 +38,7 @@ pub(crate) struct Open {
 }
 
 impl Open {
-    fn given(&self) -> bool {
+    pub(crate) fn given(&self) -> bool {
         !self.identities.is_empty() || self.identity_fd.is_some()
     }
 
@@ -212,6 +212,13 @@ pub(crate) struct Sealed {
     pub(crate) to: Sealing,
     pub(crate) armor: bool,
     pub(crate) pad: bool,
+}
+
+impl Sealed {
+    /// Whether a passphrase opens the archive.
+    pub(crate) fn takes_passphrase(&self) -> bool {
+        matches!(self.to, Sealing::Passphrase(..))
+    }
 }
 
 impl Seal {

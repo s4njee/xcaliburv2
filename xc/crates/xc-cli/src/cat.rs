@@ -110,6 +110,12 @@ pub fn run(
             (entry.kind == EntryKind::File).then_some(entry.size),
         );
         let mut input = index.read(entry.id)?;
+        if verify && crate::age_args::header(archive)?.is_some() {
+            return Err(Diagnostic::with_hint(
+                Error::invalid_request("--verify is not for an archive inside age"),
+                "Leave it out: xc never shows a byte from such an archive that was changed.",
+            ));
+        }
         if verify {
             let declared = manifest_member(archive, index.format(), &entry)
                 .map_err(|error| error.at_member(member))?;

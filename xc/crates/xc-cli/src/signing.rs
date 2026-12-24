@@ -855,12 +855,18 @@ pub(crate) fn run(
         },
     );
     let mut snapshot = NamedTempFile::new_in(xc_core::parent_of(&path))?;
-    copy_manifest(
-        &path,
-        detached.as_ref(),
-        Some(&mut archive_file),
-        &mut snapshot,
-    )?;
+    if detached.is_none() && crate::age_args::header(archive)?.is_some() {
+        // The digest of the encrypted file covers the manifest inside too.
+        let header = manifest::describe_sealed(&archive_file, manifest::DEFAULT_ALGORITHMS)?;
+        manifest::write_header(&mut snapshot, &header)?;
+    } else {
+        copy_manifest(
+            &path,
+            detached.as_ref(),
+            Some(&mut archive_file),
+            &mut snapshot,
+        )?;
+    }
     snapshot.rewind()?;
     let mut reader = manifest::Reader::new(BufReader::new(snapshot.as_file()))?;
     while reader.next_member()?.is_some() {

@@ -8,7 +8,7 @@ xc\-verify \- Check an archive or restored directory against a manifest
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc verify\fR [\fB\-\-members\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-tree\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-content\-only\fR] [\fB\-\-strict\fR] [\fB\-\-json\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-key\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+\fBxc verify\fR [\fB\-\-members\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-tree\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-content\-only\fR] [\fB\-\-strict\fR] [\fB\-\-json\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-key\fR] [\fB\-\-no\-config\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -61,6 +61,18 @@ Require the manifest signatures using a trusted key name, public key file, or ke
 .TP
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read one password from a file. A final newline is optional
+.TP
+\fB\-\-password\-fd\fR \fI<FD>\fR
+Read the password from an already\-open descriptor
+.TP
+\fB\-\-identity\fR \fI<NAME|FILE>\fR
+Open an age\-encrypted archive with this key: a name from xc key list, or a file of age identities as age\-keygen writes it. Repeat for more. By default xc tries its own keys
+.TP
+\fB\-\-identity\-fd\fR \fI<FD>\fR
+Read age identities from an already\-open descriptor
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)

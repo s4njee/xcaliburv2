@@ -1,8 +1,9 @@
 use super::{
     Algorithm, Archive, ArchiveWriter, DEFAULT_ALGORITHMS, Hashers, Header, Kind, Member,
-    MemberHashing, MemberOptions, Timestamp,
+    MemberHashing, MemberOptions, Sealed, Timestamp,
 };
 use crate::archive::{Format, decode_tar, tar_error};
+use crate::browse::source::Cursor as SourceReader;
 use crate::codec::Filter;
 use crate::entry::{Entry, Kind as EntryKind};
 use crate::error::{Context, Result};
@@ -14,6 +15,7 @@ use std::io::{self, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Generate a manifest without reopening the input to hash its bytes.
 /// Seekable native decoders and nonseekable zstd inputs use a temporary copy.
@@ -36,12 +38,32 @@ pub fn generate_with_algorithms(
         algorithms.map(|algorithms| MemberOptions {
             algorithms,
             outboard: false,
+            key: None,
         }),
     )
 }
 
 /// Generate a manifest with explicit member integrity options, or inherit the embedded policy.
+/// That of an age file describes only the encrypted bytes; see [`generate_inside`].
 pub fn generate_with_options(
+    path: &Path,
+    output: &mut dyn Write,
+    progress: &Progress,
+    options: Option<MemberOptions<'_>>,
+) -> Result<()> {
+    if std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        if super::sealed::is_sealed(&file)? {
+            let algorithms = options.map_or(DEFAULT_ALGORITHMS, |options| options.algorithms);
+            return super::write_header(output, &super::describe_sealed(&file, algorithms)?);
+        }
+    }
+    generate_inside(path, output, progress, options)
+}
+
+/// Like [`generate_with_options`], and for an age file list what is inside, which one of this
+/// thread's identities opens. Without options the digests take the key of the file.
+pub fn generate_inside(
     path: &Path,
     output: &mut dyn Write,
     progress: &Progress,
@@ -81,6 +103,9 @@ fn scan_file(
     options: Option<MemberOptions<'_>>,
     records: &mut BufWriter<File>,
 ) -> Result<Header> {
+    if super::sealed::is_sealed(&file)? {
+        return scan_sealed(&Sealed::open(&file)?, progress, options, records);
+    }
     let metadata = file.metadata()?;
     let mut prefix = Vec::with_capacity(8);
     (&mut file).take(8).read_to_end(&mut prefix)?;
@@ -117,6 +142,38 @@ fn scan_file(
         progress.reader(Cursor::new(prefix).chain(file)),
         embedded,
         options,
+        records,
+    )
+}
+
+fn scan_sealed(
+    sealed: &Sealed,
+    progress: &Progress,
+    options: Option<MemberOptions<'_>>,
+    records: &mut BufWriter<File>,
+) -> Result<Header> {
+    let mut input = SourceReader::whole(Arc::clone(&sealed.source));
+    let mut prefix = Vec::with_capacity(8);
+    (&mut input).take(8).read_to_end(&mut prefix)?;
+    input.rewind()?;
+    let format = detect(&prefix)?;
+    if !matches!(format, Some(Format::Tar(_))) {
+        // The others need a copy on the disk.
+        return Err(Error::unsupported_format(
+            "a manifest of what is inside age is only for a tar",
+        ));
+    }
+    let embedded = sealed.manifest()?.map(|reader| reader.header().clone());
+    let expected = embedded
+        .as_ref()
+        .map_or(sealed.source.len(), |header| header.archive.bytes);
+    progress.begin(Some(expected), Phase::Reading);
+    let options = sealed.options(options, embedded.as_ref());
+    scan(
+        format,
+        progress.reader(input),
+        embedded.clone(),
+        Some(options),
         records,
     )
 }
@@ -163,6 +220,7 @@ fn scan(
         .unwrap_or(MemberOptions {
             algorithms: DEFAULT_ALGORITHMS,
             outboard: false,
+            key: None,
         });
     options.validate()?;
     let algorithms = options.algorithms;
@@ -179,9 +237,11 @@ fn scan(
             {
                 archive_algorithms.push(header.algorithms[0]);
             }
-            let mut hash = Hashers::new(&archive_algorithms);
+            let mut hash = Hashers::keyed(&archive_algorithms, options.key);
             let mut input = TapReader::new(input.take(limit), &mut hash);
-            scan_tar(filter, &mut input, options, records)?;
+            scan_tar(filter, &mut input, options, &mut |member| {
+                super::write_member(&mut *records, &member, options.algorithms)
+            })?;
             let bytes = TapReader::bytes(&input);
             (
                 Archive {
@@ -214,7 +274,9 @@ fn scan(
             };
             let mut name = format_name(format);
             if let Format::Tar(filter) = format {
-                scan_tar(filter, file, options, records)?;
+                scan_tar(filter, file, options, &mut |member| {
+                    super::write_member(&mut *records, &member, options.algorithms)
+                })?;
             } else {
                 match write_native_members(file, format, options, records) {
                     Ok(Some(detected)) if format == Format::ReadOnly => name = detected,
@@ -272,18 +334,18 @@ fn format_name(format: Format) -> String {
         .to_owned()
 }
 
-fn scan_tar(
+pub(super) fn scan_tar(
     filter: Filter,
     input: impl Read,
     options: MemberOptions<'_>,
-    records: &mut dyn Write,
+    visit: &mut dyn FnMut(Member) -> Result<()>,
 ) -> Result<()> {
     let mut decoded = decode_tar(filter, input)?;
     visit_tar_members(
         &mut decoded,
         options,
         tarball::ReadOptions::default(),
-        |_, member, _| super::write_member(&mut *records, &member?, options.algorithms),
+        |_, member, _| visit(member?),
     )
     .map_err(|error| tar_error(filter, error, &mut decoded))
 }
@@ -341,7 +403,9 @@ pub fn write_staged_members(
     records: &mut dyn Write,
 ) -> Result<()> {
     if let Format::Tar(filter) = format {
-        scan_tar(filter, file, options, records)
+        scan_tar(filter, file, options, &mut |member| {
+            super::write_member(&mut *records, &member, options.algorithms)
+        })
     } else {
         write_native_members(file, format, options, records)?;
         Ok(())

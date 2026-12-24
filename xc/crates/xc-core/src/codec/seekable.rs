@@ -52,26 +52,56 @@ pub(crate) fn seek_table(frames: &[FrameSizes]) -> Vec<u8> {
 }
 
 /// An index for a completed seekable zstd stream.
-pub struct ZstdSeekIndex(Vec<FrameSizes>);
+pub struct ZstdSeekIndex {
+    frames: Vec<FrameSizes>,
+    /// Whether the stream ends in a table of these frames.
+    ended: bool,
+}
 
 impl ZstdSeekIndex {
+    pub(crate) fn new(frames: Vec<FrameSizes>) -> Self {
+        Self {
+            frames,
+            ended: true,
+        }
+    }
+
     /// Append a manifest and a terminal seek table to the indexed stream.
     /// The original stream and table remain an independently valid prefix.
     pub fn append_manifest(
-        mut self,
+        self,
         output: &mut dyn Write,
         input: &mut dyn Read,
         manifest_size: u64,
     ) -> io::Result<()> {
-        if self.0.len() as u64 + 2 > MAX_FRAMES {
+        self.with_manifest(output, input, manifest_size)?
+            .end(output)
+    }
+
+    /// Write the table that the stream has to end with, unless it was the last thing written.
+    pub fn end(self, output: &mut dyn Write) -> io::Result<()> {
+        if self.ended {
+            return Ok(());
+        }
+        output.write_all(&seek_table(&self.frames))
+    }
+
+    /// Append a manifest to the indexed stream, which does not end in a table after that.
+    pub(crate) fn with_manifest(
+        mut self,
+        output: &mut dyn Write,
+        input: &mut dyn Read,
+        manifest_size: u64,
+    ) -> io::Result<Self> {
+        if self.frames.len() as u64 + 2 > MAX_FRAMES {
             return Err(io::Error::other("too many zstd frames to embed a manifest"));
         }
         let packed_size = manifest_size
             .checked_add(MANIFEST_PREFIX_LEN as u64)
             .and_then(|size| u32::try_from(size).ok())
             .ok_or_else(|| io::Error::other("manifest is too large for a zstd skippable frame"))?;
-        let prefix_table_size = (8 + self.0.len() * 8 + FOOTER_LEN) as u32;
-        self.0.extend([
+        let prefix_table_size = (8 + self.frames.len() * 8 + FOOTER_LEN) as u32;
+        self.frames.extend([
             FrameSizes {
                 compressed: prefix_table_size,
                 decompressed: 0,
@@ -91,34 +121,37 @@ impl ZstdSeekIndex {
                 "incomplete manifest",
             ));
         }
-        output.write_all(&seek_table(&self.0))
+        self.ended = false;
+        Ok(self)
     }
 
     /// Append padding to the indexed stream, of which `written` bytes went to `output`, and a new
     /// table that lists it.
     pub(crate) fn append_padding(mut self, output: &mut dyn Write, written: u64) -> io::Result<()> {
-        let old_table = seek_table(&self.0).len();
-        self.0.push(FrameSizes {
-            compressed: old_table as u32,
-            decompressed: 0,
-        });
+        if self.ended {
+            let old_table = seek_table(&self.frames).len();
+            self.frames.push(FrameSizes {
+                compressed: old_table as u32,
+                decompressed: 0,
+            });
+        }
         // The frames of padding take 8 bytes each in the table and 8 for their headers.
-        let table = seek_table(&self.0).len() as u64;
+        let table = seek_table(&self.frames).len() as u64;
         let size = crate::envelope::padded_size(written + table + 16);
         let mut sizes = skipped_sizes(size - written - table - 8);
         let more = 8 * (sizes.len() as u64 - 1);
         sizes[0] -= more as u32;
-        if (self.0.len() + sizes.len()) as u64 > MAX_FRAMES {
+        if (self.frames.len() + sizes.len()) as u64 > MAX_FRAMES {
             return Err(io::Error::other("too many zstd frames to pad the archive"));
         }
         for compressed in sizes {
             skipped(output, compressed)?;
-            self.0.push(FrameSizes {
+            self.frames.push(FrameSizes {
                 compressed,
                 decompressed: 0,
             });
         }
-        output.write_all(&seek_table(&self.0))
+        output.write_all(&seek_table(&self.frames))
     }
 }
 
@@ -357,7 +390,7 @@ impl<W: Write> Writer<W> {
         }
         preceding.append(&mut self.frames);
         self.output.write_all(&seek_table(&preceding))?;
-        Ok((self.output, ZstdSeekIndex(preceding)))
+        Ok((self.output, ZstdSeekIndex::new(preceding)))
     }
 }
 

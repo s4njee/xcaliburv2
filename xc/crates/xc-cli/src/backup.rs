@@ -397,7 +397,7 @@ pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> R
         seal_request(&mut request, &mut options, inner.as_deref())?;
     }
     // Configured verification and manifests apply to named archives only.
-    let named = request.archive != Path::new("-") && !sealed;
+    let named = request.archive != Path::new("-");
     let settings = crate::config::get();
     options.verify = !options.no_verify && (options.verify || (named && settings.create_verify()));
     options.manifest = !options.no_manifest
@@ -413,6 +413,12 @@ pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> R
     }
     if sealed {
         return create_inner(request, options, mode);
+    }
+    if options.hashes.plain_hashes {
+        return Err(diagnostics::Diagnostic::with_hint(
+            Error::invalid_request("--plain-hashes is for archives inside age"),
+            "The hashes of other archives are plain already.",
+        ));
     }
     if options.encrypt.is_some() {
         if request
@@ -445,12 +451,6 @@ pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> R
 fn seal_request(request: &mut Create, options: &mut Options, inner: Option<&Path>) -> Result<()> {
     options.encrypt = None;
     let refused = [
-        (options.sign.is_some(), "--sign"),
-        (
-            options.manifest || options.hashes.is_explicit(),
-            "--manifest",
-        ),
-        (options.verify, "--verify"),
         (options.split_size.is_some(), "--split-size"),
         (options.profile.is_some(), "--for"),
         (
@@ -460,10 +460,8 @@ fn seal_request(request: &mut Create, options: &mut Options, inner: Option<&Path
     ];
     if let Some((_, flag)) = refused.iter().find(|(given, _)| *given) {
         return Err(diagnostics::Diagnostic::with_hint(
-            Error::invalid_request(format!(
-                "{flag} is not available for encrypted archives yet"
-            )),
-            "Its output would hold member names or plaintext outside the encryption.",
+            Error::invalid_request(format!("{flag} is not available for an archive inside age")),
+            "Leave it out, or make the archive first and encrypt it with age.",
         ));
     }
     if request.format.is_none() {
@@ -499,27 +497,32 @@ pub(crate) fn sealed_write(
     encode: &mut Encode<'_>,
 ) -> xc_core::Result<Option<xc_core::envelope::Identity>> {
     let Some(seal) = sealing else {
-        return encode(output).map(|_| None);
+        return encode(output, None).map(|_| None);
     };
     if seal.armor {
-        let (mut sealed, identity) = seal.to.wrap_known(xc_core::envelope::armor(output)?)?;
-        padded_write(seal.pad, format, &mut sealed, encode)?;
+        let (mut sealed, key) = seal.to.wrap_known(xc_core::envelope::armor(output)?)?;
+        padded_write(seal.pad, &key.digest_key(), format, &mut sealed, encode)?;
         sealed.finish()?.finish()?;
-        Ok(Some(identity))
+        Ok(Some(key.identity()))
     } else {
-        let (mut sealed, identity) = seal.to.wrap_known(output)?;
-        padded_write(seal.pad, format, &mut sealed, encode)?;
+        let (mut sealed, key) = seal.to.wrap_known(output)?;
+        padded_write(seal.pad, &key.digest_key(), format, &mut sealed, encode)?;
         sealed.finish()?;
-        Ok(Some(identity))
+        Ok(Some(key.identity()))
     }
 }
 
-/// Writes an archive, and returns the index of a seekable tar.zst.
-type Encode<'a> =
-    dyn FnMut(&mut dyn Write) -> xc_core::Result<Option<xc_core::codec::ZstdSeekIndex>> + 'a;
+/// Writes an archive, and returns the index of a seekable tar.zst. The key is for the digests in a
+/// manifest inside an encrypted archive.
+type Encode<'a> = dyn FnMut(
+        &mut dyn Write,
+        Option<&manifest::DigestKey>,
+    ) -> xc_core::Result<Option<xc_core::codec::ZstdSeekIndex>>
+    + 'a;
 
 fn padded_write(
     pad: bool,
+    key: &manifest::DigestKey,
     format: Format,
     output: &mut dyn Write,
     encode: &mut Encode<'_>,
@@ -537,9 +540,11 @@ fn padded_write(
         }
     }
     let mut output = Counting(output, 0);
-    let index = encode(&mut output)?;
+    let index = encode(&mut output, Some(key))?;
     if pad && xc_core::envelope::can_pad(format) {
         xc_core::envelope::pad(format, index, output.1, output.0)?;
+    } else if let Some(index) = index {
+        index.end(&mut output)?;
     }
     Ok(())
 }
@@ -720,7 +725,7 @@ fn run_create(
     let requested_hashes = options.hashes.selection();
     let member_options = options.hashes.member_options(requested_hashes.as_deref());
     member_options.validate()?;
-    if member_options.outboard && options.encrypt.is_some() {
+    if member_options.outboard && (options.encrypt.is_some() || options.sealing.is_some()) {
         return Err(Error::invalid_request(
             "--outboard requires access to member bytes during manifest creation",
         ));
@@ -911,7 +916,7 @@ fn run_create(
                 options.sealing.as_ref(),
                 format,
                 &mut writer,
-                &mut |output| {
+                &mut |output, _| {
                     crate::release::write(
                         format,
                         &mut progress.writer(output),
@@ -977,8 +982,22 @@ fn run_create(
     })?;
     let mut manifest = None;
     let mut staged_archive_hash = None;
-    let mut encode = |output: &mut dyn Write| {
-        let Some(path) = &manifest_path else {
+    let mut encode = |output: &mut dyn Write, key: Option<&manifest::DigestKey>| {
+        // Only a tar.zst has room for a manifest inside. The one beside it is made below.
+        if let Some(key) = key
+            && manifest_path.is_some()
+            && format == Format::Tar(codec::Filter::Zstd)
+        {
+            return write_sealed_manifest(
+                output,
+                request.level,
+                &sources,
+                progress,
+                epoch,
+                options.hashes.inside_options(member_options, key),
+            );
+        }
+        let Some(path) = manifest_path.as_ref().filter(|_| key.is_none()) else {
             let index = crate::release::write(
                 format,
                 &mut progress.writer(&mut *output),
@@ -1022,6 +1041,7 @@ fn run_create(
         staged_archive_hash = Some(writer.finish().1);
         Ok(None)
     };
+    let mut opens = None;
     let needs_digest = options.verify || options.checksum || sums_path.is_some();
     let digest = if custom_zip {
         crate::zip_portable::write(
@@ -1050,9 +1070,20 @@ fn run_create(
         } else {
             None
         }
+    } else if let (Some(sealing), Some(path)) = (&options.sealing, &manifest_path) {
+        let mut archive = ArchiveWriter::with_algorithms(stage.as_file_mut(), algorithms);
+        let mut writer = Hashing::new(&mut archive);
+        opens = sealed_write(Some(sealing), format, &mut writer, &mut encode)?;
+        let digest = writer.hex();
+        let outside = manifest::sealed_header(archive.finish().1);
+        let mut file = xc_core::stage_output(path, None)?;
+        manifest::write_header(file.as_file_mut(), &outside)?;
+        file.as_file().sync_all()?;
+        manifest = Some(file);
+        Some(digest)
     } else if needs_digest {
         let mut writer = Hashing::new(stage.as_file_mut());
-        sealed_write(options.sealing.as_ref(), format, &mut writer, &mut encode)?;
+        opens = sealed_write(options.sealing.as_ref(), format, &mut writer, &mut encode)?;
         Some(writer.hex())
     } else {
         sealed_write(
@@ -1084,7 +1115,11 @@ fn run_create(
         )?);
     }
     let verified = if options.verify {
-        let n = inspect_build(stage.path(), digest.as_deref().expect("computed digest"))?;
+        let inspect = || inspect_build(stage.path(), digest.as_deref().expect("computed digest"));
+        let n = match opens {
+            Some(identity) => xc_core::envelope::with_identities(vec![identity], inspect),
+            None => inspect(),
+        }?;
         let expected = sources
             .iter()
             .filter(|source| {
@@ -1118,11 +1153,16 @@ fn run_create(
         let paths = signature_paths.as_ref().expect("signature output paths");
         let manifest_path = manifest_path.as_deref().expect("manifest output path");
         let mut manifest = manifest.expect("staged manifest");
+        let no_password = crate::passwd::Input::default();
         let (hybrid, minisign) = crate::signing::stage_signatures(
             manifest.as_file_mut(),
             output,
             key,
-            &options.password,
+            // The password of an archive that takes a passphrase is not the signing key's.
+            match &options.sealing {
+                Some(sealing) if sealing.takes_passphrase() => &no_password,
+                _ => &options.password,
+            },
             options.sign_also,
         )?;
         let sums = if let Some(sums_path) = &sums_path {
@@ -1163,6 +1203,44 @@ fn run_create(
         release_sums: sums_path.is_some(),
         ..Creation::default()
     })
+}
+
+/// Write a tar.zst with a manifest in it, but for the table at its end, which the returned index
+/// writes. Nothing about the members reaches the disk in the clear.
+fn write_sealed_manifest(
+    output: &mut dyn Write,
+    level: Option<u32>,
+    sources: &[Source],
+    progress: &xc_core::progress::Progress,
+    epoch: Option<filetime::FileTime>,
+    options: manifest::MemberOptions<'_>,
+) -> xc_core::Result<Option<codec::ZstdSeekIndex>> {
+    let format = Format::Tar(codec::Filter::Zstd);
+    let mut records = manifest::SealedRecords::new()?;
+    let mut writer =
+        BufWriter::with_capacity(128 * 1024, ArchiveWriter::with_options(output, options));
+    let index = crate::release::write(
+        format,
+        &mut progress.writer(&mut writer),
+        level,
+        sources,
+        progress,
+        epoch,
+        Some(xc_core::tarball::ManifestMembers {
+            options,
+            hash_threads: 1,
+            visit: &mut |member| manifest::write_member(&mut records, &member, options.algorithms),
+        }),
+    )?;
+    let (output, archive) = writer
+        .into_inner()
+        .map_err(|error| error.into_error())?
+        .finish();
+    let Some(index) = index else {
+        return Ok(None);
+    };
+    let header = manifest_header(format, level, epoch, archive, false);
+    records.append(&header, index, output).map(Some)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -275,7 +275,9 @@ pub(crate) fn write(
     let use_parallel_hashing = manifest_member.as_ref().is_some_and(|recorder| {
         use xc_core::manifest::{Algorithm, PARALLEL_MEMBER_THRESHOLD};
         !recorder.options.outboard
-            && recorder.options.algorithms.contains(&Algorithm::Blake3)
+            && [Algorithm::Blake3, Algorithm::Blake3Keyed]
+                .iter()
+                .any(|algorithm| recorder.options.algorithms.contains(algorithm))
             && sources.iter().any(|source| {
                 matches!(source.entry.kind, Kind::File)
                     && source.entry.size > PARALLEL_MEMBER_THRESHOLD

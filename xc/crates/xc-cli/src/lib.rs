@@ -324,6 +324,10 @@ enum Action {
         #[arg(long, value_name = "KEY")]
         key: Option<PathBuf>,
         #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
+        #[command(flatten)]
         progress: ProgressOptions,
     },
     /// Sign an archive manifest with Ed25519 and ML-DSA-65.
@@ -376,8 +380,16 @@ enum Action {
         /// manifest when it has one (a .manifest file, a sidecar or the embedded copy).
         #[arg(long, conflicts_with_all = ["export", "algorithms", "outboard"])]
         dupes: bool,
+        /// For an archive inside age, list what is in it, which takes its key. By default the
+        /// manifest describes only the encrypted file.
+        #[arg(long)]
+        inside: bool,
         #[command(flatten)]
         hashes: manifest_args::HashOptions,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
         #[command(flatten)]
         limits: Limits,
         #[command(flatten)]
@@ -1117,6 +1129,8 @@ fn run(cli: Cli) -> Result<()> {
             content_only,
             json,
             key,
+            password,
+            open,
             progress,
         } => {
             let mode = progress.mode(root);
@@ -1124,7 +1138,14 @@ fn run(cli: Cli) -> Result<()> {
                 Some(tree) => {
                     verify::run_tree(&archive, &tree, content_only, json, key.as_deref(), mode)
                 }
-                None => verify::run(&archive, members, json, key.as_deref(), mode),
+                None => verify::run(
+                    &archive,
+                    members,
+                    json,
+                    key.as_deref(),
+                    (&open, &password),
+                    mode,
+                ),
             };
         }
         Action::Sign {
@@ -1143,10 +1164,30 @@ fn run(cli: Cli) -> Result<()> {
             archive,
             export,
             dupes,
+            inside,
             hashes,
+            password,
+            open,
             progress,
             ..
         } => {
+            let sealed = age_args::header(&archive)?.is_some();
+            let inside = inside || dupes || export.is_some();
+            if hashes.plain_hashes && !(sealed && inside) || hashes.outboard && sealed {
+                return Err(diagnostics::Diagnostic::with_hint(
+                    xc_core::Error::invalid_request(if hashes.outboard {
+                        "--outboard is not for an archive inside age"
+                    } else {
+                        "--plain-hashes is for what is inside an age archive"
+                    }),
+                    "Use --inside to list the members of an archive inside age.",
+                ));
+            }
+            let _keys = if sealed && inside {
+                open.install(&password, &archive, true)?
+            } else {
+                None
+            };
             let display = progress::terminal(
                 progress.mode(root),
                 Job {
@@ -1177,6 +1218,7 @@ fn run(cli: Cli) -> Result<()> {
                         .with_context(|| format!("opening manifest {}", archive.display()))?;
                     xc_core::manifest::export_manifest(
                         io::BufReader::new(file),
+                        archive.file_stem(),
                         &mut output,
                         export.into(),
                     )?;
@@ -1190,7 +1232,12 @@ fn run(cli: Cli) -> Result<()> {
                     .map_err(|error| diagnostics::archive_error(&archive, error))?;
                 }
             } else {
-                xc_core::manifest::generate_with_options(
+                let generate = if inside {
+                    xc_core::manifest::generate_inside
+                } else {
+                    xc_core::manifest::generate_with_options
+                };
+                generate(
                     &archive,
                     &mut output,
                     display.progress(),

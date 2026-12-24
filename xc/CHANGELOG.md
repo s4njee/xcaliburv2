@@ -57,6 +57,10 @@ Encryption, still a preview (see [docs/encryption.md](docs/encryption.md)):
 - `xc rekey` changes who can open an archive, or every archive in a folder, without encrypting it
   again, or under a new key with `--fresh-key`
   ([details](docs/encryption.md#changing-who-can-open-an-archive)).
+- An archive inside age can have a manifest, and be signed and verified. The manifest beside it
+  describes only the encrypted file, which anyone can check without the key. The list of members is
+  inside. `--plain-hashes`, `xc manifest --inside` and keys for `xc verify` are new
+  ([details](docs/encryption.md#manifests-and-signatures-mf5)).
 - `xc convert` reads encrypted archives and writes into age, such as a password ZIP to `.tar.zst.age`.
 - `NAME.zip.age` makes a ZIP inside age. Any archive that xc reads can also be extracted and tested
   from inside age; before, only tars could.

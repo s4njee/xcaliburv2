@@ -127,6 +127,7 @@ complete -c xc -n "__fish_xc_using_subcommand create" -l checksum -d 'Write a SH
 complete -c xc -n "__fish_xc_using_subcommand create" -l manifest -d 'Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3'
 complete -c xc -n "__fish_xc_using_subcommand create" -l no-manifest -d 'Skip manifest creation, even when create.manifest is set'
 complete -c xc -n "__fish_xc_using_subcommand create" -l outboard -d 'Record BLAKE3 range proofs for members larger than 64 MiB'
+complete -c xc -n "__fish_xc_using_subcommand create" -l plain-hashes -d 'For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn\'t tell someone without the files which known files they are'
 complete -c xc -n "__fish_xc_using_subcommand create" -l keep-mac-metadata -d 'Include .DS_Store when creating a ZIP'
 complete -c xc -n "__fish_xc_using_subcommand create" -l print-size-hint -d 'Print the exact encoded byte count for the receiver of a pipe'
 complete -c xc -n "__fish_xc_using_subcommand create" -l reproducible -d 'Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS'
@@ -202,6 +203,7 @@ complete -c xc -n "__fish_xc_using_subcommand c" -l checksum -d 'Write a SHA-256
 complete -c xc -n "__fish_xc_using_subcommand c" -l manifest -d 'Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3'
 complete -c xc -n "__fish_xc_using_subcommand c" -l no-manifest -d 'Skip manifest creation, even when create.manifest is set'
 complete -c xc -n "__fish_xc_using_subcommand c" -l outboard -d 'Record BLAKE3 range proofs for members larger than 64 MiB'
+complete -c xc -n "__fish_xc_using_subcommand c" -l plain-hashes -d 'For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn\'t tell someone without the files which known files they are'
 complete -c xc -n "__fish_xc_using_subcommand c" -l keep-mac-metadata -d 'Include .DS_Store when creating a ZIP'
 complete -c xc -n "__fish_xc_using_subcommand c" -l print-size-hint -d 'Print the exact encoded byte count for the receiver of a pipe'
 complete -c xc -n "__fish_xc_using_subcommand c" -l reproducible -d 'Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS'
@@ -222,6 +224,10 @@ complete -c xc -n "__fish_xc_using_subcommand c" -l no-config -d 'Ignore the con
 complete -c xc -n "__fish_xc_using_subcommand c" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand verify" -l tree -d 'Compare a restored directory with the supplied manifest' -r -F
 complete -c xc -n "__fish_xc_using_subcommand verify" -l key -d 'Require the manifest signatures using a trusted key name, public key file, or key prefix' -r -F
+complete -c xc -n "__fish_xc_using_subcommand verify" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand verify" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand verify" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
+complete -c xc -n "__fish_xc_using_subcommand verify" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand verify" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -427,6 +433,10 @@ complete -c xc -n "__fish_xc_using_subcommand manifest" -l hash -d 'Select manif
 sha256\t''
 sha3-256\t''
 sha512\t''"
+complete -c xc -n "__fish_xc_using_subcommand manifest" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand manifest" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand manifest" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
+complete -c xc -n "__fish_xc_using_subcommand manifest" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand manifest" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand manifest" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
 complete -c xc -n "__fish_xc_using_subcommand manifest" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -439,7 +449,9 @@ complete -c xc -n "__fish_xc_using_subcommand manifest" -l color -d 'Control ter
 always\t''
 never\t''"
 complete -c xc -n "__fish_xc_using_subcommand manifest" -l dupes -d 'List members with the same contents and the space they waste. Reads the archive\'s manifest when it has one (a .manifest file, a sidecar or the embedded copy)'
+complete -c xc -n "__fish_xc_using_subcommand manifest" -l inside -d 'For an archive inside age, list what is in it, which takes its key. By default the manifest describes only the encrypted file'
 complete -c xc -n "__fish_xc_using_subcommand manifest" -l outboard -d 'Record BLAKE3 range proofs for members larger than 64 MiB'
+complete -c xc -n "__fish_xc_using_subcommand manifest" -l plain-hashes -d 'For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn\'t tell someone without the files which known files they are'
 complete -c xc -n "__fish_xc_using_subcommand manifest" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand manifest" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand manifest" -l strict -d 'Fail if the operation encounters any warnings'

@@ -8,7 +8,7 @@ xc\-manifest \- Generate an archive and member manifest on stdout
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc manifest\fR [\fB\-\-export\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-dupes\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-hash\fR] [\fB\-\-strict\fR] [\fB\-\-outboard\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+\fBxc manifest\fR [\fB\-\-export\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-dupes\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-inside\fR] [\fB\-\-strict\fR] [\fB\-\-hash\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-outboard\fR] [\fB\-\-no\-config\fR] [\fB\-\-plain\-hashes\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -41,6 +41,12 @@ List members with the same contents and the space they waste. Reads the archive\
 \fB\-v\fR, \fB\-\-verbose\fR
 Print processed entries to stderr. Repeat to explain decisions
 .TP
+\fB\-\-inside\fR
+For an archive inside age, list what is in it, which takes its key. By default the manifest describes only the encrypted file
+.TP
+\fB\-\-strict\fR
+Fail if the operation encounters any warnings
+.TP
 \fB\-\-hash\fR \fI<ALGORITHM>\fR
 Select manifest hashes. Repeat this option or separate values with commas
 .br
@@ -57,12 +63,6 @@ sha3\-256
 .IP \(bu 2
 sha512
 .RE
-.TP
-\fB\-\-strict\fR
-Fail if the operation encounters any warnings
-.TP
-\fB\-\-outboard\fR
-Record BLAKE3 range proofs for members larger than 64 MiB
 .TP
 \fB\-\-warnings\-file\fR \fI<FILE>\fR
 Write every warning to a new file
@@ -82,14 +82,32 @@ always
 never
 .RE
 .TP
+\fB\-\-outboard\fR
+Record BLAKE3 range proofs for members larger than 64 MiB
+.TP
+\fB\-\-no\-config\fR
+Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-plain\-hashes\fR
+For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn\*(Aqt tell someone without the files which known files they are
+.TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read one password from a file. A final newline is optional
+.TP
+\fB\-\-password\-fd\fR \fI<FD>\fR
+Read the password from an already\-open descriptor
+.TP
+\fB\-\-identity\fR \fI<NAME|FILE>\fR
+Open an age\-encrypted archive with this key: a name from xc key list, or a file of age identities as age\-keygen writes it. Repeat for more. By default xc tries its own keys
+.TP
+\fB\-\-identity\-fd\fR \fI<FD>\fR
+Read age identities from an already\-open descriptor
+.TP
 \fB\-T\fR, \fB\-\-threads\fR \fI<N>\fR
 Use at most N compression and hashing workers (default: one per processor)
 .TP
 \fB\-\-memory\-limit\fR \fI<SIZE>\fR
 Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-.TP
-\fB\-\-no\-config\fR
-Ignore the configuration file. XC_* variables still apply
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)

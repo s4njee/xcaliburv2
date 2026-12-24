@@ -106,6 +106,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--manifest[Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3]' \
 '(--hash --outboard)--no-manifest[Skip manifest creation, even when create.manifest is set]' \
 '--outboard[Record BLAKE3 range proofs for members larger than 64 MiB]' \
+'--plain-hashes[For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn'\''t tell someone without the files which known files they are]' \
 '--keep-mac-metadata[Include .DS_Store when creating a ZIP]' \
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
 '--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
@@ -196,6 +197,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--manifest[Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3]' \
 '(--hash --outboard)--no-manifest[Skip manifest creation, even when create.manifest is set]' \
 '--outboard[Record BLAKE3 range proofs for members larger than 64 MiB]' \
+'--plain-hashes[For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn'\''t tell someone without the files which known files they are]' \
 '--keep-mac-metadata[Include .DS_Store when creating a ZIP]' \
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
 '--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
@@ -225,6 +227,10 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '--tree=[Compare a restored directory with the supplied manifest]:DIRECTORY:_files' \
 '--key=[Require the manifest signatures using a trusted key name, public key file, or key prefix]:KEY:_files' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -507,6 +513,10 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '(--hash --outboard)--export=[Export a verification file for a restored directory]:FORMAT:(b3sum sha256sum mtree)' \
 '*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
@@ -518,7 +528,9 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
 '(--export --hash --outboard)--dupes[List members with the same contents and the space they waste. Reads the archive'\''s manifest when it has one (a .manifest file, a sidecar or the embedded copy)]' \
+'--inside[For an archive inside age, list what is in it, which takes its key. By default the manifest describes only the encrypted file]' \
 '--outboard[Record BLAKE3 range proofs for members larger than 64 MiB]' \
+'--plain-hashes[For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn'\''t tell someone without the files which known files they are]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \

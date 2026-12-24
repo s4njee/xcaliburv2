@@ -73,10 +73,21 @@ pub(crate) fn embedded_manifest_range(file: &File) -> Result<Option<std::ops::Ra
         file: file.try_clone()?,
         identity: Identity::of(file)?,
     };
-    match framed::SeekTable::read(&source)? {
-        Some(table) => table.manifest_range(&source),
+    manifest_range(&source)
+}
+
+/// Where the records of the manifest inside a seekable tar.zst are.
+pub(crate) fn manifest_range(source: &dyn Source) -> Result<Option<std::ops::Range<u64>>> {
+    match framed::SeekTable::read(source)? {
+        Some(table) => table.manifest_range(source),
         None => Ok(None),
     }
+}
+
+/// Whether nothing is hidden in the padding of a seekable tar.zst.
+pub(crate) fn is_padding_empty(file: &File) -> Result<bool> {
+    let source = FileSource::open(file.try_clone()?)?;
+    framed::SeekTable::read(&*source)?.map_or(Ok(true), |table| table.is_padding_empty(&*source))
 }
 
 /// Facts about a whole archive, for a Properties dialog or a status bar,

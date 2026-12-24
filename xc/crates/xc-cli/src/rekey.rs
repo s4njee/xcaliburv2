@@ -1,18 +1,20 @@
 //! `xc rekey` (PQ6): change who can open archives that are inside age.
 
 use crate::age_args::{self, Open, To};
-use crate::backup::{checksum_file, checksum_path, sha256};
+use crate::backup::{checksum_file, checksum_path, manifest_path, sha256};
 use crate::diagnostics::{Diagnostic, Result};
 use crate::keys::Keys;
 use crate::passwd;
 use crate::progress::{self, Job, Kind, Mode};
 use crate::rewrite::Bundle;
+use crate::signing::Sidecars;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use xc_core::Error;
 use xc_core::archive::Format;
 use xc_core::envelope::{self, Change, Identity, IdentityScope, Recipient, Rekeyed, Seal};
+use xc_core::manifest;
 
 #[derive(clap::Args)]
 pub(crate) struct Options {
@@ -128,9 +130,26 @@ fn one(
         fs::metadata(&path)?;
         return Err(Error::invalid_request("the archive is not encrypted with age").into());
     };
-    let checksum = Some(checksum_path(&path)).filter(|path| fs::symlink_metadata(path).is_ok());
+    let there = |path: &PathBuf| fs::symlink_metadata(path).is_ok();
+    let checksum = Some(checksum_path(&path)).filter(there);
+    let manifest = Some(manifest_path(&path)).filter(there);
+    let signatures = Sidecars::new(&manifest_path(&path));
+    if let Some(signature) = [signatures.hybrid, signatures.minisign]
+        .iter()
+        .find(|path| there(path))
+    {
+        return Err(Diagnostic::with_hint(
+            Error::invalid_request(format!(
+                "{} signs the archive as it is now",
+                shown(signature)
+            )),
+            "Remove the .sig and .minisig files, change the archive, and sign it again with xc sign.",
+        ));
+    }
     // From here on, nobody else may change the files.
-    let targets = Bundle::new(&path, checksum.as_deref(), true)?;
+    let sides = manifest.as_deref().into_iter().chain(checksum.as_deref());
+    let targets = Bundle::new(&path, sides, true)?;
+    let algorithms = manifest.as_deref().map(described).transpose()?;
 
     // The keys for the archive before are asked for once.
     let opens = scope.is_some() && envelope::check_identities(fs::File::open(&path)?).is_ok();
@@ -169,6 +188,16 @@ fn one(
     };
     file.as_file().sync_all()?;
     let mut sides = Vec::new();
+    if let (Some(path), Some(algorithms)) = (&manifest, algorithms) {
+        let header = manifest::describe_sealed(&file.reopen()?, &algorithms)?;
+        let mut beside = xc_core::stage_output(path, None)?;
+        manifest::write_header(beside.as_file_mut(), &header)?;
+        beside
+            .as_file()
+            .set_permissions(fs::metadata(path)?.permissions())?;
+        beside.as_file().sync_all()?;
+        sides.push(beside);
+    }
     if checksum.is_some() {
         let digest = sha256(&mut file.reopen()?)?;
         sides.push(checksum_file(
@@ -199,6 +228,20 @@ fn one(
     }
     out.flush()?;
     Ok(())
+}
+
+/// The digests in the manifest beside an archive, which has to describe the encrypted file.
+fn described(path: &Path) -> Result<Vec<manifest::Algorithm>> {
+    let reader = manifest::Reader::new(BufReader::new(fs::File::open(path)?))
+        .map_err(|error| error.context(format!("reading {}", shown(path))))?;
+    if reader.header().format != manifest::SEALED_FORMAT {
+        return Err(Error::invalid_request(format!(
+            "{} does not describe the encrypted archive",
+            shown(path)
+        ))
+        .into());
+    }
+    Ok(reader.header().algorithms.clone())
 }
 
 /// The archives to change, with those in directories.

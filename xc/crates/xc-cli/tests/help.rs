@@ -234,7 +234,7 @@ fn every_help_example_runs_as_printed() {
                     .unwrap(),
             );
         }
-        if matches!(name, Some("rekey" | "convert")) {
+        if matches!(name, Some("rekey" | "convert" | "verify")) {
             fs::create_dir(root.join("backups")).unwrap();
             for args in [
                 &["key", "new", "laptop"][..],
@@ -246,6 +246,7 @@ fn every_help_example_runs_as_printed() {
                     "project",
                     "-r",
                     "new-laptop",
+                    "--manifest",
                 ],
             ] {
                 let output = command()
@@ -256,7 +257,7 @@ fn every_help_example_runs_as_printed() {
                     .unwrap();
                 assert!(output.status.success(), "{output:?}");
             }
-            if name == Some("rekey") {
+            if name != Some("convert") {
                 fs::copy(
                     root.join("backups/1.tar.zst.age"),
                     root.join("private.tar.zst.age"),

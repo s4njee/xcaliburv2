@@ -277,6 +277,7 @@ pub fn verify_tree(
 ) -> Result<TreeVerification> {
     let mut reader = Reader::new(manifest)?;
     let algorithms = reader.header().algorithms.clone();
+    super::check_key(&algorithms, None)?;
     progress.begin(None, Phase::Scanning);
     let expected = ExpectedTree::read(&mut reader)?;
     let dir = Dir::open_ambient_dir(root, ambient_authority())
@@ -289,6 +290,7 @@ pub fn verify_tree(
         options: MemberOptions {
             algorithms: &algorithms,
             outboard: false,
+            key: None,
         },
         hashing: MemberHashing::new(crate::resources::manifest_hash_threads()),
         content_only,

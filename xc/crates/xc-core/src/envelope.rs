@@ -13,14 +13,17 @@
 mod padding;
 mod payload;
 mod rekey;
+mod scratch;
 
 pub(crate) use padding::zeros;
 pub use padding::{can_pad, pad, padded_size};
 pub use payload::Sealer;
 pub use rekey::{Change, Rekeyed, reseal, rewrap};
+pub(crate) use scratch::Scratch;
 
 use crate::browse::Source;
 use crate::error::{Error, ErrorKind, Result};
+use crate::manifest::DigestKey;
 use age::armor::{ArmoredReader, ArmoredWriter};
 use age::secrecy::SecretString;
 use age_core::format::{FileKey, Stanza};
@@ -199,7 +202,14 @@ pub(crate) type Plain<R> = payload::Opener<Unarmored<R>>;
 pub type Identity = Box<dyn age::Identity + Send + Sync>;
 
 thread_local! {
-    static IDENTITIES: RefCell<Option<Arc<Vec<Identity>>>> = const { RefCell::new(None) };
+    static IDENTITIES: RefCell<Option<Arc<Keys>>> = const { RefCell::new(None) };
+}
+
+/// The keys in use, with the header that they opened last and the key in it: scrypt takes a second,
+/// and an archive may be opened again for its manifest.
+struct Keys {
+    identities: Vec<Identity>,
+    last: Mutex<Option<(Vec<Stanza>, FileKey)>>,
 }
 
 /// Run `run` with `identities` as the keys that open age archives on this thread.
@@ -210,12 +220,16 @@ pub fn with_identities<T>(identities: Vec<Identity>, run: impl FnOnce() -> T) ->
 
 /// Makes identities the keys that open age archives on this thread until it is dropped, when
 /// the keys before come back.
-pub struct IdentityScope(Option<Arc<Vec<Identity>>>);
+pub struct IdentityScope(Option<Arc<Keys>>);
 
 impl IdentityScope {
     /// Use `identities` on this thread from now on.
     pub fn new(identities: Vec<Identity>) -> Self {
-        Self(IDENTITIES.with(|slot| slot.replace(Some(Arc::new(identities)))))
+        let keys = Keys {
+            identities,
+            last: Mutex::default(),
+        };
+        Self(IDENTITIES.with(|slot| slot.replace(Some(Arc::new(keys)))))
     }
 }
 
@@ -227,7 +241,7 @@ impl Drop for IdentityScope {
     }
 }
 
-fn identities() -> Option<Arc<Vec<Identity>>> {
+fn identities() -> Option<Arc<Keys>> {
     IDENTITIES.with(|slot| slot.borrow().clone())
 }
 
@@ -402,6 +416,10 @@ impl Opened {
     fn key(&self) -> payload::Key {
         payload::Key::new(&self.file_key, &self.salt)
     }
+
+    fn digest_key(&self) -> DigestKey {
+        DigestKey::derive(self.file_key.expose_secret())
+    }
 }
 
 /// Read the header with this thread's identities.
@@ -414,12 +432,17 @@ fn unlock(input: &mut impl BufRead) -> Result<Opened> {
     let decryptor =
         age::Decryptor::new_buffered(&mut input).map_err(|error| open_error(error, false))?;
     let passphrase = decryptor.is_scrypt();
-    let identities = identities()
-        .filter(|identities| !identities.is_empty())
+    let keys = identities()
+        .filter(|keys| !keys.identities.is_empty())
         .ok_or_else(|| needs_key(passphrase))?;
     let kept = RefCell::new(None);
-    let look = Look(RefCell::default());
-    let keepers: Vec<Keep<'_, dyn age::Identity>> = identities
+    let look = Look {
+        stanzas: RefCell::default(),
+        keys: &keys,
+        kept: &kept,
+    };
+    let keepers: Vec<Keep<'_, dyn age::Identity>> = keys
+        .identities
         .iter()
         .map(|identity| Keep {
             inner: identity.as_ref() as &dyn age::Identity,
@@ -433,36 +456,60 @@ fn unlock(input: &mut impl BufRead) -> Result<Opened> {
                 .chain(keepers.iter().map(|keeper| keeper as &dyn age::Identity)),
         )
         .map_err(|error| open_error(error, passphrase))?;
+    let file_key = kept.take().expect("an identity gave the key");
+    let stanzas = look.stanzas.take();
+    *lock(&keys.last) = Some((copy_stanzas(&stanzas), copy_key(&file_key)));
     Ok(Opened {
-        file_key: kept.take().expect("an identity gave the key"),
-        stanzas: look.0.take(),
+        file_key,
+        stanzas,
         salt: input.tail,
         start: input.read,
     })
 }
 
-/// An identity that opens nothing and remembers the header's stanzas, which the `age` crate shows
-/// to nothing else.
-struct Look(RefCell<Vec<Stanza>>);
+/// An identity that remembers the header's stanzas, which the `age` crate shows to nothing else. It
+/// opens only the header that was opened last.
+struct Look<'a> {
+    stanzas: RefCell<Vec<Stanza>>,
+    keys: &'a Keys,
+    kept: &'a RefCell<Option<FileKey>>,
+}
 
-impl age::Identity for Look {
+impl age::Identity for Look<'_> {
     fn unwrap_stanza(&self, _: &Stanza) -> Option<Unwrapped> {
         None
     }
 
     fn unwrap_stanzas(&self, stanzas: &[Stanza]) -> Option<Unwrapped> {
-        self.0.replace(
-            stanzas
-                .iter()
-                .map(|stanza| Stanza {
-                    tag: stanza.tag.clone(),
-                    args: stanza.args.clone(),
-                    body: stanza.body.clone(),
-                })
-                .collect(),
-        );
-        None
+        self.stanzas.replace(copy_stanzas(stanzas));
+        let last = lock(&self.keys.last);
+        let (_, key) = last.as_ref().filter(|(last, _)| {
+            last.iter()
+                .map(|stanza| (&stanza.tag, &stanza.args, &stanza.body))
+                .eq(stanzas
+                    .iter()
+                    .map(|stanza| (&stanza.tag, &stanza.args, &stanza.body)))
+        })?;
+        self.kept.replace(Some(copy_key(key)));
+        Some(Ok(copy_key(key)))
     }
+}
+
+fn copy_stanzas(stanzas: &[Stanza]) -> Vec<Stanza> {
+    stanzas
+        .iter()
+        .map(|stanza| Stanza {
+            tag: stanza.tag.clone(),
+            args: stanza.args.clone(),
+            body: stanza.body.clone(),
+        })
+        .collect()
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// The key of one file, which opens it whoever it is encrypted to.
@@ -471,6 +518,21 @@ struct FileIdentity(FileKey);
 impl age::Identity for FileIdentity {
     fn unwrap_stanza(&self, _: &Stanza) -> Option<Unwrapped> {
         Some(Ok(copy_key(&self.0)))
+    }
+}
+
+/// The key of a file that was just written.
+pub struct KnownKey(FileKey);
+
+impl KnownKey {
+    /// An identity that opens this one file.
+    pub fn identity(&self) -> Identity {
+        Box::new(FileIdentity(copy_key(&self.0)))
+    }
+
+    /// The key for digests in the manifest inside.
+    pub fn digest_key(&self) -> DigestKey {
+        DigestKey::derive(self.0.expose_secret())
     }
 }
 
@@ -630,6 +692,7 @@ pub(crate) struct Unlocked {
     /// Where the chunks start.
     start: u64,
     key: payload::Key,
+    digest_key: DigestKey,
 }
 
 impl Unlocked {
@@ -658,8 +721,14 @@ impl Unlocked {
             source,
             start: opened.start,
             key: opened.key(),
+            digest_key: opened.digest_key(),
         };
         Ok((unlocked, opened))
+    }
+
+    /// The key for digests in the manifest inside.
+    pub(crate) fn digest_key(&self) -> DigestKey {
+        self.digest_key.clone()
     }
 
     /// The plaintext from its start, as far as the file is whole.
@@ -845,13 +914,13 @@ impl Seal {
         Ok(self.wrap_known(output)?.0)
     }
 
-    /// Like [`wrap`](Self::wrap), and return an identity that opens this one file, to check it with.
-    pub fn wrap_known<W: Write>(&self, mut output: W) -> Result<(Sealer<W>, Identity)> {
+    /// Like [`wrap`](Self::wrap), and return the key of this one file, to check it with.
+    pub fn wrap_known<W: Write>(&self, mut output: W) -> Result<(Sealer<W>, KnownKey)> {
         let (header, file_key) = self.header()?;
         output.write_all(&header)?;
         let salt = &header[header.len() - payload::SALT..];
         let sealer = Sealer::new(payload::Key::new(&file_key, salt), output);
-        Ok((sealer, Box::new(FileIdentity(file_key))))
+        Ok((sealer, KnownKey(file_key)))
     }
 
     /// A new header, with the salt after it, and the key that it holds.

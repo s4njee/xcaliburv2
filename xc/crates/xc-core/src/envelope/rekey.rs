@@ -5,12 +5,14 @@
 //! the crate reads it back, before anything replaces the original.
 
 use super::{
-    FileIdentity, Header, Identity, KINDS, MAGIC, Recipient, Seal, Unlocked, copy_key, is_age,
-    mixed, payload, seal_error, with_identities,
+    FileIdentity, Header, Identity, KINDS, KnownKey, MAGIC, Recipient, Seal, Unlocked, copy_key,
+    is_age, mixed, payload, seal_error, with_identities,
 };
 use crate::browse::{Source, source::FileSource};
 use crate::error::{Error, Result, ensure};
+use crate::manifest;
 use crate::progress::Progress;
+use crate::stream::tap::TapWriter;
 use age::armor::ArmoredWriter;
 use age_core::format::{FileKey, Stanza};
 use age_core::primitives::hkdf_into;
@@ -111,33 +113,43 @@ pub fn reseal(path: &Path, seal: &Seal, progress: &Progress) -> Result<Rekeyed> 
     let mut input = File::open(path)?;
     let (before, armored) = inspect(&mut input)?;
     let unlocked = Unlocked::open(FileSource::open(input)?)?;
-    let mut plain = Hashing(unlocked.stream(), blake3::Hasher::new());
+    let mut plain = unlocked.stream();
+    let sealed = manifest::Sealed::unlocked(unlocked)?;
+    let mut contents = |mut output: &mut dyn Write, key: &KnownKey| -> Result<blake3::Hash> {
+        let mut output = TapWriter::new(&mut output, blake3::Hasher::new());
+        // The digests in a manifest depend on the key.
+        if let Some((start, length, mut records)) = manifest::rekeyed(&sealed, &key.digest_key())? {
+            crate::copy(&mut (&mut plain).take(start), &mut output)?;
+            crate::copy(&mut records, &mut output)?;
+            crate::copy(&mut (&mut plain).take(length), &mut io::sink())?;
+        }
+        crate::copy(&mut plain, &mut output)?;
+        Ok(output.finish().1)
+    };
     let mut file = crate::stage_output(path, None)?;
     let mut output = progress.writer(BufWriter::with_capacity(1 << 20, &mut file));
-    let identity = if armored {
+    let (key, written) = if armored {
         let armor = ArmoredWriter::wrap_output(&mut output, age::armor::Format::AsciiArmor)?;
-        let (mut sealer, identity) = seal.wrap_known(armor)?;
-        crate::copy(&mut plain, &mut sealer)?;
+        let (mut sealer, key) = seal.wrap_known(armor)?;
+        let written = contents(&mut sealer, &key)?;
         sealer.finish()?.finish()?;
-        identity
+        (key, written)
     } else {
-        let (mut sealer, identity) = seal.wrap_known(&mut output)?;
-        crate::copy(&mut plain, &mut sealer)?;
+        let (mut sealer, key) = seal.wrap_known(&mut output)?;
+        let written = contents(&mut sealer, &key)?;
         sealer.finish()?;
-        identity
+        (key, written)
     };
     output.flush()?;
     drop(output);
 
     // Read it back before it replaces the original.
-    let written = file.reopen()?;
-    let mut again = Hashing(
-        with_identities(vec![identity], || super::decrypt(written))?,
-        blake3::Hasher::new(),
-    );
-    crate::copy(&mut again, &mut io::sink())?;
+    let input = file.reopen()?;
+    let mut again = TapWriter::new(io::sink(), blake3::Hasher::new());
+    let mut input = with_identities(vec![key.identity()], || super::decrypt(input))?;
+    crate::copy(&mut input, &mut again)?;
     ensure!(
-        again.1.finalize() == plain.1.finalize(),
+        again.finish().1 == written,
         "the archive differs after it was encrypted again"
     );
     let after = inspect(&mut file.reopen()?)?.0;
@@ -148,16 +160,6 @@ pub fn reseal(path: &Path, seal: &Seal, progress: &Progress) -> Result<Rekeyed> 
         shared: false,
         again: true,
     })
-}
-
-struct Hashing<R>(R, blake3::Hasher);
-
-impl<R: Read> Read for Hashing<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let count = self.0.read(buf)?;
-        self.1.update(&buf[..count]);
-        Ok(count)
-    }
 }
 
 /// The header of `input`, and whether it is armoured.

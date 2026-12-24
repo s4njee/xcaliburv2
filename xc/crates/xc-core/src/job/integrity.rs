@@ -33,7 +33,7 @@ pub(super) fn read_archive(
             return Err(crate::archive::empty_input());
         }
         if crate::envelope::is_age(&prefix) {
-            // xc writes no manifest into an encrypted archive yet, so there is none to check.
+            // A manifest at its end would come too late, and every byte is authenticated already.
             let report = progress
                 .is_active()
                 .then_some((progress, Phase::Extracting, size_hint));

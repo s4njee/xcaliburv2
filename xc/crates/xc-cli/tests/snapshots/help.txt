@@ -157,6 +157,7 @@ Options:
       --sign-also <ALGORITHM>   Also sign with the selected algorithm [possible values: slh-dsa]
       --hash <ALGORITHM>        Select manifest hashes. Repeat this option or separate values with commas [possible values: blake3, sha256, sha3-256, sha512]
       --outboard                Record BLAKE3 range proofs for members larger than 64 MiB
+      --plain-hashes            For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn't tell someone without the files which known files they are
       --for <PLATFORM>          Use desktop-compatible ZIP names and metadata [possible values: windows, mac, portable]
       --keep-mac-metadata       Include .DS_Store when creating a ZIP
       --print-size-hint         Print the exact encoded byte count for the receiver of a pipe
@@ -306,6 +307,9 @@ Options:
       --outboard
           Record BLAKE3 range proofs for members larger than 64 MiB
 
+      --plain-hashes
+          For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn't tell someone without the files which known files they are
+
       --for <PLATFORM>
           Use desktop-compatible ZIP names and metadata
 
@@ -438,6 +442,10 @@ Options:
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
       --key <KEY>             Require the manifest signatures using a trusted key name, public key file, or key prefix
       --no-config             Ignore the configuration file. XC_* variables still apply
+      --password-file <FILE>  Read one password from a file. A final newline is optional
+      --password-fd <FD>      Read the password from an already-open descriptor
+      --identity <NAME|FILE>  Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>      Read age identities from an already-open descriptor
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
@@ -488,6 +496,18 @@ Options:
       --no-config
           Ignore the configuration file. XC_* variables still apply
 
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
       --progress <MODE>
           Control progress on stderr (default: auto)
 
@@ -504,6 +524,7 @@ Options:
 Examples:
   xc verify backup.tar.zst
   xc verify backup.tar.gz
+  xc verify private.tar.zst.age --members
 
 See also: man xc.
 
@@ -816,14 +837,20 @@ Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
       --dupes                 List members with the same contents and the space they waste. Reads the archive's manifest when it has one (a .manifest file, a sidecar or the embedded copy)
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --hash <ALGORITHM>      Select manifest hashes. Repeat this option or separate values with commas [possible values: blake3, sha256, sha3-256, sha512]
+      --inside                For an archive inside age, list what is in it, which takes its key. By default the manifest describes only the encrypted file
       --strict                Fail if the operation encounters any warnings
-      --outboard              Record BLAKE3 range proofs for members larger than 64 MiB
+      --hash <ALGORITHM>      Select manifest hashes. Repeat this option or separate values with commas [possible values: blake3, sha256, sha3-256, sha512]
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --outboard              Record BLAKE3 range proofs for members larger than 64 MiB
+      --no-config             Ignore the configuration file. XC_* variables still apply
+      --plain-hashes          For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn't tell someone without the files which known files they are
+      --password-file <FILE>  Read one password from a file. A final newline is optional
+      --password-fd <FD>      Read the password from an already-open descriptor
+      --identity <NAME|FILE>  Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>      Read age identities from an already-open descriptor
   -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --no-config             Ignore the configuration file. XC_* variables still apply
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
@@ -853,16 +880,16 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --hash <ALGORITHM>
-          Select manifest hashes. Repeat this option or separate values with commas
-
-          [possible values: blake3, sha256, sha3-256, sha512]
+      --inside
+          For an archive inside age, list what is in it, which takes its key. By default the manifest describes only the encrypted file
 
       --strict
           Fail if the operation encounters any warnings
 
-      --outboard
-          Record BLAKE3 range proofs for members larger than 64 MiB
+      --hash <ALGORITHM>
+          Select manifest hashes. Repeat this option or separate values with commas
+
+          [possible values: blake3, sha256, sha3-256, sha512]
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -872,14 +899,32 @@ Options:
 
           [possible values: auto, always, never]
 
+      --outboard
+          Record BLAKE3 range proofs for members larger than 64 MiB
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --plain-hashes
+          For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn't tell someone without the files which known files they are
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
   -T, --threads <N>
           Use at most N compression and hashing workers (default: one per processor)
 
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
 
       --progress <MODE>
           Control progress on stderr (default: auto)

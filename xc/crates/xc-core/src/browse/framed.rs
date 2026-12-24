@@ -12,7 +12,7 @@ use crate::Error;
 use crate::codec::ordered::Ordered;
 use crate::codec::seekable::{
     FOOTER_LEN, FrameSizes, MANIFEST_MAGIC, MANIFEST_PREFIX_LEN, MANIFEST_TAG, MAX_FRAME_SIZE,
-    MAX_FRAMES, SEEKABLE_MAGIC, SKIPPABLE_MAGIC, seek_table,
+    MAX_FRAMES, PADDING_MAGIC, SEEKABLE_MAGIC, SKIPPABLE_MAGIC, seek_table,
 };
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
@@ -148,7 +148,25 @@ impl SeekTable {
 
     /// Range of the manifest records, after checking both indexes against the wire layout.
     pub(super) fn manifest_range(&self, source: &dyn Source) -> crate::Result<Option<Range<u64>>> {
-        let count = self.frames();
+        let mut count = self.frames();
+        let corrupt =
+            || Error::corrupt("invalid seek tables or skippable frame for embedded manifest");
+        // An archive that was inside age may be padded after its manifest.
+        while count > 3 && self.decoded[count - 1] == self.decoded[count] {
+            let start = self.compressed[count - 1];
+            let size = self.compressed[count] - start;
+            let mut header = [0; 8];
+            if size < 8
+                || read_at_most(source, &mut header, start)? != header.len()
+                || le32(&header[..4]) != PADDING_MAGIC
+            {
+                break;
+            }
+            if size != 8 + u64::from(le32(&header[4..])) {
+                return Err(corrupt());
+            }
+            count -= 1;
+        }
         if count < 3 || self.decoded[count - 1] != self.decoded[count] {
             return Ok(None);
         }
@@ -162,8 +180,6 @@ impl SeekTable {
         {
             return Ok(None);
         }
-        let corrupt =
-            || Error::corrupt("invalid seek tables or skippable frame for embedded manifest");
         if end - start != 8 + u64::from(le32(&header[4..8]))
             || self.decoded[count - 2] != self.decoded[count]
         {
@@ -177,14 +193,42 @@ impl SeekTable {
         {
             return Err(corrupt());
         }
-        entries.extend([self.sizes(count - 2), self.sizes(count - 1)]);
+        entries.extend((count - 2..self.frames()).map(|i| self.sizes(i)));
         let terminal_table = seek_table(&entries);
-        if terminal_table.len() as u64 != source.len() - end
-            || !matches_at(source, end, &terminal_table)?
+        let end_of_frames = self.compressed[self.frames()];
+        if terminal_table.len() as u64 != source.len() - end_of_frames
+            || !matches_at(source, end_of_frames, &terminal_table)?
         {
             return Err(corrupt());
         }
         Ok(Some(start + MANIFEST_PREFIX_LEN as u64..end))
+    }
+
+    /// Whether the padding after a manifest, which no digest covers, is all zeros.
+    pub(super) fn is_padding_empty(&self, source: &dyn Source) -> crate::Result<bool> {
+        let mut buf = vec![0; 64 << 10];
+        for frame in (0..self.frames()).rev() {
+            let mut at = self.compressed[frame];
+            let end = self.compressed[frame + 1];
+            if self.decoded[frame] != self.decoded[frame + 1]
+                || end - at < 8
+                || read_at_most(source, &mut buf[..8], at)? != 8
+                || le32(&buf[..4]) != PADDING_MAGIC
+            {
+                break;
+            }
+            at += 8;
+            while at < end {
+                let want = buf.len().min((end - at) as usize);
+                if read_at_most(source, &mut buf[..want], at)? != want
+                    || buf[..want].iter().any(|&byte| byte != 0)
+                {
+                    return Ok(false);
+                }
+                at += want as u64;
+            }
+        }
+        Ok(true)
     }
 
     fn sizes(&self, i: usize) -> FrameSizes {
@@ -489,13 +533,9 @@ pub(crate) struct VerificationReader<'a> {
 
 impl<'a> VerificationReader<'a> {
     pub(crate) fn open(
-        file: &std::fs::File,
+        source: Arc<dyn Source>,
         damage: &'a std::cell::RefCell<Vec<crate::manifest::FrameDamage>>,
     ) -> io::Result<Option<Self>> {
-        let source = Arc::new(super::source::FileSource {
-            file: file.try_clone()?,
-            identity: super::source::Identity::of(file)?,
-        });
         let Some(table) = SeekTable::read(&*source)? else {
             return Ok(None);
         };

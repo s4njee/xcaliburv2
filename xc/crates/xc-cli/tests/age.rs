@@ -39,6 +39,26 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// The archive as `age -d` gives it with xc's own keys.
+fn decrypted(root: &Path, name: &str) -> Vec<u8> {
+    let mut keys = Vec::new();
+    for file in fs::read_dir(root.join("data/xcalibur/xc/keys/encryption")).unwrap() {
+        let file = file.unwrap().path();
+        if file.extension().is_some_and(|end| end == "key") {
+            let text = fs::read(file).unwrap();
+            keys.extend(xc_core::envelope::parse_identities(&text[..]).unwrap());
+        }
+    }
+    let archive = fs::read(root.join(name)).unwrap();
+    let mut reader = age::Decryptor::new_buffered(&archive[..])
+        .unwrap()
+        .decrypt(keys.iter().map(|key| &**key as &dyn age::Identity))
+        .unwrap();
+    let mut plain = Vec::new();
+    std::io::copy(&mut reader, &mut plain).unwrap();
+    plain
+}
+
 /// A tree whose file name and contents carry `MARKER`, which must never reach the disk
 /// unencrypted outside `src` and an extraction.
 const MARKER: &str = "Xyzzy-plaintext-4f1c";
@@ -414,9 +434,8 @@ fn encrypted_archives_refuse_what_would_leave_plaintext_beside_them() {
         "10",
     ];
     for (extra, words) in [
-        (&["--manifest"][..], "--manifest is not available"),
-        (&["--verify"][..], "--verify is not available"),
         (&["--split-size", "1M"][..], "--split-size is not available"),
+        (&["--manifest", "--outboard"][..], "--outboard"),
     ] {
         let mut args = vec!["create", "r.tar.zst.age", "src"];
         args.extend_from_slice(extra);
@@ -551,21 +570,7 @@ fn padding_hides_the_size_and_leaves_the_archive_readable() {
 
         // The archive as `age -d` gives it. Tools read it from a pipe without complaint.
         let plain = format!("plain.{format}");
-        let mut keys = Vec::new();
-        for file in fs::read_dir(root.join("data/xcalibur/xc/keys/encryption")).unwrap() {
-            let file = file.unwrap().path();
-            if file.extension().is_some_and(|end| end == "key") {
-                let text = fs::read(file).unwrap();
-                keys.extend(xc_core::envelope::parse_identities(&text[..]).unwrap());
-            }
-        }
-        let archive = fs::read(root.join(&name)).unwrap();
-        let decryptor = age::Decryptor::new_buffered(&archive[..]).unwrap();
-        let mut reader = decryptor
-            .decrypt(keys.iter().map(|key| &**key as &dyn age::Identity))
-            .unwrap();
-        let mut file = fs::File::create(root.join(&plain)).unwrap();
-        std::io::copy(&mut reader, &mut file).unwrap();
+        fs::write(root.join(&plain), decrypted(root, &name)).unwrap();
         assert_eq!(size(&plain), xc_core::envelope::padded_size(size(&plain)));
         let tool = match format {
             "tar" => "cat",
@@ -837,4 +842,82 @@ mod terminal {
         );
         assert_eq!(cat.stdout, MARKER.repeat(100).as_bytes());
     }
+}
+
+/// MF5: an archive that another tool decrypted still works, and a passphrase opens the manifest.
+#[test]
+fn a_manifest_inside_outlives_the_encryption() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    tree(root);
+    ok(root, &["key", "new", "me"]);
+    for (flag, pad) in [
+        ("--manifest", "--pad"),
+        ("--plain-hashes", "--pad"),
+        ("--plain-hashes", "--no-pad"),
+    ] {
+        let made = [
+            "create",
+            "a.tar.zst.age",
+            "src",
+            "-r",
+            "me",
+            flag,
+            pad,
+            "--overwrite",
+        ];
+        ok(root, &made);
+        ok(root, &["verify", "a.tar.zst.age", "--members"]);
+        let mut plain = decrypted(root, "a.tar.zst.age");
+        fs::write(root.join("p.tar.zst"), &plain).unwrap();
+        ok(root, &["test", "p.tar.zst"]);
+        ok(root, &["extract", "p.tar.zst", "-C", "out", "--overwrite"]);
+        if installed("zstd") {
+            let output = Command::new("zstd")
+                .current_dir(root)
+                .args(["-tq", "p.tar.zst"])
+                .output();
+            assert!(output.unwrap().status.success());
+        }
+        if flag == "--manifest" {
+            fails(
+                root,
+                &["verify", "p.tar.zst"],
+                "only the key of that archive",
+            );
+            continue;
+        }
+        ok(root, &["verify", "p.tar.zst", "--members"]);
+        if pad == "--pad" {
+            // No digest covers the padding, so nothing may hide in it.
+            let table = u32::from_le_bytes(plain[plain.len() - 9..][..4].try_into().unwrap());
+            let last = plain.len() - 9 - 8 * table as usize - 8 - 1;
+            assert_eq!(plain[last], 0);
+            plain[last] = 1;
+            fs::write(root.join("p.tar.zst"), &plain).unwrap();
+            fails(root, &["verify", "p.tar.zst"], "padding");
+        }
+    }
+    fs::write(root.join("words"), "correct horse battery staple gun\n").unwrap();
+    let word = ["--password-file", "words"];
+    let made = [
+        "create",
+        "w.tar.zst.age",
+        "src",
+        "--manifest",
+        "--verify",
+        "--work-factor",
+        "12",
+    ];
+    ok(root, &[&made[..], &word].concat());
+    ok(
+        root,
+        &[&["verify", "w.tar.zst.age", "--members"][..], &word].concat(),
+    );
+    ok(
+        root,
+        &[&["extract", "w.tar.zst.age", "-C", "w"][..], &word].concat(),
+    );
+    // Whoever has no passphrase can still check the file.
+    ok(root, &["verify", "w.tar.zst.age"]);
 }

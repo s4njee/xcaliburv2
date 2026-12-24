@@ -511,7 +511,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__create)
-            opts="-f -C -r -R -T -q -v -h --format --level --fast --balanced --smallest --overwrite --frame-size --no-seekable --dry-run --verify --no-verify --checksum --manifest --no-manifest --sign --sign-also --hash --outboard --for --keep-mac-metadata --print-size-hint --reproducible --directory --as --absolute-names --prefix --exclude --exclude-from --exclude-vcs --gitignore --no-xcignore --git --split-size --encrypt --password-file --password-fd --weak-ok --recipient --recipients-file --work-factor --classic-ok --armor --pad --no-pad --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
+            opts="-f -C -r -R -T -q -v -h --format --level --fast --balanced --smallest --overwrite --frame-size --no-seekable --dry-run --verify --no-verify --checksum --manifest --no-manifest --sign --sign-also --hash --outboard --plain-hashes --for --keep-mac-metadata --print-size-hint --reproducible --directory --as --absolute-names --prefix --exclude --exclude-from --exclude-vcs --gitignore --no-xcignore --git --split-size --encrypt --password-file --password-fd --weak-ok --recipient --recipients-file --work-factor --classic-ok --armor --pad --no-pad --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1205,7 +1205,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__manifest)
-            opts="-T -q -v -h --export --dupes --hash --outboard --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
+            opts="-T -q -v -h --export --dupes --inside --hash --outboard --plain-hashes --password-file --password-fd --identity --identity-fd --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1217,6 +1217,22 @@ _xc() {
                     ;;
                 --hash)
                     COMPREPLY=($(compgen -W "blake3 sha256 sha3-256 sha512" -- "${cur}"))
+                    return 0
+                    ;;
+                --password-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-fd)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity-fd)
+                    COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --threads)
@@ -1567,7 +1583,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__verify)
-            opts="-q -v -h --members --tree --content-only --json --key --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
+            opts="-q -v -h --members --tree --content-only --json --key --password-file --password-fd --identity --identity-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1578,6 +1594,22 @@ _xc() {
                     return 0
                     ;;
                 --key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-fd)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity-fd)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

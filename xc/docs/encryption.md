@@ -15,10 +15,9 @@ without xc.
 | An archive only you, or people you name, can read | `xc create a.tar.zst.age DIR -r NAME` | Holders of the matching identity, with xc or `age -d` |
 | An archive opened with a passphrase | `xc create a.tar.zst.age DIR` (asks twice) | Anyone with the passphrase, with xc or `age -d` |
 | A ZIP for someone without xc or age | `xc create a.zip DIR --encrypt aes` | Anyone with the password, with 7-Zip, WinZip or macOS Archive Utility |
-| Proof of who made an archive | `xc create a.tar.zst DIR --sign NAME` | Anyone; checks with `minisign -V` or `xc verify` |
+| Proof of who made an archive | `--sign NAME`, for an archive inside age too | Anyone; checks with `minisign -V` or `xc verify` |
 
-Encryption hides contents and signing proves origin. They are separate today: an encrypted archive
-can't be signed yet (MF5.3).
+Encryption hides contents and signing proves origin. An archive can have both.
 
 ## Archives inside age
 
@@ -172,9 +171,39 @@ passphrases one after the other.
 | A future quantum computer recovers the key | **Yes** for post-quantum recipients and passphrases. **No** for X25519 recipients. |
 | Someone learns roughly how big the archive is | **Partly.** Padding leaves four possible sizes between 1 GiB and 2 GiB, and as many in every other doubling. See [Size](#size-pq52). |
 | Someone learns how many recipients there are, and of which kinds | **No.** The header lists one stanza per recipient. `xc info` shows them without a key; it never shows the keys. |
-| Someone proves who made the archive | **No.** Anyone with a recipient's public key can make a valid file for it. Signing an encrypted archive is planned (MF5.3). |
+| Someone proves who made the archive | **No.** Anyone with a recipient's public key can make a valid file for it. Sign it as well with `--sign NAME`; see [Manifests and signatures](#manifests-and-signatures-mf5). |
 | Plaintext left on disk by xc | **None** when creating, listing, showing, reading or testing, but for one exception on macOS. Extraction writes what you ask it to. See below. |
 | Malware on the machine while the archive is open | **No.** Encryption can't help once the key is in use. |
+
+### Manifests and signatures (MF5)
+
+`xc create a.tar.zst.age DIR --manifest` makes two manifests:
+
+- **Beside the archive**, `a.tar.zst.age.manifest` has the size and the digest of the encrypted file,
+  and nothing about what is in it. Anyone can check the file with `xc verify a.tar.zst.age`, or with
+  `xc manifest a.tar.zst.age.manifest --export b3sum | b3sum -c`.
+- **Inside a `.tar.zst.age`** is the list of its members. `xc verify a.tar.zst.age --members` checks
+  every one, and takes the key. `xc manifest a.tar.zst.age --inside` prints the list. Other archives
+  inside age, such as `.tar.gz.age` and `.zip.age`, have only the manifest beside them.
+
+The digests inside are BLAKE3 with a key that follows from the archive's own. So whoever gets the list
+without the files can't tell from it that you have a certain known file, though names and sizes may
+still say so. The manifest calls them `blake3-keyed`. `--plain-hashes` records ordinary ones, or those
+that `--hash` names, to compare with public sums. Without it, `--hash` counts only for the manifest
+beside the archive. An archive that another tool decrypted keeps its list, but its keyed digests can't
+be checked any more.
+
+`--sign NAME` signs the manifest beside the archive. The digest there covers the whole encrypted file,
+and so the list inside: neither can be swapped. `xc verify --key` checks the signature first, then the
+file, and decrypts only after both. `xc sign` signs an archive that exists, without its key. It says
+that this is the file you signed, and can't check what is inside. The signature shows everyone who
+signed.
+
+Extraction also checks both manifests, the outer one before anything is decrypted. From a pipe it
+relies on age alone, which authenticates every byte.
+
+`xc rekey` updates both. It refuses an archive with a signature beside it, because the signature would
+no longer match: remove it, and sign the archive again.
 
 ### Size (PQ5.2)
 
@@ -219,7 +248,7 @@ most, and 4 KiB at least.
 | Limitation | Planned in |
 | --- | --- |
 | xc makes no 7z or RAR inside age, because their writers need a copy on the disk. It reads them. | |
-| `--manifest`, `--sign`, `--verify`, `--split-size` and `--for` are refused with `.age`, because their output would sit beside the archive in the clear. | MF1.3, MF5 |
+| `--split-size`, `--for` and `--outboard` are refused with `.age`, and so is `xc cat --verify`: age already authenticates every byte that is read. | |
 | Reading one member seeks as it does without age: seekable `.tar.zst` and plain tar jump to it, other compressed tars decode from the start. | |
 | Jobs that run through the engine without a terminal, such as xxtract, can't be given a key yet. | API-6 |
 
@@ -248,6 +277,7 @@ Use age for anything private. Use ZIP only when the recipient can't install anyt
 | Passphrase | scrypt, r = 8, p = 1 | RFC 7914 | `scrypt`, through `age` |
 | ZIP AES | WinZip AE-2, AES-256, PBKDF2-HMAC-SHA1 | WinZip's AE specification | libarchive, to read and write |
 | Manifest digests | BLAKE3, SHA-256, SHA-512 | BLAKE3 spec, FIPS 180-4 | `blake3`, `sha2` |
+| Digests inside age | Keyed BLAKE3; the key comes from the file key through BLAKE3's key derivation | BLAKE3 spec | `blake3` |
 | Signatures | Ed25519 (minisign), ML-DSA-65, optionally SLH-DSA | RFC 8032, FIPS 204, FIPS 205 | `minisign`, `aws-lc-rs` 1.19.0, `slh-dsa` |
 
 [ADR 0007](adr/0007-crypto-libraries.md) says why these libraries.

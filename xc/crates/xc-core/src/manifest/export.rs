@@ -5,6 +5,7 @@ use super::{Algorithm, Kind, Member, MemberOptions, Reader, decode_path, encode_
 use crate::error::{Error, Result};
 use crate::progress::Progress;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -47,6 +48,7 @@ pub fn export_archive(
         Some(MemberOptions {
             algorithms: &algorithms,
             outboard: false,
+            key: None,
         }),
     )?;
     export_records(
@@ -60,13 +62,30 @@ pub fn export_archive(
     )
 }
 
-/// Export an existing detached manifest without reading the source archive.
+/// Export an existing detached manifest without reading the source archive. That of an age file
+/// has no members, so it gives the checksum of the file itself, which is called `archive`.
 pub fn export_manifest(
     input: impl BufRead,
+    archive: Option<&OsStr>,
     output: &mut dyn Write,
     format: ExportFormat,
 ) -> Result<()> {
-    export_records(Reader::new(input)?, output, format)
+    let reader = Reader::new(input)?;
+    if reader.header().format == super::SEALED_FORMAT
+        && format != ExportFormat::Mtree
+        && let Some(archive) = archive
+    {
+        let digest = reader.header().archive.digests.get(&format.algorithm());
+        let digest = digest.ok_or_else(|| {
+            Error::invalid_request(format!(
+                "manifest is missing the {} digest",
+                format.hash_name()
+            ))
+        })?;
+        write_checksum_line(output, digest, archive.as_bytes())?;
+        return Ok(());
+    }
+    export_records(reader, output, format)
 }
 
 fn export_records(

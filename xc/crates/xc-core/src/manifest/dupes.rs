@@ -1,7 +1,7 @@
 //! Members with the same contents (MF6.4), and reading an archive's members from the manifest it
 //! already has (shared with `xc find`, MF6.2).
 
-use super::{Algorithm, Header, Kind, Member, MemberOptions, Reader, scan};
+use super::{Algorithm, Header, Kind, Member, MemberOptions, Reader, Sealed, scan};
 use crate::error::{Error, Result};
 use crate::progress::Progress;
 use std::collections::HashMap;
@@ -48,7 +48,13 @@ pub fn read_members(
         drain(Reader::new(BufReader::new(file))?, &mut each)?;
         return Ok(Source::Manifest);
     }
-    if path != Path::new("-") {
+    if path != Path::new("-") && is_sealed(path)? {
+        let sealed = Sealed::open(&open(path)?)?;
+        if let Some(reader) = sealed.manifest()? {
+            drain(reader, &mut each)?;
+            return Ok(Source::Embedded);
+        }
+    } else if path != Path::new("-") {
         let size = std::fs::metadata(path)
             .map_err(|e| Error::io(e, "reading", path))?
             .len();
@@ -65,7 +71,7 @@ pub fn read_members(
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(Error::io(error, "opening manifest", Path::new(&sidecar))),
         }
-        let mut file = File::open(path).map_err(|e| Error::io(e, "opening", path))?;
+        let mut file = open(path)?;
         if let Some(reader) = super::embedded_tar_zstd(&mut file)? {
             drain(reader, &mut each)?;
             return Ok(Source::Embedded);
@@ -77,6 +83,7 @@ pub fn read_members(
         Some(MemberOptions {
             algorithms: &[Algorithm::Blake3],
             outboard: false,
+            key: None,
         }),
     )?;
     drain(
@@ -88,6 +95,16 @@ pub fn read_members(
         &mut each,
     )?;
     Ok(Source::Scanned)
+}
+
+fn is_sealed(path: &Path) -> Result<bool> {
+    // Opening a pipe would take what is in it.
+    Ok(std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+        && super::sealed::is_sealed(&open(path)?)?)
+}
+
+fn open(path: &Path) -> Result<File> {
+    File::open(path).map_err(|e| Error::io(e, "opening", path))
 }
 
 fn drain<R: BufRead>(

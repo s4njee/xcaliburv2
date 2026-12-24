@@ -38,7 +38,11 @@ pub const LIST_EXAMPLES: &str = examples!(
     "xc list backup.tar.zst project/ --exclude '**/*.rs'",
     "xc list - < backup.tar.gz",
 );
-pub const VERIFY_EXAMPLES: &str = examples!("xc verify backup.tar.zst", "xc verify backup.tar.gz");
+pub const VERIFY_EXAMPLES: &str = examples!(
+    "xc verify backup.tar.zst",
+    "xc verify backup.tar.gz",
+    "xc verify private.tar.zst.age --members",
+);
 pub const SIGN_EXAMPLES: &str = examples!(
     "xc sign backup.tar.zst --key release",
     "xc verify backup.tar.zst --key release",
