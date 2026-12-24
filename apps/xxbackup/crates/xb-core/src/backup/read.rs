@@ -15,7 +15,7 @@ use xb_format::snapshot::Chunking;
 /// How many entries the workers may run ahead of the writer, and how many
 /// bytes of content may wait for it.
 const WINDOW: usize = 4096;
-const BUDGET: u64 = 256 << 20;
+const BUDGET: u64 = 128 << 20;
 const BUFFER: usize = 256 << 10;
 /// A file with more pieces than this is stored without its holes.
 const MAX_EXTENTS: usize = 100_000;
@@ -301,8 +301,12 @@ impl Gate {
         let mut state = self.state.lock().unwrap();
         state.consumed += 1;
         state.waiting -= cost;
+        // Waiting for some room keeps the workers from waking for each file.
+        let room = state.waiting <= BUDGET / 2 && state.next - state.consumed <= WINDOW / 2;
         drop(state);
-        self.changed.notify_all();
+        if room {
+            self.changed.notify_all();
+        }
     }
 
     pub fn stop(&self) {

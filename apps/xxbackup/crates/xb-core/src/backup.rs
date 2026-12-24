@@ -15,19 +15,19 @@ use crate::scan::{self, Item, Kind as ScanKind, ScanOptions, Scanner, Stamp, Tim
 use read::{Chunk, Content, Done, Gate, Hashed, Reader, Results, Task};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{self, Cursor};
 use std::ops::{ControlFlow, Range};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use xb_format::snapshot::{
-    ByteName, Chunking, Entry, EntryType, Extent, Location, Repository, Snapshot, SnapshotId,
-    SnapshotInfo, SnapshotWriter, Store,
+    ByteName, Chunking, Entry, EntryType, Extent, Location, NewPart, Repository, Snapshot,
+    SnapshotId, SnapshotInfo, SnapshotWriter, Store,
 };
 use xb_format::{Kind, Metadata, PartWriter, SealedPart, Sparse};
 
@@ -223,6 +223,9 @@ enum Plan {
     Refresh(usize, Cached),
 }
 
+/// Threads that encode and publish parts. More need more temporary space.
+const PUBLISHERS: usize = 4;
+
 type Publish = Box<dyn FnMut(SealedPart) -> io::Result<()>>;
 type Writer = PartWriter<Publish>;
 
@@ -236,15 +239,39 @@ struct Run<'a, S: Store> {
     index: &'a mut dyn DedupIndex,
     names: Option<Names>,
     entries: Vec<Entry>,
-    /// Entries whose whole-member part is the one still being filled.
-    pending: Vec<usize>,
-    current_whole: HashMap<MemberKey, (PathBuf, Span)>,
-    current_chunks: HashMap<String, Span>,
+    /// Takes parts to the threads that encode and publish them.
+    publisher: Option<mpsc::Sender<Sealed>>,
+    /// How many parts can be there at the same time.
+    lanes: usize,
+    /// Parts on their way, in the order of their making.
+    flights: VecDeque<(mpsc::Receiver<io::Result<NewPart>>, Filling)>,
+    /// The part that the writer fills.
+    current: Filling,
     listed: HashSet<String>,
     counters: Counters,
     warnings: Vec<Warning>,
     /// (entry index, stamp) of files the cache may remember.
     cacheable: Vec<(usize, Stamp)>,
+}
+
+/// A sealed part and where to say what became of it.
+type Sealed = (SealedPart, mpsc::Sender<io::Result<NewPart>>);
+
+/// What is known of a part before it has its ID.
+#[derive(Default)]
+struct Filling {
+    number: usize,
+    /// Entries whose content is in it.
+    pending: Vec<usize>,
+    whole: HashMap<MemberKey, (PathBuf, Span)>,
+    chunks: HashMap<String, Span>,
+}
+
+impl Filling {
+    /// Stands for the ID in locations. No ID starts like this.
+    fn name(&self) -> String {
+        format!("#{}", self.number)
+    }
 }
 
 impl<S: Store> Run<'_, S> {
@@ -254,25 +281,67 @@ impl<S: Store> Run<'_, S> {
         let parts: Vec<SealedPart> = self.sealed.borrow_mut().drain(..).collect();
         debug_assert!(parts.len() <= 1);
         for part in parts {
-            let part = self.snap.add_part(part)?;
-            self.listed.insert(part.id.clone());
-            for &i in &self.pending {
-                if let Location::Whole { part: p, .. } = &mut self.entries[i].loc {
-                    p.clone_from(&part.id);
-                }
+            // Each has temporary files as large as itself.
+            while self.flights.len() >= self.lanes {
+                self.land()?;
             }
-            self.pending.clear();
-            self.index.insert_part(&part)?;
-            for (key, (member, span)) in self.current_whole.drain() {
-                self.index.insert_whole(key, &part.id, member, span)?;
-            }
-            for (id, span) in self.current_chunks.drain() {
-                self.index.insert_chunk(&id, &part.id, span)?;
-            }
-            self.counters.new_parts += 1;
-            self.counters.stored_bytes += part.size + part.idx_size;
+            let (sender, stored) = mpsc::channel();
+            let publisher = self.publisher.as_ref().expect("it lasts while parts come");
+            publisher
+                .send((part, sender))
+                .map_err(|_| io::Error::other("no thread publishes parts"))?;
+            let next = Filling {
+                number: self.current.number + 1,
+                ..Filling::default()
+            };
+            let filled = std::mem::replace(&mut self.current, next);
+            self.flights.push_back((stored, filled));
         }
         Ok(())
+    }
+
+    /// Wait for the oldest part on its way, and list it.
+    fn land(&mut self) -> io::Result<()> {
+        let Some((stored, filled)) = self.flights.pop_front() else {
+            return Ok(());
+        };
+        let stored = stored
+            .recv()
+            .map_err(|_| io::Error::other("a part was not published"))??;
+        let part = self.snap.list_part(stored)?;
+        self.listed.insert(part.id.clone());
+        for i in filled.pending {
+            if let Location::Whole { part: name, .. } = &mut self.entries[i].loc {
+                name.clone_from(&part.id);
+            }
+        }
+        self.index.insert_part(&part)?;
+        for (key, (member, span)) in filled.whole {
+            self.index.insert_whole(key, &part.id, member, span)?;
+        }
+        for (id, span) in filled.chunks {
+            self.index.insert_chunk(&id, &part.id, span)?;
+        }
+        self.counters.new_parts += 1;
+        self.counters.stored_bytes += part.size + part.idx_size;
+        Ok(())
+    }
+
+    /// Seal the last part and wait for all.
+    fn finish(&mut self) -> io::Result<()> {
+        if let Some(writer) = self.writer.take() {
+            writer.finish()?;
+            self.drain()?;
+        }
+        while !self.flights.is_empty() {
+            self.land()?;
+        }
+        Ok(())
+    }
+
+    /// Parts of this run without an ID, the newest first.
+    fn unnamed(&self) -> impl Iterator<Item = &Filling> {
+        std::iter::once(&self.current).chain(self.flights.iter().rev().map(|(_, filled)| filled))
     }
 
     fn list(&mut self, part: &str) -> io::Result<()> {
@@ -287,12 +356,21 @@ impl<S: Store> Run<'_, S> {
     }
 
     fn push(&mut self, entry: Entry) -> usize {
-        let pending = is_pending(&entry.loc);
-        self.entries.push(entry);
-        let i = self.entries.len() - 1;
-        if pending {
-            self.pending.push(i);
+        let i = self.entries.len();
+        if let Location::Whole { part, .. } = &entry.loc
+            && let Some(number) = part.strip_prefix('#')
+        {
+            let number = number.parse::<usize>().expect("this file made the name");
+            // A link can name a part that has its ID by now, but then so has
+            // the entry that it was copied from.
+            let back = self.current.number - number;
+            let filled = match self.flights.len().checked_sub(back) {
+                Some(at) if back > 0 => &mut self.flights[at].1,
+                _ => &mut self.current,
+            };
+            filled.pending.push(i);
         }
+        self.entries.push(entry);
         i
     }
 
@@ -305,13 +383,16 @@ impl<S: Store> Run<'_, S> {
         meta: Metadata,
         data: &[u8],
     ) -> io::Result<Location> {
-        if let Some((member, _)) = self.current_whole.get(&key) {
-            let member = ByteName(member.clone());
+        let unnamed = self.unnamed().find_map(|filled| {
+            let (member, _) = filled.whole.get(&key)?;
+            Some(Location::Whole {
+                part: filled.name(),
+                member: ByteName(member.clone()),
+            })
+        });
+        if let Some(found) = unnamed {
             self.counters.reused_members += 1;
-            return Ok(Location::Whole {
-                part: String::new(),
-                member,
-            });
+            return Ok(found);
         }
         if let Some(found) = self.index.whole(&key)? {
             self.list(&found.part)?;
@@ -327,9 +408,9 @@ impl<S: Store> Run<'_, S> {
                 offset: 0,
                 length: data.len() as u64,
             };
-            self.current_whole.insert(key, (tree.to_owned(), span));
+            self.current.whole.insert(key, (tree.to_owned(), span));
             return Ok(Location::Whole {
-                part: String::new(),
+                part: self.current.name(),
                 member: ByteName(tree.to_owned()),
             });
         };
@@ -339,10 +420,11 @@ impl<S: Store> Run<'_, S> {
             offset: record.data_offset,
             length: record.length,
         };
-        self.current_whole
+        self.current
+            .whole
             .insert(key, (record.member.clone(), span));
         Ok(Location::Whole {
-            part: String::new(),
+            part: self.current.name(),
             member: ByteName(record.member),
         })
     }
@@ -510,7 +592,10 @@ impl<S: Store> Run<'_, S> {
     fn chunks(&mut self, path: &Path, content: Content, chunks: &[Chunk]) -> io::Result<bool> {
         let mut file = None;
         for chunk in chunks {
-            if self.current_chunks.contains_key(&chunk.id) {
+            if self
+                .unnamed()
+                .any(|filled| filled.chunks.contains_key(&chunk.id))
+            {
                 self.counters.reused_chunks += 1;
                 continue;
             }
@@ -526,7 +611,7 @@ impl<S: Store> Run<'_, S> {
                     offset: 0,
                     length: chunk.len as u64,
                 };
-                self.current_chunks.insert(chunk.id.clone(), span);
+                self.current.chunks.insert(chunk.id.clone(), span);
                 continue;
             }
             let file = match &file {
@@ -537,19 +622,21 @@ impl<S: Store> Run<'_, S> {
                 },
             };
             let mut data = vec![0; chunk.len];
-            if file.read_exact_at(&mut data, chunk.offset).is_err()
-                || hex(self.repo.id_hasher().update(&data).finalize()) != chunk.id
-            {
+            if file.read_exact_at(&mut data, chunk.offset).is_err() {
+                return Ok(false);
+            }
+            let id = self.repo.id_hasher().update_rayon(&data).finalize();
+            if hex(id) != chunk.id {
                 return Ok(false);
             }
             let writer = self.writer.as_mut().expect("checked above");
-            let record = writer.append_chunk(data.as_slice())?;
+            let record = writer.append_known_chunk(&data, &id)?;
             self.drain()?;
             let span = Span {
                 offset: record.data_offset,
                 length: record.length,
             };
-            self.current_chunks.insert(record.id, span);
+            self.current.chunks.insert(record.id, span);
         }
         Ok(true)
     }
@@ -568,10 +655,6 @@ impl<S: Store> Run<'_, S> {
                 message,
             }));
     }
-}
-
-fn is_pending(loc: &Location) -> bool {
-    matches!(loc, Location::Whole { part, .. } if part.is_empty())
 }
 
 pub(crate) fn now() -> Time {
@@ -691,7 +774,7 @@ fn scan_sources(
 /// it also learns everything this run writes. With a files `cache`,
 /// unchanged files are not read at all. `check` runs right before the
 /// snapshot is committed and can still prevent that.
-pub fn backup<S: Store>(
+pub fn backup<S: Store + Sync>(
     repo: &Repository<S>,
     spec: &BackupSpec,
     scanner: &dyn Scanner,
@@ -828,9 +911,10 @@ pub fn backup<S: Store>(
         index,
         names: (!spec.numeric_ids).then(Names::default),
         entries: Vec::with_capacity(nodes.len()),
-        pending: Vec::new(),
-        current_whole: HashMap::new(),
-        current_chunks: HashMap::new(),
+        publisher: None,
+        lanes: 0,
+        flights: VecDeque::new(),
+        current: Filling::default(),
         listed: HashSet::new(),
         counters: Counters::default(),
         warnings,
@@ -875,17 +959,29 @@ pub fn backup<S: Store>(
             tasks: &tasks,
             threshold,
         };
-        let outcome = store(&mut run, &nodes, plans, &mut results, reporter);
+        let (publisher, parts) = mpsc::channel::<Sealed>();
+        let parts = Arc::new(Mutex::new(parts));
+        run.publisher = Some(publisher);
+        run.lanes = threads.clamp(1, PUBLISHERS);
+        for _ in 0..run.lanes {
+            let parts = Arc::clone(&parts);
+            scope.spawn(move || {
+                loop {
+                    // The lock ends with this statement.
+                    let next = parts.lock().unwrap().recv();
+                    let Ok((part, sender)) = next else { break };
+                    let _ = sender.send(repo.store_part(part));
+                }
+            });
+        }
+        let outcome =
+            store(&mut run, &nodes, plans, &mut results, reporter).and_then(|()| Ok(run.finish()?));
+        // Without these the threads end.
         gate.stop();
+        run.publisher = None;
         outcome
     })?;
-
     reporter.report(Event::Phase(Phase::FinalizingArchive))?;
-    if let Some(writer) = run.writer.take() {
-        writer.finish()?;
-        // The entries still name the part they wait for.
-        run.drain()?;
-    }
     let Run {
         mut snap,
         index,

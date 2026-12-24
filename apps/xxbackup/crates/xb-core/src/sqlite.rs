@@ -1,6 +1,7 @@
 //! What the local caches have in common. Everything in them can be made
 //! again, so a database that is no good is deleted.
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode};
 use std::io;
 use std::path::Path;
@@ -30,6 +31,8 @@ pub(crate) fn open<T>(
         db.busy_timeout(Duration::from_secs(30))?;
         // A crash may lose recent writes.
         db.pragma_update(None, "synchronous", "OFF")?;
+        // Otherwise it can plan a statement again for each new value.
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
         init(db)
     };
     match attempt() {

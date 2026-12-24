@@ -8,7 +8,7 @@ mod restore_kit;
 pub use manifest::{
     Acl, ByteName, Device, Entry, EntryType, Extent, Location, Stats, VerificationAlias, Xattr,
 };
-pub use publication::{Object, Repository, SnapshotWriter, Store, validate_references};
+pub use publication::{NewPart, Object, Repository, SnapshotWriter, Store, validate_references};
 pub use restore_kit::build_restore_kit;
 
 use crate::{Record, invalid};

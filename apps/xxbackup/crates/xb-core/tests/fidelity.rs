@@ -6,7 +6,7 @@ use common::*;
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use xb_core::backup::Warning;
 use xb_core::dedup::MemoryIndex;
@@ -142,11 +142,10 @@ fn attributes_follow_their_file_and_a_change_of_them_reads_no_content() {
         "eWVz"
     );
     let owner = fs::metadata(&file).unwrap().uid();
-    let name = nix::unistd::User::from_uid(owner.into())
-        .unwrap()
-        .unwrap()
-        .name;
-    assert_eq!(entry.uname.as_ref().unwrap().0, Path::new(&name));
+    // Not every user has a name, for example in a container.
+    let user = nix::unistd::User::from_uid(owner.into()).unwrap();
+    let name = user.map(|user| PathBuf::from(user.name));
+    assert_eq!(entry.uname.as_ref().map(|name| name.0.clone()), name);
 
     // From the cache, and then after a change of the attribute alone.
     let ran = run(&repo, &source, &mut index, Some(&cache));

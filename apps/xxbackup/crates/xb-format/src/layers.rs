@@ -7,6 +7,11 @@ use zeroize::Zeroizing;
 
 mod seekable;
 
+/// What `age -p` uses too: about a second on small computers, and 256 MiB of
+/// memory. Without a fixed value a fast computer would ask for a GiB, which
+/// others may not have.
+const WORK_FACTOR: u8 = 18;
+
 /// 2^22 is 4 GiB of memory. More is an attack or a mistake.
 const MAX_WORK_FACTOR: u8 = 22;
 
@@ -50,7 +55,11 @@ impl RepositoryIdentity {
     /// The object stored as `keys/K.age` for a passphrase: this identity in
     /// age's scrypt mode, which stock `age -d` opens.
     pub fn wrap(&self, passphrase: &age::secrecy::SecretString) -> io::Result<Vec<u8>> {
-        let encryptor = age::Encryptor::with_user_passphrase(passphrase.clone());
+        let mut recipient = age::scrypt::Recipient::new(passphrase.clone());
+        recipient.set_work_factor(WORK_FACTOR);
+        let encryptor =
+            age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+                .map_err(io::Error::other)?;
         let mut stored = Vec::new();
         let mut stream = encryptor.wrap_output(&mut stored)?;
         self.write_key(&mut stream)?;

@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 base64.workspace = true
-blake3.workspace = true
+blake3 = { workspace = true, features = ["rayon"] }
 cap-std.workspace = true
 fastcdc.workspace = true
 gethostname.workspace = true

@@ -5,7 +5,7 @@ use crate::{
     stored_path,
 };
 use std::collections::HashMap;
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, BufWriter, Read, Seek, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use tempfile::{SpooledTempFile, spooled_tempfile};
@@ -17,7 +17,6 @@ pub struct SealedPart {
     pub tar: SpooledTempFile,
     pub sidecar: Vec<u8>,
     pub size: u64,
-    pub id: blake3::Hash,
     pub(crate) content_key: Option<ContentKey>,
 }
 
@@ -37,7 +36,7 @@ struct Digests {
 }
 
 struct Building {
-    data: SpooledTempFile,
+    data: BufWriter<SpooledTempFile>,
     records: Vec<Record>,
     names: HashMap<PathBuf, Option<Digests>>,
     position: u64,
@@ -47,7 +46,7 @@ struct Building {
 impl Building {
     fn new() -> Self {
         Self {
-            data: spooled_tempfile(8 << 20),
+            data: BufWriter::with_capacity(256 << 10, spooled_tempfile(8 << 20)),
             records: vec![],
             names: HashMap::new(),
             position: 0,
@@ -86,16 +85,13 @@ impl Building {
         self.data.write_all(&sidecar)?;
         pad(&mut self.data, self.index_size)?;
         self.data.write_all(&[0; END as usize])?;
-        let size = self.data.stream_position()?;
-        self.data.rewind()?;
-        let mut hash = blake3::Hasher::new();
-        hash.update_reader(&mut self.data)?;
-        self.data.rewind()?;
+        let mut tar = self.data.into_inner().map_err(|error| error.into_error())?;
+        let size = tar.stream_position()?;
+        tar.rewind()?;
         Ok(SealedPart {
-            tar: self.data,
+            tar,
             sidecar,
             size,
-            id: hash.finalize(),
             content_key,
         })
     }
@@ -143,6 +139,22 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
         self.add(None, Metadata::default(), data)
     }
 
+    /// The same for a chunk in memory whose content ID the caller has just
+    /// computed with [`crate::snapshot::Repository::id_hasher`].
+    pub fn append_known_chunk(&mut self, data: &[u8], id: &blake3::Hash) -> io::Result<Record> {
+        let id = id.to_string();
+        debug_assert_eq!(id, digest_bytes(data, self.content_key.as_deref()).id);
+        let digest = Digests {
+            b3: match self.content_key {
+                Some(_) => hash_bytes(blake3::Hasher::new(), data),
+                None => id.clone(),
+            },
+            id,
+        };
+        let length = data.len() as u64;
+        self.place(None, &Metadata::default(), digest, length, &mut { data })
+    }
+
     fn add(
         &mut self,
         name: Option<PathBuf>,
@@ -153,7 +165,7 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
             .current
             .as_ref()
             .ok_or_else(|| invalid("part writer failed"))?;
-        let mut body = spooled_tempfile(1 << 20);
+        let mut body = spooled_tempfile(16 << 20);
         let key = self.content_key.as_deref();
         let digest = match &meta.kind {
             Kind::File => stage(&mut data, &mut body, meta.sparse.as_ref(), self.target, key)?,
@@ -172,12 +184,29 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
                 }
             }
         };
+        let length = body.stream_position()?;
+        body.rewind()?;
+        self.place(name, &meta, digest, length, &mut body)
+    }
+
+    /// Write a member whose content and digests are known.
+    fn place(
+        &mut self,
+        name: Option<PathBuf>,
+        meta: &Metadata,
+        digest: Digests,
+        length: u64,
+        body: &mut dyn Read,
+    ) -> io::Result<Record> {
+        let current = self
+            .current
+            .as_ref()
+            .ok_or_else(|| invalid("part writer failed"))?;
         let member = name.unwrap_or_else(|| Path::new(".xxb/c").join(&digest.id));
         if current.names.contains_key(&member) {
             return Err(invalid("duplicate member name"));
         }
-        let length = body.stream_position()?;
-        let headers = Pax::headers(&member, &meta, length, &digest.b3)?;
+        let headers = Pax::headers(&member, meta, length, &digest.b3)?;
         let row = Record {
             member,
             header_offset: headers.len() as u64 - BLOCK,
@@ -202,10 +231,9 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
             }
         };
         // Any partial write or publication failure permanently disarms the writer.
-        body.rewind()?;
         let mut part = self.current.take().unwrap();
         part.data.write_all(&headers)?;
-        if io::copy(&mut body, &mut part.data)? != length {
+        if io::copy(body, &mut part.data)? != length {
             return Err(invalid("truncated staged data"));
         }
         pad(&mut part.data, length)?;
@@ -236,11 +264,20 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
     }
 }
 
+fn hash_bytes(mut hasher: blake3::Hasher, bytes: &[u8]) -> String {
+    if bytes.len() < 256 << 10 {
+        hasher.update(bytes);
+    } else {
+        hasher.update_rayon(bytes);
+    }
+    hasher.finalize().to_string()
+}
+
 fn digest_bytes(bytes: &[u8], key: Option<&[u8; 32]>) -> Digests {
-    let b3 = blake3::hash(bytes).to_string();
+    let b3 = hash_bytes(blake3::Hasher::new(), bytes);
     let id = key.map_or_else(
         || b3.clone(),
-        |key| blake3::keyed_hash(key, bytes).to_string(),
+        |key| hash_bytes(blake3::Hasher::new_keyed(key), bytes),
     );
     Digests { b3, id }
 }

@@ -3,6 +3,7 @@ use super::{
     Compression, Config, Encryption, Entry, FORMAT, Hashes, IndexedPart, Location, PartRef,
     Snapshot, SnapshotId, SnapshotInfo, VerificationAlias,
 };
+use crate::hash_all;
 use crate::layers::{self, ContentKey};
 use crate::{
     END, Index, IndexSource, MAX_INDEX, PartReader, PartWriter, Record, RepositoryIdentity,
@@ -11,7 +12,7 @@ use crate::{
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 use tempfile::{SpooledTempFile, spooled_tempfile};
 
@@ -177,6 +178,55 @@ impl<S: Store> Repository<S> {
             Some(identity) => identity.decrypt(object),
             None => Ok(object),
         }
+    }
+
+    /// Encode a part and publish it. Several threads can do this at once.
+    /// The part belongs to a snapshot once its writer lists it.
+    pub fn store_part(&self, mut part: SealedPart) -> io::Result<NewPart> {
+        if part.content_key != self.content_key {
+            return Err(invalid(
+                "part writer must use the repository content ID policy",
+            ));
+        }
+        if part.tar.seek(SeekFrom::End(0))? != part.size {
+            return Err(invalid("stored object length mismatch"));
+        }
+        let rows = check_index(
+            &mut part.tar,
+            part.size,
+            &part.sidecar,
+            self.content_key.as_deref(),
+        )?;
+        let compression = self.config.compression;
+        let mut sidecar = spooled_tempfile(1 << 20);
+        if compression == Compression::Off {
+            sidecar.write_all(&part.sidecar)?;
+        } else {
+            zstd::stream::copy_encode(part.sidecar.as_slice(), &mut sidecar, 3)?;
+        }
+        let sidecar = Stored::new(self.encrypt(sidecar)?)?;
+        let tar = if compression == Compression::Off {
+            part.tar
+        } else {
+            let mut stored = spooled_tempfile(1 << 20);
+            part.tar.rewind()?;
+            layers::encode_part(compression, &mut part.tar, &mut stored)?;
+            stored
+        };
+        let mut stored = Stored::new(self.encrypt(tar)?)?;
+        let info = PartRef {
+            id: stored.hash.clone(),
+            size: stored.size,
+            idx_b3: sidecar.hash.clone(),
+            idx_size: sidecar.size,
+        };
+        check_part(&info)?;
+        stored.put(&self.store, &info.tar_key_for(&self.config)?)?;
+        Ok(NewPart(Part {
+            info,
+            records: rows,
+            sidecar: Some(sidecar),
+        }))
     }
 
     fn encrypt(&self, mut input: SpooledTempFile) -> io::Result<SpooledTempFile> {
@@ -346,7 +396,7 @@ impl<S: Store> Repository<S> {
             return Err(invalid("manifest statistics mismatch"));
         }
         let mut files = spooled_tempfile(1 << 20);
-        manifest::file_checksums(&entries, &mut files)?;
+        buffered(&mut files, |out| manifest::file_checksums(&entries, out))?;
         let mut parts = spooled_tempfile(1 << 20);
         parts_list(&self.config, &snapshot.parts, &mut parts)?;
         for (name, stored, mut expected, encrypted) in [
@@ -418,6 +468,9 @@ fn key(id: &SnapshotId, object: &str) -> String {
     format!("snapshots/{}/{object}", id.as_str())
 }
 
+/// A published part that no snapshot lists yet.
+pub struct NewPart(Part);
+
 struct Part {
     info: PartRef,
     records: Vec<Record>,
@@ -442,61 +495,17 @@ impl<S: Store> SnapshotWriter<'_, S> {
         })
     }
 
-    pub fn add_part(&mut self, mut part: SealedPart) -> io::Result<PartRef> {
-        if part.content_key != self.repo.content_key {
-            return Err(invalid(
-                "part writer must use the repository content ID policy",
-            ));
-        }
-        part.tar.rewind()?;
-        verify(&mut part.tar, Some(part.size), part.id.to_hex().as_str())?;
-        let rows = check_index(
-            &mut part.tar,
-            part.size,
-            &part.sidecar,
-            self.repo.content_key.as_deref(),
-        )?;
-        let compression = self.repo.config.compression;
-        let mut sidecar = spooled_tempfile(1 << 20);
-        if compression == Compression::Off {
-            sidecar.write_all(&part.sidecar)?;
-        } else {
-            zstd::stream::copy_encode(part.sidecar.as_slice(), &mut sidecar, 3)?;
-        }
-        let sidecar = Stored::new(self.repo.encrypt(sidecar)?)?;
-        let tar = if compression == Compression::Off {
-            part.tar
-        } else {
-            let mut stored = spooled_tempfile(1 << 20);
-            part.tar.rewind()?;
-            layers::encode_part(compression, &mut part.tar, &mut stored)?;
-            stored
-        };
-        let mut stored = if compression == Compression::Off && self.repo.identity.is_none() {
-            let mut tar = tar;
-            tar.rewind()?;
-            Stored {
-                bytes: tar,
-                size: part.size,
-                hash: part.id.to_string(),
-            }
-        } else {
-            Stored::new(self.repo.encrypt(tar)?)?
-        };
-        let info = PartRef {
-            id: stored.hash.clone(),
-            size: stored.size,
-            idx_b3: sidecar.hash.clone(),
-            idx_size: sidecar.size,
-        };
+    pub fn add_part(&mut self, part: SealedPart) -> io::Result<PartRef> {
+        let stored = self.repo.store_part(part)?;
+        self.list_part(stored)
+    }
+
+    /// List a part that [`Repository::store_part`] has published.
+    pub fn list_part(&mut self, part: NewPart) -> io::Result<PartRef> {
+        let info = part.0.info.clone();
         self.check_part(&info)?;
-        stored.put(&self.repo.store, &info.tar_key_for(&self.repo.config)?)?;
         self.ids.insert(info.id.clone());
-        self.parts.push(Part {
-            info: info.clone(),
-            records: rows,
-            sidecar: Some(sidecar),
-        });
+        self.parts.push(part.0);
         Ok(info)
     }
 
@@ -534,9 +543,9 @@ impl<S: Store> SnapshotWriter<'_, S> {
     }
 
     fn check_part(&self, info: &PartRef) -> io::Result<()> {
-        info.validate()?;
-        if self.ids.contains(&info.id) || info.idx_size > MAX_STORED_INDEX {
-            return Err(invalid("duplicate part or oversized sidecar"));
+        check_part(info)?;
+        if self.ids.contains(&info.id) {
+            return Err(invalid("duplicate part"));
         }
         Ok(())
     }
@@ -566,7 +575,7 @@ impl<S: Store> SnapshotWriter<'_, S> {
             .collect();
         validate_references(&entries, &indexes, self.info.standalone)?;
         let mut files = spooled_tempfile(1 << 20);
-        let aliases = manifest::file_checksums(&entries, &mut files)?;
+        let aliases = buffered(&mut files, |out| manifest::file_checksums(&entries, out))?;
         let mut restore_kit = spooled_tempfile(1 << 20);
         io::copy(&mut kit(&entries, &indexes, &aliases)?, &mut restore_kit)?;
 
@@ -578,9 +587,11 @@ impl<S: Store> SnapshotWriter<'_, S> {
                 snapshot_id: self.info.snapshot_id.clone(),
             },
         )?;
-        for entry in &entries {
-            json_line(&mut encoder, entry)?;
-        }
+        buffered(&mut encoder, |out| {
+            entries
+                .iter()
+                .try_for_each(|entry| json_line(&mut *out, entry))
+        })?;
         let manifest = encoder.finish()?;
         for part in &mut self.parts {
             if let Some(bytes) = &mut part.sidecar {
@@ -748,6 +759,17 @@ fn parts_list(config: &Config, parts: &[PartRef], mut out: impl Write) -> io::Re
     Ok(())
 }
 
+/// Rows are short, and each write by itself would be a system call.
+fn buffered<W: Write, T>(
+    out: W,
+    write: impl FnOnce(&mut BufWriter<W>) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut out = BufWriter::with_capacity(64 << 10, out);
+    let done = write(&mut out)?;
+    out.flush()?;
+    Ok(done)
+}
+
 fn json_line(mut out: impl Write, value: &impl Serialize) -> io::Result<()> {
     serde_json::to_writer(&mut out, value)?;
     out.write_all(b"\n")
@@ -781,6 +803,14 @@ fn read_bounded(input: &mut dyn Read, expected: u64) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
+fn check_part(info: &PartRef) -> io::Result<()> {
+    info.validate()?;
+    if info.idx_size > MAX_STORED_INDEX {
+        return Err(invalid("oversized sidecar"));
+    }
+    Ok(())
+}
+
 fn verify(input: &mut (impl Read + Seek), size: Option<u64>, hash: &str) -> io::Result<()> {
     if let Some(size) = size {
         if input.seek(SeekFrom::End(0))? != size {
@@ -788,13 +818,7 @@ fn verify(input: &mut (impl Read + Seek), size: Option<u64>, hash: &str) -> io::
         }
         input.rewind()?;
     }
-    if blake3::Hasher::new()
-        .update_reader(input)?
-        .finalize()
-        .to_hex()
-        .as_str()
-        != hash
-    {
+    if hash_all(input)?.to_hex().as_str() != hash {
         return Err(invalid("stored object digest mismatch"));
     }
     Ok(())
@@ -835,10 +859,7 @@ impl Stored {
     fn new(mut bytes: SpooledTempFile) -> io::Result<Self> {
         let size = bytes.seek(SeekFrom::End(0))?;
         bytes.rewind()?;
-        let hash = blake3::Hasher::new()
-            .update_reader(&mut bytes)?
-            .finalize()
-            .to_string();
+        let hash = hash_all(&mut bytes)?.to_string();
         bytes.rewind()?;
         Ok(Self { bytes, size, hash })
     }

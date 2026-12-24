@@ -207,3 +207,24 @@ mod path_bytes {
         }
     }
 }
+
+/// Hash what is left of `input` on several threads.
+fn hash_all(input: &mut impl std::io::Read) -> std::io::Result<blake3::Hash> {
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = vec![0; 4 << 20];
+    loop {
+        let mut len = 0;
+        while len < buffer.len() {
+            match input.read(&mut buffer[len..]) {
+                Ok(0) => break,
+                Ok(n) => len += n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if len == 0 {
+            return Ok(hasher.finalize());
+        }
+        hasher.update_rayon(&buffer[..len]);
+    }
+}
