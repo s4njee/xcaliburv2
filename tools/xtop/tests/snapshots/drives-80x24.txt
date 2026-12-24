@@ -1,4 +1,4 @@
-# cell styles: dbaef67b8acf20b2
+# cell styles: 5184a645f249893c
  xtop  t:xtop   / filter  ? help  enter inspect  q quit            FIXTURE DATA
 ╭ drives / busiest first ──────────────────────────────────────────────────────╮
 │   drive          busy   read  write    wait temp minute     holds            │
@@ -9,7 +9,7 @@
 │   nvme0n1         12%  18.4M   6.1M  0.2 ms  44C ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ /, /boot, swap   │
 │                                                                              │
 │   file systems                                                               │
-│   /                             50% used, 512.00 GiB free                    │
+│   /                             50% used,   512.00 GiB free  disk0           │
 │                                                                              │
 │                                                                              │
 │                                                                              │

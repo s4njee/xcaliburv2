@@ -8,7 +8,7 @@ xtop \- compact terminal resource monitor
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxtop\fR [\fB\-\-interval\fR] [\fB\-\-interface\fR] [\fB\-\-host\fR] [\fB\-\-hosts\fR] [\fB\-\-sample\fR] [\fB\-\-fixture\fR] [\fB\-\-diagnose\fR] [\fB\-\-debug\fR] [\fB\-\-btop\-theme\fR] [\fB\-\-theme\fR] [\fB\-\-config\fR] [\fB\-\-list\-themes\fR] [\fB\-\-layout\fR] [\fB\-\-color\fR] [\fB\-\-ascii\fR] [\fB\-\-no\-mouse\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
+\fBxtop\fR [\fB\-\-interval\fR] [\fB\-\-interface\fR] [\fB\-\-host\fR] [\fB\-\-hosts\fR] [\fB\-\-sample\fR] [\fB\-\-fixture\fR] [\fB\-\-diagnose\fR] [\fB\-\-debug\fR] [\fB\-\-btop\-theme\fR] [\fB\-\-theme\fR] [\fB\-\-config\fR] [\fB\-\-list\-themes\fR] [\fB\-\-layout\fR] [\fB\-\-filter\fR] [\fB\-\-no\-preferences\fR] [\fB\-\-color\fR] [\fB\-\-ascii\fR] [\fB\-\-no\-mouse\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
 .SH DESCRIPTION
 .B xtop
 is a compact terminal resource monitor for macOS and Linux: CPU and GPU panels across the top,
@@ -62,8 +62,14 @@ Settings/theme YAML (default: ~/.config/xcalibur/xtop.yaml, or ~/.config/xtop/co
 \fB\-\-list\-themes\fR
 List bundled and configured themes
 .TP
-\fB\-\-layout\fR \fI<MODE>\fR
-auto, compact, or processes (default: auto)
+\fB\-\-layout\fR \fI<NAME>\fR
+auto, compact, processes, or a saved layout (default: auto)
+.TP
+\fB\-\-filter\fR \fI<TEXT>\fR
+Start with this process filter, as after /
+.TP
+\fB\-\-no\-preferences\fR
+Leave out what was saved from within xtop
 .TP
 \fB\-\-color\fR \fI<MODE>\fR
 auto, rgb, indexed, or never (default: auto)

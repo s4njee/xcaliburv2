@@ -4,6 +4,7 @@ pub mod widgets;
 
 use crate::{
     app::{App, ClickAction, Focus, Overlay, Sort},
+    config::NetworkScale,
     model::{memory, safe_text, truncate},
     theme::Theme,
 };
@@ -1013,14 +1014,14 @@ fn draw_io(frame: &mut Frame, area: Rect, app: &App, disk: bool) {
         theme,
     )
     .title_bottom(
-        Line::from(if disk {
-            if area.height > 14 {
-                " D next / z detail / arrows mounts "
-            } else {
-                " D next / z detail "
-            }
+        Line::from(if disk && area.height > 14 {
+            " D next / z detail / arrows mounts ".into()
+        } else if disk {
+            " D next / z detail ".into()
+        } else if app.config.view.network_scale != NetworkScale::Own {
+            format!(" scale {} ", app.config.view.network_scale.name())
         } else {
-            " b/n interface / z detail "
+            " b/n interface / z detail ".to_owned()
         })
         .style(theme.muted()),
     );
@@ -1037,6 +1038,12 @@ fn draw_io(frame: &mut Frame, area: Rect, app: &App, disk: bool) {
     let row = if h >= 5 { (graph_space / 2).max(2) } else { 1 };
     let read_scale = io_scale(stats.read_scale, stats.scale);
     let write_scale = io_scale(stats.write_scale, stats.scale);
+    let chosen = app.config.view.network_scale;
+    let (read_scale, write_scale) = if disk {
+        (read_scale, write_scale)
+    } else {
+        chosen.apply(read_scale, write_scale)
+    };
     for (y, label, value, scale) in [
         (0, first, stats.read, read_scale),
         (row, second, stats.write, write_scale),
@@ -1102,12 +1109,13 @@ fn draw_io(frame: &mut Frame, area: Rect, app: &App, disk: bool) {
     if h > 12 {
         let mut y = h - 5;
         if !disk {
+            let (received, sent) = app.network_totals();
             kv(
                 frame,
                 inner,
                 y,
                 "session down",
-                bytes(stats.received, theme.ascii),
+                bytes(received, theme.ascii),
                 theme,
             );
             y += 1;
@@ -1116,7 +1124,7 @@ fn draw_io(frame: &mut Frame, area: Rect, app: &App, disk: bool) {
                 inner,
                 y,
                 "session up",
-                bytes(stats.transmitted, theme.ascii),
+                bytes(sent, theme.ascii),
                 theme,
             );
             y += 1;
@@ -1159,7 +1167,7 @@ fn draw_io(frame: &mut Frame, area: Rect, app: &App, disk: bool) {
         }
     } else if disk
         && h >= 5
-        && let Some(m) = app.snapshot.mounts.first()
+        && let Some(m) = app.telling_mount()
     {
         let used = used_ratio(Some(m.total.saturating_sub(m.free)), Some(m.total));
         kv(
@@ -1245,7 +1253,15 @@ fn draw_processes(frame: &mut Frame, area: Rect, app: &mut App) {
     let mut tabs = Line::from(vec![
         Span::styled(" ", theme.base()),
         Span::styled(
-            format!("[c CPU{}]", if app.sort == Sort::Cpu { arrow } else { "" }),
+            format!(
+                "[c CPU{}{}]",
+                if app.config.view.average_cpu {
+                    " 10s"
+                } else {
+                    ""
+                },
+                if app.sort == Sort::Cpu { arrow } else { "" }
+            ),
             if app.sort == Sort::Cpu {
                 theme.accent(theme.cpu)
             } else {
@@ -1689,7 +1705,9 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
         "v / space / A E  tree / collapse branch / all / expand all",
         "s / w            settings / save within settings",
         "x / N            signals / renice selected process",
+        "a                sort by CPU of the last 10 s / of now",
         "b n / D          interface previous/next / next disk",
+        "S / R            network graph scale / network totals to zero",
         "+ - / C          sample interval / total vs core graphs",
         "% / i            process CPU units / inline CPU history",
         "f / L            literal-fuzzy-regex filter / named layout",
@@ -1965,6 +1983,8 @@ fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
         format!("Memory box  {}", on(v.boxes[2])),
         format!("Disk box    {}", on(v.boxes[3])),
         format!("Network box {}", on(v.boxes[4])),
+        format!("CPU sort 10s {}", on(v.average_cpu)),
+        format!("Network scale {}", v.network_scale.name()),
         format!("Named layout {}", app.preset_name),
     ]);
     let count = inner.height.saturating_sub(3) as usize;

@@ -12,7 +12,7 @@ use xtop::{
     app::{App, Focus, Overlay, Scope, Sort},
     collectors::{Sampler, Source},
     config::{Command, Config, LayoutPreset},
-    model::Snapshot,
+    model::{Process, ProcessId, Snapshot},
     ui::{
         self,
         layout::{Areas, Mode},
@@ -362,4 +362,112 @@ fn sampler_updates_interval_in_place_without_restarting_source() {
     assert_eq!(creates.load(Ordering::SeqCst), 0);
     drop(sampler);
     assert_eq!(creates.load(Ordering::SeqCst), 1);
+}
+
+fn press(app: &mut App, keys: &str) {
+    for key in keys.chars() {
+        app.handle(Event::Key(KeyEvent::new(
+            KeyCode::Char(key),
+            KeyModifiers::NONE,
+        )));
+    }
+}
+
+#[test]
+fn the_next_start_opens_as_the_last_one_was_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("x.yaml");
+    std::fs::write(&file, "theme: xtop\n").unwrap();
+    let open = || {
+        let args = ["--config", file.to_str().unwrap()].map(String::from);
+        let Ok(xtop::config::Command::Run(config)) = Config::parse(args) else {
+            panic!("not the monitor");
+        };
+        App::fixture(config)
+    };
+    // Settings from before there was a workspace.
+    std::fs::write(dir.path().join("x.preferences.yaml"), "layout: compact\n").unwrap();
+    let mut first = open();
+    assert!(first.sort == Sort::Cpu && first.descending && !first.tree);
+    press(&mut first, "mrvaSn");
+    first.sort = Sort::MemoryPercent;
+    first.descending = false;
+    first.save_preferences().unwrap();
+    let mut second = open();
+    assert!(second.sort == Sort::MemoryPercent && !second.descending && second.tree);
+    assert!(second.config.view.average_cpu);
+    assert_eq!(second.config.view.network_scale.name(), "shared");
+    assert_eq!(second.network_name.as_deref(), Some("en0"));
+    // The interface is gone for a while: another stands in, and it is not forgotten.
+    let mut snapshot = xtop::model::Snapshot::fixture();
+    let mut vpn = snapshot.interfaces[0].clone();
+    vpn.label = "utun3".into();
+    snapshot.network_stats = vpn.clone();
+    snapshot.interfaces = vec![vpn.clone()];
+    second.update_snapshot(snapshot.clone());
+    assert_eq!(second.snapshot.network_stats.label, "utun3");
+    let mut back = vpn.clone();
+    back.label = "en0".into();
+    snapshot.interfaces.push(back);
+    second.update_snapshot(snapshot);
+    assert_eq!(second.snapshot.network_stats.label, "en0");
+}
+
+#[test]
+fn network_totals_start_again_and_a_new_interface_shows_all_of_its_own() {
+    let mut app = App::fixture(Config::default());
+    let before = app.network_totals();
+    assert!(before.0 > Some(0));
+    press(&mut app, "R");
+    assert_eq!(app.network_totals(), (Some(0), Some(0)));
+    let mut snapshot = xtop::model::Snapshot::fixture();
+    snapshot.network_stats.received = before.0.map(|v| v + 500);
+    app.update_snapshot(snapshot.clone());
+    assert_eq!(app.network_totals(), (Some(500), Some(0)));
+    snapshot.network_stats.received = Some(7);
+    app.update_snapshot(snapshot);
+    assert_eq!(app.network_totals().0, Some(7), "it was replaced");
+}
+
+#[test]
+fn a_short_spike_does_not_move_rows_when_sorting_by_the_average() {
+    let mut config = Config::default();
+    config.view.average_cpu = true;
+    let mut app = App::new(config);
+    let process = |pid, cpu| Process {
+        id: ProcessId { pid, started: 1 },
+        name: format!("p{pid}"),
+        cpu: Some(cpu),
+        ..Process::default()
+    };
+    for second in 0..8 {
+        let spike = if second == 7 { 100.0 } else { 0.0 };
+        app.update_snapshot(xtop::model::Snapshot {
+            at: std::time::Duration::from_secs(second),
+            cpu_total: Some(5.0),
+            processes: vec![process(1, spike), process(2, 50.0)],
+            ..Default::default()
+        });
+    }
+    let first = |app: &App| app.snapshot.processes[app.visible[0]].id.pid;
+    assert_eq!(first(&app), 2);
+    press(&mut app, "a");
+    assert_eq!(first(&app), 1, "and by the present value it does");
+}
+
+#[test]
+fn a_nearly_full_file_system_is_named_in_the_overview() {
+    let mut app = App::fixture(Config::default());
+    let mount = |name: &str, free, read_only| xtop::model::Mount {
+        name: name.into(),
+        total: 100,
+        free,
+        read_only,
+        ..Default::default()
+    };
+    app.snapshot.mounts = vec![mount("/", 40, false), mount("/data", 20, false)];
+    assert_eq!(app.telling_mount().unwrap().name, "/");
+    app.snapshot.mounts.push(mount("/image", 0, true));
+    app.snapshot.mounts.push(mount("/backup", 9, false));
+    assert_eq!(app.telling_mount().unwrap().name, "/backup");
 }

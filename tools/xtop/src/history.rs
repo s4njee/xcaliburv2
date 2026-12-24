@@ -143,6 +143,19 @@ impl Histories {
         self.bins(id, |reading| reading.cpu)
     }
 
+    /// The mean over the last ten seconds, in percent of a core.
+    pub fn average_cpu(&self, id: ProcessId) -> Option<f64> {
+        let now = self.now.as_millis() as u32;
+        let recent = self.processes.get(&id)?.readings.iter().rev();
+        let (sum, count) = recent
+            .take_while(|reading| now.wrapping_sub(reading.at) < 10_000)
+            .filter(|reading| reading.cpu != NOTHING)
+            .fold((0.0, 0), |(sum, count), reading| {
+                (sum + f64::from(reading.cpu), count + 1)
+            });
+        (count > 0).then(|| sum / f64::from(count))
+    }
+
     /// Resident MiB.
     pub fn rss(&self, id: ProcessId) -> Vec<Option<u64>> {
         self.bins(id, |reading| reading.rss)

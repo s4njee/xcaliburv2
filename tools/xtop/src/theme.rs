@@ -252,6 +252,8 @@ struct ThemeFile {
     columns: Option<crate::config::Columns>,
     view: Option<crate::config::ViewOptions>,
     presets: Option<BTreeMap<String, crate::config::NamedLayout>>,
+    workspace: Option<crate::config::Workspace>,
+    drives: Option<crate::config::Listed>,
     btop_theme: Option<std::path::PathBuf>,
 }
 
@@ -430,6 +432,8 @@ impl ThemeCatalog {
             file.columns,
             file.view,
             file.presets,
+            file.workspace,
+            file.drives,
             file.btop_theme,
         );
         if self.entries.len() + file.themes.len() > 64 {

@@ -39,6 +39,7 @@ impl Mounts {
                     device: safe_text(&disk.name().to_string_lossy()),
                     total: disk.total_space(),
                     free: disk.available_space(),
+                    read_only: disk.is_read_only(),
                 })
                 .collect()
         })

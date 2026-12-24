@@ -88,8 +88,10 @@ A machine paired with xsh that has no xtop still gets a panel, without processes
 | `5` | Toggle and focus GPU |
 | `g` / `G` | Next GPU / show all GPUs side by side when wide enough |
 | `c` / `m` / `d` | Sort by CPU, RSS, or process I/O; `[` / `]` cycles every sort |
+| `a` | Sort by the CPU use of the last ten seconds, so rows jump less, or by the present one |
 | `C` / `%` | Total vs per-core graphs / process CPU as one-core vs total capacity |
 | `b` / `n` / `D` | Previous/next network interface / next physical disk (including aggregate) |
+| `S` / `R` | Scale of the network graphs: own, shared, 100 Mbit/s, 1 or 10 Gbit/s / set the shown interface's totals to zero |
 | `+` / `-` | Increase/decrease sample interval, clamped to supported values |
 | `z` | Expand/close detail for the focused resource; use Tab to focus |
 | `f` / `i` | Literal/fuzzy/regex filter mode / inline process CPU histories |
@@ -105,6 +107,33 @@ A machine paired with xsh that has no xtop still gets a panel, without processes
 | `x` / `N` | Choose a signal / nice value; Enter reviews, `y` confirms, Escape or `n` cancels |
 
 Mouse clicking selects a process row and the wheel moves selection. Sort tabs and visible column headers are clickable; headers at 150+ columns also include box and interval buttons. Use `--no-mouse` to retain your terminal's normal mouse behavior. In search, shortcut letters are treated as text; Ctrl+U clears the query. Numeric queries match an exact PID; other queries match name, owner, executable or command. `f` cycles literal substring, fuzzy subsequence and case-insensitive regex matching. Invalid regexes are reported in the footer. Tree searches retain matching ancestors inside the current scope when tree context is enabled. Selection follows process identity when changing the sort metric or receiving live samples. Press `r` to toggle ascending/descending and jump to the first row; Home jumps to the top without changing the sort.
+
+### If you come from btop
+
+| To do this | btop | xtop |
+|---|---|---|
+| Filter processes | `f` or `/` | `/`; then `f` changes between plain text, fuzzy and regex |
+| Change the sorting | Left, Right | `c`, `m`, `d`, or `[` and `]` for the others |
+| Steadier CPU order | the `cpu lazy` sort | `a` |
+| Reverse the order | `r` | `r` |
+| Tree, fold a branch | `e`, Space | `v`, Space |
+| Look into a process | Enter | Enter |
+| Send a signal | `t`, `k`, `s` | `x`, then choose, Enter and `y` |
+| Change the interface | `b`, `n` | `b`, `n` |
+| Compare up and down, reset totals | `y`, `z` | `S`, `R` |
+| Hide a panel | `1` CPU, `2` memory, `3` network, `5` GPU | `1` CPU, `2` memory, `3` disk, `4` network, `5` GPU |
+| Change the interval | `+`, `-` | `+`, `-` |
+| Save a layout | presets, `p` | `s`, then `P` and a name; `L` changes between them |
+| Options | `o` | `s` |
+| Themes | the options menu | `t`, `T`; `--btop-theme FILE` reads a btop theme |
+
+**Something is missing?**
+
+- A reading says `unavailable`: `xtop --diagnose` says why.
+- The terminal is small: `1` to `5` hide panels, `--layout processes` keeps the table, and `z` on a panel (Tab goes there) opens it alone.
+- Graphs or frames look broken: `--ascii`. Colors do: `--color indexed`.
+- Text cannot be selected with the mouse: `--no-mouse`.
+- It does not start because of saved settings: `--no-preferences`.
 
 ## Process workflows
 
@@ -144,6 +173,18 @@ xtop looks at open files only while this view is open, every two seconds.
 ## Settings and persistence
 
 Press `s` to configure theme, sample interval, layout, and optional PID/User/I/O/Threads/memory-percent/state/elapsed/command/GPU columns. Changes apply immediately; interval changes reach the existing sampler without restarting its histories. Name, CPU, and RSS remain present. Optional columns reduce at narrow widths, and I/O appears automatically when sorting by I/O. Thread counts come from `PROC_PIDTASKINFO` on macOS (readable processes only) and `/proc/PID/stat` on Linux; unavailable values are not invented.
+
+`w` in the settings also saves how you left xtop: the sort and its direction, the tree, and the network interface you chose. While that interface is gone, xtop shows the busiest one, and returns to it when it is back. `--layout NAME` starts with a layout, one of xtop's or one you saved, and `--filter TEXT` with a process filter; options win over what is saved.
+
+`drives` in the settings file chooses which drives and file systems are listed. A pattern with `/` in front is about file systems, any other about drives and pools, and `*` stands for anything:
+
+```yaml
+drives:
+  hide: ['/snap/*', '/System/Volumes/*', 'zram*']
+  show: []
+```
+
+The overview names the first file system, or the fullest once one is 85% full.
 
 Layout presets are `auto` (default breakpoints), `compact` (smaller overview on large terminals), and `processes` (dense table with CPU/GPU totals). CPU and GPU are visible by default; `1`–`5` toggles individual resource boxes. `--layout MODE` selects a startup preset. In settings, `P` prompts for a layout name and saves the current preset/box visibility; `L` cycles those named layouts.
 

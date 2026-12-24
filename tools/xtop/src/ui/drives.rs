@@ -325,7 +325,11 @@ fn draw_list(frame: &mut Frame, target: Rect, app: &App) {
                 Span::styled(format!("  {}", left(&mount.name, 28, theme)), theme.base()),
                 Span::styled(right(&full, 5), theme.accent(theme.usage(used))),
                 Span::styled(
-                    format!(" used, {} free", bytes(Some(mount.free), theme.ascii)),
+                    format!(
+                        " used, {:>12} free  {}",
+                        bytes(Some(mount.free), theme.ascii),
+                        truncate(&mount.device, width.saturating_sub(62), theme.ascii)
+                    ),
                     theme.muted(),
                 ),
             ];

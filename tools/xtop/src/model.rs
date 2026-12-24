@@ -100,6 +100,7 @@ pub struct Mount {
     pub device: String,
     pub total: u64,
     pub free: u64,
+    pub read_only: bool,
 }
 
 /// What the whole machine draws, measured at its plug.
@@ -539,6 +540,7 @@ impl Snapshot {
             device: "disk0".into(),
             total: 1 << 40,
             free: 1 << 39,
+            read_only: false,
         }];
         fixture.interfaces = vec![fixture.network_stats.clone()];
         (fixture.drives, fixture.drive_users) = crate::drives::fixture();

@@ -34,8 +34,10 @@ impl Focus {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Sort {
+    #[default]
     Cpu,
     Memory,
     Disk,
@@ -148,7 +150,10 @@ pub struct App {
     pub detail_scroll: u16,
     /// Which of `snapshot.gpus` the GPU panel shows; `g` cycles it.
     pub gpu_index: usize,
+    /// The chosen interface. While it is gone the busiest one stands in for it.
     pub network_name: Option<String>,
+    /// What each interface had received and sent when its totals were set to zero.
+    network_since: HashMap<String, (u64, u64)>,
     pub disk_index: Option<usize>,
     pub drives: crate::drive_view::DriveView,
     pub hit_regions: Vec<(Rect, ClickAction)>,
@@ -172,6 +177,9 @@ pub struct App {
 
 impl App {
     pub fn new(config: Config) -> Self {
+        let workspace = config.workspace.clone();
+        // --interface fixes the one that is sampled for.
+        let interface = workspace.interface.filter(|_| config.interface.is_none());
         let mut app = Self {
             snapshot: Snapshot {
                 status: "starting sampler".into(),
@@ -183,14 +191,14 @@ impl App {
                 ..Snapshot::default()
             },
             theme: Theme::new(&config),
+            query: config.filter.clone(),
             config,
             table: TableState::default(),
             visible: Vec::new(),
             selected: None,
             focus: Focus::Processes,
-            sort: Sort::Cpu,
-            descending: true,
-            query: String::new(),
+            sort: workspace.sort,
+            descending: !workspace.ascending,
             searching: false,
             overlay: None,
             quit: false,
@@ -198,7 +206,7 @@ impl App {
             table_rows: Rect::default(),
             paused: false,
             scope: Scope::All,
-            tree: false,
+            tree: workspace.tree,
             depths: HashMap::new(),
             tree_parents: HashSet::new(),
             collapsed: HashSet::new(),
@@ -215,7 +223,8 @@ impl App {
             viewport: Rect::new(0, 0, 120, 40),
             detail_scroll: 0,
             gpu_index: 0,
-            network_name: None,
+            network_name: interface,
+            network_since: HashMap::new(),
             disk_index: None,
             drives: Default::default(),
             hit_regions: Vec::new(),
@@ -264,6 +273,7 @@ impl App {
         } else {
             self.process_captured = snapshot.captured;
         }
+        self.config.drives.apply(&mut snapshot);
         self.all_disk = snapshot.disk_stats.clone();
         self.snapshot = snapshot;
         self.select_gpu();
@@ -392,7 +402,17 @@ impl App {
             }
             self.visible = included.into_iter().collect();
         }
+        let averages: HashMap<ProcessId, Option<f64>> =
+            if self.config.view.average_cpu && self.sort == Sort::Cpu {
+                let histories = self.histories();
+                (self.visible.iter().map(|&i| processes[i].id))
+                    .map(|id| (id, histories.average_cpu(id)))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
         let metric = |p: &Process| match self.sort {
+            Sort::Cpu if self.config.view.average_cpu => averages.get(&p.id).copied().flatten(),
             Sort::Cpu => p.cpu,
             Sort::Memory | Sort::MemoryPercent => p.rss_mib.map(|v| v as f64),
             Sort::Disk => p.disk_mib,
@@ -677,6 +697,17 @@ impl App {
                     KeyCode::Char('i') => {
                         self.config.view.sparklines = !self.config.view.sparklines
                     }
+                    KeyCode::Char('a') => {
+                        self.config.view.average_cpu = !self.config.view.average_cpu;
+                        self.sort = Sort::Cpu;
+                        self.descending = true;
+                        self.rebuild();
+                    }
+                    KeyCode::Char('S') => {
+                        let scale = &mut self.config.view.network_scale;
+                        *scale = scale.next(false);
+                    }
+                    KeyCode::Char('R') => self.reset_totals(),
                     KeyCode::Char('f') => {
                         self.config.view.filter = self.config.view.filter.next();
                         self.rebuild();
@@ -997,7 +1028,7 @@ impl App {
                 self.settings_row = self.settings_row.saturating_sub(1)
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                self.settings_row = (self.settings_row + 1).min(28)
+                self.settings_row = (self.settings_row + 1).min(30)
             }
             KeyCode::Char('w') => self.save_requested = true,
             KeyCode::Char('P') => {
@@ -1050,6 +1081,11 @@ impl App {
                     25 => self.config.view.boxes[2] = !self.config.view.boxes[2],
                     26 => self.config.view.boxes[3] = !self.config.view.boxes[3],
                     27 => self.config.view.boxes[4] = !self.config.view.boxes[4],
+                    28 => self.config.view.average_cpu = !self.config.view.average_cpu,
+                    29 => {
+                        let scale = &mut self.config.view.network_scale;
+                        *scale = scale.next(backwards);
+                    }
                     _ => self.cycle_preset(),
                 }
                 self.rebuild();
@@ -1072,6 +1108,55 @@ impl App {
         };
         self.config.interval = std::time::Duration::from_millis(intervals[i] as u64);
     }
+    /// Count what the shown interface receives and sends from now on.
+    fn reset_totals(&mut self) {
+        let stats = &self.snapshot.network_stats;
+        if let Some(now) = stats.received.zip(stats.transmitted) {
+            self.network_since.insert(stats.label.clone(), now);
+        }
+    }
+
+    /// What the shown interface received and sent since xtop started or the totals were reset.
+    pub fn network_totals(&self) -> (Option<u64>, Option<u64>) {
+        let stats = &self.snapshot.network_stats;
+        let (received, sent) = self
+            .network_since
+            .get(&stats.label)
+            // A replaced interface counts from zero again.
+            .filter(|(r, s)| stats.received >= Some(*r) && stats.transmitted >= Some(*s))
+            .copied()
+            .unwrap_or_default();
+        (
+            stats.received.map(|now| now - received),
+            stats.transmitted.map(|now| now - sent),
+        )
+    }
+
+    /// Put what the next start should open with into the settings to save.
+    pub fn save_preferences(&mut self) -> Result<String, String> {
+        self.config.workspace = crate::config::Workspace {
+            sort: self.sort,
+            ascending: !self.descending,
+            tree: self.tree,
+            interface: self.network_name.clone(),
+        };
+        self.config.save_preferences()
+    }
+
+    /// The file system to name in the overview: the first, unless another is nearly full.
+    pub fn telling_mount(&self) -> Option<&crate::model::Mount> {
+        let used = |mount: &crate::model::Mount| {
+            let used = mount.total.saturating_sub(mount.free);
+            used as f64 / mount.total.max(1) as f64
+        };
+        let mounts = &self.snapshot.mounts;
+        // Images that are only read are always full.
+        (mounts.iter().filter(|mount| !mount.read_only))
+            .filter(|mount| used(mount) >= 0.85)
+            .max_by(|a, b| used(a).total_cmp(&used(b)))
+            .or(mounts.first())
+    }
+
     fn cycle_interface(&mut self, backwards: bool) {
         let list = &self.snapshot.interfaces;
         if list.is_empty() {
@@ -1086,12 +1171,10 @@ impl App {
         self.select_resources();
     }
     fn select_resources(&mut self) {
-        if let Some(name) = &self.network_name {
-            if let Some(stats) = self.snapshot.interfaces.iter().find(|s| &s.label == name) {
-                self.snapshot.network_stats = stats.clone();
-            } else {
-                self.network_name = None;
-            }
+        if let Some(name) = &self.network_name
+            && let Some(stats) = self.snapshot.interfaces.iter().find(|s| &s.label == name)
+        {
+            self.snapshot.network_stats = stats.clone();
         }
         if self.disk_index.is_none() {
             self.snapshot.disk_stats = self.all_disk.clone();

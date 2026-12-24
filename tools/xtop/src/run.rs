@@ -230,7 +230,7 @@ pub(crate) fn watch(
             }
         }
         if std::mem::take(&mut app.save_requested) {
-            app.notice = Some(app.config.save_preferences().unwrap_or_else(|error| error));
+            app.notice = Some(app.save_preferences().unwrap_or_else(|error| error));
             dirty = true;
         }
         if let Some(request) = app.pending_action.take()

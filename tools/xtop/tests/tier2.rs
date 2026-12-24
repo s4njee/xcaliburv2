@@ -193,7 +193,7 @@ fn options_scroll_and_named_layouts_round_trip() {
     key(&mut app, KeyCode::Char('L'));
     assert!(!app.config.view.boxes[2]);
     key(&mut app, KeyCode::Char('s'));
-    for _ in 0..28 {
+    for _ in 0..30 {
         key(&mut app, KeyCode::Down);
     }
     assert!(screen(&mut app, 80, 24).contains("Named layout"));
