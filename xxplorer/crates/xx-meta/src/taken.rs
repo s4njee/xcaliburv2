@@ -4,13 +4,17 @@
 //! JPEG or PNG without one gets it: the directories that need another entry are written again
 //! at the end of the EXIF block, so nothing in the block moves and camera makers' notes stay
 //! readable. The picture itself is never decoded.
+//!
+//! Turning a JPEG (V6) changes its `Orientation` the same way.
 
 use anyhow::{Context, bail, ensure};
 
+const ORIENTATION: u16 = 0x0112;
 const EXIF_IFD: u16 = 0x8769;
 const TAKEN: u16 = 0x9003;
 const DIGITIZED: u16 = 0x9004;
 const ASCII: u16 = 2;
+const SHORT: u16 = 3;
 const LONG: u16 = 4;
 /// `2025:01:02 03:04:05` and a NUL.
 const LEN: usize = 20;
@@ -40,7 +44,7 @@ pub(crate) fn set(photo: &[u8], date: &str) -> anyhow::Result<Vec<u8>> {
     if photo.starts_with(PNG) {
         png(photo, &text)
     } else if photo.starts_with(&[0xff, 0xd8]) {
-        jpeg(photo, &text)
+        jpeg(photo, |exif| with_date(exif, &text))
     } else if heif(photo) {
         in_place(photo, &text)
     } else {
@@ -48,7 +52,30 @@ pub(crate) fn set(photo: &[u8], date: &str) -> anyhow::Result<Vec<u8>> {
     }
 }
 
-fn jpeg(photo: &[u8], text: &[u8; LEN]) -> anyhow::Result<Vec<u8>> {
+/// EXIF's number for a picture after a quarter turn. The second circle has the mirrored ones.
+pub(crate) fn turned(orientation: u32, right: bool) -> u32 {
+    for circle in [[1, 6, 3, 8], [2, 7, 4, 5]] {
+        if let Some(at) = circle.iter().position(|o| *o == orientation) {
+            return circle[(at + if right { 1 } else { 3 }) % 4];
+        }
+    }
+    // No number, or one that means nothing: it is shown as it is.
+    if right { 6 } else { 8 }
+}
+
+/// `photo` with another way up. Nothing else changes, so it loses nothing.
+pub(crate) fn turn(photo: &[u8], orientation: u16) -> anyhow::Result<Vec<u8>> {
+    ensure!(
+        photo.starts_with(&[0xff, 0xd8]),
+        "Only JPEG photos can be turned"
+    );
+    jpeg(photo, |exif| with_orientation(exif, orientation))
+}
+
+fn jpeg(
+    photo: &[u8],
+    change: impl FnOnce(&[u8]) -> anyhow::Result<Vec<u8>>,
+) -> anyhow::Result<Vec<u8>> {
     let broken = "The photo's header is damaged";
     let mut at = 2;
     let mut insert = 2;
@@ -77,9 +104,9 @@ fn jpeg(photo: &[u8], text: &[u8; LEN]) -> anyhow::Result<Vec<u8>> {
         }
         at = end;
     };
-    let exif = with_date(exif.unwrap_or(EMPTY), text)?;
+    let exif = change(exif.unwrap_or(EMPTY))?;
     let len = u16::try_from(2 + JPEG_EXIF.len() + exif.len())
-        .context("The photo's details have no room for a date")?;
+        .context("The photo's details have no room for more")?;
     Ok([
         &photo[..range.start],
         &[0xff, 0xe1],
@@ -176,15 +203,26 @@ struct Entry {
 
 const DAMAGED: &str = "The photo's details are damaged";
 
+fn with_orientation(block: &[u8], orientation: u16) -> anyhow::Result<Vec<u8>> {
+    let mut tiff = Tiff::new(block)?;
+    let first = tiff.long(4)? as usize;
+    let bytes = tiff.short_bytes(orientation);
+    match tiff.find(first, ORIENTATION)? {
+        Some(entry) if entry.kind == SHORT && entry.count == 1 => {
+            tiff.bytes[entry.at..entry.at + 2].copy_from_slice(&bytes);
+        }
+        _ => {
+            // A short stands first in its four bytes.
+            let value = u32::from(orientation) << if tiff.big { 16 } else { 0 };
+            let first = tiff.add(Some(first), ORIENTATION, SHORT, 1, value)?;
+            tiff.put_long(4, first);
+        }
+    }
+    Ok(tiff.bytes)
+}
+
 fn with_date(block: &[u8], text: &[u8; LEN]) -> anyhow::Result<Vec<u8>> {
-    let mut tiff = Tiff {
-        big: match block.get(..4) {
-            Some(b"MM\0\x2a") => true,
-            Some(b"II\x2a\0") => false,
-            _ => bail!(DAMAGED),
-        },
-        bytes: block.to_vec(),
-    };
+    let mut tiff = Tiff::new(block)?;
     let first = tiff.long(4)? as usize;
     let exif = match tiff.find(first, EXIF_IFD)? {
         Some(entry) => Some((entry, tiff.long(entry.at)? as usize)),
@@ -219,6 +257,17 @@ fn with_date(block: &[u8], text: &[u8; LEN]) -> anyhow::Result<Vec<u8>> {
 }
 
 impl Tiff {
+    fn new(block: &[u8]) -> anyhow::Result<Self> {
+        Ok(Self {
+            big: match block.get(..4) {
+                Some(b"MM\0\x2a") => true,
+                Some(b"II\x2a\0") => false,
+                _ => bail!(DAMAGED),
+            },
+            bytes: block.to_vec(),
+        })
+    }
+
     fn short(&self, at: usize) -> anyhow::Result<u16> {
         let bytes = self.bytes.get(at..at + 2).context(DAMAGED)?.try_into()?;
         Ok(if self.big {

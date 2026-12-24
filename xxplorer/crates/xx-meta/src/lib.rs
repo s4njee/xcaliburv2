@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use xx_core::cloud;
 
-pub use edit::{Change, Details, Song, SongChange, apply, details};
+pub use edit::{Change, Details, Song, SongChange, apply, details, turns};
 pub use xx_core::Media;
 
 /// Which reader a file goes to.

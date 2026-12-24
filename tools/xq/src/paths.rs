@@ -64,6 +64,11 @@ impl Paths {
         self.logs().join(format!("{id}.log"))
     }
 
+    /// Input that clients saved for jobs on their way into the queue.
+    pub fn inputs(&self) -> PathBuf {
+        self.state.join("inputs")
+    }
+
     pub fn daemon_log(&self) -> PathBuf {
         self.state.join("daemon.log")
     }

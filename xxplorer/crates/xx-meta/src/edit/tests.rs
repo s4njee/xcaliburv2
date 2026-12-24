@@ -261,6 +261,68 @@ fn damaged_photos_are_refused() {
     }
 }
 
+#[test]
+fn a_photo_turns_and_nothing_else_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = photo(temp.path(), "a.jpg");
+    let plain = std::fs::read(&path).unwrap();
+    let scan = |bytes: &[u8]| {
+        let at = bytes.windows(2).rposition(|b| b == [0xff, 0xda]).unwrap();
+        bytes[at..].to_vec()
+    };
+    let up = |path: &Path| orientation(&mut File::open(path).unwrap());
+    let right = Change::Turn { right: true };
+    let left = Change::Turn { right: false };
+    let details = [
+        (exif::Tag::Make, "Maker"),
+        (exif::Tag::DateTimeOriginal, "2020:01:01 01:01:01"),
+    ];
+    let blocks = [true, false].map(|little| with_exif(&plain, &exif_block(little, &details)));
+    for (made, bytes) in [&plain, &blocks[0], &blocks[1]].into_iter().enumerate() {
+        std::fs::write(&path, bytes).unwrap();
+        for want in [6, 3, 8, 1] {
+            edit(&path, &right).unwrap();
+            assert_eq!(up(&path), Some(want));
+            let now = std::fs::read(&path).unwrap();
+            assert_eq!(
+                scan(&now),
+                scan(bytes),
+                "not one bit of the picture changed"
+            );
+            ::image::open(&path).unwrap();
+            if made > 0 {
+                assert_eq!(text(&path, exif::Tag::Make).unwrap(), "\"Maker\"");
+                let taken = text(&path, exif::Tag::DateTimeOriginal).unwrap();
+                assert_eq!(taken, "2020-01-01 01:01:01");
+            }
+        }
+        let len = std::fs::metadata(&path).unwrap().len();
+        for want in [8, 3] {
+            edit(&path, &left).unwrap();
+            assert_eq!(up(&path), Some(want));
+        }
+        let now = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(now, len, "only the first turn adds anything");
+    }
+    for orientation in 1..=8 {
+        let other = taken::turned(orientation, true);
+        assert_ne!(other, orientation);
+        assert_eq!(taken::turned(other, false), orientation);
+    }
+
+    let png = photo(temp.path(), "a.png");
+    let before = std::fs::read(&png).unwrap();
+    edit(&png, &right).unwrap_err();
+    assert!(std::fs::read(&png).unwrap() == before);
+    let good = &blocks[0];
+    for at in 12..12 + exif_block(true, &details).len() {
+        let mut bad = good.clone();
+        bad[at] ^= 0xff;
+        std::fs::write(&path, bad).unwrap();
+        let _ = edit(&path, &right);
+    }
+}
+
 /// Files made by other programs: `XX_META_SAMPLES=folder`.
 #[test]
 #[ignore = "needs a folder of samples"]

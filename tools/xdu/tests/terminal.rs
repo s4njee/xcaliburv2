@@ -174,8 +174,12 @@ impl Lab {
         self.root.path().canonicalize().unwrap().join("data")
     }
 
+    fn share(&self) -> PathBuf {
+        self.root.path().canonicalize().unwrap().join("share")
+    }
+
     fn trash(&self) -> PathBuf {
-        self.root.path().join("share/Trash/files")
+        self.share().join("Trash/files")
     }
 
     fn command(&self) -> Command {
@@ -183,6 +187,8 @@ impl Lab {
         command
             .env("HOME", self.root.path())
             .env("XDG_DATA_HOME", self.root.path().join("share"))
+            // Never the real Trash, which on the Mac is not under $HOME.
+            .env("XCAL_XDU_TRASH", self.share())
             .env("XCAL_HOSTS", self.root.path().join("hosts.toml"))
             .env_remove("XCAL_XDU_REMOTE_BIN");
         command
@@ -351,7 +357,8 @@ fn another_machine_is_browsed_over_ssh() {
         .env("XDG_RUNTIME_DIR", lab.root.path())
         // Relative: from the home folder there.
         .arg("nas:data");
-    let mut tty = Terminal::run(&mut command, 100, 24);
+    // Wide enough for the Mac's long temporary folder names.
+    let mut tty = Terminal::run(&mut command, 200, 24);
     let text = tty.shows("1 of 3 by size");
     assert!(text.contains("nas:/"), "{text}");
     assert_eq!(names(&text), ["big/", "mid.bin", ".small"]);

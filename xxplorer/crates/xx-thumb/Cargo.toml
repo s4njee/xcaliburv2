@@ -17,6 +17,9 @@ resvg = { workspace = true, features = ["text"] }
 rustix = { workspace = true, features = ["fs", "process"] }
 tempfile.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 xx-sys.workspace = true
 

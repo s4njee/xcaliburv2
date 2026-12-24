@@ -21,6 +21,8 @@ use crate::Desktop;
 pub(super) enum Recents {
     Files,
     Locations,
+    /// A library (V18): not recent, but many folders in one list just the same.
+    Library,
 }
 
 impl Recents {
@@ -29,6 +31,7 @@ impl Recents {
         match self {
             Recents::Files => "recent:files",
             Recents::Locations => "recent:locations",
+            Recents::Library => "library",
         }
     }
 }
@@ -68,10 +71,11 @@ pub(super) struct Picks {
 
 /// What a search runs.
 enum Job {
-    /// A typed query, planned by the setting: an index or a walk of `root`.
+    /// A typed query, planned by the setting: an index or a walk of each of `roots`.
     Typed {
         setting: xx_core::config::SearchIndex,
-        root: std::path::PathBuf,
+        /// Several for a library (V18).
+        roots: Vec<std::path::PathBuf>,
         /// This Mac: Spotlight or nothing.
         mac_wide: bool,
     },
@@ -131,6 +135,11 @@ impl Shell {
     /// Names inside archives too (S35). Spotlight, which looks on This Mac, doesn't know them.
     fn searches_archives(&self, cx: &gpui::App) -> bool {
         (self.search_picks.archives).unwrap_or(crate::settings::general(cx).search_archives)
+    }
+
+    /// Whether a search here looks through a library's folders.
+    pub(super) fn searches_library(&self, cx: &gpui::App) -> bool {
+        self.library.is_some() && self.scope(cx) == SearchScope::Folder
     }
 
     fn can_search_archives(&self, cx: &gpui::App) -> bool {
@@ -306,6 +315,7 @@ impl Shell {
         };
         self.search
             .update(cx, |field, cx| field.set_query(text.clone(), cx));
+        self.library = None;
         let seed = crate::tags::known_paths(tag, cx);
         self.of_tag = true;
         self.start_search_seeded(&text, seed, false, cx);
@@ -345,22 +355,22 @@ impl Shell {
         } else {
             crate::settings::general(cx).search_index
         };
-        let root = if mac_wide {
-            std::path::PathBuf::from("/")
+        let roots = if mac_wide {
+            vec![std::path::PathBuf::from("/")]
         } else if wide {
-            xx_desktop::xdg::home()
-        } else {
+            vec![xx_desktop::xdg::home()]
+        } else if let Some(folder) = query.below() {
             // `in:` with a path looks there, wherever this folder is.
-            query
-                .below()
-                .map_or_else(|| self.location.clone(), std::path::Path::to_path_buf)
+            vec![folder.to_path_buf()]
+        } else {
+            (self.library_roots()).unwrap_or_else(|| vec![self.location.clone()])
         };
         self.run_search(
             text,
             query,
             Job::Typed {
                 setting,
-                root,
+                roots,
                 mac_wide,
             },
             seed,
@@ -414,11 +424,17 @@ impl Shell {
             let (plans, mac_wide) = match job {
                 Job::Typed {
                     setting,
-                    root,
+                    roots,
                     mac_wide,
                 } => {
-                    let plan = xx_search::index::plan(setting, &root, &query, &options, &indexes);
-                    (vec![(root, plan)], mac_wide)
+                    let plans = (roots.into_iter())
+                        .map(|root| {
+                            let plan =
+                                xx_search::index::plan(setting, &root, &query, &options, &indexes);
+                            (root, plan)
+                        })
+                        .collect::<Vec<_>>();
+                    (plans, mac_wide)
                 }
                 Job::Raw { raw, roots } => {
                     let plans = roots
@@ -625,6 +641,7 @@ impl Shell {
             if self.location != root {
                 self.navigate(root, cx);
             }
+            self.library = None;
             self.search
                 .update(cx, |field, cx| field.set_query(ours.clone(), cx));
             self.start_search(&ours, cx);
@@ -662,6 +679,7 @@ impl Shell {
         } else {
             folder.raw_query.clone()
         };
+        self.library = None;
         let shown = if translation.text.is_empty() {
             folder.name.clone()
         } else {
@@ -688,7 +706,7 @@ impl Shell {
     /// Stop the folder listing (or an earlier search) and start a list of items from many
     /// folders in the same pane: a list view with their paths. The changed view is kept in
     /// memory only (`save_settings` doesn't write while searching).
-    fn begin_run(
+    pub(super) fn begin_run(
         &mut self,
         text: &str,
         recent: Option<Recents>,
@@ -741,6 +759,7 @@ impl Shell {
         }
         self.search
             .update(cx, |field, cx| field.set_query(String::new(), cx));
+        self.library = None;
         let (generation, _) = self.begin_run(kind.token(), Some(kind), cx);
         // Newest use first: the last-use time goes in the Accessed column.
         if !self.settings.columns.contains(&Column::Accessed) {
@@ -762,6 +781,7 @@ impl Shell {
             let list = match kind {
                 Recents::Files => xx_desktop::recent::files_or(&all, 200, unmounted),
                 Recents::Locations => xx_desktop::recent::folders(&all, &home, 100),
+                Recents::Library => Vec::new(),
             };
             list.into_iter()
                 .filter_map(|recent| {
@@ -810,7 +830,7 @@ impl Shell {
                 .timer(Duration::from_millis(600))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.typed_search == ticket && !this.is_searching() {
+                if this.typed_search == ticket && !this.field_searches() {
                     this.start_search(&text, cx);
                 }
             });
@@ -831,6 +851,7 @@ impl Shell {
         let n = self.listing.len();
         if let Some(kind) = run.recent {
             let what = match kind {
+                Recents::Library => return self.library_status(),
                 Recents::Files => "recent files",
                 Recents::Locations => "recent locations",
             };

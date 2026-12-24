@@ -265,6 +265,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "alacritty_terminal"
+version = "0.26.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bda177466b9524d59f1b12f0dd30b68696788e9992a7e959021c4a0ed96fcf59"
+dependencies = [
+ "base64 0.22.1",
+ "bitflags 2.13.2",
+ "home",
+ "libc",
+ "log",
+ "miow",
+ "parking_lot",
+ "piper",
+ "polling",
+ "regex-automata",
+ "rustix 1.1.6",
+ "rustix-openpty",
+ "serde",
+ "signal-hook 0.4.6",
+ "unicode-width",
+ "vte",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "aligned"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4781,6 +4806,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "home"
+version = "0.5.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc627f471c528ff0c4a49e1d5e60450c8f6461dd6d10ba9dcd3a61d3dff7728d"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "hpke"
 version = "0.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6654,6 +6688,15 @@ dependencies = [
  "libc",
  "log",
  "wasi",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "miow"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "536bfad37a309d62069485248eeaba1e8d9853aaf951caaeaed0585a95346f08"
+dependencies = [
  "windows-sys 0.61.2",
 ]
 
@@ -10082,6 +10125,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustix-openpty"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1de16c7c59892b870a6336f185dc10943517f1327447096bbb7bb32cd85e2393"
+dependencies = [
+ "errno",
+ "libc",
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "rustls"
 version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12659,7 +12713,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a5924018406ce0063cd67f8e008104968b74b563ee1b85dde3ed1f7cb87d3dbd"
 dependencies = [
  "arrayvec",
+ "bitflags 2.13.2",
+ "cursor-icon",
+ "log",
  "memchr",
+ "serde",
 ]
 
 [[package]]
@@ -14250,6 +14308,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "nix 0.32.0",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -15042,11 +15101,19 @@ name = "xq"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "crossterm",
  "getrandom 0.3.4",
+ "globset",
+ "ignore",
  "libc",
+ "notify",
+ "proptest",
+ "ratatui",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
+ "signal-hook 0.4.6",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "x-config",
@@ -15055,6 +15122,7 @@ dependencies = [
  "x-term",
  "x-time",
  "xdis-ledger",
+ "zstd 0.13.6",
 ]
 
 [[package]]
@@ -15853,11 +15921,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "xx-term"
+version = "0.0.1"
+dependencies = [
+ "alacritty_terminal",
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "xx-thumb"
 version = "0.0.1"
 dependencies = [
  "anyhow",
  "image",
+ "libc",
  "md-5 0.10.6",
  "png 0.18.1",
  "resvg",
@@ -15900,6 +15978,7 @@ dependencies = [
  "xx-preview",
  "xx-search",
  "xx-sys",
+ "xx-term",
  "xx-thumb",
  "xx-watch",
  "zbus 5.19.0",
@@ -15957,6 +16036,7 @@ dependencies = [
  "async-channel",
  "gpui-pre",
  "gpui-pre-platform",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
  "url",

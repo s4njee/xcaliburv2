@@ -96,6 +96,7 @@ pub mod share_sheet;
 pub mod site_headers;
 #[cfg(target_os = "macos")]
 pub mod spotlight;
+pub mod sync_clients;
 pub mod tags;
 #[cfg(all(target_os = "macos", feature = "test-socket"))]
 pub mod test_input;

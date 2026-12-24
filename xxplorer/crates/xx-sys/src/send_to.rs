@@ -1,7 +1,7 @@
 //! Send to (research.md "Send to"; Explorer's Send to submenu): where a selection can go in one
 //! step. The mounted removable drives (a copy into the drive's top folder), the other pane,
 //! the Desktop (a link, as Explorer's "Desktop (create shortcut)"), KDE Connect devices in
-//! reach, and Bluetooth through Plasma's own file sender.
+//! reach, Bluetooth through Plasma's own file sender, and a new message in the email app.
 //!
 //! Which targets apply is decided here, headless; copies go through the job engine and links
 //! through `xx_ops::UndoHistory` in the UI. KDE Connect is read and driven over the session
@@ -36,6 +36,8 @@ pub enum Target {
     Device(Device),
     /// Plasma's Bluetooth sender, which asks for the device itself.
     Bluetooth,
+    /// A new message in the default email app, with the files attached.
+    Email,
 }
 
 impl Target {
@@ -46,6 +48,7 @@ impl Target {
             Target::DesktopLink { .. } => "Desktop (create link)".into(),
             Target::Device(d) => d.name.clone(),
             Target::Bluetooth => "Bluetooth device…".into(),
+            Target::Email => "Email…".into(),
         }
     }
 }
@@ -64,12 +67,14 @@ pub struct Situation<'a> {
     pub devices: &'a [Device],
     /// Whether `bluedevil-sendfile` is installed.
     pub bluetooth: bool,
-    /// Whether every selected item is a file (devices and Bluetooth take no folders).
+    /// Whether `xdg-email` is installed, on Linux (the Mac has its share sheet).
+    pub email: bool,
+    /// Whether every selected item is a file (devices, Bluetooth and email take no folders).
     pub only_files: bool,
 }
 
 /// The Send to entries, in menu order: drives, the other pane, the Desktop, devices,
-/// Bluetooth. A drive the selection is already on is left out, as is the Desktop when the
+/// Bluetooth, email. A drive the selection is already on is left out, as is the Desktop when the
 /// selection is on it.
 pub fn targets(s: &Situation) -> Vec<Target> {
     let mut drives: Vec<Target> = s
@@ -100,6 +105,9 @@ pub fn targets(s: &Situation) -> Vec<Target> {
         out.extend(s.devices.iter().cloned().map(Target::Device));
         if s.bluetooth {
             out.push(Target::Bluetooth);
+        }
+        if s.email {
+            out.push(Target::Email);
         }
     }
     out
@@ -238,6 +246,15 @@ pub fn kdeconnect_send(conn: &Connection, id: &str, paths: &[PathBuf]) -> zbus::
     Ok(())
 }
 
+/// `xdg-email --attach FILE…`: it opens a message to finish and send in the email app.
+pub fn email_command(paths: &[PathBuf]) -> Vec<OsString> {
+    let mut argv = vec!["xdg-email".into()];
+    for path in paths {
+        argv.extend(["--attach".into(), path.into()]);
+    }
+    argv
+}
+
 /// `bluedevil-sendfile -f FILE…`: Plasma's wizard picks the device and sends.
 pub fn bluetooth_command(paths: &[PathBuf]) -> Vec<OsString> {
     let mut argv: Vec<OsString> = vec!["bluedevil-sendfile".into()];
@@ -300,6 +317,7 @@ mod tests {
             desktop: Some(Path::new("/home/me/Desktop")),
             devices: &devices,
             bluetooth: true,
+            email: true,
             only_files: true,
         };
         let labels: Vec<String> = targets(&base).iter().map(Target::label).collect();
@@ -310,7 +328,8 @@ mod tests {
                 "USB STICK",
                 "Desktop (create link)",
                 "Pixel",
-                "Bluetooth device…"
+                "Bluetooth device…",
+                "Email…"
             ]
         );
         assert_eq!(
@@ -326,7 +345,7 @@ mod tests {
             ..base
         };
         assert_eq!(targets(&split)[2], Target::OtherPane);
-        // Folders can't go to devices or Bluetooth.
+        // Folders can't go to devices, Bluetooth or an email.
         let folders = Situation {
             only_files: false,
             ..split
@@ -334,7 +353,7 @@ mod tests {
         assert!(
             !targets(&folders)
                 .iter()
-                .any(|t| matches!(t, Target::Device(_) | Target::Bluetooth))
+                .any(|t| matches!(t, Target::Device(_) | Target::Bluetooth | Target::Email))
         );
         // Already on the stick, or already on the Desktop: those entries go.
         let on_stick = Situation {
@@ -356,6 +375,7 @@ mod tests {
         // No Bluetooth sender installed.
         let no_bt = Situation {
             bluetooth: false,
+            email: false,
             only_files: true,
             ..on_desktop
         };
@@ -421,6 +441,9 @@ mod tests {
         let argv = bluetooth_command(&paths);
         assert_eq!(argv[0], "bluedevil-sendfile");
         assert_eq!(argv[1], "-f");
+        assert_eq!(argv[4].as_bytes(), b"/home/me/caf\xe9.txt");
+        let argv = email_command(&paths);
+        assert_eq!(argv[..3], ["xdg-email", "--attach", "/home/me/a b.txt"]);
         assert_eq!(argv[4].as_bytes(), b"/home/me/caf\xe9.txt");
         assert!(device_path("abc_123").is_some());
         assert!(device_path("../x").is_none());

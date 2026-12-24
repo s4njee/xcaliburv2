@@ -473,6 +473,18 @@ password.
 The standalone binary, desktop file and MIME types, `install-local.sh`. Exit: "Open with ▸ Disk
 Imager" on an ISO in Dolphin and in xxplorer opens it with the image set.
 
+**Built on the Mac 2026-12-23** (`xximg.rs`, `xx-ui/src/imager/standalone.rs`), and run there
+against an attached disk image: opened with an ISO named, written, verified and compared, and
+closed in the middle of a write. Differences from the plan:
+
+- The desktop file is installed only by `XXPLORER_IMAGER=1 scripts/install-local.sh`, as Linux
+  shows no Flash view without it (I2). The program is always installed, for `--list-targets`.
+- Closing the window during a write asks first, and waits until the drive is let go: there is no
+  other window for the write to go on in.
+- On a Mac it comes in the bundle and with Install Command-Line Tools…, not as a second app.
+
+Left: "Open with" on a Linux desktop.
+
 ### I5 — Later
 
 Create image from drive; GPG-signed sums; several targets at once; formatting a stick back to

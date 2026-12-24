@@ -98,11 +98,12 @@ pub fn error(code: &str, message: &str) {
 }
 
 /// Ctrl-C ended the process: the message, or with `--progress=json` its `error` and `done`
-/// events (exit 130).
+/// events.
 pub fn interrupted(message: &str) {
     if on() {
         error("interrupted", message);
-        done(130);
+        totals(vec![("ended", "aborted".into())]);
+        done(crate::cli::exit::INTERRUPTED);
     } else {
         eprintln!("{message}");
     }
@@ -124,6 +125,15 @@ pub fn done(exit_code: u8) {
     }
 }
 
+/// How a run ended: `finished`, `drained` or `aborted`.
+fn ended(summary: &crate::comics::Summary) -> &'static str {
+    match (summary.aborted, summary.interrupted) {
+        (true, _) => "aborted",
+        (false, true) => "drained",
+        (false, false) => "finished",
+    }
+}
+
 /// The totals `done` carries, from a run's summary.
 pub fn summary_fields(summary: &crate::comics::Summary) -> Vec<(&'static str, Value)> {
     vec![
@@ -134,6 +144,8 @@ pub fn summary_fields(summary: &crate::comics::Summary) -> Vec<(&'static str, Va
         ("failed_before", summary.failed_before.into()),
         ("already_settled", summary.already_settled.into()),
         ("interrupted", summary.interrupted.into()),
+        ("ended", ended(summary).into()),
+        ("units_left", summary.left.into()),
         ("bytes_before", summary.bytes_before.into()),
         ("bytes_after", summary.bytes_after.into()),
     ]

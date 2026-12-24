@@ -30,6 +30,9 @@ gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { workspace = true, features = ["font-kit"] }
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 [lints.clippy]

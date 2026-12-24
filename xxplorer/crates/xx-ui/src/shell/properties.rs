@@ -29,10 +29,14 @@ use xx_core::info::{Checksums, DirSize};
 use xx_core::{Entry, format_size};
 use xx_ops::EntryAttributes;
 
+#[cfg(target_os = "linux")]
+mod access;
 mod details;
 #[cfg(target_os = "macos")]
 mod get_info;
 mod look;
+#[cfg(any(target_os = "linux", test))]
+mod notes;
 
 use super::Shell;
 use crate::theme::{Palette, palette};
@@ -161,6 +165,11 @@ pub(crate) struct PropertiesView {
     /// What only a Mac has, once read.
     #[cfg(target_os = "macos")]
     get_info: Option<get_info::GetInfo>,
+    #[cfg(target_os = "linux")]
+    notes: Entity<notes::NotesPanel>,
+    /// Once read.
+    #[cfg(target_os = "linux")]
+    access: Option<access::AccessTab>,
     _subs: Vec<Subscription>,
 }
 
@@ -213,6 +222,8 @@ impl PropertiesView {
             .map(|field| cx.observe(field, |_, _, cx| cx.notify()))
             .collect();
         subscribers.push(cx.observe(&recursive, |_, _, cx| cx.notify()));
+        #[cfg(target_os = "linux")]
+        let notes = cx.new(|cx| notes::NotesPanel::new(paths.clone(), cx));
         let mut view = Self {
             path,
             paths,
@@ -243,10 +254,16 @@ impl PropertiesView {
             preferred: None,
             #[cfg(target_os = "macos")]
             get_info: None,
+            #[cfg(target_os = "linux")]
+            notes,
+            #[cfg(target_os = "linux")]
+            access: None,
             _subs: subscribers,
         };
         #[cfg(target_os = "macos")]
         view.load_get_info(cx);
+        #[cfg(target_os = "linux")]
+        view.load_access(cx);
         if view.paths.len() > 1 {
             view.load_selection(cx);
         } else {
@@ -892,6 +909,8 @@ impl PropertiesView {
                         this.update_owner_fields(attributes, cx);
                         #[cfg(target_os = "macos")]
                         this.sync_levels(cx);
+                        #[cfg(target_os = "linux")]
+                        this.load_access(cx);
                         this.notice = Some(notice);
                     }
                     Err(e) => this.notice = Some(format!("Couldn't update attributes · {e}")),
@@ -1398,7 +1417,10 @@ impl PropertiesView {
             None => (None, true),
         };
         body = body.children(levels);
-        for (i, who) in ["Owner", "Group", "Others"]
+        let own_group = self.masked_group(e.is_dir);
+        let group = if own_group.is_some() { "Mask" } else { "Group" };
+        body = body.children(own_group.map(|rights| row("Group may", rights, false, p)));
+        for (i, who) in ["Owner", group, "Others"]
             .iter()
             .enumerate()
             .filter(|_| each)
@@ -1543,8 +1565,8 @@ impl PropertiesView {
     }
 
     #[cfg(target_os = "linux")]
-    fn get_info_panel(&self, _: Palette, _: &Context<Self>) -> Option<gpui::Div> {
-        None
+    fn get_info_panel(&self, _: Palette, _: &Context<Self>) -> Option<gpui::AnyElement> {
+        Some(self.notes.clone().into_any_element())
     }
 
     /// Owner, group and everyone as one choice each, and whether to show every permission.
@@ -1553,9 +1575,28 @@ impl PropertiesView {
         None
     }
 
-    #[cfg(target_os = "linux")]
-    fn access_list(&self, _: &Info, _: Palette, _: &Context<Self>) -> gpui::Div {
-        div()
+    /// An access list is part of what makes an item "changed since this was opened", and of
+    /// its mode.
+    fn refresh_attributes(&mut self, cx: &mut Context<Self>) {
+        if let (Some(info), Ok(meta)) = (self.info.as_mut(), std::fs::symlink_metadata(&self.path))
+        {
+            info.attributes = EntryAttributes::from(&meta);
+            info.entry.mode = info.attributes.mode;
+            // What was ticked and not applied yet stays if the mode did.
+            if self.mode != info.attributes.mode {
+                self.mode = info.attributes.mode;
+                for (field, (_, bit)) in self.perms.iter().zip(PERM_BITS) {
+                    field.update(cx, |field, cx| field.set_checked(self.mode & bit != 0, cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// What the mode's group bits don't say (V20). Never on a Mac.
+    #[cfg(target_os = "macos")]
+    fn masked_group(&self, _: bool) -> Option<String> {
+        None
     }
 }
 
@@ -2226,7 +2267,8 @@ mod tests {
         let red = FolderLook::Colour(COLOURS[0]);
         view.update(visual, |v, cx| v.set_look(Some(red.clone()), cx));
         visual.run_until_parked();
-        assert!(look(visual).own);
+        let notice = view.read_with(visual, |v, _| v.notice.clone());
+        assert!(look(visual).own, "{notice:?}");
         #[cfg(not(target_os = "macos"))]
         assert_eq!(xx_desktop::folder_look::read(&sub), Some(red));
         #[cfg(target_os = "macos")]

@@ -83,6 +83,17 @@ pub fn open(device: &Path) -> io::Result<RawDisk> {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => authopen(&raw)?,
         Err(e) => return Err(e),
     };
+    // Another copy of the app may be writing to it: Disk Imager runs beside xxplorer. Linux has
+    // `O_EXCL` for this.
+    match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Err(rustix::io::Errno::WOULDBLOCK) => {
+            return Err(io::Error::other(
+                "Another program is writing to this drive.",
+            ));
+        }
+        Err(e) => tracing::warn!("no lock on {}: {e}", raw.display()),
+        Ok(()) => {}
+    }
     // Skip the cache for what is written and read back, so verify reads the stick.
     // SAFETY: a plain fcntl on a descriptor this function owns.
     unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&file), libc::F_NOCACHE, 1) };
@@ -240,6 +251,8 @@ mod tests {
         .unwrap();
         let mut file = open(&again.block.device).unwrap();
         assert_eq!(file.block_size(), 512);
+        let second = open(&again.block.device).err().unwrap();
+        assert!(second.to_string().contains("Another program"), "{second}");
         let report = xx_image::write(
             &image,
             &mut file,

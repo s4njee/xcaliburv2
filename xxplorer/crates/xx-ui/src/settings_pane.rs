@@ -4055,7 +4055,7 @@ impl SettingsPane {
                 .description(if cfg!(target_os = "macos") {
                     "In Quick Look. Off: a still frame and the details."
                 } else {
-                    "Where the system can play them. Linux has no player yet."
+                    "In Quick Look, where GStreamer is installed. Off: a still frame and the details."
                 }),
             )
             .row(self.render_thumbnail_cache(cx))

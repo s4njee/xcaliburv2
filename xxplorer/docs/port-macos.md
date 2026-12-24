@@ -137,8 +137,8 @@ has the porting detail for each area.
   e2e checks use, and `org.freedesktop.FileManager1`) has no macOS counterpart.
   - [x] Launch Services forwards reopen and open-file events to the running bundle.
   - Expose `Locations` some other way for tests (a socket, or AppleScript).
-- [ ] **Command line.** `xxplorer PATH --select`, `xxdu` and `xximg` as command-line tools
-  next to the bundle.
+- [ ] **Command line.** `xxplorer PATH`, `xxdu` and `xximg` come with App menu ▸ Install
+  Command-Line Tools…. Left: `xxplorer PATH --select`.
 
 ## 2. Filesystem behaviour (`xx-core`, `xx-ops`, `xx-du`, `xx-watch`)
 

@@ -220,20 +220,23 @@ pub enum CloudState {
     Problem,
     WaitingToUpload,
     Uploading,
+    /// On its way up or down, or waiting: Nextcloud and ownCloud don't say which (V19).
+    Syncing,
     WaitingToDownload,
     Downloading,
     OnlineOnly,
-    /// Left out of syncing: it exists only on this Mac.
+    /// Left out of syncing: it exists only on this computer.
     NotSynced,
     /// Here and in the cloud.
     Downloaded,
 }
 
 impl CloudState {
-    pub const ALL: [CloudState; 8] = [
+    pub const ALL: [CloudState; 9] = [
         CloudState::Problem,
         CloudState::WaitingToUpload,
         CloudState::Uploading,
+        CloudState::Syncing,
         CloudState::WaitingToDownload,
         CloudState::Downloading,
         CloudState::OnlineOnly,
@@ -246,6 +249,7 @@ impl CloudState {
             CloudState::Problem => "Problem",
             CloudState::WaitingToUpload => "Waiting to upload",
             CloudState::Uploading => "Uploading",
+            CloudState::Syncing => "Syncing",
             CloudState::WaitingToDownload => "Waiting to download",
             CloudState::Downloading => "Downloading",
             CloudState::OnlineOnly => "Online only",

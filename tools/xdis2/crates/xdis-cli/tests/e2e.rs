@@ -4615,7 +4615,11 @@ fn a_machine_steps_back_for_other_programs() {
     assert!(fleet_host(&f, "south").get("paused").is_none());
     // After a quiet time the rule counts again.
     std::fs::remove_dir_all(&blender).unwrap();
-    std::thread::sleep(Duration::from_secs(8));
+    wait("blender gone", &|fleet| {
+        let stats = &south(fleet)["stats"];
+        stats["others"].is_object() && stats["others"]["program"].is_null()
+    });
+    std::thread::sleep(Duration::from_secs(3));
     start();
     wait("blender again", &|fleet| south(fleet)["paused"].is_object());
     std::fs::remove_dir_all(&blender).unwrap();
@@ -6437,4 +6441,54 @@ fn files_of_a_disc_are_named_from_a_list_of_episodes() {
         let name = format!("The.Other.Show.S02{name}.mkv");
         assert!(plan.contains(&name), "{name}\n{plan}");
     }
+}
+
+/// The machine loses its connection before it hears that its chunk goes back. It is told again.
+#[test]
+fn a_paused_host_gives_its_chunk_back_after_a_lost_connection() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let (hold, pids) = (root.join("go-on"), root.join("pids"));
+    std::fs::create_dir(&pids).unwrap();
+    let mut coordinator = f.daemon_with(|command| {
+        command
+            .env("XDIS2_FAKE_HOLD", &hold)
+            .env("XDIS2_FAKE_AGENT_PIDS", &pids);
+    });
+    let coordinator = coordinator.0.as_mut().unwrap();
+    fleet_json(&f, &["fleet", "drain", "south", "--json"]);
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _client = DaemonProcess(Some(client));
+    await_child(
+        coordinator,
+        || running_on(&f, "north").is_some(),
+        || f.diagnostics(),
+    );
+    let task = running_on(&f, "north").unwrap().id;
+    let agent = std::fs::read_to_string(pids.join("north.pid")).unwrap();
+    let signal = |name: &str| {
+        let mut kill = Command::new("kill");
+        assert!(kill.args([name, agent.trim()]).status().unwrap().success());
+    };
+    signal("-STOP");
+    let give_back = ["fleet", "pause", "north", "--give-back", "1s", "--json"];
+    fleet_json(&f, &give_back);
+    let store = xdis_store::Store::open_read_only(&root.join("fleet.db")).unwrap();
+    let told = || format!("{:?}", store.events(0, 1000).unwrap()).contains("back to the pile");
+    await_child(coordinator, told, || f.diagnostics());
+    signal("-KILL");
+    let is_free = || store.task(task).unwrap().host.as_deref() != Some("north");
+    await_child(coordinator, is_free, || f.diagnostics());
+    std::fs::write(&hold, "").unwrap();
+    fleet_json(&f, &["fleet", "resume", "south", "--json"]);
+    let published = || f.fixture.output().is_file();
+    await_child(coordinator, published, || f.diagnostics());
+    let north = fleet_host(&f, "north");
+    assert!(north["paused"].is_object(), "{north}");
+    assert!(north["paused"]["give_back_ms"].is_null(), "{north}");
 }

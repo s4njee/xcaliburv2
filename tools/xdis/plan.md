@@ -463,10 +463,11 @@ Port the behavior of `czbtoavif.rs`. Where this section and the reference differ
     worker, kill local process groups, delete `incoming/*`, and return leased tasks to `staged`. This finishes
     within 5 s. Units in the middle of a commit finish the step they are in. A rename is never interrupted
     halfway, and E6 covers everything else.
-  - **Third SIGINT:** exit immediately with code 130. The ledger is consistent at any instant (E1.1), and
+  - **Third SIGINT:** exit immediately with code 20. The ledger is consistent at any instant (E1.1), and
     E1.3 cleans up on the next start.
   - Exit codes: `0` all done; `1` some units failed; `2` usage or config error; `3` a mismatch needs
-    confirmation in non-interactive mode; `130` interrupted (resumable).
+    confirmation in non-interactive mode; `20` interrupted (resumable), as
+    everywhere in the suite; `130` until 2026-12-23.
 - **E7.2: Isolate children from the terminal.** As the operator, I want Ctrl-C to reach only the coordinator.
   *AC:* xs-rs processes, the local worker, the ssh processes and every `xd` command run in their own process groups (`setsid` or
   `process_group(0)`), so the terminal's SIGINT does not reach them. The coordinator alone decides how they stop.
@@ -639,7 +640,7 @@ Stories:
     prints them in one block when the task completes: stdout to stdout, stderr to stderr, never interleaved with
     another task.
   - xd prints nothing else on stdout. Its progress line goes to stderr, only when stderr is a terminal.
-  - The exit status is 1 if any command failed or any publication conflicted, 130 after an interrupt, and
+  - The exit status is 1 if any command failed or any publication conflicted, 20 after an interrupt, and
     otherwise 0.
 - **E13.6: `-jN` across two machines.** As the operator, I want `-jN` to mean what it means to fd, the total
   number of commands at once.
