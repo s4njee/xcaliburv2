@@ -259,7 +259,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/bzip3
-          key: bzip3-1.5.5-ubuntu-24.04-${{ runner.arch }}
+          key: bzip3-1.5.5-generic-ubuntu-24.04-${{ runner.arch }}
       - name: bzip3 1.5.5 (build)
         if: matrix.project == 'xc' && steps.bzip3.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
@@ -269,7 +269,8 @@ jobs:
             https://github.com/iczelia/bzip3/releases/download/1.5.5/bzip3-1.5.5.tar.gz
           tar -xzf bzip3.tar.gz
           cd bzip3-1.5.5
-          ./configure --prefix=/opt/bzip3 --disable-static
+          # By default it is built for this processor, and the next runner can have another.
+          ./configure --prefix=/opt/bzip3 --disable-static --disable-arch-native
           make -j"$(nproc)"
           make install
       - name: Check xc's bzip3 build against the bzip3 program
