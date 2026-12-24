@@ -15,6 +15,8 @@ These change what existing commands do.
   what was done, and `--jsonl` for a line per entry. `list` has `--jsonl`, `--format '{path}\t{size}'`
   and `-0`. `--error-format=json` writes the error that ends any command as JSON. Every document has a
   `schema_version` and a schema; see [JSON for scripts](docs/json.md).
+- **Engine: a reference client.** `examples/reference_client` does what a file manager does with
+  archives, in process or through `xc worker`, and `docs/integration.md` links each section to it.
 - **Engine: message IDs for translation.** `xc_core::messages` lists every error, warning, question,
   phase and limit with a stable ID, its parameters and English text. See `docs/messages.md`.
 - **Engine: what a file manager asks for.** `ExtractSelected::flatten` extracts files without their

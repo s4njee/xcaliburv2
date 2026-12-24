@@ -7,7 +7,14 @@ for each type is its rustdoc (`cargo doc -p xc-core --open`). Each module
 there has a runnable example. Which items you may depend on is set out in the
 [API stability policy](api-stability.md).
 
+The [reference client](../crates/xc-cli/examples/reference_client/) follows this guide. It is a file
+manager without the windows: it reads what the user does as JSON lines and prints what to show. Each
+section below names the part of `client.rs` that does what it says. `tests/reference_client.rs`
+drives it through every task, in process and through the worker.
+
 ## The shape of a job
+
+Code: region `job`, region `request` in [the client](../crates/xc-cli/examples/reference_client/client.rs).
 
 1. Build a `job::Request`: one plain struct per operation, which serializes
    to JSON ([jobs](jobs.md#requests)).
@@ -22,6 +29,16 @@ there has a runnable example. Which items you may depend on is set out in the
    cancel button that calls `handle.cancel()`.
 5. `handle.wait()` returns a `JobResult` with the status, the outcome or
    error, the counts, and the entries that failed or were skipped.
+
+## Opening an archive
+
+Code: region `open` in [the client](../crates/xc-cli/examples/reference_client/client.rs).
+
+- `ArchiveIndex::open_with` reads the list of members once. It can take a while for a compressed tar,
+  so call it off the UI thread, or start it with `Engine::open`, which reports progress and can be cancelled.
+- `index.tree()` gives folders with sorting, filtering and pages ([browsing](browsing.md)).
+- `capabilities::of_archive(path)` says which menu items to enable, and `capabilities::all()` which
+  formats to offer in a "save as" or "new archive" dialog, with their levels.
 
 ## Threads
 
@@ -49,6 +66,8 @@ there has a runnable example. Which items you may depend on is set out in the
 
 ## Events, in order
 
+Code: region `job` in [the client](../crates/xc-cli/examples/reference_client/client.rs).
+
 Every job's stream follows the same rules. They are checked as properties in
 `crates/xc-core/tests/progress_events.rs` and described fully in
 [events](events.md):
@@ -71,9 +90,18 @@ does the same arithmetic as the CLI's progress bars.
 
 ## Questions
 
-A job asks only when its request says `conflicts: OnConflict::Ask`, and only
-when it was started with `Engine::start` or `Worker::start`. Otherwise the
-policy in the request decides, and nothing is asked.
+Code: region `questions` in [the client](../crates/xc-cli/examples/reference_client/client.rs).
+
+A job that was started with `Engine::start` or `Worker::start` can ask. It asks for a password when it
+needs one. It asks about the rest only when the request says so, and otherwise follows the policy in
+the request:
+
+| Setting | Asks |
+|---|---|
+| `conflicts: OnConflict::Ask` | What to do with an existing file. |
+| `limits.ask: true` | Whether to go past a limit. |
+| `special_permissions: SpecialPermissions::Ask` | Whether a file keeps its setuid or setgid bit. |
+| `overwrite: OverwritePolicy::Ask` | Whether to replace an existing archive. |
 
 - A question arrives as `Event::Question`. Show it, and when the user picks,
   call `answer(question.id, answer)`. The job waits for you and reports no
@@ -90,10 +118,13 @@ policy in the request decides, and nothing is asked.
   `start_with(request, Options { timeout: Some(..) })`. When the time runs
   out, the job takes the safe default: it skips the entry and keeps the
   existing file.
+- `Answer` has no JSON form for a password, so that none is stored by accident.
 
 The full table of questions and answers is in [jobs](jobs.md#questions).
 
 ## From errors to messages
+
+Code: region `errors`, region `result`, region `messages` in [the client](../crates/xc-cli/examples/reference_client/client.rs).
 
 A failed job's `JobResult.error` is an `ErrorReport`: a `kind` to match on,
 an English `message` with its context, an optional English `suggestion`, and
@@ -119,6 +150,35 @@ lists the IDs for translating errors, warnings, questions and phases.
 A `partial` result is not a failure. Some entries are in `failed`, each with
 its own report. Show the count, and offer "retry failed" with
 `result.retry(&request)`.
+
+## Temporary files
+
+Code: region `temporary` in [the client](../crates/xc-cli/examples/reference_client/client.rs).
+
+- `index.extract_to_temp(id, engine.temp_area())` makes a copy for "open with". The application owns
+  it through the `TempMember`: dropping that removes the copy. Keep it as long as the other program
+  can still read the file, which can be until your window closes.
+- The engine owns everything else it writes on the way, such as a new archive before it takes its
+  name. It removes those itself, also after a cancelled job.
+- When a process is killed, its copies are removed by the next one that uses the same area. What a
+  killed extraction left in a destination is undone by the next extraction to it.
+- An archive opened inside another one may need a temporary copy too.
+  `OpenOptions::nesting` limits how much space those take.
+
+## What to put in preferences
+
+Code: region `preferences` in [the client](../crates/xc-cli/examples/reference_client/client.rs).
+
+| Setting | In the API | Default |
+|---|---|---|
+| Ask before a very large extraction | `Limits::ratio`, `members`, `depth`, `free_space`; `ask` to ask instead of failing | 1,000 times the archive's size, a million members, 256 levels, and the free space; no asking |
+| Largest file, and largest extraction | `Limits::member_bytes`, `total_bytes` | None |
+| How long a question waits | `questions::Options::timeout` | Until it is answered |
+| Run jobs in a separate process | `Worker`, and `worker::Limits` for its memory and processor time | In process, no limits |
+| When a silent worker counts as stuck | `Worker::idle_timeout`, longer than the quietest part of a job, such as `rar` at work | Never |
+| Folder for temporary copies | `TempArea::new` | `$XDG_RUNTIME_DIR/xc`, or `xc-<uid>` in the system's temporary folder |
+
+Decoding has a fixed memory limit that no setting raises (`decoder memory`).
 
 ## Cancellation guarantees
 
