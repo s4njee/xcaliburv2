@@ -53,8 +53,22 @@ mod darwin {
     const XATTR_NOFOLLOW: c_int = 0x0001;
     extern "C" {
         fn listxattr(path: *const c_char, list: *mut c_char, size: usize, options: c_int) -> isize;
-        fn getxattr(path: *const c_char, name: *const c_char, value: *mut c_void, size: usize, position: u32, options: c_int) -> isize;
-        fn setxattr(path: *const c_char, name: *const c_char, value: *const c_void, size: usize, position: u32, options: c_int) -> c_int;
+        fn getxattr(
+            path: *const c_char,
+            name: *const c_char,
+            value: *mut c_void,
+            size: usize,
+            position: u32,
+            options: c_int,
+        ) -> isize;
+        fn setxattr(
+            path: *const c_char,
+            name: *const c_char,
+            value: *const c_void,
+            size: usize,
+            position: u32,
+            options: c_int,
+        ) -> c_int;
         fn removexattr(path: *const c_char, name: *const c_char, options: c_int) -> c_int;
     }
     pub unsafe fn llistxattr(path: *const c_char, list: *mut c_char, size: usize) -> isize {
@@ -239,7 +253,11 @@ pub(crate) fn set_open(file: &std::fs::File, name: &[u8], value: Option<&[u8]>) 
             None => libc::fremovexattr(fd, name.as_ptr(), 0),
         }
     };
-    if code == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 fn am_root() -> bool {
@@ -368,7 +386,8 @@ fn desired(source: &XattrSet, filters: &FilterList, opts: &Options) -> BTreeMap<
             continue;
         }
         let local = local_name(name, filters, opts.fake_super);
-        if local.is_empty() || (opts.xattrs < 2 && internal(&local)) || !eligible(&local, filters, false, opts.xattrs, opts.acls) {
+        if local.is_empty() || (opts.xattrs < 2 && internal(&local)) || !eligible(&local, filters, false, opts.xattrs, opts.acls)
+        {
             continue;
         }
         result.insert(local, value.clone());
@@ -523,8 +542,8 @@ impl Incoming {
         let mut d = Decoder::new(payload);
         let id = d.var().map_err(protocol::decode_err)?;
         if kind == frame_type::XATTR_START {
-            let size = usize::try_from(d.var().map_err(protocol::decode_err)?)
-                .map_err(|_| protocol::io_err("xattr value size"))?;
+            let size =
+                usize::try_from(d.var().map_err(protocol::decode_err)?).map_err(|_| protocol::io_err("xattr value size"))?;
             if !d.is_empty()
                 || id == 0
                 || Some(id) != self.last_id.checked_add(1)
@@ -536,18 +555,16 @@ impl Incoming {
                 return protocol::bad("protocol error: invalid xattr value start");
             }
             let mut data = Vec::new();
-            data.try_reserve_exact(size.min(CHUNK_MAX))
-                .map_err(|_| io::Error::other("store received extended attributes"))?;
+            data.try_reserve_exact(size.min(CHUNK_MAX)).map_err(|_| io::Error::other("store received extended attributes"))?;
             self.values.insert(id, Pending { data, expected: size, complete: false });
             self.bytes += size;
             self.last_id = id;
             self.active += 1;
             return Ok(());
         }
-        let pending = self
-            .values
-            .get_mut(&id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "protocol error: unknown or completed xattr value stream"))?;
+        let pending = self.values.get_mut(&id).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "protocol error: unknown or completed xattr value stream")
+        })?;
         if kind == frame_type::XATTR_CHUNK {
             let offset = d.var().map_err(protocol::decode_err)?;
             let bytes = d.str().map_err(protocol::decode_err)?;
@@ -562,7 +579,9 @@ impl Incoming {
             let needed = pending.data.len() + bytes.len();
             if needed > pending.data.capacity() {
                 let capacity = pending.data.capacity().saturating_mul(2).max(needed).min(pending.expected);
-                pending.data.try_reserve_exact(capacity - pending.data.len())
+                pending
+                    .data
+                    .try_reserve_exact(capacity - pending.data.len())
                     .map_err(|_| io::Error::other("store received extended attributes"))?;
             }
             pending.data.extend_from_slice(bytes);
@@ -652,10 +671,7 @@ mod tests {
     }
 
     fn set(pairs: &[(&[u8], &[u8])]) -> XattrSet {
-        XattrSet {
-            complete: true,
-            values: pairs.iter().map(|(name, value)| (name.to_vec(), value.to_vec())).collect(),
-        }
+        XattrSet { complete: true, values: pairs.iter().map(|(name, value)| (name.to_vec(), value.to_vec())).collect() }
     }
 
     #[test]

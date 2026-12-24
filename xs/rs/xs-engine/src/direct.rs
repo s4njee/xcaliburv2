@@ -50,7 +50,11 @@ const DEFAULT_STREAMS: u32 = 3;
 
 /// The streams to ask for with `-j` at `jobs` (0: not given).
 pub fn streams(jobs: i64) -> u32 {
-    if jobs > 0 { (crate::parallel::sender_jobs(jobs) as u32).min(MAX_STREAMS) } else { DEFAULT_STREAMS }
+    if jobs > 0 {
+        (crate::parallel::sender_jobs(jobs) as u32).min(MAX_STREAMS)
+    } else {
+        DEFAULT_STREAMS
+    }
 }
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -613,7 +617,13 @@ fn add(
 ) -> io::Result<()> {
     if sending {
         stream.set_read_timeout(None)?;
-        streams.writers.push(SealedWriter { stream, keys: TrafficKeys::new(keys, out, index)?, counter: 1, failed: false, record: Vec::new() });
+        streams.writers.push(SealedWriter {
+            stream,
+            keys: TrafficKeys::new(keys, out, index)?,
+            counter: 1,
+            failed: false,
+            record: Vec::new(),
+        });
     } else {
         stream.set_read_timeout(Some(POLL))?;
         streams.readers.push(SealedReader {

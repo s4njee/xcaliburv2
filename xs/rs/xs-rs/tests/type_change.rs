@@ -137,8 +137,11 @@ fn directory_replacement_matches_the_cpp_engine() {
         lines
     };
     let itemized = |output: &Output| {
-        let mut lines: Vec<String> =
-            text(&output.stdout).lines().filter(|line| line.len() > 12 && line.as_bytes()[11] == b' ').map(str::to_owned).collect();
+        let mut lines: Vec<String> = text(&output.stdout)
+            .lines()
+            .filter(|line| line.len() > 12 && line.as_bytes()[11] == b' ')
+            .map(str::to_owned)
+            .collect();
         lines.sort();
         lines
     };

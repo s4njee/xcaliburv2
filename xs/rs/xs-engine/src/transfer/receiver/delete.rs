@@ -126,7 +126,11 @@ impl Receiving<'_> {
             return found.clone();
         }
         let inside = |filters: &FilterList| {
-            if filters.has_merges() { filters.in_directory(path, rel, true) } else { filters.clone() }
+            if filters.has_merges() {
+                filters.in_directory(path, rel, true)
+            } else {
+                filters.clone()
+            }
         };
         let own = Arc::new(match (rel, path.parent()) {
             (b"" | b".", _) | (_, None) => inside(&self.opts.filters),
@@ -191,7 +195,8 @@ pub(super) fn remove_tree(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8], 
     let opts = r.opts;
     if is_dir {
         // As it is before what is in it goes, for --trash.
-        let had = opts.trash.as_ref().filter(|_| !opts.dry_run).and_then(|_| path.symlink_metadata().ok()).map(|meta| Had::from(&meta));
+        let had =
+            opts.trash.as_ref().filter(|_| !opts.dry_run).and_then(|_| path.symlink_metadata().ok()).map(|meta| Had::from(&meta));
         let filters = r.rules_in(path, rel);
         let mut children = match list(path) {
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -202,7 +207,11 @@ pub(super) fn remove_tree(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8], 
         };
         if let Err(error) = &children {
             if !(opts.dry_run && error.kind() == io::ErrorKind::NotFound) {
-                r.file_failed(path, Some(error), &format!("delete_file: opendir \"{}\" failed: {}", path.display(), crate::errors::describe(error)));
+                r.file_failed(
+                    path,
+                    Some(error),
+                    &format!("delete_file: opendir \"{}\" failed: {}", path.display(), crate::errors::describe(error)),
+                );
                 return false;
             }
             children = Ok(Vec::new());
@@ -231,14 +240,22 @@ pub(super) fn remove_tree(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8], 
                     crate::progress::eprint(&format!("xs: cannot delete non-empty directory: {}", String::from_utf8_lossy(rel)));
                     return false;
                 }
-                r.file_failed(path, Some(&error), &format!("delete_file: rmdir \"{}\" failed: {}", path.display(), crate::errors::describe(&error)));
+                r.file_failed(
+                    path,
+                    Some(&error),
+                    &format!("delete_file: rmdir \"{}\" failed: {}", path.display(), crate::errors::describe(&error)),
+                );
                 return false;
             }
         }
     } else if !opts.dry_run {
         if let Err(error) = crate::transfer::file::remove_or_keep(opts, path) {
             if error.kind() != io::ErrorKind::NotFound {
-                r.file_failed(path, Some(&error), &format!("delete_file: unlink \"{}\" failed: {}", path.display(), crate::errors::describe(&error)));
+                r.file_failed(
+                    path,
+                    Some(&error),
+                    &format!("delete_file: unlink \"{}\" failed: {}", path.display(), crate::errors::describe(&error)),
+                );
                 return false;
             }
         }

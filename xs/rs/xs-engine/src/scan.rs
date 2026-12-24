@@ -308,7 +308,11 @@ fn stat_entry(path: &Path, rel: &[u8], item: &fs::DirEntry, opts: &Options) -> O
     let child = path.join(item.file_name());
     // DirEntry::metadata does not follow a symlink and, on Linux, is a statx relative to
     // the directory's fd, as linux_scan.cpp does, rather than a walk of the whole path.
-    let entry = match if opts.copy_links { entry_for(&child, name, opts) } else { item.metadata().and_then(|m| entry_from(&child, name, &m, opts)) } {
+    let entry = match if opts.copy_links {
+        entry_for(&child, name, opts)
+    } else {
+        item.metadata().and_then(|m| entry_from(&child, name, &m, opts))
+    } {
         Ok(entry) => entry,
         Err(error) => {
             crate::errors::stat_failed(&child, Some(&join_rel(rel, item.file_name().as_bytes())), &error, opts.copy_links);
@@ -323,7 +327,10 @@ fn stat_entry(path: &Path, rel: &[u8], item: &fs::DirEntry, opts: &Options) -> O
 /// A name costs about 60 bytes until its run is taken, against about 500 for a listed
 /// entry. On macOS the whole directory is read in bulk, then handed out in runs.
 pub enum DirRuns {
-    Names { path: PathBuf, names: std::vec::IntoIter<fs::DirEntry> },
+    Names {
+        path: PathBuf,
+        names: std::vec::IntoIter<fs::DirEntry>,
+    },
     #[cfg(target_os = "macos")]
     Listed(std::vec::IntoIter<SourceEntry>),
 }
@@ -553,11 +560,7 @@ impl RelativePath {
     fn new(argument: &[u8], source: Option<&Path>, relative: bool) -> io::Result<Self> {
         let contents = argument.is_empty() || argument == b"." || argument.ends_with(b"/") || argument.ends_with(b"/.");
         let mut text = if argument.is_empty() { b".".to_vec() } else { argument.to_vec() };
-        let cut = if text.starts_with(b"./") {
-            Some(0)
-        } else {
-            text.windows(3).position(|w| w == b"/./")
-        };
+        let cut = if text.starts_with(b"./") { Some(0) } else { text.windows(3).position(|w| w == b"/./") };
         let cut_prefix = cut.is_some();
         let mut base;
         if let Some(at) = cut {
@@ -589,19 +592,17 @@ impl RelativePath {
                     base = if cut_prefix { join_rel(&join_rel(&base, b"."), &logical) } else { join_rel(&base, &logical) };
                     logical.clear();
                 } else if let Some(at) = logical.iter().rposition(|&b| b == b'/') {
-                    base = if cut_prefix { join_rel(&join_rel(&base, b"."), &logical[..at]) } else { join_rel(&base, &logical[..at]) };
+                    base = if cut_prefix {
+                        join_rel(&join_rel(&base, b"."), &logical[..at])
+                    } else {
+                        join_rel(&base, &logical[..at])
+                    };
                     logical = logical[at + 1..].to_vec();
                 }
             }
         }
         let physical = if cut_prefix { join_rel(&join_rel(&base, b"."), &logical) } else { join_rel(&base, &logical) };
-        Ok(Self {
-            base,
-            logical,
-            physical: PathBuf::from(OsString::from_vec(physical)),
-            contents,
-            cut_prefix,
-        })
+        Ok(Self { base, logical, physical: PathBuf::from(OsString::from_vec(physical)), contents, cut_prefix })
     }
 }
 
@@ -650,12 +651,8 @@ fn scan_selected(
     dir.complete = true;
     dir.entries.extend(entries);
     if recursive {
-        let children: Vec<SourceEntry> = selection.dirs[logical]
-            .entries
-            .iter()
-            .filter(|entry| entry.meta.kind == T_DIR)
-            .cloned()
-            .collect();
+        let children: Vec<SourceEntry> =
+            selection.dirs[logical].entries.iter().filter(|entry| entry.meta.kind == T_DIR).cloned().collect();
         for child in children {
             let child_rel = join_rel(logical, &child.meta.name);
             scan_selected(selection, &child_rel, &child.path, &child.meta.attrs, opts, &context, true, visited)?;
@@ -717,7 +714,12 @@ fn follow_links(entries: &mut Vec<SourceEntry>, rel: &[u8], opts: &Options) {
     });
 }
 
-pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &Options, filters: &FilterList) -> io::Result<SourceRoot> {
+pub fn build_selection(
+    sources: &[OsString],
+    names: Option<&[Vec<u8>]>,
+    opts: &Options,
+    filters: &FilterList,
+) -> io::Result<SourceRoot> {
     let mut selection = Selection { root_base: PathBuf::from("."), ..Selection::default() };
     selection.dirs.insert(Vec::new(), SelectedDir::default());
     let arguments: Vec<Vec<u8>> = match names {
@@ -841,11 +843,8 @@ pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &O
         dir.entries.sort_by(|a, b| a.meta.name.cmp(&b.meta.name));
     }
     let root = selection.dirs.get(&Vec::new()).cloned().unwrap_or_default();
-    let single = sources.len() == 1
-        && names.is_none()
-        && !any_contents
-        && root.entries.len() == 1
-        && root.entries[0].meta.kind != T_DIR;
+    let single =
+        sources.len() == 1 && names.is_none() && !any_contents && root.entries.len() == 1 && root.entries[0].meta.kind != T_DIR;
     Ok(SourceRoot {
         attrs: selection.root_attrs.clone(),
         entries: root.entries,

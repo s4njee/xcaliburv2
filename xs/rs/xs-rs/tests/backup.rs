@@ -307,7 +307,10 @@ fn versions_are_listed_and_restored() {
         let versions = place.ok(&["versions", dest, "docs/notes"]);
         let lines: Vec<_> = versions.lines().collect();
         assert_eq!(lines.len(), 2, "{versions}");
-        assert!(lines[0].starts_with(&format!("{}  5 bytes", names[0])) && lines[1].starts_with(&format!("{}  14 bytes", names[2])), "{versions}");
+        assert!(
+            lines[0].starts_with(&format!("{}  5 bytes", names[0])) && lines[1].starts_with(&format!("{}  14 bytes", names[2])),
+            "{versions}"
+        );
 
         place.ok(&["restore", "--to=out", dest, "docs/notes"]);
         assert_eq!(fs::read(place.path("out/notes")).unwrap(), b"second version");

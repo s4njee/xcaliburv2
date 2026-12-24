@@ -76,7 +76,12 @@ fn each_difference_is_named_in_words() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let said = text(&output);
     let section = |title: &str| -> Vec<String> {
-        said.lines().skip_while(|line| !line.starts_with(title)).skip(1).take_while(|line| line.starts_with("  ")).map(|line| line.trim().to_string()).collect()
+        said.lines()
+            .skip_while(|line| !line.starts_with(title))
+            .skip(1)
+            .take_while(|line| line.starts_with("  "))
+            .map(|line| line.trim().to_string())
+            .collect()
     };
     assert_eq!(section("content differs (2)"), ["link", "size"], "{said}");
     assert_eq!(section("of another kind"), ["sub"], "{said}");
@@ -87,9 +92,16 @@ fn each_difference_is_named_in_words() {
     // The same size and time: only `-c` sees it, and it knows that `time` holds the same.
     assert!(!said.contains("  bytes"));
     let checked = text(&lab.diff(&["-c", "a", "b"]));
-    assert!(checked.contains("content differs (3)\n  bytes\n  link\n  size\n") && checked.contains("  time  (time)"), "{checked}");
+    assert!(
+        checked.contains("content differs (3)\n  bytes\n  link\n  size\n") && checked.contains("  time  (time)"),
+        "{checked}"
+    );
     let json = text(&lab.diff(&["--json", "a", "b"]));
-    assert!(json.contains("\"content_differs\":[\"link\",\"size\"]") && json.contains("{\"path\":\"mode\",\"differs\":[\"permissions\"]}"), "{json}");
+    assert!(
+        json.contains("\"content_differs\":[\"link\",\"size\"]")
+            && json.contains("{\"path\":\"mode\",\"differs\":[\"permissions\"]}"),
+        "{json}"
+    );
     let after = Command::new("ls").arg("-lR").arg(lab.0.path()).output().unwrap().stdout;
     assert!(before == after, "a comparison changed something");
 }
@@ -126,7 +138,15 @@ fn it_works_over_ssh_and_between_two_files() {
 #[test]
 fn trouble_is_not_a_difference() {
     let lab = Lab::new();
-    for args in [&["a", "missing"][..], &["missing", "a"], &["a", "b/same"], &["a"], &["-u", "a", "b"], &["--then=true", "a", "b"], &["--no-such", "a", "b"]] {
+    for args in [
+        &["a", "missing"][..],
+        &["missing", "a"],
+        &["a", "b/same"],
+        &["a"],
+        &["-u", "a", "b"],
+        &["--then=true", "a", "b"],
+        &["--no-such", "a", "b"],
+    ] {
         let output = lab.diff(args);
         assert!(output.status.code() == Some(2) && !output.stderr.is_empty(), "{args:?}: {output:?}");
     }

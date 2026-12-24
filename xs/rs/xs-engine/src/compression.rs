@@ -94,8 +94,7 @@ impl CompressionLink {
             if writer.keeping_up_bytes >= DROP_BYTES {
                 let in_force = self.level(false, 0, rate_limit);
                 if in_force > 1 && now > writer.keeping_up_since {
-                    writer.sustained =
-                        writer.keeping_up_bytes as f64 * 1e9 / (now - writer.keeping_up_since) as f64;
+                    writer.sustained = writer.keeping_up_bytes as f64 * 1e9 / (now - writer.keeping_up_since) as f64;
                     self.cap.store(if in_force == 6 { 3 } else { 1 }, Ordering::Relaxed);
                 }
                 writer.keeping_up_bytes = 0;
@@ -182,9 +181,7 @@ impl CompressionLink {
         if let Some(rate) = per_worker(target) {
             return Some(rate * workers);
         }
-        (0..3).find_map(|i| {
-            per_worker(i).map(|rate| rate / SPEED_AGAINST_LEVEL_1[i] * SPEED_AGAINST_LEVEL_1[target] * workers)
-        })
+        (0..3).find_map(|i| per_worker(i).map(|rate| rate / SPEED_AGAINST_LEVEL_1[i] * SPEED_AGAINST_LEVEL_1[target] * workers))
     }
 
     /// Compressed bytes per raw byte at `level`: measured, or from level 1's by zstd's usual sizes,

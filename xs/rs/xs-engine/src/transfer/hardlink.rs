@@ -129,7 +129,11 @@ impl HardLinks {
 
     pub(super) fn defer_event(&mut self, key: &HardlinkKey, rel: &[u8], mut event: OutputEvent) -> io::Result<()> {
         fn event_bytes(event: &OutputEvent) -> usize {
-            std::mem::size_of::<OutputEvent>() + event.code.capacity() + event.path.capacity() + event.source.capacity() + event.target.capacity()
+            std::mem::size_of::<OutputEvent>()
+                + event.code.capacity()
+                + event.path.capacity()
+                + event.source.capacity()
+                + event.target.capacity()
         }
         if let Some(member) = self.groups.get_mut(key).and_then(|group| group.members.iter_mut().rev().find(|m| m.rel == rel)) {
             if event.path == member.rel {
@@ -174,8 +178,16 @@ mod limit_tests {
         links.bytes = MAX_HARDLINK_BYTES;
         let key = HardlinkKey { dev: 1, ino: 2, kind: T_REG, target: Vec::new() };
         let member = HLinkMember {
-            rel: b"name".to_vec(), elsewhere: None, source: Vec::new(), kind: T_REG,
-            size: 0, existed: false, before_inode: None, follower: false, event: None, removal: None,
+            rel: b"name".to_vec(),
+            elsewhere: None,
+            source: Vec::new(),
+            kind: T_REG,
+            size: 0,
+            existed: false,
+            before_inode: None,
+            follower: false,
+            event: None,
+            removal: None,
         };
         let error = links.register_ready(key, member).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -188,8 +200,16 @@ mod limit_tests {
         let mut links = HardLinks::new(true, Path::new("dest"));
         let key = HardlinkKey { dev: 1, ino: 2, kind: T_REG, target: Vec::new() };
         let member = |rel: &str, path: &str| HLinkMember {
-            rel: rel.into(), elsewhere: Some(Box::new(path.into())), source: b"from".to_vec(), kind: T_REG,
-            size: 0, existed: false, before_inode: None, follower: false, event: None, removal: None,
+            rel: rel.into(),
+            elsewhere: Some(Box::new(path.into())),
+            source: b"from".to_vec(),
+            kind: T_REG,
+            size: 0,
+            existed: false,
+            before_inode: None,
+            follower: false,
+            event: None,
+            removal: None,
         };
         links.register_ready(key.clone(), member("sub/a", "dest/sub/a")).unwrap();
         links.register_ready(key.clone(), member("b", "other/c")).unwrap();
@@ -430,9 +450,7 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
                     *created_files += 1;
                 }
             }
-            let original = member.existed
-                && anchor.existed
-                && member.before_inode == anchor.before_inode;
+            let original = member.existed && anchor.existed && member.before_inode == anchor.before_inode;
             let already_output = original && already;
             // An already linked alias's planned attribute changes are still previewed.
             let preview = opts.dry_run

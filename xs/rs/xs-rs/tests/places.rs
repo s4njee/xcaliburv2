@@ -42,7 +42,12 @@ fn a_place_works_wherever_a_path_does() {
     assert!(list.lines().count() == 2 && list.starts_with(&format!("away:  {there} ")), "{list}");
     assert!(xs(lab, &["place", "remove", "away"]).status.success());
     assert_eq!(xs(lab, &["place", "remove", "away"]).status.code(), Some(1));
-    for wrong in [&["place"][..], &["place", "add", "a/b", "x:"], &["place", "add", "x", "y:", "--no-such"], &["place", "add", "x", "y:", "z"]] {
+    for wrong in [
+        &["place"][..],
+        &["place", "add", "a/b", "x:"],
+        &["place", "add", "x", "y:", "--no-such"],
+        &["place", "add", "x", "y:", "z"],
+    ] {
         assert_eq!(xs(lab, wrong).status.code(), Some(1), "{wrong:?}");
     }
     assert_eq!(fs::read_to_string(lab.join("config/xsync/places")).unwrap().lines().count(), 2);

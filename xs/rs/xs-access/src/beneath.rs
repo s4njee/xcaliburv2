@@ -41,7 +41,8 @@ pub(crate) struct Found {
 
 fn open_at(folder: &OwnedFd, name: &CStr, flags: i32) -> io::Result<OwnedFd> {
     // SAFETY: an open descriptor and a string that ends in NUL; the result is checked.
-    let fd = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    let fd =
+        unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -146,7 +147,11 @@ impl Found {
         // Opening a pipe waits for a writer, unless told not to.
         let file = File::from(open_at(&self.folder, name, libc::O_NONBLOCK).map_err(|why| error(&why))?);
         let entry = entry(Vec::new(), self.linked, &stat_of(&file).map_err(|why| error(&why))?);
-        if entry.kind != Kind::File { Err(wrong()) } else { Ok((file, entry)) }
+        if entry.kind != Kind::File {
+            Err(wrong())
+        } else {
+            Ok((file, entry))
+        }
     }
 
     pub(crate) fn folder(self) -> Result<OwnedFd> {

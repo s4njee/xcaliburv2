@@ -257,7 +257,6 @@ struct WalkTask {
     filters: Arc<crate::filter::FilterList>,
 }
 
-
 /// The subdirectories of one sent listing still to be walked. A child's task is made from
 /// the listing when a walker takes it, so a directory with 100k subdirectories queues this,
 /// not 100k tasks with their own paths and attributes (M9). It keeps the listing until its
@@ -627,11 +626,7 @@ fn send_part(
                 Ok(sum) => entry.meta.sum = sum,
                 Err(error) => crate::errors::report(
                     crate::errors::PARTIAL,
-                    &format!(
-                        "source checksum read failed on \"{}\": {}",
-                        entry.path.display(),
-                        crate::errors::describe(&error)
-                    ),
+                    &format!("source checksum read failed on \"{}\": {}", entry.path.display(), crate::errors::describe(&error)),
                 ),
             }
         }
@@ -708,16 +703,33 @@ fn send_part(
     }
     drop(body);
     // Known before it is sent: its NEED may come back at once.
-    let listing_charge = s.prune_budget.as_ref().map(|budget| {
-        let heap = entries.iter().map(|entry| {
-            entry.path.capacity() + entry.meta.name.capacity() + entry.meta.link.capacity()
-                + entry.meta.output_source.capacity() + attrs_bytes(&entry.meta.attrs)
-                + entry.also.capacity() * std::mem::size_of::<std::path::PathBuf>()
-                + entry.also.iter().map(|path| path.capacity()).sum::<usize>()
-        }).sum::<usize>();
-        budget.reserve(std::mem::size_of::<SentDir>() + rel.len() + entries.capacity() * std::mem::size_of::<SourceEntry>() + heap)
-    }).transpose()?;
-    let sent = Arc::new(SentDir { dest_entries: entries, rel: rel.to_vec(), reading: AtomicUsize::new(0), _listing_charge: listing_charge });
+    let listing_charge = s
+        .prune_budget
+        .as_ref()
+        .map(|budget| {
+            let heap = entries
+                .iter()
+                .map(|entry| {
+                    entry.path.capacity()
+                        + entry.meta.name.capacity()
+                        + entry.meta.link.capacity()
+                        + entry.meta.output_source.capacity()
+                        + attrs_bytes(&entry.meta.attrs)
+                        + entry.also.capacity() * std::mem::size_of::<std::path::PathBuf>()
+                        + entry.also.iter().map(|path| path.capacity()).sum::<usize>()
+                })
+                .sum::<usize>();
+            budget.reserve(
+                std::mem::size_of::<SentDir>() + rel.len() + entries.capacity() * std::mem::size_of::<SourceEntry>() + heap,
+            )
+        })
+        .transpose()?;
+    let sent = Arc::new(SentDir {
+        dest_entries: entries,
+        rel: rel.to_vec(),
+        reading: AtomicUsize::new(0),
+        _listing_charge: listing_charge,
+    });
     s.work.lock().unwrap().listed += sent.dest_entries.len();
     {
         let mut dirs = s.dirs.lock().unwrap();
@@ -987,23 +999,17 @@ fn send_large(
             return flush_data(s, block, compress);
         }
         let jobs = crate::parallel::effective_jobs(opts.jobs);
-        let complete = crate::parallel::read_ranges(
-            &entry.path,
-            planned,
-            jobs,
-            crate::parallel::RANGE_SPAN,
-            |offset, bytes| {
-                encode_into(block, |e| {
-                    chunk_record(e, id, idx, resume.then_some(prefix.size), offset, planned, &bytes);
-                    Ok(())
-                })?;
-                crate::buffers::give(bytes);
-                if block.len() >= protocol::BLOCK_TARGET {
-                    flush_data(s, block, compress)?;
-                }
+        let complete = crate::parallel::read_ranges(&entry.path, planned, jobs, crate::parallel::RANGE_SPAN, |offset, bytes| {
+            encode_into(block, |e| {
+                chunk_record(e, id, idx, resume.then_some(prefix.size), offset, planned, &bytes);
                 Ok(())
-            },
-        )?;
+            })?;
+            crate::buffers::give(bytes);
+            if block.len() >= protocol::BLOCK_TARGET {
+                flush_data(s, block, compress)?;
+            }
+            Ok(())
+        })?;
         if !complete {
             crate::errors::read_short(&entry.path, Some(rel), planned);
         }
@@ -1112,23 +1118,30 @@ fn send_delta(
 ) -> io::Result<()> {
     let checksums = ChecksumSuite::from_features(s.features).delta;
     let matched = match crate::scan::open_source(&entry.path) {
-        Ok(file) => crate::delta::match_file(&file, planned as i64, signature, checksums, s.opts.delta_seed, |offset, first, count, literal| {
-            let mut e = Encoder::new();
-            e.var(id as u64).var(idx as u64).byte(if count != 0 { rec::COPY } else { rec::LITERAL });
-            e.var(0).var(offset.max(0) as u64).var(planned);
-            if count != 0 {
-                e.var(first as u64).var(count as u64);
-                crate::progress::sent(signature.length(first, count).max(0) as u64);
-            } else {
-                e.str(literal);
-                crate::progress::sent(literal.len() as u64);
-            }
-            record(e, block);
-            if block.len() >= protocol::BLOCK_TARGET {
-                flush_data(s, block, compress)?;
-            }
-            Ok(())
-        }),
+        Ok(file) => crate::delta::match_file(
+            &file,
+            planned as i64,
+            signature,
+            checksums,
+            s.opts.delta_seed,
+            |offset, first, count, literal| {
+                let mut e = Encoder::new();
+                e.var(id as u64).var(idx as u64).byte(if count != 0 { rec::COPY } else { rec::LITERAL });
+                e.var(0).var(offset.max(0) as u64).var(planned);
+                if count != 0 {
+                    e.var(first as u64).var(count as u64);
+                    crate::progress::sent(signature.length(first, count).max(0) as u64);
+                } else {
+                    e.str(literal);
+                    crate::progress::sent(literal.len() as u64);
+                }
+                record(e, block);
+                if block.len() >= protocol::BLOCK_TARGET {
+                    flush_data(s, block, compress)?;
+                }
+                Ok(())
+            },
+        ),
         Err(error) => Err(error),
     };
     if let Ok(result) = &matched {
@@ -1174,7 +1187,9 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
         if entry.meta.size <= protocol::SMALL_MAX as i64 {
             // Read into the worker's reused buffer, then once into the block (`read_one`).
             contents.clear();
-            match crate::scan::open_source(&entry.path).and_then(|mut file| read_whole(&mut file, entry.meta.size as usize, contents)) {
+            match crate::scan::open_source(&entry.path)
+                .and_then(|mut file| read_whole(&mut file, entry.meta.size as usize, contents))
+            {
                 Ok(_) => {
                     encode_into(block, |e| {
                         e.var(id as u64).var(idx as u64).byte(rec::WHOLE);
@@ -1328,7 +1343,8 @@ fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
 /// Decode one NEED and queue its reads.
 fn queue_need(s: &Sending, payload: &[u8]) -> io::Result<()> {
     let mut d = Decoder::new(payload);
-    let id = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad NEED id"))?;
+    let id =
+        u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad NEED id"))?;
     let pruned = if s.features & feature::PRUNE_EMPTY != 0 { d.var().map_err(decode_err)? } else { 0 };
     let count = usize::try_from(d.var().map_err(decode_err)?)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad NEED count"))?;
@@ -1351,12 +1367,13 @@ fn queue_need(s: &Sending, payload: &[u8]) -> io::Result<()> {
     let mut prefixes = HashMap::new();
     let mut previous = 0u32;
     for i in 0..count {
-        let difference =
-            u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad NEED index"))?;
+        let difference = u32::try_from(d.var().map_err(decode_err)?)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad NEED index"))?;
         if i > 0 && difference == 0 {
             return bad("protocol error: bad NEED index");
         }
-        previous = previous.checked_add(difference).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad NEED index"))?;
+        previous =
+            previous.checked_add(difference).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad NEED index"))?;
         let entry = dir
             .dest_entries
             .get(previous as usize)
@@ -1459,9 +1476,11 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         (sizes.data_queues / data_out.writers.len().max(1)).max(DATA_QUEUE_MIN)
     };
     let data_outs: Vec<FrameOut<DataOut>> = if features & (feature::DATA_STREAMS | feature::DIRECT_TCP) != 0 {
-        data_out.writers.into_iter().map(|file| {
-            FrameOut::with_budget(file, Some(link.clone()), Arc::new(control.data_lane()), queue_bytes)
-        }).collect()
+        data_out
+            .writers
+            .into_iter()
+            .map(|file| FrameOut::with_budget(file, Some(link.clone()), Arc::new(control.data_lane()), queue_bytes))
+            .collect()
     } else {
         Vec::new()
     };
@@ -1642,7 +1661,10 @@ fn remove_sources(s: &Sending, payload: &[u8]) -> io::Result<()> {
                     && now.mtime_nsec() == i64::from(meta.attrs.mtime_ns)));
         if !unchanged {
             if s.moving.is_some() {
-                crate::errors::report(crate::errors::PARTIAL, &format!("{} changed since it was copied, so it stays", entry.path.display()));
+                crate::errors::report(
+                    crate::errors::PARTIAL,
+                    &format!("{} changed since it was copied, so it stays", entry.path.display()),
+                );
             } else {
                 crate::progress::eprint(&format!("xs: Skipping sender remove for changed file: {}", entry.path.display()));
             }
@@ -1709,15 +1731,17 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
                 })
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "protocol error: malformed progress acknowledgment")),
             frame_type::NEED => queue_need(s, &frame.payload).map(|()| None),
-            frame_type::DELTA_SIGNATURE => crate::delta::decode_signature(&frame.payload, features).and_then(|(id, idx, signature)| {
-                match s.replies.lock().unwrap().remove(&(id, idx)) {
-                    Some(reply) => {
-                        let _ = reply.send(signature);
-                        Ok(None)
+            frame_type::DELTA_SIGNATURE => {
+                crate::delta::decode_signature(&frame.payload, features).and_then(|(id, idx, signature)| {
+                    match s.replies.lock().unwrap().remove(&(id, idx)) {
+                        Some(reply) => {
+                            let _ = reply.send(signature);
+                            Ok(None)
+                        }
+                        None => bad("protocol error: unsolicited delta reply"),
                     }
-                    None => bad("protocol error: unsolicited delta reply"),
-                }
-            }),
+                })
+            }
             frame_type::DONE => {
                 // Before this side's own code is asked for.
                 if let Some(sources) = &s.moving {

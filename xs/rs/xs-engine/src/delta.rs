@@ -94,7 +94,15 @@ impl DeltaBasis {
 }
 
 fn revision(metadata: &std::fs::Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
-    (metadata.dev(), metadata.ino(), metadata.size(), metadata.mtime(), metadata.mtime_nsec(), metadata.ctime(), metadata.ctime_nsec())
+    (
+        metadata.dev(),
+        metadata.ino(),
+        metadata.size(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    )
 }
 
 fn unchanged(file: &File, path: &Path, before: &std::fs::Metadata) -> bool {
@@ -123,7 +131,13 @@ fn read_exact_at(file: &File, mut buffer: &mut [u8], mut offset: i64) -> io::Res
 /// basis, with the C++ block size and block checksums. A path that changed while
 /// it was read is refused. With `snapshot`, later writes to the destination must
 /// not change the bytes that COPY records can reference.
-pub fn destination_basis(path: &Path, checksums: DeltaChecksums, seed: u64, snapshot: bool, block: u32) -> io::Result<Option<DeltaBasis>> {
+pub fn destination_basis(
+    path: &Path,
+    checksums: DeltaChecksums,
+    seed: u64,
+    snapshot: bool,
+    block: u32,
+) -> io::Result<Option<DeltaBasis>> {
     let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
         Ok(file) => file,
         Err(_) => return Ok(None),
@@ -146,8 +160,7 @@ pub fn destination_basis(path: &Path, checksums: DeltaChecksums, seed: u64, snap
         return Ok(None);
     }
     let copy = snapshot.then(|| tempfile::tempfile_in(path.parent().unwrap_or_else(|| Path::new(".")))).transpose()?;
-    let mut signature =
-        DeltaSignature { size, block_size, blocks: vec![DeltaBlock::default(); count as usize] };
+    let mut signature = DeltaSignature { size, block_size, blocks: vec![DeltaBlock::default(); count as usize] };
     let mut bytes = vec![0u8; block_size as usize];
     for index in 0..count as u32 {
         let length = signature.length(index, 1);
@@ -162,10 +175,8 @@ pub fn destination_basis(path: &Path, checksums: DeltaChecksums, seed: u64, snap
         if let Some(copy) = &copy {
             crate::sparse::write_runs(slice, offset as u64, |run, at| copy.write_all_at(run, at))?;
         }
-        signature.blocks[index as usize] = DeltaBlock {
-            weak: weak_sum(checksums.rolling, slice),
-            strong: ffi::checksum64(checksums.strong, slice, seed),
-        };
+        signature.blocks[index as usize] =
+            DeltaBlock { weak: weak_sum(checksums.rolling, slice), strong: ffi::checksum64(checksums.strong, slice, seed) };
     }
     if !unchanged(&file, path, &before) {
         return Ok(None);
@@ -197,13 +208,7 @@ fn signature_body(basis: Option<&DeltaSignature>) -> Vec<u8> {
 }
 
 /// `Sender::signature`: id, index, a compression flag, and the body.
-pub fn signature_reply(
-    id: u32,
-    idx: u32,
-    basis: Option<&DeltaSignature>,
-    compress: bool,
-    level: i64,
-) -> Vec<u8> {
+pub fn signature_reply(id: u32, idx: u32, basis: Option<&DeltaSignature>, compress: bool, level: i64) -> Vec<u8> {
     let body = signature_body(basis);
     let mut frame = Encoder::new();
     frame.var(u64::from(id)).var(u64::from(idx));
@@ -247,7 +252,10 @@ pub fn decode_signature(payload: &[u8], features: u64) -> io::Result<(u32, u32, 
             || count == 0
             || count > DELTA_MAX_BLOCKS
             || i64::from(count) != (size - 1) / i64::from(block_size) + 1
-            || usize::try_from(count).unwrap_or(usize::MAX) > { let mut peek = r.clone(); peek.rest().len() } / 12
+            || usize::try_from(count).unwrap_or(usize::MAX) > {
+                let mut peek = r.clone();
+                peek.rest().len()
+            } / 12
         {
             return protocol::bad("protocol error: bad delta signature dimensions");
         }
@@ -551,7 +559,13 @@ mod tests {
         let signature = DeltaSignature {
             size,
             block_size,
-            blocks: vec![DeltaBlock { weak: weak_sum(checksums.rolling, first), strong: ffi::checksum64(checksums.strong, first, 0) }; 1],
+            blocks: vec![
+                DeltaBlock {
+                    weak: weak_sum(checksums.rolling, first),
+                    strong: ffi::checksum64(checksums.strong, first, 0)
+                };
+                1
+            ],
         };
         assert!(!signature.valid(), "the block count must match the size");
     }
@@ -583,7 +597,8 @@ mod tests {
         let mut scratch = Vec::new();
         basis.read_block(0, &mut scratch).unwrap();
         assert_eq!(scratch, bytes[..basis.signature.block_size as usize]);
-        let matched = match_file(&basis.file, bytes.len() as i64, &basis.signature, checksums, seed, |_, _, _, _| Ok(())).unwrap();
+        let matched =
+            match_file(&basis.file, bytes.len() as i64, &basis.signature, checksums, seed, |_, _, _, _| Ok(())).unwrap();
         assert!(matched.ok);
         assert_eq!(matched.literal_bytes, 0);
         assert!(verify_file(&basis.file, bytes.len() as i64, matched.sum, checksums.digest, seed).unwrap());

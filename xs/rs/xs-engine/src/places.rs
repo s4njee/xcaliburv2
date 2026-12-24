@@ -72,7 +72,9 @@ fn read() -> Result<(Option<PathBuf>, Vec<u8>), String> {
     let Some(path) = file() else { return Ok((None, Vec::new())) };
     match std::fs::read(&path) {
         Ok(content) => Ok((Some(path), content)),
-        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok((Some(path), Vec::new())),
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+            Ok((Some(path), Vec::new()))
+        }
         Err(error) => Err(format!("reading {}: {}", path.display(), crate::errors::describe(&error))),
     }
 }
@@ -174,7 +176,8 @@ fn line(place: &Place) -> Vec<u8> {
 /// The file without `name`'s line, and with `new` at its end.
 fn rewritten(content: &[u8], name: &str, new: Option<&Place>) -> Vec<u8> {
     let is_named = |line: &[u8]| parse_line(line).is_ok_and(|place| place.is_some_and(|place| place.name == name));
-    let mut kept: Vec<u8> = content.split_inclusive(|&byte| byte == b'\n').filter(|line| !is_named(line)).flatten().copied().collect();
+    let mut kept: Vec<u8> =
+        content.split_inclusive(|&byte| byte == b'\n').filter(|line| !is_named(line)).flatten().copied().collect();
     if kept.is_empty() {
         kept.extend_from_slice(HEADING.as_bytes());
     }
@@ -247,7 +250,9 @@ fn make(args: &[OsString]) -> Result<i32, Failure> {
             let (file, content) = read().map_err(usage)?;
             let known = places(file.as_deref(), &content).map_err(usage)?;
             match file {
-                Some(file) if known.iter().any(|place| place.name == name) => save(&file, &rewritten(&content, name, None)).map(|()| 0),
+                Some(file) if known.iter().any(|place| place.name == name) => {
+                    save(&file, &rewritten(&content, name, None)).map(|()| 0)
+                }
                 _ => Err(usage(format!("no place is called {name}: xs place list"))),
             }
         }
@@ -273,7 +278,8 @@ mod tests {
     }
 
     fn known() -> Vec<Place> {
-        let content = b"# mine\nphotos nas:/tank/photos --bwlimit=10M\n\nnas nas:/tank\nhome 'box:' -e 'ssh -p 22'\nlocal /big/disk/\n";
+        let content =
+            b"# mine\nphotos nas:/tank/photos --bwlimit=10M\n\nnas nas:/tank\nhome 'box:' -e 'ssh -p 22'\nlocal /big/disk/\n";
         places(None, content).unwrap()
     }
 

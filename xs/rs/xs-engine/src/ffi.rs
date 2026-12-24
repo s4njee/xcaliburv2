@@ -346,7 +346,11 @@ impl Xxh3_128 {
         let hash = Self { state };
         // SAFETY: the state came from createState and is live.
         let status = unsafe {
-            if seed == 0 { XXH3_128bits_reset(hash.state) } else { XXH3_128bits_reset_withSeed(hash.state, seed) }
+            if seed == 0 {
+                XXH3_128bits_reset(hash.state)
+            } else {
+                XXH3_128bits_reset_withSeed(hash.state, seed)
+            }
         };
         if status != 0 {
             return Err(io::Error::other("cannot reset an XXH3-128 state"));
@@ -811,7 +815,10 @@ pub fn current_umask() -> u32 {
         // Linux says it without changing it, which matters in a library caller's process: its
         // other threads may be creating files (XS-LIB).
         if let Some(mask) = std::fs::read_to_string("/proc/self/status").ok().and_then(|status| {
-            status.lines().find_map(|line| line.strip_prefix("Umask:")).and_then(|value| u32::from_str_radix(value.trim(), 8).ok())
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix("Umask:"))
+                .and_then(|value| u32::from_str_radix(value.trim(), 8).ok())
         }) {
             return mask & 0o777;
         }
@@ -1001,9 +1008,9 @@ mod tests {
         // Hex from ZSTD_compressCCtx on the parent's libzstd, level 3, for this input.
         let raw = b"xs zstd compressor test\n".repeat(20);
         let expected = [
-            0x28, 0xb5, 0x2f, 0xfd, 0x60, 0xe0, 0x00, 0xfd, 0x00, 0x00, 0xc0, 0x78, 0x73, 0x20, 0x7a, 0x73, 0x74, 0x64,
-            0x20, 0x63, 0x6f, 0x6d, 0x70, 0x72, 0x65, 0x73, 0x73, 0x6f, 0x72, 0x20, 0x74, 0x65, 0x73, 0x74, 0x0a, 0x01,
-            0x00, 0x14, 0xaf, 0x3a, 0xc7,
+            0x28, 0xb5, 0x2f, 0xfd, 0x60, 0xe0, 0x00, 0xfd, 0x00, 0x00, 0xc0, 0x78, 0x73, 0x20, 0x7a, 0x73, 0x74, 0x64, 0x20,
+            0x63, 0x6f, 0x6d, 0x70, 0x72, 0x65, 0x73, 0x73, 0x6f, 0x72, 0x20, 0x74, 0x65, 0x73, 0x74, 0x0a, 0x01, 0x00, 0x14,
+            0xaf, 0x3a, 0xc7,
         ];
         assert_eq!(zstd_compress_exact(&raw, 3).unwrap(), expected);
         assert_eq!(zstd_decompress(&expected, raw.len()).unwrap(), raw);
@@ -1139,7 +1146,13 @@ mod bulk {
         thread_local! {
             static BUFFER: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(vec![0u8; 128 * 1024]);
         }
-        let want = ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME | ATTR_CMN_OWNERID | ATTR_CMN_GRPID | ATTR_CMN_ACCESSMASK | ATTR_CMN_DEVID | ATTR_CMN_FILEID;
+        let want = ATTR_CMN_OBJTYPE
+            | ATTR_CMN_MODTIME
+            | ATTR_CMN_OWNERID
+            | ATTR_CMN_GRPID
+            | ATTR_CMN_ACCESSMASK
+            | ATTR_CMN_DEVID
+            | ATTR_CMN_FILEID;
         let mut attrs = AttrList {
             bitmapcount: ATTR_BIT_MAP_COUNT,
             reserved: 0,

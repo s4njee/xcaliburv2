@@ -57,13 +57,7 @@ fn write_observed(
         control.note_write(activity);
     }
     if let (Some(started), Some(link)) = (started, link) {
-        link.observe(
-            total as u64,
-            started.elapsed().as_nanos() as u64,
-            Transport::Queued,
-            link_now(),
-            control.rate_limit(),
-        );
+        link.observe(total as u64, started.elapsed().as_nanos() as u64, Transport::Queued, link_now(), control.rate_limit());
     }
     Ok(())
 }
@@ -239,9 +233,7 @@ impl<W: Write + Send + 'static> FrameOut<W> {
         Self::with_budget(output, link, control, MAX_QUEUED)
     }
 
-    pub(super) fn with_budget(
-        output: W, link: Option<Arc<CompressionLink>>, control: Arc<IoControl>, max_queued: usize,
-    ) -> Self {
+    pub(super) fn with_budget(output: W, link: Option<Arc<CompressionLink>>, control: Arc<IoControl>, max_queued: usize) -> Self {
         let outbox = Arc::new(Outbox::new(max_queued));
         control.set_writer_active(true);
         let worker_control = control.clone();

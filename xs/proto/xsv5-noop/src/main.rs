@@ -47,7 +47,10 @@ fn get_frame(r: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     let mut p = vec![0u8; n];
     r.read_exact(&mut p)?;
     if h[0] == T_ERR {
-        return Err(io::Error::other(format!("remote: {}", String::from_utf8_lossy(&p))));
+        return Err(io::Error::other(format!(
+            "remote: {}",
+            String::from_utf8_lossy(&p)
+        )));
     }
     Ok((h[0], p))
 }
@@ -141,7 +144,9 @@ fn items_of(idx: &Index, rel: &[u8]) -> Option<Vec<Item>> {
                 mtime: e.mtime,
                 hash: e.hash,
                 contents: if e.kind == KIND_DIR {
-                    dirs.get(&index::join(rel, &e.name)).map(|n| n.contents).unwrap_or([0; 32])
+                    dirs.get(&index::join(rel, &e.name))
+                        .map(|n| n.contents)
+                        .unwrap_or([0; 32])
                 } else {
                     [0; 32]
                 },
@@ -158,7 +163,14 @@ fn encode_items(b: &mut Buf, items: &Option<Vec<Item>>) {
         Some(v) => {
             b.u8(1).u32(v.len() as u32);
             for it in v {
-                b.bytes(&it.name).u8(it.kind).u32(it.mode).u64(it.size).i64(it.mtime.0).u32(it.mtime.1).raw(&it.hash).raw(&it.contents);
+                b.bytes(&it.name)
+                    .u8(it.kind)
+                    .u32(it.mode)
+                    .u64(it.size)
+                    .i64(it.mtime.0)
+                    .u32(it.mtime.1)
+                    .raw(&it.hash)
+                    .raw(&it.contents);
             }
         }
     }
@@ -236,18 +248,37 @@ struct RemotePeer {
 }
 
 impl RemotePeer {
-    fn start(rsh: &[String], host: &str, bin: &str, path: &str, opts: Opts, cfg_flags: u8, threads: u32) -> io::Result<RemotePeer> {
+    fn start(
+        rsh: &[String],
+        host: &str,
+        bin: &str,
+        path: &str,
+        opts: Opts,
+        cfg_flags: u8,
+        threads: u32,
+    ) -> io::Result<RemotePeer> {
         let mut cmd = Command::new(&rsh[0]);
         cmd.args(&rsh[1..]).arg(host).arg(bin).arg("serve");
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
         let mut child = cmd.spawn()?;
         let mut w = BufWriter::new(child.stdin.take().unwrap());
         let r = BufReader::new(child.stdout.take().unwrap());
         let mut b = Buf(Vec::new());
-        b.u32(VERSION).raw(&opts.encode()).u8(cfg_flags).u32(threads).bytes(path.as_bytes());
+        b.u32(VERSION)
+            .raw(&opts.encode())
+            .u8(cfg_flags)
+            .u32(threads)
+            .bytes(path.as_bytes());
         put_frame(&mut w, T_HELLO, &b.0)?;
         w.flush()?;
-        Ok(RemotePeer { child, w, r, root: None })
+        Ok(RemotePeer {
+            child,
+            w,
+            r,
+            root: None,
+        })
     }
     fn read_root(&mut self) -> io::Result<RootInfo> {
         let (t, p) = get_frame(&mut self.r)?;
@@ -325,7 +356,12 @@ fn serve() -> io::Result<()> {
     let flags = c.u8()?;
     let threads = c.u32()? as usize;
     let path = String::from_utf8_lossy(&c.bytes()?).into_owned();
-    let cfg = Config { cache: default_cache(), threads, full: flags & 1 != 0, no_journal: flags & 2 != 0 };
+    let cfg = Config {
+        cache: default_cache(),
+        threads,
+        full: flags & 1 != 0,
+        no_journal: flags & 2 != 0,
+    };
     let (mut idx, rep) = match Index::refresh(Path::new(&path), opts, &cfg) {
         Ok(v) => v,
         Err(e) => {
@@ -338,13 +374,22 @@ fn serve() -> io::Result<()> {
     // and the client asks for listings when it needs more.
     let ri = RootInfo {
         hash: idx.head.hash,
-        contents: idx.dirs.as_ref().map(|d| d[&Vec::new()].contents).unwrap_or([0; 32]),
+        contents: idx
+            .dirs
+            .as_ref()
+            .map(|d| d[&Vec::new()].contents)
+            .unwrap_or([0; 32]),
         mode: idx.head.root_entry.mode,
         mtime: idx.head.root_entry.mtime,
         report: rep.summary(),
     };
     let mut b = Buf(Vec::new());
-    b.raw(&ri.hash).raw(&ri.contents).u32(ri.mode).i64(ri.mtime.0).u32(ri.mtime.1).bytes(ri.report.as_bytes());
+    b.raw(&ri.hash)
+        .raw(&ri.contents)
+        .u32(ri.mode)
+        .i64(ri.mtime.0)
+        .u32(ri.mtime.1)
+        .bytes(ri.report.as_bytes());
     put_frame(&mut w, T_ROOT, &b.0)?;
     w.flush()?;
     loop {
@@ -372,7 +417,12 @@ fn serve() -> io::Result<()> {
                 w.flush()?;
                 return Ok(());
             }
-            _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected frame")),
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unexpected frame",
+                ))
+            }
         }
     }
 }
@@ -423,7 +473,14 @@ fn reasons(o: &Opts, a: &Item, b: &Item) -> String {
 }
 
 /// `src` is the side whose tree is the source of the transfer.
-fn descend(o: &Opts, src: &mut dyn Peer, dst: &mut dyn Peer, sr: &RootInfo, dr: &RootInfo, limit: usize) -> io::Result<Diff> {
+fn descend(
+    o: &Opts,
+    src: &mut dyn Peer,
+    dst: &mut dyn Peer,
+    sr: &RootInfo,
+    dr: &RootInfo,
+    limit: usize,
+) -> io::Result<Diff> {
     let mut d = Diff::default();
     let mut note = |d: &mut Diff, s: String| {
         d.count += 1;
@@ -454,12 +511,18 @@ fn descend(o: &Opts, src: &mut dyn Peer, dst: &mut dyn Peer, sr: &RootInfo, dr: 
                 match ord {
                     std::cmp::Ordering::Less => {
                         let x = &la[i];
-                        note(&mut d, format!("+ {}", show(rel, &x.name, x.kind == KIND_DIR)));
+                        note(
+                            &mut d,
+                            format!("+ {}", show(rel, &x.name, x.kind == KIND_DIR)),
+                        );
                         i += 1;
                     }
                     std::cmp::Ordering::Greater => {
                         let y = &lb[j];
-                        note(&mut d, format!("- {}", show(rel, &y.name, y.kind == KIND_DIR)));
+                        note(
+                            &mut d,
+                            format!("- {}", show(rel, &y.name, y.kind == KIND_DIR)),
+                        );
                         j += 1;
                     }
                     std::cmp::Ordering::Equal => {
@@ -469,11 +532,27 @@ fn descend(o: &Opts, src: &mut dyn Peer, dst: &mut dyn Peer, sr: &RootInfo, dr: 
                                 if x.contents != y.contents {
                                     next.push(index::join(rel, &x.name));
                                 }
-                                if o.mtime(x.mtime) != o.mtime(y.mtime) || x.mode & 0o7777 != y.mode & 0o7777 {
-                                    note(&mut d, format!("~ {} ({})", show(rel, &x.name, true), reasons(o, x, y)));
+                                if o.mtime(x.mtime) != o.mtime(y.mtime)
+                                    || x.mode & 0o7777 != y.mode & 0o7777
+                                {
+                                    note(
+                                        &mut d,
+                                        format!(
+                                            "~ {} ({})",
+                                            show(rel, &x.name, true),
+                                            reasons(o, x, y)
+                                        ),
+                                    );
                                 }
                             } else {
-                                note(&mut d, format!("~ {} ({})", show(rel, &x.name, x.kind == KIND_DIR), reasons(o, x, y)));
+                                note(
+                                    &mut d,
+                                    format!(
+                                        "~ {} ({})",
+                                        show(rel, &x.name, x.kind == KIND_DIR),
+                                        reasons(o, x, y)
+                                    ),
+                                );
                             }
                         }
                         i += 1;
@@ -519,9 +598,16 @@ struct Args {
 }
 
 fn parse(args: &[String]) -> Args {
-    let ncpu = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let ncpu = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
     let mut a = Args {
-        opts: Opts { checksum: false, owner: false, group: false, mtime_res: 2 },
+        opts: Opts {
+            checksum: false,
+            owner: false,
+            group: false,
+            mtime_res: 2,
+        },
         threads: ncpu.min(16),
         full: false,
         no_journal: false,
@@ -535,7 +621,9 @@ fn parse(args: &[String]) -> Args {
     let mut it = args.iter();
     while let Some(s) = it.next() {
         let mut val = |name: &str| -> String {
-            it.next().cloned().unwrap_or_else(|| die(format!("{name} needs a value")))
+            it.next()
+                .cloned()
+                .unwrap_or_else(|| die(format!("{name} needs a value")))
         };
         match s.as_str() {
             "-c" | "--checksum" => a.opts.checksum = true,
@@ -549,14 +637,22 @@ fn parse(args: &[String]) -> Args {
                     v => die(format!("--mtime-res: {v}: want ns, us or s")),
                 }
             }
-            "-j" | "--threads" => a.threads = val("--threads").parse().unwrap_or_else(|_| die("--threads: not a number")),
+            "-j" | "--threads" => {
+                a.threads = val("--threads")
+                    .parse()
+                    .unwrap_or_else(|_| die("--threads: not a number"))
+            }
             "--full" => a.full = true,
             "--no-journal" => a.no_journal = true,
             "-e" | "--rsh" => a.rsh = val("--rsh").split_whitespace().map(String::from).collect(),
             "--remote-bin" => a.remote_bin = val("--remote-bin"),
             "--stats" => a.stats = true,
             "-q" | "--quiet" => a.quiet = true,
-            "--max-lines" => a.limit = val("--max-lines").parse().unwrap_or_else(|_| die("--max-lines: not a number")),
+            "--max-lines" => {
+                a.limit = val("--max-lines")
+                    .parse()
+                    .unwrap_or_else(|_| die("--max-lines: not a number"))
+            }
             x if x.starts_with('-') => die(format!("unknown option {x}")),
             x => a.positional.push(x.to_string()),
         }
@@ -580,9 +676,20 @@ fn cmd_index(a: &Args) -> io::Result<i32> {
     if a.positional.len() != 1 {
         die("usage: xsv5 index [options] PATH");
     }
-    let cfg = Config { cache: default_cache(), threads: a.threads, full: a.full, no_journal: a.no_journal };
+    let cfg = Config {
+        cache: default_cache(),
+        threads: a.threads,
+        full: a.full,
+        no_journal: a.no_journal,
+    };
     let (idx, rep) = Index::refresh(Path::new(&a.positional[0]), a.opts, &cfg)?;
-    println!("{} files={} dirs={} {}", hex8(&idx.head.hash), idx.head.files, idx.head.dirs, rep.summary());
+    println!(
+        "{} files={} dirs={} {}",
+        hex8(&idx.head.hash),
+        idx.head.files,
+        idx.head.dirs,
+        rep.summary()
+    );
     Ok(0)
 }
 
@@ -596,13 +703,34 @@ fn cmd_noop(a: &Args) -> io::Result<i32> {
     if sh.is_some() && dh.is_some() {
         die("at most one side may be remote");
     }
-    let cfg = Config { cache: default_cache(), threads: a.threads, full: a.full, no_journal: a.no_journal };
+    let cfg = Config {
+        cache: default_cache(),
+        threads: a.threads,
+        full: a.full,
+        no_journal: a.no_journal,
+    };
     let flags = (a.full as u8) | ((a.no_journal as u8) << 1);
 
     // Start the remote first so its refresh overlaps ours.
     let mut remote = match (sh, dh) {
-        (Some(h), _) => Some(RemotePeer::start(&a.rsh, h, &a.remote_bin, sp, a.opts, flags, a.threads as u32)?),
-        (_, Some(h)) => Some(RemotePeer::start(&a.rsh, h, &a.remote_bin, dp, a.opts, flags, a.threads as u32)?),
+        (Some(h), _) => Some(RemotePeer::start(
+            &a.rsh,
+            h,
+            &a.remote_bin,
+            sp,
+            a.opts,
+            flags,
+            a.threads as u32,
+        )?),
+        (_, Some(h)) => Some(RemotePeer::start(
+            &a.rsh,
+            h,
+            &a.remote_bin,
+            dp,
+            a.opts,
+            flags,
+            a.threads as u32,
+        )?),
         _ => None,
     };
     let (mut src, mut dst): (Box<dyn Peer>, Box<dyn Peer>) = match (&mut remote, sh.is_some()) {
@@ -625,7 +753,10 @@ fn cmd_noop(a: &Args) -> io::Result<i32> {
             });
             let (si, sr) = s?;
             let (di, dr) = d?;
-            (Box::new(LocalPeer { idx: si, rep: sr }), Box::new(LocalPeer { idx: di, rep: dr }))
+            (
+                Box::new(LocalPeer { idx: si, rep: sr }),
+                Box::new(LocalPeer { idx: di, rep: dr }),
+            )
         }
     };
     let t_ready = t0.elapsed();
@@ -647,7 +778,12 @@ fn cmd_noop(a: &Args) -> io::Result<i32> {
             if d.count > d.lines.len() {
                 println!("... {} more", d.count - d.lines.len());
             }
-            println!("{} difference(s); roots {} vs {}", d.count, hex8(&sr.hash), hex8(&dr.hash));
+            println!(
+                "{} difference(s); roots {} vs {}",
+                d.count,
+                hex8(&sr.hash),
+                hex8(&dr.hash)
+            );
         }
         code = 1;
         descent = Some((d.rounds, d.dirs_listed));
@@ -675,7 +811,10 @@ fn cmd_noop(a: &Args) -> io::Result<i32> {
 /// replay from that fence: the cost a journal no-op pays after WAIT seconds between syncs.
 #[cfg(target_os = "macos")]
 fn journal_cost(args: &[String]) -> io::Result<i32> {
-    let root = std::fs::canonicalize(args.first().unwrap_or_else(|| die("usage: xsv5 journal-cost PATH WAIT...")))?;
+    let root = std::fs::canonicalize(
+        args.first()
+            .unwrap_or_else(|| die("usage: xsv5 journal-cost PATH WAIT...")),
+    )?;
     let cache = default_cache();
     std::fs::create_dir_all(&cache)?;
     for wait in &args[1..] {
@@ -697,7 +836,9 @@ fn journal_cost(args: &[String]) -> io::Result<i32> {
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let Some(cmd) = argv.first() else { die("usage: xsv5 noop|index|serve ...") };
+    let Some(cmd) = argv.first() else {
+        die("usage: xsv5 noop|index|serve ...")
+    };
     let rest = &argv[1..];
     let r = match cmd.as_str() {
         "serve" => serve().map(|_| 0),

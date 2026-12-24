@@ -88,10 +88,7 @@ fn groups(root: &Path) -> BTreeMap<Vec<u8>, Vec<Vec<u8>>> {
     names
         .into_iter()
         .map(|rel| {
-            let group = inodes
-                .iter()
-                .find_map(|(_, shared)| shared.contains(&rel).then(|| shared.clone()))
-                .unwrap();
+            let group = inodes.iter().find_map(|(_, shared)| shared.contains(&rel).then(|| shared.clone())).unwrap();
             (rel, if group.len() > 1 { group } else { Vec::new() })
         })
         .collect()
@@ -229,7 +226,12 @@ fn hard_linked_files_are_linked_from_an_earlier_copy() {
     let path = |name: &str| root.path().join(name);
     let inode = |name: &str| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(path(name)).unwrap());
     let copy = |args: &[&str]| {
-        let output = std::process::Command::new(support::xs_rs()).current_dir(root.path()).env("XSYNC_CONFIG", "").args(args).output().unwrap();
+        let output = std::process::Command::new(support::xs_rs())
+            .current_dir(root.path())
+            .env("XSYNC_CONFIG", "")
+            .args(args)
+            .output()
+            .unwrap();
         assert!(output.status.success(), "{output:?}");
         String::from_utf8(output.stdout).unwrap()
     };

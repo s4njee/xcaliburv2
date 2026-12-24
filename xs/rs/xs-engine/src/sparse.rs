@@ -154,7 +154,8 @@ fn next_extent(fd: c_int, offset: u64, size: u64) -> Option<(u64, u64)> {
     // SAFETY: plain integer arguments on an open descriptor.
     let data = unsafe { lseek(fd, offset as i64, SEEK_DATA) };
     if data < 0 {
-        return (io::Error::last_os_error().raw_os_error() != Some(6)).then_some((offset, size)); // ENXIO: no more data
+        return (io::Error::last_os_error().raw_os_error() != Some(6)).then_some((offset, size));
+        // ENXIO: no more data
     }
     // SAFETY: as above.
     let hole = unsafe { lseek(fd, data, SEEK_HOLE) };

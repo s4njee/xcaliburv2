@@ -137,7 +137,8 @@ fn missing_parents_are_created_and_named_by_default() {
         let said = format!(" the missing folder {}\n", missing.display());
         for name in ["parent/backup", "file"] {
             // Into a folder, and one file under a new name.
-            let (from, dst) = if name == "file" { (src.join("data"), missing.join("a/file")) } else { (src.clone(), missing.join(name)) };
+            let (from, dst) =
+                if name == "file" { (src.join("data"), missing.join("a/file")) } else { (src.clone(), missing.join(name)) };
             let shown = run(&["-an"], &from, &dst);
             assert!(shown.contains(&format!("would create{said}")) && !missing.exists(), "{label}: {shown}");
             let shown = run(&["-a"], &from, &dst);
@@ -170,10 +171,23 @@ fn prune_empty_combines_with_filter_files_and_delete() {
         let excludes = root.join("excludes");
         fs::write(&includes, b"# include\0*/\0*.txt\0").unwrap();
         fs::write(&excludes, b"; exclude\0*\0").unwrap();
-        let output = transfer(&client, &server, way, &[
-            "-am", "--from0", "--delete-excluded", "--filter=P /protected/",
-            "--include-from", includes.to_str().unwrap(), "--exclude-from", excludes.to_str().unwrap(),
-        ], &src, &dst);
+        let output = transfer(
+            &client,
+            &server,
+            way,
+            &[
+                "-am",
+                "--from0",
+                "--delete-excluded",
+                "--filter=P /protected/",
+                "--include-from",
+                includes.to_str().unwrap(),
+                "--exclude-from",
+                excludes.to_str().unwrap(),
+            ],
+            &src,
+            &dst,
+        );
         assert!(output.status.success(), "{label}: {}", stderr(&output));
         assert!(dst.join("retained/deep/visible.txt").exists(), "{label}");
         assert!(dst.join("protected").is_dir(), "{label} pruned a protected directory");
@@ -212,7 +226,8 @@ fn delete_removes_extras_and_keeps_what_rules_protect() {
         assert_eq!(read(&dst.join("sub/in.txt")).as_deref(), Some("in"), "{label}");
 
         // --delete-excluded removes the excluded file too; P still protects.
-        let output = transfer(&client, &server, way, &["-a", "--delete-excluded", "--exclude=*.log", "--filter=P guard/"], &src, &dst);
+        let output =
+            transfer(&client, &server, way, &["-a", "--delete-excluded", "--exclude=*.log", "--filter=P guard/"], &src, &dst);
         assert!(output.status.success(), "{label}: {}", stderr(&output));
         assert!(!dst.join("note.log").exists(), "{label}: --delete-excluded");
         assert!(dst.join("guard/g.txt").exists(), "{label}");

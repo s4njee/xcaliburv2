@@ -312,7 +312,9 @@ fn git_path_matches(pattern: &[Vec<u8>], path: &[&[u8]]) -> bool {
         [] => path.is_empty(),
         [last] if last == b"**" => !path.is_empty(),
         [first, rest @ ..] if first == b"**" => (0..path.len()).any(|at| git_path_matches(rest, &path[at..])),
-        [first, rest @ ..] => path.first().is_some_and(|name| dowild(first, name) == Wild::True) && git_path_matches(rest, &path[1..]),
+        [first, rest @ ..] => {
+            path.first().is_some_and(|name| dowild(first, name) == Wild::True) && git_path_matches(rest, &path[1..])
+        }
     }
 }
 
@@ -335,12 +337,7 @@ impl FilterList {
     }
 
     pub fn needs_extended(&self) -> bool {
-        self.rules.iter().any(|r| {
-            r.merge
-                || r.cvs
-                || r.sides != 0
-                || r.modifiers.iter().any(|m| matches!(m, b'/' | b'p' | b'x'))
-        })
+        self.rules.iter().any(|r| r.merge || r.cvs || r.sides != 0 || r.modifiers.iter().any(|m| matches!(m, b'/' | b'p' | b'x')))
     }
 
     pub fn has_merges(&self) -> bool {
@@ -450,7 +447,13 @@ impl FilterList {
                     });
                 }
                 negate |= m == b'!';
-                sides |= if m == b's' { 1 } else if m == b'r' { 2 } else { 0 };
+                sides |= if m == b's' {
+                    1
+                } else if m == b'r' {
+                    2
+                } else {
+                    0
+                };
                 modifiers.push(m);
             }
         }
@@ -527,7 +530,8 @@ impl FilterList {
 
     /// filter.cpp's `add_rule` (rsync's `add_rule` classification in exclude.c).
     fn add_rule(&mut self, pat: &[u8], include: bool, negate: bool) {
-        let mut rule = self.base_rule(pat, if include { b'+' } else { b'-' }, include, negate, 0, if negate { b"!" } else { b"" });
+        let mut rule =
+            self.base_rule(pat, if include { b'+' } else { b'-' }, include, negate, 0, if negate { b"!" } else { b"" });
         let mut pat = pat;
         // Exactly one trailing slash is stripped.
         if pat.len() > 1 && pat.ends_with(b"/") {
@@ -628,7 +632,13 @@ impl FilterList {
             if !rule.modifiers.contains(&b'x') {
                 continue;
             }
-            let sides = if rule.sides != 0 { rule.sides } else if delete_excluded { 1 } else { 3 };
+            let sides = if rule.sides != 0 {
+                rule.sides
+            } else if delete_excluded {
+                1
+            } else {
+                3
+            };
             if sides & if receiver { 2 } else { 1 } == 0 {
                 continue;
             }
@@ -652,12 +662,26 @@ impl FilterList {
         self.decide_on(path, is_dir, false, false, false)
     }
 
-    fn decide_on(&self, path: &[u8], is_dir: bool, receiver: bool, delete_excluded: bool, deleting_directory: bool) -> Option<bool> {
+    fn decide_on(
+        &self,
+        path: &[u8],
+        is_dir: bool,
+        receiver: bool,
+        delete_excluded: bool,
+        deleting_directory: bool,
+    ) -> Option<bool> {
         self.decider(path, is_dir, receiver, delete_excluded, deleting_directory).map(|rule| rule.include)
     }
 
     /// The first rule that matches `path` on one side, as `FilterList::match` in filter.cpp.
-    fn decider(&self, path: &[u8], is_dir: bool, receiver: bool, delete_excluded: bool, deleting_directory: bool) -> Option<&Rule> {
+    fn decider(
+        &self,
+        path: &[u8],
+        is_dir: bool,
+        receiver: bool,
+        delete_excluded: bool,
+        deleting_directory: bool,
+    ) -> Option<&Rule> {
         if path.is_empty() {
             return None;
         }
@@ -666,7 +690,11 @@ impl FilterList {
             let perishable = r.modifiers.contains(&b'p');
             if r.cvs {
                 if !(receiver && deleting_directory && perishable) {
-                    if let Some(result) = r.merged.as_ref().and_then(|merged| merged.decider(path, is_dir, receiver, delete_excluded, deleting_directory)) {
+                    if let Some(result) = r
+                        .merged
+                        .as_ref()
+                        .and_then(|merged| merged.decider(path, is_dir, receiver, delete_excluded, deleting_directory))
+                    {
                         return Some(result);
                     }
                 }
@@ -686,7 +714,11 @@ impl FilterList {
                 continue;
             }
             if r.merge {
-                if let Some(result) = r.merged.as_ref().and_then(|merged| merged.decider(path, is_dir, receiver, delete_excluded, deleting_directory)) {
+                if let Some(result) = r
+                    .merged
+                    .as_ref()
+                    .and_then(|merged| merged.decider(path, is_dir, receiver, delete_excluded, deleting_directory))
+                {
                     // A `!` line takes back what a .gitignore said, not what other rules say.
                     if !(result.include && r.modifiers.contains(&b'g')) {
                         return Some(result);
@@ -800,7 +832,8 @@ impl FilterList {
             rule.lead_slash = pattern.contains(&b'/');
             rule.pat = pattern.to_vec();
             if rule.lead_slash {
-                rule.parts = pattern.strip_prefix(b"/").unwrap_or(pattern).split(|&byte| byte == b'/').map(<[u8]>::to_vec).collect();
+                rule.parts =
+                    pattern.strip_prefix(b"/").unwrap_or(pattern).split(|&byte| byte == b'/').map(<[u8]>::to_vec).collect();
                 rule.parts.dedup_by(|b, a| a == b"**" && b == b"**");
             }
             self.rules.push(rule);
@@ -820,11 +853,7 @@ impl FilterList {
         let from0 = self.from0;
         let mut rest = content;
         loop {
-            let end = if from0 {
-                rest.iter().position(|&b| b == 0)
-            } else {
-                rest.iter().position(|&b| b == b'\r' || b == b'\n')
-            };
+            let end = if from0 { rest.iter().position(|&b| b == 0) } else { rest.iter().position(|&b| b == b'\r' || b == b'\n') };
             let line = &rest[..end.unwrap_or(rest.len())];
             let line = &line[..line.iter().position(|&b| b == 0).unwrap_or(line.len())];
             self.load_line(line, defaults, no_prefix, true);

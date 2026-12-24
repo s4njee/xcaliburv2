@@ -42,10 +42,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "Short names",
-        &[
-            ("xs place add photos nas:/tank/photos", "give a place a name"),
-            ("xs -a pictures/ photos:", "copy there"),
-        ],
+        &[("xs place add photos nas:/tank/photos", "give a place a name"), ("xs -a pictures/ photos:", "copy there")],
     ),
     (
         "Compare",
@@ -226,7 +223,11 @@ pub fn run(args: &[OsString]) -> i32 {
             0
         }
         None => {
-            let what = if args.len() > 1 { "help takes one word".to_string() } else { format!("no option is called {}", word.unwrap_or_default()) };
+            let what = if args.len() > 1 {
+                "help takes one word".to_string()
+            } else {
+                format!("no option is called {}", word.unwrap_or_default())
+            };
             eprintln!("xs: {what} (a folder called help is ./help)\n{USAGE}");
             1
         }
@@ -251,7 +252,14 @@ mod tests {
     fn rsyncs_options_are_ones_xs_takes() {
         for name in RSYNC.iter().flat_map(|(spelled, _)| names(spelled)) {
             let value = if name.contains("size") && name != "--size-only" { "=1K" } else { "=x" };
-            let spelled = [name.clone(), format!("{name}{value}"), format!("{name}=D755"), format!("{name}=- x"), format!("{name}=/dev/null"), format!("{name}=1000")];
+            let spelled = [
+                name.clone(),
+                format!("{name}{value}"),
+                format!("{name}=D755"),
+                format!("{name}=- x"),
+                format!("{name}=/dev/null"),
+                format!("{name}=1000"),
+            ];
             let taken = |arg: &String| crate::cli::parse(vec![arg.into(), "a".into(), "b".into()]).is_ok();
             assert!(name.len() == 2 || spelled.iter().any(taken), "{name}");
         }
@@ -270,7 +278,14 @@ mod tests {
     fn the_examples_are_commands_that_parse() {
         for (command, _) in EXAMPLES.iter().flat_map(|(_, commands)| commands.iter()) {
             let mut args: Vec<OsString> = command.split(' ').skip(1).map(|word| word.replace('\'', "").into()).collect();
-            args.retain(|arg| arg != "mv" && arg != "diff" && arg != "place" && arg != "get" && arg != "--confirm" && !arg.to_string_lossy().starts_with("--explain"));
+            args.retain(|arg| {
+                arg != "mv"
+                    && arg != "diff"
+                    && arg != "place"
+                    && arg != "get"
+                    && arg != "--confirm"
+                    && !arg.to_string_lossy().starts_with("--explain")
+            });
             assert!(crate::cli::parse(args).is_ok(), "{command}");
         }
     }

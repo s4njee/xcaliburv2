@@ -53,7 +53,10 @@ fn trees(root: &Path, random: &mut Random) {
     for folder in 0..6 {
         for file in 0..20 {
             let name = format!("d{folder}/s{}/f{file}", file % 3);
-            let bytes = { let size = random.below(6000) as usize; random.bytes(size) };
+            let bytes = {
+                let size = random.below(6000) as usize;
+                random.bytes(size)
+            };
             write(&source.join(&name), &bytes);
             match random.below(4) {
                 0 => {
@@ -100,7 +103,14 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, String> {
                 let mut sum = std::hash::DefaultHasher::new();
                 sum.write(&fs::read(&path).unwrap());
                 let sum = sum.finish();
-                format!("file {:o} {}.{} {} {sum:x} as {}", meta.mode() & 0o7777, meta.mtime(), meta.mtime_nsec(), meta.len(), first.display())
+                format!(
+                    "file {:o} {}.{} {} {sum:x} as {}",
+                    meta.mode() & 0o7777,
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                    meta.len(),
+                    first.display()
+                )
             };
             found.insert(rel, what);
             if meta.is_dir() {

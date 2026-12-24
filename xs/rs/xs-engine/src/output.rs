@@ -158,7 +158,10 @@ fn name_order(left: (&[u8], bool), right: (&[u8], bool)) -> std::cmp::Ordering {
     fn parts<'a>((path, is_dir): (&'a [u8], bool)) -> impl Iterator<Item = (bool, &'a [u8])> {
         let path = if path == b"." { &b""[..] } else { path };
         let last = path.iter().filter(|&&byte| byte == b'/').count();
-        path.split(|&byte| byte == b'/').enumerate().map(move |(at, name)| (at < last || is_dir, name)).filter(|(_, name)| !name.is_empty())
+        path.split(|&byte| byte == b'/')
+            .enumerate()
+            .map(move |(at, name)| (at < last || is_dir, name))
+            .filter(|(_, name)| !name.is_empty())
     }
     let (mut left, mut right) = (parts(left), parts(right));
     loop {
@@ -170,7 +173,8 @@ fn name_order(left: (&[u8], bool), right: (&[u8], bool)) -> std::cmp::Ordering {
         };
         // Directories compare with a slash at the end, so `a.b/` comes before `a/`.
         let slash = |is_dir: bool| is_dir.then_some(&b'/');
-        let order = is_dir.cmp(&other_dir).then_with(|| name.iter().chain(slash(is_dir)).cmp(other.iter().chain(slash(other_dir))));
+        let order =
+            is_dir.cmp(&other_dir).then_with(|| name.iter().chain(slash(is_dir)).cmp(other.iter().chain(slash(other_dir))));
         if order.is_ne() {
             return order;
         }
@@ -182,14 +186,15 @@ fn name_order(left: (&[u8], bool), right: (&[u8], bool)) -> std::cmp::Ordering {
 fn rsync_order(lines: &mut Vec<Line>, deletions_last: bool) {
     let (gone, mut items): (Vec<Line>, Vec<Line>) = lines.drain(..).partition(|line| line.deletion);
     items.sort_by(|a, b| name_order((&a.path, a.is_dir), (&b.path, b.is_dir)).then_with(|| a.text.cmp(&b.text)));
-    let folders: std::collections::HashSet<Vec<u8>> = gone.iter().filter(|line| line.is_dir).map(|line| line.path.clone()).collect();
+    let folders: std::collections::HashSet<Vec<u8>> =
+        gone.iter().filter(|line| line.is_dir).map(|line| line.path.clone()).collect();
     // How much of a path names the directory that stays: up to the first part that went.
     let stays = |path: &[u8]| {
         let ends = path.iter().enumerate().filter(|(_, &byte)| byte == b'/').map(|(at, _)| at);
         let whole = path.iter().rposition(|&byte| byte == b'/').unwrap_or(0);
-        ends.into_iter().find(|&end| folders.contains(&path[..end])).map_or(whole, |end| {
-            path[..end].iter().rposition(|&byte| byte == b'/').unwrap_or(0)
-        })
+        ends.into_iter()
+            .find(|&end| folders.contains(&path[..end]))
+            .map_or(whole, |end| path[..end].iter().rposition(|&byte| byte == b'/').unwrap_or(0))
     };
     let mut gone: Vec<(usize, Line)> = gone.into_iter().map(|line| (stays(&line.path), line)).collect();
     gone.sort_by(|(from, a), (other, b)| {
@@ -355,7 +360,8 @@ impl Output {
             path.push(b'/');
         }
         let copy = std::cell::OnceCell::new();
-        let metadata = || copy.get_or_init(|| self.own_copy(event).and_then(|path| std::fs::symlink_metadata(path).ok())).as_ref();
+        let metadata =
+            || copy.get_or_init(|| self.own_copy(event).and_then(|path| std::fs::symlink_metadata(path).ok())).as_ref();
         let transferred = event.kind == file_type::REG && matches!(event.code.first(), Some(b'<' | b'>'));
         let mut result = Vec::new();
         let mut index = 0;
@@ -412,10 +418,13 @@ impl Output {
                 b't' => crate::ffi::local_time(event.time).into_bytes(),
                 b'p' => std::process::id().to_string().into_bytes(),
                 b'm' => Vec::new(),
-                b'M' => metadata().map(|m| crate::ffi::local_time(m.mtime()).replacen(' ', "-", 1).into_bytes()).unwrap_or_default(),
+                b'M' => {
+                    metadata().map(|m| crate::ffi::local_time(m.mtime()).replacen(' ', "-", 1).into_bytes()).unwrap_or_default()
+                }
                 b'B' => metadata()
                     .map(|m| {
-                        let mode = if self.pushing { crate::perms::apply(&self.chmod_rules, m.mode(), event.kind) } else { m.mode() };
+                        let mode =
+                            if self.pushing { crate::perms::apply(&self.chmod_rules, m.mode(), event.kind) } else { m.mode() };
                         permission_string(mode).into_bytes()
                     })
                     .unwrap_or_default(),
@@ -424,12 +433,16 @@ impl Output {
                 // Preserve the default whole-file checksum in the output format.
                 b'C' => {
                     let digest = xs_wire::algorithms::ChecksumSuite::LEGACY.whole_file;
-                    let sum = self.own_copy(event).filter(|_| transferred && !self.dry_run)
+                    let sum = self
+                        .own_copy(event)
+                        .filter(|_| transferred && !self.dry_run)
                         .and_then(|path| crate::scan::file_sum(&path, digest).ok());
                     sum.map_or_else(|| vec![b' '; 2 * digest.bytes()], |sum| sum_hex(sum).into_bytes())
                 }
                 // The file digest size, excluding delta block sums.
-                b'c' if self.pushing && transferred => xs_wire::algorithms::ChecksumSuite::LEGACY.whole_file.bytes().to_string().into_bytes(),
+                b'c' if self.pushing && transferred => {
+                    xs_wire::algorithms::ChecksumSuite::LEGACY.whole_file.bytes().to_string().into_bytes()
+                }
                 b'c' => b"0".to_vec(),
                 // Daemon-only (`%a %h %P %u %g`) and unknown escapes stay as written, as rsync's.
                 _ => {
@@ -554,15 +567,28 @@ pub(crate) fn escape_name(name: &[u8], raw_names: bool) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{rsync_order, Line};
     use super::{fmt_count, fmt_num, fmt_num_at, fmt_size, fmt_size_at, permission_string, sum_hex};
+    use super::{rsync_order, Line};
 
     /// As rsync 3.5.1 printed them for this tree, with each `--delete-WHEN` (P2-4).
     #[test]
     fn lines_come_in_rsyncs_order() {
         let gone = [
-            "m/n/o", "m/n/", "m/", "x2", "x1", "b.txt", "a.txt", "a/gone/v", "a/gone/", "a/y1", "a/b/old/deep/w", "a/b/old/deep/", "a/b/old/",
-            "a/b/q", "z/zz",
+            "m/n/o",
+            "m/n/",
+            "m/",
+            "x2",
+            "x1",
+            "b.txt",
+            "a.txt",
+            "a/gone/v",
+            "a/gone/",
+            "a/y1",
+            "a/b/old/deep/w",
+            "a/b/old/deep/",
+            "a/b/old/",
+            "a/b/q",
+            "z/zz",
         ];
         let items = ["./", "f", "a.b/", "a.b/x", "a/", "a/g", "a/b/", "a/b/h", "z/k"];
         for last in [false, true] {
@@ -570,7 +596,8 @@ mod tests {
                 let path = if *name == "./" { "" } else { name.trim_end_matches('/') };
                 Line { path: path.into(), is_dir: name.ends_with('/'), deletion, text: name.as_bytes().to_vec() }
             };
-            let mut lines: Vec<Line> = gone.iter().map(|name| line(name, true)).chain(items.iter().map(|name| line(name, false))).collect();
+            let mut lines: Vec<Line> =
+                gone.iter().map(|name| line(name, true)).chain(items.iter().map(|name| line(name, false))).collect();
             lines.sort_by(|a, b| a.text.cmp(&b.text));
             rsync_order(&mut lines, last);
             let got: Vec<&str> = lines.iter().map(|line| std::str::from_utf8(&line.text).unwrap()).collect();

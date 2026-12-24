@@ -86,8 +86,9 @@ fn ssh_is_told_to_use_only_post_quantum_key_exchanges() {
     let output = lab.push("ssh", OPENSSH_10, &[]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(
-        lab.log()
-            .contains("-S none -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com fake"),
+        lab.log().contains(
+            "-S none -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com fake"
+        ),
         "{}",
         lab.log()
     );
@@ -120,7 +121,11 @@ fn an_ssh_without_post_quantum_exchanges_is_refused() {
 fn personal_pq_rules_match_each_host_after_explicit_overrides() {
     let lab = Lab::new("pq-defaults");
     let config = lab.root.join("config");
-    fs::write(&config, "# personal defaults\n--jobs=2\n--require-pq-for protected transitional\n--no-require-pq-for transitional\n").unwrap();
+    fs::write(
+        &config,
+        "# personal defaults\n--jobs=2\n--require-pq-for protected transitional\n--no-require-pq-for transitional\n",
+    )
+    .unwrap();
     let push = |host: &str, flag: Option<&str>, value: Option<&str>| {
         let mut command = lab.command("ssh", "curve25519-sha256");
         command
@@ -151,11 +156,8 @@ fn personal_pq_rules_match_each_host_after_explicit_overrides() {
     }
 
     let previous_log = lab.log();
-    let install = lab.command("ssh", "curve25519-sha256")
-        .args(["--install", "protected"])
-        .env("XSYNC_CONFIG", &config)
-        .output()
-        .unwrap();
+    let install =
+        lab.command("ssh", "curve25519-sha256").args(["--install", "protected"]).env("XSYNC_CONFIG", &config).output().unwrap();
     assert!(!install.status.success());
     assert!(String::from_utf8_lossy(&install.stderr).contains("no post-quantum key exchange"));
     assert_eq!(lab.log(), previous_log, "the install opened a shell before checking its policy");
@@ -166,7 +168,8 @@ fn remote_to_remote_copies_enforce_the_policy_only_on_matching_hosts() {
     let lab = Lab::new("pq-relay");
     let config = lab.root.join("config");
     fs::write(&config, "--require-pq-for source\n").unwrap();
-    let result = lab.command("ssh", OPENSSH_10)
+    let result = lab
+        .command("ssh", OPENSSH_10)
         .arg("-a")
         .arg(format!("--rsync-path={}", xs_rs().display()))
         .arg(format!("source:{}/", lab.root.join("src").display()))
@@ -230,11 +233,7 @@ fn an_old_helper_never_starts_a_required_pq_transfer() {
     let lab = Lab::new("old-helper");
     let helper = lab.root.join("bin/xs-helper");
     let seen = lab.root.join("connected");
-    fs::write(
-        &helper,
-        format!("#!/bin/sh\ncase $1 in connect) touch '{}' ;; *) exit 2 ;; esac\n", seen.display()),
-    )
-    .unwrap();
+    fs::write(&helper, format!("#!/bin/sh\ncase $1 in connect) touch '{}' ;; *) exit 2 ;; esac\n", seen.display())).unwrap();
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
     let id = "a".repeat(64);
     let output = Command::new(xs_rs())

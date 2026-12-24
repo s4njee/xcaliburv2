@@ -10,9 +10,9 @@ use std::path::Path;
 
 use xs_wire::{Decoder, Encoder};
 
-use crate::xattr::{lgetxattr, lremovexattr, lsetxattr};
 use crate::ffi;
 use crate::protocol::{self, Options, T_BLK, T_DIR, T_LNK, T_REG};
+use crate::xattr::{lgetxattr, lremovexattr, lsetxattr};
 
 pub use xs_wire::config::NATIVE_ACL;
 pub const MAX_RECORDS: usize = 8191;
@@ -31,8 +31,6 @@ const ENODATA: i32 = 93;
 #[cfg(target_os = "macos")]
 const ENOTSUP: i32 = 45;
 const ERANGE: i32 = 34;
-
-
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AclRecord {
@@ -296,7 +294,9 @@ fn with_mode(data: &[u8], mode: u32) -> Vec<u8> {
 }
 
 fn valid(records: &AclRecords, kind: u8) -> bool {
-    if (!supported_type(kind) || !records.complete) && (records.flags != 0 || !records.access.is_empty() || !records.defaults.is_empty()) {
+    if (!supported_type(kind) || !records.complete)
+        && (records.flags != 0 || !records.access.is_empty() || !records.defaults.is_empty())
+    {
         return false;
     }
     if kind != T_DIR && !records.defaults.is_empty() {
@@ -540,10 +540,9 @@ mod tests {
         let mut e = Encoder::new();
         put_acls(&mut e, &set, true);
         let expected = [
-            1, 0, 5, 1, 7, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 2, 4, 0, 0xe0, 0xd4, 3, 0, 4, 5, 0, 0xff, 0xff, 0xff,
-            0xff, 0x0f, 0, 16, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 32, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 3,
-            1, 7, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 4, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 32, 5, 0, 0xff, 0xff,
-            0xff, 0xff, 0x0f, 0,
+            1, 0, 5, 1, 7, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 2, 4, 0, 0xe0, 0xd4, 3, 0, 4, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f,
+            0, 16, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 32, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 3, 1, 7, 0, 0xff, 0xff,
+            0xff, 0xff, 0x0f, 0, 4, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 32, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0,
         ];
         assert_eq!(e.bytes, expected);
         let mut d = Decoder::new(&e.bytes);
@@ -554,12 +553,32 @@ mod tests {
 
     #[test]
     fn a_named_id_keeps_the_numeric_identity_and_a_name_maps_on_import() {
-        let bytes = acl(&[record(1, 6, UNDEFINED, b""), record(2, 4, 60000, b""), record(4, 4, UNDEFINED, b""),
-            record(16, 4, UNDEFINED, b""), record(32, 4, UNDEFINED, b"")], &[], 1, 0);
+        let bytes = acl(
+            &[
+                record(1, 6, UNDEFINED, b""),
+                record(2, 4, 60000, b""),
+                record(4, 4, UNDEFINED, b""),
+                record(16, 4, UNDEFINED, b""),
+                record(32, 4, UNDEFINED, b""),
+            ],
+            &[],
+            1,
+            0,
+        );
         let parsed = get_acls(&mut Decoder::new(&bytes), T_REG, &numeric()).unwrap();
         assert_eq!(id_at(&parsed.access, 16), 60000);
-        let named = acl(&[record(1, 6, UNDEFINED, b""), record(2, 4, 60000, b"root"), record(4, 4, UNDEFINED, b""),
-            record(16, 4, UNDEFINED, b""), record(32, 4, UNDEFINED, b"")], &[], 1, 0);
+        let named = acl(
+            &[
+                record(1, 6, UNDEFINED, b""),
+                record(2, 4, 60000, b"root"),
+                record(4, 4, UNDEFINED, b""),
+                record(16, 4, UNDEFINED, b""),
+                record(32, 4, UNDEFINED, b""),
+            ],
+            &[],
+            1,
+            0,
+        );
         let opts = Options { acls: true, ..Options::default() };
         let parsed = get_acls(&mut Decoder::new(&named), T_REG, &opts).unwrap();
         assert_eq!(id_at(&parsed.access, 16), ffi::user_id(b"root").unwrap_or(60000));

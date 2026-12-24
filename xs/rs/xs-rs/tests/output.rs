@@ -39,7 +39,13 @@ fn make_tree(root: &Path) {
 
 fn transfer(program: &Path, remote: &Path, source: &Path, dest: &Path, pull: bool, extra: &[&str]) -> std::process::Output {
     let mut command = Command::new(program);
-    command.arg("-a").args(extra).arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", remote.display())).env("XSYNC_CONFIG", "");
+    command
+        .arg("-a")
+        .args(extra)
+        .arg("-e")
+        .arg(fakessh())
+        .arg(format!("--rsync-path={}", remote.display()))
+        .env("XSYNC_CONFIG", "");
     if pull {
         command.arg(format!("fake:{}/", source.display())).arg(format!("{}/", dest.display()));
     } else {
@@ -137,8 +143,7 @@ fn a_rust_client_formats_fields_the_way_the_cpp_does() {
     let source = root.join("source");
     let dest = root.join("dest");
     make_tree(&source);
-    let output =
-        transfer(Path::new(xs_rs()), &cpp, &source, &dest, false, &["--out-format=%i|%n|%o|%l|%-8b|%%"]);
+    let output = transfer(Path::new(xs_rs()), &cpp, &source, &dest, false, &["--out-format=%i|%n|%o|%l|%-8b|%%"]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     let stdout = text(&output.stdout);
     assert!(stdout.contains("<f+++++++++|a|send|6|6       |%"), "{stdout:?}");
@@ -371,18 +376,27 @@ fn vv_says_what_stays_and_what_a_rule_leaves_out() {
         fs::write(source.join("new"), b"new").unwrap();
         fs::write(dest.join("zz"), b"old").unwrap();
         let second = run(&[&rules[..], &["--delete"]].concat());
-        let hidden = ["[sender] hiding file k.o because of pattern *.o", "[sender] hiding directory skipped because of pattern skipped/"];
+        let hidden =
+            ["[sender] hiding file k.o because of pattern *.o", "[sender] hiding directory skipped because of pattern skipped/"];
         for line in hidden {
             // A pulled copy's sender is the server, which does not say it.
             assert_eq!(has(&second, line), way != "pull", "{way}: {second:#?}");
         }
-        let items: Vec<&str> = second.iter().map(String::as_str).filter(|line| {
-            ["a", "link", "new", "sub", "zz"].iter().any(|name| line.trim_start_matches("deleting ").starts_with(name))
-        }).collect();
+        let items: Vec<&str> = second
+            .iter()
+            .map(String::as_str)
+            .filter(|line| {
+                ["a", "link", "new", "sub", "zz"].iter().any(|name| line.trim_start_matches("deleting ").starts_with(name))
+            })
+            .collect();
         assert_eq!(items, ["deleting zz", "a is uptodate", "link is uptodate", "new", "sub/nested is uptodate"], "{way}");
 
         fs::write(dest.join("aa"), b"old").unwrap();
-        assert_eq!(run(&["-i", "--delete-delay", "--exclude=*.o", "--exclude=skipped/"]).last().unwrap(), "*deleting   aa", "{way}");
+        assert_eq!(
+            run(&["-i", "--delete-delay", "--exclude=*.o", "--exclude=skipped/"]).last().unwrap(),
+            "*deleting   aa",
+            "{way}"
+        );
         // One -v leaves out what stays.
         assert!(!run(&["-v"]).iter().any(|line| line.contains("uptodate") || line.contains("hiding")), "{way}");
         fs::remove_dir_all(root).unwrap();

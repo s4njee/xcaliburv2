@@ -56,9 +56,14 @@ fn overlapping_sources_are_merged_and_the_first_wins() {
         command.arg(format!("{prefix_dst}{}/", dest.display()));
         let output = command.output().unwrap();
         assert!(output.status.success(), "{mode}: {}", String::from_utf8_lossy(&output.stderr));
-        for (path, text) in
-            [("common.txt", "one"), ("sub/x.txt", "x"), ("sub/y.txt", "y"), ("sub/deep/clash", "first"), ("sub/deep/d2", "d2"), ("sub/other/o", "o")]
-        {
+        for (path, text) in [
+            ("common.txt", "one"),
+            ("sub/x.txt", "x"),
+            ("sub/y.txt", "y"),
+            ("sub/deep/clash", "first"),
+            ("sub/deep/d2", "d2"),
+            ("sub/other/o", "o"),
+        ] {
             assert_eq!(fs::read_to_string(dest.join(path)).unwrap(), text, "{mode}: {path}");
         }
         assert!(dest.join("kind").is_dir(), "{mode}");

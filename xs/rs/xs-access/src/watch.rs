@@ -115,7 +115,12 @@ impl Record {
 
     fn forget(&mut self, folder: &[u8]) {
         let inside = [folder, b"/"].concat();
-        let below: Vec<_> = self.folders.range(inside.clone()..).map(|(path, _)| path.clone()).take_while(|path| path.starts_with(&inside)).collect();
+        let below: Vec<_> = self
+            .folders
+            .range(inside.clone()..)
+            .map(|(path, _)| path.clone())
+            .take_while(|path| path.starts_with(&inside))
+            .collect();
         for path in below.iter().map(Vec::as_slice).chain([folder]) {
             self.folders.remove(path);
         }
@@ -143,7 +148,9 @@ impl Record {
     fn since(&self, cursor: Option<Cursor>) -> Changes {
         let now = Cursor { journal: self.journal, count: self.count };
         let everything = Changes { everything: true, folders: Vec::new(), cursor: now };
-        let Some(cursor) = cursor.filter(|cursor| cursor.journal == self.journal && cursor.count <= self.count) else { return everything };
+        let Some(cursor) = cursor.filter(|cursor| cursor.journal == self.journal && cursor.count <= self.count) else {
+            return everything;
+        };
         let mut names = 0;
         let mut folders = Vec::new();
         for (path, _) in self.folders.iter().filter(|(_, folder)| folder.changed > cursor.count) {
@@ -193,7 +200,11 @@ fn is_remote(path: &Path) -> bool {
 
 impl Watched {
     /// Watch `root`, and keep the record of it at `saved`. The first look goes on after this returns.
-    pub(crate) fn start(root: &Path, saved: PathBuf, say: impl Fn(String) + Send + 'static) -> std::result::Result<Watched, String> {
+    pub(crate) fn start(
+        root: &Path,
+        saved: PathBuf,
+        say: impl Fn(String) + Send + 'static,
+    ) -> std::result::Result<Watched, String> {
         let root = root.canonicalize().map_err(|why| why.to_string())?;
         if is_remote(&root) {
             return Err("it is on another computer, whose changes are not reported here".into());
@@ -204,13 +215,23 @@ impl Watched {
         let mut watcher = notify::RecommendedWatcher::new(sender, settings).map_err(|why| why.to_string())?;
         // Before the first look, so that nothing falls between them.
         watcher.watch(&root, RecursiveMode::Recursive).map_err(|why| match why.kind {
-            notify::ErrorKind::MaxFilesWatch => "it has more folders than Linux may watch: raise fs.inotify.max_user_watches".into(),
+            notify::ErrorKind::MaxFilesWatch => {
+                "it has more folders than Linux may watch: raise fs.inotify.max_user_watches".into()
+            }
             _ => why.to_string(),
         })?;
         let record = std::fs::read(&saved).ok().and_then(|bytes| Record::get(&bytes, &root).ok().flatten());
-        let inner = Arc::new(Inner { root, saved, record: Mutex::new(record.unwrap_or_else(Record::new)), count: watch::Sender::new(None) });
+        let inner = Arc::new(Inner {
+            root,
+            saved,
+            record: Mutex::new(record.unwrap_or_else(Record::new)),
+            count: watch::Sender::new(None),
+        });
         let for_thread = inner.clone();
-        std::thread::Builder::new().name("watch".into()).spawn(move || for_thread.run(&events, &say)).map_err(|why| why.to_string())?;
+        std::thread::Builder::new()
+            .name("watch".into())
+            .spawn(move || for_thread.run(&events, &say))
+            .map_err(|why| why.to_string())?;
         Ok(Watched { inner, _watcher: watcher })
     }
 
@@ -254,7 +275,11 @@ impl Inner {
             match first {
                 Ok(event) => self.take(event, &mut batch),
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return if unsaved.is_some() { self.save(say) },
+                Err(RecvTimeoutError::Disconnected) => {
+                    return if unsaved.is_some() {
+                        self.save(say)
+                    }
+                }
             }
             if batch.everything || !batch.folders.is_empty() {
                 let end = Instant::now() + GATHER;
@@ -301,7 +326,8 @@ impl Inner {
         let folders = if deep { [Vec::new()].into() } else { batch.folders };
         let inode = |folder: &[u8]| self.record.lock().unwrap().folders.get(folder).map(|known| known.inode);
         // One that is not known yet is found through the folder it is in, which has an event too.
-        let known = folders.into_iter().filter_map(|folder| inode(&folder).or(deep.then_some(0)).map(|inode| (folder, inode, deep)));
+        let known =
+            folders.into_iter().filter_map(|folder| inode(&folder).or(deep.then_some(0)).map(|inode| (folder, inode, deep)));
         let mut left: Vec<_> = known.collect();
         while let Some((folder, inode, deep)) = left.pop() {
             let content = match look(&self.root, &folder) {
@@ -354,7 +380,8 @@ mod tests {
     #[test]
     fn a_record_tells_what_changed_since() {
         let mut record = Record::new();
-        let below = |paths: &[(&str, u64)]| paths.iter().map(|(path, inode)| (path.as_bytes().to_vec(), *inode)).collect::<Vec<_>>();
+        let below =
+            |paths: &[(&str, u64)]| paths.iter().map(|(path, inode)| (path.as_bytes().to_vec(), *inode)).collect::<Vec<_>>();
         assert_eq!(record.note(b"", 0, (1, below(&[("a", 5), ("ab", 6)])), true, 1).len(), 2);
         record.note(b"a", 5, (2, below(&[("a/b", 7)])), true, 1);
         record.note(b"a/b", 7, (3, vec![]), true, 1);

@@ -284,10 +284,7 @@ fn sources_must_all_be_on_one_host() {
         .env("XSYNC_FALLBACK", "0");
     let output = command.output().unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr),
-        "xs: the sources of a copy between two hosts must all be on one host\n"
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "xs: the sources of a copy between two hosts must all be on one host\n");
 }
 
 #[test]

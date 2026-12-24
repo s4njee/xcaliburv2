@@ -79,8 +79,7 @@ pub fn read_checked<R: io::Read>(input: &mut R, negotiated: bool, features: u64)
         let kept = if kind == frame_type::DATA { crate::buffers::take_filled(len) } else { None };
         kept.map_or_else(|| xs_wire::frame::allocate_payload(len), Ok)
     };
-    Ok(read_checked_with(input, negotiated, features, allocate)?
-        .map(|(kind, payload)| xs_wire::Frame::new(kind, payload)))
+    Ok(read_checked_with(input, negotiated, features, allocate)?.map(|(kind, payload)| xs_wire::Frame::new(kind, payload)))
 }
 
 pub(crate) fn read_checked_with<R: io::Read, P: AsRef<[u8]> + AsMut<[u8]>>(
@@ -91,14 +90,25 @@ pub(crate) fn read_checked_with<R: io::Read, P: AsRef<[u8]> + AsMut<[u8]>>(
 ) -> io::Result<Option<(u8, P)>> {
     loop {
         let mut kind = 0;
-        let Some((kind, payload)) = xs_wire::frame::read_frame_with_payload(input, |frame_kind| {
-            kind = frame_kind;
-            frame_limit(kind, features)
-        }, &mut allocate).map_err(|error| {
+        let Some((kind, payload)) = xs_wire::frame::read_frame_with_payload(
+            input,
+            |frame_kind| {
+                kind = frame_kind;
+                frame_limit(kind, features)
+            },
+            &mut allocate,
+        )
+        .map_err(|error| {
             let text = match (kind, &error) {
-                (frame_type::KEEPALIVE, xs_wire::FrameError::Oversized(_)) => "protocol error: invalid or unnegotiated keep-alive".into(),
-                (frame_type::PROGRESS, xs_wire::FrameError::Oversized(_)) => "protocol error: oversized or unnegotiated progress acknowledgment".into(),
-                (frame_type::XATTR_START..=frame_type::XATTR_END, xs_wire::FrameError::Oversized(_)) => "protocol error: oversized xattr value frame".into(),
+                (frame_type::KEEPALIVE, xs_wire::FrameError::Oversized(_)) => {
+                    "protocol error: invalid or unnegotiated keep-alive".into()
+                }
+                (frame_type::PROGRESS, xs_wire::FrameError::Oversized(_)) => {
+                    "protocol error: oversized or unnegotiated progress acknowledgment".into()
+                }
+                (frame_type::XATTR_START..=frame_type::XATTR_END, xs_wire::FrameError::Oversized(_)) => {
+                    "protocol error: oversized xattr value frame".into()
+                }
                 _ => error.to_string(),
             };
             // A connection that went away is not bad data: callers tell the two apart.
@@ -942,7 +952,11 @@ impl Options {
 
     /// The least worth keeping of such a file.
     pub(crate) fn least_kept(&self) -> i64 {
-        if self.partial { 1 } else { KEEP_LARGE_START }
+        if self.partial {
+            1
+        } else {
+            KEEP_LARGE_START
+        }
     }
 
     /// Where interrupted files wait: `--partial-dir`, or the default's.
@@ -1173,8 +1187,8 @@ mod tests {
         assert_eq!(
             e.bytes,
             [
-                1, b'a', 1, 0xa4, 0x03, 0x02, 0x05, 0xe8, 0x07, 0x64, 3, 0x81, 0x10, 0x2a, 0x02, 0x09, 0x07, 4, b'/',
-                b's', b'/', b'a'
+                1, b'a', 1, 0xa4, 0x03, 0x02, 0x05, 0xe8, 0x07, 0x64, 3, 0x81, 0x10, 0x2a, 0x02, 0x09, 0x07, 4, b'/', b's', b'/',
+                b'a'
             ]
         );
         let mut d = Decoder::new(&e.bytes);

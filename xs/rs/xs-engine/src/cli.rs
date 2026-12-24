@@ -297,8 +297,7 @@ impl Cli {
                     }
                 }
             }
-            "protect-args" | "secluded-args" | "blocking-io" | "motd"
-            => {}
+            "protect-args" | "secluded-args" | "blocking-io" | "motd" => {}
             "clone" => self.options.no_clone = !on,
             "atomic" => self.options.direct_new = !on,
             _ => {}
@@ -525,23 +524,144 @@ pub fn as_rsync() -> bool {
 
 /// rsync's long options, for suggestions: each is offered only if the parser takes it.
 const RSYNC_LONG: &[&str] = &[
-    "verbose", "info", "debug", "stderr", "quiet", "no-motd", "checksum", "archive", "recursive", "relative",
-    "no-implied-dirs", "backup", "backup-dir", "suffix", "update", "inplace", "append", "append-verify", "dirs",
-    "old-dirs", "mkpath", "links", "copy-links", "copy-unsafe-links", "safe-links", "munge-links", "copy-dirlinks",
-    "keep-dirlinks", "hard-links", "perms", "executability", "chmod", "acls", "xattrs", "owner", "group", "devices",
-    "copy-devices", "write-devices", "specials", "times", "atimes", "open-noatime", "crtimes", "omit-dir-times",
-    "omit-link-times", "super", "fake-super", "sparse", "preallocate", "dry-run", "whole-file", "checksum-choice",
-    "one-file-system", "block-size", "rsh", "rsync-path", "existing", "ignore-existing", "remove-source-files", "del",
-    "delete", "delete-before", "delete-during", "delete-delay", "delete-after", "delete-excluded",
-    "ignore-missing-args", "delete-missing-args", "ignore-errors", "force", "max-delete", "max-size", "min-size",
-    "max-alloc", "partial", "partial-dir", "delay-updates", "prune-empty-dirs", "numeric-ids", "usermap", "groupmap",
-    "chown", "timeout", "contimeout", "ignore-times", "size-only", "modify-window", "temp-dir", "fuzzy",
-    "compare-dest", "copy-dest", "link-dest", "compress", "compress-choice", "compress-level", "skip-compress",
-    "cvs-exclude", "filter", "exclude", "exclude-from", "include", "include-from", "files-from", "from0",
-    "secluded-args", "protect-args", "copy-as", "address", "port", "sockopts", "blocking-io", "outbuf", "stats",
-    "8-bit-output", "human-readable", "progress", "itemize-changes", "remote-option", "out-format", "log-file",
-    "log-file-format", "password-file", "list-only", "bwlimit", "stop-after", "stop-at", "fsync", "write-batch",
-    "only-write-batch", "read-batch", "protocol", "iconv", "checksum-seed", "ipv4", "ipv6", "version", "help",
+    "verbose",
+    "info",
+    "debug",
+    "stderr",
+    "quiet",
+    "no-motd",
+    "checksum",
+    "archive",
+    "recursive",
+    "relative",
+    "no-implied-dirs",
+    "backup",
+    "backup-dir",
+    "suffix",
+    "update",
+    "inplace",
+    "append",
+    "append-verify",
+    "dirs",
+    "old-dirs",
+    "mkpath",
+    "links",
+    "copy-links",
+    "copy-unsafe-links",
+    "safe-links",
+    "munge-links",
+    "copy-dirlinks",
+    "keep-dirlinks",
+    "hard-links",
+    "perms",
+    "executability",
+    "chmod",
+    "acls",
+    "xattrs",
+    "owner",
+    "group",
+    "devices",
+    "copy-devices",
+    "write-devices",
+    "specials",
+    "times",
+    "atimes",
+    "open-noatime",
+    "crtimes",
+    "omit-dir-times",
+    "omit-link-times",
+    "super",
+    "fake-super",
+    "sparse",
+    "preallocate",
+    "dry-run",
+    "whole-file",
+    "checksum-choice",
+    "one-file-system",
+    "block-size",
+    "rsh",
+    "rsync-path",
+    "existing",
+    "ignore-existing",
+    "remove-source-files",
+    "del",
+    "delete",
+    "delete-before",
+    "delete-during",
+    "delete-delay",
+    "delete-after",
+    "delete-excluded",
+    "ignore-missing-args",
+    "delete-missing-args",
+    "ignore-errors",
+    "force",
+    "max-delete",
+    "max-size",
+    "min-size",
+    "max-alloc",
+    "partial",
+    "partial-dir",
+    "delay-updates",
+    "prune-empty-dirs",
+    "numeric-ids",
+    "usermap",
+    "groupmap",
+    "chown",
+    "timeout",
+    "contimeout",
+    "ignore-times",
+    "size-only",
+    "modify-window",
+    "temp-dir",
+    "fuzzy",
+    "compare-dest",
+    "copy-dest",
+    "link-dest",
+    "compress",
+    "compress-choice",
+    "compress-level",
+    "skip-compress",
+    "cvs-exclude",
+    "filter",
+    "exclude",
+    "exclude-from",
+    "include",
+    "include-from",
+    "files-from",
+    "from0",
+    "secluded-args",
+    "protect-args",
+    "copy-as",
+    "address",
+    "port",
+    "sockopts",
+    "blocking-io",
+    "outbuf",
+    "stats",
+    "8-bit-output",
+    "human-readable",
+    "progress",
+    "itemize-changes",
+    "remote-option",
+    "out-format",
+    "log-file",
+    "log-file-format",
+    "password-file",
+    "list-only",
+    "bwlimit",
+    "stop-after",
+    "stop-at",
+    "fsync",
+    "write-batch",
+    "only-write-batch",
+    "read-batch",
+    "protocol",
+    "iconv",
+    "checksum-seed",
+    "ipv4",
+    "ipv6",
+    "version",
+    "help",
 ];
 
 /// The edit distance between two names, a swap of neighbours counting as one edit.
@@ -625,7 +745,8 @@ fn parse_share(value: &str) -> Result<u32, String> {
     if whole.is_empty() || whole.len() > 3 || fraction.len() > 2 || !digits(whole) || !digits(fraction) {
         return Err(bad());
     }
-    let hundredths = whole.parse::<u32>().map_err(|_| bad())? * 100 + format!("{fraction:0<2}").parse::<u32>().map_err(|_| bad())?;
+    let hundredths =
+        whole.parse::<u32>().map_err(|_| bad())? * 100 + format!("{fraction:0<2}").parse::<u32>().map_err(|_| bad())?;
     if hundredths > 10_000 {
         return Err(bad());
     }
@@ -725,7 +846,10 @@ pub const MIRROR_PRESET: [&str; 6] = ["-a", "-H", "-A", "-X", "--delete", "--max
 /// `mirror` as the first argument (after `--watch-child` or `--reconnect-child`, which come first) is the
 /// command: its preset takes its place.
 fn expand_mirror(mut args: Vec<OsString>) -> (Vec<OsString>, bool) {
-    let at = args.iter().position(|arg| !arg.as_bytes().starts_with(b"--watch-child") && arg != "--reconnect-child").unwrap_or(args.len());
+    let at = args
+        .iter()
+        .position(|arg| !arg.as_bytes().starts_with(b"--watch-child") && arg != "--reconnect-child")
+        .unwrap_or(args.len());
     if args.get(at).is_none_or(|arg| arg != "mirror") {
         return (args, false);
     }
@@ -792,8 +916,14 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 let name = inline.unwrap_or_else(|| "copy".into());
                 let plain = |byte: &u8| byte.is_ascii_alphanumeric() || b"_.:-".contains(byte);
                 // `xs-` is what --journal calls its own, which it also removes.
-                if name.is_empty() || !name.as_bytes().iter().all(plain) || name.as_bytes().starts_with(b"-") || name.as_bytes().starts_with(b"xs-") {
-                    return Err("--snapshot-dest=NAME needs a name of letters, digits and _.:- that does not start with - or xs-".into());
+                if name.is_empty()
+                    || !name.as_bytes().iter().all(plain)
+                    || name.as_bytes().starts_with(b"-")
+                    || name.as_bytes().starts_with(b"xs-")
+                {
+                    return Err(
+                        "--snapshot-dest=NAME needs a name of letters, digits and _.:- that does not start with - or xs-".into(),
+                    );
                 }
                 cli.snapshot_dest = Some(name);
                 continue;
@@ -836,7 +966,11 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 };
                 let user = name == "usermap";
                 let ownership = &mut cli.options.ownership;
-                let (map, set) = if user { (&mut ownership.user_map, ownership.user_set) } else { (&mut ownership.group_map, ownership.group_set) };
+                let (map, set) = if user {
+                    (&mut ownership.user_map, ownership.user_set)
+                } else {
+                    (&mut ownership.group_map, ownership.group_set)
+                };
                 if set || !map.is_empty() || value.is_empty() || value.as_bytes().contains(&0) {
                     return Err(format!("Invalid or repeated --{name} ({})", text(&value)));
                 }
@@ -879,7 +1013,8 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     let number = value.to_str().and_then(|value| value.parse::<u32>().ok());
                     let most = if name == "port" { 65535 } else { i32::MAX as u32 };
                     let number = number.filter(|&number| number > 0 && number <= most);
-                    let number = number.ok_or_else(|| format!("--{name} needs a number from 1 to {most}: {}", value.to_string_lossy()))?;
+                    let number =
+                        number.ok_or_else(|| format!("--{name} needs a number from 1 to {most}: {}", value.to_string_lossy()))?;
                     *(if name == "port" { &mut cli.ssh_port } else { &mut cli.ssh_wait }) = Some(number);
                     continue;
                 }
@@ -1102,8 +1237,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         use std::io::Read;
                         let content = if value == "-" {
                             let mut input = Vec::new();
-                            std::io::stdin().lock().read_to_end(&mut input)
-                                .map_err(|error| format!("--{name}: {error}"))?;
+                            std::io::stdin().lock().read_to_end(&mut input).map_err(|error| format!("--{name}: {error}"))?;
                             cli.options.filters.read_patterns(&input, name == "include-from", cli.options.from0)?;
                             cli.filter_stdin.get_or_insert(input);
                             continue;
@@ -1171,14 +1305,20 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     Some(value) => value,
                     None => iter.next().ok_or_else(|| "--lanes needs a value".to_string())?,
                 };
-                let count = text(&value).parse::<usize>().ok().filter(|&count| count <= 16)
+                let count = text(&value)
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&count| count <= 16)
                     .ok_or_else(|| "--lanes needs a number from 0 to 16".to_string())?;
                 cli.xsh_lanes = Some(count);
                 continue;
             }
             if name == "reconnect" {
                 let attempts = match inline {
-                    Some(value) => text(&value).parse().ok().filter(|count| (1..=1000).contains(count))
+                    Some(value) => text(&value)
+                        .parse()
+                        .ok()
+                        .filter(|count| (1..=1000).contains(count))
                         .ok_or_else(|| "--reconnect needs a number from 1 to 1000".to_string())?,
                     None => crate::reconnect::ATTEMPTS,
                 };
@@ -1216,7 +1356,9 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     "skip" => crate::select::skip(&mut cli.options.filters, value)?,
                     "only" => cli.only.extend(crate::select::only(value)?),
                     _ => {
-                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_secs() as i64);
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |now| now.as_secs() as i64);
                         let moment = crate::select::moment(name, value, now)?;
                         let (from, before) = cli.options.age.get_or_insert((i64::MIN, i64::MAX));
                         *(if name == "newer-than" { from } else { before }) = moment;
@@ -1810,10 +1952,10 @@ pub fn parse_remote(arg: &OsStr) -> RemoteSpec {
         return RemoteSpec { remote: true, host: Vec::new(), path: Vec::new(), iroh: false, xsh: false };
     }
     // An IPv6 host must be bracketed in host:path syntax. OpenSSH takes the host without brackets.
-    let host_start = bytes.iter().position(|&b| matches!(b, b'@' | b'[' | b':' | b'/'))
-        .filter(|&i| bytes[i] == b'@').map_or(0, |i| i + 1);
-    if let Some(end) = bytes[host_start..].strip_prefix(b"[")
-        .and_then(|address| address.windows(2).position(|part| part == b"]:"))
+    let host_start =
+        bytes.iter().position(|&b| matches!(b, b'@' | b'[' | b':' | b'/')).filter(|&i| bytes[i] == b'@').map_or(0, |i| i + 1);
+    if let Some(end) =
+        bytes[host_start..].strip_prefix(b"[").and_then(|address| address.windows(2).position(|part| part == b"]:"))
     {
         let end = host_start + 1 + end;
         let address = &bytes[host_start + 1..end];
@@ -1830,7 +1972,13 @@ pub fn parse_remote(arg: &OsStr) -> RemoteSpec {
         }
         if ch == b':' {
             if i + 1 < bytes.len() && bytes[i + 1] == b':' {
-                return RemoteSpec { remote: true, host: bytes[..i].to_vec(), path: bytes[i + 2..].to_vec(), iroh: false, xsh: false };
+                return RemoteSpec {
+                    remote: true,
+                    host: bytes[..i].to_vec(),
+                    path: bytes[i + 2..].to_vec(),
+                    iroh: false,
+                    xsh: false,
+                };
             }
             match &bytes[..i] {
                 b"iroh" => return parse_key_address(&bytes[i + 1..], false),
@@ -2040,7 +2188,9 @@ mod tests {
         assert!(!cli.options.announce_created);
         let cli = parse(args(&["--log-file=l", "--log-file-format=", "src", "dst"])).unwrap();
         assert_eq!(cli.options.log_format, None);
-        for (option, announced) in [("-i", true), ("-v", true), ("--out-format=%-10i %n", true), ("--out-format=%n 100%%i", false)] {
+        for (option, announced) in
+            [("-i", true), ("-v", true), ("--out-format=%-10i %n", true), ("--out-format=%n 100%%i", false)]
+        {
             assert_eq!(parse(args(&[option, "src", "dst"])).unwrap().options.announce_created, announced, "{option}");
         }
     }
@@ -2174,9 +2324,18 @@ mod tests {
         for option in ["-v", "-q", "--delete", "--backup", "-Tscratch", "-z", "--no-clone"] {
             assert!(keeps(option), "{option}");
         }
-        for option in
-            ["--partial", "--no-partial", "-P", "--partial-dir=.p", "--inplace", "--append", "--delay-updates", "--no-atomic", "-W", "-n"]
-        {
+        for option in [
+            "--partial",
+            "--no-partial",
+            "-P",
+            "--partial-dir=.p",
+            "--inplace",
+            "--append",
+            "--delay-updates",
+            "--no-atomic",
+            "-W",
+            "-n",
+        ] {
             assert!(!keeps(option), "{option}");
         }
     }

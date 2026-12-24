@@ -61,6 +61,9 @@ mod tests {
         assert_eq!(crypto_provider().cipher_suites, hybrid_only_provider().cipher_suites);
         let default_order: Vec<_> = default.cipher_suites.iter().map(|suite| suite.suite()).collect();
         let local_order: Vec<_> = crypto_provider().cipher_suites.iter().map(|suite| suite.suite()).collect();
-        eprintln!("hardware AES: {}; upstream TLS order: {default_order:?}; helper order: {local_order:?}", xs_wire::hardware::has_aes());
+        eprintln!(
+            "hardware AES: {}; upstream TLS order: {default_order:?}; helper order: {local_order:?}",
+            xs_wire::hardware::has_aes()
+        );
     }
 }
