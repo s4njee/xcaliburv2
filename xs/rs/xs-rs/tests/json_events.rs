@@ -255,7 +255,8 @@ fn a_failed_deletion_is_named_by_the_receiving_side() {
         fs::write(lab.path("src/a"), b"a").unwrap();
         fs::create_dir(lab.path("dst/gone")).unwrap();
         fs::write(lab.path("dst/gone/f"), b"f").unwrap();
-        fs::set_permissions(lab.path("dst/gone"), fs::Permissions::from_mode(0o555)).unwrap();
+        // It may be listed and not entered; one that is only read-only would be opened up.
+        fs::set_permissions(lab.path("dst/gone"), fs::Permissions::from_mode(0o600)).unwrap();
         let (code, lines) = lab.run(push, &["--delete"]);
         assert_eq!(code, 23, "{lines:#?}");
         let gone = event_for(&lines, "error", "gone/f");

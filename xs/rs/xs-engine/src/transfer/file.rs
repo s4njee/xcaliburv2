@@ -565,9 +565,24 @@ impl DestDir {
 
     pub(super) fn open_inplace(&self, name: &[u8], path: &Path, before: &Stat, read: bool) -> io::Result<File> {
         let result = (|| {
-            let file = match self.fd.as_ref() {
-                Some(fd) => ffi::open_output_at(fd, name, read)?,
-                None => OpenOptions::new().read(read).write(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?,
+            let open = || match self.fd.as_ref() {
+                Some(fd) => ffi::open_output_at(fd, name, read),
+                None => OpenOptions::new().read(read).write(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path),
+            };
+            let file = match open() {
+                // As rsync, a read-only file of this user's is opened up to be written; it ends
+                // with the mode this transfer gives it.
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    let now = fs::symlink_metadata(path)?;
+                    let same = now.is_file() && (now.dev(), now.ino()) == (before.dev(), before.ino());
+                    if !same || now.mode() & 0o600 == 0o600 {
+                        return Err(error);
+                    }
+                    let mode = now.mode() & 0o7777 | 0o600;
+                    fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|_| error)?;
+                    open()?
+                }
+                result => result?,
             };
             let metadata = file.metadata()?;
             if !metadata.is_file() || (metadata.dev(), metadata.ino()) != (before.dev(), before.ino()) {
@@ -740,12 +755,14 @@ pub(super) fn backup(opts: &Options, path: &Path, copy: bool) -> io::Result<bool
         }
     }
     let copied = |kept: &Path| -> io::Result<()> {
+        // An earlier backup may be read-only.
+        let _ = fs::remove_file(kept);
         if metadata.is_symlink() {
-            let _ = fs::remove_file(kept);
             std::os::unix::fs::symlink(fs::read_link(path)?, kept)
         } else {
             fs::copy(path, kept)?;
-            File::options().write(true).open(kept)?.set_modified(metadata.modified()?)
+            // The copy is read-only if the file is.
+            File::open(kept)?.set_modified(metadata.modified()?)
         }
     };
     if copy {

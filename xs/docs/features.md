@@ -104,7 +104,7 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Delete extraneous files | `--delete` | Available | Skipped after a source I/O error unless `--ignore-errors` |
 | Delete timings | `--delete-before`, `--delete-during`, `--delete-delay`, `--delete-after` | Partial | All accepted. xs deletes at the end, once every file is in place, and lists the deletions where rsync does |
 | Delete excluded files | `--delete-excluded` | Available | |
-| Cap deletions | `--max-delete=N` | Available | |
+| Cap deletions | `--max-delete=N` | Available | Also counts what `--force` or `--delete` removes from a folder that a file replaces, as rsync does |
 | Deletion guard by share of the destination | `--max-delete=N%` | Available | Deletes nothing, exit 25, when more than N% of the destination would go; names an empty source as the likely cause. Not with `--journal`, `--watch` or `--files-from` (UX-U6) |
 | Mirror a directory | `xs mirror SRC/ DST/` | Available | `-aHAX --delete --max-delete=50%`; refuses, before writing, a non-empty destination with nothing the source has at its top level (exit 25); never falls back to rsync (UX-U5) |
 | Replace a non-empty directory | `--force` | Available | Without it, a non-empty directory that a file would replace is kept |

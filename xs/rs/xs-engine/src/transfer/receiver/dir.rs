@@ -493,15 +493,19 @@ pub(super) fn apply_final(opts: &Options, final_dir: &FinalDir) {
 /// are none.
 fn make_way(r: &Receiving, target: &Path, existing: &Stat, what: &str, rel: &[u8]) -> io::Result<bool> {
     if existing.is_dir() && (r.opts.force || r.opts.del) {
-        if super::delete::remove_tree(r, target, true, rel, false, false) {
+        if super::delete::clear_folder(r, target, rel) {
             return Ok(true);
         }
         r.file_failed(target, None, &format!("could not make way for new {what}: {}", String::from_utf8_lossy(rel)));
         return Ok(false);
     }
     if existing.is_dir() {
-        // A dry run predicts success, as C++ does.
-        if r.opts.dry_run || super::delete::remove_folder(r.opts, target, Some(had(existing))).is_ok() {
+        let gone = if r.opts.dry_run {
+            fs::read_dir(target).is_ok_and(|mut entries| entries.next().is_none())
+        } else {
+            super::delete::remove_folder(r.opts, target, Some(had(existing))).is_ok()
+        };
+        if gone {
             return Ok(true);
         }
         r.file_failed(target, None, &format!("could not make way for new {what}: {}", String::from_utf8_lossy(rel)));
@@ -1084,6 +1088,8 @@ fn use_alt(opts: &Options, alt: &Path, target: &Path, existing: Option<&Stat>, e
         return Some(false);
     }
     match opts.alt_dest {
+        // rsync keeps a link that another takes the place of, and not a file.
+        1 if opts.backup && existing.is_some_and(Stat::is_symlink) && remove_or_keep(opts, target).is_err() => None,
         1 => crate::transfer::hardlink::publish_hardlink(alt, target, opts).ok().map(|()| true),
         2 => Some(existing.filter(|m| !m.is_dir()).is_some_and(|_| remove_or_keep(opts, target).is_ok())),
         _ => {

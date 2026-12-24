@@ -39,6 +39,7 @@ import concurrent.futures
 import hashlib
 import os
 import random
+import re
 import shlex
 import shutil
 import signal
@@ -976,7 +977,7 @@ CASES = []
 
 
 def case(name, build, *steps, rc=0, unchanged=None, verify=None, skip=(), ignore=(),
-         serial=False, ref_args=()):
+         serial=False, ref_args=(), since=(0,)):
     """Register a case.
 
     steps      one or more argument lists (a str is split with shlex) that are
@@ -998,6 +999,7 @@ def case(name, build, *steps, rc=0, unchanged=None, verify=None, skip=(), ignore
                before starting the other side.  Used by the large-file cases
                to halve their peak disk usage; all other cases run the two
                sides concurrently.
+    since      the first reference version, such as (3, 5), that does this.
     """
     assert all(c.name != name for c in CASES), "duplicate case name " + name
     assert not set(skip) - set(ALL_ATTRS), skip
@@ -1006,6 +1008,7 @@ def case(name, build, *steps, rc=0, unchanged=None, verify=None, skip=(), ignore
     assert len(rcs) == len(parsed), name
     c = Case(name, build, parsed, rcs, unchanged, verify, skip, ignore, serial)
     c.ref_args = list(ref_args)
+    c.since = since
     CASES.append(c)
 
 
@@ -1670,6 +1673,43 @@ case("backup_dir_absolute", backups, "-a --backup-dir={ROOT}/bak src/ dst/", ver
 case("backup_empty_suffix", backups, "-a -b --suffix= src/ dst/", rc=1)
 case("backup_suffix_slash", backups, "-a -b --suffix=a/b src/ dst/", rc=1)
 
+
+# What must go but may not, and what must be written but is read-only.
+def read_only(t):
+    t.f("src/f", b"new contents\n", mode=0o444, mtime=T1)
+    t.f("dst/f", b"old\n", mode=0o444, mtime=T2)
+    t.f("src/d/in", b"in\n", mtime=T1)
+    t.d("src/d", mode=0o555, mtime=T1)
+    t.f("dst/gone/x", b"x\n", mtime=T2)
+    t.d("dst/gone", mode=0o555, mtime=T2)
+
+
+for flags in ("-ai --inplace --delete", "-ai --inplace -b", "-ai --delete", "-ai --delete --backup-dir=../old", "-ri --delete"):
+    case("read_only" + re.sub(r"\W+", "_", flags), read_only, flags + " src/ dst/", since=(3, 5) if "--inplace" in flags else (0,))
+
+
+def in_the_way(t):
+    t.f("src/d", b"a file\n", mtime=T1)
+    t.f("dst/d/a", b"a\n", mtime=T2)
+    t.f("dst/d/s/b", b"b\n", mtime=T2)
+    t.f("dst/z", b"z\n", mtime=T2)
+
+
+for how, limit, rc in (("--force", 0, 23), ("--force", 1, 23), ("--force", 3, 0), ("--delete-before", 0, 23), ("--delete-after", 9, 0)):
+    case("in_the_way%s_%d" % (how.replace("-", "_"), limit), in_the_way, "-ai %s --max-delete=%d src/ dst/" % (how, limit), rc=rc)
+case("in_the_way_dry_run", in_the_way, "-ain src/ dst/", rc=23, unchanged=0)
+
+
+def link_replaced(t):
+    t.f("src/same", b"same\n", mtime=T1)
+    for root in ("src", "prev"):
+        t.ln(root + "/link", "same", mtime=T1)
+    t.ln("dst/link", "elsewhere", mtime=T2)
+
+
+case("backup_link_dest_symlink", link_replaced, "-ab --link-dest=../prev src/ dst/", verify=present("dst/link~"))
+
+
 case("symlink_modes", symlink_modes, "-a src/ dst/")
 case("symlink_modes_no_perms", symlink_modes, "-rlt src/ dst/")
 case("copy_links", B(symlinks_safe, emptydst), "-aL src/ dst/",
@@ -2202,6 +2242,13 @@ def main():
     cfg.ssh = without_spaces(FAKESSH, cfg.tmp, "ssh")
     cfg.rsync = without_spaces(cfg.rsync, cfg.tmp, "rsync")
     cfg.xsync = without_spaces(cfg.xsync, cfg.tmp, "xsync")
+
+    version = re.search(r"version (\d+)\.(\d+)(?:\.(\d+))?", subprocess.run([cfg.rsync, "--version"], stdout=subprocess.PIPE, text=True).stdout)
+    version = tuple(int(part or 0) for part in version.groups()) if version else (99,)
+    newer = [c.name for c in selected if c.since > version]
+    if newer:
+        print("left out, for a newer reference rsync: " + " ".join(newer))
+        selected = [c for c in selected if c.since <= version]
 
     print("reference: %s\nunder test: %s\nscratch:   %s" % (cfg.rsync, cfg.xsync, cfg.tmp))
     cfg.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)

@@ -1293,10 +1293,11 @@ fn receive<R: Read, W: Write + Send + 'static>(
     } else if write_failed {
         // rsync's RERR_FILEIO.
         11
+    } else if partial_failure {
+        // Before the limit, as rsync's.
+        23
     } else if r.delete_limited.load(Ordering::Relaxed) {
         delete::DELETE_LIMIT
-    } else if partial_failure {
-        23
     } else {
         0
     };
