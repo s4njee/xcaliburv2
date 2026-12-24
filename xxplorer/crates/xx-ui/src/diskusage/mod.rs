@@ -493,7 +493,7 @@ impl DiskUsageView {
             .root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "/".into());
+            .unwrap_or_else(|| xx_core::paths::root_name(&self.root));
         format!("Disk usage — {name}")
     }
 

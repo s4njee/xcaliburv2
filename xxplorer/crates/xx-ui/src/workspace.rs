@@ -380,7 +380,7 @@ impl Workspace {
                 .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy())
                 .into_owned();
             let detail = match path.strip_prefix(&home) {
-                Ok(rest) => format!("~/{}", rest.to_string_lossy()),
+                Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.to_string_lossy()),
                 Err(_) => path.to_string_lossy().into_owned(),
             };
             Item {

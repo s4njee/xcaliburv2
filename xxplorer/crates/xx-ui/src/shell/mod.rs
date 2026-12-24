@@ -4910,7 +4910,10 @@ impl Shell {
     }
 
     fn go_home_folder(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.navigate(xx_desktop::xdg::home().join(name), cx);
+        self.navigate(
+            xx_desktop::places::own_folder(&xx_desktop::xdg::home(), name),
+            cx,
+        );
     }
 
     /// Dragging `bar` moves the window, and double-clicking it does what a title bar does.
@@ -5020,7 +5023,8 @@ impl Shell {
         } else if self.location.starts_with(&home) {
             (home.clone(), "Home".to_string(), Some("home"))
         } else {
-            (PathBuf::from("/"), "/".to_string(), None)
+            let root = xx_core::paths::root_of(&self.location);
+            (root, xx_core::paths::root_name(&self.location), None)
         };
         let mut crumbs = vec![(base.clone(), base_label, base_icon)];
         if let Ok(rest) = self.location.strip_prefix(&base) {
@@ -5808,7 +5812,11 @@ impl Shell {
                 let skip = root.components().count();
                 (root, label, skip)
             }
-            None => (PathBuf::from("/"), "/".to_owned(), 1),
+            None => {
+                let root = xx_core::paths::root_of(&self.location);
+                let skip = root.components().count();
+                (root, xx_core::paths::root_name(&self.location), skip)
+            }
         };
         // Every segment, the root first: where it goes and what it says.
         let mut segments = vec![(acc.clone(), first)];
@@ -6167,7 +6175,7 @@ fn history_labels(paths: &[PathBuf], home: &Path) -> Vec<String> {
                 Some(parent) if shared => {
                     let parent = match parent.strip_prefix(home) {
                         Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-                        Ok(rest) => format!("~/{}", rest.display()),
+                        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
                         Err(_) => parent.display().to_string(),
                     };
                     format!("{label} — {parent}")
@@ -6489,7 +6497,7 @@ fn folder_label(p: &Path) -> String {
     }
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "/".into())
+        .unwrap_or_else(|| xx_core::paths::root_name(p))
 }
 
 fn sort_id(k: SortKey) -> String {
@@ -6526,7 +6534,10 @@ pub fn expand_user_path(typed: &str, base: &Path) -> PathBuf {
     let home = xx_desktop::xdg::home();
     let p = if typed == "~" {
         home
-    } else if let Some(rest) = typed.strip_prefix("~/") {
+    } else if let Some(rest) = typed
+        .strip_prefix('~')
+        .and_then(|rest| rest.strip_prefix(std::path::is_separator))
+    {
         home.join(rest)
     } else if typed.is_empty() {
         base.to_path_buf()
@@ -6546,6 +6557,11 @@ fn normalize(p: &Path) -> PathBuf {
                 out.pop();
             }
             Component::CurDir => {}
+            // `C:` alone means the drive, not the folder some terminal was last in there.
+            Component::Prefix(prefix) => {
+                out.push(prefix.as_os_str());
+                out.push(std::path::MAIN_SEPARATOR_STR);
+            }
             other => out.push(other.as_os_str()),
         }
     }
@@ -6556,13 +6572,11 @@ fn normalize(p: &Path) -> PathBuf {
     }
 }
 
-/// Tab completion: extend the last path segment to the longest common prefix of matching
-/// sub-folders; a unique match gets a trailing `/`.
 /// Tab completion in the location field: the folders under the typed parent that start with
-/// the typed name, completed as far as they agree. Hidden folders only once the name starts
+/// the typed name, completed as far as they agree; a unique match gets a trailing separator. Hidden folders only once the name starts
 /// with ".", whether or not the view shows hidden files, as in Dolphin (B21).
 pub fn complete_path(typed: &str, base: &Path) -> Option<String> {
-    let (dir_part, prefix) = match typed.rfind('/') {
+    let (dir_part, prefix) = match typed.rfind(std::path::is_separator) {
         Some(i) => (&typed[..=i], &typed[i + 1..]),
         None => ("", typed),
     };
@@ -6592,7 +6606,7 @@ pub fn complete_path(typed: &str, base: &Path) -> Option<String> {
     }
     let mut out = format!("{dir_part}{common}");
     if names.len() == 1 {
-        out.push('/');
+        out.push(std::path::MAIN_SEPARATOR);
     }
     (out != typed).then_some(out)
 }
@@ -7662,6 +7676,32 @@ mod tests {
         assert_eq!(
             folder_settings(&store, &trash, &xx_core::config::GeneralPrefs::default()).columns,
             vec![Column::Deleted]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn typed_windows_paths_go_where_they_say() {
+        let home = xx_desktop::xdg::home();
+        let go = |typed: &str| {
+            expand_user_path(typed, Path::new(r"C:\Users\me"))
+                .display()
+                .to_string()
+        };
+        assert_eq!(go(r"~\Music"), home.join("Music").display().to_string());
+        assert_eq!(go(r"..\you"), r"C:\Users\you");
+        assert_eq!(go("D:"), r"D:\");
+        assert_eq!(go("d:/films/x"), r"d:\films\x");
+        assert_eq!(go(r"C:\.."), r"C:\");
+        assert_eq!(go(r"\Windows"), r"C:\Windows");
+        assert_eq!(go(r"\\nas\media\films"), r"\\nas\media\films");
+        assert_eq!(go("file:///C:/a%20b"), r"C:\a b");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Films")).unwrap();
+        assert_eq!(
+            complete_path("fi", dir.path()).as_deref(),
+            Some(r"Films\"),
+            "Windows ignores case, and the name is spelled as on the disk"
         );
     }
 

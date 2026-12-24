@@ -1882,7 +1882,7 @@ impl Shell {
             return;
         }
         let name = name.trim();
-        if name.contains('/') || name.starts_with('.') {
+        if name.contains(std::path::is_separator) || name.starts_with('.') {
             self.status_notice(format!("“{name}” can't be a file name"), cx);
             return;
         }

@@ -1233,7 +1233,7 @@ impl GeneralControls {
                     // The folder typed, or home to start from.
                     Some("folder") => {
                         let typed = this.general.folder.read(cx).text().trim().to_owned();
-                        let path = if typed.starts_with('/') {
+                        let path = if std::path::Path::new(&typed).is_absolute() {
                             std::path::PathBuf::from(typed)
                         } else {
                             let home = xx_desktop::xdg::home();
@@ -1253,7 +1253,7 @@ impl GeneralControls {
                 &self.folder,
                 |this, field, _: &mkit::text_field::InputChanged, cx| {
                     let typed = field.read(cx).text().trim().to_owned();
-                    if typed.starts_with('/') {
+                    if std::path::Path::new(&typed).is_absolute() {
                         this.pick_general(|p| p.startup = Startup::Folder(typed.into()), cx);
                     }
                 },
@@ -2199,7 +2199,7 @@ fn search_words(query: &str) -> Rc<[String]> {
 /// `path` for reading, with the home folder as `~`.
 fn tilde(path: &std::path::Path) -> String {
     match path.strip_prefix(xx_core::paths::home()) {
-        Ok(rest) => format!("~/{}", rest.display()),
+        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         Err(_) => path.display().to_string(),
     }
 }
@@ -4321,12 +4321,9 @@ impl SettingsPane {
             }
         };
         let root = xx_thumb::cache::cache_root();
-        let shown = match std::env::var_os("HOME") {
-            Some(home) => match root.strip_prefix(&home) {
-                Ok(rest) => format!("~/{}", rest.display()),
-                Err(_) => root.display().to_string(),
-            },
-            None => root.display().to_string(),
+        let shown = match root.strip_prefix(xx_core::paths::home()) {
+            Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+            Err(_) => root.display().to_string(),
         };
         Row::new("Cache", div().text_color(p.text).child(control)).description(format!(
             "{} {shown}, and made again as needed.",
