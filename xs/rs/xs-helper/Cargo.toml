@@ -9,6 +9,7 @@ description = "Carries an xs transfer over iroh (QUIC, dialed by public key, wit
 
 [dependencies]
 xs-wire = { path = "../xs-wire" }
+xs-access = { path = "../xs-access" }
 # TLS through aws-lc-rs, not ring: its rustls provider has the post-quantum hybrid X25519MLKEM768, which
 # the helper puts first (crypto_provider in main.rs). The other features are iroh's defaults but tls-ring.
 iroh = { workspace = true, features = ["tls-aws-lc-rs", "metrics", "portmapper", "fast-apple-datapath"] }
@@ -17,6 +18,8 @@ rustls = { workspace = true, features = ["aws_lc_rs"] }
 noq = { workspace = true, features = ["rustls"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "signal", "net", "sync"] }
 libc.workspace = true
+mdns-sd = "0.21"
+qrcode = { workspace = true, features = ["std"] }
 aws-lc-rs.workspace = true
 anyhow.workspace = true
 

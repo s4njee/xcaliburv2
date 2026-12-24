@@ -333,14 +333,14 @@ Aim: `xs-rs serve` lists, probes and streams a library over iroh. This is FEAT-F
 
 | ID | Story | Done when | P | Size | Status | Detail |
 |---|---|---|---|---|---|---|
-| MC0 | Reserve the protocol. | Feature bits, role `A` and frame types with round-trip tests; old servers refuse cleanly. | — | S | open | [mc MC0](mc.md#5-stories), [features F16](../docs/legacy/xs/backlog-features.md#f16-the-media-source) · The bits the plan names (41–44) are now used by FSYNC, PREALLOCATE, ALL_TYPES and COPY_DEVICES. Pick others. |
-| MC1 | Serve roots over iroh. | `ROOTS`, `STAT`, `OPEN`, `READ`, `CLOSE`; reset stops the work; paths cannot leave a root. | — | L | open | [mc MC1](mc.md#5-stories) |
-| MC2 | Build the client library. | `xs-access` with a C API for Android and iOS; survives a dropped connection and a changed address. | — | L | open | [mc MC2](mc.md#5-stories) |
-| MC3 | Stream a library listing. | freya's tv (11,496 files) reaches the tablet in 1 s or less. | — | M | open | [mc MC3](mc.md#5-stories) |
+| MC0 | Reserve the protocol. | Feature bits, role `A` and frame types with round-trip tests; old servers refuse cleanly. | — | S | done 2026-12-23 in another way: a protocol name of its own over iroh (`xs-access/1`), so no bits are needed | [mc MC0](mc.md#5-stories), [features F16](../docs/legacy/xs/backlog-features.md#f16-the-media-source) · The bits the plan names (41–44) are now used by FSYNC, PREALLOCATE, ALL_TYPES and COPY_DEVICES. Pick others. |
+| MC1 | Serve roots over iroh. | `ROOTS`, `STAT`, `OPEN`, `READ`, `CLOSE`; reset stops the work; paths cannot leave a root. | — | L | done 2026-12-23: `xs/rs/xs-access` and `xs-helper serve`, tested on loopback on a Mac | [mc MC1](mc.md#5-stories) |
+| MC2 | Build the client library. | `xs-access` with a C API for Android and iOS; survives a dropped connection and a changed address. | — | L | partial: the Rust client is in `xs-access`, and tries again for a minute when the connection is lost. Left: the C API, Android and iOS builds, and a test with a changed address | [mc MC2](mc.md#5-stories) |
+| MC3 | Stream a library listing. | freya's tv (11,496 files) reaches the tablet in 1 s or less. | — | M | partial: listings work, several folders at a time. The time on the tablet is not measured | [mc MC3](mc.md#5-stories) |
 | MC4 | Play through `xs://` in the player. | The existing test matrix passes; open, seek, throughput and Wi-Fi-drop targets are measured beside NFS and SMB. | — | M | open | [mc MC4](mc.md#5-stories) |
 | MC5 | Probe media on the server. | Equal to ffprobe on all of freya's films; 1,015 films in 60 s or less. | — | M | open | [mc MC5](mc.md#5-stories) |
-| MC6 | Tell clients what changed. | A change reaches a watching phone within 2 s; a stale cursor says "rewalk". | — | M | open | [mc MC6](mc.md#5-stories) |
-| MC7 | Pair by QR code and find servers on the LAN. | A used or expired code is refused; a phone lists the server within 1 s. | — | M | open | [mc MC7](mc.md#5-stories) |
+| MC6 | Tell clients what changed. | A change reaches a watching phone within 2 s; a stale cursor says "rewalk". | — | M | done 2026-12-23: `watch = true` in serve.toml, tested on loopback on a Mac. inotify on Linux compiles and is not tested | [mc MC6](mc.md#5-stories) |
+| MC7 | Pair by QR code and find servers on the LAN. | A used or expired code is refused; a phone lists the server within 1 s. | — | M | partial: `xs-helper pair`, `find` and the announcement work on loopback on a Mac. Not tried from a phone | [mc MC7](mc.md#5-stories) |
 | MC8 | Prove it away from home. | A 1080p film plays from another network, and a move from Wi-Fi to a hotspot does not stop it. | — | S | open | [mc MC8](mc.md#5-stories) |
 
 ### Security and cryptography
