@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use xb_format::snapshot::{Compression, Config, Encryption, Store, random_id};
 use xb_format::{RepositoryIdentity, SecretString};
-use xb_store::{Backend, Limited, LocalStore, RemoteStore};
+use xb_store::{Backend, Limited, LocalStore};
 
 pub type Repository = xb_format::snapshot::Repository<Arc<dyn Backend>>;
 
@@ -40,11 +40,11 @@ pub fn timestamp() -> String {
 /// The address, if `path` is one of remote storage and not a directory.
 fn address(path: &Path) -> Option<&str> {
     path.to_str()
-        .filter(|address| RemoteStore::is_address(address))
+        .filter(|address| xb_store::is_address(address))
 }
 
-fn remote(address: &str) -> Result<RemoteStore> {
-    RemoteStore::open(address).map_err(|error| match error.kind() {
+fn remote(address: &str) -> Result<Arc<dyn Backend>> {
+    xb_store::open_address(address).map_err(|error| match error.kind() {
         io::ErrorKind::InvalidInput => Error::invalid_request(error.to_string()),
         _ => Error::io(error, "open", Path::new(address)),
     })
@@ -52,7 +52,7 @@ fn remote(address: &str) -> Result<RemoteStore> {
 
 fn store(path: &Path) -> Result<Arc<dyn Backend>> {
     Ok(match address(path) {
-        Some(address) => Arc::new(remote(address)?),
+        Some(address) => remote(address)?,
         None => Arc::new(LocalStore::open(path).map_err(|error| missing(error, path))?),
     })
 }
@@ -86,10 +86,8 @@ fn new_store(path: &Path) -> Result<Arc<dyn Backend>> {
             let repository = keys.iter().any(|key| key == "config.json");
             return Err(occupied(path, repository, "place"));
         }
-        store
-            .check_write_once()
-            .map_err(|error| Error::io(error, "write to", path))?;
-        return Ok(Arc::new(store));
+        xb_store::check_write_once(&*store).map_err(|error| Error::io(error, "write to", path))?;
+        return Ok(store);
     }
     std::fs::DirBuilder::new()
         .recursive(true)

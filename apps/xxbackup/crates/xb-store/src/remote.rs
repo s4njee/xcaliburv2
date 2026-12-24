@@ -1,9 +1,10 @@
 //! Object storage over the network, through OpenDAL.
 
+use crate::window::{CountAndHash, Window, holds, read_chunk};
 use crate::{Backend, Capabilities, Object, ObjectStat, Store, key};
 use opendal::layers::{RetryEvent, RetryLayer, TimeoutLayer};
 use opendal::{Buffer, Operator, services};
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::io::{self, ErrorKind, Read};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,12 +17,6 @@ const CHUNK: usize = 8 << 20;
 /// Chunks of one object that are sent at the same time. Several objects are
 /// usually sent at once as well.
 const CONCURRENT: usize = 2;
-/// Reads start small and grow while they continue where the last one ended.
-const MIN_READ: u64 = 256 << 10;
-const MAX_READ: u64 = 8 << 20;
-/// Smaller objects are read at once. The format reads them twice, first to
-/// verify them.
-const WHOLE: u64 = 4 << 20;
 const RETRIES: usize = 8;
 /// For one chunk, so it must suffice on a slow line.
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(300);
@@ -169,58 +164,17 @@ impl RemoteStore {
         self.operator.clone().layer(self.retry.clone())
     }
 
-    /// Make sure that the server refuses to replace an object. Some
-    /// compatible servers ignore the condition, and two backups could then
-    /// destroy each other's data.
-    pub fn check_write_once(&self) -> io::Result<()> {
-        let mut random = [0u8; 16];
-        getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
-        let name = format!("probe-{:032x}", u128::from_ne_bytes(random));
-        self.put_once(&name, &mut b"first".as_slice())?;
-        let second = self.put_once(&name, &mut b"second".as_slice());
-        self.delete(&name)?;
-        match second {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-            Err(error) => Err(error),
-            Ok(()) => Err(io::Error::new(
-                ErrorKind::Unsupported,
-                "this server replaces objects although it was told not to (If-None-Match), so it \
-                 cannot hold a repository",
-            )),
-        }
-    }
-
-    /// Whether the object holds exactly the bytes with this hash.
-    fn holds(&self, key: &str, size: u64, hash: &blake3::Hash) -> io::Result<bool> {
-        let mut object = self.open_object(key)?;
-        if object.size != size {
-            return Ok(false);
-        }
-        let mut hasher = blake3::Hasher::new();
-        io::copy(&mut object, &mut hasher)?;
-        Ok(hasher.finalize() == *hash)
-    }
-
-    fn open_object(&self, name: &str) -> io::Result<RemoteObject> {
+    fn open_object(&self, name: &str) -> io::Result<Window> {
         let size = self.stat(name)?.size;
-        Ok(RemoteObject {
-            operator: self.operator(),
-            runtime: Arc::clone(&self.runtime),
-            key: name.to_owned(),
-            size,
-            position: 0,
-            start: 0,
-            data: Vec::new(),
-            next: MIN_READ,
-        })
+        let (operator, runtime) = (self.operator(), Arc::clone(&self.runtime));
+        let key = name.to_owned();
+        Ok(Window::new(size, move |range| {
+            let read: Buffer = runtime
+                .block_on(async { operator.read_with(&key).range(range).await })
+                .map_err(failed)?;
+            Ok(read.to_vec())
+        }))
     }
-}
-
-/// Fill the buffer as far as the input goes.
-fn read_chunk(data: &mut dyn Read) -> io::Result<Vec<u8>> {
-    let mut chunk = Vec::new();
-    data.take(CHUNK as u64).read_to_end(&mut chunk)?;
-    Ok(chunk)
 }
 
 impl Store for RemoteStore {
@@ -251,7 +205,7 @@ impl Store for RemoteStore {
         let mut hasher = blake3::Hasher::new();
         let mut size = 0;
         let error = loop {
-            let chunk = match read_chunk(data) {
+            let chunk = match read_chunk(data, CHUNK) {
                 Ok(chunk) => chunk,
                 Err(error) => break error,
             };
@@ -279,7 +233,7 @@ impl Store for RemoteStore {
         // the next one then finds it there.
         if error.kind() == ErrorKind::AlreadyExists && retried.load(Ordering::Relaxed) {
             io::copy(data, &mut CountAndHash(&mut hasher, &mut size))?;
-            if self.holds(name, size, &hasher.finalize())? {
+            if holds(&mut self.open_object(name)?, size, &hasher.finalize())? {
                 return Ok(());
             }
         }
@@ -314,22 +268,7 @@ impl Backend for RemoteStore {
     }
 
     fn get_range(&self, name: &str, range: Range<u64>) -> io::Result<Box<dyn Read>> {
-        let length = range
-            .end
-            .checked_sub(range.start)
-            .ok_or_else(|| invalid("reversed object range"))?;
-        let mut object = self.open_object(name)?;
-        if range.end > object.size {
-            return Err(io::Error::new(
-                ErrorKind::UnexpectedEof,
-                "object range past end of file",
-            ));
-        }
-        object.position = range.start;
-        // Nothing past the range is needed.
-        object.size = range.end;
-        object.next = length.clamp(1, MAX_READ);
-        Ok(Box::new(object))
+        Ok(Box::new(self.open_object(name)?.only(range)?))
     }
 
     fn list(&self, prefix: &str) -> io::Result<Vec<String>> {
@@ -375,98 +314,6 @@ impl Backend for RemoteStore {
                 .last_modified()
                 .map_or(SystemTime::UNIX_EPOCH, SystemTime::from),
         })
-    }
-}
-
-struct CountAndHash<'a>(&'a mut blake3::Hasher, &'a mut u64);
-
-impl io::Write for CountAndHash<'_> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0.update(data);
-        *self.1 += data.len() as u64;
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// An object that is read in ranges, a window at a time.
-struct RemoteObject {
-    operator: Operator,
-    runtime: Arc<Runtime>,
-    key: String,
-    size: u64,
-    position: u64,
-    /// Where `data` starts in the object.
-    start: u64,
-    data: Vec<u8>,
-    /// How much to read next.
-    next: u64,
-}
-
-impl RemoteObject {
-    fn fill(&mut self) -> io::Result<()> {
-        let end = self.start + self.data.len() as u64;
-        let whole = self.size <= WHOLE;
-        let start = if whole { 0 } else { self.position };
-        if !whole && !self.data.is_empty() {
-            self.next = if self.position == end {
-                (self.next * 2).min(MAX_READ)
-            } else {
-                MIN_READ
-            };
-        }
-        let stop = if whole {
-            self.size
-        } else {
-            self.size.min(start + self.next)
-        };
-        // Free the last window first.
-        self.data = Vec::new();
-        let read: Buffer = self
-            .runtime
-            .block_on(async { self.operator.read_with(&self.key).range(start..stop).await })
-            .map_err(failed)?;
-        if read.len() as u64 != stop - start {
-            return Err(io::Error::new(
-                ErrorKind::UnexpectedEof,
-                "the storage returned less than was asked for",
-            ));
-        }
-        self.start = start;
-        self.data = read.to_vec();
-        Ok(())
-    }
-}
-
-impl Read for RemoteObject {
-    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-        if self.position >= self.size || output.is_empty() {
-            return Ok(0);
-        }
-        let held = self.start..self.start + self.data.len() as u64;
-        if !held.contains(&self.position) {
-            self.fill()?;
-        }
-        let from = (self.position - self.start) as usize;
-        let count = output.len().min(self.data.len() - from);
-        output[..count].copy_from_slice(&self.data[from..from + count]);
-        self.position += count as u64;
-        Ok(count)
-    }
-}
-
-impl Seek for RemoteObject {
-    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        let position = match to {
-            SeekFrom::Start(position) => Some(position),
-            SeekFrom::End(offset) => self.size.checked_add_signed(offset),
-            SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
-        };
-        self.position = position.ok_or_else(|| invalid("seek before the start of an object"))?;
-        Ok(self.position)
     }
 }
 

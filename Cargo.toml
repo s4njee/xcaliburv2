@@ -238,6 +238,7 @@ flate2 = { version = "1" }
 fuser = { version = "0.19" }
 futures-core = { version = "0.3.31", default-features = false }
 futures-lite = { version = "2" }
+futures-util = { version = "0.3.31", default-features = false }
 gethostname = { version = "1" }
 getrandom = { version = "0.3" }
 gio = { version = "0.22" }

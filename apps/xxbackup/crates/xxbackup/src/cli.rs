@@ -7,7 +7,7 @@ use xb_core::snapshots::GroupBy;
 
 #[derive(Args)]
 pub struct Options {
-    /// Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]
+    /// Repository: a directory, s3://BUCKET/PREFIX or sftp://USER@HOST/PATH [environment: XXB_REPO]
     #[arg(long, global = true, value_name = "REPO", value_hint = ValueHint::AnyPath)]
     pub repo: Option<PathBuf>,
     /// Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]

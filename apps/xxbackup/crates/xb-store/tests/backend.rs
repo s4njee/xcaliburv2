@@ -1,9 +1,10 @@
 use std::fs;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use xb_store::{Backend, Limited, LocalStore, RemoteStore, Store};
+use xb_store::{Backend, Limited, LocalStore, RemoteStore, SftpStore, Store};
 
 fn bytes(mut reader: impl Read) -> Vec<u8> {
     let mut data = Vec::new();
@@ -125,7 +126,7 @@ fn memory() -> opendal::Operator {
 #[test]
 fn remote_backend_conforms_in_memory() {
     let backend = RemoteStore::with_operator(memory()).unwrap();
-    backend.check_write_once().unwrap();
+    xb_store::check_write_once(&backend).unwrap();
     conformance(&backend);
     large_objects(&backend);
 }
@@ -145,6 +146,97 @@ fn remote_backend_survives_errors() {
     large_objects(&backend);
 }
 
+/// Run the system's SFTP server without ssh. `None` if there is none.
+fn sftp(root: &Path, before: &str) -> Option<SftpStore> {
+    let server = [
+        "/usr/lib/openssh/sftp-server",
+        "/usr/lib/ssh/sftp-server",
+        "/usr/libexec/openssh/sftp-server",
+        "/usr/libexec/sftp-server",
+    ]
+    .into_iter()
+    .find(|path| Path::new(path).exists());
+    let Some(server) = server else {
+        eprintln!("skipped: there is no sftp-server");
+        return None;
+    };
+    let program = root.join("ssh");
+    fs::write(&program, format!("#!/bin/sh\n{before}\nexec {server}\n")).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let address = format!("sftp://test{}/some/repository", root.display());
+    Some(SftpStore::with_program(&address, program.into()).unwrap())
+}
+
+#[test]
+fn sftp_backend_conforms() {
+    let root = tempfile::tempdir().unwrap();
+    let Some(backend) = sftp(root.path(), "") else {
+        return;
+    };
+    xb_store::check_write_once(&backend).unwrap();
+    conformance(&backend);
+    large_objects(&backend);
+    // Nothing unfinished stays.
+    let mut left = vec![root.path().join("some/repository")];
+    while let Some(directory) = left.pop() {
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            assert!(!path.to_string_lossy().contains(".pending-"), "{path:?}");
+            if path.is_dir() {
+                left.push(path);
+            }
+        }
+    }
+}
+
+#[test]
+fn sftp_backend_survives_lost_connections() {
+    let root = tempfile::tempdir().unwrap();
+    let count = root.path().join("connections");
+    let before = format!("echo >> {}\n(sleep 0.5; kill -9 $$) &", count.display());
+    let Some(backend) = sftp(root.path(), &before) else {
+        return;
+    };
+    let start = Instant::now();
+    let mut round = 0;
+    while start.elapsed() < Duration::from_secs(4) {
+        round += 1;
+        let data = vec![round; 9 << 20];
+        let key = format!("parts/00/{round}.tar");
+        backend.put_once(&key, &mut data.as_slice()).unwrap();
+        assert!(bytes(backend.get(&key).unwrap()) == data);
+        assert_eq!(backend.list("parts/").unwrap(), [key.as_str()]);
+        backend.delete(&key).unwrap();
+    }
+    assert!(fs::read(count).unwrap().len() > 3);
+}
+
+#[test]
+fn a_wrong_sftp_server_fails_at_once() {
+    let root = tempfile::tempdir().unwrap();
+    let Some(backend) = sftp(root.path(), "exit 255") else {
+        return;
+    };
+    let start = Instant::now();
+    expect_error(backend.list(""), ErrorKind::ConnectionRefused);
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+/// `scripts/test-sftp.sh` starts a server and sets the address of a new
+/// directory.
+#[test]
+#[ignore = "needs an SSH server"]
+fn sftp_backend_conforms_over_ssh() {
+    let address = std::env::var("XXB_TEST_SFTP").expect("XXB_TEST_SFTP names the repository");
+    let backend = SftpStore::open(&address).unwrap();
+    xb_store::check_write_once(&backend).unwrap();
+    conformance(&backend);
+    large_objects(&backend);
+    for key in backend.list("").unwrap() {
+        backend.delete(&key).unwrap();
+    }
+}
+
 /// `scripts/test-s3.sh` starts a server and sets the address of an empty
 /// bucket or prefix.
 #[test]
@@ -152,7 +244,7 @@ fn remote_backend_survives_errors() {
 fn s3_backend_conforms() {
     let address = std::env::var("XXB_TEST_S3").expect("XXB_TEST_S3 names the repository");
     let backend = RemoteStore::open(&address).unwrap();
-    backend.check_write_once().unwrap();
+    xb_store::check_write_once(&backend).unwrap();
     conformance(&backend);
     large_objects(&backend);
     for key in backend.list("").unwrap() {

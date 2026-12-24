@@ -86,9 +86,7 @@ impl Store for LocalStore {
     fn put_once(&self, key: &str, data: &mut dyn Read) -> io::Result<()> {
         let (dir, name) = self.parent(key, true)?;
         // Stage in the destination directory for atomic no-replace publication.
-        let mut random = [0u8; 16];
-        getrandom::fill(&mut random).map_err(|err| io::Error::other(err.to_string()))?;
-        let temp = format!("{PENDING_PREFIX}{:032x}", u128::from_ne_bytes(random));
+        let temp = crate::random_name(PENDING_PREFIX)?;
         let mut flags = OpenOptions::new();
         flags.create_new(true).write(true);
         cap_std::fs::OpenOptionsExt::mode(&mut flags, 0o600);

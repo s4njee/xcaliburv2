@@ -1446,6 +1446,23 @@ on MinIO); prune completes correctly with deferred deletes.
 Via OpenDAL or `russh-sftp`, with known-hosts checking and ssh-agent.
 **Done when:** conformance suite passes against OpenSSH in CI.
 
+**Status report · 2026-12-24 · Implemented and verified against OpenSSH**
+
+- [`SftpStore`](crates/xb-store/src/sftp.rs) runs the system's `ssh` (or `XXB_SSH`) and speaks SFTP
+  over it with `russh-sftp`. A repository is `sftp://[USER@]HOST[:PORT]/PATH`, or `/~/PATH` below
+  the home directory. An address with a password is refused.
+- **Decision:** not OpenDAL. Its SFTP client reads no ssh configuration and knows no jump
+  hosts, and its rename replaces files.
+- An object is written under a temporary name, synced if the server can, and renamed with the
+  rename that fails for a taken name. `init` tests that. The server has no way to sync the
+  directory, so a power failure on it can undo the newest renames.
+- A lost connection is made again up to eight times, and the current 4 MiB are sent
+  again. Only the very first connection is not retried.
+- The conformance suite runs against the machine's own `sftp-server`, also one that is killed
+  every half second. [`test-sftp.sh`](scripts/test-sftp.sh) runs it and a whole backup and
+  restore over ssh, and checks that an unknown host key is refused.
+- **Open:** a CI job for the script. Temporary files of killed backups stay until prune (RET-2).
+
 **STO-5 — `xxbackup serve` repository server** · M2 · L · STO-1, XS-2
 Server over ssh stdio (`command=` in `authorized_keys`, like `borg serve`), iroh (XS-3) and
 HTTPS (rest-server-like); options `--append-only`, `--restrict-to-path`, per-key quotas,
@@ -1952,3 +1969,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | Passphrase wrappers use scrypt work factor 18. Readers accept up to 22. No repository layout changed. |
 | 2026-12-24 | A commit takes its entries as an `EntryList` on disk and leaves out parts that no entry needs. The kit has one builder, inside the commit. |
 | 2026-12-24 | STO-2: S3 through OpenDAL 0.60, tested with Versity Gateway because MinIO is archived. Repositories are `s3://` addresses, and credentials never go in them. |
+| 2026-12-24 | STO-4: SFTP through the system's `ssh` with `russh-sftp`, not OpenDAL, so ssh's configuration applies and no rename replaces an object. |

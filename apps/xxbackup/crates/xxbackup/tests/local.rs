@@ -344,13 +344,13 @@ fn backups_can_run_at_the_same_time() {
     place.run(&["check", "--read-data"], 0);
 }
 
-/// The same against object storage. `scripts/test-s3.sh` starts a server and
-/// sets the address of an empty bucket or prefix.
+/// The same against a server. `scripts/test-s3.sh` and `scripts/test-sftp.sh`
+/// start one and set the address of an unused place.
 #[test]
-#[ignore = "needs an S3 server"]
-fn a_backup_goes_to_s3_and_comes_back() {
+#[ignore = "needs a server"]
+fn a_backup_goes_to_a_server_and_comes_back() {
     let place = Place::new();
-    let address = std::env::var("XXB_TEST_S3").expect("XXB_TEST_S3 names the repository");
+    let address = std::env::var("XXB_TEST_REPO").expect("XXB_TEST_REPO names the repository");
     let run = |args: &[&str], code: i32| {
         let out = place
             .cli()

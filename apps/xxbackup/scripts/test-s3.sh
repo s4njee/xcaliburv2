@@ -26,5 +26,5 @@ export AWS_ACCESS_KEY_ID="$key" AWS_SECRET_ACCESS_KEY="$secret" AWS_EC2_METADATA
 settings="?endpoint=http://127.0.0.1:$port"
 XXB_TEST_S3="s3://xxbackup/conformance$settings" \
     cargo test --locked -p xb-store --test backend s3_backend_conforms -- --ignored --exact
-XXB_TEST_S3="s3://xxbackup/some/repository$settings" \
-    cargo test --locked -p xxbackup --test local a_backup_goes_to_s3_and_comes_back -- --ignored --exact
+XXB_TEST_REPO="s3://xxbackup/some/repository$settings" \
+    cargo test --locked -p xxbackup --test local a_backup_goes_to_a_server_and_comes_back -- --ignored --exact

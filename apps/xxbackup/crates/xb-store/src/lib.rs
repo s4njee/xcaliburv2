@@ -4,10 +4,13 @@ mod key;
 mod limit;
 mod local;
 mod remote;
+mod sftp;
+mod window;
 
 pub use limit::Limited;
 pub use local::LocalStore;
 pub use remote::RemoteStore;
+pub use sftp::SftpStore;
 pub use xb_format::snapshot::{Object, Store};
 
 use std::io::{self, ErrorKind, Read, SeekFrom};
@@ -86,5 +89,45 @@ impl<T: Backend + ?Sized> Backend for Arc<T> {
     }
     fn stat(&self, key: &str) -> io::Result<ObjectStat> {
         (**self).stat(key)
+    }
+}
+
+/// Whether an address names remote storage. Everything else is a path.
+pub fn is_address(address: &str) -> bool {
+    ["s3://", "sftp://"]
+        .iter()
+        .any(|scheme| address.starts_with(scheme))
+}
+
+/// Open remote storage. The error is `InvalidInput` for a wrong address.
+pub fn open_address(address: &str) -> io::Result<Arc<dyn Backend>> {
+    Ok(if address.starts_with("sftp://") {
+        Arc::new(SftpStore::open(address)?)
+    } else {
+        Arc::new(RemoteStore::open(address)?)
+    })
+}
+
+pub(crate) fn random_name(prefix: &str) -> io::Result<String> {
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(format!("{prefix}{:032x}", u128::from_ne_bytes(random)))
+}
+
+/// Make sure that a server refuses to replace an object. Some ignore the
+/// condition, and two backups could then destroy each other's data.
+pub fn check_write_once(store: &dyn Backend) -> io::Result<()> {
+    let name = random_name("probe-")?;
+    store.put_once(&name, &mut b"first".as_slice())?;
+    let second = store.put_once(&name, &mut b"second".as_slice());
+    store.delete(&name)?;
+    match second {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+        Ok(()) => Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "this server replaces objects although it was told not to, so it cannot hold a \
+             repository",
+        )),
     }
 }
