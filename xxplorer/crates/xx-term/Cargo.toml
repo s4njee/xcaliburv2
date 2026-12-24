@@ -1,0 +1,20 @@
+[package]
+name = "xx-term"
+description = "The shell behind xxplorer's terminal panel: its screen, keys and folder (headless)"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+[dependencies]
+alacritty_terminal.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

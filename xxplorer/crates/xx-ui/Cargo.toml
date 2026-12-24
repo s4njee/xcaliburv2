@@ -21,6 +21,7 @@ syntect = { workspace = true, features = ["default-syntaxes", "default-themes", 
 pulldown-cmark.workspace = true
 serde_json.workspace = true
 rustix = { workspace = true, features = ["fs"] }
+xx-term.workspace = true
 xx-thumb.workspace = true
 xx-preview.workspace = true
 xx-core.workspace = true

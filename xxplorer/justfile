@@ -1,6 +1,6 @@
 # xxplorer's recipes in the xcalibur workspace. Cargo builds the whole workspace when run from a
 # project folder, so these pass -p for this project's crates only (xcalibur plan.md, MONO-2).
-packages := "-p xx-archive -p xx-convert -p xx-core -p xx-desktop -p xx-du -p xx-gallery -p xx-image -p xx-meta -p xx-ops -p xx-preview -p xx-search -p xx-sys -p xx-thumb -p xx-ui -p xx-watch -p xxplorer"
+packages := "-p xx-archive -p xx-convert -p xx-core -p xx-desktop -p xx-du -p xx-gallery -p xx-image -p xx-meta -p xx-ops -p xx-preview -p xx-search -p xx-sys -p xx-term -p xx-thumb -p xx-ui -p xx-watch -p xxplorer"
 
 default: build
 

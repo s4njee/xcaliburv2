@@ -15,7 +15,17 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 /// The question, for the number of jobs and downloads still running.
-fn question(jobs: usize, downloads: usize) -> (String, &'static str) {
+fn question(jobs: usize, downloads: usize, programs: usize) -> (String, &'static str) {
+    if jobs + downloads == 0 {
+        return (
+            if programs == 1 {
+                "A program is still running in the terminal. Quit anyway?".into()
+            } else {
+                format!("Programs are still running in {programs} terminals. Quit anyway?")
+            },
+            "It ends when xxplorer quits.",
+        );
+    }
     if jobs == 0 {
         return (
             if downloads == 1 {
@@ -42,12 +52,13 @@ pub(crate) fn request(cx: &mut App) {
     let jobs = crate::operations::running_jobs(cx);
     let window = cx.active_window().or_else(|| cx.windows().first().copied());
     let downloads = crate::downloads::running(cx);
-    let (Some(window), true) = (window, jobs + downloads > 0) else {
+    let programs = crate::terminal_panel::running(cx);
+    let (Some(window), true) = (window, jobs + downloads + programs > 0) else {
         xx_sys::quit::allow();
         cx.quit();
         return;
     };
-    let (message, detail) = question(jobs, downloads);
+    let (message, detail) = question(jobs, downloads, programs);
     let shown = window.update(cx, |_, window, cx| {
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -75,15 +86,15 @@ mod tests {
     #[test]
     fn the_question_counts_the_jobs() {
         assert_eq!(
-            super::question(1, 0).0,
+            super::question(1, 0, 0).0,
             "A job is still running. Quit anyway?"
         );
         assert_eq!(
-            super::question(2, 1).0,
+            super::question(2, 1, 0).0,
             "3 jobs are still running. Quit anyway?"
         );
         assert_eq!(
-            super::question(0, 2).0,
+            super::question(0, 2, 0).0,
             "2 downloads are still running. Quit anyway?"
         );
     }

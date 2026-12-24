@@ -28,6 +28,16 @@ pub(super) fn image_in(paths: &[PathBuf]) -> Option<&Path> {
 }
 
 impl Shell {
+    /// Mount, for one disk image on Linux (V9). A Mac's double-click does it.
+    pub(super) fn mount_menu(&self, targets: &[PathBuf]) -> Option<MenuItem> {
+        let [image] = targets else { return None };
+        (cfg!(target_os = "linux")
+            && !self.is_trash()
+            && xx_sys::images::is_raw_image(image)
+            && image.is_file())
+        .then(|| MenuItem::new("mount-image", "Mount").icon("icons/disc.svg"))
+    }
+
     /// Flash to ▸, for one disk image that is a local file.
     pub(super) fn flash_menu(&self, targets: &[PathBuf], cx: &Context<Self>) -> Option<MenuItem> {
         if !xx_sys::imager::available() || !self.attached || self.is_trash() {

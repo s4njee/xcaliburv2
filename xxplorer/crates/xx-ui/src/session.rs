@@ -29,7 +29,7 @@ pub(crate) fn database_path() -> PathBuf {
 }
 
 pub(crate) fn init(cx: &mut App) {
-    if std::env::var_os("XXPLORER_MULTI_INSTANCE").is_some() {
+    if crate::beside_xxplorer() {
         return;
     }
     let path = database_path();

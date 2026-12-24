@@ -36,8 +36,8 @@ pub use progress::{Progress, ServerAnswer, Snapshot, StreamSnapshot, StreamState
 use save::Saver;
 pub use sites::{private, site, site_header, SiteHeaders};
 pub use speed::SpeedLimit;
+pub use stage::{can_stage, discard, saved};
 use stage::{check_destination, looks_complete, parent, resume_prefix, Stage};
-pub use stage::{discard, saved};
 
 const BUFFER: usize = 128 << 10;
 const CHECKPOINT: u64 = 4 << 20;
@@ -601,6 +601,20 @@ pub trait Place: Sync {
     /// `path` was taken while the file came in: another free path in the same folder.
     fn taken(&self, path: &Path) -> std::result::Result<PathBuf, Error>;
 
+    /// Where the partial file of `path` is kept: beside this path, which is `path` itself unless
+    /// its folder can't hold one (see [`can_stage`]). Called once, after [`place`](Self::place).
+    fn stage(&self, path: &Path) -> PathBuf {
+        path.to_path_buf()
+    }
+
+    /// Gives the finished file at `staged` the name `path` and returns the name it has. It must
+    /// not replace anything: [`io::ErrorKind::AlreadyExists`] has [`taken`](Self::taken) choose
+    /// another. After any other error the partial file is still there to continue from.
+    fn publish(&self, staged: &Path, path: &Path) -> std::result::Result<PathBuf, Error> {
+        stage::name_file(staged, path).map_err(Error::Local)?;
+        Ok(path.to_path_buf())
+    }
+
     /// The file is whole and checked, and about to get its name.
     fn complete(&self, _file: &std::fs::File) {}
 }
@@ -997,14 +1011,20 @@ impl Job<'_> {
     fn publish(&self, stage: &Stage, path: &Path) -> Result<()> {
         let Some(place) = self.place else { return Ok(stage.publish(path, self.client.settings.overwrite)?) };
         place.complete(&stage.payload);
+        stage.payload.sync_all()?;
         let mut path = path.to_path_buf();
         loop {
-            match stage.publish(&path, false) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            match place.publish(&stage.path(), &path) {
+                Err(Error::Local(e)) if e.kind() == io::ErrorKind::AlreadyExists => {
                     path = place.taken(&path).map_err(Failure::Final)?;
                     self.path.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&path);
                 }
-                result => return Ok(result?),
+                Ok(named) => {
+                    *self.path.lock().unwrap_or_else(|e| e.into_inner()) = named;
+                    stage.clean();
+                    return Ok(());
+                }
+                Err(e) => return Err(Failure::Final(e)),
             }
         }
     }
@@ -1016,7 +1036,7 @@ impl Job<'_> {
             check_destination(path, opts.overwrite)?;
             std::fs::create_dir_all(parent(path))?;
         }
-        let stage = Stage::open(path)?;
+        let stage = Stage::open(&self.place.map_or_else(|| path.to_path_buf(), |place| place.stage(path)))?;
         let result = (|| {
             let size = self.transfer(&stage, probe)?;
             if let Some(checksum) = self.checksum {

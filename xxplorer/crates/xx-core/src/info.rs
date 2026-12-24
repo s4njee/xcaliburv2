@@ -202,6 +202,23 @@ pub fn group_name(gid: u32) -> Option<String> {
     lookup_id(Path::new("/etc/group"), gid)
 }
 
+/// The number of a name in such a file.
+fn lookup_name(file: &Path, name: &str) -> Option<u32> {
+    let text = fs::read_to_string(file).ok()?;
+    text.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        (fields.next()? == name).then(|| fields.nth(1)?.parse().ok())?
+    })
+}
+
+pub fn user_id(name: &str) -> Option<u32> {
+    lookup_name(Path::new("/etc/passwd"), name)
+}
+
+pub fn group_id(name: &str) -> Option<u32> {
+    lookup_name(Path::new("/etc/group"), name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

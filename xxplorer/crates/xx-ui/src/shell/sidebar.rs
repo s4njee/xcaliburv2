@@ -91,6 +91,8 @@ pub(super) enum SidebarItem {
     Section(Section),
     /// A saved search (M7).
     Search(xx_core::searches::SavedSearch),
+    /// A library (V18).
+    Library(xx_core::libraries::Library),
     /// A tag (M7).
     Tag(String),
     /// iCloud Drive or another provider's folder (MAC-C4).
@@ -494,6 +496,33 @@ impl Shell {
                 sidebar_row(id, icon, label, active, false, p)
                     .on_click(cx.listener(move |this, _, _, cx| this.show_recent(kind, cx))),
             );
+        }
+        // Libraries (V18): several folders shown as one.
+        let libraries = crate::libraries::list(cx);
+        if !libraries.is_empty() {
+            nav = nav.child(section_label("Libraries", true, p));
+            for (i, library) in libraries.into_iter().enumerate() {
+                let active = !self.covered() && self.library_name() == Some(&library.name);
+                let (name, item) = (library.name.clone(), SidebarItem::Library(library));
+                nav = nav.child(
+                    sidebar_row(
+                        ("library", i),
+                        "folder-tree",
+                        name.clone(),
+                        active,
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_library(&name, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_sidebar_menu(item.clone(), e.position, window, cx);
+                        }),
+                    ),
+                );
+            }
         }
         // The kinds of file people look for most, anywhere in Home (V13).
         if prefs.search_for {
@@ -1144,7 +1173,7 @@ impl Shell {
                 if self.attached
                     && volume.block.is_some()
                     && (volume.removable || volume.can_eject)
-                    && !volume.image
+                    && (!volume.image || xx_sys::imager::allowed_loop_folder().is_some())
                 {
                     bottom.push(MenuItem::new("sb-format", "Format…").icon("icons/drive.svg"));
                 }
@@ -1195,6 +1224,29 @@ impl Shell {
             SidebarItem::Search(_) => {
                 top.push(MenuItem::new("sb-run-search", "Run").icon("icons/search.svg"));
                 bottom.push(MenuItem::new("sb-remove-search", "Remove").icon("icons/close.svg"));
+                None
+            }
+            SidebarItem::Library(library) => {
+                top.push(MenuItem::new("sb-show-library", "Open").icon("icons/folder-tree.svg"));
+                let folders = |id: &str, checked: bool| {
+                    (library.folders.iter().enumerate())
+                        .map(|(i, folder)| {
+                            MenuItem::new(format!("{id}:{i}"), super::computer::tilde(folder))
+                                .checked(checked && *folder == library.save_to)
+                        })
+                        .collect()
+                };
+                top.push(
+                    MenuItem::new("sb-library-save", "New items go to")
+                        .submenu(folders("sb-library-save", true)),
+                );
+                top.push(
+                    MenuItem::new("sb-library-out", "Take out a folder")
+                        .submenu(folders("sb-library-out", false)),
+                );
+                bottom.push(
+                    MenuItem::new("sb-remove-library", "Remove library").icon("icons/close.svg"),
+                );
                 None
             }
             SidebarItem::SearchFor(search) => {
@@ -1269,6 +1321,30 @@ impl Shell {
         match (id, item) {
             ("sb-show-tag", SidebarItem::Tag(tag)) => self.show_tag(&tag, cx),
             ("sb-forget-tag", SidebarItem::Tag(tag)) => crate::tags::forget(&tag, cx),
+            ("sb-show-library", SidebarItem::Library(library)) => {
+                self.show_library(&library.name, cx)
+            }
+            ("sb-remove-library", SidebarItem::Library(library)) => {
+                if (self.change_libraries(cx, |all| all.remove(&library.name))).is_some() {
+                    let text = format!("Removed “{}”. Its folders are still there", library.name);
+                    self.status_notice(text, cx);
+                }
+            }
+            (id, SidebarItem::Library(library)) => {
+                let folder = |id: &str| {
+                    let ix = id.rsplit_once(':')?.1.parse::<usize>().ok()?;
+                    library.folders.get(ix)
+                };
+                if let Some(folder) = folder(id) {
+                    self.change_libraries(cx, |all| {
+                        if id.starts_with("sb-library-save") {
+                            all.save_to(&library.name, folder)
+                        } else {
+                            all.take_out(&library.name, folder)
+                        }
+                    });
+                }
+            }
             ("sb-run-search", SidebarItem::Search(search)) => self.run_saved_search(&search, cx),
             ("sb-run-search", SidebarItem::SearchFor(Some(search))) => {
                 self.run_saved_search(&search, cx)
@@ -1486,6 +1562,7 @@ impl Shell {
         if self.location != folder {
             self.navigate(folder, cx);
         }
+        self.library = None;
         // The field shows the query, so Escape (clear) ends it as for a typed search.
         self.search
             .update(cx, |field, cx| field.set_query(search.query.clone(), cx));

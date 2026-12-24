@@ -16,8 +16,11 @@ use crate::archive::{ArchiveJob, is_archive_journal};
 use crate::tree::{Bytes, Dir, Kind, PinnedDir, Stamp, component};
 use crate::{Job, Trash, mutations};
 
+mod access;
 mod edit;
 
+use access::AccessInverse;
+pub use access::AclReport;
 pub use edit::EditBatch;
 use edit::EditInverse;
 
@@ -237,6 +240,8 @@ pub(crate) enum Inverse {
     Conversion(Box<ConversionInverse>),
     /// A file changed in place (V10).
     Edited(Box<EditInverse>),
+    /// Access lists that were changed (V20).
+    Access(Box<AccessInverse>),
     /// Redo brought this back from the Trash (V15): what was in it then, below it, so Undo can
     /// tell it is still as it was.
     Restored {
@@ -372,17 +377,18 @@ impl Batch {
 
     fn last_operation(&self) -> Option<LastOperation> {
         let mut left = self.items.iter().filter(|item| !item.done);
-        let (kind, entry) = match &left.next()?.inverse {
-            Inverse::Created(entry) => (OperationKind::Create, entry),
-            Inverse::Trashed { original, .. } => (OperationKind::Trash, original),
-            Inverse::Conversion(inverse) => (OperationKind::Convert, &inverse.original),
-            Inverse::Edited(inverse) => (OperationKind::Edit, &inverse.original),
-            Inverse::Restored { entry, kind, .. } => (*kind, entry),
+        let (kind, name) = match &left.next()?.inverse {
+            Inverse::Created(entry) => (OperationKind::Create, &entry.name),
+            Inverse::Trashed { original, .. } => (OperationKind::Trash, &original.name),
+            Inverse::Conversion(inverse) => (OperationKind::Convert, &inverse.original.name),
+            Inverse::Edited(inverse) => (OperationKind::Edit, &inverse.original.name),
+            Inverse::Restored { entry, kind, .. } => (*kind, &entry.name),
+            Inverse::Access(inverse) => (OperationKind::Permissions, &inverse.root),
         };
         Some(LastOperation {
             kind: self.kind.unwrap_or(kind),
             count: 1 + left.count(),
-            name: entry.name.0.clone().into_os_string(),
+            name: name.0.file_name().unwrap_or(name.0.as_os_str()).to_owned(),
         })
     }
 
@@ -392,7 +398,7 @@ impl Batch {
                 Inverse::Trashed { original, .. } => Some(original),
                 Inverse::Conversion(inverse) => Some(&inverse.original),
                 Inverse::Edited(inverse) => Some(&inverse.original),
-                Inverse::Created(_) | Inverse::Restored { .. } => None,
+                Inverse::Created(_) | Inverse::Restored { .. } | Inverse::Access(_) => None,
             };
             if let (Some(original), Some(restored)) = (original, item.restored) {
                 aliases.insert(original.stamp, restored);
@@ -487,6 +493,11 @@ impl Batch {
                     }
                     restored
                 }
+                Inverse::Access(inverse) => {
+                    redo.refuse("changed permissions are not redone; change them again instead");
+                    inverse.undo()?;
+                    None
+                }
             };
             self.items[index].restored = restored;
             self.items[index].done = true;
@@ -513,6 +524,8 @@ pub enum OperationKind {
     Convert,
     /// Details changed inside files, such as a song's tags.
     Edit,
+    /// Who may use something.
+    Permissions,
     Compress,
     Extract,
 }

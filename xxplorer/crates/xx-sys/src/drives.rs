@@ -28,7 +28,7 @@ impl std::error::Error for DriveError {}
 type Result<T> = std::result::Result<T, DriveError>;
 
 #[cfg(target_os = "linux")]
-fn with<T>(
+pub(crate) fn with<T>(
     mount: Option<&Path>,
     act: impl FnOnce(&crate::udisks::UDisks) -> zbus::Result<T>,
 ) -> Result<T> {

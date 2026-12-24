@@ -57,7 +57,7 @@ struct System;
 
 /// Whether copying `path` could need a download. Asks about the item only, so it's quick.
 pub fn may_need(path: &Path) -> bool {
-    cloud::available() && (path.parent().is_some_and(cloud::is_cloud_folder))
+    cloud::can_be_online_only() && (path.parent().is_some_and(cloud::is_cloud_folder))
 }
 
 /// Download everything in `paths` that is online only, folders included, and wait for it.

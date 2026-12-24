@@ -139,6 +139,8 @@ enum Intent {
         folder: PathBuf,
         query: String,
     },
+    /// Name a library that starts with this folder (V18).
+    NewLibrary(PathBuf),
 }
 
 struct TrashChanged;
@@ -817,8 +819,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         // Only a Mac has locked items, or can tell beforehand that a disk has no Trash. Looking
-        // may wait for a slow disk.
-        if cfg!(target_os = "linux") && !xx_sys::cloud::available() {
+        // may wait for a slow disk. The Trash of a folder that Nextcloud syncs is on this computer.
+        if cfg!(target_os = "linux") && !xx_sys::cloud::can_be_online_only() {
             self.trash_checked(paths, Vec::new(), None, window, cx);
             return;
         }
@@ -1043,6 +1045,21 @@ impl Shell {
                         Intent::SaveSearch { query, .. } => query.clone(),
                         _ => String::new(),
                     },
+                )],
+            ),
+            Intent::NewLibrary(folder) => (
+                "New library",
+                Some(
+                    "A library shows several folders as one, in the sidebar. This folder is its \
+                     first, and where its new items go."
+                        .to_owned(),
+                ),
+                "Create",
+                vec![(
+                    "Name",
+                    (folder.file_name())
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
                 )],
             ),
             Intent::RenameDrive { label, fs, .. } => (
@@ -1776,6 +1793,15 @@ impl Shell {
         }
     }
 
+    pub(super) fn prompt_new_library(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt(Intent::NewLibrary(folder), window, cx);
+    }
+
     pub(super) fn prompt_save_search(
         &mut self,
         folder: PathBuf,
@@ -2017,6 +2043,7 @@ impl Shell {
                     self.apply_tag(paths, tag, true, cx);
                 }
             }
+            Intent::NewLibrary(folder) => self.add_to_library(first, folder, cx),
             Intent::SaveSearch { folder, query } => {
                 let search = xx_core::searches::SavedSearch {
                     name: first.trim().to_owned(),

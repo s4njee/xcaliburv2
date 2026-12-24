@@ -1,5 +1,5 @@
 //! The item menu's Send to ▸ (research.md "Send to"): removable drives, the other pane, a
-//! link on the Desktop, KDE Connect devices and Bluetooth. Which entries apply is decided by
+//! link on the Desktop, KDE Connect devices, Bluetooth and email. Which entries apply is decided by
 //! `xx_sys::send_to::targets`; copies go through the job engine, links through Undo.
 
 use std::path::PathBuf;
@@ -32,6 +32,7 @@ impl Shell {
             desktop: extra.desktop.as_deref(),
             devices: &extra.devices,
             bluetooth: extra.bluetooth,
+            email: extra.email,
             only_files,
         });
         if self.send_targets.is_empty() {
@@ -46,7 +47,7 @@ impl Shell {
                     Target::Drive { .. } => "icons/drive.svg",
                     Target::OtherPane => "icons/columns.svg",
                     Target::DesktopLink { .. } => "icons/link.svg",
-                    Target::Device(_) | Target::Bluetooth => "icons/send.svg",
+                    Target::Device(_) | Target::Bluetooth | Target::Email => "icons/send.svg",
                 };
                 MenuItem::new(format!("send:{i}"), t.label()).icon(icon)
             })
@@ -102,6 +103,26 @@ impl Shell {
                         }
                     })
                     .ok();
+                })
+                .detach();
+            }
+            Target::Email => {
+                let argv = xx_sys::send_to::email_command(&targets);
+                let task = cx.background_spawn(async move {
+                    let mut command = std::process::Command::new(&argv[0]);
+                    command.args(&argv[1..]).stdin(std::process::Stdio::null());
+                    command.output()
+                });
+                cx.spawn(async move |this, cx| {
+                    // It may last as long as the email app is open.
+                    let why = match task.await {
+                        Ok(output) if output.status.success() => return,
+                        Ok(_) => "is an email app set up?".to_owned(),
+                        Err(error) => error.to_string(),
+                    };
+                    let _ = this.update(cx, |this, cx| {
+                        this.status_notice(format!("Couldn't start an email: {why}"), cx)
+                    });
                 })
                 .detach();
             }
@@ -213,6 +234,7 @@ mod tests {
                 }],
                 desktop: Some(desktop),
                 bluetooth: true,
+                email: true,
             });
         });
         let docs = home.join("docs");
@@ -234,10 +256,11 @@ mod tests {
                 "STICK",
                 "Desktop (create link)",
                 "Pixel",
-                "Bluetooth device…"
+                "Bluetooth device…",
+                "Email…"
             ]
         );
-        // A folder: no devices or Bluetooth (they take files only).
+        // A folder: no devices, Bluetooth or email (they take files only).
         assert_eq!(labels("folder", visual), ["STICK", "Desktop (create link)"]);
     }
 }

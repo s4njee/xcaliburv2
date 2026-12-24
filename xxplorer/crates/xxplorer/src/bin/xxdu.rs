@@ -244,7 +244,7 @@ fn window(source: Source, overrides: Overrides) -> ExitCode {
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut gpui::App| {
-            xx_ui::init(cx);
+            xx_ui::init_companion(cx);
             standalone::serve_locations(snapshot, cx);
             if let Err(e) = standalone::open_window(source, overrides, cx) {
                 eprintln!("xxdu: could not open a window: {e:#}");

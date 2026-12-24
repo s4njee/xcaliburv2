@@ -1,0 +1,56 @@
+name: xxplorer Arch package
+
+# Builds xxplorer-git with makepkg from this checkout, installs it and starts the programs.
+on:
+  pull_request:
+    paths:
+      - 'xxplorer/packaging/arch/**'
+      - 'xxplorer/scripts/install-system.sh'
+      - '.github/workflows/xxplorer-arch.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xxplorer-arch-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 120
+    steps:
+      - name: Tools
+        run: |
+          pacman -Syu --noconfirm --needed git namcap
+          useradd --create-home builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build
+        run: |
+          # makepkg doesn't run as root, and takes the source from here instead of main.
+          git clone --quiet --bare "$GITHUB_WORKSPACE" /home/builder/source.git
+          cp -r xxplorer/packaging/arch/xxplorer-git /home/builder/package
+          cd /home/builder/package
+          # shellcheck disable=SC2016
+          sed -i 's|git+$url.git|git+file:///home/builder/source.git|' PKGBUILD
+          grep -q 'git+file:' PKGBUILD
+          chown -R builder:builder /home/builder
+          sudo -u builder env CARGO_PROFILE_RELEASE_DEBUG=0 makepkg --syncdeps --install --noconfirm
+          sudo -u builder makepkg --printsrcinfo
+      - name: Look at it
+        run: |
+          pacman -Qlp /home/builder/package/xxplorer-git-0*.pkg.tar.zst
+          namcap /home/builder/package/PKGBUILD /home/builder/package/xxplorer-git-0*.pkg.tar.zst
+          xxplorer --version
+          xxdu --export /tmp/licenses.json /usr/share/licenses
+          xximg --help
+          for program in /usr/bin/xxplorer /usr/bin/xxplorer-thumbnailer /usr/bin/xxdu /usr/bin/xximg /usr/lib/xxplorer/xxplorer-mount-helper; do
+            ldd "$program"
+            if ldd "$program" | grep 'not found'; then exit 1; fi
+          done
