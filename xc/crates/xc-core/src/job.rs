@@ -88,6 +88,7 @@ pub(crate) mod names;
 mod preflight;
 mod salvage;
 pub(crate) mod selection;
+mod sync;
 pub use crate::questions::OnConflict as ConflictPolicy;
 #[doc(hidden)]
 pub use conflicts::Comparison;
@@ -104,6 +105,8 @@ pub use salvage::salvage_frontend;
 #[doc(hidden)]
 pub use selection::{Exclusions, Selected};
 pub use selection::{ExtractSelected, Matching, MemberSelector};
+#[doc(hidden)]
+pub use sync::{Leftover, leftovers, remove_leftovers};
 
 /// Synchronous frontend for the same conflict questions used by a worker.
 #[doc(hidden)]
@@ -1824,7 +1827,15 @@ fn restore_entries(
                 if per_file {
                     extractor.commit_member()?;
                 }
-                entries += 1;
+                if compare
+                    && resolver
+                        .as_ref()
+                        .is_some_and(|resolver| resolver.folder_matches)
+                {
+                    ledger.unchanged += 1;
+                } else {
+                    entries += 1;
+                }
                 ledger.left_out.add(entry, extras);
                 if matches!(entry.kind, Kind::File) {
                     ledger.restored_bytes = ledger.restored_bytes.saturating_add(entry.size);
@@ -1893,6 +1904,26 @@ fn restore_entries(
     Ok(entries)
 }
 
+/// Whether two paths in `root` are one regular file.
+fn same_file(root: &entry::Destination, one: &Path, other: &Path) -> bool {
+    use cap_std::fs::MetadataExt;
+    let file = |path| root.symlink_metadata(path).ok().filter(|m| m.is_file());
+    file(one)
+        .zip(file(other))
+        .is_some_and(|(one, other)| (one.dev(), one.ino()) == (other.dev(), other.ino()))
+}
+
+/// Whether a folder has the time and permissions of `entry`, but for those the umask takes away.
+fn same_folder(there: &cap_std::fs::Metadata, entry: &entry::Entry) -> bool {
+    use cap_std::fs::MetadataExt;
+    let mode = there.mode();
+    entry
+        .mtime
+        .is_none_or(|time| time.unix_seconds() == there.mtime())
+        && (mode ^ entry.mode) & 0o700 == 0
+        && mode & !entry.mode & 0o777 == 0
+}
+
 /// Where an entry goes, after conflicts are settled.
 enum Placement {
     Write,
@@ -1927,6 +1958,9 @@ struct Resolver<'a> {
     rules: names::NameRules,
     directory_spellings: std::collections::HashMap<PathBuf, PathBuf>,
     keep_both_first: u64,
+    /// Whether the last entry is a folder that is there already, as the archive has it. It is still
+    /// restored, because files that go into it change its time.
+    folder_matches: bool,
 }
 
 impl<'a> Resolver<'a> {
@@ -1945,6 +1979,7 @@ impl<'a> Resolver<'a> {
             rules,
             directory_spellings: std::collections::HashMap::new(),
             keep_both_first,
+            folder_matches: false,
         }
     }
 
@@ -1980,6 +2015,7 @@ impl<'a> Resolver<'a> {
         data: &mut conflicts::Replay<'_>,
         mut frontend: Option<&mut ExtractOptions<'_>>,
     ) -> Result<Placement> {
+        self.folder_matches = false;
         // A name the extractor will refuse or ignore needs no decision.
         let Ok(Some(original)) = entry::stripped(&entry.path, strip) else {
             return Ok(Placement::Write);
@@ -2009,6 +2045,9 @@ impl<'a> Resolver<'a> {
                     .get(self.rules.key(&path).as_ref())
                     .is_none_or(|prior| *prior == path)
             {
+                self.folder_matches = extractor
+                    .look(&path)?
+                    .is_ok_and(|there| same_folder(&there, entry));
                 break;
             }
             let conflict = Conflict {
@@ -2024,12 +2063,23 @@ impl<'a> Resolver<'a> {
                     path.clone()
                 },
             };
-            if matches!(entry.kind, Kind::File)
-                && frontend
-                    .as_ref()
-                    .is_some_and(|options| options.skip_identical)
+            if frontend
+                .as_ref()
+                .is_some_and(|options| options.skip_identical)
             {
-                let identical = data.identical(extractor.destination().0, &conflict)?;
+                let root = extractor.destination().0;
+                let identical = match &entry.kind {
+                    Kind::File => data.identical(root, &conflict)?,
+                    Kind::Symlink(target) => {
+                        existing.state.kind == FileKind::Symlink
+                            && root.read_link(&path).is_ok_and(|there| there == *target)
+                    }
+                    Kind::Hardlink(target) => entry::stripped(target, strip)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|target| same_file(root, &path, &self.renamed(target))),
+                    _ => false,
+                };
                 if Snapshot::from_metadata(extractor.look(&path)?, &path)? != Some(existing) {
                     continue;
                 }

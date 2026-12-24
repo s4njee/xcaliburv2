@@ -263,6 +263,19 @@ impl Progress {
         })))
     }
 
+    /// A handle that starts from zero and reports to `observer` too.
+    #[doc(hidden)]
+    pub fn also(&self, observer: Arc<dyn Observer>) -> Self {
+        let Some(shared) = &self.0 else {
+            return Self::new(observer);
+        };
+        let first = shared.observer.clone();
+        Self::new(Arc::new(move |event: Event| {
+            first.event(event.clone());
+            observer.event(event);
+        }))
+    }
+
     fn with(&self, f: impl FnOnce(&Shared)) {
         if let Some(shared) = &self.0 {
             f(shared);

@@ -11,6 +11,15 @@ These change what existing commands do.
   allows, usually 0644; they were always 0600. An output made from one file (`compress`,
   `decompress`, `convert`, `recompress`) gets no permission that file lacks, except that its owner
   can always read and write it. A replaced file keeps its permissions.
+- **JSON for scripts.** `create`, `extract`, `test` and `convert` take `--json` for one document that says
+  what was done, and `--jsonl` for a line per entry. `list` has `--jsonl`, `--format '{path}\t{size}'`
+  and `-0`. `--error-format=json` writes the error that ends any command as JSON. Every document has a
+  `schema_version` and a schema; see [JSON for scripts](docs/json.md).
+- **`xc extract --sync`** removes what the archive doesn't have from the folders that it holds, after
+  everything was extracted. `--dry-run` lists it.
+- **Damaged tar headers** are always reported as damage, with exit status 5. Some were an unknown error.
+- **Extracting twice.** `xc extract --skip-identical` also leaves links alone that are as in the archive.
+  They were a conflict before.
 - **ZIP, 7z and RAR from a pipe.** `xc extract - -C DIR`, `list -` and `test -` now read them, through
   a temporary copy. They refused before. The result is the same as from a file.
 - **More of each file is kept.** The tars that `xc create`, `append` and `add` write have times to the

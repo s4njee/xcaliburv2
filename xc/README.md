@@ -274,6 +274,19 @@ bounded text diff. In scripts, conflicts fail unless you choose a policy with `-
 `--skip-existing`, `--keep-newer`, `--rename`, or `--backup`. `--no-input` disables prompting even
 on a terminal. `--skip-identical` works with any policy and leaves matching files untouched.
 
+`--sync` also removes what the archive doesn't have, for setup scripts that extract a new version over
+an old one:
+
+```bash
+xc extract tool.tar.zst -C /opt --sync --overwrite --skip-identical
+```
+
+It looks only in folders that the archive holds: here, `/opt/tool` and not the rest of `/opt`. When the
+archive has more than one thing at its top, or with `--strip-components`, that is the whole destination.
+With member names, globs or `--exclude`, it removes only what they select. It starts after everything was
+extracted, never asks, and leaves the archive itself, the home folder and `/` alone. Add `--dry-run` to
+see what it would remove. What it removed can't be brought back.
+
 ### Leaving files out
 
 `xc create` archives everything it is given unless you say otherwise:
@@ -379,6 +392,8 @@ commands such as `xc list` and `xc cat` wait until after the data before showing
 and `-vv` to explain decisions such as skips and renames, independently of the progress mode.
 `--warnings-file FILE` writes every warning to a new file. With `--strict`, warnings fail the
 command. For create, the existing named archive is preserved when a warning prevents publication.
+For scripts, `create`, `extract`, `test` and `convert` take `--json` and `--jsonl`, and `list` also
+`--format` and `-0`. See [JSON for scripts](docs/json.md).
 [Exit statuses](docs/errors.md#exit-status) tell a missing file, a damaged archive and a conflict
 apart. An interrupt exits with status 130 and reports what was left in place when known. A second interrupt
 exits immediately without waiting for cleanup. Already written stdout bytes cannot be recalled.
@@ -640,7 +655,7 @@ bench/            progress and streaming benchmarks
 ## Documentation
 
 - **[Format matrix](docs/formats.md)** and **[container backends](docs/container-backends.md)**
-- **[Shared archive interface](docs/archive-engine.md)**, **[jobs](docs/jobs.md)**, **[progress events](docs/events.md)**, **[errors](docs/errors.md)** and the **[worker protocol](docs/worker.md)**
+- **[Shared archive interface](docs/archive-engine.md)**, **[jobs](docs/jobs.md)**, **[progress events](docs/events.md)**, **[JSON for scripts](docs/json.md)**, **[errors](docs/errors.md)** and the **[worker protocol](docs/worker.md)**
 - **[Architecture decisions](docs/adr/README.md)** for the embeddable engine and the GUI
 - **[Extracting safely](docs/security.md)**: what is refused, and what is not protected
 - **[Browsing archives](docs/browsing.md)** without extracting them

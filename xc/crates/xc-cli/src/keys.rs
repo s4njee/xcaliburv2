@@ -8,6 +8,7 @@ mod store;
 
 use crate::diagnostics::Result;
 use crate::passwd;
+use crate::report::versioned;
 use crate::signing::{AdditionalSignature, PrivateKeys};
 use crate::strength::Weak;
 use serde::Serialize;
@@ -292,7 +293,10 @@ fn list(out: &mut impl Write, sign: bool, json: bool) -> Result<()> {
         }
     }
     if json {
-        return Ok(write_json(out, &keys)?);
+        return Ok(write_json(
+            out,
+            &keys.iter().map(versioned).collect::<Vec<_>>(),
+        )?);
     }
     for key in keys {
         let detail = match key.protected {
@@ -346,7 +350,7 @@ impl Storage<'_> {
 fn report(out: &mut impl Write, kind: Kind, name: &str, json: bool) -> Result<()> {
     let info = KeyInfo::read(kind, name)?;
     if json {
-        write_json(out, &info)?;
+        write_json(out, &versioned(&info))?;
     } else {
         writeln!(out, "{}  {}", info.name, info.fingerprint)?;
     }
@@ -461,7 +465,7 @@ pub(crate) fn run(command: Command) -> Result<()> {
                 None => KeyInfo::read(Kind::of(sign), &name)?,
             };
             if json {
-                write_json(&mut out, &info)?;
+                write_json(&mut out, &versioned(&info))?;
             } else {
                 out.write_all(info.public_key.as_bytes())?;
             }
@@ -482,7 +486,7 @@ pub(crate) fn run(command: Command) -> Result<()> {
                 replace,
             )?;
             if json {
-                write_json(&mut out, &info)?;
+                write_json(&mut out, &versioned(&info))?;
             } else {
                 writeln!(out, "{}  {}", info.name, info.fingerprint)?;
             }

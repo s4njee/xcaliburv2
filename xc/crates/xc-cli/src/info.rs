@@ -135,10 +135,10 @@ pub fn sealed(archive: &Path, header: &xc_core::envelope::Header, json: bool) ->
         }
         serde_json::to_writer_pretty(
             &mut out,
-            &Sealed {
+            &crate::report::versioned(Sealed {
                 path: archive,
                 envelope,
-            },
+            }),
         )
         .map_err(std::io::Error::from)?;
         writeln!(out)?;
@@ -280,7 +280,8 @@ pub fn run(archive: &Path, json: bool, display: &progress::Display, no_pager: bo
     }
     crate::pager::automatic(no_pager, |mut out| {
         if json {
-            serde_json::to_writer_pretty(&mut out, &info).map_err(std::io::Error::from)?;
+            serde_json::to_writer_pretty(&mut out, &crate::report::versioned(&info))
+                .map_err(std::io::Error::from)?;
             writeln!(out)?;
         } else {
             let theme = crate::theme::detect(tty);

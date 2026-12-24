@@ -132,6 +132,7 @@ pub fn note(kind: Kind, message: impl AsRef<str>) {
             show
         })
     });
+    crate::report::warning(kind.name(), &message);
     if crate::events::on() {
         crate::events::warning(kind.name(), &message);
     } else if show {

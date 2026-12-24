@@ -571,6 +571,12 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
     if request.format.is_none() && Format::from_path(&request.archive).is_none() {
         request.format = settings.create_format();
     }
+    if crate::report::on() && request.archive == Path::new("-") {
+        return Err(Error::invalid_request(
+            "--json and --jsonl write to standard output, so the archive needs a file",
+        )
+        .into());
+    }
     let format = resolved_format(&request)?;
     if request.level.is_none() {
         request.level = settings.archive_level(format)?;
@@ -665,6 +671,13 @@ fn show_sources(
     format: Format,
     level: Option<u32>,
 ) -> xc_core::Result<()> {
+    if crate::report::on() {
+        for source in sources {
+            let size = matches!(source.entry.kind, entry::Kind::File).then_some(source.entry.size);
+            crate::report::planned(&source.entry.path, "add", size, None, None);
+        }
+        return Ok(());
+    }
     let mut out = crate::stdout::stdout();
     let mut bytes = 0u64;
     for source in sources {
@@ -896,12 +909,14 @@ fn run_create(
     }
     if options.dry_run {
         display.clear_live_rows();
+        crate::report::dry_run();
         show_sources(&request.archive, &sources, format, request.level)?;
         return Ok(Creation {
             dry_run: true,
             ..Creation::default()
         });
     }
+    crate::report::counted(sources.len() as u64);
     progress.start(format.payload_total(&sources)?);
     if let Some(limit) = options.split_size {
         let counts = crate::shards::write(

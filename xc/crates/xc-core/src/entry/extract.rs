@@ -259,6 +259,13 @@ impl Destination {
         }
     }
 
+    pub(crate) fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        match self {
+            Self::Confined(dir) => dir.read_link_contents(path),
+            Self::Ambient(base) => fs::read_link(base.join(path)),
+        }
+    }
+
     pub(crate) fn open_for_comparison(&self, path: &Path) -> io::Result<File> {
         let Self::Confined(dir) = self else {
             return Err(io::Error::other("comparison needs a confined destination"));

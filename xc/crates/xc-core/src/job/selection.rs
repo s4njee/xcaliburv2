@@ -74,7 +74,7 @@ impl ExtractSelected {
         self.selectors().map(drop)
     }
 
-    fn selectors(&self) -> Result<Selectors> {
+    pub(super) fn selectors(&self) -> Result<Selectors> {
         Selectors::new(&self.extract.members, &self.selection, &self.matching)
     }
 }
@@ -164,6 +164,17 @@ impl Selectors {
             }
         }
         include && !self.exclude.has_folded(name)
+    }
+
+    /// Whether a member with this name would be selected.
+    pub(super) fn would_select(&self, name: &Path) -> bool {
+        let name = &*folded(name, self.ignore_case);
+        // No member has such an id.
+        let nowhere = EntryId(usize::MAX as _);
+        self.include
+            .iter()
+            .any(|selector| selector.matches(nowhere, name))
+            && !self.exclude.has_folded(name)
     }
 
     /// Refuse a selection of which a part matched nothing.

@@ -1,0 +1,349 @@
+//! `--json`, `--jsonl`, `--error-format=json`, `list -0` and `list --format` (SCR-2). Every document is
+//! checked against its schema in docs/, which allows no other fields.
+
+use serde_json::Value;
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::sync::LazyLock;
+
+const XC: &str = env!("CARGO_BIN_EXE_xc");
+
+static SCHEMAS: LazyLock<HashMap<&str, jsonschema::Validator>> = LazyLock::new(|| {
+    [
+        ("report", include_str!("../../../docs/report.schema.json")),
+        ("list", include_str!("../../../docs/list.schema.json")),
+        ("info", include_str!("../../../docs/info.schema.json")),
+        ("key", include_str!("../../../docs/key.schema.json")),
+        ("config", include_str!("../../../docs/config.schema.json")),
+        ("error", include_str!("../../../docs/error.schema.json")),
+    ]
+    .into_iter()
+    .map(|(name, text)| {
+        let schema: Value = serde_json::from_str(text).unwrap();
+        (name, jsonschema::validator_for(&schema).unwrap())
+    })
+    .collect()
+});
+
+fn run(root: &Path, args: &[&str]) -> Output {
+    Command::new(XC)
+        .current_dir(root)
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .arg("--no-config")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// The JSON documents on each line of `text`, checked against a schema.
+fn documents(schema: &str, text: &[u8]) -> Vec<Value> {
+    let text = std::str::from_utf8(text).unwrap();
+    text.lines().map(|line| document(schema, line)).collect()
+}
+
+fn document(schema: &str, text: &str) -> Value {
+    let value: Value = serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text:?}"));
+    let errors: Vec<_> = SCHEMAS[schema]
+        .iter_errors(&value)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}\n{value:#}");
+    value
+}
+
+/// Run a command with `--json` and give its document.
+fn json(root: &Path, args: &[&str]) -> Value {
+    let args = [args, &["--json"]].concat();
+    let output = run(root, &args);
+    let mut found = documents("report", &output.stdout);
+    assert_eq!(found.len(), 1, "{args:?}: {output:?}");
+    let found = found.remove(0);
+    assert_eq!(found["schema_version"], 1);
+    assert_eq!(found["exit_code"], output.status.code().unwrap());
+    assert_eq!(found["success"], output.status.success());
+    assert_eq!(found["command"], args[0]);
+    found
+}
+
+fn tree(root: &Path) {
+    fs::create_dir_all(root.join("tree/folder")).unwrap();
+    fs::write(root.join("tree/one"), "one").unwrap();
+    fs::write(root.join("tree/folder/two"), "two two").unwrap();
+    fs::hard_link(root.join("tree/one"), root.join("tree/same")).unwrap();
+    symlink("one", root.join("tree/link")).unwrap();
+}
+
+#[test]
+fn each_job_says_what_it_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    tree(root);
+
+    let planned = json(root, &["create", "a.tar", "tree", "--dry-run"]);
+    assert_eq!(planned["plan"].as_array().unwrap().len(), 6);
+    assert!(!root.join("a.tar").exists());
+    let created = json(root, &["create", "a.tar", "tree"]);
+    assert_eq!(
+        [
+            &created["entries"],
+            &planned["entries"],
+            &created["archive"]
+        ],
+        [&Value::from(6), &Value::from(6), &Value::from("a.tar")]
+    );
+    let again = json(root, &["create", "a.tar", "tree"]);
+    assert_eq!(again["error"]["code"], "conflict");
+    assert!(
+        again["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("--overwrite")
+    );
+
+    let tested = json(root, &["test", "a.tar"]);
+    assert_eq!(tested["entries"], 6);
+    let converted = json(root, &["convert", "a.tar", "b.tar.gz"]);
+    assert_eq!(
+        [&converted["archive"], &converted["output"]],
+        ["a.tar", "b.tar.gz"]
+    );
+    assert_eq!(converted["entries"], 6);
+
+    let planned = json(root, &["extract", "a.tar", "-C", "out", "--dry-run"]);
+    assert_eq!(planned["plan"][1]["outcome"], "write");
+    assert!(!root.join("out").exists());
+    let extracted = json(root, &["extract", "a.tar", "-C", "out"]);
+    assert_eq!(extracted["changes"]["written"], 6);
+    assert_eq!(extracted["output"], "out");
+    assert_eq!(extracted["output_bytes"], 10);
+    let refused = json(root, &["extract", "a.tar", "-C", "out"]);
+    assert_eq!(refused["error"]["undone"], true);
+    assert_eq!(refused["entries"], 0);
+
+    let output = run(root, &["create", "-", "tree", "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    documents("report", &output.stdout);
+}
+
+/// SCR-4: a second run writes nothing and says so.
+#[test]
+fn extracting_again_changes_nothing() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    tree(root);
+    let args = ["extract", "a.tar", "-C", "out", "--skip-identical"];
+    json(root, &["create", "a.tar", "tree"]);
+    json(root, &args);
+    let state = || {
+        ["one", "same", "link", "folder/two", "folder", ""].map(|name| {
+            let of = root.join("out/tree").join(name).symlink_metadata().unwrap();
+            (of.ino(), of.mtime(), of.mtime_nsec(), of.mode())
+        })
+    };
+    let before = state();
+    let again = json(root, &args);
+    assert_eq!(again["changes"]["unchanged"], 6);
+    assert_eq!(again["changes"]["written"], 0);
+    assert_eq!(state(), before);
+
+    // A link to something else is a conflict.
+    fs::remove_file(root.join("out/tree/link")).unwrap();
+    symlink("folder", root.join("out/tree/link")).unwrap();
+    assert_eq!(json(root, &args)["error"]["code"], "conflict");
+    // So is a copy where the archive has one file under two names.
+    fs::remove_file(root.join("out/tree/link")).unwrap();
+    fs::remove_file(root.join("out/tree/same")).unwrap();
+    fs::write(root.join("out/tree/same"), "one").unwrap();
+    assert_eq!(json(root, &args)["error"]["code"], "conflict");
+}
+
+#[test]
+fn lines_come_for_each_entry_and_end_in_a_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    tree(root);
+    for (args, entries) in [
+        (&["create", "a.tar", "tree", "--jsonl"][..], 2),
+        (&["test", "a.tar", "--jsonl"], 6),
+        (&["extract", "a.tar", "-C", "out", "--jsonl"], 6),
+        (
+            &["extract", "a.tar", "-C", "new", "--jsonl", "--dry-run"],
+            6,
+        ),
+    ] {
+        let output = run(root, args);
+        assert!(output.status.success(), "{output:?}");
+        let mut lines = documents("report", &output.stdout);
+        let summary = lines.pop().unwrap();
+        assert_eq!(summary["type"], "summary");
+        assert_eq!(summary["entries"], 6, "{args:?}");
+        assert_eq!(lines.len(), entries, "{args:?}: {lines:?}");
+        assert!(lines.iter().all(|line| line["type"] == "entry"));
+    }
+    #[cfg(feature = "libarchive")]
+    {
+        let output = run(root, &["convert", "a.tar", "a.zip", "--jsonl"]);
+        let lines = documents("report", &output.stdout);
+        let warnings = lines
+            .iter()
+            .filter(|line| line["type"] == "warning")
+            .count();
+        assert!(warnings > 0);
+        assert_eq!(lines.last().unwrap()["warning_count"], warnings);
+    }
+}
+
+#[test]
+fn a_damaged_archive_and_a_wrong_command_line_give_errors_as_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("text"), "no archive").unwrap();
+    let report = json(root, &["test", "text"]);
+    assert_eq!(report["error"]["code"], "not_an_archive");
+
+    #[cfg(feature = "libarchive")]
+    {
+        fs::write(root.join("one"), "one ".repeat(1000)).unwrap();
+        fs::write(root.join("two"), "two ".repeat(1000)).unwrap();
+        run(root, &["create", "a.zip", "one", "two", "--level=0"]);
+        let mut bytes = fs::read(root.join("a.zip")).unwrap();
+        for at in [500, 5000] {
+            bytes[at] ^= 1;
+        }
+        fs::write(root.join("a.zip"), bytes).unwrap();
+        let report = json(root, &["test", "a.zip"]);
+        assert_eq!(report["damaged"].as_array().unwrap().len(), 2);
+        assert_eq!(report["damaged"][1]["path"], "two");
+    }
+
+    for (args, code, status) in [
+        (&["test", "missing"][..], "io", 3),
+        (&["list", "text"], "not_an_archive", 4),
+        (&["nonsense"], "invalid_request", 2),
+        (
+            &["list", "text", "--format", "{name}"],
+            "invalid_request",
+            2,
+        ),
+        (&["-q", "-v", "list", "text"], "invalid_request", 2),
+    ] {
+        for form in [&["--error-format=json"][..], &["--error-format", "json"]] {
+            let output = run(root, &[args, form].concat());
+            assert_eq!(output.stdout, b"", "{args:?}");
+            let errors = documents("error", &output.stderr);
+            assert_eq!(errors.len(), 1, "{args:?}");
+            assert_eq!(errors[0]["code"], code, "{args:?}");
+            assert_eq!(output.status.code(), Some(status), "{args:?}");
+        }
+    }
+    let help = run(root, &["list", "--help", "--error-format=json"]);
+    assert!(help.status.success() && help.stdout.starts_with(b"List entries"));
+}
+
+#[test]
+fn a_listing_is_written_for_programs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a\nb"), "line").unwrap();
+    fs::write(root.join("plain"), "12345").unwrap();
+    let mut names = vec!["a\nb", "plain"];
+    let odd = OsStr::from_bytes(b"od\xffd");
+    // Not every file system takes such a name.
+    let has_odd = fs::write(root.join(odd), "").is_ok();
+    fs::write(root.join("list"), b"a\nb\0plain\0od\xffd\0").unwrap();
+    if !has_odd {
+        fs::write(root.join("list"), b"a\nb\0plain\0").unwrap();
+    }
+    let created = run(
+        root,
+        &["create", "a.tar", "--files-from=list", "-0", "--jsonl"],
+    );
+    assert!(created.status.success(), "{created:?}");
+    let lines = documents("report", &created.stdout);
+    let odd_lines = lines.iter().filter(|line| line.get("raw_path").is_some());
+    assert_eq!(odd_lines.count(), usize::from(has_odd));
+
+    let output = run(root, &["list", "a.tar", "-0"]);
+    assert_eq!(output.stdout, fs::read(root.join("list")).unwrap());
+    let output = run(root, &["list", "a.tar", "--format", r"{size}\t{path}"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.starts_with("4\ta\\nb\n5\tplain\n"), "{text:?}");
+    let output = run(
+        root,
+        &[
+            "list",
+            "a.tar",
+            "--format={path}",
+            "-0",
+            "--sort=size",
+            "--reverse",
+        ],
+    );
+    assert!(output.stdout.starts_with(b"plain\0a\nb\0"), "{output:?}");
+
+    let output = run(root, &["list", "a.tar", "--json"]);
+    let listed = document("list", std::str::from_utf8(&output.stdout).unwrap());
+    let output = run(root, &["list", "a.tar", "--jsonl"]);
+    let lines = documents("list", &output.stdout);
+    assert_eq!(listed[0]["entries"].as_array().unwrap().len(), lines.len());
+    names.truncate(lines.len());
+    for (line, name) in lines.iter().zip(names) {
+        assert_eq!(line["name"], name);
+        assert_eq!(line["archive"], "a.tar");
+    }
+    run(root, &["compress", "plain"]);
+    for form in ["--json", "--jsonl"] {
+        let output = run(root, &["list", "plain.zst", form]);
+        let output = if output.status.success() {
+            output
+        } else {
+            run(root, &["list", "plain.gz", form])
+        };
+        assert!(output.status.success(), "{output:?}");
+        document("list", std::str::from_utf8(&output.stdout).unwrap());
+    }
+}
+
+#[test]
+fn info_keys_and_settings_match_their_schemas() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    tree(root);
+    let whole = |schema: &str, args: &[&str]| {
+        let output = run(root, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let text = std::str::from_utf8(&output.stdout).unwrap();
+        document(schema, text)
+    };
+    whole("config", &["config", "--json"]);
+    whole("key", &["key", "new", "me", "--json"]);
+    whole("key", &["key", "new", "sign", "--sign", "--json"]);
+    whole("key", &["key", "show", "me", "--json"]);
+    let keys = whole("key", &["key", "list", "--json"]);
+    assert_eq!(keys.as_array().unwrap().len(), 2);
+
+    let mut archives = vec!["a.tar", "a.tar.zst"];
+    if cfg!(feature = "libarchive") {
+        archives.extend(["a.zip", "a.7z"]);
+    }
+    for name in archives {
+        json(root, &["create", name, "tree"]);
+        whole("info", &["info", name, "--json"]);
+        let listed = whole("list", &["list", name, "--json"]);
+        assert_eq!(listed[0]["entries"].as_array().unwrap().len(), 6);
+    }
+    json(
+        root,
+        &["create", "a.tar.age", "tree", "--encrypt=age", "-r=me"],
+    );
+    whole("info", &["info", "a.tar.age", "--json"]);
+    whole("info", &["info", "a.tar.age", "--json", "--identity=me"]);
+}

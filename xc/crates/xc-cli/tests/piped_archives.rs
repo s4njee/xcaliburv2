@@ -109,7 +109,7 @@ fn a_piped_archive_is_extracted_as_from_a_file() {
     if other(root, Command::new("zip").args(["-qry", "zip.zip", "tree"])) {
         archives.push("zip.zip");
         // Sizes and checksums follow the contents here. zip can't store what does not compress so.
-        let script = "zip -q - tree/text | cat > streamed.zip";
+        let script = "zip -q - tree tree/text | cat > streamed.zip";
         other(root, Command::new("sh").args(["-c", script]));
         archives.push("streamed.zip");
     }
@@ -119,6 +119,7 @@ fn a_piped_archive_is_extracted_as_from_a_file() {
         \x20 def write(self, data): return self.to.write(data)\n\
         \x20 def flush(self): self.to.flush()\n\
         with zipfile.ZipFile(Pipe(open('python.zip', 'wb')), 'w') as archive:\n\
+        \x20 archive.write('tree')\n\
         \x20 archive.write('tree/text')\n\
         \x20 archive.write('tree/inner')\n";
     if other(root, Command::new("python3").args(["-c", script])) {

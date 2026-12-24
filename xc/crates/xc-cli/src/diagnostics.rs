@@ -13,6 +13,19 @@ use xc_core::{Error, ErrorKind};
 
 pub type Result<T> = xc_core::Result<T, Diagnostic>;
 
+/// An error for a program, in `--json` reports and with `--error-format=json`.
+#[derive(serde::Serialize)]
+pub struct ErrorReport {
+    /// The stable name of the kind of error.
+    code: &'static str,
+    message: String,
+    /// What led to it, the nearest first.
+    causes: Vec<String>,
+    hint: Option<String>,
+    /// Whether what the command had written is gone again.
+    pub undone: bool,
+}
+
 pub struct Diagnostic {
     pub error: Error,
     hint: Option<String>,
@@ -66,6 +79,10 @@ impl Diagnostic {
     }
 
     pub fn report_interruption(&self) {
+        if crate::report::json_errors() {
+            write_error(&self.report_of());
+            return;
+        }
         let stderr = io::stderr();
         let theme = crate::theme::detect(stderr.is_terminal());
         let _ = writeln!(
@@ -74,6 +91,30 @@ impl Diagnostic {
             theme.paint(crate::theme::Role::Accent, theme.failed()),
             self.interruption.as_deref().unwrap_or("Interrupted.")
         );
+    }
+
+    pub fn report_of(&self) -> ErrorReport {
+        let (code, _, hint) = self.parts();
+        let mut causes = self.layers();
+        ErrorReport {
+            code,
+            message: causes.remove(0),
+            causes,
+            hint: self.interruption.clone().or(hint),
+            undone: self.undone,
+        }
+    }
+
+    fn layers(&self) -> Vec<String> {
+        let shown = |layer: &String| {
+            // `read_exact`'s implementation detail doesn't tell a user what failed.
+            single_line(if layer == "failed to fill whole buffer" {
+                "unexpected end of input"
+            } else {
+                layer
+            })
+        };
+        self.error.layers().iter().map(shown).collect()
     }
 
     /// The error's stable code, its message (every layer, outermost first) and its hint.
@@ -103,19 +144,11 @@ impl Diagnostic {
             crate::events::error(code, &message, hint.as_deref(), fingerprint);
             return;
         }
-        let layers: Vec<_> = self
-            .error
-            .layers()
-            .iter()
-            .map(|layer| {
-                // `read_exact`'s implementation detail doesn't tell a user what failed.
-                single_line(if layer == "failed to fill whole buffer" {
-                    "unexpected end of input"
-                } else {
-                    layer
-                })
-            })
-            .collect();
+        if crate::report::json_errors() {
+            write_error(&self.report_of());
+            return;
+        }
+        let layers = self.layers();
         let hint = self
             .hint
             .as_deref()
@@ -141,6 +174,34 @@ impl Diagnostic {
             }
         }
     }
+}
+
+/// One line on stderr.
+fn write_error(error: &ErrorReport) {
+    if let Ok(line) = serde_json::to_string(&crate::report::versioned(error)) {
+        let _ = writeln!(io::stderr().lock(), "{line}");
+    }
+}
+
+/// A command line that could not be read.
+pub fn usage_error(error: &clap::Error) {
+    let text = error.render().to_string();
+    let mut parts = text.split("\n\n");
+    let line = |part: &str| part.split_whitespace().collect::<Vec<_>>().join(" ");
+    let message = line(parts.next().unwrap_or_default());
+    let hint = parts
+        .map(line)
+        .find_map(|part| part.strip_prefix("tip: ").map(str::to_owned));
+    write_error(&ErrorReport {
+        code: "invalid_request",
+        message: message
+            .strip_prefix("error: ")
+            .unwrap_or(&message)
+            .to_owned(),
+        causes: Vec::new(),
+        hint,
+        undone: false,
+    });
 }
 
 fn single_line(text: &str) -> String {
@@ -300,9 +361,11 @@ pub fn test_error(
         }
         return diagnostic;
     }
-    let mut stderr = io::stderr().lock();
-    for member in &damaged {
-        let _ = writeln!(stderr, "xc: {}", single_line(&member.reason.message));
+    if !crate::report::json_errors() {
+        let mut stderr = io::stderr().lock();
+        for member in &damaged {
+            let _ = writeln!(stderr, "xc: {}", single_line(&member.reason.message));
+        }
     }
     if error.kind() != &damaged[0].reason.kind {
         return job_error(request, error);

@@ -12,6 +12,15 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use tar::{EntryType, GnuExtSparseHeader, GnuSparseHeader, Header};
 
+/// `ensure!` for what a damaged archive breaks.
+macro_rules! intact {
+    ($cond:expr, $($arg:tt)+) => {
+        if !$cond {
+            return Err(Error::corrupt(format!($($arg)+)));
+        }
+    };
+}
+
 const BLOCK: u64 = 512;
 pub(super) const MAX_EXTENSION: u64 = 16 * 1024 * 1024;
 const MAX_EXTENTS: usize = 1_000_000;
@@ -50,15 +59,15 @@ impl Pax {
             let space = data
                 .iter()
                 .position(|&b| b == b' ')
-                .context("missing PAX record length")?;
+                .ok_or_else(|| Error::corrupt("missing PAX record length"))?;
             let length = decimal(&data[..space]).context("invalid PAX record length")?;
             let length = usize::try_from(length)?;
-            ensure!(
+            intact!(
                 length > space + 2 && length <= data.len(),
                 "PAX record length exceeds its header"
             );
             let (record, tail) = data.split_at(length);
-            ensure!(
+            intact!(
                 record.last() == Some(&b'\n'),
                 "missing PAX record terminator"
             );
@@ -66,7 +75,7 @@ impl Pax {
             let equals = kv
                 .iter()
                 .position(|&b| b == b'=')
-                .context("missing PAX key separator")?;
+                .ok_or_else(|| Error::corrupt("missing PAX key separator"))?;
             require!(
                 equals != 0 && !kv[..equals].contains(&0),
                 ErrorKind::Corrupt {
@@ -100,11 +109,14 @@ impl Pax {
 }
 
 pub(super) fn decimal(bytes: &[u8]) -> Result<u64> {
-    ensure!(
+    intact!(
         !bytes.is_empty() && bytes.iter().all(u8::is_ascii_digit),
         "expected decimal number"
     );
-    Ok(std::str::from_utf8(bytes)?.parse()?)
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .ok_or_else(|| Error::corrupt("number too large"))
 }
 
 fn padded_remaining(size: u64) -> usize {
@@ -152,7 +164,13 @@ fn tracked_extension(
 }
 
 fn metadata_body(input: &mut dyn Read, size: u64) -> Result<Vec<u8>> {
-    ensure!(size <= MAX_EXTENSION, "tar metadata header exceeds 16 MiB");
+    require!(
+        size <= MAX_EXTENSION,
+        ErrorKind::LimitExceeded {
+            limit: "tar metadata".into()
+        },
+        "tar metadata header exceeds 16 MiB"
+    );
     let mut data = vec![0; size as usize];
     input.read_exact(&mut data)?;
     Ok(data)
@@ -227,7 +245,7 @@ pub(crate) fn visit_metadata_with_spans(
             input.position = input
                 .position
                 .checked_add(skipped)
-                .context("archive offset overflow")?;
+                .ok_or_else(|| Error::corrupt("archive offset overflow"))?;
             let rest = remaining
                 .checked_sub(skipped)
                 .context("seek exceeded member size")?;
@@ -318,7 +336,7 @@ pub fn filter_records(
             input.position = input
                 .position
                 .checked_add(skipped)
-                .context("archive offset overflow")?;
+                .ok_or_else(|| Error::corrupt("archive offset overflow"))?;
             let rest = remaining
                 .checked_sub(skipped)
                 .context("invalid record skip")?;
@@ -378,7 +396,7 @@ pub(crate) fn scan_members<R: Read>(
             let end = input
                 .position
                 .checked_add(remaining)
-                .context("archive offset overflow")?;
+                .ok_or_else(|| Error::corrupt("archive offset overflow"))?;
             if let Some(seek) = seek {
                 seek(&mut input.inner, end)?;
                 input.position = end;
@@ -459,7 +477,7 @@ pub fn index_file<R: Read + Seek>(
             let end = input
                 .position
                 .checked_add(remaining)
-                .context("archive offset overflow")?;
+                .ok_or_else(|| Error::corrupt("archive offset overflow"))?;
             if end > length {
                 return Err(Error::truncated("truncated tar member"));
             }
@@ -501,7 +519,7 @@ pub fn index_records(
             input.position = input
                 .position
                 .checked_add(skipped)
-                .context("archive offset overflow")?;
+                .ok_or_else(|| Error::corrupt("archive offset overflow"))?;
             let rest = remaining
                 .checked_sub(skipped)
                 .context("invalid record skip")?;
@@ -570,7 +588,7 @@ fn index_stream_with(
                 end.set(Some(
                     block
                         .checked_mul(BLOCK)
-                        .context("archive offset overflow")?,
+                        .ok_or_else(|| Error::corrupt("archive offset overflow"))?,
                 ));
                 end_marker();
             }
@@ -738,7 +756,7 @@ fn walk<T: Read>(
                 if let Some(tracking) = tracking {
                     tracking.begin_end();
                     let mut second = [0; 512];
-                    ensure!(
+                    intact!(
                         exact_or_eof(&mut input, &mut second)? && second.iter().all(|&b| b == 0),
                         "missing second end-of-archive block"
                     );
@@ -838,7 +856,7 @@ fn walk<T: Read>(
                 if !streaming || label.is_some() {
                     // Index global headers as independent records. They must
                     // not be included in the following member's byte range.
-                    ensure!(
+                    intact!(
                         local.is_none() && long_name.is_none() && long_link.is_none(),
                         "global PAX header interrupts a member's extensions"
                     );
@@ -913,7 +931,7 @@ fn walk<T: Read>(
                 continue;
             }
             EntryType::XHeader => {
-                ensure!(local.is_none(), "multiple PAX headers for one tar member");
+                intact!(local.is_none(), "multiple PAX headers for one tar member");
                 local = Some(Pax::from_bytes(&tracked_extension(
                     &mut input,
                     header_size,
@@ -927,7 +945,7 @@ fn walk<T: Read>(
                 } else {
                     &mut long_link
                 };
-                ensure!(
+                intact!(
                     slot.is_none(),
                     "multiple GNU long fields for one tar member"
                 );
@@ -1011,7 +1029,7 @@ fn walk<T: Read>(
             || effective.path().map(|path| path.into_owned()),
             |path| Ok(PathBuf::from(OsStr::from_bytes(path))),
         )?;
-        ensure!(
+        intact!(
             label || !path.as_os_str().is_empty(),
             "tar member with an empty name"
         );
@@ -1031,7 +1049,7 @@ fn walk<T: Read>(
                         },
                         |link| Ok(Some(PathBuf::from(OsStr::from_bytes(link)))),
                     )?
-                    .context("missing tar link target")?;
+                    .ok_or_else(|| Error::corrupt("missing tar link target"))?;
                 if ty.is_symlink() {
                     Kind::Symlink(target)
                 } else {
@@ -1050,7 +1068,7 @@ fn walk<T: Read>(
             Some(
                 header
                     .as_gnu()
-                    .context("old sparse record without a GNU header")?
+                    .ok_or_else(|| Error::corrupt("old sparse record without a GNU header"))?
                     .real_size()?,
             )
         } else {
@@ -1072,7 +1090,7 @@ fn walk<T: Read>(
             .position
             .checked_add(stored_size)
             .and_then(|n| n.checked_add(padded_remaining(stored_size) as u64))
-            .context("archive offset overflow")?;
+            .ok_or_else(|| Error::corrupt("archive offset overflow"))?;
         if let Some(tracking) = tracking.filter(|_| {
             sparse_total.is_none() && (matches!(kind, Kind::File) || dumpdir || stored_size != 0)
         }) {
@@ -1149,7 +1167,7 @@ fn walk<T: Read>(
             break;
         }
     }
-    ensure!(
+    intact!(
         local.is_none() && long_name.is_none() && long_link.is_none(),
         "tar extension has no following member"
     );
@@ -1432,7 +1450,7 @@ pub(crate) fn field_timestamp(
 ) -> Result<FileTime> {
     let seconds = if raw[0] == 0xff {
         let bytes: [u8; 8] = raw[raw.len() - 8..].try_into()?;
-        ensure!(
+        intact!(
             raw[..raw.len() - 8].iter().all(|&b| b == 0xff),
             "tar timestamp overflows signed 64-bit seconds"
         );
@@ -1450,7 +1468,7 @@ pub fn parse_time(bytes: &[u8]) -> Result<FileTime> {
     let split = bytes.iter().position(|&b| b == b'.');
     let (seconds, fraction) = split.map_or((bytes, &[][..]), |i| (&bytes[..i], &bytes[i + 1..]));
     let seconds = i128::from(decimal(seconds)?);
-    ensure!(
+    intact!(
         fraction.iter().all(u8::is_ascii_digit),
         "invalid PAX timestamp fraction"
     );
@@ -1486,7 +1504,7 @@ struct Layout {
 }
 
 fn add_extent(extents: &mut Vec<Extent>, offset: u64, length: u64) -> Result<()> {
-    ensure!(extents.len() < MAX_EXTENTS, "too many sparse extents");
+    intact!(extents.len() < MAX_EXTENTS, "too many sparse extents");
     extents.push(Extent { offset, length });
     Ok(())
 }
@@ -1498,17 +1516,17 @@ fn finish_layout(logical: u64, stored: u64, mut extents: Vec<Extent>) -> Result<
         let end = extent
             .offset
             .checked_add(extent.length)
-            .context("sparse extent overflow")?;
-        ensure!(
+            .ok_or_else(|| Error::corrupt("sparse extent overflow"))?;
+        intact!(
             extent.offset >= previous_end && end <= logical,
             "sparse extents overlap or exceed the file size"
         );
         previous_end = end;
         disk = disk
             .checked_add(extent.length)
-            .context("sparse payload overflow")?;
+            .ok_or_else(|| Error::corrupt("sparse payload overflow"))?;
     }
-    ensure!(
+    intact!(
         disk == stored,
         "sparse extent sizes do not match stored payload"
     );
@@ -1533,7 +1551,7 @@ fn old_sparse(input: &mut dyn Read, header: &Header, stored: u64) -> Result<Layo
     }
     let gnu = header
         .as_gnu()
-        .context("old sparse record without a GNU header")?;
+        .ok_or_else(|| Error::corrupt("old sparse record without a GNU header"))?;
     let mut extents = Vec::new();
     pick(&mut extents, &gnu.sparse)?;
     if gnu.is_extended() {
@@ -1546,7 +1564,7 @@ fn old_sparse(input: &mut dyn Read, header: &Header, stored: u64) -> Result<Layo
                 return finish_layout(gnu.real_size()?, stored, extents);
             }
         }
-        bail!("too many old GNU sparse extension blocks");
+        return Err(Error::corrupt("too many old GNU sparse extension blocks"));
     }
     finish_layout(gnu.real_size()?, stored, extents)
 }
@@ -1561,13 +1579,13 @@ fn pax_sparse(input: &mut Take<&mut dyn Read>, pax: &Pax) -> Result<Option<Layou
     let logical = decimal(logical)?;
     let mut extents = Vec::new();
     if let Some(major) = pax.get(b"GNU.sparse.major") {
-        ensure!(
+        intact!(
             major == b"1" && pax.get(b"GNU.sparse.minor") == Some(b"0"),
             "unsupported PAX sparse version"
         );
         let before = input.limit();
         let count = sparse_line(input)?;
-        ensure!(count <= MAX_EXTENTS as u64, "too many PAX sparse extents");
+        intact!(count <= MAX_EXTENTS as u64, "too many PAX sparse extents");
         for _ in 0..count {
             let offset = sparse_line(input)?;
             let length = sparse_line(input)?;
@@ -1588,7 +1606,7 @@ fn pax_sparse(input: &mut Take<&mut dyn Read>, pax: &Pax) -> Result<Option<Layou
         for (key, value) in pax.records() {
             match key {
                 b"GNU.sparse.offset" => {
-                    ensure!(offset.is_none(), "duplicate offset in PAX sparse map");
+                    intact!(offset.is_none(), "duplicate offset in PAX sparse map");
                     offset = Some(decimal(value)?);
                 }
                 b"GNU.sparse.numbytes" => {
@@ -1601,10 +1619,10 @@ fn pax_sparse(input: &mut Take<&mut dyn Read>, pax: &Pax) -> Result<Option<Layou
                 _ => {}
             }
         }
-        ensure!(offset.is_none(), "incomplete PAX sparse extent");
+        intact!(offset.is_none(), "incomplete PAX sparse extent");
     }
     if let Some(count) = pax.get(b"GNU.sparse.numblocks") {
-        ensure!(
+        intact!(
             extents.len() as u64 == decimal(count)?,
             "incorrect PAX sparse extent count"
         );
@@ -1622,7 +1640,7 @@ fn sparse_line(input: &mut dyn Read) -> Result<u64> {
         if byte[0] == b'\n' {
             return decimal(&bytes[..i]);
         }
-        ensure!(
+        intact!(
             i < bytes.len() && byte[0].is_ascii_digit(),
             "invalid GNU sparse map number"
         );

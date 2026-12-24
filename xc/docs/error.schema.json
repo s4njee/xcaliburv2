@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "xc error, version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "code", "message", "causes", "hint", "undone"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "code": {"type": "string"},
+    "message": {"type": "string"},
+    "causes": {"type": "array", "items": {"type": "string"}},
+    "hint": {"type": ["string", "null"]},
+    "undone": {"type": "boolean"}
+  }
+}

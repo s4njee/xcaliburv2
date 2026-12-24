@@ -38,6 +38,7 @@ mod prompt;
 mod rekey;
 mod release;
 mod remote;
+mod report;
 mod rewrite;
 mod select;
 mod shards;
@@ -45,7 +46,9 @@ mod signing;
 mod stdout;
 mod streams;
 mod strength;
+mod sync;
 mod tar_habit;
+mod template;
 mod theme;
 mod trust;
 mod verify;
@@ -83,10 +86,26 @@ struct Cli {
     /// Ignore the configuration file. XC_* variables still apply.
     #[arg(long, global = true)]
     no_config: bool,
+    /// Write the error that ends a command as text or as a line of JSON.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        value_name = "FORMAT",
+        default_value = "text",
+        hide_default_value = true
+    )]
+    error_format: ErrorFormat,
     #[command(flatten)]
     progress: ProgressOptions,
     #[command(subcommand)]
     command: Action,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ErrorFormat {
+    Text,
+    Json,
 }
 
 /// A level by what it is for, whatever the format.
@@ -301,6 +320,8 @@ enum Action {
         #[command(flatten)]
         limits: Limits,
         #[command(flatten)]
+        report: report::Options,
+        #[command(flatten)]
         progress: ProgressOptions,
     },
     /// Check an archive or restored directory against a manifest.
@@ -424,6 +445,8 @@ enum Action {
         #[command(flatten)]
         limits: Limits,
         #[command(flatten)]
+        report: report::Options,
+        #[command(flatten)]
         progress: ProgressOptions,
     },
     /// Compress an archive again, keeping the original.
@@ -535,14 +558,13 @@ enum Action {
     List {
         /// Archive to list. Use - to read a tar stream from stdin.
         archive: PathBuf,
-        /// List only these members, with everything below them. With --json, more archives.
+        /// List only these members, with everything below them. With --json or --jsonl, more archives.
         #[arg(value_name = "MEMBER")]
         members: Vec<PathBuf>,
         #[command(flatten)]
         select: select::Patterns,
-        /// Write a JSON array containing one index per archive.
-        #[arg(long, conflicts_with_all = ["long", "human_readable", "bytes", "tree", "sort", "reverse"])]
-        json: bool,
+        #[command(flatten)]
+        json: listing::Json,
         #[command(flatten)]
         view: listing::Options,
         /// Do not page long terminal output.
@@ -663,6 +685,13 @@ enum Action {
         /// Leave byte-for-byte identical files untouched, regardless of policy.
         #[arg(long)]
         skip_identical: bool,
+        /// Afterwards, remove what the archive doesn't have from the folders it holds.
+        ///
+        /// When the archive holds more than one folder at its top, or --strip-components is given,
+        /// this includes the folder given with -C itself. With member names, globs or --exclude,
+        /// only what they select is removed. Look at it with --dry-run first.
+        #[arg(long, conflicts_with_all = ["keep_partial", "salvage", "re_root", "rename", "backup"])]
+        sync: bool,
         /// After an error or Ctrl-C, keep what was extracted instead of undoing it.
         #[arg(long, conflicts_with = "dry_run")]
         keep_partial: bool,
@@ -709,6 +738,8 @@ enum Action {
         password: passwd::Input,
         #[command(flatten)]
         age: age_args::Open,
+        #[command(flatten)]
+        report: report::Options,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -764,6 +795,8 @@ enum Action {
         #[command(flatten)]
         age: age_args::Open,
         #[command(flatten)]
+        report: report::Options,
+        #[command(flatten)]
         progress: ProgressOptions,
     },
     /// Run one job for a GUI using the JSON worker protocol.
@@ -809,6 +842,28 @@ impl Action {
             | Self::Append { preset, .. }
             | Self::Compress { preset, .. } => *preset,
             _ => PresetArgs::default(),
+        }
+    }
+
+    /// The report that was asked for: its form, the command, and what it is about.
+    fn report(&self) -> (report::Options, &'static str, &Path, Option<&Path>) {
+        match self {
+            Self::Create {
+                report, archive, ..
+            } => (*report, "create", archive, None),
+            Self::Test {
+                report, archive, ..
+            } => (*report, "test", archive, None),
+            Self::Extract {
+                report, archive, ..
+            } => (*report, "extract", archive, None),
+            Self::Convert {
+                report,
+                input,
+                output,
+                ..
+            } => (*report, "convert", input, Some(output)),
+            _ => (report::Options::default(), "", Path::new(""), None),
         }
     }
 
@@ -895,7 +950,10 @@ pub fn main() {
     extract::CONFINE.store(true, std::sync::atomic::Ordering::Relaxed);
     passwd::reject_argv();
     tar_habit::check();
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|error| end_usage(&error));
+    if matches!(cli.error_format, ErrorFormat::Json) {
+        report::use_json_errors();
+    }
     let loaded = config::Settings::load(cli.no_config);
     theme::configure(
         cli.color
@@ -915,12 +973,10 @@ pub fn main() {
         }
     };
     if cli.quiet && cli.verbose != 0 {
-        Cli::command()
-            .error(
-                clap::error::ErrorKind::ArgumentConflict,
-                "--quiet cannot be used with --verbose",
-            )
-            .exit();
+        end_usage(&Cli::command().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--quiet cannot be used with --verbose",
+        ));
     }
     progress::configure(cli.quiet, cli.verbose);
     if !cli.quiet {
@@ -944,16 +1000,16 @@ pub fn main() {
             Action::Worker | Action::Help { .. } | Action::Config { .. }
         )
     {
-        Cli::command()
-            .error(
-                clap::error::ErrorKind::ArgumentConflict,
-                "--progress only applies to commands that process files",
-            )
-            .exit();
+        end_usage(&Cli::command().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--progress only applies to commands that process files",
+        ));
     }
     if wants_events(&cli) {
         events::start(subcommand().as_deref());
     }
+    let (options, command, archive, output) = cli.command.report();
+    report::start(options, command, archive, output);
     let job = CancelToken::new();
     let result = stdout::install_interrupt_handler(&job)
         .map_err(diagnostics::Diagnostic::from)
@@ -965,6 +1021,7 @@ pub fn main() {
         });
     if let Err(error) = result {
         x_term::live::restore_cursor();
+        report::error(&error);
         if error.error.is_cancelled() || job.is_cancelled() {
             if events::on() {
                 let (code, message, _) = error.parts();
@@ -995,9 +1052,25 @@ pub fn main() {
 }
 
 /// End the process with `code`, after the `done` event when events are on.
-fn exit(code: i32) -> ! {
+fn exit(mut code: i32) -> ! {
+    match report::finish(code) {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe && code == 0 => {
+            eprintln!("xc: writing the report to standard output: {error}");
+            code = exit::status(&error.into());
+        }
+        _ => {}
+    }
     events::done(code);
     std::process::exit(code);
+}
+
+/// Say what is wrong with the command line, or print the help or version it asks for, and end.
+fn end_usage(error: &clap::Error) -> ! {
+    if error.use_stderr() && report::asked_for_json_errors() {
+        diagnostics::usage_error(error);
+        std::process::exit(error.exit_code());
+    }
+    error.exit()
 }
 
 /// Whether this run writes the suite's events: `--progress=json` on the command line, or, with
@@ -1558,7 +1631,7 @@ fn run(cli: Cli) -> Result<()> {
             let first = archive.clone();
             let _keys = age.install(&password, &first, true)?;
             return password.access_names(&first, || {
-                if json {
+                if json.given() {
                     let archives: Vec<_> = std::iter::once(archive).chain(members).collect();
                     let selection = select.resolve(Vec::new())?;
                     let mode = progress.mode(root);
@@ -1577,8 +1650,12 @@ fn run(cli: Cli) -> Result<()> {
                         },
                         job,
                     );
-                    let count =
-                        listing::write_json(&archives, selection.as_ref(), display.progress())?;
+                    let count = listing::write_json(
+                        json,
+                        &archives,
+                        selection.as_ref(),
+                        display.progress(),
+                    )?;
                     display.finish(Some(count));
                     return Ok(());
                 }
@@ -1668,6 +1745,7 @@ fn run(cli: Cli) -> Result<()> {
             password,
             age,
             progress,
+            ..
         } => {
             let job = Job {
                 doing: "Testing",
@@ -1694,6 +1772,7 @@ fn run(cli: Cli) -> Result<()> {
             here,
             conflict,
             skip_identical,
+            sync,
             keep_partial,
             salvage,
             expect,
@@ -1712,6 +1791,7 @@ fn run(cli: Cli) -> Result<()> {
             password,
             age,
             progress,
+            ..
         } => {
             let directory = if here {
                 Some(PathBuf::from("."))
@@ -1722,6 +1802,12 @@ fn run(cli: Cli) -> Result<()> {
             let mut archive = archive;
             let selection = select.resolve(members)?;
             let mode = progress.mode(root);
+            let conflicts = conflict.policy();
+            if sync {
+                sync::check(&archive, conflicts)?;
+            }
+            // An answer could keep a file under a name that the archive doesn't have.
+            let no_input = no_input || sync;
             let (check, mut index) = expect.begin(
                 &mut archive,
                 &expect::Plan {
@@ -1763,7 +1849,7 @@ fn run(cli: Cli) -> Result<()> {
                 let request = job::Extract {
                     archive,
                     destination: directory.unwrap_or_else(|| PathBuf::from(".")),
-                    conflicts: conflict.policy(),
+                    conflicts,
                     strip_components,
                     members: Vec::new(),
                     keep_going: false,
@@ -1800,8 +1886,20 @@ fn run(cli: Cli) -> Result<()> {
                     };
                     if dry_run {
                         let request = Request::ExtractSelected(request);
-                        return extract::dry_run(request, automatic, no_input, keep_mac_metadata);
+                        return extract::dry_run(
+                            request,
+                            automatic,
+                            no_input,
+                            keep_mac_metadata,
+                            sync,
+                        );
                     }
+                    let plan = sync::Plan::new(
+                        sync,
+                        &Request::ExtractSelected(request.clone()),
+                        automatic,
+                        keep_mac_metadata,
+                    )?;
                     return extract::run_selection(
                         request.clone(),
                         index.take(),
@@ -1814,12 +1912,19 @@ fn run(cli: Cli) -> Result<()> {
                     .map_err(|error| {
                         let request = Request::ExtractSelected(request);
                         extract::explain_refusals(error, request, automatic, keep_mac_metadata)
-                    });
+                    })
+                    .and_then(|()| plan.map_or(Ok(()), sync::Plan::remove));
                 }
                 if dry_run {
                     let request = Request::Extract(request);
-                    return extract::dry_run(request, automatic, no_input, keep_mac_metadata);
+                    return extract::dry_run(request, automatic, no_input, keep_mac_metadata, sync);
                 }
+                let plan = sync::Plan::new(
+                    sync,
+                    &Request::Extract(request.clone()),
+                    automatic,
+                    keep_mac_metadata,
+                )?;
                 extract::run(
                     request.clone(),
                     automatic,
@@ -1832,6 +1937,7 @@ fn run(cli: Cli) -> Result<()> {
                     let request = Request::Extract(request);
                     extract::explain_refusals(error, request, automatic, keep_mac_metadata)
                 })
+                .and_then(|()| plan.map_or(Ok(()), sync::Plan::remove))
             });
             if let Some(created) = created
                 && (result.is_ok() || keep_partial || salvage)
@@ -1887,11 +1993,13 @@ fn run(cli: Cli) -> Result<()> {
         })
         .map_err(|error| {
             display.clear_live_rows();
+            report::damaged(&damage);
             diagnostics::test_error(&request, archive, error, &damage)
         })
     })?;
     match outcome {
         job::Outcome::Tested { entries } => {
+            report::counted(entries);
             let archive = input_name(archive);
             let noun = if entries == 1 { "entry" } else { "entries" };
             display.finish_named(&format!("Tested {archive} ({entries} {noun})"));

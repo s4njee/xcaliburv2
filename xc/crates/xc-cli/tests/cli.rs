@@ -739,7 +739,7 @@ fn native_decoder_limits_reject_large_windows_and_metadata_before_payloads() {
         Some(metadata.as_bytes()),
     );
     let rejected = cmd(root, XC, &["list", "-"], Some(&archived.stdout));
-    assert_eq!(rejected.status.code(), Some(1));
+    assert_eq!(rejected.status.code(), Some(6));
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("header exceeds 16 MiB"));
     assert!(rejected.stdout.is_empty());
 }

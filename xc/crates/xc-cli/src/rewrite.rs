@@ -190,6 +190,7 @@ pub(crate) fn run(
     let size = stage.archive.as_file().metadata()?.len();
     output_targets.publish(stage)?;
     display.progress().finish();
+    crate::report::counted(count);
     let percent = (size as f64 / info.archive_size.max(1) as f64 - 1.0) * 100.0;
     let message = format!(
         "Wrote {} and verified {count} entries. {} → {} ({percent:+.1}%)",

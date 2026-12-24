@@ -156,6 +156,7 @@ pub fn run(
     let open = || File::open(&archive).with_context(|| format!("opening {}", show(&archive)));
     if !automatic {
         let target = show(&request.destination);
+        crate::report::output(&request.destination);
         let display = extracting(&archive, target, mode);
         // Of a pipe, the engine applies this only when it turns out to be a ZIP.
         options.skip_mac_metadata = !keep_mac_metadata;
@@ -299,6 +300,7 @@ pub fn run(
             request.destination.clone()
         }
     };
+    crate::report::output(&destination);
     let destination = format!("{}/", show(&destination));
     let display = extracting(&archive, destination.clone(), mode);
     display.progress().expect_entries(entry_total);
@@ -351,6 +353,7 @@ pub(crate) fn run_selection(
     } else {
         request.extract.destination.clone()
     };
+    crate::report::output(&target);
     let display = extracting(&archive, show(&target), mode);
     let summary = run_with_prompt(&request.extract, &display, options, |options| {
         job::extract_selected_frontend(&request.extract, &selected, display.progress(), options)
@@ -400,6 +403,7 @@ pub(crate) fn salvage(
         request.extract.destination = reserve_directory(&archive_stem(&archive))?;
         reserved = Some(request.extract.destination.clone());
     }
+    crate::report::output(&request.extract.destination);
     let target = show(&request.extract.destination);
     let display = extracting(&archive, target.clone(), mode);
     let result = run_with_prompt(&request.extract, &display, options, |options| {
@@ -411,6 +415,7 @@ pub(crate) fn salvage(
         let _ = fs::remove_dir(directory);
     }
     let (summary, failed) = result?;
+    crate::report::extracted(&summary);
     if failed.is_empty() {
         let unchecked = summary.unchecked;
         finish(display, summary, &target, None);
@@ -635,6 +640,7 @@ fn finish(
     } else {
         "entries"
     };
+    crate::report::extracted(&summary);
     let where_from = reason.map_or_else(String::new, |reason| format!(" ({reason})"));
     let message = format!(
         "Extracted {} {noun} ({}) into {destination}{where_from} in {}",
@@ -904,6 +910,7 @@ pub(crate) fn dry_run(
     automatic: bool,
     no_input: bool,
     keep_mac_metadata: bool,
+    sync: bool,
 ) -> Result<()> {
     let (Request::Extract(extract)
     | Request::ExtractSelected(job::ExtractSelected { extract, .. })) = &mut request
@@ -921,7 +928,8 @@ pub(crate) fn dry_run(
     }
     let extract = extract.clone();
     let whole = matches!(request, Request::Extract(_));
-    let planned = job::preview_extraction(request, automatic, !keep_mac_metadata);
+    crate::report::dry_run();
+    let planned = job::preview_extraction(request.clone(), automatic, !keep_mac_metadata);
     let mut out = crate::stdout::stdout();
     let (preview, stops_at) = match planned {
         Ok(planned) => planned,
@@ -937,6 +945,27 @@ pub(crate) fn dry_run(
         DestinationChoice::Wrapper => preview.destination.file_name().unwrap_or_default().into(),
         _ => extract.destination.clone(),
     };
+    let leftovers = if sync {
+        job::leftovers(&request, &preview)?
+    } else {
+        Vec::new()
+    };
+    if crate::report::on() {
+        report_plan(&preview.entries, &base);
+        for leftover in &leftovers {
+            crate::report::planned(
+                &leftover.path,
+                "remove",
+                None,
+                Some(&base.join(&leftover.path)),
+                None,
+            );
+        }
+        return match stops_at {
+            Some(error) => Err(diagnostics::extract_error(&extract.archive, error)),
+            None => Ok(()),
+        };
+    }
     let mut counts = [0u64; 3];
     for entry in &preview.entries {
         let [replaced, skipped, refused] = &mut counts;
@@ -992,6 +1021,11 @@ pub(crate) fn dry_run(
             _ => writeln!(out, "Would write {target}{size}")?,
         }
     }
+    for leftover in &leftovers {
+        let slash = if leftover.directory { "/" } else { "" };
+        let path = crate::listing::safe(&base.join(&leftover.path).to_string_lossy());
+        writeln!(out, "Would remove {path}{slash}")?;
+    }
     let mut summary = format!(
         "Dry run: {} {} ({}) into {}",
         preview.write_entries,
@@ -1012,12 +1046,53 @@ pub(crate) fn dry_run(
             summary.push_str(&format!(", {count} {what}"));
         }
     }
+    if !leftovers.is_empty() {
+        summary.push_str(&format!(", {} removed", leftovers.len()));
+    }
     let free = progress::amount(preview.available_bytes);
     writeln!(out, "{summary}; {free} free. Nothing was written.")?;
     out.flush()?;
     match stops_at {
         Some(error) => Err(diagnostics::extract_error(&extract.archive, error)),
         None => Ok(()),
+    }
+}
+
+/// The plan of a dry run, for `--json` and `--jsonl`.
+fn report_plan(entries: &[PlannedEntry], base: &Path) {
+    crate::report::output(if base.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        base
+    });
+    for entry in entries {
+        let (outcome, reason) = match &entry.action {
+            PlannedAction::Merge => continue,
+            // The archive's own root, which is not a member that anyone chose.
+            PlannedAction::Skip(_)
+                if entry.destination.is_none() && entry.kind == FileKind::Directory =>
+            {
+                continue;
+            }
+            PlannedAction::Replace => ("replace", None),
+            PlannedAction::Backup => ("back_up", None),
+            PlannedAction::KeepBoth => ("rename", None),
+            PlannedAction::Ask => ("ask", None),
+            PlannedAction::Skip(reason) => ("skip", Some(reason.to_string())),
+            PlannedAction::Reject(report) => (
+                "refuse",
+                Some(unsafe_reason(entry).unwrap_or_else(|| report.message.clone())),
+            ),
+            _ => ("write", None),
+        };
+        let destination = entry.destination.as_ref().map(|path| base.join(path));
+        crate::report::planned(
+            &entry.member,
+            outcome,
+            (entry.kind == FileKind::File).then_some(entry.bytes),
+            destination.as_deref(),
+            reason,
+        );
     }
 }
 
@@ -1051,6 +1126,26 @@ fn dry_run_raw(
         }
         _ => format!("Would ask about {visible}, which exists"),
     };
+    if crate::report::on() {
+        let outcome = match (output.symlink_metadata(), request.conflicts) {
+            (Err(_), _) => "write",
+            (_, OnConflict::Skip) => "skip",
+            (_, OnConflict::Replace) => "replace",
+            (_, OnConflict::Backup) => "back_up",
+            (_, OnConflict::KeepBoth) => "rename",
+            (_, OnConflict::ReplaceIfNewer) => "replace_if_newer",
+            _ => "ask",
+        };
+        crate::report::output(dir);
+        crate::report::planned(
+            Path::new(output.file_name().unwrap_or_default()),
+            outcome,
+            None,
+            Some(&output),
+            None,
+        );
+        return Ok(());
+    }
     writeln!(out, "{line}")?;
     writeln!(
         out,
@@ -1073,6 +1168,7 @@ fn unpack_raw(
     fs::create_dir_all(dir).with_context(|| format!("creating {}", show(dir)))?;
     let output = dir.join(name);
     let visible = show(&output);
+    crate::report::output(&output);
     let request_raw = Decompress {
         input: request.archive.clone(),
         output,
@@ -1111,6 +1207,7 @@ fn unpack_raw(
             )
         })
         .map_err(|error| diagnostics::extract_error(&request.archive, error))?;
+        crate::report::extracted(&summary);
         let message = if summary.entries == 1 && summary.renamed == 0 {
             format!("Extracted 1 file to {visible}")
         } else {
@@ -1140,10 +1237,20 @@ fn unpack_raw(
         Some(&mut past_limit),
     );
     match decoded {
-        Ok(_) => display.finish_named(&format!("Extracted 1 file to {visible}")),
+        Ok(_) => {
+            crate::report::extracted(&ExtractSummary {
+                entries: 1,
+                ..Default::default()
+            });
+            display.finish_named(&format!("Extracted 1 file to {visible}"));
+        }
         Err(error)
             if *error.kind() == ErrorKind::Conflict && request.conflicts == OnConflict::Skip =>
         {
+            crate::report::extracted(&ExtractSummary {
+                skipped: 1,
+                ..Default::default()
+            });
             drop(display);
             if progress::enabled(mode) {
                 eprintln!("Skipped existing file {visible}");
