@@ -183,6 +183,50 @@ printf '%s\n' "$to"
         Ok(path.to_owned())
     }
 
+    /// Runs its own xdis2 there with `args`, gives it `input`, and returns what it printed.
+    pub fn xdis2(&self, args: &str, input: &[u8]) -> Result<Vec<u8>> {
+        use std::io::Write;
+        let program = shell_program(self.program.as_deref().unwrap_or("xdis2"));
+        let mut child = self
+            .ssh()
+            .command(&format!("exec {program} {args}"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("piped");
+        // It may refuse before it has read everything; its message says why.
+        let _ = stdin.write_all(input);
+        drop(stdin);
+        let output = child.wait_with_output()?;
+        ensure!(
+            output.status.success(),
+            "{}: {}",
+            self.name,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(output.stdout)
+    }
+
+    /// Copies a file, or everything in a folder, to an absolute path there.
+    pub fn copy_to(&self, from: &Path, to: &Path) -> Result<()> {
+        let folder = from.is_dir();
+        let named = |path: &std::ffi::OsStr| {
+            let mut path = path.to_owned();
+            if folder {
+                path.push("/");
+            }
+            path
+        };
+        let transfer = self
+            .remote
+            .transfer(named(from.as_os_str()), named(&self.remote.path(to)));
+        let transfer = if folder { transfer.arg("-r") } else { transfer };
+        let report = transfer.run(&Cancel::new(), |_| {});
+        ensure!(report.success(), "{}: {}", self.name, report.describe());
+        Ok(())
+    }
+
     /// Whether [`Self::install`] has something to replace: hosts.toml names the program.
     pub fn has_program(&self) -> bool {
         self.program.is_some()

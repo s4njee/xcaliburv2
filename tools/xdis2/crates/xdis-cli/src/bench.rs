@@ -218,6 +218,7 @@ impl<'a> Bench<'a> {
             output_dir: &folder,
             settings: &settings,
             output_names: &BTreeMap::new(),
+            names: &BTreeMap::new(),
             ffmpeg_version: &self.version,
             probe_cache: Some(self.work.path()),
             tools: &self.recipe_tools,

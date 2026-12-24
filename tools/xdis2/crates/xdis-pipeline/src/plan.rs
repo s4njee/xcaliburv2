@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use xdis_core::naming::{SceneName, Template, channels_label, check_output_name};
+use xdis_core::naming::{SceneName, Template, channels_label, check_output_name, given};
 use xdis_core::{Refusal, Settings, Spec, decide::decide};
 
 use crate::probe::{probe_source, source_id};
@@ -30,6 +30,8 @@ pub struct TitlePlan<'a> {
     pub settings: &'a Settings,
     /// Exact output names by source file name.
     pub output_names: &'a BTreeMap<String, String>,
+    /// Names in the place of the files' own.
+    pub names: &'a BTreeMap<String, String>,
     pub ffmpeg_version: &'a str,
     pub probe_cache: Option<&'a Path>,
     /// The title's own `[tools]`, kept with each job.
@@ -56,14 +58,16 @@ pub fn output_name(
     source: &Path,
     settings: &Settings,
     decision: &xdis_core::Decision,
+    output_names: &BTreeMap<String, String>,
     names: &BTreeMap<String, String>,
 ) -> Result<String, String> {
     let file = source
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("the source has no file name")?;
-    let stem = source.file_stem().and_then(|n| n.to_str()).unwrap_or(file);
-    let name = if let Some(n) = names.get(file) {
+    let own = source.file_stem().and_then(|n| n.to_str()).unwrap_or(file);
+    let stem = given(names, source).unwrap_or(own);
+    let name = if let Some(n) = output_names.get(file) {
         n.clone()
     } else if let Some(t) = &settings.output_name {
         let scene = SceneName::parse(stem);
@@ -150,8 +154,8 @@ pub fn plan_file(
             source.display()
         )));
     }
-    let name =
-        output_name(&source, t.settings, &decision, t.output_names).map_err(PlanError::Name)?;
+    let name = output_name(&source, t.settings, &decision, t.output_names, t.names)
+        .map_err(PlanError::Name)?;
     let output: PathBuf = t.output_dir.join(name);
     if output == source {
         return Err(PlanError::Name(

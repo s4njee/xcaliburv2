@@ -16,6 +16,7 @@ use xdis_core::{Correction, FailureClass, JobState, QueuePolicy, Spec, TaskKind,
 mod backup;
 mod departures;
 mod fleet;
+mod moves;
 mod notifications;
 mod queues;
 mod report;
@@ -26,6 +27,7 @@ pub use departures::Departure;
 pub use fleet::{
     CapabilityFailures, ForgottenHost, HostEdit, HostRow, HostSetting, PieceRow, SourceRow,
 };
+pub use moves::{Arrival, Kept, Moved};
 pub use notifications::HostSpeed;
 pub use queues::{EncodedJob, LegacyPublication, NewFile, SubmissionBuilder};
 pub use report::{Encoded, FailedTask, HostChange, Oversize, TaskTimes, Usage, Used};
@@ -319,6 +321,13 @@ impl Store {
 
     /// Like [`Store::open`], with the copies where `backups` says.
     pub fn open_with(backups: Backups, path: &Path) -> Result<Store> {
+        let store = Self::open_moved(backups, path)?;
+        store.require_here()?;
+        Ok(store)
+    }
+
+    /// Also a ledger that has moved to another machine: only for that move itself.
+    pub fn open_moved(backups: Backups, path: &Path) -> Result<Store> {
         backups.before_migration()?;
         Ok(Store {
             conn: xdis_ledger::open_database(path, schema::MIGRATIONS)?,

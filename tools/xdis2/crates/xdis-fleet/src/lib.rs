@@ -3,6 +3,7 @@ mod client;
 pub mod daemon;
 pub mod deploy;
 pub mod doctor;
+pub mod handover;
 mod heat;
 mod host;
 pub mod hosts_file;

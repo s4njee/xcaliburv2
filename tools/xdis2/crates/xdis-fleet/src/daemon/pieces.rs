@@ -249,7 +249,7 @@ impl Coordinator {
         let (job, key, chunk) = (piece.job, piece.key.clone(), piece.chunk.index);
         match result {
             Ok((manifest, fingerprint)) => {
-                self.transfer_event(job, index, "piece", manifest.size, millis, 1)?;
+                self.transfer_event(job, index, "piece", manifest.size, millis, 1, None)?;
                 let request = AgentRequest::VerifyPiece {
                     key,
                     chunk,

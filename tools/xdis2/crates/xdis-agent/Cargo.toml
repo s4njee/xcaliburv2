@@ -17,6 +17,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 signal-hook = { workspace = true, features = ["default"] }
 thiserror.workspace = true
+xs-engine = { path = "../../../../xs/rs/xs-engine" }
 xdis-core = { path = "../xdis-core" }
 xdis-pipeline = { path = "../xdis-pipeline" }
 xdis-sched = { path = "../xdis-sched" }

@@ -28,6 +28,9 @@ _xdis2() {
             xdis2,compare)
                 cmd="xdis2__subcmd__compare"
                 ;;
+            xdis2,coordinator)
+                cmd="xdis2__subcmd__coordinator"
+                ;;
             xdis2,daemon)
                 cmd="xdis2__subcmd__daemon"
                 ;;
@@ -55,6 +58,9 @@ _xdis2() {
             xdis2,monitor)
                 cmd="xdis2__subcmd__monitor"
                 ;;
+            xdis2,names)
+                cmd="xdis2__subcmd__names"
+                ;;
             xdis2,plan)
                 cmd="xdis2__subcmd__plan"
                 ;;
@@ -81,6 +87,30 @@ _xdis2() {
                 ;;
             xdis2,watch)
                 cmd="xdis2__subcmd__watch"
+                ;;
+            xdis2__subcmd__coordinator,help)
+                cmd="xdis2__subcmd__coordinator__subcmd__help"
+                ;;
+            xdis2__subcmd__coordinator,keep)
+                cmd="xdis2__subcmd__coordinator__subcmd__keep"
+                ;;
+            xdis2__subcmd__coordinator,move)
+                cmd="xdis2__subcmd__coordinator__subcmd__move"
+                ;;
+            xdis2__subcmd__coordinator,take)
+                cmd="xdis2__subcmd__coordinator__subcmd__take"
+                ;;
+            xdis2__subcmd__coordinator__subcmd__help,help)
+                cmd="xdis2__subcmd__coordinator__subcmd__help__subcmd__help"
+                ;;
+            xdis2__subcmd__coordinator__subcmd__help,keep)
+                cmd="xdis2__subcmd__coordinator__subcmd__help__subcmd__keep"
+                ;;
+            xdis2__subcmd__coordinator__subcmd__help,move)
+                cmd="xdis2__subcmd__coordinator__subcmd__help__subcmd__move"
+                ;;
+            xdis2__subcmd__coordinator__subcmd__help,take)
+                cmd="xdis2__subcmd__coordinator__subcmd__help__subcmd__take"
                 ;;
             xdis2__subcmd__fleet,add)
                 cmd="xdis2__subcmd__fleet__subcmd__add"
@@ -166,6 +196,9 @@ _xdis2() {
             xdis2__subcmd__help,compare)
                 cmd="xdis2__subcmd__help__subcmd__compare"
                 ;;
+            xdis2__subcmd__help,coordinator)
+                cmd="xdis2__subcmd__help__subcmd__coordinator"
+                ;;
             xdis2__subcmd__help,daemon)
                 cmd="xdis2__subcmd__help__subcmd__daemon"
                 ;;
@@ -193,6 +226,9 @@ _xdis2() {
             xdis2__subcmd__help,monitor)
                 cmd="xdis2__subcmd__help__subcmd__monitor"
                 ;;
+            xdis2__subcmd__help,names)
+                cmd="xdis2__subcmd__help__subcmd__names"
+                ;;
             xdis2__subcmd__help,plan)
                 cmd="xdis2__subcmd__help__subcmd__plan"
                 ;;
@@ -219,6 +255,15 @@ _xdis2() {
                 ;;
             xdis2__subcmd__help,watch)
                 cmd="xdis2__subcmd__help__subcmd__watch"
+                ;;
+            xdis2__subcmd__help__subcmd__coordinator,keep)
+                cmd="xdis2__subcmd__help__subcmd__coordinator__subcmd__keep"
+                ;;
+            xdis2__subcmd__help__subcmd__coordinator,move)
+                cmd="xdis2__subcmd__help__subcmd__coordinator__subcmd__move"
+                ;;
+            xdis2__subcmd__help__subcmd__coordinator,take)
+                cmd="xdis2__subcmd__help__subcmd__coordinator__subcmd__take"
                 ;;
             xdis2__subcmd__help__subcmd__fleet,add)
                 cmd="xdis2__subcmd__help__subcmd__fleet__subcmd__add"
@@ -557,7 +602,7 @@ _xdis2() {
 
     case "${cmd}" in
         xdis2)
-            opts="-h -V --config --db --socket --help --version plan setup compare add watch migrate queue events monitor job runtime agent daemon fleet doctor verify redo report ledger service agent-worker help"
+            opts="-h -V --config --db --socket --help --version plan setup compare names add watch migrate queue events monitor job runtime agent daemon fleet doctor verify redo report ledger coordinator service agent-worker help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -783,6 +828,180 @@ _xdis2() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --config)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --db)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__coordinator)
+            opts="-h --config --db --socket --help move keep take help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --config)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --db)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__coordinator__subcmd__help)
+            opts="move keep take help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__coordinator__subcmd__help__subcmd__help)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__coordinator__subcmd__help__subcmd__keep)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__coordinator__subcmd__help__subcmd__move)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__coordinator__subcmd__help__subcmd__take)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__coordinator__subcmd__keep)
+            opts="-h --force --config --db --socket --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --config)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --db)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__coordinator__subcmd__move)
+            opts="-h --check --config --db --socket --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --config)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --db)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__coordinator__subcmd__take)
+            opts="-h --check --config --db --socket --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
                 --config)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -1519,7 +1738,7 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__help)
-            opts="plan setup compare add watch migrate queue events monitor job runtime agent daemon fleet doctor verify redo report ledger service agent-worker help"
+            opts="plan setup compare names add watch migrate queue events monitor job runtime agent daemon fleet doctor verify redo report ledger coordinator service agent-worker help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1577,6 +1796,62 @@ _xdis2() {
         xdis2__subcmd__help__subcmd__compare)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__help__subcmd__coordinator)
+            opts="move keep take"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__help__subcmd__coordinator__subcmd__keep)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__help__subcmd__coordinator__subcmd__move)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__help__subcmd__coordinator__subcmd__take)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -2093,6 +2368,20 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__help__subcmd__monitor)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__help__subcmd__names)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -3331,6 +3620,68 @@ _xdis2() {
                     ;;
                 --theme)
                     COMPREPLY=($(compgen -W "legacy gradient" -- "${cur}"))
+                    return 0
+                    ;;
+                --config)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --db)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__names)
+            opts="-o -p -h --show --season --from --output --profile --recipe --yes --database --config --db --socket --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --show)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --season)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --output)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -o)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --profile)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -p)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --recipe)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --database)
+                    COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --config)

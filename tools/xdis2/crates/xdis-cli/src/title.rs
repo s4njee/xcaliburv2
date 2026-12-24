@@ -23,6 +23,8 @@ pub(crate) struct Title {
     /// The recipe's own `[tools]`, kept with each job.
     pub recipe_tools: Tools,
     pub output_names: BTreeMap<String, String>,
+    /// Names in the place of the files' own.
+    pub names: BTreeMap<String, String>,
     /// The files and folders that were named.
     pub inputs: Vec<PathBuf>,
     pub sources: Vec<PathBuf>,
@@ -42,6 +44,7 @@ impl Title {
             tools: self.tools.clone(),
             recipe_tools: self.recipe_tools.clone(),
             output_names,
+            names: self.names.clone(),
             inputs: self.inputs.clone(),
             sources: vec![source.to_owned()],
             recipe_text: self.recipe_text.clone(),
@@ -116,6 +119,7 @@ fn resolve(env: &Env, args: &TitleArgs, recipe_path: Option<&Path>) -> Result<Ti
             tools: env.config.tools.overlaid(&recipe.tools),
             recipe_tools: recipe.tools,
             output_names: recipe.output_names,
+            names: recipe.names,
             inputs: recipe.input,
             sources,
             recipe_text: Some(std::fs::read_to_string(path)?),
@@ -152,6 +156,7 @@ fn resolve(env: &Env, args: &TitleArgs, recipe_path: Option<&Path>) -> Result<Ti
             tools: env.config.tools.clone(),
             recipe_tools: Tools::default(),
             output_names: BTreeMap::new(),
+            names: BTreeMap::new(),
             inputs: args.inputs.clone(),
             sources,
             recipe_text: None,
@@ -180,11 +185,16 @@ pub(crate) fn plan_all(env: &Env, title: &Title) -> Result<(ResolvedTools, Plans
     if let Some(k) = unknown.first() {
         bail!("output_names names {k:?}, which is not one of the title's files");
     }
+    let known = |end: &String| title.sources.iter().any(|s| s.ends_with(end));
+    if let Some(end) = title.names.keys().find(|end| !known(end)) {
+        eprintln!("xdis2: note: [names] has {end:?}, which is not one of the title's files");
+    }
     let plan = TitlePlan {
         title: &title.name,
         output_dir: &title.output,
         settings: &title.settings,
         output_names: &title.output_names,
+        names: &title.names,
         ffmpeg_version: &version,
         probe_cache: cache.as_deref(),
         tools: &title.recipe_tools,

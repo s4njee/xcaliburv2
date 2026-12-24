@@ -52,6 +52,19 @@ pub fn write(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> 
 }
 
 /// A lease's epoch distinguishes a delayed report from the current execution of a task.
+/// Where one worker finds a file on another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerCopy {
+    /// For ssh, from the worker that copies.
+    pub address: String,
+    /// The program that serves the copy there, as a word for a shell.
+    pub program: String,
+    #[serde(with = "xdis_core::path_serde")]
+    pub path: PathBuf,
+    /// Bytes a second, or 0.
+    pub limit: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Lease {
     pub job: i64,
@@ -195,6 +208,12 @@ pub enum AgentRequest {
         key: String,
         manifest: Manifest,
     },
+    /// Copy the source from another worker, then check it as [`Self::VerifySource`] does (G25.3).
+    FetchSource {
+        key: String,
+        manifest: Manifest,
+        peer: PeerCopy,
+    },
     ImportSource {
         key: String,
         manifest: Manifest,
@@ -256,6 +275,9 @@ pub struct AgentFacts {
     pub sensors: bool,
     #[serde(default)]
     pub remote_mux: bool,
+    /// It knows `FetchSource`.
+    #[serde(default)]
+    pub peer_copies: bool,
     /// Takes chunks as pieces of their source (G27).
     #[serde(default)]
     pub pieces: bool,
@@ -531,6 +553,8 @@ pub enum FleetRequest {
     },
     /// Read hosts.toml and xdis2.toml again (G13.2).
     Reload,
+    /// End, and leave the tasks running: the ledger goes to another machine (G23.2).
+    HandOver,
     /// Connect again to hosts whose program was replaced by the build with this hash (xxh3). Their
     /// tasks run on.
     Reconnect {

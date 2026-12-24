@@ -164,17 +164,10 @@ impl TimeArgs {
 }
 
 pub(crate) fn daemon(env: &Env, args: DaemonArgs) -> Result<i32> {
-    let scratch = args
-        .scratch
-        .or_else(|| {
-            env.config
-                .fleet
-                .coordinator_scratch
-                .as_ref()
-                .map(|p| xdis_pipeline::tools::expand(&p.to_string_lossy()))
-        })
-        .or_else(|| env.cache())
-        .context("no coordinator scratch directory; pass --scratch")?;
+    let scratch = match args.scratch {
+        Some(scratch) => scratch,
+        None => env.scratch()?,
+    };
     xdis_fleet::daemon::run(xdis_fleet::daemon::Options {
         database: std::path::absolute(env.database()?)?,
         socket: std::path::absolute(env.socket())?,

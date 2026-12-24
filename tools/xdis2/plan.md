@@ -342,6 +342,7 @@ min_free_mib = 4500
 # staging = "whole"         # whole sources, not each chunk's piece (G27); pieces unless library is set
 # cores = 8                 # physical cores to use for tasks, or "-2" (all but two), "leave-threads=4",
                             # "fast" or "slow"; or set cpus to logical CPU IDs
+# peer = "me@192.168.1.5"   # other workers may copy whole sources from it, by this ssh address
 # bandwidth = "50M"          # the most that copies to it take a second, and those from it
 # cpu = "50%"               # the most that all tasks together use of the processor (G15.4)
 # lp = 5                    # the encoder's threads here, 1 to 6, instead of video.lp (G15.5)
