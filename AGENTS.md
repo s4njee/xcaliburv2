@@ -15,6 +15,7 @@ own plans. A more specific `AGENTS.md` (`xxplorer/`, `apps/xxbackup/`, `apps/xxv
 | `tools/` | The other tools: xdis, xdis2, xdisk (plan only), xdu, xnet, xon, xq, xsend, xsh, xsum, xt, xtop, xv |
 | `crates/` | Shared code: `common/` (the `x-*` libraries), `gui/blackbird`, `xcalibur` (all tools in one binary) |
 | `backlog-*.md` | Suite backlogs: LLM work, planned utilities, the xv app |
+| `docs/llm/` | How to *use* the tools, for language models. `llms.txt` is made from it |
 | `docs/legacy/`, `legacy/` | Old backlogs and the retired C++ xs. History only |
 
 Text written before 2026-12-22 may name `apps/` and `tools/` projects without their parent folder.
@@ -28,6 +29,8 @@ Text written before 2026-12-22 may name `apps/` and `tools/` projects without th
 - Linux x86-64 is the reference platform. Some features and end-to-end scripts are Linux-only
   (Wayland, KDE, network namespaces). Say which platform you tested on.
 - Man pages and completions are generated. After changing a tool's options run `scripts/gen-docs.sh`.
+- `docs/llm/` explains the tools to language models. After changing an option, an exit code or a message
+  named there, change the page and run `scripts/llm-docs.py --write`, and `--run BIN_DIR` for the examples.
 - When you add, move or rename a project, update the root `Cargo.toml` and `PROJECTS` in
   `.github/scripts/changed-projects.py`, which chooses what CI checks.
 

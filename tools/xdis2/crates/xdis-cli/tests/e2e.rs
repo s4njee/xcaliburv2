@@ -3479,12 +3479,26 @@ command = ["/usr/bin/printf", "%s", '{"label":"Wall","value":3600,"unit":"W"}']
         },
         || f.diagnostics(),
     );
-    // Long enough for the meter to be read and counted.
-    std::thread::sleep(Duration::from_secs(4));
+    let title = f.fixture.show()["title"].as_str().unwrap().to_owned();
+    // The chunks are held until the meter was read and counted, however long that takes.
+    await_child(
+        &mut client,
+        || {
+            let out = f.command(&["report", &title, "--json"]).output().unwrap();
+            serde_json::from_slice::<Value>(&out.stdout).is_ok_and(|json| {
+                json["machines"].as_array().is_some_and(|machines| {
+                    machines.iter().any(|machine| {
+                        machine["host"] == "north"
+                            && machine["kwh"].as_f64().is_some_and(|kwh| kwh >= 0.001)
+                    })
+                })
+            })
+        },
+        || f.diagnostics(),
+    );
     std::fs::write(&hold, "").unwrap();
     assert!(client.wait().unwrap().success(), "{}", f.diagnostics());
 
-    let title = f.fixture.show()["title"].as_str().unwrap().to_owned();
     let report = |more: &[&str]| {
         let out = f
             .command(&[&["report", &title], more].concat())
