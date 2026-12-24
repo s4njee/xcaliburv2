@@ -214,3 +214,52 @@ fn cleanup_batch_keeps_a_later_replacement_and_returns_completed_undo() -> io::R
     );
     Ok(())
 }
+
+/// Every kind of thing a folder can hold goes to the Recycle Bin with it and comes back.
+#[test]
+fn a_folder_is_recycled_whatever_is_in_it() -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let attributes = |path: &Path, attributes: u32| {
+        let mut file = fs::OpenOptions::new();
+        file.write(true).create_new(true).attributes(attributes);
+        file.open(path).map(drop)
+    };
+    type Fill<'a> = &'a dyn Fn(&Path) -> io::Result<()>;
+    let cases: [(&str, Fill); 8] = [
+        ("nothing", &|_| Ok(())),
+        ("an empty folder", &|dir| fs::create_dir(dir.join("empty"))),
+        ("a large file", &|dir| {
+            fs::write(dir.join("b.bin"), vec![7; 300_000])
+        }),
+        ("a name of its own", &|dir| {
+            fs::write(dir.join("Été 雪"), b"x")
+        }),
+        ("another stream", &|dir| {
+            fs::write(dir.join("a.txt"), b"x")?;
+            fs::write(dir.join("a.txt:Zone.Identifier"), b"[ZoneTransfer]")
+        }),
+        ("a hidden file", &|dir| attributes(&dir.join("hidden"), 2)),
+        ("a system file", &|dir| attributes(&dir.join("system"), 4)),
+        ("a read-only file", &|dir| {
+            attributes(&dir.join("locked"), 1)
+        }),
+    ];
+    let mut refused = Vec::new();
+    for (what, fill) in cases {
+        let temp = tempfile::tempdir()?;
+        let dir = Dir::open_absolute(temp.path())?;
+        let folder = temp.path().join("Folder");
+        fs::create_dir(&folder)?;
+        fill(&folder)?;
+        let count = fs::read_dir(&folder)?.count();
+        match Trash.put(dir.prepare_trash(OsStr::new("Folder"))?) {
+            Ok(mut entry) => {
+                Trash.restore(&mut entry)?;
+                assert_eq!(fs::read_dir(&folder)?.count(), count, "{what}");
+            }
+            Err(error) => refused.push(format!("{what}: {error}")),
+        }
+    }
+    assert!(refused.is_empty(), "{refused:#?}");
+    Ok(())
+}
