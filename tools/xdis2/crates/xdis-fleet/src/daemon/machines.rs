@@ -104,7 +104,7 @@ impl Coordinator {
         &self.hosts[index].target.defaults.name
     }
 
-    fn position(&self, name: &str) -> Option<usize> {
+    pub(super) fn position(&self, name: &str) -> Option<usize> {
         self.hosts
             .iter()
             .position(|host| host.target.defaults.name == name)
@@ -113,6 +113,18 @@ impl Coordinator {
     /// What needs the owner's eye.
     pub(super) fn notes(&self) -> Vec<String> {
         let mut notes = Vec::from_iter(self.problem.clone());
+        for host in self.order.iter().map(|&index| &self.hosts[index]) {
+            // Its first word of the others comes with the second of its stats.
+            let silent = host.stats.mem_available_mib.is_some() && host.stats.others.is_none();
+            if host.facts.is_some() && host.target.busy.is_some() && silent {
+                notes.push(format!(
+                    "{} does not say what other programs do, so [host.xdis.busy] has no effect; \
+                     it needs Linux and an xdis2 as new as this one",
+                    host.target.defaults.name
+                ));
+            }
+        }
+        notes.extend(self.missing_readings());
         let others = self.other_builds();
         if !others.is_empty() {
             notes.push(format!(
@@ -150,7 +162,7 @@ impl Coordinator {
         })
     }
 
-    fn say(&mut self, host: Option<&str>, message: &str) -> Result<()> {
+    pub(super) fn say(&mut self, host: Option<&str>, message: &str) -> Result<()> {
         eprintln!("xdis2: {message}");
         self.store
             .event("log", None, &json!({"host": host, "message": message}))?;
@@ -259,8 +271,18 @@ impl Coordinator {
         let mut messages = Vec::new();
         let old_config = std::mem::replace(&mut self.config, config);
         let old_order = std::mem::take(&mut self.order);
-        for target in targets {
+        for mut target in targets {
             let name = target.defaults.name.clone();
+            let zone = self.position(&name).and_then(|index| self.time_zone(index));
+            if target.busy.is_some()
+                && let Some(index) = self.position(&name)
+            {
+                target.others = self.hosts[index].target.others.clone();
+            }
+            if let Some(index) = self.position(&name) {
+                target.heat = self.hosts[index].target.heat.clone();
+            }
+            target.follow_clock(&target.time(zone));
             self.store.ensure_host(&target.defaults)?;
             let index = self.position(&name).unwrap_or(self.hosts.len());
             self.order.push(index);
@@ -494,6 +516,8 @@ impl Coordinator {
         let name = self.name(index).to_owned();
         self.hosts[index].stay = Stay::Leaving(leaving(keep_files));
         self.store.unpin_files(&name)?;
+        self.hosts[index].target.others.overrule();
+        self.hosts[index].target.paused_since = None;
         if self.hosts[index].paused {
             // Frozen chunks would never end.
             self.store.change_hosts(&[HostEdit {

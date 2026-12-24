@@ -8,15 +8,13 @@ use xdis_core::{Probe, Rate, SourceId, Stream};
 
 use crate::tools::{ResolvedTools, ToolError};
 
-fn run(tools: &ResolvedTools, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, ToolError> {
-    let tool = tools.ffprobe.display().to_string();
-    let out = Command::new(&tools.ffprobe)
-        .args(args)
-        .output()
-        .map_err(|source| ToolError::Spawn {
-            tool: tool.clone(),
-            source,
-        })?;
+/// A program's output, or what it said when it failed.
+pub(crate) fn output(command: &mut Command) -> Result<Vec<u8>, ToolError> {
+    let tool = Path::new(command.get_program()).display().to_string();
+    let out = command.output().map_err(|source| ToolError::Spawn {
+        tool: tool.clone(),
+        source,
+    })?;
     if !out.status.success() {
         let message = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(ToolError::Output {
@@ -25,6 +23,10 @@ fn run(tools: &ResolvedTools, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, Tool
         });
     }
     Ok(out.stdout)
+}
+
+fn run(tools: &ResolvedTools, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, ToolError> {
+    output(Command::new(&tools.ffprobe).args(args))
 }
 
 fn parsed(tools: &ResolvedTools, json: Vec<u8>) -> Result<Probe, ToolError> {

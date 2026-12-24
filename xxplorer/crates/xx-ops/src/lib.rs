@@ -1,6 +1,10 @@
 //! Headless file operations for xxplorer.
 
+#[cfg(feature = "archives")]
 pub mod archive;
+#[cfg(not(feature = "archives"))]
+#[path = "no_archives.rs"]
+mod archive;
 mod attributes;
 mod control;
 mod coordinate;

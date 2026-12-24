@@ -1,0 +1,47 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS2-LEDGER 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis2\-ledger \- Copies of the ledger, which knows every job and published file
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis2 ledger\fR [\fB\-\-config\fR] [\fB\-\-db\fR] [\fB\-\-socket\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Copies of the ledger, which knows every job and published file
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]
+.TP
+\fB\-\-socket\fR \fI<PATH>\fR
+Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SUBCOMMANDS
+.TP
+xdis2\-ledger\-backup(1)
+Copy the ledger now. The coordinator does this once a day
+.TP
+xdis2\-ledger\-list(1)
+List the copies, the newest first
+.TP
+xdis2\-ledger\-restore(1)
+Put a copy in the ledger\*(Aqs place, and find the files that were published after it
+.TP
+xdis2\-ledger\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH "SEE ALSO"
+.BR xdis2 (1)

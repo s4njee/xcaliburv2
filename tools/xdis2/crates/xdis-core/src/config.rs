@@ -88,6 +88,28 @@ pub struct Fleet {
     pub coordinator_scratch: Option<PathBuf>,
     /// Name of an xdis host that collects encode artifacts and runs the mux.
     pub mux_host: Option<String>,
+    /// The folder for copies of the ledger, such as one on another disk.
+    pub backup: Option<PathBuf>,
+    /// The most that all machines together may draw.
+    pub max_watts: Option<u32>,
+}
+
+/// A folder whose new files are queued by `xdis2 watch`: a recipe, or a folder and where its files
+/// are published.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Watch {
+    pub recipe: Option<String>,
+    pub folder: Option<String>,
+    pub output: Option<String>,
+    pub name: Option<String>,
+    pub profile: Option<String>,
+    #[serde(default = "default_queue")]
+    pub queue: String,
+}
+
+fn default_queue() -> String {
+    "default".into()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -98,6 +120,7 @@ pub struct Config {
     pub profiles: BTreeMap<String, toml::Table>,
     pub tools: Tools,
     pub sensors: Vec<Sensor>,
+    pub watch: Vec<Watch>,
 }
 
 /// A command that reports one sensor reading on a named worker.
@@ -121,6 +144,8 @@ struct ConfigFile {
     tools: Tools,
     #[serde(default)]
     sensor: Vec<Sensor>,
+    #[serde(default)]
+    watch: Vec<Watch>,
 }
 
 /// The keys a profile, or a recipe's settings, may have.
@@ -167,12 +192,31 @@ impl Config {
                 ));
             }
         }
+        for (n, watch) in file.watch.iter().enumerate() {
+            let whole = match (&watch.recipe, &watch.folder) {
+                (Some(_), None) => watch.output.is_none(),
+                (None, Some(_)) => watch.output.is_some(),
+                _ => false,
+            };
+            if !whole {
+                let text = format!("watch {}: give a recipe, or a folder and an output", n + 1);
+                return Err(invalid(origin, text));
+            }
+            check_name("queue", &watch.queue).map_err(|m| invalid(origin, m))?;
+            if let Some(p) = &watch.profile
+                && !file.profile.contains_key(p)
+            {
+                let text = format!("watch {}: no profile named {p}", n + 1);
+                return Err(invalid(origin, text));
+            }
+        }
         Ok(Config {
             fleet: file.fleet,
             queues: file.queue,
             profiles: file.profile,
             tools: file.tools,
             sensors: file.sensor,
+            watch: file.watch,
         })
     }
 

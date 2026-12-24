@@ -3,6 +3,7 @@
 mod hosts;
 mod link;
 mod local;
+mod machines;
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -129,7 +130,10 @@ pub(crate) fn run(env: &Env, args: Args) -> Result<i32> {
             controls.hosts.settle(&model);
         }
         if dirty && rendered.elapsed() >= FRAME_INTERVAL {
-            let window = controls.hosts.window(&model);
+            let window = controls
+                .machines
+                .window(&model)
+                .or_else(|| controls.hosts.window(&model));
             let overlay = controls
                 .overlay
                 .as_ref()
@@ -213,12 +217,17 @@ struct Controls {
     /// Commands that wait for the one before them.
     queue: VecDeque<(bool, Vec<OsString>)>,
     hosts: hosts::HostControls,
+    machines: machines::Machines,
 }
 
 impl Controls {
     fn receive(&mut self, target: Option<&Target>) -> bool {
+        let (changed, message) = self.machines.receive();
+        if let Some(message) = message {
+            self.message = message;
+        }
         let Some(pending) = &self.pending else {
-            return false;
+            return changed;
         };
         match pending.try_recv() {
             Ok(Ok((log, output))) => {
@@ -234,7 +243,7 @@ impl Controls {
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.fail("Control command ended without a result".into())
             }
-            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Empty) => return changed,
         }
         self.pending = None;
         self.start(target);
@@ -289,7 +298,15 @@ impl Controls {
         match key.code {
             KeyCode::Esc if self.overlay.take().is_some() => return true,
             _ if self.overlay.is_some() => return false,
-            KeyCode::Esc if self.hosts.close() => return true,
+            KeyCode::Esc if self.machines.close() || self.hosts.close() => return true,
+            code if self.machines.is_open() => {
+                let Some(target) = target else {
+                    return false;
+                };
+                if let Some(command) = self.machines.key(code, target) {
+                    self.send(false, command, Some(target));
+                }
+            }
             KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right | KeyCode::Enter
                 if self.hosts.is_open() =>
             {
@@ -324,9 +341,11 @@ impl Controls {
                         "↑ / ↓             Select queue, job or host",
                         "← / →             Select host",
                         "+ / −             Change host slots",
-                        "Enter             Edit the selected host: slots, cores, yield, memory",
+                        "Enter             Edit the selected host: slots, cores, CPU share, yield, memory",
                         "Space             Pause or resume selected host",
                         "d                 Drain or resume selected host",
+                        "a                 Add a machine of hosts.toml to the fleet",
+                        "x                 Remove the selected host, after a question",
                         "z                 Take back the last change of a host",
                         "p                 Pause or resume selected queue or job",
                         "K                 Stop selected job",
@@ -345,10 +364,19 @@ impl Controls {
             KeyCode::Left => selected.host_by(-1, model),
             KeyCode::Right => selected.host_by(1, model),
             KeyCode::Char(key) if target.is_some() && model.disconnected.is_none() => {
+                let host = selected_host(model, selected);
                 let command = match key {
-                    '+' | '=' | '-' | 'd' | ' ' | 'z' => {
-                        self.hosts.key(key, selected_host(model, selected))
+                    'a' => {
+                        self.message = target.map(|to| self.machines.add(to)).unwrap_or_default();
+                        return true;
                     }
+                    'x' => {
+                        if let Some(host) = host {
+                            self.machines.ask_to_remove(&host.name);
+                        }
+                        return host.is_some();
+                    }
+                    '+' | '=' | '-' | 'd' | ' ' | 'z' => self.hosts.key(key, host),
                     _ => action(key, model, selected),
                 };
                 let Some(command) = command else {
@@ -399,5 +427,20 @@ fn action(key: char, model: &Model, selection: &Selection) -> Option<Vec<OsStrin
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use xdis_wire::MonitorJob;
+
+    pub fn job() -> MonitorJob {
+        serde_json::from_value(serde_json::json!({
+            "id": 1, "title": "Show", "queue": "tv", "state": "open", "error": null,
+            "verified": 0, "chunks": 4, "frames": 0, "total_frames": 1000, "fps": 0.0,
+            "xq_id": null, "xq_state": null, "order": 0, "episode": null, "output": "/out.mkv",
+            "eta_seconds": null, "tasks": [], "sources": {}
+        }))
+        .unwrap()
     }
 }

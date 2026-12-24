@@ -103,7 +103,9 @@ pub(crate) fn serve(env: &Env, args: AgentArgs) -> Result<i32> {
         remote_mux: true,
         pieces: true,
         live_limits: true,
+        cpu_share: xdis_agent::quota::possible(),
         cleans: true,
+        time_zone: x_time::now().time_zone().iana_name().map(str::to_owned),
         core_kinds: x_hosts::cpus::allowed()
             .ok()
             .and_then(|allowed| x_hosts::cpus::fast_cpus(&allowed))
@@ -138,7 +140,7 @@ pub(crate) fn worker(env: &Env, args: WorkerArgs) -> Result<i32> {
     let tools = ResolvedTools::with_runtime(&env.config.tools, args.runtime_dir);
     let agent = Agent::new(&args.host, tools, Layout::new(&args.scratch))?;
     service::worker(
-        &agent,
+        agent,
         Lease {
             job: args.job,
             task: args.task,

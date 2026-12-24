@@ -2,20 +2,97 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::SyncSender;
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex, TryLockError};
+use std::time::{Duration, Instant};
 
 use crate::{daemon::PublishStep, host::shell_program};
 use anyhow::{Context, Result, ensure};
 use x_hosts::ssh::Ssh;
 use xdis_pipeline::files;
 use xdis_wire::{Manifest, MuxInput};
-use xs_engine::api::{Cancel, Transfer};
+use xs_engine::api::{Cancel, Report, Transfer};
 
 #[derive(Clone)]
 pub(crate) enum Remote {
-    Ssh { ssh: Ssh, xs: String },
-    Xsh(String),
+    Ssh {
+        ssh: Ssh,
+        xs: String,
+        pace: Arc<Pace>,
+    },
+    Xsh(String, Arc<Pace>),
+}
+
+/// How fast copies to and from one machine may be (G25.4). While there is a limit, one copy runs
+/// at a time in each direction, so that they do not each take all of it.
+#[derive(Default)]
+pub(crate) struct Pace {
+    /// Bytes a second, or 0.
+    limit: AtomicU64,
+    to: Mutex<()>,
+    from: Mutex<()>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Way {
+    To,
+    From,
+}
+
+impl Pace {
+    /// How soon a running copy follows a new limit.
+    const LOOK: Duration = Duration::from_millis(250);
+
+    /// Also for copies that run: they start again with the new limit, from where they were.
+    pub(crate) fn set(&self, limit: u64) {
+        self.limit.store(limit, Ordering::SeqCst);
+    }
+
+    fn run(&self, way: Way, transfer: &Transfer, cancel: &Cancel) -> Report {
+        let gate = match way {
+            Way::To => &self.to,
+            Way::From => &self.from,
+        };
+        loop {
+            let limit = self.limit.load(Ordering::SeqCst);
+            let mut paced = transfer.clone();
+            let mut turn = None;
+            if limit > 0 {
+                paced = paced.arg(format!("--bwlimit={limit}b"));
+                turn = match gate.try_lock() {
+                    Ok(turn) => Some(turn),
+                    Err(TryLockError::Poisoned(turn)) => Some(turn.into_inner()),
+                    // A cancelled one reports itself at once.
+                    Err(TryLockError::WouldBlock) if cancel.is_cancelled() => None,
+                    Err(TryLockError::WouldBlock) => {
+                        std::thread::sleep(Self::LOOK);
+                        continue;
+                    }
+                };
+            }
+            let (ended, wait) = mpsc::channel::<()>();
+            let (report, changed) = std::thread::scope(|scope| {
+                let watch = scope.spawn(move || {
+                    let mut changed = false;
+                    while wait.recv_timeout(Self::LOOK) == Err(RecvTimeoutError::Timeout) {
+                        if self.limit.load(Ordering::SeqCst) != limit {
+                            changed = true;
+                            cancel.stop_runs();
+                        }
+                    }
+                    changed
+                });
+                let report = paced.run(cancel, |_| {});
+                drop(ended);
+                (report, watch.join().unwrap_or(false))
+            });
+            drop(turn);
+            if report.success() || !changed || cancel.is_cancelled() {
+                return report;
+            }
+        }
+    }
 }
 
 pub(crate) enum Completion {
@@ -105,7 +182,7 @@ pub(crate) fn piece(request: PieceRequest, output: SyncSender<Completion>) -> Ca
             let sent = (|| {
                 let (size, xxh3) =
                     files::hash_file(&path).with_context(|| format!("hash {}", path.display()))?;
-                remote.run(path.clone().into(), remote.path(&to), &token)?;
+                remote.put(path.clone(), &to, &token)?;
                 Ok(Manifest {
                     path: to.clone(),
                     size,
@@ -160,7 +237,7 @@ pub(crate) fn copy_index(copy: IndexCopy, output: SyncSender<Completion>) -> Can
                     std::fs::create_dir_all(relay.parent().context("index relay has no folder")?)?;
                     files::remove_durably(&relay)?;
                     remote
-                        .run(remote.path(path), relay.clone().into(), &token)
+                        .fetch(path, relay.clone(), &token)
                         .context("fetch the index")?;
                     &relay
                 }
@@ -170,7 +247,7 @@ pub(crate) fn copy_index(copy: IndexCopy, output: SyncSender<Completion>) -> Can
             match &target {
                 (None, path) => crate::daemon::install_index(local, path)?,
                 (Some(remote), path) => remote
-                    .run(local.clone().into(), remote.path(path), &token)
+                    .put(local.clone(), path, &token)
                     .context("send the index")?,
             }
             Ok(size)
@@ -210,14 +287,14 @@ impl Remote {
     pub(crate) fn ssh(&self) -> Option<&Ssh> {
         match self {
             Self::Ssh { ssh, .. } => Some(ssh),
-            Self::Xsh(_) => None,
+            Self::Xsh(..) => None,
         }
     }
 
     pub(crate) fn path(&self, path: &Path) -> OsString {
         let mut result = match self {
             Self::Ssh { ssh, .. } => OsString::from(format!("{}:", ssh.host)),
-            Self::Xsh(peer) => OsString::from(format!("xsh:{peer}:")),
+            Self::Xsh(peer, _) => OsString::from(format!("xsh:{peer}:")),
         };
         result.push(path);
         result
@@ -230,15 +307,43 @@ impl Remote {
             .arg("--checksum")
             .arg("-t");
         match self {
-            Self::Ssh { ssh, xs } => transfer.rsh(ssh.rsh_os()).rsync_path(shell_program(xs)),
-            Self::Xsh(_) => transfer,
+            Self::Ssh { ssh, xs, .. } => transfer.rsh(ssh.rsh_os()).rsync_path(shell_program(xs)),
+            Self::Xsh(..) => transfer,
         }
     }
 
-    pub(crate) fn run(&self, from: OsString, to: OsString, cancel: &Cancel) -> Result<()> {
-        let report = self.transfer(from, to).run(cancel, |_| {});
+    pub(crate) fn pace(&self) -> &Arc<Pace> {
+        match self {
+            Self::Ssh { pace, .. } | Self::Xsh(_, pace) => pace,
+        }
+    }
+
+    pub(crate) fn keep_pace(&mut self, old: &Self) {
+        let kept = old.pace().clone();
+        match self {
+            Self::Ssh { pace, .. } | Self::Xsh(_, pace) => *pace = kept,
+        }
+    }
+
+    pub(crate) fn run(
+        &self,
+        way: Way,
+        from: OsString,
+        to: OsString,
+        cancel: &Cancel,
+    ) -> Result<()> {
+        let report = self.pace().run(way, &self.transfer(from, to), cancel);
         ensure!(report.success(), "{}", report.describe());
         Ok(())
+    }
+
+    /// To the machine.
+    pub(crate) fn put(&self, from: PathBuf, to: &Path, cancel: &Cancel) -> Result<()> {
+        self.run(Way::To, from.into(), self.path(to), cancel)
+    }
+
+    pub(crate) fn fetch(&self, from: &Path, to: PathBuf, cancel: &Cancel) -> Result<()> {
+        self.run(Way::From, self.path(from), to.into(), cancel)
     }
 }
 
@@ -289,7 +394,7 @@ pub(crate) fn stage(request: StageRequest, output: SyncSender<Completion>) -> Ca
                     let uploaded = if uploads.is_some() {
                         Some(file.from.strip_prefix("/")?.to_owned())
                     } else {
-                        remote.run(file.from.into_os_string(), remote.path(&file.to), &token)?;
+                        remote.put(file.from, &file.to, &token)?;
                         None
                     };
                     Ok((manifest, uploaded))
@@ -312,11 +417,11 @@ pub(crate) fn stage(request: StageRequest, output: SyncSender<Completion>) -> Ca
                 })
                 .collect();
             if !paths.is_empty() {
-                let report = remote
+                let transfer = remote
                     .transfer("/".into(), remote.path(&uploads.join("")))
                     .archive()
-                    .files(paths)
-                    .run(&token, |_| {});
+                    .files(paths);
+                let report = remote.pace().run(Way::To, &transfer, &token);
                 if !report.success() {
                     for file in files.iter_mut().filter(|file| file.result.is_ok()) {
                         file.result = Err(anyhow::anyhow!("{}", report.describe()));
@@ -370,11 +475,11 @@ pub(crate) fn pull(request: PullRequest, output: SyncSender<Completion>) -> Canc
         let transport = remote.as_ref().filter(|_| !same_host).map(|remote| {
             std::fs::create_dir_all(&incoming)?;
             let from = remote.path(&agent_root.join(""));
-            let report = remote
+            let transfer = remote
                 .transfer(from, incoming.clone().into_os_string())
                 .archive()
-                .files(files.iter().map(|file| &file.relative))
-                .run(&token, |_| {});
+                .files(files.iter().map(|file| &file.relative));
+            let report = remote.pace().run(Way::From, &transfer, &token);
             ensure!(report.success(), "{}", report.describe());
             Ok::<_, anyhow::Error>(())
         });
@@ -402,11 +507,7 @@ pub(crate) fn pull(request: PullRequest, output: SyncSender<Completion>) -> Canc
                     if let Some(target) = &collector {
                         let lease = file.input.lease;
                         let upload = target.layout.mux_upload(lease.job, lease.task, lease.epoch);
-                        target.remote.run(
-                            checked.as_os_str().to_owned(),
-                            target.remote.path(&upload),
-                            &token,
-                        )?;
+                        target.remote.put(checked.to_owned(), &upload, &token)?;
                         if let Some(part) = &part {
                             let _ = std::fs::remove_file(part);
                         }
@@ -443,4 +544,22 @@ pub(crate) fn pull(request: PullRequest, output: SyncSender<Completion>) -> Canc
         });
     });
     cancellation
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_that_waits_for_its_turn_can_be_cancelled() {
+        let pace = Pace::default();
+        pace.set(64 << 10);
+        let _turn = pace.to.lock().unwrap();
+        let cancel = Cancel::new();
+        cancel.cancel();
+        assert!(
+            pace.run(Way::To, &Transfer::new("/nowhere", "/nowhere"), &cancel)
+                .cancelled
+        );
+    }
 }

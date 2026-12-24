@@ -19,6 +19,8 @@ pub enum PlanError {
     Refused(#[from] Refusal),
     #[error("{0}")]
     Name(String),
+    #[error("{0}")]
+    Script(String),
 }
 
 /// What a title gives each of its files.
@@ -39,6 +41,8 @@ pub struct Planned {
     pub spec: Spec,
     pub identity: String,
     pub video_key: String,
+    /// What the owner should know of the choice.
+    pub note: Option<String>,
 }
 
 fn utf8(p: &Path, what: &str) -> Result<(), PlanError> {
@@ -65,7 +69,10 @@ pub fn output_name(
         let scene = SceneName::parse(stem);
         let mut values = BTreeMap::new();
         values.insert("stem", stem.to_string());
-        values.insert("height", decision.height.to_string());
+        values.insert(
+            "height",
+            decision.shown_height(settings.video.height).to_string(),
+        );
         if let Some(c) = decision.channels() {
             values.insert("channels", channels_label(c));
         }
@@ -113,6 +120,26 @@ pub fn plan_file(
     let (probe, timing) = probe_source(tools, t.probe_cache, &source, id)?;
     let mut decision = decide(&probe, timing.frames, t.settings)?;
     decision.assume_rate = timing.assume_rate;
+    let mut note = None;
+    if t.settings.video.crop == xdis_core::settings::BlackBars::Auto {
+        let subtitles = probe.of("subtitle");
+        let looks: Vec<_> = subtitles
+            .into_iter()
+            .map(xdis_core::decide::sub_look)
+            .collect();
+        note = crate::crop::apply(tools, t.probe_cache, &source, id, &mut decision, &looks)?;
+    }
+    if let Some(path) = &t.settings.video.script {
+        let source = probe
+            .streams
+            .iter()
+            .find(|s| s.index == decision.video_index);
+        let ten_bits =
+            decision.qtgmc || source.is_some_and(|s| s.pix_fmt.as_deref() == Some("yuv420p10le"));
+        let script =
+            crate::script::read(tools, path, &decision, ten_bits).map_err(PlanError::Script)?;
+        decision.script = Some(script);
+    }
     let sample = crate::files::source_sample(&source)
         .map_err(|error| PlanError::Io(format!("{}: {error}", source.display())))?;
     let current = std::fs::metadata(&source)
@@ -136,6 +163,7 @@ pub fn plan_file(
         source,
         source_id: id,
         source_sample: Some(sample),
+        reuse: None,
         output,
         settings: t.settings.clone(),
         decision,
@@ -146,6 +174,7 @@ pub fn plan_file(
     Ok(Planned {
         identity: spec.identity(&salt),
         video_key: spec.video_key(&salt),
+        note,
         spec,
     })
 }

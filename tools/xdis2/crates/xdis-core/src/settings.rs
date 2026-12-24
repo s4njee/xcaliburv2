@@ -67,6 +67,25 @@ pub enum Deinterlace {
     Auto,
 }
 
+/// What becomes of black bars around the picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlackBars {
+    #[default]
+    None,
+    /// They go, if they are the same all through the file.
+    Auto,
+}
+
+/// Whether the grain and noise of old film go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Denoise {
+    #[default]
+    None,
+    Light,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PixelFormat {
@@ -88,6 +107,17 @@ impl PixelFormat {
 pub struct Video {
     pub schedule: Schedule,
     pub deinterlace: Deinterlace,
+    #[serde(skip_serializing_if = "is_default")]
+    pub crop: BlackBars,
+    #[serde(skip_serializing_if = "is_default")]
+    pub denoise: Denoise,
+    /// A higher picture is made this high. A crop comes on top: a 4K film without its bars is as
+    /// wide as other 1080p films.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u16>,
+    /// A VapourSynth script of your own, which changes `clip`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
     pub crf: u8,
     pub preset: i8,
     pub lp: u8,
@@ -109,6 +139,10 @@ impl Default for Video {
         Video {
             schedule: Schedule::Chunks,
             deinterlace: Deinterlace::Auto,
+            crop: BlackBars::None,
+            denoise: Denoise::None,
+            height: None,
+            script: None,
             crf: 23,
             preset: 4,
             lp: 3,
@@ -121,6 +155,9 @@ impl Default for Video {
 }
 
 /// SVT-AV1 settings that have a field of their own here.
+/// SVT-AV1's levels of parallelism. They change the speed and the memory, not the made file
+/// (backlog.md G15.5).
+pub const LP: std::ops::RangeInclusive<u8> = 1..=6;
 const OWN_SVT_PARAMS: &[&str] = &["lp", "crf", "preset"];
 
 fn check_svt_params(params: &str) -> Result<(), String> {
@@ -156,13 +193,20 @@ impl Video {
         if !(0..=12).contains(&self.preset) {
             return Err(format!("video.preset must be 0–12, not {}", self.preset));
         }
-        if !(1..=6).contains(&self.lp) {
+        if !LP.contains(&self.lp) {
             return Err(format!("video.lp must be 1–6, not {}", self.lp));
         }
         if !(5..=600).contains(&self.chunk_seconds) {
             return Err(format!(
                 "video.chunk_seconds must be 5–600, not {}",
                 self.chunk_seconds
+            ));
+        }
+        if let Some(height) = self.height
+            && (!(144..=4320).contains(&height) || height % 2 != 0)
+        {
+            return Err(format!(
+                "video.height must be an even number from 144 to 4320, not {height}"
             ));
         }
         if let Some(params) = &self.svt_av1_params {
@@ -228,6 +272,18 @@ pub enum SubtitleMode {
     None,
 }
 
+/// How text subtitles look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubtitleStyle {
+    /// As the player shows plain text (SRT).
+    #[default]
+    Plain,
+    /// ASS in Roboto Medium, white with a black outline, with the font in the file. Languages
+    /// that Roboto has no letters for stay plain.
+    Roboto,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Subtitles {
@@ -238,6 +294,8 @@ pub struct Subtitles {
     /// ones. Bitmap subtitles are read only when there is no text.
     #[serde(skip_serializing_if = "is_default")]
     pub prefer_text: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub style: SubtitleStyle,
 }
 
 impl Default for Subtitles {
@@ -246,6 +304,7 @@ impl Default for Subtitles {
             mode: SubtitleMode::Copy,
             tracks: None,
             prefer_text: false,
+            style: SubtitleStyle::Plain,
         }
     }
 }
@@ -310,6 +369,7 @@ mod tests {
                 mode: SubtitleMode::None,
                 tracks: Some(vec![1]),
                 prefer_text: false,
+                style: SubtitleStyle::Plain,
             },
             ..Settings::default()
         };

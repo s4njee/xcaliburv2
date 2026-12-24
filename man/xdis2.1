@@ -38,8 +38,17 @@ Print version
 xdis2\-plan(1)
 List what a title would make, one line per file, without adding or running anything
 .TP
+xdis2\-setup(1)
+Set xdis2 up on this machine and others, with a few questions
+.TP
+xdis2\-compare(1)
+Encode samples of a file with several settings, to choose one
+.TP
 xdis2\-add(1)
 Plan and submit every file of a title to xq
+.TP
+xdis2\-watch(1)
+Queue new files in the folders of the settings file as they arrive
 .TP
 xdis2\-migrate(1)
 Turn a legacy runner\*(Aqs job.json into a recipe of the episodes it has not published
@@ -70,6 +79,18 @@ Inspect or adjust the live fleet
 .TP
 xdis2\-doctor(1)
 Check hosts, transfers and a two\-second test encode
+.TP
+xdis2\-verify(1)
+Check that published files are still there and unchanged
+.TP
+xdis2\-redo(1)
+Make a part of published files again, without encoding them
+.TP
+xdis2\-report(1)
+What a title took: sizes, hours, each machine\*(Aqs share, retries and energy
+.TP
+xdis2\-ledger(1)
+Copies of the ledger, which knows every job and published file
 .TP
 xdis2\-service(1)
 Install systemd user units for socket activation
