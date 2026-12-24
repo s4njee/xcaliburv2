@@ -503,6 +503,14 @@ impl Check {
         matches!(self.source, Source::Pipe) && !self.unchecked
     }
 
+    /// The folder with the download is removed, or it is moved to the current folder, at the end.
+    pub fn needs(&self, sandbox: &mut xc_core::sandbox::Plan) {
+        let copy = self.copy.lock().unwrap_or_else(PoisonError::into_inner);
+        if copy.as_ref().is_some_and(|copy| copy.keep.is_some()) {
+            sandbox.write.push(PathBuf::from("."));
+        }
+    }
+
     pub fn hook(self: &Arc<Self>) -> BeforePublish {
         let check = self.clone();
         Arc::new(move |out_of_sight| check.before_publish(out_of_sight))

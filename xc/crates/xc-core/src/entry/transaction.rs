@@ -301,6 +301,23 @@ impl Transaction {
         })
     }
 
+    /// Undo what killed extractions left, and nothing of one that is at work.
+    pub(super) fn recover_idle(destination: &Path) -> Result<()> {
+        // One that is beginning holds the gate until its journal can be told from a dead one.
+        let gate = destination
+            .ancestors()
+            .find(|path| path.is_dir())
+            .and_then(|path| Dir::open_ambient_dir(path, ambient_authority()).ok())
+            .and_then(|anchor| open_directory(&anchor, Path::new(".")).ok());
+        if let Some(gate) = &gate
+            && let Err(error) = flock(gate, FlockOperation::LockExclusive)
+            && !no_journal(&error.into())
+        {
+            return Err(io::Error::from(error).into());
+        }
+        Self::scan(destination, Found::RecoverIdle)
+    }
+
     /// Clean up journals for this destination before accepting a reviewed plan.
     pub(super) fn recover(destination: &Path) -> Result<()> {
         Self::scan(destination, Found::Recover)
@@ -318,13 +335,17 @@ impl Transaction {
                 crate::check_interrupt()?;
                 let entry = entry?;
                 let name = entry.file_name();
-                if !name.as_bytes().starts_with(PREFIX.as_bytes()) || !entry.file_type()?.is_dir() {
+                if !name.as_bytes().starts_with(PREFIX.as_bytes()) {
                     continue;
                 }
+                // Another extraction can remove its own at any time.
+                let Some(metadata) = present(entry.metadata())?.filter(|entry| entry.is_dir())
+                else {
+                    continue;
+                };
                 let Ok(stage_fd) = open_directory(&anchor, Path::new(&name)) else {
                     continue;
                 };
-                let metadata = entry.metadata()?;
                 // Ignore other users' private state, and unrelated directories
                 // that happen to begin with the staging prefix.
                 if metadata.mode() & 0o077 != 0 || metadata.uid() != current_user() {
@@ -377,6 +398,10 @@ impl Transaction {
                         io::Error::from(error).into()
                     }
                 })?;
+                // It can have finished since this found its journal, and is gone then.
+                if directory_id(&anchor, Path::new(&name))? != Some(recorded.stage) {
+                    continue;
+                }
                 if !retired {
                     // Re-read from the beginning with the lock held. A writer
                     // may have added records while its header was inspected.
@@ -903,6 +928,15 @@ fn read_record(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool
     // A process may have stopped while appending the last record. It could
     // not have started that record's rename.
     Ok(false)
+}
+
+/// `None` for what isn't there, or not any more.
+fn present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn undo_one(anchor: &Dir, scope: &Path, staging: &OsStr, undo: &Undo) -> io::Result<()> {

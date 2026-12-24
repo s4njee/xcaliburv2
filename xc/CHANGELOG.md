@@ -65,6 +65,10 @@ New options for `xc create`:
 
 New elsewhere:
 
+- **A sandbox for extraction.** `xc extract` and extractions by the worker can reach only the archive,
+  the destination, temporary files and the system's own files, on Linux 5.19 or later and macOS. An
+  archive that needs a decoder program outside `/usr`, `/bin`, `/opt` and `/nix/store` needs
+  `--no-sandbox`. See [docs/security.md](docs/security.md#the-sandbox).
 - **Checked downloads.** `xc extract` can check the archive first. `--expect sha256:…` (or `sha512:`, `blake3:`) and
   `--sums SHA256SUMS` refuse an archive with another digest, with status 5. `--sig FILE --by KEY`
   refuses one without a good minisign or xc signature, with the new status 10. Pipes work too, and

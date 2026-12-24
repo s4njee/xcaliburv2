@@ -1012,6 +1012,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '(--dry-run --re-root --size-hint)--salvage[Extract what can be read of a damaged archive, and name what is lost]' \
 '--keep[Keep an archive given by its URL, in the current folder]' \
 '--no-verify[Skip digest checks against a detached or embedded manifest]' \
+'--no-sandbox[Do not limit what xc can reach while it extracts. See docs/security.md]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
 '-i[Ignore case when matching names and patterns]' \
@@ -1077,6 +1078,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '(--dry-run --re-root --size-hint)--salvage[Extract what can be read of a damaged archive, and name what is lost]' \
 '--keep[Keep an archive given by its URL, in the current folder]' \
 '--no-verify[Skip digest checks against a detached or embedded manifest]' \
+'--no-sandbox[Do not limit what xc can reach while it extracts. See docs/security.md]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
 '-i[Ignore case when matching names and patterns]' \

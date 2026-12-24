@@ -55,6 +55,8 @@ pub mod progress;
 pub mod questions;
 pub mod resources;
 #[doc(hidden)]
+pub mod sandbox;
+#[doc(hidden)]
 pub mod stream;
 #[doc(hidden)]
 pub mod tarball;

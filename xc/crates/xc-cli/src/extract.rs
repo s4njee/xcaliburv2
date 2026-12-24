@@ -20,6 +20,7 @@ use xc_core::job::{
     PlannedEntry, Request,
 };
 use xc_core::questions::{Conflict, FileKind, OnConflict};
+use xc_core::sandbox::{Created, Left, Plan};
 use xc_core::{Error, ErrorKind};
 
 pub(crate) enum Layout {
@@ -71,6 +72,65 @@ fn layout_with_metadata(index: &ArchiveIndex, strip: usize, keep: bool) -> xc_co
         Some(_) => Layout::Wrap("the archive has no single top-level directory"),
         None => Layout::Empty,
     })
+}
+
+/// Set by `xc` itself.
+pub(crate) static CONFINE: AtomicBool = AtomicBool::new(false);
+
+/// Leave this process only what the extraction needs, before it reads the archive. The folders made
+/// for it, if there is a destination.
+pub(crate) fn confine(
+    archive: &Path,
+    destination: Option<&Path>,
+    (dry_run, left): (bool, Left),
+    (network, check): (bool, Option<&crate::expect::Check>),
+) -> Result<Option<Created>> {
+    // Nothing gives the rights back, so only the program itself gives them up.
+    if !CONFINE.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let stream = archive == Path::new("-");
+    // What is wrong with an archive or a destination is reported where it is used.
+    if !stream && !network && !archive.exists() {
+        return Ok(None);
+    }
+    let (mut plan, created) = if dry_run {
+        let folder = destination.unwrap_or(Path::new("."));
+        let mut plan = Plan {
+            write: vec![std::env::temp_dir()],
+            read: Plan::beside(archive),
+            names: true,
+            programs: xc_core::sandbox::needs_program(archive),
+            ..Plan::default()
+        };
+        if folder.is_dir() {
+            plan.read.push(folder.to_owned());
+        }
+        (plan, None)
+    } else {
+        let folder = destination.unwrap_or(Path::new("."));
+        match Plan::extraction(archive, folder, left) {
+            Ok((plan, created)) => (plan, Some(created)),
+            Err(_) => return Ok(None),
+        }
+    };
+    // A single compressed file is unpacked next to itself.
+    if destination.is_none()
+        && !dry_run
+        && !stream
+        && !network
+        && matches!(Format::from_path(archive), None | Some(Format::Tar(_)))
+    {
+        plan.write.push(xc_core::parent_of(archive).to_owned());
+    }
+    plan.network = network;
+    if let Some(check) = check {
+        check.needs(&mut plan);
+    }
+    if !plan.confine()? && crate::progress::verbose() > 0 {
+        eprintln!("xc: extracting without a sandbox, which this system does not offer here");
+    }
+    Ok(created)
 }
 
 pub fn run(

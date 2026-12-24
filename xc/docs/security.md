@@ -87,7 +87,29 @@ A wrong digest ends with status 5, a missing or bad signature with 10, and an un
   special bits, attributes or ACLs. Devices and pipes are refused.
 - **Downloads stay marked.** On macOS, files from a downloaded archive get its quarantine mark, so
   Gatekeeper checks them too.
+- **Extraction runs in a sandbox.** Before `xc extract` reads the archive, it gives up everything it
+  doesn't need. A fault in a decoder then can't read your keys, change files elsewhere, open a
+  connection or start a program. See [the sandbox](#the-sandbox).
 - **The readers are fuzzed** on every change and every night, with the targets in `xc/fuzz`.
+
+## The sandbox
+
+While it extracts, xc can only
+
+- read the archive, and a manifest, signature or `.sha256` next to it;
+- change the destination, and the folder for temporary files (`TMPDIR`). A single compressed file
+  without `-C` is unpacked next to itself, so that folder is in reach too;
+- read the system's own files, such as `/usr` and `/etc`.
+
+There are three exceptions. For a URL it keeps the network. A dry run can see the names of files
+everywhere, not what is in them. For `lz4`, `lzop`, `lrzip` and `grzip` archives, and for a compressed
+file from standard input, libarchive may start an installed program, which gets the same limits.
+
+Linux needs Landlock (kernel 5.19 or later) and seccomp; macOS uses the system's sandbox. Elsewhere,
+and inside another sandbox on macOS, xc extracts without one, and says so with `-v`. `--no-sandbox`
+turns it off, for example if a decoder is installed in an unusual place.
+
+xc makes a missing destination before it starts. If it is killed, that folder can stay, empty.
 
 ## What it does not do
 
@@ -97,9 +119,9 @@ A wrong digest ends with status 5, a missing or bad signature with 10, and an un
   locks, and in some folders you may only write below. xc extracts there all the same, and keeps what it wrote before an
   error.
 - **It says nothing about who made the archive.** Check the signature with `xc verify --key`.
-- **It is not a sandbox.** Archives are read in the same process, some with C libraries. A fault in
-  one could do what you can do. Apps can use the [worker process](worker.md) to survive a crash and to
-  limit memory and time; it is not a sandbox either.
+- **Only extraction is in a sandbox.** `xc list`, `xc test`, `xc cat` and the other commands read
+  archives with your rights, some with C libraries. So do apps that call the library themselves; the
+  [worker process](worker.md) gives them the same sandbox for extractions.
 
 If you find a way around any of this, please
 [open an issue](https://github.com/s4njee/xcaliburv2/issues) that says so without giving the details.

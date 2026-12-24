@@ -285,8 +285,8 @@ impl ExtractPlan {
             });
         }
 
-        let (base, _) = locate(&extract.destination)?;
-        let mut observed = Observed::new()?;
+        let (base, existing) = locate(&extract.destination)?;
+        let mut observed = Observed::new(&existing)?;
         let (destination, choice) = if here {
             choose_destination(&extract.archive, base, &mut observed, &members)?
         } else {
@@ -517,27 +517,49 @@ fn locate(path: &Path) -> Result<(PathBuf, PathBuf)> {
 
 struct Observed {
     root: Dir,
+    /// Where `root` is.
+    root_path: PathBuf,
     paths: BTreeMap<PathBuf, Option<Snapshot>>,
     ancestors: BTreeMap<PathBuf, Option<(u64, u64)>>,
 }
 
 impl Observed {
-    fn new() -> Result<Self> {
+    /// `existing` is the folder on disk that the destination is, or is to be made in.
+    fn new(existing: &Path) -> Result<Self> {
+        let open = |path: &Path| Dir::open_ambient_dir(path, ambient_authority());
+        let mut root_path = Path::new("/");
+        let root = match open(root_path) {
+            // In a sandbox only the destination can be opened.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                root_path = existing;
+                open(existing)?
+            }
+            root => root?,
+        };
         Ok(Self {
-            root: Dir::open_ambient_dir("/", ambient_authority())?,
+            root,
+            root_path: root_path.to_owned(),
             paths: BTreeMap::new(),
             ancestors: BTreeMap::new(),
         })
     }
 
     fn snapshot(&self, path: &Path) -> Result<Option<Snapshot>> {
-        let relative = path.strip_prefix("/").expect("absolute destination");
-        let relative = if relative.as_os_str().is_empty() {
+        let metadata = match self.relative(path) {
+            Some(relative) => self.root.symlink_metadata(relative),
+            None => fs::symlink_metadata(path).map(cap_std::fs::Metadata::from_just_metadata),
+        };
+        Snapshot::from_metadata(metadata, path)
+    }
+
+    /// `path` from `root`, or `None` if it is not in there.
+    fn relative<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        let relative = path.strip_prefix(&self.root_path).ok()?;
+        Some(if relative.as_os_str().is_empty() {
             Path::new(".")
         } else {
             relative
-        };
-        Snapshot::from_metadata(self.root.symlink_metadata(relative), path)
+        })
     }
 
     fn see(&mut self, path: &Path) -> Result<Option<Snapshot>> {
@@ -975,7 +997,7 @@ impl<'a> Inspector<'a> {
             return Ok(false);
         }
         let path = self.root.join(path);
-        let relative = path.strip_prefix("/").expect("absolute destination");
+        let relative = self.observed.relative(&path).expect("in the destination");
         let mut entries = self
             .observed
             .root
@@ -1030,7 +1052,7 @@ mod tests {
     #[test]
     fn case_and_normalization_aliases_are_planned_as_conflicts() {
         let temp = tempfile::tempdir().unwrap();
-        let mut observed = Observed::new().unwrap();
+        let mut observed = Observed::new(temp.path()).unwrap();
         let mut inspector = Inspector::new(
             temp.path(),
             &mut observed,

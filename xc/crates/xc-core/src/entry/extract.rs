@@ -650,6 +650,11 @@ impl Extractor {
         Ok(extractor)
     }
 
+    /// Undo what extractions to `root` that were killed left there, or above it.
+    pub(crate) fn recover_killed(root: &Path) -> Result<()> {
+        Transaction::recover_idle(&resolve(root)?)
+    }
+
     /// Undo everything, and tell whether that was possible.
     pub(crate) fn rollback(&mut self) -> Result<bool> {
         self.writers = None;

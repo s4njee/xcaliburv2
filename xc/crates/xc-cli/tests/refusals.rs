@@ -1,4 +1,5 @@
-//! Every unsafe entry is refused and named, with its reason (backlog TRUST-1).
+//! Every unsafe entry is refused and named, with its reason (backlog TRUST-1), and what xc can reach
+//! while it extracts (DD6.2).
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -236,4 +237,88 @@ fn what_is_left_out_is_counted() {
             }
         }
     }
+}
+
+/// libarchive starts `lz4` for such an archive. This one, found in `PATH`, stands for a decoder that
+/// was taken over: it isn't an installed program, so in a sandbox it can't even be started.
+#[test]
+#[cfg(feature = "libarchive")]
+fn extraction_runs_in_a_sandbox() {
+    use std::os::unix::fs::PermissionsExt;
+    use xc_core::job::{Extract, Request};
+    use xc_core::worker::Worker;
+
+    if cfg!(target_os = "linux")
+        && !fs::read_to_string("/sys/kernel/security/lsm")
+            .is_ok_and(|modules| modules.contains("landlock"))
+    {
+        eprintln!("skipped: no Landlock here");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // The system's folder for temporary files is in reach.
+    let root = &dir.path().canonicalize().unwrap();
+    for folder in ["work", "bin", "tmp"] {
+        fs::create_dir(root.join(folder)).unwrap();
+    }
+    let mark = root.join("reached");
+    let program = root.join("bin/lz4");
+    fs::write(&program, format!("#!/bin/sh\n: > '{}'\n", mark.display())).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let archive = root.join("work/x.tar.lz4");
+    fs::write(
+        &archive,
+        b"\x04\x22\x4d\x18\x64\x40\xa7\0\0\0\0\x05\x5d\xcc\x02",
+    )
+    .unwrap();
+    let path = format!("{}:/usr/bin:/bin", root.join("bin").display());
+    let temporary = root.join("tmp");
+    let env = [
+        ("PATH", path.as_str()),
+        ("TMPDIR", temporary.to_str().unwrap()),
+    ];
+
+    let extract = |sandbox: bool| {
+        Command::new(env!("CARGO_BIN_EXE_xc"))
+            .current_dir(root.join("work"))
+            .envs(env)
+            .args(["--no-config", "extract", "x.tar.lz4", "-C", "out"])
+            .args((!sandbox).then_some("--no-sandbox"))
+            .output()
+            .unwrap();
+        fs::remove_file(&mark).is_ok()
+    };
+    assert!(!extract(true));
+    assert!(extract(false));
+
+    // The worker process gets its environment from the app, so a script sets it here.
+    let wrapper = root.join("bin/worker");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nPATH='{path}' TMPDIR='{}' exec '{}' worker\n",
+            env[1].1,
+            env!("CARGO_BIN_EXE_xc")
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let work = |sandbox: bool| {
+        Worker::new(&wrapper)
+            .sandbox(sandbox)
+            .start(Request::Extract(Extract {
+                archive: archive.clone(),
+                destination: root.join("work/other"),
+                conflicts: Default::default(),
+                strip_components: 0,
+                members: Vec::new(),
+                keep_going: false,
+                limits: Default::default(),
+            }))
+            .unwrap()
+            .wait();
+        fs::remove_file(&mark).is_ok()
+    };
+    assert!(!work(true));
+    assert!(work(false));
 }

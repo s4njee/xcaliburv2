@@ -6,6 +6,7 @@ use xc_core::cancel::CancelToken;
 use xc_core::codec::Filter;
 use xc_core::job::{self, Request};
 use xc_core::questions::OnConflict;
+use xc_core::sandbox::Left;
 
 mod age_args;
 mod backup;
@@ -552,6 +553,9 @@ enum Action {
         /// Skip digest checks against a detached or embedded manifest.
         #[arg(long)]
         no_verify: bool,
+        /// Do not limit what xc can reach while it extracts. See docs/security.md.
+        #[arg(long)]
+        no_sandbox: bool,
         /// Keep AppleDouble and Finder metadata when unpacking ZIPs.
         #[arg(long)]
         keep_mac_metadata: bool,
@@ -748,6 +752,7 @@ impl From<Format> for ArchiveFormat {
 
 /// `xc`: the whole program, as the `xc` binary and the `xcalibur` multicall binary run it.
 pub fn main() {
+    extract::CONFINE.store(true, std::sync::atomic::Ordering::Relaxed);
     passwd::reject_argv();
     tar_habit::check();
     let cli = Cli::parse();
@@ -1474,6 +1479,7 @@ fn run(cli: Cli) -> Result<()> {
             salvage,
             expect,
             no_verify,
+            no_sandbox,
             keep_mac_metadata,
             size_hint,
             no_input,
@@ -1506,7 +1512,23 @@ fn run(cli: Cli) -> Result<()> {
             )?;
             let input = archive.clone();
             let _keys = age.install(&password, &input, !no_input)?;
+            let mut created = None;
             let result = password.access(&input, !no_input, || {
+                if !no_sandbox {
+                    created = extract::confine(
+                        &archive,
+                        directory.as_deref(),
+                        (
+                            dry_run,
+                            if keep_partial || salvage {
+                                Left::Ignore
+                            } else {
+                                Left::Undo
+                            },
+                        ),
+                        (index.is_some(), check.as_deref()),
+                    )?;
+                }
                 let options = job::ExtractOptions {
                     skip_identical,
                     size_hint: size_hint.or(check.as_ref().and_then(|check| check.len)),
@@ -1589,6 +1611,11 @@ fn run(cli: Cli) -> Result<()> {
                     extract::explain_refusals(error, request, automatic, keep_mac_metadata)
                 })
             });
+            if let Some(created) = created
+                && (result.is_ok() || keep_partial || salvage)
+            {
+                created.keep();
+            }
             return match (result, check) {
                 (Ok(()), Some(check)) => check.conclude(&input),
                 (Err(error), Some(check)) => {

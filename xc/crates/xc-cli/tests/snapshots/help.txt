@@ -1963,6 +1963,8 @@ Options:
           Keep an archive given by its URL, in the current folder
       --no-verify
           Skip digest checks against a detached or embedded manifest
+      --no-sandbox
+          Do not limit what xc can reach while it extracts. See docs/security.md
       --keep-mac-metadata
           Keep AppleDouble and Finder metadata when unpacking ZIPs
       --size-hint <BYTES>
@@ -2108,6 +2110,9 @@ Options:
 
       --no-verify
           Skip digest checks against a detached or embedded manifest
+
+      --no-sandbox
+          Do not limit what xc can reach while it extracts. See docs/security.md
 
       --keep-mac-metadata
           Keep AppleDouble and Finder metadata when unpacking ZIPs

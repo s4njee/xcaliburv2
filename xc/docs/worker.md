@@ -86,6 +86,10 @@ later). The worker runs in its own process group, so a terminal's interrupt
 does not reach it; the client decides when to cancel. The worker's standard
 error is discarded.
 
+A worker that extracts can reach only the archive, the destination and temporary files, as
+[the sandbox](security.md#the-sandbox) of `xc extract` does. `Worker::sandbox(false)` turns that off. It
+is `sandbox` in the `start` message, and on when it is left out. Other jobs have no sandbox.
+
 `crates/xc-cli/tests/worker.rs` runs every operation in process and through
 the worker and compares the results, and checks questions, cancellation, a
 CPU limit, a memory limit, a hang and both version checks.
