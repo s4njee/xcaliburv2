@@ -552,7 +552,7 @@ libarchive for a tar-only use.
 
 **Scope:**
 
-- **ADR 0007** records the streaming layer: what is promoted, what stays
+- **ADR 0008** (0007 is about crypto libraries) records the streaming layer: what is promoted, what stays
   hidden, and the "no backup concepts" boundary.
 - **Stability policy.** `stream::*` and `restore` are added to the supported
   table in [api-stability.md](docs/api-stability.md), and
@@ -562,7 +562,7 @@ libarchive for a tar-only use.
   "streaming layer" section covering threading, cancellation, taps and
   part sinks.
 - **Lean build.** CI builds and tests
-  `xc-core --no-default-features --features blake3`: tar, gzip, bzip2, xz
+  `xc-core --no-default-features`: tar, gzip, bzip2, xz
   and zstd only, with no libarchive or RAR helper.
 - **Reference consumer.** An example `examples/mini_backup.rs` does the
   write, index, random-read and salvage cycle end to end, and runs in CI.

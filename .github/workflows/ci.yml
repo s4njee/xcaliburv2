@@ -247,6 +247,8 @@ jobs:
           cargo clippy --locked -p xc-core --no-default-features --all-targets -- -D warnings
           cargo clippy --locked -p xc-core --no-default-features --features libarchive --all-targets -- -D warnings
           cargo clippy --locked -p xc-cli --no-default-features --all-targets -- -D warnings
+          # What xxbackup needs, without libarchive.
+          env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-core --no-default-features
       - name: Check that xc's engine is headless
         if: matrix.project == 'xc'
         run: |

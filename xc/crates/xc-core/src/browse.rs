@@ -474,6 +474,9 @@ impl OpenOptions {
 /// use xc_core::browse::{ArchiveIndex, EntryKind};
 /// use xc_core::job::{Create, Engine, Request};
 ///
+/// # if cfg!(not(feature = "libarchive")) {
+/// #     return Ok(());
+/// # }
 /// let dir = tempfile::tempdir()?;
 /// std::fs::write(dir.path().join("a.txt"), "hello")?;
 /// let archive = dir.path().join("a.zip");
@@ -1565,6 +1568,13 @@ mod tests {
     use crate::codec::Filter;
     use std::io::Read;
 
+    /// A ZIP is made through libarchive.
+    const FORMATS: &[Format] = if cfg!(feature = "libarchive") {
+        &[Format::Zip, Format::Tar(Filter::None)]
+    } else {
+        &[Format::Tar(Filter::None)]
+    };
+
     /// An archive in `format` of 40 files with different contents.
     fn archive(format: Format) -> Vec<u8> {
         let dir = tempfile::tempdir().unwrap();
@@ -1592,7 +1602,7 @@ mod tests {
     /// none of the members before it.
     #[test]
     fn reading_a_member_reads_nothing_before_it() {
-        for format in [Format::Zip, Format::Tar(Filter::None)] {
+        for &format in FORMATS {
             let recording = Recording::new(archive(format));
             let source: Arc<dyn Source> = recording.clone();
             let (found, store, _) = scan::build(&source, &Progress::default()).unwrap();
@@ -1635,7 +1645,7 @@ mod tests {
         let big: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(dir.path().join("before"), b"before").unwrap();
         std::fs::write(dir.path().join("big"), &big).unwrap();
-        for format in [Format::Zip, Format::Tar(Filter::None)] {
+        for &format in FORMATS {
             let out = dir.path().join(if format == Format::Zip {
                 "out.zip"
             } else {

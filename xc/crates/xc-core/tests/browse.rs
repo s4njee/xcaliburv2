@@ -36,6 +36,7 @@ fn by_name<'a>(entries: &'a [EntryInfo], name: &str) -> &'a EntryInfo {
         .unwrap_or_else(|| panic!("no {name} in {entries:#?}"))
 }
 
+#[cfg(feature = "libarchive")]
 fn rar_fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../xc-cli/tests/fixtures")
@@ -363,6 +364,7 @@ fn compressed_tar_entries_match_plain_tar() {
     }
 }
 
+#[cfg(feature = "libarchive")]
 #[test]
 fn seven_zip_entries_include_metadata_and_independent_packed_sizes() {
     let dir = tempfile::tempdir().unwrap();
@@ -406,6 +408,7 @@ fn seven_zip_entries_include_metadata_and_independent_packed_sizes() {
     );
 }
 
+#[cfg(feature = "libarchive")]
 #[test]
 fn rar_entries_carry_what_libarchive_reports() {
     let index = ArchiveIndex::open(rar_fixture("rar4.rar")).unwrap();
@@ -554,6 +557,7 @@ fn tar_members_read_back_including_links_and_holes() {
     }
 }
 
+#[cfg(feature = "libarchive")]
 #[test]
 fn seven_zip_and_rar_members_read_back() {
     let dir = tempfile::tempdir().unwrap();
@@ -1199,6 +1203,7 @@ fn previewing_a_10_gb_member_reads_only_its_start() {
     assert_eq!(index.preview(after.id, 100).unwrap(), b"after");
 }
 
+#[cfg(feature = "libarchive")]
 #[test]
 fn access_says_up_front_what_reaching_a_member_costs() {
     let dir = tempfile::tempdir().unwrap();
@@ -1401,6 +1406,7 @@ fn temporary_copies_are_removed_on_drop_on_cancel_and_after_a_crash() {
     assert!(live.exists());
 }
 
+#[cfg(feature = "libarchive")]
 #[test]
 fn archive_info_for_every_format() {
     let dir = tempfile::tempdir().unwrap();
@@ -1620,6 +1626,7 @@ fn legacy_names_are_guessed_and_can_be_overridden() {
     assert_eq!(Encoding::ALL.len(), 5);
 }
 
+#[cfg(feature = "libarchive")]
 #[test]
 fn probing_tells_archives_compressed_files_and_disk_images_apart() {
     use xc_core::browse::{FormatInfo, ProbeKind, probe};

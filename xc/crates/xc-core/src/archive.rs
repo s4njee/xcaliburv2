@@ -1151,7 +1151,9 @@ pub(crate) fn tar_error(filter: Filter, error: Error, decoded: &mut dyn Read) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "libarchive")]
     use crate::entry::{Kind, scan};
+    #[cfg(feature = "libarchive")]
     use std::fs;
 
     #[test]
@@ -1202,6 +1204,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "libarchive")]
     #[test]
     fn shared_writer_counts_payloads_and_reader_yields_partial_streams() -> Result<()> {
         let root = tempfile::tempdir()?;

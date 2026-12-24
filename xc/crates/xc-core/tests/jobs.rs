@@ -130,6 +130,7 @@ fn requests_round_trip_through_json() {
     );
 }
 
+#[cfg(feature = "libarchive")]
 #[test]
 fn invalid_requests_fail_before_any_io() {
     let dir = tempfile::tempdir().unwrap();

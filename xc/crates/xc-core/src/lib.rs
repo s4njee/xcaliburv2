@@ -109,6 +109,14 @@ const _: () = {
     // A reader moves to another thread, but is not shared.
     const fn send<T: Send>() {}
     send::<browse::MemberReader>();
+    send::<stream::frame::FramedEncoder<Vec<u8>>>();
+    send::<stream::frame::SeekableDecoder>();
+    send::<stream::tar::TarWriter<Vec<u8>>>();
+    send::<stream::tar::MemberReader<std::fs::File>>();
+    send::<stream::part::PartWriter<'static, stream::part::FilePart>>();
+    send::<stream::part::SpannedReader<std::fs::File>>();
+    send::<stream::walk::Walker<'static>>();
+    send::<restore::Restorer<'static>>();
 };
 
 /// Fail with [`cancel::Cancelled`] if the job running on this thread was

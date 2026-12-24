@@ -1,7 +1,8 @@
 # xc-core API stability
 
 This policy says what an application that embeds `xc-core` can rely on
-across releases. It completes [ADR 0005](adr/0005-versioning.md).
+across releases. It completes [ADR 0005](adr/0005-versioning.md). [ADR 0008](adr/0008-streaming-layer.md)
+says what the `stream` modules are for.
 
 ## The supported API
 

@@ -203,3 +203,39 @@ Decoding has a fixed memory limit that no setting raises (`decoder memory`).
   taken back.
 - A job you stop caring about should still be cancelled. Dropping its
   handle does not stop it, unless the job then asks a question.
+
+## The streaming layer
+
+Code: [`examples/mini_backup.rs`](../crates/xc-core/examples/mini_backup.rs), a backup program in small.
+
+Jobs read or write a whole archive. A program that decides about each member uses `xc_core::stream` and
+`xc_core::restore` instead ([ADR 0008](adr/0008-streaming-layer.md)). The example writes a folder in
+parts with an index, reads from the middle of a file, checks the parts, and restores around damage.
+
+- **Threads.** Everything runs on the thread that calls it, and blocks. Only compression has threads of
+  its own: `FrameSettings::threads` and `memory` limit those of one stream, and `resources::scope`
+  limits all that a thread starts. The writers and readers are `Send`, so that another thread can have
+  them, and one stream is for one thread at a time. Parts are independent: several threads can each
+  write or read one.
+- **Cancellation and pause.** Run the work inside `cancel::scope` with a `CancelToken` that another
+  thread keeps. A cancelled call returns `ErrorKind::Cancelled`. A `PartWriter` that is dropped then
+  leaves the finished parts, and nothing of the current one. A paused call waits until the token is
+  resumed. A scope belongs to a thread, so each thread that works needs its own with the same token.
+- **Warnings**, such as an attribute that can't be read, go to the handler of `diagnostics::scope`.
+  Without one they are lost.
+- **Taps.** What passes through is given to a `Tap`, so that a digest needs no second reading.
+  `stream::tap` has BLAKE3 and SHA-256, a pair of taps is a tap, and `()` is none. A tap gets the
+  contents as the file has them, with holes as zeros. It has no way to stop the work: remember an error
+  and return it from `finish`.
+- **Part sinks.** `PartWriter` asks for a `PartSink` for each part, which is a `Write` with a `commit`.
+  `FilePart` writes a temporary file, and `commit` syncs it and gives it its name, without replacing
+  one. A sink of your own, for a server or for encryption, has to keep that promise: what was not
+  committed must not look like a part, and dropping the sink has to clean up. `commit` runs on the thread
+  that writes, so the next part waits for it.
+- **What to store.** Keep the `PartRecord` of each member and the `FrameTable` of each part. They
+  serialize. With them `SeekableDecoder::with_table` and `MemberReader::at` read one file and decode only
+  the frames that hold it, also when the list at the end of the part is damaged.
+- **Hard links.** A name of a file that is already in the part is stored as a link to it. In another
+  part the file is stored again, because each part can be read alone.
+- **Building without libarchive.** `default-features = false` has everything that this section names, and
+  tar with gzip, bzip2, xz and zstd.
