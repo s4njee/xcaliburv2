@@ -3,9 +3,11 @@
 #[cfg(target_os = "linux")]
 use super::selinux;
 use super::transaction::Transaction;
+use super::writers::{self, Writers};
 use super::{Entry, EntryContent, Kind, backup, stripped};
 use crate::Error;
 use crate::ErrorKind;
+use crate::downloaded::Mark;
 use crate::error::{Context, Result, fail, require};
 use crate::manifest::{ExtractionDigest, VerifiedContent};
 use crate::times::set_file_handle_times;
@@ -19,6 +21,7 @@ use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use xattr::FileExt;
 
@@ -56,6 +59,29 @@ pub fn check_symlink(path: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The real path of a destination that may not exist yet.
+fn resolve(root: &Path) -> Result<PathBuf> {
+    let missing = |path: &Path| matches!(path.symlink_metadata(), Err(error) if error.kind() == io::ErrorKind::NotFound);
+    let full = std::path::absolute(root)?;
+    let existing = full
+        .ancestors()
+        .find(|path| !missing(path))
+        .unwrap_or(&full);
+    let rest = full.strip_prefix(existing).expect("an ancestor");
+    if rest.components().any(|part| part == Component::ParentDir) {
+        // Only the folders themselves can tell where it leads.
+        fs::create_dir_all(&full)?;
+        return Ok(fs::canonicalize(&full)?);
+    }
+    let existing = fs::canonicalize(existing)
+        .with_context(|| format!("opening extraction directory {}", existing.display()))?;
+    Ok(if rest.as_os_str().is_empty() {
+        existing
+    } else {
+        existing.join(rest)
+    })
+}
+
 pub struct Extractor {
     root: Destination,
     policy: ExtractPolicy,
@@ -65,6 +91,17 @@ pub struct Extractor {
     links: Vec<DeferredLink>,
     checked_links: Vec<CheckedLink>,
     transaction: Option<Transaction>,
+    /// Everything goes to a private folder, which this moves into place at the end. Then `root` is
+    /// that folder and `transaction` is not used.
+    /// Dropped before the folder that they write to is removed.
+    writers: Option<Writers>,
+    staged: Option<Transaction>,
+    /// The folder of the last entry. Opening every folder on the way to each file again took more
+    /// time than writing small files.
+    folder: Option<(PathBuf, Arc<Dir>)>,
+    mark: Option<Mark>,
+    /// The device and inode of the archive being read, which no entry may replace.
+    archive: Option<(u64, u64)>,
 }
 
 struct DeferredLink {
@@ -290,25 +327,14 @@ impl Destination {
     }
 
     fn open_file(&self, path: &Path, in_place: bool, mode: u32) -> io::Result<File> {
-        let flags = libc::O_NONBLOCK | libc::O_NOFOLLOW;
         match self {
-            Self::Confined(dir) => {
-                use cap_std::fs::OpenOptionsExt;
-                let mut options = OpenOptions::new();
-                options
-                    .write(true)
-                    .create_new(!in_place)
-                    .custom_flags(flags)
-                    .mode(mode);
-                dir.open_with(path, &options)
-                    .map(cap_std::fs::File::into_std)
-            }
+            Self::Confined(dir) => open_file(dir, path, in_place, mode),
             Self::Ambient(base) => {
                 use std::os::unix::fs::OpenOptionsExt;
                 fs::OpenOptions::new()
                     .write(true)
                     .create_new(!in_place)
-                    .custom_flags(flags)
+                    .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
                     .mode(mode)
                     .open(base.join(path))
             }
@@ -442,12 +468,21 @@ impl std::error::Error for DestinationError {
 
 fn at_destination<T>(result: io::Result<T>, path: &Path, operation: &'static str) -> Result<T> {
     result.map_err(|source| {
-        anyhow::Error::new(DestinationError {
+        // cap-std's own refusal to follow a path out of the destination has no system error code.
+        let escapes =
+            source.kind() == io::ErrorKind::PermissionDenied && source.raw_os_error().is_none();
+        let error = Error::from(anyhow::Error::new(DestinationError {
             path: path.to_owned(),
             operation,
             source,
-        })
-        .into()
+        }));
+        if escapes {
+            error.with_kind(ErrorKind::UnsafePath {
+                entry: path.to_owned(),
+            })
+        } else {
+            error
+        }
     })
 }
 
@@ -523,6 +558,53 @@ pub struct Restore {
     pub(crate) bsd_flags: Option<u32>,
 }
 
+impl Restore {
+    /// Nothing but the mode and time in the entry itself.
+    fn is_plain(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.selinux.is_some() {
+            return false;
+        }
+        #[cfg(all(target_os = "macos", feature = "libarchive"))]
+        if self.macos_metadata.is_some() {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        if self.bsd_flags.is_some() {
+            return false;
+        }
+        self.owner.is_none() && self.xattrs.is_empty() && self.clear_xattrs.is_empty()
+    }
+}
+
+/// The contents of a small file.
+fn contents(entry: &Entry, data: &mut dyn EntryContent) -> Result<Vec<u8>> {
+    // One more, to see that it ends there.
+    let mut contents = vec![0; entry.size as usize + 1];
+    let mut filled = 0;
+    while filled < contents.len() {
+        match data.read(&mut contents[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => crate::check_interrupt()?,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if filled as u64 != entry.size {
+        return Err(wrong_size(entry));
+    }
+    contents.truncate(filled);
+    Ok(contents)
+}
+
+fn wrong_size(entry: &Entry) -> Error {
+    Error::corrupt(format!(
+        "incorrect uncompressed size for {}",
+        entry.path.display()
+    ))
+    .at_member(&entry.path)
+}
+
 impl Extractor {
     pub(crate) fn recover(root: &Path) -> Result<()> {
         Transaction::recover(root)
@@ -536,11 +618,51 @@ impl Extractor {
         Ok(extractor)
     }
 
-    pub(crate) fn rollback(&mut self) -> Result<()> {
-        if let Some(transaction) = self.transaction.take() {
-            transaction.abort()?;
+    /// Before anything is extracted: if the destination is empty, build everything out of sight and
+    /// move it there when it is complete. With the path of the destination, use several threads.
+    pub(crate) fn publish_at_once(&mut self, threads: Option<&Path>) -> Result<()> {
+        if let Some(transaction) = &self.transaction
+            && let Some(tree) = transaction.stage_tree()?
+        {
+            self.root = Destination::Confined(tree);
+            self.staged = self.transaction.take();
+            self.writers = threads.and_then(Writers::new);
         }
         Ok(())
+    }
+
+    /// Whether nothing appears in the destination before [`Self::complete`].
+    pub(crate) fn is_out_of_sight(&self) -> bool {
+        self.staged.is_some()
+    }
+
+    /// Like [`Self::transactional`], for a destination that others may be extracting to. Where no
+    /// journal can be kept, extract without one.
+    pub(crate) fn undoable(root: &Path, overwrite: bool, strip: usize) -> Result<Self> {
+        let resolved = resolve(root)?;
+        let mut transaction = Transaction::begin_shared(&resolved)?;
+        match &mut transaction {
+            Some(transaction) => transaction.create_destination()?,
+            None => fs::create_dir_all(root)?,
+        }
+        let mut extractor = Self::new(&resolved, overwrite, false, strip)?;
+        extractor.transaction = transaction;
+        Ok(extractor)
+    }
+
+    /// Undo what extractions to `root` that were killed left there, or above it.
+    pub(crate) fn recover_killed(root: &Path) -> Result<()> {
+        Transaction::recover_idle(&resolve(root)?)
+    }
+
+    /// Undo everything, and tell whether that was possible.
+    pub(crate) fn rollback(&mut self) -> Result<bool> {
+        self.writers = None;
+        let Some(transaction) = self.transaction.take().or_else(|| self.staged.take()) else {
+            return Ok(false);
+        };
+        transaction.abort()?;
+        Ok(true)
     }
 
     pub(crate) fn commit_member(&mut self) -> Result<()> {
@@ -559,6 +681,16 @@ impl Extractor {
 
     pub fn destination(&self) -> (&Destination, usize) {
         (&self.root, self.policy.strip)
+    }
+
+    /// Give every extracted file the mark of the downloaded archive it came from.
+    pub(crate) fn mark_downloaded(&mut self, mark: Option<Mark>) {
+        self.mark = mark;
+    }
+
+    /// Refuse to replace the archive being read.
+    pub(crate) fn protect_archive(&mut self, archive: Option<(u64, u64)>) {
+        self.archive = archive;
     }
 
     pub(crate) fn keep_backups(&mut self) {
@@ -657,6 +789,11 @@ impl Extractor {
             links: Vec::new(),
             checked_links: Vec::new(),
             transaction: None,
+            writers: None,
+            staged: None,
+            folder: None,
+            mark: None,
+            archive: None,
         })
     }
 
@@ -687,8 +824,41 @@ impl Extractor {
         )
     }
 
-    fn existing_entry(&self, path: &Path) -> io::Result<Option<cap_std::fs::Metadata>> {
-        match self.root.symlink_metadata(path) {
+    /// What is at `path` in the destination, when every entry before is there.
+    pub(crate) fn look(&mut self, path: &Path) -> Result<io::Result<Metadata>> {
+        if let Some(writers) = &mut self.writers {
+            writers.settle(path)?;
+        }
+        Ok(match self.folder(path) {
+            Some((dir, leaf)) => dir.symlink_metadata(leaf),
+            None => self.root.symlink_metadata(path),
+        })
+    }
+
+    /// The open folder that holds `path`, and the last part of `path`. None if it can't be
+    /// opened; the operation on the whole path then tells why.
+    fn folder<'a>(&mut self, path: &'a Path) -> Option<(Arc<Dir>, &'a Path)> {
+        let Destination::Confined(root) = &self.root else {
+            return None;
+        };
+        let leaf = Path::new(path.file_name()?);
+        let parent = crate::parent_of(path);
+        if let Some((last, dir)) = &self.folder
+            && last == parent
+        {
+            return Some((dir.clone(), leaf));
+        }
+        let dir = Arc::new(root.open_dir(parent).ok()?);
+        self.folder = Some((parent.to_owned(), dir.clone()));
+        Some((dir, leaf))
+    }
+
+    fn existing_entry(&mut self, path: &Path) -> io::Result<Option<cap_std::fs::Metadata>> {
+        let metadata = match self.folder(path) {
+            Some((dir, leaf)) => dir.symlink_metadata(leaf),
+            None => self.root.symlink_metadata(path),
+        };
+        match metadata {
             Ok(meta) => Ok(Some(meta)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
@@ -716,6 +886,9 @@ impl Extractor {
     }
 
     fn place_parents(&mut self, path: &Path) -> io::Result<()> {
+        if self.folder.as_ref().is_some_and(|(last, _)| last == path) {
+            return Ok(());
+        }
         match &mut self.transaction {
             Some(transaction) => transaction.create_parents(path).map_err(transaction_io),
             None => self.create_parents(path),
@@ -723,6 +896,7 @@ impl Extractor {
     }
 
     fn unlink(&mut self, path: &Path, directory: bool, recursive: bool) -> io::Result<()> {
+        self.folder = None;
         let result = if let Some(transaction) = &mut self.transaction {
             transaction.save(path, directory).map_err(transaction_io)
         } else if directory && recursive {
@@ -795,6 +969,12 @@ impl Extractor {
         let Some(path) = self.member_path(&entry.path)? else {
             return Ok(ExtractOutcome::default());
         };
+        if let Some(writers) = &mut self.writers {
+            if matches!(entry.kind, Kind::Hardlink(_)) {
+                writers.wait()?;
+            }
+            writers.settle(&path)?;
+        }
         let empty = path.as_os_str().is_empty();
         if empty && self.policy.top_level.is_none() {
             if !matches!(entry.kind, Kind::Directory) {
@@ -852,6 +1032,22 @@ impl Extractor {
         if !self.policy.delay_directories {
             self.restore_directories(Some(&path))?;
         }
+        if self.archive.is_some()
+            && self.policy.existing == Existing::Replace
+            && let Some(existing) = self.existing_entry(&path).ok().flatten()
+            && self.archive
+                == Some((
+                    cap_std::fs::MetadataExt::dev(&existing),
+                    cap_std::fs::MetadataExt::ino(&existing),
+                ))
+        {
+            fail!(
+                ErrorKind::UnsafePath {
+                    entry: entry.path.clone()
+                },
+                "extraction would replace the input archive"
+            );
+        }
         if let (Some(target), Some(digest)) = (hardlink.as_ref(), data.extraction_digest())
             && matches!(self.root, Destination::Confined(_))
             && (self.policy.existing == Existing::Replace || self.existing_entry(&path)?.is_none())
@@ -869,6 +1065,9 @@ impl Extractor {
                 digest: digest.clone(),
             });
             return Ok(ExtractOutcome::default());
+        }
+        if self.policy.backup.is_some() {
+            self.folder = None;
         }
         let saved = if let Some(backup) = self.policy.backup.as_ref().filter(|policy| {
             !(policy.saves_directories()
@@ -952,7 +1151,7 @@ impl Extractor {
             self.forget_links(path);
             let parents = self.place_parents(crate::parent_of(path));
             at_destination(parents, visible, operation)?;
-            if target_is_ready && self.try_hardlink(path, target, existing.as_ref())? {
+            if target_is_ready && self.try_hardlink(path, target, existing.as_ref(), None)? {
                 self.record_published_file(path);
             } else {
                 self.links.push(DeferredLink {
@@ -963,9 +1162,14 @@ impl Extractor {
             }
             return Ok(ExtractOutcome::default());
         }
+        // What it held may be about to be replaced, and can be a link to a folder.
+        if existing.is_some() && !directory {
+            self.folder = None;
+        }
         // Verified entries and replacements of regular files are written
         // in private until their bytes and metadata are ready to publish.
         let checked = data.extraction_digest().is_some()
+            && (self.staged.is_none() || hardlink.is_some())
             && (existing.is_none() || self.policy.existing == Existing::Replace);
         let replace_file = self.policy.existing == Existing::Replace
             && matches!(entry.kind, Kind::File)
@@ -1025,6 +1229,8 @@ impl Extractor {
             }
             return Ok(ExtractOutcome::default());
         }
+        // A transaction trades the two files once the new one is complete.
+        let swap = self.transaction.is_some() && replace_file;
         let mut in_place = false;
         if let Some(ref existing) = existing {
             let old_dir = existing.is_dir();
@@ -1126,8 +1332,11 @@ impl Extractor {
                 } else {
                     let replace_empty =
                         !self.policy.gnu && self.policy.existing == Existing::Replace;
-                    let result =
-                        self.unlink(path, old_dir && (replace_directory || replace_empty), false);
+                    let result = if swap {
+                        Ok(())
+                    } else {
+                        self.unlink(path, old_dir && (replace_directory || replace_empty), false)
+                    };
                     if let Err(error) = result {
                         let error = if self.policy.gnu
                             && old_dir
@@ -1154,18 +1363,29 @@ impl Extractor {
             }
             Kind::File => {
                 self.forget_links(path);
+                if self.writers.is_some()
+                    && existing.is_none()
+                    && entry.size <= writers::LARGEST
+                    && restore.is_plain()
+                    && let Some((folder, leaf)) = self.folder(path)
+                {
+                    let mut job = writers::Job::new(folder, leaf, entry, contents(entry, data)?);
+                    job.digest = data.extraction_digest().cloned();
+                    let writers = self.writers.as_mut().expect("just seen");
+                    writers.write(path, job, self.mark.as_ref())?;
+                    self.record_published_file(path);
+                    return Ok(ExtractOutcome::default());
+                }
                 let (slot, file) = if let Some(transaction) = &mut self.transaction {
                     let (slot, file) = transaction.stage_file(entry.mode & 0o777)?;
                     (Some(slot), file)
                 } else {
-                    (
-                        None,
-                        at_destination(
-                            self.root.open_file(path, in_place, entry.mode & 0o777),
-                            visible,
-                            operation,
-                        )?,
-                    )
+                    let mode = entry.mode & 0o777;
+                    let file = match self.folder(path) {
+                        Some((dir, leaf)) => open_file(&dir, leaf, in_place, mode),
+                        None => self.root.open_file(path, in_place, mode),
+                    };
+                    (None, at_destination(file, visible, operation)?)
                 };
                 if in_place {
                     let meta = file.metadata()?;
@@ -1185,7 +1405,11 @@ impl Extractor {
                 result?;
                 if let (Some(transaction), Some(slot)) = (&mut self.transaction, slot) {
                     crate::check_interrupt()?;
-                    transaction.publish_file(&slot, path)?;
+                    if swap {
+                        transaction.replace_file(&slot, path)?;
+                    } else {
+                        transaction.publish_file(&slot, path)?;
+                    }
                 }
                 self.record_published_file(path);
             }
@@ -1194,7 +1418,11 @@ impl Extractor {
                 if let Some(transaction) = &mut self.transaction {
                     transaction.publish_symlink(target, path)?;
                 } else {
-                    at_destination(self.root.symlink_contents(target, path), visible, operation)?;
+                    let result = match self.folder(path) {
+                        Some((dir, leaf)) => dir.symlink_contents(target, leaf),
+                        None => self.root.symlink_contents(target, path),
+                    };
+                    at_destination(result, visible, operation)?;
                 }
                 if let Err(error) = self.symlink_metadata(path, entry, &restore) {
                     if self.transaction.is_none() {
@@ -1206,7 +1434,7 @@ impl Extractor {
             Kind::Hardlink(_) => {
                 let target = hardlink.expect("prevalidated hardlink target");
                 self.forget_links(path);
-                if !self.try_hardlink(path, &target, None)? {
+                if !self.try_hardlink(path, &target, None, data.extraction_digest())? {
                     self.links.push(DeferredLink {
                         path: path.to_owned(),
                         target,
@@ -1239,11 +1467,7 @@ impl Extractor {
         visible: &Path,
     ) -> Result<()> {
         if data.write_file_within(&mut file, entry.size)? != entry.size {
-            return Err(Error::corrupt(format!(
-                "incorrect uncompressed size for {}",
-                entry.path.display()
-            ))
-            .at_member(&entry.path));
+            return Err(wrong_size(entry));
         }
         self.metadata(file, entry, restore, visible)
     }
@@ -1258,7 +1482,11 @@ impl Extractor {
         let existing = if let Some(transaction) = &mut self.transaction {
             transaction.create_directory(path)?
         } else {
-            match self.root.create_dir(path) {
+            let created = match self.folder(path) {
+                Some((dir, leaf)) => dir.create_dir(leaf),
+                None => self.root.create_dir(path),
+            };
+            match created {
                 Ok(()) => false,
                 Err(error)
                     if error.kind() == io::ErrorKind::AlreadyExists
@@ -1277,11 +1505,11 @@ impl Extractor {
             // even temporarily. Parents created by extraction can be restored.
             return Ok(());
         }
-        let file = at_destination(
-            self.root.open_directory(path),
-            visible,
-            "Cannot open directory",
-        )?;
+        let file = match self.folder(path) {
+            Some((dir, leaf)) => open_directory(&dir, leaf),
+            None => self.root.open_directory(path),
+        };
+        let file = at_destination(file, visible, "Cannot open directory")?;
         let metadata = file.metadata()?;
         self.directories.push(DirectoryRestore {
             path: path.to_owned(),
@@ -1357,7 +1585,11 @@ impl Extractor {
         path: &Path,
         target: &Path,
         original: Option<&Metadata>,
+        digest: Option<&ExtractionDigest>,
     ) -> Result<bool> {
+        if original.is_some() {
+            self.folder = None;
+        }
         match self.root.symlink_metadata(target) {
             Ok(metadata) => require!(
                 self.policy.absolute_names || metadata.is_file(),
@@ -1376,7 +1608,7 @@ impl Extractor {
             if let Some(original) = original {
                 transaction.save(path, original.is_dir())?;
             }
-            transaction.publish_hardlink(target, path)?;
+            transaction.publish_hardlink(target, path, digest)?;
         } else if let (Some(original), Destination::Confined(root)) = (original, &self.root) {
             let parent = self.root.open_dir(crate::parent_of(path))?;
             let workspace = Replacement::new(parent)?;
@@ -1410,6 +1642,12 @@ impl Extractor {
             crate::macos_metadata::unpack(&metadata, &file)
                 .context("restoring AppleDouble metadata")?;
         }
+        // Before the permissions, which can take away the right to do it.
+        if let Some(mark) = &self.mark
+            && matches!(entry.kind, Kind::File)
+        {
+            mark.put(&file)?;
+        }
         if let Some((uid, gid)) = restore.owner {
             let current = file.metadata()?;
             if (current.uid(), current.gid()) != (uid, gid) {
@@ -1431,7 +1669,10 @@ impl Extractor {
         } else {
             // Do not add permissions that were removed by the process umask.
             let current = file.metadata()?.mode();
-            file.set_permissions(fs::Permissions::from_mode(current & entry.mode & 0o777))?;
+            let mode = current & entry.mode & 0o777;
+            if current & 0o7777 != mode {
+                file.set_permissions(fs::Permissions::from_mode(mode))?;
+            }
         }
         for name in restore.clear_xattrs {
             if let Err(error) = file.remove_xattr(&name)
@@ -1467,7 +1708,7 @@ impl Extractor {
         Ok(())
     }
 
-    fn symlink_metadata(&self, path: &Path, entry: &Entry, restore: &Restore) -> Result<()> {
+    fn symlink_metadata(&mut self, path: &Path, entry: &Entry, restore: &Restore) -> Result<()> {
         #[cfg(target_os = "linux")]
         let has_security_label = restore.selinux.is_some();
         #[cfg(not(target_os = "linux"))]
@@ -1479,7 +1720,10 @@ impl Extractor {
         {
             return Ok(());
         }
-        let parent = self.root.open_dir(crate::parent_of(path))?;
+        let parent = match self.folder(path) {
+            Some((dir, _)) => dir,
+            None => Arc::new(self.root.open_dir(crate::parent_of(path))?),
+        };
         let leaf = path
             .file_name()
             .ok_or_else(|| Error::corrupt("missing symlink name"))?;
@@ -1554,23 +1798,33 @@ impl Extractor {
     }
 
     pub fn finish(mut self) -> Result<()> {
-        if let Err(error) = self.finish_entries() {
+        if let Err(error) = self.complete() {
             self.rollback()
-                .with_context(|| format!("rolling back extraction after {error}"))?;
-            return Err(error);
-        }
-        if let Some(mut transaction) = self.transaction.take()
-            && let Err(error) = transaction.commit()
-        {
-            transaction
-                .abort()
                 .with_context(|| format!("rolling back extraction after {error}"))?;
             return Err(error);
         }
         Ok(())
     }
 
+    /// Finish, but leave it to the caller to roll back after an error.
+    pub(crate) fn complete(&mut self) -> Result<()> {
+        self.finish_entries()?;
+        if let Some(transaction) = &mut self.transaction {
+            transaction.commit()?;
+            self.transaction = None;
+        }
+        if let Some(transaction) = &mut self.staged {
+            transaction.publish_tree(self.policy.existing == Existing::Replace)?;
+            transaction.commit()?;
+            self.staged = None;
+        }
+        Ok(())
+    }
+
     fn finish_entries(&mut self) -> Result<()> {
+        if let Some(mut writers) = self.writers.take() {
+            writers.wait()?;
+        }
         self.finish_checked_links(true)?;
         let mut unresolved = HashSet::with_capacity(self.links.len());
         for link in &self.links {
@@ -1583,7 +1837,7 @@ impl Extractor {
             for link in std::mem::take(&mut self.links) {
                 crate::check_interrupt()?;
                 if !unresolved.contains(&link.target)
-                    && self.try_hardlink(&link.path, &link.target, link.original.as_ref())?
+                    && self.try_hardlink(&link.path, &link.target, link.original.as_ref(), None)?
                 {
                     unresolved.remove(&link.path);
                 } else {
@@ -1635,6 +1889,18 @@ fn transaction_io(error: Error) -> io::Error {
         .into_anyhow()
         .downcast::<io::Error>()
         .unwrap_or_else(io::Error::other)
+}
+
+pub(super) fn open_file(dir: &Dir, path: &Path, in_place: bool, mode: u32) -> io::Result<File> {
+    use cap_std::fs::OpenOptionsExt;
+    let mut options = OpenOptions::new();
+    options
+        .write(true)
+        .create_new(!in_place)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .mode(mode);
+    dir.open_with(path, &options)
+        .map(cap_std::fs::File::into_std)
 }
 
 pub(crate) fn open_comparison_file(root: &Dir, path: &Path) -> io::Result<File> {

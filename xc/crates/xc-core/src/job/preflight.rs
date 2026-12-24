@@ -1,6 +1,7 @@
 //! Read-only inspection of an extraction's archive and destination.
 
 use super::conflicts::file_state;
+use super::limits::Budget;
 use super::names::NameRules;
 use super::{
     Extract, Ledger, Outcome, Request, Selected, Selection, extract_into, restore_selection,
@@ -16,7 +17,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Seek};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -31,6 +32,7 @@ pub struct ExtractPlan {
     preview: ExtractPreview,
     observed: Observed,
     rejected_selection: Option<ErrorReport>,
+    stops_at: Option<Error>,
     appledouble: bool,
     password: Option<Arc<crate::archive_secret::Secret>>,
 }
@@ -187,6 +189,7 @@ impl ExtractPlan {
         mut request: Request,
         here: bool,
         publication: ExtractPublication,
+        skip_mac_metadata: bool,
     ) -> Result<Self> {
         let selected_request = match &request {
             Request::Extract(_) => None,
@@ -258,9 +261,32 @@ impl ExtractPlan {
         }
         distinguish_source(&archive, &original)?;
         archive.rewind()?;
+        if skip_mac_metadata
+            && match &selected {
+                Some(selected) => selected.is_zip(),
+                None => {
+                    let mut prefix = [0; 8];
+                    let read = archive.read_at(&mut prefix, 0)?;
+                    archive::Format::detect(&prefix[..read]) == archive::Format::Zip
+                }
+            }
+        {
+            members.retain(|(member, entry, _)| {
+                let skip = entry::is_mac_metadata(member);
+                if skip {
+                    omitted.entries.push(row(
+                        member,
+                        entry,
+                        None,
+                        PlannedAction::Skip("Finder metadata".into()),
+                    ));
+                }
+                !skip
+            });
+        }
 
-        let (base, _) = locate(&extract.destination)?;
-        let mut observed = Observed::new()?;
+        let (base, existing) = locate(&extract.destination)?;
+        let mut observed = Observed::new(&existing)?;
         let (destination, choice) = if here {
             choose_destination(&extract.archive, base, &mut observed, &members)?
         } else {
@@ -283,9 +309,29 @@ impl ExtractPlan {
             extract.strip_components
         };
         let mut entries = omitted.entries;
+        let archive_bytes = Some(original.len());
+        let mut budget = Budget::new(extract.limits, archive_bytes, &available_at);
+        let mut stops_at = rejected_selection.as_ref().map(ErrorReport::to_error);
         for (member, entry, path) in members {
             crate::check_interrupt()?;
-            entries.push(inspector.inspect(&member, &entry, path, strip)?);
+            let counts = match &path {
+                Ok(Some(path)) => {
+                    !path.as_os_str().is_empty() || !matches!(entry.kind, Kind::Directory)
+                }
+                Ok(None) => false,
+                Err(_) => true,
+            };
+            if counts
+                && stops_at.is_none()
+                && let Err(error) = budget.admit(&entry)
+            {
+                stops_at = Some(error.at_member(&entry.path));
+            }
+            let row = inspector.inspect(&member, &entry, path, strip)?;
+            if let PlannedAction::Reject(report) = &row.action {
+                stops_at.get_or_insert_with(|| report.to_error());
+            }
+            entries.push(row);
         }
         let conflicts = inspector.conflicts;
         let staging_bytes = inspector.staging_bytes;
@@ -329,6 +375,7 @@ impl ExtractPlan {
             preview,
             observed,
             rejected_selection,
+            stops_at,
             appledouble: crate::macos_metadata::enabled(),
             password: crate::archive_secret::current(),
         })
@@ -337,6 +384,10 @@ impl ExtractPlan {
     /// The read-only summary to display before starting extraction.
     pub fn preview(&self) -> &ExtractPreview {
         &self.preview
+    }
+
+    pub(super) fn into_preview(self) -> (ExtractPreview, Option<Error>) {
+        (self.preview, self.stops_at)
     }
 
     pub(super) fn request(&self) -> &Request {
@@ -466,27 +517,49 @@ fn locate(path: &Path) -> Result<(PathBuf, PathBuf)> {
 
 struct Observed {
     root: Dir,
+    /// Where `root` is.
+    root_path: PathBuf,
     paths: BTreeMap<PathBuf, Option<Snapshot>>,
     ancestors: BTreeMap<PathBuf, Option<(u64, u64)>>,
 }
 
 impl Observed {
-    fn new() -> Result<Self> {
+    /// `existing` is the folder on disk that the destination is, or is to be made in.
+    fn new(existing: &Path) -> Result<Self> {
+        let open = |path: &Path| Dir::open_ambient_dir(path, ambient_authority());
+        let mut root_path = Path::new("/");
+        let root = match open(root_path) {
+            // In a sandbox only the destination can be opened.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                root_path = existing;
+                open(existing)?
+            }
+            root => root?,
+        };
         Ok(Self {
-            root: Dir::open_ambient_dir("/", ambient_authority())?,
+            root,
+            root_path: root_path.to_owned(),
             paths: BTreeMap::new(),
             ancestors: BTreeMap::new(),
         })
     }
 
     fn snapshot(&self, path: &Path) -> Result<Option<Snapshot>> {
-        let relative = path.strip_prefix("/").expect("absolute destination");
-        let relative = if relative.as_os_str().is_empty() {
+        let metadata = match self.relative(path) {
+            Some(relative) => self.root.symlink_metadata(relative),
+            None => fs::symlink_metadata(path).map(cap_std::fs::Metadata::from_just_metadata),
+        };
+        Snapshot::from_metadata(metadata, path)
+    }
+
+    /// `path` from `root`, or `None` if it is not in there.
+    fn relative<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        let relative = path.strip_prefix(&self.root_path).ok()?;
+        Some(if relative.as_os_str().is_empty() {
             Path::new(".")
         } else {
             relative
-        };
-        Snapshot::from_metadata(self.root.symlink_metadata(relative), path)
+        })
     }
 
     fn see(&mut self, path: &Path) -> Result<Option<Snapshot>> {
@@ -924,7 +997,7 @@ impl<'a> Inspector<'a> {
             return Ok(false);
         }
         let path = self.root.join(path);
-        let relative = path.strip_prefix("/").expect("absolute destination");
+        let relative = self.observed.relative(&path).expect("in the destination");
         let mut entries = self
             .observed
             .root
@@ -979,7 +1052,7 @@ mod tests {
     #[test]
     fn case_and_normalization_aliases_are_planned_as_conflicts() {
         let temp = tempfile::tempdir().unwrap();
-        let mut observed = Observed::new().unwrap();
+        let mut observed = Observed::new(temp.path()).unwrap();
         let mut inspector = Inspector::new(
             temp.path(),
             &mut observed,

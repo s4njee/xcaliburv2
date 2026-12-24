@@ -30,6 +30,7 @@ mod probe;
 #[cfg(feature = "libarchive")]
 mod protected_7z;
 mod read;
+pub(crate) mod salvage;
 mod scan;
 mod sevenzip;
 mod source;
@@ -53,6 +54,7 @@ use crate::Error;
 use crate::archive::Format;
 use crate::cancel::{self, CancelToken};
 use crate::codec::Filter;
+use crate::downloaded::Mark;
 use crate::error::{Context, Result};
 use crate::job::Engine;
 use crate::progress::{self, Phase, Progress};
@@ -791,6 +793,14 @@ impl ArchiveIndex {
         Some(self.entry_info(id, record))
     }
 
+    /// What `info` stores that its extraction entry has no field for.
+    pub(crate) fn extras(&self, info: &EntryInfo) -> crate::entry::Extras {
+        crate::entry::Extras {
+            uid: info.uid.map(u64::from),
+            attributes: self.store.records[info.id.0 as usize].has(store::flag::ATTRIBUTES),
+        }
+    }
+
     pub(crate) fn extraction_entry(&self, info: &EntryInfo) -> crate::entry::Entry {
         use crate::job::selection::{indexed_entry, raw_path};
         let record = &self.store.records[info.id.0 as usize];
@@ -1191,6 +1201,9 @@ impl ArchiveIndex {
                 .mode(0o600)
                 .open(&path)
                 .with_context(|| format!("creating {}", path.display()))?;
+            if let Some(mark) = Mark::read(&self.path, None)? {
+                mark.put(&file)?;
+            }
             let mut out = nested::Counted::new(&file, budget);
             let size = crate::copy(&mut reader, &mut out).map_err(|error| {
                 Error::from(error)

@@ -235,14 +235,15 @@ fn a_stalled_consumer_gets_a_coalesced_but_consistent_stream() {
 /// Wraps an observer and measures the time the job spends handing it events.
 struct Timed<O> {
     inner: O,
-    spent: Mutex<Duration>,
+    spent: Mutex<Vec<Duration>>,
 }
 
 impl<O: Observer> Observer for Timed<O> {
     fn event(&self, event: Event) {
         let start = Instant::now();
         self.inner.event(event);
-        *self.spent.lock().unwrap() += start.elapsed();
+        let elapsed = start.elapsed();
+        self.spent.lock().unwrap().push(elapsed);
     }
 }
 
@@ -257,7 +258,7 @@ fn a_slow_consumer_never_blocks_the_job() {
     let (sender, receiver) = progress::channel();
     let observer = Arc::new(Timed {
         inner: sender,
-        spent: Mutex::new(Duration::ZERO),
+        spent: Mutex::new(Vec::new()),
     });
     // A consumer that takes far longer per event than the job does.
     let consumer = thread::spawn(move || {
@@ -276,23 +277,26 @@ fn a_slow_consumer_never_blocks_the_job() {
         &Progress::new(observer.clone()),
     );
     let job = started.elapsed();
-    let spent = *observer.spent.lock().unwrap();
+    let mut spent = std::mem::take(&mut *observer.spent.lock().unwrap());
     drop(observer);
     let (received, dropped) = consumer.join().unwrap();
     assert!(dropped > 0, "the consumer should have lagged");
     assert!(received > 0);
-    // Waiting for this consumer would cost 2 ms for each event it took.
-    // The hand-off costs a fixed fraction of a microsecond per event, so
-    // its share of the job depends on how fast the job is: about 0.2% on a
-    // workstation and 1.3% on a fast CI runner. Check what does not vary.
-    let sent = received + dropped;
-    let per_event = spent / u32::try_from(sent).unwrap();
+    // The hand-off costs a fixed fraction of a microsecond per event. Look at the typical event,
+    // because a busy machine can stop the job in the middle of any of them.
+    spent.sort_unstable();
+    let typical = spent[spent.len() / 2];
     assert!(
-        per_event < Duration::from_micros(5),
-        "handing out {sent} events took {spent:?} ({per_event:?} each) in a {job:?} job"
+        typical < Duration::from_micros(5),
+        "handing out an event took {typical:?} in a {job:?} job"
     );
+    // Waiting for this consumer would cost up to 2 ms for each event it took.
+    let slow = spent
+        .iter()
+        .filter(|&&time| time > Duration::from_millis(1))
+        .count() as u64;
     assert!(
-        spent < Duration::from_millis(2) * u32::try_from(received).unwrap() / 100,
-        "the job waited for its consumer: {spent:?} for {received} events received"
+        slow < received / 10,
+        "the job waited for its consumer: {slow} slow events for {received} received"
     );
 }

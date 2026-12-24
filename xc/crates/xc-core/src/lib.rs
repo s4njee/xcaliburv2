@@ -33,6 +33,7 @@ pub mod cancel;
 pub mod capabilities;
 pub mod codec;
 pub mod diagnostics;
+mod downloaded;
 // For the xc and xct frontends only: outside the supported API
 // (docs/api-stability.md), so it may change in any release.
 #[doc(hidden)]
@@ -53,6 +54,8 @@ mod native;
 pub mod progress;
 pub mod questions;
 pub mod resources;
+#[doc(hidden)]
+pub mod sandbox;
 #[doc(hidden)]
 pub mod stream;
 #[doc(hidden)]
@@ -204,13 +207,14 @@ pub fn write_output(
     source: Option<&fs::Metadata>,
     write: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<()> {
-    write_output_checked(sink, |_| Ok(overwrite), source, write)
+    write_output_checked(sink, |_| Ok(overwrite), source, None, write)
 }
 
 pub(crate) fn write_output_checked(
     sink: Sink<'_>,
     mut approve: impl FnMut(&Path) -> Result<bool>,
     source: Option<&fs::Metadata>,
+    mark: Option<&downloaded::Mark>,
     write: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<()> {
     let dest = match sink {
@@ -227,6 +231,9 @@ pub(crate) fn write_output_checked(
     }
     let mut tmp = stage_output(dest, source)
         .with_context(|| format!("creating temporary output for {}", dest.display()))?;
+    if let Some(mark) = mark {
+        mark.put(tmp.as_file())?;
+    }
     write(tmp.as_file_mut())?;
     tmp.as_file_mut().flush()?;
     check_interrupt()?;

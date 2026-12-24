@@ -3,18 +3,23 @@
 
 use libfuzzer_sys::fuzz_target;
 use std::fs;
-use xc_core::job::{self, ConflictPolicy, Extract, Limits, Request};
+use xc_core::job::{self, ConflictPolicy, Extract, ExtractSelected, Limits, Request};
 use xc_core::progress::Progress;
 
 mod common;
 
 fuzz_target!(|bytes: &[u8]| {
+    extract(bytes, false);
+    extract(bytes, true);
+});
+
+fn extract(bytes: &[u8], salvage: bool) {
     let work = common::work().join("extract");
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(work.join("beside")).unwrap();
     fs::write(work.join("beside/kept"), "kept").unwrap();
     fs::write(work.join("archive"), bytes).unwrap();
-    let request = Request::Extract(Extract {
+    let extract = Extract {
         archive: work.join("archive"),
         destination: work.join("out"),
         conflicts: ConflictPolicy::Replace,
@@ -26,7 +31,17 @@ fuzz_target!(|bytes: &[u8]| {
             total_bytes: Some(common::MOST),
             ..Limits::default()
         },
-    });
+    };
+    let request = if salvage {
+        Request::Salvage(ExtractSelected {
+            extract,
+            selection: Vec::new(),
+            re_root: false,
+            matching: Default::default(),
+        })
+    } else {
+        Request::Extract(extract)
+    };
     let _ = job::run(&request, None, &Progress::default());
 
     let names = |dir| {
@@ -43,4 +58,4 @@ fuzz_target!(|bytes: &[u8]| {
     assert_eq!(names(work.join("beside")), ["kept"]);
     assert_eq!(fs::read(work.join("beside/kept")).unwrap(), b"kept");
     assert_eq!(fs::read(work.join("archive")).unwrap(), bytes);
-});
+}

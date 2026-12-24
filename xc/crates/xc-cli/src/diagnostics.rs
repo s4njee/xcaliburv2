@@ -17,6 +17,8 @@ pub struct Diagnostic {
     pub error: Error,
     hint: Option<String>,
     interruption: Option<String>,
+    /// What the command had written is gone again.
+    pub undone: bool,
 }
 
 impl From<Error> for Diagnostic {
@@ -25,6 +27,7 @@ impl From<Error> for Diagnostic {
             error,
             hint: None,
             interruption: None,
+            undone: false,
         }
     }
 }
@@ -41,6 +44,7 @@ impl Diagnostic {
             error,
             hint: Some(hint.into()),
             interruption: None,
+            undone: false,
         }
     }
 
@@ -49,7 +53,16 @@ impl Diagnostic {
             error,
             hint: None,
             interruption: Some(message),
+            undone: false,
         }
+    }
+
+    /// Say after the hint, if there is one, that the command left nothing behind.
+    pub fn after_undo(mut self, note: &str) -> Self {
+        let hint = self.hint.take();
+        let hint = hint.or_else(|| self.error.suggestion().map(str::to_owned));
+        self.hint = Some(hint.map_or_else(|| note.to_owned(), |hint| format!("{hint} {note}")));
+        self
     }
 
     pub fn report_interruption(&self) {
@@ -319,6 +332,17 @@ pub fn extract_error(path: &Path, error: Error) -> Diagnostic {
             "Use -C another/dir to extract elsewhere."
         };
         Diagnostic::with_hint(error, hint)
+    } else if matches!(
+        error.kind(),
+        ErrorKind::Truncated | ErrorKind::Corrupt { .. }
+    ) && path != Path::new("-")
+    {
+        let mut diagnostic = archive_error(path, error);
+        diagnostic.hint = Some(
+            "The archive is damaged. Get a fresh copy, or use --salvage to extract what can be read."
+                .to_owned(),
+        );
+        diagnostic
     } else {
         archive_error(path, error)
     }
@@ -329,11 +353,7 @@ fn read_error(path: &Path, error: Error, raw: bool) -> Diagnostic {
         let hint = crate::limits_args::hint(limit);
         return Diagnostic::with_hint(error, hint);
     }
-    let name = if path == Path::new("-") {
-        "standard input".into()
-    } else {
-        path.display().to_string()
-    };
+    let name = crate::input_name(path);
     if *error.kind() != ErrorKind::NotAnArchive {
         return if matches!(
             error.kind(),

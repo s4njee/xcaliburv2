@@ -12,6 +12,7 @@ const REFUSED: i32 = 6;
 const STRICT: i32 = 7;
 const UNKNOWN_SIGNER: i32 = 8;
 const SIGNER_OUT_OF_SCOPE: i32 = 9;
+const BAD_SIGNATURE: i32 = 10;
 pub(crate) const INTERRUPTED: i32 = 128 + libc::SIGINT;
 
 /// The status for a command that failed with `error`.
@@ -19,8 +20,11 @@ pub(crate) fn status(error: &Error) -> i32 {
     if error.is::<crate::warnings::StrictWarnings>() {
         return STRICT;
     }
-    if error.is::<NoSuchMember>() {
+    if error.is::<NoSuchMember>() || error.is::<crate::expect::NoLine>() {
         return NOT_FOUND;
+    }
+    if error.is::<crate::expect::BadSignature>() {
+        return BAD_SIGNATURE;
     }
     match error.kind() {
         ErrorKind::InvalidRequest => USAGE,
@@ -47,7 +51,7 @@ mod tests {
     use super::*;
 
     /// The table in `man/xc.roff` and `docs/errors.md`.
-    const TABLE: [(i32, &str); 11] = [
+    const TABLE: [(i32, &str); 12] = [
         (0, "Success"),
         (
             FAILURE,
@@ -70,6 +74,10 @@ mod tests {
             SIGNER_OUT_OF_SCOPE,
             "The signer is outside its configured archive-name scope",
         ),
+        (
+            BAD_SIGNATURE,
+            "The signature given with --sig is missing or not good",
+        ),
         (INTERRUPTED, "Interrupted"),
     ];
 
@@ -89,7 +97,8 @@ mod tests {
         let rows: String = TABLE
             .iter()
             .map(|(code, text)| {
-                format!("| {code} | {} |\n", text.replace("--strict", "`--strict`"))
+                let text = text.replace("--strict", "`--strict`");
+                format!("| {code} | {} |\n", text.replace("--sig", "`--sig`"))
             })
             .collect();
         assert!(section.contains(&rows), "docs/errors.md needs:\n{rows}");
