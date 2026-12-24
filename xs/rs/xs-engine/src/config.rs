@@ -106,11 +106,13 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
     }
     if features & feature::EXTENDED != 0 {
         let frame = config_frame(reader, false)?;
-        let Ok(Config::Extended { word, memory, age, block, maps, run }) = Config::decode(frame.kind, &frame.payload, features)
+        let Ok(Config::Extended { word, memory, age, block, maps, run, charset }) =
+            Config::decode(frame.kind, &frame.payload, features)
         else {
             return Err((2, "protocol error: expected extended features".into()));
         };
         options.extended = word & crate::EXTENDED_SUPPORTED;
+        options.foreign_acls = (word ^ crate::EXTENDED_SUPPORTED) & extended::MAC_ACLS != 0;
         options.memory = memory.unwrap_or(0);
         options.age = age;
         options.fuzzy = options.extended & extended::FUZZY != 0;
@@ -124,6 +126,13 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         if let Some((users, groups)) = maps {
             (options.ownership.user_map, options.ownership.group_map) = (users, groups);
         }
+        options.missing_args = match options.extended & (extended::IGNORE_MISSING | extended::DELETE_MISSING) {
+            0 => 0,
+            extended::IGNORE_MISSING => 1,
+            _ => 2,
+        };
+        options.iconv = charset;
+        options.no_implied_dirs = options.extended & extended::NO_IMPLIED_DIRS != 0;
         options.block_size = block.map_or(0, |block| u32::try_from(block).unwrap_or(u32::MAX));
         if let Some(run) = run {
             let run = std::str::from_utf8(&run).ok().and_then(crate::trash::run::Request::parse);

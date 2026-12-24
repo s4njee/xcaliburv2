@@ -103,6 +103,7 @@ pub fn attrs_from(m: &fs::Metadata) -> Attrs {
         mtime: m.mtime(),
         mtime_ns: m.mtime_nsec().clamp(0, 999_999_999) as u32,
         atime: m.atime(),
+        crtime: crate::ffi::crtime(m),
         size: m.len() as i64,
         hdev: m.dev(),
         ino: m.ino(),
@@ -227,7 +228,7 @@ fn entry_from(path: &Path, name: Vec<u8>, m: &fs::Metadata, opts: &Options) -> i
 /// from it; anything else, or a file it could not describe fully, is stat'ed as before. None
 /// when the file system does not support it.
 #[cfg(target_os = "macos")]
-fn scan_bulk(path: &Path, rel: &[u8], opts: &Options) -> Option<Vec<SourceEntry>> {
+fn scan_bulk(path: &Path, rel: &[u8], opts: &Options, filters: &FilterList) -> Option<Vec<SourceEntry>> {
     if opts.copy_links {
         return None;
     }
@@ -251,6 +252,7 @@ fn scan_bulk(path: &Path, rel: &[u8], opts: &Options) -> Option<Vec<SourceEntry>
                     mtime: item.mtime,
                     mtime_ns: item.mtime_nsec.clamp(0, 999_999_999) as u32,
                     atime: item.atime,
+                    crtime: item.crtime,
                     size: item.size as i64,
                     hdev: item.dev,
                     ino: item.ino,
@@ -278,7 +280,7 @@ fn scan_bulk(path: &Path, rel: &[u8], opts: &Options) -> Option<Vec<SourceEntry>
             _ => match entry_for(&child, item.name.clone(), opts) {
                 Ok(entry) => entry,
                 Err(error) => {
-                    crate::errors::stat_failed(&child, Some(&join_rel(rel, &item.name)), &error, opts.copy_links);
+                    unlisted(&child, &join_rel(rel, &item.name), &error, opts, filters);
                     continue;
                 }
             },
@@ -293,9 +295,9 @@ fn scan_bulk(path: &Path, rel: &[u8], opts: &Options) -> Option<Vec<SourceEntry>
 }
 
 /// List the directory `path`, whose name relative to the transfer's root is `rel`.
-pub fn scan_dir(path: &Path, rel: &[u8], opts: &Options) -> io::Result<Vec<SourceEntry>> {
+pub fn scan_dir(path: &Path, rel: &[u8], opts: &Options, filters: &FilterList) -> io::Result<Vec<SourceEntry>> {
     #[cfg(target_os = "macos")]
-    if let Some(mut entries) = scan_bulk(path, rel, opts) {
+    if let Some(mut entries) = scan_bulk(path, rel, opts, filters) {
         entries.retain(|entry| !guarded_entry(entry, opts));
         return Ok(entries);
     }
@@ -308,14 +310,21 @@ pub fn scan_dir(path: &Path, rel: &[u8], opts: &Options) -> io::Result<Vec<Sourc
                 continue;
             }
         };
-        entries.extend(stat_entry(path, rel, &item, opts));
+        entries.extend(stat_entry(path, rel, &item, opts, filters));
     }
     entries.sort_by(|a, b| a.meta.name.cmp(&b.meta.name));
     Ok(entries)
 }
 
+/// Report an entry that could not be described, unless the rules leave it out anyway.
+fn unlisted(path: &Path, rel: &[u8], error: &io::Error, opts: &Options, filters: &FilterList) {
+    if !filters.hides(rel, false) {
+        crate::errors::stat_failed(path, Some(rel), error, opts.copy_links);
+    }
+}
+
 /// One entry `scan_dir` lists, or none if it is left out or cannot be stat'ed.
-fn stat_entry(path: &Path, rel: &[u8], item: &fs::DirEntry, opts: &Options) -> Option<SourceEntry> {
+fn stat_entry(path: &Path, rel: &[u8], item: &fs::DirEntry, opts: &Options, filters: &FilterList) -> Option<SourceEntry> {
     let name = item.file_name().as_bytes().to_vec();
     if name.is_empty() || name == b"." || name == b".." {
         return None;
@@ -330,7 +339,7 @@ fn stat_entry(path: &Path, rel: &[u8], item: &fs::DirEntry, opts: &Options) -> O
     } {
         Ok(entry) => entry,
         Err(error) => {
-            crate::errors::stat_failed(&child, Some(&join_rel(rel, item.file_name().as_bytes())), &error, opts.copy_links);
+            unlisted(&child, &join_rel(rel, item.file_name().as_bytes()), &error, opts, filters);
             return None;
         }
     };
@@ -352,9 +361,9 @@ pub enum DirRuns {
 
 impl DirRuns {
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    pub fn open(path: &Path, rel: &[u8], opts: &Options) -> io::Result<DirRuns> {
+    pub fn open(path: &Path, rel: &[u8], opts: &Options, filters: &FilterList) -> io::Result<DirRuns> {
         #[cfg(target_os = "macos")]
-        if let Some(mut entries) = scan_bulk(path, rel, opts) {
+        if let Some(mut entries) = scan_bulk(path, rel, opts, filters) {
             entries.retain(|entry| !guarded_entry(entry, opts));
             return Ok(DirRuns::Listed(entries.into_iter()));
         }
@@ -386,12 +395,12 @@ impl DirRuns {
     pub fn take(&mut self, count: usize, rel: &[u8], opts: &Options, filters: &FilterList) -> Vec<SourceEntry> {
         let mut entries: Vec<SourceEntry> = match self {
             DirRuns::Names { path, names } => {
-                names.by_ref().take(count).filter_map(|item| stat_entry(path, rel, &item, opts)).collect()
+                names.by_ref().take(count).filter_map(|item| stat_entry(path, rel, &item, opts, filters)).collect()
             }
             #[cfg(target_os = "macos")]
             DirRuns::Listed(entries) => entries.by_ref().take(count).collect(),
         };
-        follow_links(&mut entries, rel, opts);
+        follow_links(&mut entries, rel, opts, filters);
         entries.retain(|entry| !filters.hides(&join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR));
         entries
     }
@@ -431,7 +440,32 @@ pub fn skip_directories(sources: &[OsString], opts: &Options) -> (Vec<OsString>,
 
 fn has_trailing_slash(value: &OsString) -> bool {
     let bytes = value.as_bytes();
-    bytes.is_empty() || bytes == b"." || bytes.ends_with(b"/") || bytes.ends_with(b"/.")
+    // As rsync, `..` has no name of its own to give what is copied, so its contents are meant.
+    bytes.is_empty()
+        || bytes == b"."
+        || bytes == b".."
+        || bytes.ends_with(b"/")
+        || bytes.ends_with(b"/.")
+        || bytes.ends_with(b"/..")
+}
+
+/// A source argument that is not there, for `--delete-missing-args`.
+fn missing_entry(path: &Path, name: Vec<u8>) -> SourceEntry {
+    SourceEntry {
+        meta: EntryMeta {
+            name,
+            kind: protocol::T_NONE,
+            attrs: Attrs::default(),
+            size: 0,
+            link: Vec::new(),
+            rdev: 0,
+            output_source: Vec::new(),
+            selected: false,
+            sum: [0; 2],
+        },
+        path: path.to_path_buf(),
+        also: Vec::new(),
+    }
 }
 
 /// The top-level listing: directory arguments ending in `/` contribute their
@@ -450,6 +484,14 @@ pub fn build_root(sources: &[OsString], opts: &Options) -> io::Result<SourceRoot
         // with DF_NODELETE, so --delete never acts on a listing that is not the source's.
         let m = match stat_for(&path, opts) {
             Ok(m) => m,
+            // --ignore-missing-args and --delete-missing-args: named without a trailing slash,
+            // it is left out, or listed as gone.
+            Err(error) if opts.missing_args > 0 && !slash && error.kind() == io::ErrorKind::NotFound => {
+                if opts.missing_args == 2 {
+                    entries.extend(path.file_name().map(|name| missing_entry(&path, name.as_bytes().to_vec())));
+                }
+                continue;
+            }
             Err(error) => {
                 crate::errors::report_detail(
                     crate::errors::PARTIAL,
@@ -464,9 +506,14 @@ pub fn build_root(sources: &[OsString], opts: &Options) -> io::Result<SourceRoot
             continue;
         }
         if kind_of(&m) == T_DIR && slash {
-            match scan_dir(&path, b"", opts) {
+            let own = opts.filters.in_directory(&path, b"", false);
+            match scan_dir(&path, b"", opts, &own) {
                 Ok(mut listed) => {
-                    follow_links(&mut listed, b"", opts);
+                    follow_links(&mut listed, b"", opts, &own);
+                    // Of several with one name, one left out does not stand in for the others.
+                    if sources.len() > 1 {
+                        listed.retain(|entry| !own.hides(&entry.meta.name, entry.meta.kind == T_DIR));
+                    }
                     entries.extend(listed);
                 }
                 Err(error) => {
@@ -492,7 +539,10 @@ pub fn build_root(sources: &[OsString], opts: &Options) -> io::Result<SourceRoot
                 continue;
             }
             let mut one = vec![entry_for(&path, name, opts)?];
-            follow_links(&mut one, b"", opts);
+            follow_links(&mut one, b"", opts, &opts.filters);
+            if sources.len() > 1 {
+                one.retain(|entry| !opts.filters.hides(&entry.meta.name, entry.meta.kind == T_DIR));
+            }
             entries.extend(one);
         }
     }
@@ -511,7 +561,7 @@ pub fn build_root_for_walk(sources: &[OsString], opts: &Options) -> io::Result<(
         if has_trailing_slash(source) {
             if let Ok(m) = stat_for(&path, opts) {
                 if kind_of(&m) == T_DIR && !guarded_directory(&path, m.dev(), m.ino(), opts) {
-                    if let Ok(runs) = DirRuns::open(&path, b"", opts) {
+                    if let Ok(runs) = DirRuns::open(&path, b"", opts, &opts.filters.in_directory(&path, b"", false)) {
                         let attrs = Some(attrs_at(&path, &m, opts));
                         let root = SourceRoot { attrs, entries: Vec::new(), base: path, single: false, selection: None };
                         return Ok((root, Some(runs)));
@@ -533,6 +583,9 @@ pub fn merge_sources(mut entries: Vec<SourceEntry>) -> Vec<SourceEntry> {
             if first.meta.kind == T_DIR && entry.meta.kind == T_DIR {
                 first.also.push(entry.path);
                 first.also.extend(entry.also);
+            } else if entry.meta.kind == T_DIR {
+                // As rsync, a folder goes before a file of that name: it may have more in it.
+                *first = entry;
             }
             continue;
         }
@@ -569,14 +622,21 @@ struct RelativePath {
     physical: PathBuf,
     contents: bool,
     cut_prefix: bool,
+    /// What is sent starts with `./`: rsync sends that directory's own entry too.
+    dot: bool,
 }
 
 impl RelativePath {
     fn new(argument: &[u8], source: Option<&Path>, relative: bool) -> io::Result<Self> {
         let contents = argument.is_empty() || argument == b"." || argument.ends_with(b"/") || argument.ends_with(b"/.");
+        // Of `-R`, a name of `..` is an error below.
+        let contents = contents || (!relative && (argument == b".." || argument.ends_with(b"/..")));
         let mut text = if argument.is_empty() { b".".to_vec() } else { argument.to_vec() };
-        // Only what follows the first `/./` is sent; a `./` left in front of that goes too.
+        // Only what follows the first `/./` is sent; a `./` left in front of that goes too, but
+        // its directory is sent.
         let mut cut = text.windows(3).position(|w| w == b"/./").map(|at| (at, 3));
+        let rest = &text[cut.map_or(0, |(at, dot)| at + dot)..];
+        let dot = relative && rest.starts_with(b"./") && rest.split(|&byte| byte == b'/').any(|part| !matches!(part, b"" | b"."));
         if cut.is_none() && text.starts_with(b"./") {
             cut = Some((0, 2));
         }
@@ -625,19 +685,23 @@ impl RelativePath {
             }
         }
         let physical = if cut_prefix { join_rel(&join_rel(&base, b"."), &logical) } else { join_rel(&base, &logical) };
-        Ok(Self { base, logical, physical: PathBuf::from(OsString::from_vec(physical)), contents, cut_prefix })
+        Ok(Self { base, logical, physical: PathBuf::from(OsString::from_vec(physical)), contents, cut_prefix, dot })
     }
 }
 
-fn insert_entry(selection: &mut Selection, parent: &[u8], entry: SourceEntry) {
+/// False when the name was there already.
+fn insert_entry(selection: &mut Selection, parent: &[u8], entry: SourceEntry) -> bool {
     let entries = &mut selection.dirs.entry(parent.to_vec()).or_default().entries;
     if let Some(existing) = entries.iter_mut().find(|existing| existing.meta.name == entry.meta.name) {
-        if existing.meta.kind != T_DIR && entry.meta.kind == T_DIR {
+        // A directory passed through on the way to another source, then named itself.
+        let was_implied = existing.meta.rdev == protocol::IMPLIED_DIR && entry.meta.rdev != protocol::IMPLIED_DIR;
+        if (existing.meta.kind != T_DIR || was_implied) && entry.meta.kind == T_DIR {
             *existing = entry;
         }
-        return;
+        return false;
     }
     entries.push(entry);
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -695,8 +759,8 @@ fn scan_selected(
 }
 
 pub fn scan_dir_filtered(path: &Path, opts: &Options, filters: &FilterList, rel: &[u8]) -> io::Result<Vec<SourceEntry>> {
-    let mut entries = scan_dir(path, rel, opts)?;
-    follow_links(&mut entries, rel, opts);
+    let mut entries = scan_dir(path, rel, opts, filters)?;
+    follow_links(&mut entries, rel, opts, filters);
     entries.retain(|entry| {
         let child_rel = join_rel(rel, &entry.meta.name);
         !filters.hides(&child_rel, entry.meta.kind == T_DIR)
@@ -707,7 +771,7 @@ pub fn scan_dir_filtered(path: &Path, opts: &Options, filters: &FilterList, rel:
 /// `-k` and `--copy-unsafe-links`: a symlink to a directory, or one that points outside the
 /// transfer (rsync's lexical test, from `rel`, the directory's place in it), is sent as what it
 /// refers to. A link that stays a link is dropped unless `-l` (or a listing) keeps links.
-fn follow_links(entries: &mut Vec<SourceEntry>, rel: &[u8], opts: &Options) {
+fn follow_links(entries: &mut Vec<SourceEntry>, rel: &[u8], opts: &Options, filters: &FilterList) {
     if opts.copy_links || !(opts.copy_dirlinks || opts.copy_unsafe_links) {
         return;
     }
@@ -724,6 +788,7 @@ fn follow_links(entries: &mut Vec<SourceEntry>, rel: &[u8], opts: &Options) {
                     *entry = followed;
                     return true;
                 }
+                Err(_) if filters.hides(&join_rel(rel, &entry.meta.name), false) => return false,
                 Err(error) => {
                     // rsync: `symlink has no referent: "PATH"`, and the link is left out.
                     if error.kind() == io::ErrorKind::NotFound {
@@ -760,14 +825,37 @@ pub fn build_selection(
         None => sources.iter().map(|source| source.as_bytes().to_vec()).collect(),
     };
     let source = sources.first().map(PathBuf::from);
-    let mut any_contents = false;
+    let mut dotted = false;
+    // What the arguments name themselves, and whether one of them names it again.
+    let mut named = std::collections::HashSet::new();
+    let mut repeated = false;
     let mut visited = std::collections::HashSet::new();
     for argument in &arguments {
         let relative = opts.relative;
         let path = RelativePath::new(argument, if names.is_some() { source.as_deref() } else { None }, relative)?;
+        if path.dot && (opts.recursive || opts.dir_requested) && (names.is_some() || !filters.hides(b".", true)) {
+            dotted = true;
+            if selection.root_attrs.is_none() && !opts.no_implied_dirs {
+                let dir = PathBuf::from(OsString::from_vec(path.base.clone()));
+                if let Ok(metadata) = fs::metadata(&dir) {
+                    selection.root_attrs = Some(attrs_at(&dir, &metadata, opts));
+                    selection.root_base = dir;
+                }
+            }
+        }
         let follow = opts.copy_links || path.contents;
+        let mut missing = false;
         let metadata = match if follow { fs::metadata(&path.physical) } else { fs::symlink_metadata(&path.physical) } {
             Ok(metadata) => metadata,
+            Err(error) if opts.missing_args > 0 && error.kind() == io::ErrorKind::NotFound => {
+                // Listed as gone, under the directories on the way to it that are there.
+                missing = true;
+                let above = |dir: &Path| fs::metadata(if dir.as_os_str().is_empty() { Path::new(".") } else { dir }).ok();
+                match path.physical.ancestors().skip(1).find_map(above) {
+                    Some(metadata) if opts.missing_args == 2 => metadata,
+                    _ => continue,
+                }
+            }
             Err(error) => {
                 crate::errors::report_detail(
                     crate::errors::PARTIAL,
@@ -777,7 +865,7 @@ pub fn build_selection(
                 continue;
             }
         };
-        let kind = kind_of(&metadata);
+        let kind = if missing { protocol::T_NONE } else { kind_of(&metadata) };
         if kind == T_DIR && guarded_directory(&path.physical, metadata.dev(), metadata.ino(), opts) {
             if names.is_none() {
                 crate::errors::report(3, &format!("source directory is inside the destination: \"{}\"", path.physical.display()));
@@ -816,7 +904,7 @@ pub fn build_selection(
                     attrs: attrs_at(&physical, &implied_meta, opts),
                     size: implied_meta.len() as i64,
                     link: Vec::new(),
-                    rdev: 0,
+                    rdev: if opts.no_implied_dirs { protocol::IMPLIED_DIR } else { 0 },
                     output_source: Vec::new(),
                     selected: true,
                     sum: [0; 2],
@@ -824,8 +912,9 @@ pub fn build_selection(
                 path: physical.clone(),
                 also: Vec::new(),
             };
-            insert_entry(&mut selection, &logical, implied);
+            let new = insert_entry(&mut selection, &logical, implied);
             logical = join_rel(&logical, &name);
+            repeated |= !new && named.contains(&logical);
             if names.is_none() {
                 context = context.in_directory(&physical, &logical, false);
             }
@@ -836,18 +925,23 @@ pub fn build_selection(
             start = end + 1;
         }
         let name = path.logical[start..].to_vec();
+        if missing {
+            if !name.is_empty() && !name.contains(&b'/') {
+                insert_entry(&mut selection, &logical, missing_entry(&path.physical, name));
+            }
+            continue;
+        }
         if name.is_empty() {
             let attrs = attrs_at(&path.physical, &metadata, opts);
             selection.root_attrs = Some(attrs.clone());
             selection.root_base = PathBuf::from(OsString::from_vec(join_rel(path.physical.as_os_str().as_bytes(), b".")));
-            any_contents = true;
             scan_selected(&mut selection, b"", &path.physical, &attrs, opts, filters, opts.recursive, &mut visited)?;
             continue;
         }
         let mut entry = entry_for_followed(&path.physical, name.clone(), opts, path.contents)?;
         if entry.meta.kind == T_LNK {
             let mut one = vec![entry];
-            follow_links(&mut one, &logical, opts);
+            follow_links(&mut one, &logical, opts, filters);
             match one.pop() {
                 Some(followed) => entry = followed,
                 None => continue,
@@ -875,15 +969,21 @@ pub fn build_selection(
                 )?;
             }
         }
-        insert_entry(&mut selection, &logical, entry);
-        any_contents |= path.contents;
+        repeated |= !insert_entry(&mut selection, &logical, entry);
+        named.insert(child_rel);
     }
     for dir in selection.dirs.values_mut() {
         dir.entries.sort_by(|a, b| a.meta.name.cmp(&b.meta.name));
     }
     let root = selection.dirs.get(&Vec::new()).cloned().unwrap_or_default();
-    let single =
-        sources.len() == 1 && names.is_none() && !any_contents && root.entries.len() == 1 && root.entries[0].meta.kind != T_DIR;
+    // One entry in all, implied directories too: the destination may be its new name. As in
+    // rsync, one that two arguments give is two.
+    let single = selection.root_attrs.is_none()
+        && !repeated
+        && !dotted
+        && root.entries.len() == 1
+        && root.entries[0].meta.kind != T_DIR
+        && selection.dirs.values().map(|dir| dir.entries.len()).sum::<usize>() == 1;
     Ok(SourceRoot {
         attrs: selection.root_attrs.clone(),
         entries: root.entries,

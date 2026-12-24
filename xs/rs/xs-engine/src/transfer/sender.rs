@@ -500,7 +500,11 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
         (None, None) if also.is_empty() => {
             let (own, opened) = match read {
                 Some(read) => (filters, Ok(read)),
-                None => (Arc::new(filters.in_directory(&path, &rel, false)), scan::DirRuns::open(&path, &rel, opts)),
+                None => {
+                    let own = filters.in_directory(&path, &rel, false);
+                    let runs = scan::DirRuns::open(&path, &rel, opts, &own);
+                    (Arc::new(own), runs)
+                }
             };
             match opened {
                 Ok(mut dir) => {
@@ -580,7 +584,8 @@ fn walk_rest(s: &Sending, mut rest: DirRest) -> io::Result<()> {
 /// them, and not under `-m`, whose receiver prunes the whole tree's listings at once.
 fn splits_listings(s: &Sending) -> bool {
     let wanted = feature::DIR_PARTS | feature::DIR_CHILDREN;
-    s.features & wanted == wanted && s.features & feature::PRUNE_EMPTY == 0
+    // A part that leaves a name out for --iconv keeps --delete from the whole directory.
+    s.opts.iconv.is_none() && s.features & wanted == wanted && s.features & feature::PRUNE_EMPTY == 0
 }
 
 /// Send one DIR frame of `head`'s listing, with `entries` (all of it, or one part), and
@@ -596,6 +601,25 @@ fn send_part(
     let (opts, features, selection) = (s.opts, s.features, s.selection);
     let DirHead { rel, path, attrs, walking, filters, .. } = head;
     let (rel, path, walking) = (&rel[..], path.as_path(), *walking);
+    let (mut entries, mut flags) = (entries, flags);
+    if opts.iconv.is_some() {
+        // --iconv: what cannot be named on the wire is left out and said, and what the
+        // destination has of it is not --delete's.
+        let all = entries.len();
+        entries.retain(|entry| {
+            let full = || scan::join_rel(rel, &entry.meta.name);
+            let name = crate::charset::to_wire(opts, &entry.meta.name).map_err(|error| ("filename", error));
+            let link = crate::charset::to_wire(opts, &entry.meta.link).map_err(|error| ("symlink data for", error));
+            let error = name.err().or(link.err());
+            if let Some((what, error)) = &error {
+                crate::charset::cannot("sender", what, &full(), error);
+            }
+            error.is_none()
+        });
+        if entries.len() < all {
+            flags |= protocol::DF_NODELETE;
+        }
+    }
     let mut entries: Vec<SourceEntry> = if !walking {
         entries
     } else {
@@ -645,7 +669,7 @@ fn send_part(
         .map(|(index, _)| index as u32)
         .collect();
     let mut body = Encoder::new();
-    body.str(rel);
+    body.str(crate::charset::to_wire_or_same(opts, rel));
     protocol::put_dir_attrs(&mut body, attrs, features);
     if features & feature::DIR_OUTPUT != 0 {
         body.var(attrs.size.max(0) as u64);
@@ -653,7 +677,7 @@ fn send_part(
         if rel.is_empty() && !source.ends_with(b"/.") {
             source.extend_from_slice(b"/.");
         }
-        body.str(&source);
+        body.str(crate::charset::to_wire_or_same(opts, &source));
     }
     {
         // Decided and queued under one lock, so the names reach the wire before any DIR
@@ -667,7 +691,7 @@ fn send_part(
         s.streams.put(&mut body, &attrs.xattrs, features, &s.tx)?;
     }
     if features & acls::NATIVE_ACL != 0 {
-        acls::put_acls(&mut body, &attrs.acls, opts.numeric_ids);
+        acls::put_acls(&mut body, &attrs.acls, opts);
     }
     if features & feature::DIR_CHILDREN != 0 {
         let count = if opts.recursive || selection.is_some() { child_indices.len() as u64 } else { 0 };
@@ -681,7 +705,7 @@ fn send_part(
             s.streams.put(&mut body, &entry.meta.attrs.xattrs, features, &s.tx)?;
         }
         if features & acls::NATIVE_ACL != 0 {
-            acls::put_acls(&mut body, &entry.meta.attrs.acls, opts.numeric_ids);
+            acls::put_acls(&mut body, &entry.meta.attrs.acls, opts);
         }
     }
     let id = s.next_dir.fetch_add(1, Ordering::Relaxed);
@@ -760,6 +784,24 @@ fn record(e: Encoder, block: &mut Vec<u8>) {
     block.extend_from_slice(&e.bytes);
 }
 
+/// In a block's reserved header while it is gathered: its files are not worth compressing
+/// (`--skip-compress`), whoever sends it on.
+const RAW_BLOCK: u8 = 2;
+
+/// Make `block` one for files that are to be compressed or, with `raw`, for ones that are not:
+/// what it holds of the other kind goes first.
+fn block_for(s: &Sending, block: &mut Vec<u8>, raw: bool) -> io::Result<()> {
+    if block.first().is_some_and(|&kind| (kind == RAW_BLOCK) != raw) {
+        flush_data(s, block, s.compress)?;
+        block.clear();
+    }
+    if raw && block.is_empty() {
+        block.resize(DATA_HEADER, 0);
+        block[0] = RAW_BLOCK;
+    }
+    Ok(())
+}
+
 /// Encode a record straight into the DATA block, after its reserved header.
 fn encode_into(block: &mut Vec<u8>, write: impl FnOnce(&mut Encoder) -> io::Result<()>) -> io::Result<()> {
     if block.is_empty() {
@@ -803,13 +845,14 @@ fn data_tx<'s>(s: &'s Sending) -> &'s FrameTx {
 
 fn flush_data(s: &Sending, block: &mut Vec<u8>, compress: bool) -> io::Result<()> {
     if block.len() <= DATA_HEADER {
+        block.clear();
         return Ok(());
     }
     let opts = s.opts;
     let records = &block[DATA_HEADER..];
     let digest = ffi::checksum64(ChecksumSuite::from_features(s.features).frame, records, 0);
     let level = s.level();
-    if compress && s.compressing() {
+    if compress && block[0] != RAW_BLOCK && s.compressing() {
         // Compressed into a reused scratch buffer, then copied out at its own size: a queued
         // frame that kept the scratch buffer would hold 1 MiB for a few hundred KiB of data.
         let started = std::time::Instant::now();
@@ -852,7 +895,7 @@ fn put_record_attrs(s: &Sending, e: &mut Encoder, attrs: &Attrs) -> io::Result<(
         s.streams.put(e, &attrs.xattrs, s.features, &s.tx)?;
     }
     if s.features & acls::NATIVE_ACL != 0 {
-        acls::put_acls(e, &attrs.acls, s.opts.numeric_ids);
+        acls::put_acls(e, &attrs.acls, s.opts);
     }
     Ok(())
 }
@@ -1172,18 +1215,14 @@ fn send_delta(
 /// Read one task's files into DATA frames of about `BLOCK_TARGET`.
 fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut Vec<u8>) -> io::Result<()> {
     let (opts, features, id) = (s.opts, s.features, task.id);
-    let mut block_skip = false;
     for (position, &idx) in task.indices.iter().enumerate() {
         let entry = &task.dir.dest_entries[idx as usize];
         if entry.meta.kind != T_REG {
             continue;
         }
-        // A skipped suffix gets a block of its own, as `RawFileBlock` isolates it.
+        // Files with a skipped suffix share blocks of their own.
         let skip = s.compress && s.suffixes.matches(&entry.meta.name);
-        if skip || skip != block_skip {
-            flush_data(s, block, s.compress && !block_skip)?;
-        }
-        block_skip = skip;
+        block_for(s, block, skip)?;
         if entry.meta.size <= protocol::SMALL_MAX as i64 {
             // Read into the worker's reused buffer, then once into the block (`read_one`).
             contents.clear();
@@ -1198,7 +1237,7 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                             s.streams.put(e, &entry.meta.attrs.xattrs, features, &s.tx)?;
                         }
                         if features & acls::NATIVE_ACL != 0 {
-                            acls::put_acls(e, &entry.meta.attrs.acls, opts.numeric_ids);
+                            acls::put_acls(e, &entry.meta.attrs.acls, opts);
                         }
                         e.str(&contents[..]);
                         Ok(())
@@ -1207,7 +1246,7 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                     crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
                     crate::progress::small_file_done();
                     if block.len() >= DATA_BATCH {
-                        flush_data(s, block, s.compress && !block_skip)?;
+                        flush_data(s, block, s.compress)?;
                     }
                 }
                 Err(error) => {
@@ -1231,9 +1270,10 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                 task.eligible[position],
             )?;
             crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
-        }
-        if skip {
-            flush_data(s, block, false)?;
+            if skip {
+                // Its last blocks were not marked.
+                flush_data(s, block, false)?;
+            }
         }
     }
     // The block stays with the worker: a NEED often asks for one file, and flushing
@@ -1714,7 +1754,7 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
                     let digests = s.opts.extended & xs_wire::consts::extended::FILE_DIGESTS != 0;
                     OutputEvent::decode_with(&frame.payload, features, digests).map_err(decode_err).map(|event| {
                         if let Some(local) = local_output.as_deref_mut() {
-                            local.push(event);
+                            local.push(crate::charset::event_from_wire(s.opts, event));
                         }
                         None
                     })

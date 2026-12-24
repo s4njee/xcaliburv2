@@ -239,7 +239,7 @@ fn an_unknown_option_is_refused_before_the_destination_exists() {
     let source = root.join("source");
     let dest = root.join("dest");
     fs::write(&source, b"untouched").unwrap();
-    for option in ["--bogus", "--iconv=utf8", "-Z"] {
+    for option in ["--bogus", "--copy-as=me", "-Z"] {
         let output = Command::new(xs_rs()).arg(option).arg(&source).arg(&dest).output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{option}");
         assert!(!dest.exists(), "{option}");

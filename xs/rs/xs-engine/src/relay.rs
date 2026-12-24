@@ -18,6 +18,7 @@ use xs_wire::output::{OutputEvent, ProgressAck};
 use xs_wire::{Decoder, Frame};
 
 use crate::protocol::{feature, frame_type, msg_kind};
+use crate::rsync_options::Topic;
 use crate::{cli, direct, errors, output, progress, protocol, Peer, WireInput};
 
 /// Bits that only one end of a transfer acts on, so the two servers may differ in them:
@@ -127,8 +128,18 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
     let both = receiver.extended & sender.extended;
     cli.options.keep_large &= both & xs_wire::consts::extended::KEEP_LARGE != 0;
     cli.options.device_numbers &= both & xs_wire::consts::extended::DEVICE_NUMBERS != 0;
+    let mac = xs_wire::consts::extended::MAC_ACLS;
+    let (to_mac, from_mac) = (receiver.extended & mac != 0, sender.extended & mac != 0);
+    if to_mac != from_mac {
+        crate::warn_other_acls(cli);
+    }
+    // Each end hears which sort of ACL the other has.
+    cli.options.want_mac_acls = cli.options.acls && from_mac;
     let configured = match crate::configure_peer(&mut receiver, cli, b'R', files_content)? {
-        Ok(()) => crate::configure_peer(&mut sender, cli, b'S', files_content)?,
+        Ok(()) => {
+            cli.options.want_mac_acls = cli.options.acls && to_mac;
+            crate::configure_peer(&mut sender, cli, b'S', files_content)?
+        }
         refused => refused,
     };
     if let Err(code) = configured {
@@ -149,7 +160,7 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
     receiver.input.get_mut().finish_setup();
     crate::transport::record_relay(source_transport, destination_transport);
 
-    if cli.verbose > 0 {
+    if cli.verbose >= 0 && cli.options.info.at(Topic::Flist, cli.verbose) > 0 {
         progress::ui_write(false, b"sending incremental file list\n");
     }
     progress::stats().acknowledged.store(receiver.features & feature::PROGRESS_ACK != 0, Ordering::Relaxed);
@@ -208,9 +219,9 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
         progress::stop(finished, code);
     }
     if finished {
-        let text = progress::summary(cli.stats, cli.verbose, cli.options.dry_run, cli.human > 0);
+        let text = progress::summary(cli.summary_level(cli.verbose), cli.options.dry_run, cli.human > 0);
         progress::ui_write(false, text.as_bytes());
-        crate::logfile::totals(&progress::summary(cli.stats, cli.verbose_given, cli.options.dry_run, cli.human > 0));
+        crate::logfile::totals(&progress::summary(cli.summary_level(cli.verbose_given), cli.options.dry_run, cli.human > 0));
     }
     Ok(code)
 }
