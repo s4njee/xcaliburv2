@@ -712,6 +712,13 @@ fn run_create(
             "--reproducible is available for tar and ZIP",
         ));
     }
+    if xc_core::resources::get().frames != xc_core::resources::Frames::ByLevel
+        && format != Format::Tar(codec::Filter::Zstd)
+    {
+        return Err(Error::invalid_request(
+            "--frame-size and --no-seekable are for tar.zst",
+        ));
+    }
     let custom_zip = format == Format::Zip && (options.profile.is_some() || epoch.is_some());
     if options.profile.is_some() && format != Format::Zip {
         return Err(Error::invalid_request("--for applies only to ZIP output"));

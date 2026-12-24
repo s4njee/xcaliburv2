@@ -8,20 +8,21 @@
 
 use super::Facts;
 use super::source::Identity;
-use super::store::{Record, Store};
+use super::store::{NONE, Record, Store, kind};
 use crate::archive::Format;
 use crate::codec::Filter;
 use crate::error::{Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"xcindex\0";
 /// Raised when the layout or interpretation of indexed records changes.
-const VERSION: u32 = 8;
-/// Records are stored in this machine's byte order.
+const VERSION: u32 = 9;
+/// Records and the name table are stored in this machine's byte order.
 const ORDER: u32 = 0x0102_0304;
 
 /// A directory of cached archive indexes.
@@ -54,14 +55,7 @@ impl IndexCache {
     }
 
     fn file_for(&self, archive: &Path) -> PathBuf {
-        // FNV-1a: stable across Rust releases, unlike the standard hasher.
-        let hash = archive
-            .as_os_str()
-            .as_bytes()
-            .iter()
-            .fold(0xcbf2_9ce4_8422_2325u64, |hash, &byte| {
-                (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-            });
+        let hash = fnv(archive.as_os_str().as_bytes());
         self.dir.join(format!("{hash:016x}.idx"))
     }
 
@@ -74,6 +68,19 @@ impl IndexCache {
         let mut file = fs::File::open(self.file_for(archive)).ok()?;
         let size = file.metadata().ok()?.len();
         read(&mut file, size, archive, identity).ok().flatten()
+    }
+
+    /// The files called `names`, in that order, from the cached index of `archive`, without
+    /// reading the rest of it. None if any of them is not there, or is no plain file: then the
+    /// whole index has to be looked at.
+    pub(crate) fn find(
+        &self,
+        archive: &Path,
+        identity: &Identity,
+        names: &[&[u8]],
+    ) -> Option<(Format, Store, Facts)> {
+        let file = fs::File::open(self.file_for(archive)).ok()?;
+        find(&file, archive, identity, names).ok().flatten()
     }
 
     /// Keep the index of `archive`. A failure only means the next open
@@ -202,7 +209,126 @@ fn write(
         out.write_all(&u64::from(*id).to_le_bytes())?;
         put_bytes(out, Some(comment))?;
     }
+    let mut table: Vec<Slot> = store
+        .records
+        .iter()
+        .zip(0u32..)
+        .map(|(record, id)| (hash(plain(store.name(record))), id))
+        .collect();
+    table.sort_unstable();
+    for (hash, id) in table {
+        out.write_all(&hash.to_ne_bytes())?;
+        out.write_all(&id.to_ne_bytes())?;
+    }
     Ok(())
+}
+
+/// An entry of the table that ends the file: the hash of a name and the number of its record,
+/// sorted.
+type Slot = (u32, u32);
+const SLOT: u64 = 8;
+
+/// A member's name without a leading `./` or trailing `/`.
+fn plain(name: &[u8]) -> &[u8] {
+    let name = name.strip_prefix(b"./").unwrap_or(name);
+    name.strip_suffix(b"/").unwrap_or(name)
+}
+
+/// FNV-1a, which is stable across Rust releases, unlike the standard hasher.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+fn hash(name: &[u8]) -> u32 {
+    let hash = fnv(name);
+    (hash ^ hash >> 32) as u32
+}
+
+fn slot(file: &fs::File, table: u64, at: u64) -> io::Result<Slot> {
+    let mut bytes = [0; SLOT as usize];
+    file.read_exact_at(&mut bytes, table + at * SLOT)?;
+    let [a, b, c, d, e, f, g, h] = bytes;
+    Ok((
+        u32::from_ne_bytes([a, b, c, d]),
+        u32::from_ne_bytes([e, f, g, h]),
+    ))
+}
+
+fn find(
+    file: &fs::File,
+    archive: &Path,
+    identity: &Identity,
+    names: &[&[u8]],
+) -> io::Result<Option<(Format, Store, Facts)>> {
+    let damaged = || io::Error::from(io::ErrorKind::InvalidData);
+    let size = file.metadata()?.len();
+    let mut input = io::BufReader::new(file);
+    let Some((format, facts, count)) = head(&mut input, size, archive, identity)? else {
+        return Ok(None);
+    };
+    let records = input.stream_position()?;
+    let text = records + count * RECORD;
+    let table = size.checked_sub(count * SLOT).ok_or_else(damaged)?;
+    let mut length = [0; 8];
+    file.read_exact_at(&mut length, text)?;
+    let length = u64::from_le_bytes(length);
+    if (text + 8).checked_add(length).is_none_or(|end| end > table) {
+        return Err(damaged());
+    }
+    let mut found = Store::default();
+    for &wanted in names {
+        let wanted = plain(wanted);
+        let hash = hash(wanted);
+        // The first slot after those of this name. Of several records, the last one counts.
+        let (mut low, mut high) = (0, count);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if slot(file, table, middle)?.0 <= hash {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let mut record = loop {
+            let Some(at) = low.checked_sub(1) else {
+                return Ok(None);
+            };
+            low = at;
+            let (other, id) = slot(file, table, at)?;
+            if other != hash {
+                return Ok(None);
+            }
+            if u64::from(id) >= count {
+                return Err(damaged());
+            }
+            let mut record = [Record::default()];
+            file.read_exact_at(bytes_of(&mut record), records + u64::from(id) * RECORD)?;
+            let [record] = record;
+            if u64::from(record.name) + u64::from(record.name_len) > length {
+                return Err(damaged());
+            }
+            let mut name = vec![0; record.name_len as usize];
+            file.read_exact_at(&mut name, text + 8 + u64::from(record.name))?;
+            if plain(&name) == wanted {
+                let start = u32::try_from(found.bytes.len()).map_err(|_| damaged())?;
+                found.bytes.extend_from_slice(&name);
+                break Record {
+                    name: start,
+                    ..record
+                };
+            }
+        };
+        if record.kind != kind::FILE {
+            return Ok(None);
+        }
+        // These are in parts of the file that were not read.
+        (record.user, record.group) = (NONE, NONE);
+        (record.link, record.link_len) = (0, 0);
+        found.records.push(record);
+    }
+    Ok(Some((format, found, facts)))
 }
 
 fn get_u64(input: &mut impl Read) -> io::Result<u64> {
@@ -231,12 +357,13 @@ fn get_bytes(input: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-fn read(
+/// What comes before the records, and how many of them there are.
+fn head(
     input: &mut impl Read,
     file_size: u64,
     archive: &Path,
     identity: &Identity,
-) -> io::Result<Option<(Format, Store, Facts)>> {
+) -> io::Result<Option<(Format, Facts, u64)>> {
     let mut header = [0u8; 16];
     input.read_exact(&mut header)?;
     if &header[..8] != MAGIC
@@ -282,23 +409,39 @@ fn read(
     };
     // The records are allocated at once, so a damaged count must not ask for more than the file has.
     let count = get_u64(input)?;
-    let size = std::mem::size_of::<Record>() as u64;
     if count
-        .checked_mul(size)
+        .checked_mul(RECORD + SLOT)
         .is_none_or(|bytes| bytes > file_size)
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut records = vec![Record::default(); count as usize];
+    Ok(Some((format, facts, count)))
+}
+
+const RECORD: u64 = std::mem::size_of::<Record>() as u64;
+
+fn bytes_of(records: &mut [Record]) -> &mut [u8] {
     // SAFETY: Record is plain integers, so any bytes make valid records,
-    // and the slice covers exactly the vector's initialized elements.
-    let bytes = unsafe {
+    // and the slice covers exactly the initialized elements.
+    unsafe {
         std::slice::from_raw_parts_mut(
             records.as_mut_ptr().cast::<u8>(),
-            std::mem::size_of_val(records.as_slice()),
+            std::mem::size_of_val(records),
         )
+    }
+}
+
+fn read(
+    input: &mut impl Read,
+    file_size: u64,
+    archive: &Path,
+    identity: &Identity,
+) -> io::Result<Option<(Format, Store, Facts)>> {
+    let Some((format, facts, count)) = head(input, file_size, archive, identity)? else {
+        return Ok(None);
     };
-    input.read_exact(bytes)?;
+    let mut records = vec![Record::default(); count as usize];
+    input.read_exact(bytes_of(&mut records))?;
     let names = get_bytes(input)?.ok_or(io::ErrorKind::InvalidData)?;
     let owners = (0..get_u64(input)?.min(1 << 24))
         .map(|_| get_bytes(input)?.ok_or_else(|| io::ErrorKind::InvalidData.into()))

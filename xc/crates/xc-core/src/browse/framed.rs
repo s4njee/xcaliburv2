@@ -9,6 +9,7 @@
 
 use super::source::{Source, read_at_most};
 use crate::Error;
+use crate::codec::ordered::Ordered;
 use crate::codec::seekable::{
     FOOTER_LEN, FrameSizes, MANIFEST_MAGIC, MANIFEST_PREFIX_LEN, MANIFEST_TAG, MAX_FRAME_SIZE,
     MAX_FRAMES, SEEKABLE_MAGIC, SKIPPABLE_MAGIC, seek_table,
@@ -270,8 +271,8 @@ pub(crate) struct FramedReader {
     /// The frame `frame` holds, decoded.
     frame: Option<usize>,
     decoded: Vec<u8>,
-    compressed: Vec<u8>,
-    decoder: zstd::bulk::Decompressor<'static>,
+    decoder: Decoder,
+    ahead: Option<Box<Ahead>>,
 }
 
 impl FramedReader {
@@ -282,8 +283,8 @@ impl FramedReader {
             position: 0,
             frame: None,
             decoded: Vec::new(),
-            compressed: Vec::new(),
-            decoder: zstd::bulk::Decompressor::new()?,
+            decoder: Decoder::new()?,
+            ahead: None,
         })
     }
 
@@ -300,20 +301,121 @@ impl FramedReader {
         self.position += bytes;
     }
 
-    fn corrupt(what: &str) -> io::Error {
-        io::Error::new(io::ErrorKind::InvalidData, Error::corrupt(what.to_owned()))
+    /// Decode on several threads from now on, wherever frames are read one after the other.
+    pub(super) fn ahead(mut self) -> Self {
+        let frame = self.table.largest_frame();
+        self.ahead = Some(Box::new(Ahead {
+            // Parsing what they decode keeps no more than these busy.
+            threads: crate::resources::threads_for(2 * frame, 4 * frame).min(4),
+            row: 0,
+            pool: None,
+            given: 0,
+        }));
+        self
     }
 
     /// Decode frame `at` into `decoded`.
     fn decode(&mut self, at: usize) -> io::Result<()> {
         crate::check_interrupt()?;
-        self.frame = None;
-        let table = &self.table;
+        let before = self.frame.take();
+        if let Some(ahead) = &mut self.ahead
+            && ahead.threads > 1
+        {
+            if before.is_some_and(|before| before + 1 == at) {
+                ahead.row += 1;
+            } else {
+                ahead.row = 0;
+                ahead.pool = None;
+            }
+            // Where members are large, headers are far apart, and most frames aren't needed.
+            if ahead.row >= Ahead::ROW {
+                self.decoded = ahead.next(&self.source, &self.table, at)?;
+                self.frame = Some(at);
+                return Ok(());
+            }
+        }
+        self.decoder
+            .decode(&*self.source, &self.table, at, &mut self.decoded)?;
+        self.frame = Some(at);
+        Ok(())
+    }
+}
+
+/// Frames decoded before they are asked for.
+struct Ahead {
+    threads: usize,
+    /// How many frames were read right after the one before them.
+    row: usize,
+    pool: Option<Ordered<usize, Vec<u8>>>,
+    /// The next frame to give to the pool.
+    given: usize,
+}
+
+impl Ahead {
+    const ROW: usize = 3;
+
+    fn next(
+        &mut self,
+        source: &Arc<dyn Source>,
+        table: &Arc<SeekTable>,
+        at: usize,
+    ) -> io::Result<Vec<u8>> {
+        let pool = self.pool.get_or_insert_with(|| {
+            self.given = at;
+            let (source, table) = (source.clone(), table.clone());
+            Ordered::new(self.threads, move || {
+                let (source, table) = (source.clone(), table.clone());
+                let mut decoder = Decoder::new()?;
+                Ok(Box::new(move |at, check| {
+                    check()?;
+                    let mut decoded = Vec::new();
+                    decoder.decode(&*source, &table, at, &mut decoded)?;
+                    Ok(decoded)
+                }))
+            })
+        });
+        while self.given < table.frames() && !pool.is_full() {
+            // A frame that nobody asks for may be damaged, or no zstd at all: errors come with the
+            // frame, not before.
+            pool.give(self.given, false)?;
+            self.given += 1;
+        }
+        pool.next()?
+            .ok_or_else(|| io::Error::other("no frame to decode"))
+    }
+}
+
+/// Decodes frames, each by itself.
+struct Decoder {
+    compressed: Vec<u8>,
+    decoder: zstd::bulk::Decompressor<'static>,
+}
+
+impl Decoder {
+    fn new() -> io::Result<Self> {
+        Ok(Self {
+            compressed: Vec::new(),
+            decoder: zstd::bulk::Decompressor::new()?,
+        })
+    }
+
+    fn corrupt(what: &str) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, Error::corrupt(what.to_owned()))
+    }
+
+    /// Decode frame `at` into `decoded`.
+    fn decode(
+        &mut self,
+        source: &dyn Source,
+        table: &SeekTable,
+        at: usize,
+        decoded: &mut Vec<u8>,
+    ) -> io::Result<()> {
         let start = table.compressed[at];
         let packed = (table.compressed[at + 1] - start) as usize;
         let size = (table.decoded[at + 1] - table.decoded[at]) as usize;
         self.compressed.resize(packed, 0);
-        if read_at_most(&*self.source, &mut self.compressed, start)? < packed {
+        if read_at_most(source, &mut self.compressed, start)? < packed {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "the archive ends inside a zstd frame",
@@ -331,19 +433,18 @@ impl FramedReader {
                 "a zstd frame decodes to a size other than its seek table says",
             ));
         }
-        self.decoded.clear();
-        self.decoded.reserve_exact(size);
+        decoded.clear();
+        decoded.reserve_exact(size);
         let made = self
             .decoder
-            .decompress_to_buffer(&self.compressed[..], &mut self.decoded)
+            .decompress_to_buffer(&self.compressed[..], decoded)
             .map_err(|error| Self::corrupt(&format!("a zstd frame does not decode: {error}")))?;
         if made != size {
             return Err(Self::corrupt(
                 "a zstd frame decodes to a size other than its seek table says",
             ));
         }
-        self.table.decodes.fetch_add(1, Ordering::Relaxed);
-        self.frame = Some(at);
+        table.decodes.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -551,6 +652,48 @@ mod tests {
         reader.seek(SeekFrom::Start(0)).unwrap();
         reader.read_exact(&mut tail).unwrap();
         assert_eq!(tail, input[500_000..500_009]);
+    }
+
+    #[test]
+    fn reading_ahead_gives_the_same_bytes_and_errors() {
+        let input = input();
+        let good = file(&input, 50_000);
+        let open = |bytes: &[u8]| {
+            let (source, table) = table_of(bytes.to_vec());
+            let table = Arc::new(table.unwrap());
+            let mut reader = FramedReader::new(source, table.clone()).unwrap().ahead();
+            reader.ahead.as_mut().unwrap().threads = 3;
+            (reader, table)
+        };
+        let (mut reader, table) = open(&good);
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).unwrap();
+        assert_eq!(all, input);
+        assert_eq!(table.decodes(), 36);
+        // Going elsewhere in between.
+        for start in [1_700_000u64, 1_000_000, 1_000_010, 0] {
+            reader.seek(SeekFrom::Start(start)).unwrap();
+            let mut part = vec![0; 100_000];
+            reader.read_exact(&mut part).unwrap();
+            assert_eq!(part, input[start as usize..][..100_000]);
+        }
+        // Far apart, only the frames asked for are decoded.
+        let (mut reader, table) = open(&good);
+        for start in (0..1_800_000).step_by(150_000) {
+            reader.seek(SeekFrom::Start(start)).unwrap();
+            reader.read_exact(&mut [0; 9]).unwrap();
+        }
+        assert_eq!(table.decodes(), 12);
+        // Damage in frame 20 stops the reader there, not earlier.
+        let mut bad = good.clone();
+        let at = table.compressed_range(20);
+        bad[(at.start + at.end) as usize / 2] ^= 0xff;
+        let (mut reader, _) = open(&bad);
+        let mut seen = Vec::new();
+        let error = reader.read_to_end(&mut seen).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(seen, input[..1_000_000]);
+        assert!(reader.read(&mut [0; 9]).is_err());
     }
 
     #[test]

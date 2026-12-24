@@ -540,6 +540,44 @@ impl ArchiveIndex {
         Self::open_file(path, file, options)
     }
 
+    /// An index of only the files `names`, in that order, if the cache of `options` has them. It
+    /// takes a few small reads, however many entries the archive has. None means to open the whole
+    /// index: it isn't cached, or a name is missing or no regular file.
+    #[doc(hidden)]
+    pub fn open_cached_files(
+        path: &Path,
+        names: &[&[u8]],
+        options: &OpenOptions,
+    ) -> Result<Option<Self>> {
+        let Some(cache) = options.validated_cache() else {
+            return Ok(None);
+        };
+        let Ok(canonical) = std::fs::canonicalize(path) else {
+            return Ok(None);
+        };
+        let file = File::open(path)
+            .with_context(|| format!("opening {}", path.display()))
+            .map_err(|error| error.in_archive(path))?;
+        let identity = Identity::of(&file)?;
+        let Some((format, store, facts)) = cache.find(&canonical, &identity, names) else {
+            return Ok(None);
+        };
+        // Elsewhere a member is found by its number, and may need those before it.
+        // How other ZIP names than ASCII ones read is guessed from all of them.
+        if !match format {
+            Format::Tar(_) => true,
+            Format::Zip => names.iter().all(|name| name.is_ascii()),
+            _ => false,
+        } {
+            return Ok(None);
+        }
+        let source = Arc::new(FileSource { file, identity });
+        let mut index = Self::assemble(path.to_owned(), format, source, store, facts);
+        index.cached = true;
+        index.nesting = nested::Nesting::outermost(options);
+        Ok(Some(index))
+    }
+
     /// Index an already open regular file, keeping the caller's display path.
     #[doc(hidden)]
     pub fn open_file(path: &Path, file: File, options: &OpenOptions) -> Result<Self> {

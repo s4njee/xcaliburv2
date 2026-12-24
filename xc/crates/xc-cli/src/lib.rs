@@ -7,6 +7,7 @@ use xc_core::capabilities::Preset;
 use xc_core::codec::Filter;
 use xc_core::job::{self, Request};
 use xc_core::questions::OnConflict;
+use xc_core::resources::Frames;
 use xc_core::sandbox::Left;
 
 mod age_args;
@@ -110,6 +111,42 @@ impl PresetArgs {
         ]
         .into_iter()
         .find_map(|(given, preset, flag)| given.then_some((preset, flag)))
+    }
+}
+
+/// How a `.tar.zst` is divided (SEEK-1).
+#[derive(Args, Clone, Copy, Default)]
+struct FrameArgs {
+    /// Cut a .tar.zst into parts of SIZE that are compressed by themselves (default: 16M to 64M, by level).
+    #[arg(
+        long,
+        value_name = "SIZE",
+        value_parser = parse_frame_size,
+        long_help = "Cut a .tar.zst into parts of SIZE, from 64K to 1G, that are compressed by themselves \
+                     (default: 16M to 64M, by level).\nSmaller ones make it faster to read a single file, and \
+                     the archive larger. --memory-limit can make them smaller than SIZE."
+    )]
+    frame_size: Option<u32>,
+    /// Write a .tar.zst as one stream, which reads a single file only by decoding all before it.
+    #[arg(long, conflicts_with = "frame_size")]
+    no_seekable: bool,
+}
+
+impl FrameArgs {
+    fn chosen(self) -> Frames {
+        match self.frame_size {
+            Some(size) => Frames::Size(size as usize),
+            None if self.no_seekable => Frames::Whole,
+            None => Frames::ByLevel,
+        }
+    }
+}
+
+fn parse_frame_size(text: &str) -> std::result::Result<u32, String> {
+    match xc_core::resources::parse_size(text) {
+        Some(bytes @ 0x1_0000..=0x4000_0000) => Ok(bytes as u32),
+        Some(_) => Err("use 64K to 1G".into()),
+        None => Err("use a size such as 4M".into()),
     }
 }
 
@@ -246,6 +283,8 @@ enum Action {
         /// Replace an existing archive after creation succeeds.
         #[arg(long)]
         overwrite: bool,
+        #[command(flatten)]
+        frames: FrameArgs,
         #[command(flatten)]
         backup: backup::Options,
         #[command(flatten)]
@@ -840,6 +879,10 @@ pub fn main() {
     xc_core::resources::set(xc_core::resources::Resources {
         threads: settings.threads(),
         memory_limit: settings.memory_limit(),
+        frames: match &cli.command {
+            Action::Create { frames, .. } => frames.chosen(),
+            _ => Frames::ByLevel,
+        },
     });
     config::install(settings);
     if cli.progress.progress.is_some()

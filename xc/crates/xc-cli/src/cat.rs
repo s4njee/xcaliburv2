@@ -45,7 +45,14 @@ pub fn run(
     let index = (if crate::remote::is_url(archive) {
         crate::remote::index(archive, progress)
     } else {
-        ArchiveIndex::open_with(archive, &options)
+        let names: Vec<&[u8]> = members
+            .iter()
+            .map(|member| member.as_os_str().as_bytes())
+            .collect();
+        ArchiveIndex::open_cached_files(archive, &names, &options).and_then(|index| match index {
+            Some(index) => Ok(index),
+            None => ArchiveIndex::open_with(archive, &options),
+        })
     })
     .map_err(|error| diagnostics::archive_error(archive, error))?;
     progress.phase(Phase::Reading);

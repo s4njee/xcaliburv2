@@ -307,7 +307,7 @@ fn scan_tar(
         tar_reader::scan_members(input, Some(&seek), &mut add)
     } else if let Some(table) = frames {
         // Members' data is skipped, so only frames with headers decode.
-        let mut decoded = FramedReader::new(source.clone(), table.clone())?;
+        let mut decoded = FramedReader::new(source.clone(), table.clone())?.ahead();
         let skip =
             |reader: &mut &mut FramedReader, to: u64| reader.seek(SeekFrom::Start(to)).map(drop);
         tar_reader::scan_members(&mut decoded, Some(&skip), &mut add)

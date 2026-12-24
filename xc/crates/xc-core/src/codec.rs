@@ -11,7 +11,7 @@ mod blocks;
 #[cfg(feature = "experimental-bzip3")]
 mod bzip3;
 mod estimate;
-mod ordered;
+pub(crate) mod ordered;
 pub(crate) mod seekable;
 pub(crate) use estimate::estimate;
 pub use estimate::{Estimate, Throughput, calibrate, looks_incompressible};
@@ -255,6 +255,13 @@ impl Filter {
             return Ok(None);
         }
         self.check_level(level)?;
+        if crate::resources::get().frames == crate::resources::Frames::Whole {
+            let mut encoder = self.encoder(output, level)?;
+            payload(&mut encoder)?;
+            finalizing();
+            encoder.finish()?.flush()?;
+            return Ok(None);
+        }
         let level = level.unwrap_or(3);
         let plan = plan.unwrap_or_else(|| crate::resources::zstd_plan(level));
         let mut writer =
@@ -368,10 +375,12 @@ impl Filter {
             Self::Xz => {
                 Encoding::Blocks(blocks::Writer::xz(output, level.unwrap_or(6)).at_most(threads))
             }
-            Self::Zstd => Encoding::Zstd(zstd::stream::write::Encoder::new(
-                output,
-                level.unwrap_or(3) as i32,
-            )?),
+            Self::Zstd => {
+                let mut encoder =
+                    zstd::stream::write::Encoder::new(output, level.unwrap_or(3) as i32)?;
+                encoder.include_checksum(true)?;
+                Encoding::Zstd(encoder)
+            }
         }))
     }
 }

@@ -79,6 +79,7 @@ zip\t''
 7z\t''
 rar\t''"
 complete -c xc -n "__fish_xc_using_subcommand create" -l level -d 'Override the format\'s default compression level. See xc help levels' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -l frame-size -d 'Cut a .tar.zst into parts of SIZE that are compressed by themselves (default: 16M to 64M, by level)' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l sign -d 'Sign the manifest with a managed key name or key file prefix. Implies --manifest' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l sign-also -d 'Also sign with the selected algorithm' -r -f -a "slh-dsa\t''"
 complete -c xc -n "__fish_xc_using_subcommand create" -l hash -d 'Select manifest hashes. Repeat this option or separate values with commas' -r -f -a "blake3\t''
@@ -117,6 +118,7 @@ complete -c xc -n "__fish_xc_using_subcommand create" -l fast -d 'Compress quick
 complete -c xc -n "__fish_xc_using_subcommand create" -l balanced -d 'Compress well in reasonable time'
 complete -c xc -n "__fish_xc_using_subcommand create" -l smallest -d 'Compress as small as is practical, which can take long. See xc help presets'
 complete -c xc -n "__fish_xc_using_subcommand create" -l overwrite -d 'Replace an existing archive after creation succeeds'
+complete -c xc -n "__fish_xc_using_subcommand create" -l no-seekable -d 'Write a .tar.zst as one stream, which reads a single file only by decoding all before it'
 complete -c xc -n "__fish_xc_using_subcommand create" -l dry-run -d 'Show what would go into the archive, without writing anything'
 complete -c xc -n "__fish_xc_using_subcommand create" -l verify -d 'Read back and verify every member before publishing the new archive'
 complete -c xc -n "__fish_xc_using_subcommand create" -l no-verify -d 'Don\'t verify, even when create.verify is set'
@@ -150,6 +152,7 @@ zip\t''
 7z\t''
 rar\t''"
 complete -c xc -n "__fish_xc_using_subcommand c" -l level -d 'Override the format\'s default compression level. See xc help levels' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -l frame-size -d 'Cut a .tar.zst into parts of SIZE that are compressed by themselves (default: 16M to 64M, by level)' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l sign -d 'Sign the manifest with a managed key name or key file prefix. Implies --manifest' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l sign-also -d 'Also sign with the selected algorithm' -r -f -a "slh-dsa\t''"
 complete -c xc -n "__fish_xc_using_subcommand c" -l hash -d 'Select manifest hashes. Repeat this option or separate values with commas' -r -f -a "blake3\t''
@@ -188,6 +191,7 @@ complete -c xc -n "__fish_xc_using_subcommand c" -l fast -d 'Compress quickly, f
 complete -c xc -n "__fish_xc_using_subcommand c" -l balanced -d 'Compress well in reasonable time'
 complete -c xc -n "__fish_xc_using_subcommand c" -l smallest -d 'Compress as small as is practical, which can take long. See xc help presets'
 complete -c xc -n "__fish_xc_using_subcommand c" -l overwrite -d 'Replace an existing archive after creation succeeds'
+complete -c xc -n "__fish_xc_using_subcommand c" -l no-seekable -d 'Write a .tar.zst as one stream, which reads a single file only by decoding all before it'
 complete -c xc -n "__fish_xc_using_subcommand c" -l dry-run -d 'Show what would go into the archive, without writing anything'
 complete -c xc -n "__fish_xc_using_subcommand c" -l verify -d 'Read back and verify every member before publishing the new archive'
 complete -c xc -n "__fish_xc_using_subcommand c" -l no-verify -d 'Don\'t verify, even when create.verify is set'

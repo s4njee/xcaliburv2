@@ -143,6 +143,8 @@ Options:
       --smallest                Compress as small as is practical, which can take long. See xc help presets
       --no-config               Ignore the configuration file. XC_* variables still apply
       --overwrite               Replace an existing archive after creation succeeds
+      --frame-size <SIZE>       Cut a .tar.zst into parts of SIZE that are compressed by themselves (default: 16M to 64M, by level)
+      --no-seekable             Write a .tar.zst as one stream, which reads a single file only by decoding all before it
       --dry-run                 Show what would go into the archive, without writing anything
       --verify                  Read back and verify every member before publishing the new archive
       --no-verify               Don't verify, even when create.verify is set
@@ -258,6 +260,13 @@ Options:
 
       --overwrite
           Replace an existing archive after creation succeeds
+
+      --frame-size <SIZE>
+          Cut a .tar.zst into parts of SIZE, from 64K to 1G, that are compressed by themselves (default: 16M to 64M, by level).
+          Smaller ones make it faster to read a single file, and the archive larger. --memory-limit can make them smaller than SIZE.
+
+      --no-seekable
+          Write a .tar.zst as one stream, which reads a single file only by decoding all before it
 
       --dry-run
           Show what would go into the archive, without writing anything

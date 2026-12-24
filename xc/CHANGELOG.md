@@ -75,6 +75,10 @@ New elsewhere:
   `xc compress` to `.zst` also uses all processors, and adds a seek table to large files.
 - **Faster archives of many small files.** xc looks up each owner's name once, not for every file, and
   makes fewer system calls. 46,715 files took 0.83 s instead of 1.39 s on Linux.
+- **Reading one file of a large archive.** `xc cat` of an archive that was opened before reads only
+  what it needs from the cached index: 0.01 s instead of 0.5 s with 1.8 million files. The first time,
+  a seekable `.tar.zst` is decoded on up to four threads. `xc create --frame-size` sets how finely it is
+  divided, and `--no-seekable` writes one stream. Indexes that older versions cached are made again.
 - **Estimates.** `xc create --dry-run` says about how large a compressed tar will be and how long it
   takes, from samples of the input. For programs there are `codec::calibrate` and
   `codec::looks_incompressible`.

@@ -696,6 +696,89 @@ fn the_cache_returns_the_same_index_until_the_archive_changes() {
 }
 
 #[test]
+fn the_cache_finds_single_files_without_the_rest_of_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut add = |name: &str, kind: tar::EntryType, contents: &[u8]| {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(contents.len() as u64);
+        header.set_mode(0o644);
+        header.set_entry_type(kind);
+        if kind == tar::EntryType::Link {
+            header.set_link_name("./dir/7").unwrap();
+        }
+        builder.append_data(&mut header, name, contents).unwrap();
+    };
+    let file = tar::EntryType::Regular;
+    add("dir/", tar::EntryType::Directory, b"");
+    for number in 0..500 {
+        let text = format!("contents {number}");
+        add(&format!("./dir/{number}"), file, text.as_bytes());
+    }
+    add("dir/7", file, b"a later one");
+    add("hard", tar::EntryType::Link, b"");
+    add("caf\u{e9}", file, b"accent");
+    let path = root.join("many.tar");
+    fs::write(&path, builder.into_inner().unwrap()).unwrap();
+    let cache = IndexCache::new(root.join("cache"));
+    let options = OpenOptions::new().cache(cache.clone());
+    let find = |names: &[&str]| {
+        let names: Vec<&[u8]> = names.iter().map(|name| name.as_bytes()).collect();
+        ArchiveIndex::open_cached_files(&path, &names, &options).unwrap()
+    };
+    assert!(find(&["dir/3"]).is_none());
+    let whole = ArchiveIndex::open_with(&path, &options).unwrap();
+    for number in (0..500).filter(|&number| number != 7) {
+        let name = format!("dir/{number}");
+        let found = find(&[&name]).unwrap();
+        assert!(found.is_cached() && found.len() == 1);
+        let entry = found.entries().next().unwrap();
+        let expected = whole.entry(EntryId(number + 1)).unwrap();
+        assert_eq!(
+            (&entry.name, entry.size, entry.modified),
+            (&expected.name, expected.size, expected.modified)
+        );
+        assert_eq!(
+            read_all(&found, &entry.name),
+            format!("contents {number}").as_bytes()
+        );
+    }
+    // The last one of a name counts, and several come in the order of the question.
+    let found = find(&["./dir/7", "caf\u{e9}", "dir/499"]).unwrap();
+    let read = |id| {
+        let mut text = String::new();
+        let mut reader = found.read(EntryId(id)).unwrap();
+        reader.read_to_string(&mut text).unwrap();
+        text
+    };
+    assert_eq!(
+        [read(0), read(1), read(2)],
+        ["a later one", "accent", "contents 499"]
+    );
+    // These need the whole index.
+    for names in [&["dir"][..], &["hard"], &["dir/1", "missing"]] {
+        assert!(find(names).is_none(), "{names:?}");
+    }
+
+    // A damaged cache gives an answer or none, but it never panics.
+    let saved = fs::read_dir(cache.dir()).unwrap().next().unwrap();
+    let saved = saved.unwrap().path();
+    let good = fs::read(&saved).unwrap();
+    for at in (0..good.len()).step_by(37) {
+        let mut bytes = good.clone();
+        bytes[at] ^= 0xff;
+        fs::write(&saved, &bytes).unwrap();
+        let _ = find(&["dir/250"]);
+        fs::write(&saved, &good[..at]).unwrap();
+        let _ = find(&["dir/250"]);
+    }
+    fs::write(&saved, &good).unwrap();
+    xc_core::times::set_file_mtime(&path, filetime::FileTime::from_unix_time(1, 0)).unwrap();
+    assert!(find(&["dir/3"]).is_none());
+}
+
+#[test]
 fn compressed_tar_scan_progress_counts_archive_bytes_not_decoded_offsets() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sample.tar.gz");

@@ -148,10 +148,21 @@ Reading the last member of that archive:
 | `xc cat`, first time (builds and caches the index) | 5.1 s |
 | `xc cat`, index cached | 0.22 s |
 
-Most of the cached 0.22 s is loading the 357 MB index cache of 1.8M entries.
-Decoding the member's 16 MiB frame is a small part of it. Building the
-index decodes every frame here, because a tree of small files has a header
-in every frame; the frames are decoded on one thread.
+Since then the cached index ends in a table of names, so `xc cat` reads only
+the records of the members it was asked for, and not the other 357 MB.
+Building the index decodes every frame here, because a tree of small files
+has a header in every frame; that now happens on up to four threads.
+Measured on 2026-12-23 on a busy 10-core Mac, with an archive of 1,800,000
+small files made for this (3.0 GB of tar, 75 MB compressed):
+
+| `xc cat` of the last member | Before | Now |
+|---|---:|---:|
+| first time | 4.0–5.0 s | 2.4–4.0 s |
+| index cached | 0.5–0.7 s | 0.01 s |
+
+`--frame-size` changes how much has to be decoded for a member, and
+`--no-seekable` writes one stream, which is a little smaller but has to be
+decoded from its start and is compressed on one thread.
 
 ## Compression on several threads
 
