@@ -195,6 +195,7 @@ exclude = [
 [workspace.dependencies]
 aes = { version = "0.8" }
 age = { version = "=0.13.0", default-features = false }
+age-core = { version = "=0.13.0" }
 anyhow = { version = "1.0.105" }
 ashpd = { version = "0.13", default-features = false }
 async-channel = { version = "2" }
@@ -308,7 +309,7 @@ sha3 = { version = "0.12" }
 shake = { version = "0.1" }
 shlex = { version = "2" }
 signal-hook = { version = "0.4.5", default-features = false }
-slh-dsa = { version = "0.2" }
+slh-dsa = { version = "=0.2.0" }
 socket2 = { version = "=0.6.5" }
 ssh2-config = { version = "0.9" }
 streetlight-client-core = { git = "https://github.com/s4njee/streetlight.git", rev = "92b4f3558f3efef875a379efe3b171695874780a" }
@@ -388,6 +389,7 @@ zbus = { version = "5.19.0", default-features = false }
 zeroize = { version = "1.9" }
 zip = { version = "9.9.0", default-features = false }
 zstd = { version = "0.13", default-features = false }
+zxcvbn = { version = "3.1.2", default-features = false }
 
 # xs-helper's experiment with Apple's batched UDP path (xs/rs/vendor/netwatch-0.20.2/src/udp.rs).
 [patch.crates-io]

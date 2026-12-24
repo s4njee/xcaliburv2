@@ -191,6 +191,22 @@ jobs:
         env:
           XC_REQUIRE_MINISIGN: '1'
         run: env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli --test manifest_signatures
+      - name: Check xc's encryption with Go age and rage
+        if: matrix.project == 'xc'
+        env:
+          XC_REQUIRE_AGE: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/age"
+          scripts/fetch.sh \
+            63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd "$RUNNER_TEMP/age.tar.gz" \
+            https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+          scripts/fetch.sh \
+            b1b17f1be957953f92540527cbf1deca282a58cba780221d5762483580d4a7af "$RUNNER_TEMP/rage.tar.gz" \
+            https://github.com/str4d/rage/releases/download/v0.13.0/rage-v0.13.0-x86_64-linux.tar.gz
+          for tool in age rage; do
+            tar -xzf "$RUNNER_TEMP/$tool.tar.gz" -C "$RUNNER_TEMP/age" --strip-components=1
+          done
+          PATH="$RUNNER_TEMP/age:$PATH" cargo test --locked -p xc-cli --test age
       - name: Check xc signing key unlock through Secret Service
         if: matrix.project == 'xc'
         env:

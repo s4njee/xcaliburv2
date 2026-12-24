@@ -42,6 +42,7 @@ pub mod error;
 mod interned;
 pub mod job;
 mod limits;
+mod locked;
 mod macos_metadata;
 #[doc(hidden)]
 pub mod manifest;
