@@ -30,6 +30,7 @@
 use crate::archive::{Format, Metadata, ReadAccess, WriteAccess};
 use crate::codec::Filter;
 use crate::error::{Context, Result};
+pub use crate::read_only::ReadOnly;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::fs;
@@ -129,10 +130,10 @@ impl Preset {
     /// All of them, the fastest first.
     pub const ALL: [Self; 3] = [Self::Fast, Self::Balanced, Self::Smallest];
 
-    /// The level for `format`. `None` for one that doesn't compress, or can't be created.
+    /// The level for `format`. `None` for one that has no levels, or can't be created.
     pub fn level(self, format: Format) -> Option<u32> {
         let [fast, balanced, smallest] = match format {
-            Format::Tar(Filter::None) | Format::ReadOnly => return None,
+            Format::Tar(Filter::None | Filter::Lz4) | Format::ReadOnly => return None,
             Format::Tar(Filter::Zstd) => [3, 9, 19],
             Format::Tar(Filter::Bzip3) => [8, 16, 32],
             Format::Rar => [1, 3, 5],
@@ -343,10 +344,10 @@ pub fn all() -> Vec<Support> {
 }
 
 impl Filter {
-    /// The levels the codec accepts; none for [`Filter::None`].
+    /// The levels the codec accepts; none for [`Filter::None`] and [`Filter::Lz4`].
     pub const fn levels(self) -> Option<Levels> {
         let (min, max, default, unit) = match self {
-            Self::None => return None,
+            Self::None | Self::Lz4 => return None,
             Self::Gzip => (0, 9, 6, LevelUnit::Effort),
             Self::Bzip2 => (1, 9, 6, LevelUnit::Effort),
             Self::Bzip3 => (
@@ -375,6 +376,7 @@ impl Filter {
             Self::Bzip3 => "bzip3",
             Self::Xz => "xz",
             Self::Zstd => "zstd",
+            Self::Lz4 => "lz4",
         }
     }
 }
@@ -405,6 +407,7 @@ impl Format {
             Self::Tar(Filter::Bzip3) => "tar.bz3",
             Self::Tar(Filter::Xz) => "tar.xz",
             Self::Tar(Filter::Zstd) => "tar.zst",
+            Self::Tar(Filter::Lz4) => "tar.lz4",
             Self::Zip => "ZIP",
             Self::SevenZip => "7z",
             Self::Rar => "RAR",
@@ -739,7 +742,25 @@ pub fn markdown_matrix() -> String {
             support.write_to.label(),
         ));
     }
+    out.push_str(
+        "\nThese are only read, through libarchive, and need a seekable file:\n\n\
+         | Format | File names | Needs |\n\
+         | --- | --- | --- |\n",
+    );
+    for format in read_only() {
+        let needs = match format.helper {
+            Some(program) => format!("The program `{program}`, unless libarchive has it built in"),
+            None => "—".into(),
+        };
+        let names = format.extensions.join("`, `");
+        out.push_str(&format!("| {} | `{names}` | {needs} |\n", format.name));
+    }
     out
+}
+
+/// The formats that xc reads but never writes. [`Format::ReadOnly`] stands for all of them.
+pub fn read_only() -> &'static [ReadOnly] {
+    crate::read_only::ALL
 }
 
 impl Solid {

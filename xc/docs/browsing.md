@@ -15,7 +15,7 @@ entries once and keeps it.
 `xc create` writes every `.tar.zst` with a seek table; see
 [Seekable tar.zst](#seekable-tarzst) below.
 
-A self-extracting ZIP (an executable with a ZIP appended) opens as a ZIP.
+A self-extracting ZIP or 7z file (an executable with the archive behind it) opens as a ZIP or 7z.
 Split ZIP archives (`.z01`, `.zip.001`) fail with `UnsupportedFormat`.
 
 ## Entries
@@ -125,8 +125,8 @@ the first 4 KiB, and at most one more 4 KiB block at one of two places:
 
 | `kind` | Formats |
 |---|---|
-| `archive` | tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, ZIP, self-extracting ZIP, 7z, RAR. xc opens these, and `format` says which. Also ar, Debian packages, cpio, Cabinet and RPM, which xc only names. |
-| `compressed` | gzip, bzip2, bzip3, xz and Zstandard files that hold one file. `filter` says which. |
+| `archive` | tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, tar.lz4, ZIP, self-extracting ZIP, 7z, RAR, and those that xc only reads, such as Debian packages, cpio and Cabinet. xc opens these, and `format` says which. |
+| `compressed` | gzip, bzip2, bzip3, xz, Zstandard and LZ4 files that hold one file. `filter` says which. |
 | `disk_image` | ISO 9660, UDF, VHD, VHDX, QCOW, VMDK, SquashFS, WIM, Apple disk images, and raw disk images with an MBR or GPT. |
 
 `mime` is the MIME type and `icon` a freedesktop icon name, for example

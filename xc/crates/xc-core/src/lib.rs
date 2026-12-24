@@ -58,6 +58,7 @@ mod native;
 pub mod progress;
 pub mod questions;
 #[doc(hidden)]
+mod read_only;
 pub mod reproducible;
 pub mod resources;
 pub mod restore;

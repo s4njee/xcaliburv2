@@ -18,6 +18,14 @@ These change what existing commands do.
 - **`xc doctor`** lists the optional parts of this xc, on or off and why, what it knows about the terminal, and
   where it keeps files. `--json` has no paths, for bug reports. `xc --version` now says that encryption is a
   preview; `xc -V` has only the version.
+- **LZ4.** xc creates and reads `.tar.lz4`, and `compress` and `decompress` take `.lz4`, without the `lz4`
+  program. It is fast in both directions and makes the largest files.
+- **ZIPs from other tools.** Extraction reads members compressed with Deflate64 or Zstandard also where the
+  system's libarchive can't, as on macOS.
+- **Formats that xc only reads.** `.tar.lzma` and `.tar.Z` open too. A single `.lzma`, `.Z` or `.lz` file is
+  refused as no archive; before, it could look like a damaged list of files. The complete list is in
+  [Formats](docs/formats.md#what-each-format-can-do).
+- **Self-extracting 7z files** open as 7z archives, as self-extracting ZIPs did already.
 - **Tested archives.** After `xc test` found a whole archive in order, `xc info` says when, until the file
   changes. The index cache now deletes what was not used for the longest time when it passes 512 MiB.
 - **One file of a tar.xz or tar.bz2.** `xc cat`, `view`, `browse` and extraction of a selection read a member

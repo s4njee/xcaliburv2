@@ -282,7 +282,7 @@ pub enum Method {
     Stored,
     /// Deflate.
     Deflate,
-    /// Deflate64, which xc reads through libarchive.
+    /// Deflate64.
     Deflate64,
     /// bzip2.
     Bzip2,
@@ -754,6 +754,7 @@ impl ArchiveIndex {
         source: &Arc<dyn Source>,
         progress: &Progress,
     ) -> Result<(Format, Store, Facts)> {
+        let source = &source::behind_program(source)?;
         let mut result = scan::build(source, progress);
         let mut attempt = if crate::archive_secret::current().is_some() {
             2u32
@@ -800,6 +801,10 @@ impl ArchiveIndex {
         facts: Facts,
     ) -> Self {
         let guessed = guess_encoding(&store);
+        let source = match format {
+            Format::SevenZip => source::behind_program(&source).unwrap_or(source),
+            _ => source,
+        };
         // Read again for a cached index; it is a few small reads.
         let frames = match format {
             Format::Tar(Filter::Zstd) => framed::SeekTable::read(&*source)
@@ -1033,6 +1038,7 @@ impl ArchiveIndex {
                 Filter::Bzip3 => "tar.bz3",
                 Filter::Xz => "tar.xz",
                 Filter::Zstd => "tar.zst",
+                Filter::Lz4 => "tar.lz4",
             }
             .into(),
             Format::Zip if self.facts.prefix > 0 => "ZIP (self-extracting)".into(),

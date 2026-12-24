@@ -215,7 +215,7 @@ fn level_label(levels: Option<Levels>) -> String {
         unit,
     }) = levels
     else {
-        return "none (uncompressed)".into();
+        return "none".into();
     };
     match unit {
         LevelUnit::Effort => format!("{min}–{max} (default {default})"),
@@ -317,19 +317,20 @@ fn formats(build: &Build) -> String {
     }
     out.push_str("\nList/extract accept tar from stdin (-). ZIP, 7z, and RAR need named files.\nInfo/cat need named files in all formats. Encrypted entries cannot be extracted.\n\nRaw streams (xc compress, decompress)\n");
     for filter in Filter::STREAMS {
-        let levels = filter.levels().expect("stream codecs take levels");
-        let unit = if levels.unit == LevelUnit::BlockMib {
-            " MiB blocks"
-        } else {
-            ""
-        };
+        let level = filter.levels().map_or("none".into(), |levels| {
+            let unit = if levels.unit == LevelUnit::BlockMib {
+                " MiB blocks"
+            } else {
+                ""
+            };
+            format!("{}{unit}", levels.default)
+        });
         let support = Format::Tar(filter).support_with(build);
         let _ = writeln!(
             out,
-            "  {:<9} {:<27} default level: {}{unit}",
+            "  {:<9} {:<27} default level: {level}",
             filter.name(),
             suffix_label(filter.suffixes()),
-            levels.default
         );
         let _ = writeln!(
             out,
@@ -409,7 +410,7 @@ const BENCH_NOTE: &str = "Recorded codec-only results on the same 12.67 GB csear
 
 fn levels() -> String {
     let mut out = format!(
-        "Compression levels\n\nArchives (xc create)\n{}\n\nRaw streams (xc compress)\n{}\n\nPlain tar does not compress. ZIP level 0 stores files without compression.\nFor bzip3, --level sets a block size in MiB, not compression effort.\n\nMeasured trade-offs\n{BENCH_NOTE}\n  Setting           Ratio    Encode\n",
+        "Compression levels\n\nArchives (xc create)\n{}\n\nRaw streams (xc compress)\n{}\n\nPlain tar does not compress, and LZ4 has one way to. ZIP level 0 stores files without compression.\nFor bzip3, --level sets a block size in MiB, not compression effort.\n\nMeasured trade-offs\n{BENCH_NOTE}\n  Setting           Ratio    Encode\n",
         archive_ranges(),
         stream_ranges(),
     );

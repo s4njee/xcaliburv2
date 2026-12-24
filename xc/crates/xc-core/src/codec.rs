@@ -11,6 +11,7 @@ pub(crate) mod blocks;
 #[cfg(feature = "experimental-bzip3")]
 mod bzip3;
 mod estimate;
+mod lz4;
 pub(crate) mod ordered;
 pub(crate) mod seekable;
 pub(crate) use estimate::estimate;
@@ -48,6 +49,8 @@ pub enum Filter {
     Xz,
     /// Zstandard (`.zst`, `.zstd`, `.tzst`).
     Zstd,
+    /// LZ4 (`.lz4`, `.tlz4`). It takes no level.
+    Lz4,
 }
 
 /// Marks an error reading the compressed input, so that [`Decoded`] can tell
@@ -106,6 +109,7 @@ pub(crate) enum Decoder<R: Read> {
     Bzip3(bzip3::Reader<R>),
     Xz(xz2::read::XzDecoder<R>),
     Zstd(zstd::stream::read::Decoder<'static, io::BufReader<R>>),
+    Lz4(lz4::Reader<io::BufReader<R>>),
 }
 
 impl<R: Read> Read for Decoder<R> {
@@ -118,13 +122,21 @@ impl<R: Read> Read for Decoder<R> {
             Self::Bzip3(reader) => reader.read(buf),
             Self::Xz(reader) => reader.read(buf),
             Self::Zstd(reader) => reader.read(buf),
+            Self::Lz4(reader) => reader.read(buf),
         }
     }
 }
 
 impl Filter {
     /// Compression codecs for raw streams, excluding uncompressed input.
-    pub const STREAMS: [Self; 5] = [Self::Gzip, Self::Bzip2, Self::Bzip3, Self::Xz, Self::Zstd];
+    pub const STREAMS: [Self; 6] = [
+        Self::Gzip,
+        Self::Bzip2,
+        Self::Bzip3,
+        Self::Xz,
+        Self::Zstd,
+        Self::Lz4,
+    ];
 
     /// The filter whose signature `prefix` starts with; [`Filter::None`]
     /// when none matches. Eight bytes are enough.
@@ -143,6 +155,8 @@ impl Filter {
                 && prefix[1..4] == [0x2a, 0x4d, 0x18])
         {
             Self::Zstd
+        } else if prefix.starts_with(&lz4::MAGIC) || prefix.starts_with(&lz4::LEGACY) {
+            Self::Lz4
         } else {
             Self::None
         }
@@ -169,6 +183,7 @@ impl Filter {
             Self::Bzip3 => &[".bz3", ".tbz3"],
             Self::Xz => &[".xz", ".txz"],
             Self::Zstd => &[".zst", ".zstd", ".tzst"],
+            Self::Lz4 => &[".lz4", ".tlz4"],
         }
     }
 
@@ -207,6 +222,7 @@ impl Filter {
                 decoder.window_log_max(27)?;
                 Decoder::Zstd(decoder)
             }
+            Self::Lz4 => Decoder::Lz4(lz4::Reader::new(io::BufReader::new(reader))),
         })
     }
 
@@ -382,6 +398,7 @@ impl Filter {
             Self::Gzip => {
                 Encoding::Blocks(blocks::Writer::gzip(output, level.unwrap_or(6)).at_most(threads))
             }
+            Self::Lz4 => Encoding::Blocks(blocks::Writer::lz4(output).at_most(threads)),
             // bzip2 takes level 0 as 1.
             Self::Bzip2 => Encoding::Blocks(
                 blocks::Writer::bzip2(output, level.unwrap_or(6).max(1)).at_most(threads),

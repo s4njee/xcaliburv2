@@ -3,7 +3,7 @@ use super::{
     MemberHashing, MemberOptions, Sealed, Timestamp,
 };
 use crate::archive::{Format, decode_tar, tar_error};
-use crate::browse::source::Cursor as SourceReader;
+use crate::browse::source::{Cursor as SourceReader, FileSource, seven_zip_start};
 use crate::codec::Filter;
 use crate::entry::{Entry, Kind as EntryKind};
 use crate::error::{Context, Result};
@@ -203,7 +203,7 @@ fn detect(prefix: &[u8]) -> Result<Option<Format>> {
     }
     let format = Format::detect(prefix);
     Ok(
-        (format != Format::Tar(Filter::None) || !crate::archive::is_zip_stub(prefix))
+        (format != Format::Tar(Filter::None) || !crate::archive::is_program(prefix))
             .then_some(format),
     )
 }
@@ -269,6 +269,9 @@ fn scan(
                 })? =>
                 {
                     Format::Zip
+                }
+                None if seven_zip_start(&*FileSource::open(file.try_clone()?)?)?.is_some() => {
+                    Format::SevenZip
                 }
                 None => Format::Tar(Filter::None),
             };
@@ -477,7 +480,7 @@ pub(super) fn visit_native_members(
         let mut ordinal = 0;
         let mut hashing = MemberHashing::new(crate::resources::manifest_hash_threads());
         crate::native::visit(
-            &crate::browse::source::FileSource::open(file)?,
+            &crate::browse::source::behind_program(&FileSource::open(file)?)?,
             container,
             true,
             false,

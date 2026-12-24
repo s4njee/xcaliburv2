@@ -166,7 +166,7 @@ decoded from its start and is compressed on one thread.
 
 ## Compression on several threads
 
-gzip, bzip2, xz and bzip3 cut the input into blocks, compress them on several threads, and join them
+gzip, bzip2, xz, bzip3 and LZ4 cut the input into blocks, compress them on several threads, and join them
 into one ordinary stream, which any tool reads. The output is the same for any number of threads.
 
 | Format | Block | What a block costs |
@@ -175,6 +175,7 @@ into one ordinary stream, which any tool reads. The output is the same for any n
 | bzip2 | bzip2's own, four to a thread | the last of the four can be partly empty |
 | xz | three dictionaries, as `xz -T` cuts them: 24 MiB at level 6 | the history at its start, and 142 to 1,058 MiB of memory for a thread at levels 6 to 9 |
 | bzip3 | bzip3's own; decoding also runs on several threads | nothing |
+| LZ4 | 4 MiB | the 64 KiB before it, where matches could have been |
 
 Each thread needs its memory, so xz and bzip3 use fewer threads at high levels to stay in the budget
 described above. At level 9 xz has one thread in 2 GiB; `--memory-limit 8G` gives it more. Where not

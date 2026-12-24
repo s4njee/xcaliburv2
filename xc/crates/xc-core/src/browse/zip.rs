@@ -618,6 +618,7 @@ pub(crate) fn decoder<'a>(
     let decoder: Box<dyn Read + Send + 'a> = match record.method {
         STORED => Box::new(raw),
         DEFLATE => Box::new(flate2::read::DeflateDecoder::new(raw)),
+        DEFLATE64 => Box::new(deflate64::Deflate64Decoder::new(raw)),
         BZIP2 => Box::new(bzip2::read::BzDecoder::new(raw)),
         ZSTD => Box::new(zstd::stream::read::Decoder::new(raw)?),
         XZ => {

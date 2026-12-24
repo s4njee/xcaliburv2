@@ -141,6 +141,67 @@ impl Source for Window {
     }
 }
 
+/// What a self-extracting 7z file has behind its program, or `source` itself.
+pub(crate) fn behind_program(source: &Arc<dyn Source>) -> io::Result<Arc<dyn Source>> {
+    Ok(match seven_zip_start(&**source)? {
+        Some(start) => Arc::new(Behind(Window {
+            inner: source.clone(),
+            start,
+            len: source.len() - start,
+        })),
+        None => source.clone(),
+    })
+}
+
+/// How far into a program a 7z archive may start. The largest one of 7-Zip has less than 1 MiB.
+const LARGEST_PROGRAM: u64 = 4 << 20;
+
+/// Where the 7z archive in a self-extracting file starts. None for any other file.
+pub(crate) fn seven_zip_start(source: &dyn Source) -> io::Result<Option<u64>> {
+    let mut start = [0; 4];
+    let read = read_at_most(source, &mut start, 0)?;
+    if !crate::archive::is_program(&start[..read]) {
+        return Ok(None);
+    }
+    // A self-extracting ZIP can have a 7z archive as a member.
+    if crate::archive::prefixed_zip_tail(source.len(), |at, buf| read_at_most(source, buf, at))? {
+        return Ok(None);
+    }
+    let mut program = vec![0; source.len().min(LARGEST_PROGRAM) as usize];
+    let read = read_at_most(source, &mut program, 0)?;
+    // The program has the six bytes of the signature too, but no header with a right checksum.
+    Ok(program[..read]
+        .windows(32)
+        .position(|header| {
+            header.starts_with(b"7z\xbc\xaf\x27\x1c\0")
+                && crc32fast::hash(&header[12..]).to_le_bytes() == header[8..12]
+        })
+        .map(|at| at as u64))
+}
+
+/// The end of a file, of which the start is something else.
+#[derive(Debug)]
+struct Behind(Window);
+
+impl Source for Behind {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        self.0.read_at(buf, offset)
+    }
+
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+
+    /// With the start, which is found again.
+    fn duplicate_file(&self) -> io::Result<Option<File>> {
+        self.0.inner.duplicate_file()
+    }
+
+    fn check(&self) -> Result<()> {
+        self.0.check()
+    }
+}
+
 /// A reader and seeker over `start..end` of a source. Positions count
 /// from `start`.
 #[derive(Debug, Clone)]

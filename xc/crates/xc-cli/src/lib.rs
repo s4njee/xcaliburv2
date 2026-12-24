@@ -938,6 +938,8 @@ enum Format {
     TarXz,
     #[value(name = "tar.zst", alias = "tzst")]
     TarZst,
+    #[value(name = "tar.lz4", alias = "tlz4")]
+    TarLz4,
     Zip,
     #[value(name = "7z")]
     SevenZip,
@@ -956,6 +958,7 @@ enum RawFormat {
     Xz,
     #[value(name = "zst", alias = "zstd")]
     Zstd,
+    Lz4,
 }
 
 impl From<RawFormat> for Filter {
@@ -966,6 +969,7 @@ impl From<RawFormat> for Filter {
             RawFormat::Bzip3 => Self::Bzip3,
             RawFormat::Xz => Self::Xz,
             RawFormat::Zstd => Self::Zstd,
+            RawFormat::Lz4 => Self::Lz4,
         }
     }
 }
@@ -979,6 +983,7 @@ impl From<Format> for ArchiveFormat {
             Format::TarBz3 => Self::Tar(Filter::Bzip3),
             Format::TarXz => Self::Tar(Filter::Xz),
             Format::TarZst => Self::Tar(Filter::Zstd),
+            Format::TarLz4 => Self::Tar(Filter::Lz4),
             Format::Zip => Self::Zip,
             Format::SevenZip => Self::SevenZip,
             Format::Rar => Self::Rar,

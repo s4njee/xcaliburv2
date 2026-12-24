@@ -387,11 +387,11 @@ _xc() {
                     return 0
                     ;;
                 --format)
-                    COMPREPLY=($(compgen -W "gz bz2 bz3 xz zst" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "gz bz2 bz3 xz zst lz4" -- "${cur}"))
                     return 0
                     ;;
                 -f)
-                    COMPREPLY=($(compgen -W "gz bz2 bz3 xz zst" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "gz bz2 bz3 xz zst lz4" -- "${cur}"))
                     return 0
                     ;;
                 --level)
@@ -467,11 +467,11 @@ _xc() {
             fi
             case "${prev}" in
                 --format)
-                    COMPREPLY=($(compgen -W "tar tar.gz tar.bz2 tar.bz3 tar.xz tar.zst zip 7z rar" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "tar tar.gz tar.bz2 tar.bz3 tar.xz tar.zst tar.lz4 zip 7z rar" -- "${cur}"))
                     return 0
                     ;;
                 -f)
-                    COMPREPLY=($(compgen -W "tar tar.gz tar.bz2 tar.bz3 tar.xz tar.zst zip 7z rar" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "tar tar.gz tar.bz2 tar.bz3 tar.xz tar.zst tar.lz4 zip 7z rar" -- "${cur}"))
                     return 0
                     ;;
                 --level)
@@ -561,11 +561,11 @@ _xc() {
             fi
             case "${prev}" in
                 --format)
-                    COMPREPLY=($(compgen -W "tar tar.gz tar.bz2 tar.bz3 tar.xz tar.zst zip 7z rar" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "tar tar.gz tar.bz2 tar.bz3 tar.xz tar.zst tar.lz4 zip 7z rar" -- "${cur}"))
                     return 0
                     ;;
                 -f)
-                    COMPREPLY=($(compgen -W "tar tar.gz tar.bz2 tar.bz3 tar.xz tar.zst zip 7z rar" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "tar tar.gz tar.bz2 tar.bz3 tar.xz tar.zst tar.lz4 zip 7z rar" -- "${cur}"))
                     return 0
                     ;;
                 --level)
@@ -1509,11 +1509,11 @@ _xc() {
                     return 0
                     ;;
                 --format)
-                    COMPREPLY=($(compgen -W "tar tar.gz tar.bz2 tar.bz3 tar.xz tar.zst zip 7z rar" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "tar tar.gz tar.bz2 tar.bz3 tar.xz tar.zst tar.lz4 zip 7z rar" -- "${cur}"))
                     return 0
                     ;;
                 -f)
-                    COMPREPLY=($(compgen -W "tar tar.gz tar.bz2 tar.bz3 tar.xz tar.zst zip 7z rar" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "tar tar.gz tar.bz2 tar.bz3 tar.xz tar.zst tar.lz4 zip 7z rar" -- "${cur}"))
                     return 0
                     ;;
                 --level)

@@ -76,7 +76,7 @@ pub fn calibrate(
 /// Whether compressing `data`, the start of a file, is likely a waste of time: it begins as a
 /// compressed format does, or its bytes look random.
 pub fn looks_incompressible(data: &[u8]) -> bool {
-    const STARTS: [&[u8]; 16] = [
+    const STARTS: [&[u8]; 17] = [
         b"\xff\xd8\xff",
         b"\x89PNG\r\n\x1a\n",
         b"GIF8",
@@ -84,6 +84,7 @@ pub fn looks_incompressible(data: &[u8]) -> bool {
         b"\x1f\x8b\x08",
         b"BZh",
         b"BZ3v1",
+        b"\x04\x22\x4d\x18",
         b"\xfd7zXZ\0",
         b"\x28\xb5\x2f\xfd",
         b"7z\xbc\xaf\x27\x1c",
@@ -125,6 +126,7 @@ fn window(filter: Filter, level: Option<u32>) -> usize {
     match filter {
         Filter::None | Filter::Gzip => 1 << 20,
         Filter::Bzip2 => shape(filter, level).0,
+        Filter::Lz4 => 4 << 20,
         Filter::Zstd if level.unwrap_or(3) <= 5 => 4 << 20,
         Filter::Zstd | Filter::Xz => 8 << 20,
         Filter::Bzip3 => shape(filter, level).0.min(8 << 20),

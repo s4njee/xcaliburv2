@@ -1039,6 +1039,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "deflate64"
+version = "0.1.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac6b926516df9c60bfa16e107b21086399f8285a44ca9711344b9e553c5146e2"
+
+[[package]]
 name = "der"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2080,6 +2086,12 @@ checksum = "ef9ac18847474e638e3702b76c65d4eb93428471a74778ef0f1be711717f89b5"
 dependencies = [
  "hashbrown",
 ]
+
+[[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 
 [[package]]
 name = "lzma-rust2"
@@ -4297,12 +4309,14 @@ dependencies = [
  "bzip2",
  "cap-std",
  "crc32fast",
+ "deflate64",
  "encoding_rs",
  "filetime",
  "flate2",
  "globset",
  "ignore",
  "libc",
+ "lz4_flex",
  "lzma-sys",
  "rayon",
  "ring",
@@ -4317,6 +4331,7 @@ dependencies = [
  "x-config",
  "xattr",
  "xc-sevenz-rust2",
+ "xxhash-rust",
  "xz2",
  "zeroize",
  "zip",
@@ -4371,6 +4386,12 @@ dependencies = [
  "xz2",
  "zstd",
 ]
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "xz2"

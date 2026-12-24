@@ -7,6 +7,7 @@ use crate::progress::Progress;
 use crate::{Error, ErrorKind};
 use filetime::FileTime;
 use libc::{c_char, c_int, c_long, c_uint, c_void, mode_t, time_t};
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr};
 #[cfg(feature = "rar-create")]
 use std::fs;
@@ -63,7 +64,13 @@ unsafe extern "C" {
     fn archive_read_close(a: *mut Archive) -> c_int;
     fn archive_read_add_passphrase(a: *mut Archive, value: *const c_char) -> c_int;
     fn archive_write_set_passphrase(a: *mut Archive, value: *const c_char) -> c_int;
-    fn archive_read_support_format_all(a: *mut Archive) -> c_int;
+    fn archive_read_support_format_ar(a: *mut Archive) -> c_int;
+    fn archive_read_support_format_cab(a: *mut Archive) -> c_int;
+    fn archive_read_support_format_cpio(a: *mut Archive) -> c_int;
+    fn archive_read_support_format_iso9660(a: *mut Archive) -> c_int;
+    fn archive_read_support_format_lha(a: *mut Archive) -> c_int;
+    fn archive_read_support_format_tar(a: *mut Archive) -> c_int;
+    fn archive_read_support_format_xar(a: *mut Archive) -> c_int;
     fn archive_read_support_filter_all(a: *mut Archive) -> c_int;
     fn archive_read_support_format_zip(a: *mut Archive) -> c_int;
     #[cfg(target_os = "macos")]
@@ -307,6 +314,17 @@ fn read_failure(a: NonNull<Archive>) -> io::Error {
     if let Some((kind, reason)) = password_error {
         return io::Error::other(Error::new(kind, reason));
     }
+    if let Some(method) = message.strip_prefix(UNKNOWN_METHOD) {
+        // " (98: ppmd-8)"
+        let method = method.trim_matches([' ', '(', ')']);
+        let method = method.split_once(": ").map_or(method, |(_, name)| name);
+        return io::Error::other(Error::new(
+            ErrorKind::UnsupportedMethod {
+                method: method.into(),
+            },
+            message,
+        ));
+    }
     // SAFETY: Reads the error number of a live handle.
     let errno = unsafe { archive_errno(a.as_ptr()) };
     let kind = if IO_ERRNOS.contains(&errno) {
@@ -340,6 +358,10 @@ unsafe fn path(ptr: *const c_char) -> Option<PathBuf> {
 /// The current entry's data, from a source reader.
 struct EntryData<'r, 'a> {
     reader: &'r mut SourceReader<'a>,
+    /// Where to look for a ZIP member that libarchive can't decode, until its first bytes are read.
+    other: Option<(&'r mut Others<'a>, &'r Path)>,
+    /// That member.
+    instead: Option<crate::browse::MemberReader>,
     uid: Option<u64>,
     #[cfg(target_os = "macos")]
     mac_metadata: Option<Vec<u8>>,
@@ -347,7 +369,70 @@ struct EntryData<'r, 'a> {
 
 impl Read for EntryData<'_, '_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.reader.read(buf)
+        if let Some(reader) = &mut self.instead {
+            return reader.read(buf);
+        }
+        let result = self.reader.read(buf);
+        let Some((others, path)) = self.other.take() else {
+            return result;
+        };
+        match result {
+            Err(error) if error.to_string().contains(UNKNOWN_METHOD) => {
+                let Some(reader) = others.open(path).map_err(io::Error::other)? else {
+                    return Err(error);
+                };
+                self.instead.insert(reader).read(buf)
+            }
+            result => result,
+        }
+    }
+}
+
+/// What libarchive says about a method that it was built without, or doesn't have at all, such as
+/// Deflate64.
+const UNKNOWN_METHOD: &str = "Unsupported ZIP compression method";
+
+/// The members of a ZIP by their names, for those that libarchive can't decode.
+struct Others<'a> {
+    source: &'a Arc<dyn Source>,
+    stored_names: bool,
+    index: Option<Index>,
+}
+
+/// An archive, and its files. One whose name another one has too can't be told from it.
+type Index = (
+    crate::browse::ArchiveIndex,
+    HashMap<PathBuf, Option<crate::browse::EntryId>>,
+);
+
+impl Others<'_> {
+    fn open(&mut self, path: &Path) -> Result<Option<crate::browse::MemberReader>> {
+        if self.index.is_none() {
+            let index = crate::browse::ArchiveIndex::open_source(
+                Path::new(""),
+                self.source.clone(),
+                None,
+                &crate::browse::OpenOptions::new(),
+            )?;
+            let mut files = HashMap::new();
+            for info in index.entries() {
+                let name = if self.stored_names {
+                    crate::job::selection::raw_path(&info.raw_name)
+                } else {
+                    index.path_on_disk(&info)
+                };
+                files
+                    .entry(name)
+                    .and_modify(|id| *id = None)
+                    .or_insert(Some(info.id));
+            }
+            self.index = Some((index, files));
+        }
+        let (index, files) = self.index.as_ref().expect("made above");
+        match files.get(path) {
+            Some(&Some(id)) => index.read(id).map(Some),
+            _ => Ok(None),
+        }
     }
 }
 
@@ -493,6 +578,8 @@ unsafe extern "C" fn seek_source(
 /// the client it reads through.
 struct SourceReader<'a> {
     reader: Reader,
+    /// Whether a wrong start means that this is no archive, and not that it is damaged.
+    unsure: bool,
     client: Box<Client<'a>>,
 }
 
@@ -506,7 +593,18 @@ impl SourceReader<'_> {
         if let Some(error) = self.client.error.take() {
             return Err(error.into());
         }
-        read_status(self.reader.0, code).map_err(Into::into)
+        let result = read_status(self.reader.0, code);
+        if self.unsure
+            && let Err(error) = &result
+            && error.to_string() == "Unrecognized archive format"
+        {
+            // Such as a single file that `lzma` or `compress` made.
+            return Err(Error::new(
+                ErrorKind::NotAnArchive,
+                "there is no archive in it, or none that xc can read",
+            ));
+        }
+        result.map_err(Into::into)
     }
 }
 
@@ -550,7 +648,18 @@ fn open_source(
             Format::Zip => status(a, archive_read_support_format_zip(a.as_ptr()))?,
             Format::SevenZip => status(a, archive_read_support_format_7zip(a.as_ptr()))?,
             Format::ReadOnly => {
-                status(a, archive_read_support_format_all(a.as_ptr()))?;
+                // Not mtree, which takes any text and most other files for a list in its format.
+                for support in [
+                    archive_read_support_format_ar,
+                    archive_read_support_format_cab,
+                    archive_read_support_format_cpio,
+                    archive_read_support_format_iso9660,
+                    archive_read_support_format_lha,
+                    archive_read_support_format_tar,
+                    archive_read_support_format_xar,
+                ] {
+                    status(a, support(a.as_ptr()))?;
+                }
                 status(a, archive_read_support_filter_all(a.as_ptr()))?;
             }
             Format::Rar => {
@@ -576,7 +685,11 @@ fn open_source(
         status(a, archive_read_set_skip_callback(a.as_ptr(), skip_source))?;
         status(a, archive_read_set_seek_callback(a.as_ptr(), seek_source))?;
     }
-    let mut opened = SourceReader { reader, client };
+    let mut opened = SourceReader {
+        reader,
+        unsure: format == Format::ReadOnly,
+        client,
+    };
     // SAFETY: A configured handle.
     let code = unsafe { archive_read_open1(a.as_ptr()) };
     opened.failure(code)?;
@@ -778,6 +891,11 @@ pub(crate) fn visit(
     let mac_metadata = false;
     let mut reader = open_source(&**source, format, false, mac_metadata)?;
     let a = reader.reader.0;
+    let mut others = Others {
+        source,
+        stored_names,
+        index: None,
+    };
     loop {
         crate::check_interrupt()?;
         let mut raw = ptr::null_mut();
@@ -874,6 +992,8 @@ pub(crate) fn visit(
         };
         let mut data = EntryData {
             reader: &mut reader,
+            other: (format == Format::Zip).then_some((&mut others, &entry.path)),
+            instead: None,
             uid,
             #[cfg(target_os = "macos")]
             mac_metadata,

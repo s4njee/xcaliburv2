@@ -16,7 +16,7 @@ Ships with **`xct`**, a Rust port of the GNU tar command line.
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](../LICENSE-MIT)
 <br>
 [![Formats](https://img.shields.io/badge/formats-tar%20%C2%B7%20zip%20%C2%B7%207z%20%C2%B7%20rar-2ea44f)](docs/formats.md)
-[![Codecs](https://img.shields.io/badge/codecs-gzip%20%C2%B7%20bzip2%20%C2%B7%20xz%20%C2%B7%20zstd-8A2BE2)](docs/formats.md)
+[![Codecs](https://img.shields.io/badge/codecs-gzip%20%C2%B7%20bzip2%20%C2%B7%20xz%20%C2%B7%20zstd%20%C2%B7%20lz4-8A2BE2)](docs/formats.md)
 [![Seekable zstd](https://img.shields.io/badge/tar.zst-seekable-DC143C)](docs/browsing.md)
 [![GNU tar oracle](https://img.shields.io/badge/tested%20against-GNU%20tar%201.35-e67e22)](docs/interoperability.md)
 [![Tests](https://img.shields.io/badge/tests-333%20passing-success)](#testing)
@@ -148,7 +148,7 @@ verifying and installing it, and the runtime libraries it needs.
 | `.tar.bz3`, raw `.bz3` | 🧪 experimental build | 🧪 experimental build | both |
 
 ZIP and 7z archives with a password open, and xc can write an encrypted ZIP or put a whole tar inside
-[age](docs/encryption.md). Encrypted RAR, split and self-extracting archives are not supported yet; see the
+[age](docs/encryption.md). Encrypted RAR and split archives are not supported yet; see the
 [roadmap](#roadmap).
 Formats differ in what metadata they can hold. The [format matrix](docs/formats.md) and
 [container notes](docs/container-backends.md) have the details.
@@ -167,7 +167,7 @@ xc create - --format tar.gz project/ > out   # stream to stdout
 xc create backup.tar.xz project/ --overwrite # replace an existing archive
 ```
 
-`--level` accepts 0–9 for gzip, xz, ZIP and 7z, 1–9 for bzip2, 0–22 for zstd and 0–5 for RAR.
+`--level` accepts 0–9 for gzip, xz, ZIP and 7z, 1–9 for bzip2, 0–22 for zstd and 0–5 for RAR. LZ4 has no levels.
 ZIP level 0 stores entries without compression.
 
 `--manifest` writes a BLAKE3 sidecar for each named archive or shard. Use
@@ -517,7 +517,7 @@ flowchart LR
     subgraph B["Backends"]
         direction TB
         T["tar records<br/>GNU · PAX · ustar · v7 · sparse"]
-        C["Filters<br/>gzip · bzip2 · xz<br/>seekable zstd"]
+        C["Filters<br/>gzip · bzip2 · xz · LZ4<br/>seekable zstd"]
         L["libarchive FFI<br/>ZIP · 7z · RAR read"]
         R["RARLAB rar<br/>RAR create, staged"]
     end
@@ -527,7 +527,7 @@ flowchart LR
 The two programs are thin. `xc` and `xct` parse a command line, turn it into a job request, and
 render what the engine reports. Everything that touches an archive is in `xc-core`.
 
-- **Containers and filters are separate.** Tar is a container; gzip, bzip2, xz and zstd are byte
+- **Containers and filters are separate.** Tar is a container; gzip, bzip2, xz, zstd and LZ4 are byte
   filters that wrap it, and `xc compress` uses them on their own. ZIP, 7z and RAR handle their own
   entry codecs. Each backend advertises what it can do (stream or seek, write staging, metadata,
   progress), so neither frontend assumes every format supports stdout or a known size.
@@ -595,7 +595,7 @@ faster.
 |---|---|---|
 | Language | **Rust** (2024 edition, MSRV 1.100) | both binaries and the shared engine |
 | Tar | [`tar`](https://crates.io/crates/tar) plus xc's own GNU, PAX, sparse and volume record code | reading and writing every tar dialect |
-| Compression | [`flate2`](https://crates.io/crates/flate2), [`bzip2`](https://crates.io/crates/bzip2), [`xz2`](https://crates.io/crates/xz2) (liblzma), [`zstd`](https://crates.io/crates/zstd) | gzip, bzip2, xz and Zstandard filters |
+| Compression | [`flate2`](https://crates.io/crates/flate2), [`bzip2`](https://crates.io/crates/bzip2), [`xz2`](https://crates.io/crates/xz2) (liblzma), [`zstd`](https://crates.io/crates/zstd), [`lz4_flex`](https://crates.io/crates/lz4_flex) | gzip, bzip2, xz, Zstandard and LZ4 filters |
 | Other containers | [**libarchive**](https://libarchive.org/) through a thin FFI adapter | ZIP/ZIP64, 7z, RAR4 and RAR5 |
 | RAR creation | RARLAB `rar`, run without a shell | optional RAR5 writer, verified with `rar t` |
 | Filesystem safety | [`cap-std`](https://crates.io/crates/cap-std), [`rustix`](https://crates.io/crates/rustix), `libc` | confined extraction, metadata, sparse writes |
@@ -608,12 +608,12 @@ faster.
 ## Testing
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
+cargo fmt -p xc-core -p xc-cli -p xct -- --check
+cargo clippy --locked --all-targets -p xc-core -p xc-cli -p xct -- -D warnings
 cargo test --locked -p xc-core -p xc-cli -p xct
 ```
 
-333 tests cover the CLI end to end, progress on real pseudo-terminals at 36 and 104 columns, and
+The tests cover the CLI end to end, progress on real pseudo-terminals at 36 and 104 columns, and
 differential runs against GNU tar 1.35 for `xct`. Every advertised format and action is exchanged
 in both directions with an independent tool: GNU tar and the reference compressors, Python's
 `zipfile` (including a 65,536-entry ZIP64), official 7-Zip, and RARLAB when installed. Fixtures
@@ -640,7 +640,7 @@ crates/xc-core/   the engine library: no terminal output, signals or exit
   questions.rs    questions a job asks its caller, and conflict policies
   worker.rs       jobs in an `xc worker` process, and its protocol
   error.rs        typed errors with stable kinds and codes
-  codec*          gzip, bzip2, xz, zstd and bzip3 filters
+  codec*          gzip, bzip2, xz, zstd, LZ4 and bzip3 filters
   native.rs       libarchive adapter for ZIP, 7z and RAR, and the RARLAB helper
   entry*          source walk, confined extraction, backups, restore policies
   tarball*        tar records: GNU, PAX, sparse, volumes, metadata

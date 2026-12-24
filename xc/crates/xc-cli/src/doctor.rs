@@ -132,7 +132,6 @@ fn features() -> Vec<Feature> {
         None,
     );
     for (name, about, library) in [
-        ("lz4", "reading tar.lz4 archives", Some("liblz4/")),
         ("lzop", "reading tar.lzo archives", Some("liblzo2/")),
         ("lrzip", "reading tar.lrz archives", None),
         ("grzip", "reading tar.grz archives", None),

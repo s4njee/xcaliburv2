@@ -119,17 +119,10 @@ pub fn available() -> bool {
     system::available()
 }
 
-/// Whether libarchive starts a program to decode `archive`: `lz4`, `lzop`, `lrzip` or `grzip`.
+/// Whether libarchive starts a program to decode `archive`: `lzop`, `lrzip` or `grzip`.
 /// What can't be looked at in advance may need one.
 pub fn needs_program(archive: &Path) -> bool {
     use std::io::Read;
-    const MAGIC: [&[u8]; 5] = [
-        b"\x04\x22\x4d\x18",
-        b"\x02\x21\x4c\x18",
-        b"\x89LZO\0\r\n\x1a\n",
-        b"LRZI",
-        b"GRZipII\0",
-    ];
     if !archive.is_file() {
         // A pipe can't be read twice.
         return archive == Path::new("-")
@@ -138,7 +131,7 @@ pub fn needs_program(archive: &Path) -> bool {
     let mut start = Vec::new();
     // What is wrong with it is reported when it is read.
     let _ = fs::File::open(archive).and_then(|file| file.take(16).read_to_end(&mut start));
-    MAGIC.iter().any(|magic| start.starts_with(magic))
+    crate::read_only::detect(&start).is_some_and(|format| format.helper.is_some())
 }
 
 /// What to do about an extraction to the same destination that was killed.

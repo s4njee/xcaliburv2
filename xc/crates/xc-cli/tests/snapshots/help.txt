@@ -141,7 +141,7 @@ Arguments:
   [PATHS]...  Files or directories to add to the archive
 
 Options:
-  -f, --format <FORMAT>         Choose a format instead of inferring it from the archive suffix [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, zip, 7z, rar]
+  -f, --format <FORMAT>         Choose a format instead of inferring it from the archive suffix [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, tar.lz4, zip, 7z, rar]
   -q, --quiet                   Hide progress and routine messages. Errors and warning summaries still print
       --level <LEVEL>           Override the format's default compression level. See xc help levels
   -v, --verbose...              Print processed entries to stderr. Repeat to explain decisions
@@ -230,6 +230,7 @@ Options:
           - tar.bz3: Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)
           - tar.xz
           - tar.zst
+          - tar.lz4
           - zip
           - 7z
           - rar
@@ -240,12 +241,13 @@ Options:
       --level <LEVEL>
           Override the format's default compression level. Omit --level for the default.
 
-          tar       none (uncompressed)
+          tar       none
           tar.gz    0–9 (default 6)
           tar.bz2   1–9 (default 6)
           tar.bz3   1–511 MiB blocks (default 16 MiB)
           tar.xz    0–9 (default 6)
           tar.zst   0–22 (default 3)
+          tar.lz4   none
           ZIP       0–9 (default 6)
           7z        0–9 (default 6)
           RAR       0–5 (default 3)
@@ -1025,7 +1027,7 @@ Arguments:
   <OUTPUT>  New archive to write and verify
 
 Options:
-  -f, --format <FORMAT>           Choose a format instead of inferring it from the output suffix [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, zip, 7z, rar]
+  -f, --format <FORMAT>           Choose a format instead of inferring it from the output suffix [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, tar.lz4, zip, 7z, rar]
   -q, --quiet                     Hide progress and routine messages. Errors and warning summaries still print
       --level <LEVEL>             Override the output codec's default level
   -v, --verbose...                Print processed entries to stderr. Repeat to explain decisions
@@ -1083,6 +1085,7 @@ Options:
           - tar.bz3: Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)
           - tar.xz
           - tar.zst
+          - tar.lz4
           - zip
           - 7z
           - rar
@@ -1209,7 +1212,7 @@ Arguments:
 Options:
   -o, --output <OUTPUT>        Name the new archive explicitly
   -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
-  -f, --format <FORMAT>        Choose another archive format or keep the original format [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, zip, 7z, rar]
+  -f, --format <FORMAT>        Choose another archive format or keep the original format [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, tar.lz4, zip, 7z, rar]
   -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
       --level <LEVEL>          Override the output codec's default level
       --strict                 Fail if the operation encounters any warnings
@@ -1254,6 +1257,7 @@ Options:
           - tar.bz3: Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)
           - tar.xz
           - tar.zst
+          - tar.lz4
           - zip
           - 7z
           - rar
@@ -2760,7 +2764,7 @@ Options:
       --warnings-file <FILE>   Write every warning to a new file
       --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
       --overwrite              Replace an existing output after processing succeeds
-  -f, --format <FORMAT>        Choose a codec instead of using the output suffix or the zstd default [possible values: gz, bz2, bz3, xz, zst]
+  -f, --format <FORMAT>        Choose a codec instead of using the output suffix or the zstd default [possible values: gz, bz2, bz3, xz, zst, lz4]
       --no-config              Ignore the configuration file. XC_* variables still apply
       --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
       --level <LEVEL>          Override the codec's default compression level. See xc help levels
@@ -2827,6 +2831,7 @@ Options:
           - bz3: Experimental bzip3 stream (requires the experimental-bzip3 feature)
           - xz
           - zst
+          - lz4
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
@@ -2844,6 +2849,7 @@ Options:
           bzip3     1–511 MiB blocks (default 16 MiB)
           xz        0–9 (default 6)
           zstd      0–22 (default 3)
+          lz4       none
 
           See xc help levels for measured trade-offs.
 

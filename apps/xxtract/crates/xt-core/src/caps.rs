@@ -110,6 +110,7 @@ pub fn archive_mime_types(format: Format) -> &'static [&'static str] {
         Format::Tar(Filter::Bzip3) => &["application/x-bzip3-compressed-tar"],
         Format::Tar(Filter::Xz) => &["application/x-xz-compressed-tar"],
         Format::Tar(Filter::Zstd) => &["application/x-zstd-compressed-tar"],
+        Format::Tar(Filter::Lz4) => &["application/x-lz4-compressed-tar"],
         // Many formats behind one variant (libarchive decides); xc lists no extensions either.
         Format::ReadOnly => &[],
     }
@@ -123,6 +124,7 @@ fn stream_mime_type(filter: Filter) -> Option<&'static str> {
         Filter::Bzip3 => "application/vnd.bzip3",
         Filter::Xz => "application/x-xz",
         Filter::Zstd => "application/zstd",
+        Filter::Lz4 => "application/x-lz4",
     })
 }
 

@@ -79,6 +79,7 @@ tar.bz2\t''
 tar.bz3\t'Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)'
 tar.xz\t''
 tar.zst\t''
+tar.lz4\t''
 zip\t''
 7z\t''
 rar\t''"
@@ -163,6 +164,7 @@ tar.bz2\t''
 tar.bz3\t'Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)'
 tar.xz\t''
 tar.zst\t''
+tar.lz4\t''
 zip\t''
 7z\t''
 rar\t''"
@@ -513,6 +515,7 @@ tar.bz2\t''
 tar.bz3\t'Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)'
 tar.xz\t''
 tar.zst\t''
+tar.lz4\t''
 zip\t''
 7z\t''
 rar\t''"
@@ -561,6 +564,7 @@ tar.bz2\t''
 tar.bz3\t'Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)'
 tar.xz\t''
 tar.zst\t''
+tar.lz4\t''
 zip\t''
 7z\t''
 rar\t''"
@@ -1107,7 +1111,8 @@ complete -c xc -n "__fish_xc_using_subcommand compress" -s f -l format -d 'Choos
 bz2\t''
 bz3\t'Experimental bzip3 stream (requires the experimental-bzip3 feature)'
 xz\t''
-zst\t''"
+zst\t''
+lz4\t''"
 complete -c xc -n "__fish_xc_using_subcommand compress" -l level -d 'Override the codec\'s default compression level. See xc help levels' -r
 complete -c xc -n "__fish_xc_using_subcommand compress" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand compress" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r

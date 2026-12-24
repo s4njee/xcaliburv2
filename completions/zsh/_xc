@@ -50,6 +50,7 @@ tar.bz2\:""
 tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
 tar.xz\:""
 tar.zst\:""
+tar.lz4\:""
 zip\:""
 7z\:""
 rar\:""))' \
@@ -59,6 +60,7 @@ tar.bz2\:""
 tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
 tar.xz\:""
 tar.zst\:""
+tar.lz4\:""
 zip\:""
 7z\:""
 rar\:""))' \
@@ -149,6 +151,7 @@ tar.bz2\:""
 tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
 tar.xz\:""
 tar.zst\:""
+tar.lz4\:""
 zip\:""
 7z\:""
 rar\:""))' \
@@ -158,6 +161,7 @@ tar.bz2\:""
 tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
 tar.xz\:""
 tar.zst\:""
+tar.lz4\:""
 zip\:""
 7z\:""
 rar\:""))' \
@@ -584,6 +588,7 @@ tar.bz2\:""
 tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
 tar.xz\:""
 tar.zst\:""
+tar.lz4\:""
 zip\:""
 7z\:""
 rar\:""))' \
@@ -593,6 +598,7 @@ tar.bz2\:""
 tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
 tar.xz\:""
 tar.zst\:""
+tar.lz4\:""
 zip\:""
 7z\:""
 rar\:""))' \
@@ -651,6 +657,7 @@ tar.bz2\:""
 tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
 tar.xz\:""
 tar.zst\:""
+tar.lz4\:""
 zip\:""
 7z\:""
 rar\:""))' \
@@ -660,6 +667,7 @@ tar.bz2\:""
 tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
 tar.xz\:""
 tar.zst\:""
+tar.lz4\:""
 zip\:""
 7z\:""
 rar\:""))' \
@@ -1280,12 +1288,14 @@ _arguments "${_arguments_options[@]}" : \
 bz2\:""
 bz3\:"Experimental bzip3 stream (requires the experimental-bzip3 feature)"
 xz\:""
-zst\:""))' \
+zst\:""
+lz4\:""))' \
 '--format=[Choose a codec instead of using the output suffix or the zstd default]:FORMAT:((gz\:""
 bz2\:""
 bz3\:"Experimental bzip3 stream (requires the experimental-bzip3 feature)"
 xz\:""
-zst\:""))' \
+zst\:""
+lz4\:""))' \
 '--level=[Override the codec'\''s default compression level. See xc help levels]:LEVEL:_default' \
 '-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
