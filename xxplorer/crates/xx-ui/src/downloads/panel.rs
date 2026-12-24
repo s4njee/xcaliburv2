@@ -764,9 +764,10 @@ impl DownloadPanel {
 /// button stays when the pointer is elsewhere. The last one takes it off the list.
 fn commands(state: &DownloadState) -> &'static [(&'static str, &'static str, bool)] {
     match state {
-        DownloadState::Waiting | DownloadState::Connecting | DownloadState::Downloading => {
-            &[("pause", "Pause", false), ("remove", "Cancel", false)]
-        }
+        DownloadState::Waiting
+        | DownloadState::Connecting
+        | DownloadState::Downloading
+        | DownloadState::Copying => &[("pause", "Pause", false), ("remove", "Cancel", false)],
         DownloadState::Paused => &[("resume", "Resume", true), ("remove", "Cancel", false)],
         DownloadState::NoSpace { .. } => {
             &[("resume", "Try Again", false), ("remove", "Cancel", false)]
@@ -825,7 +826,9 @@ fn bar(row: &DownloadRow, p: Palette) -> Option<impl IntoElement + use<>> {
         DownloadState::Paused if row.done > 0 => {
             vec![segment(1., part(row.done, row.total?), p.text_muted)]
         }
-        DownloadState::Waiting | DownloadState::Connecting if row.done > 0 => {
+        DownloadState::Waiting | DownloadState::Connecting | DownloadState::Copying
+            if row.done > 0 =>
+        {
             vec![segment(1., part(row.done, row.total?), p.text)]
         }
         _ => return None,
@@ -862,8 +865,6 @@ fn destination(folder: &Path, fallback: PathBuf) -> Destination {
     let name = name.to_string_lossy();
     let why = if !folder.is_dir() {
         "isn't a folder on this computer"
-    } else if xx_core::fs::on_network_mount(folder) {
-        "is on another computer"
     } else if access(folder, Access::WRITE_OK | Access::EXEC_OK).is_err() {
         "can't be written to"
     } else {

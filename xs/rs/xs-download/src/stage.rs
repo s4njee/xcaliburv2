@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use xxhash_rust::xxh3::Xxh3Default;
@@ -107,6 +107,78 @@ pub fn discard(dest: &Path) -> io::Result<()> {
     }
 }
 
+/// Renames `staged` to `dest` where no rename refuses to replace and there are no hard links, as on
+/// exFAT: the name is taken by an empty file first, which only this could have made.
+fn claim_name(staged: &Path, dest: &Path) -> io::Result<()> {
+    let claim = OpenOptions::new().write(true).create_new(true).open(dest)?.metadata()?;
+    let ours = |meta: &fs::Metadata| meta.len() == 0 && (meta.dev(), meta.ino()) == (claim.dev(), claim.ino());
+    let result = match fs::symlink_metadata(dest) {
+        Ok(now) if ours(&now) => fs::rename(staged, dest),
+        _ => Err(io::ErrorKind::AlreadyExists.into()),
+    };
+    if result.is_err() && fs::symlink_metadata(dest).is_ok_and(|now| ours(&now)) {
+        let _ = fs::remove_file(dest);
+    }
+    result
+}
+
+/// The filesystem has neither a rename that refuses to replace nor hard links. macOS has two codes
+/// for that; on Linux they are one.
+fn no_links(e: &io::Error) -> bool {
+    e.raw_os_error().is_some_and(|code| [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS, libc::EPERM].contains(&code))
+}
+
+/// Renames `staged` to `dest`, which must be free.
+pub(crate) fn name_file(staged: &Path, dest: &Path) -> io::Result<()> {
+    // Prefer an atomic no-replace rename, including on filesystems
+    // that don't support hard links. Preserve resume data on failure.
+    let mut temp = tempfile::TempPath::try_from_path(staged)?;
+    temp.disable_cleanup(true);
+    match temp.persist_noclobber(dest).map_err(|e| e.error) {
+        Err(e) if no_links(&e) => {
+            claim_name(staged, dest)?;
+        }
+        other => other?,
+    }
+    File::open(parent(dest))?.sync_all()
+}
+
+/// Whether the folder of `dest` can hold its partial file: a private folder that locks, and a
+/// file written in any order whose records are replaced as it grows. Some shares and phones
+/// can't. An error is one that a file there would meet too.
+pub fn can_stage(dest: &Path) -> io::Result<bool> {
+    let dir = stage_dir(dest)?;
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => {}
+        // One from an earlier run, which was possible then.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(true),
+        Err(e) => return Err(e),
+    }
+    let tried: io::Result<bool> = (|| {
+        let stage = Stage::open(dest)?;
+        stage.payload.write_all_at(b"b", 1)?;
+        stage.payload.write_all_at(b"a", 0)?;
+        let mut read = [0; 2];
+        stage.payload.read_exact_at(&mut read, 0)?;
+        stage.payload.sync_all()?;
+        stage.payload.set_len(0)?;
+        stage.lock.sync_all()?;
+        for record in [b"1", b"2"] {
+            atomic_record(&stage.dir, &stage.dir.join("identity"), record)?;
+        }
+        Ok(read == *b"ab")
+    })();
+    // The folder was made here, so what is in it is too.
+    for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let _ = fs::remove_file(entry.path());
+    }
+    let _ = fs::remove_dir(&dir);
+    match tried {
+        Err(e) if matches!(e.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded) => Err(e),
+        tried => Ok(tried.unwrap_or(false)),
+    }
+}
+
 impl Stage {
     pub fn open(dest: &Path) -> io::Result<Self> {
         let dir = stage_dir(dest)?;
@@ -204,20 +276,20 @@ impl Stage {
         self.payload.set_len(0)
     }
 
+    /// Where the partial file is.
+    pub fn path(&self) -> PathBuf {
+        self.dir.join("payload")
+    }
+
     pub fn publish(&self, dest: &Path, overwrite: bool) -> io::Result<()> {
         self.payload.sync_all()?;
         check_destination(dest, overwrite)?;
-        let from = self.dir.join("payload");
         if overwrite && dest.exists() {
-            fs::rename(&from, dest)?;
+            fs::rename(self.path(), dest)?;
+            File::open(parent(dest))?.sync_all()?;
         } else {
-            // Prefer an atomic no-replace rename, including on filesystems
-            // that don't support hard links. Preserve resume data on failure.
-            let mut staged = tempfile::TempPath::try_from_path(from)?;
-            staged.disable_cleanup(true);
-            staged.persist_noclobber(dest).map_err(|e| e.error)?;
+            name_file(&self.path(), dest)?;
         }
-        File::open(parent(dest))?.sync_all()?;
         self.clean();
         Ok(())
     }
@@ -287,6 +359,35 @@ pub(crate) fn resume_prefix(stage: &Stage, id: usize, first: u64, len: u64) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_claimed_without_replacing_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let (staged, dest) = (dir.path().join("staged"), dir.path().join("dest"));
+        fs::write(&staged, "whole").unwrap();
+        fs::write(&dest, "mine").unwrap();
+        assert_eq!(claim_name(&staged, &dest).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&dest).unwrap(), b"mine");
+        fs::remove_file(&dest).unwrap();
+        claim_name(&staged, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"whole");
+        // Nothing to give the name to: the name is free again.
+        fs::remove_file(&dest).unwrap();
+        claim_name(&staged, &dest).unwrap_err();
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn asking_whether_a_folder_can_stage_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(can_stage(&dir.path().join("file")).unwrap());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(can_stage(&dir.path().join("gone/file")).is_err());
+        // One that is there already is kept.
+        let stage = Stage::open(&dir.path().join("file")).unwrap();
+        assert!(can_stage(&dir.path().join("file")).unwrap());
+        assert!(stage.path().exists());
+    }
 
     #[test]
     fn the_prefix_hash_is_xxh3_128() {

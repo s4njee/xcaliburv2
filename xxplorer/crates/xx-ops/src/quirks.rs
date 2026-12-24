@@ -82,6 +82,11 @@ pub(crate) fn crashed() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::Interrupted, "injected crash")
 }
 
+/// Whether `result` is that error: a program that died tidies nothing up.
+pub(crate) fn is_crash<T>(result: &std::io::Result<T>) -> bool {
+    cfg!(test) && matches!(result, Err(e) if e.to_string() == crashed().to_string())
+}
+
 #[cfg(test)]
 mod imp {
     use std::cell::Cell;
