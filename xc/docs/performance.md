@@ -153,6 +153,26 @@ Decoding the member's 16 MiB frame is a small part of it. Building the
 index decodes every frame here, because a tree of small files has a header
 in every frame; the frames are decoded on one thread.
 
+## Extraction
+
+Measured on 2026-12-23 on a 10-core Mac (macOS, APFS on the internal SSD) that was doing other work
+too. Each time is the median of three runs into an empty folder, against the system's `tar -xf`
+(bsdtar). The files are crates' sources and, for the last row, random bytes.
+
+| Archive | Files | Before | xc | `--keep-partial` | bsdtar |
+|---|---|---|---|---|---|
+| 645 MB `.tar` | 46,715 | 12.2 s | 3.3 s | 5.2 s | 6.0 s |
+| the same as `.tar.zst` | 46,715 | | 3.4 s | 5.5 s | 5.7 s |
+| 2.2 GB `.tar` | 130,232 entries | | 10.2 s | 14.9 s | 16.7 s |
+| 2.4 GB `.tar` | 6 | | 0.8 s | 0.8 s | 1.8 s |
+
+"Before" is one run of the version that staged and renamed every file. Three things changed. The
+folder of the last file stays open, instead of opening every folder on the way to each file. An empty
+destination is filled by moving complete folders into place at the end. And up to four threads write
+files of at most 256 KiB, which costs more processor time in total; more threads were slower in a
+separate trial of creating files. `--keep-partial`, and a destination that is not empty, use one
+thread. Linux has not been measured yet.
+
 ## Measured tar settings
 
 `xc help levels` and `xc help presets` use results from the

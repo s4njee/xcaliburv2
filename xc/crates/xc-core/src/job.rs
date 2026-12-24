@@ -83,7 +83,7 @@ mod conflicts;
 mod create;
 mod integrity;
 mod limits;
-mod names;
+pub(crate) mod names;
 mod preflight;
 mod salvage;
 pub(crate) mod selection;
@@ -1595,10 +1595,11 @@ fn restore_entries(
     if selection.conflicts == OnConflict::Backup {
         extractor.keep_backups();
     }
-    if selection.publication != Some(ExtractPublication::PerFile) {
-        extractor.publish_at_once()?;
-    }
     extractor.mark_downloaded(mark);
+    if selection.publication != Some(ExtractPublication::PerFile) {
+        // A planned job reports each entry that fails, so it can't learn of one later.
+        extractor.publish_at_once(selection.undoable.then_some(destination))?;
+    }
     extractor.protect_archive(identity);
     let compare = frontend
         .as_ref()
@@ -1677,7 +1678,7 @@ fn restore_entries(
         let (entry, renamed) = match resolver.as_mut() {
             None => (entry, false),
             Some(resolver) => match resolver.place(
-                extractor.destination().0,
+                &mut extractor,
                 selection.strip,
                 entry,
                 &mut data,
@@ -1898,7 +1899,7 @@ impl<'a> Resolver<'a> {
     /// Decide where `entry` goes in `root`.
     fn place(
         &mut self,
-        root: &Destination,
+        extractor: &mut Extractor,
         strip: usize,
         entry: &entry::Entry,
         data: &mut conflicts::Replay<'_>,
@@ -1923,8 +1924,7 @@ impl<'a> Resolver<'a> {
         let incoming = conflicts::file_state(entry);
         loop {
             crate::check_interrupt()?;
-            let Some(existing) = Snapshot::from_metadata(root.symlink_metadata(&path), &path)?
-            else {
+            let Some(existing) = Snapshot::from_metadata(extractor.look(&path)?, &path)? else {
                 break;
             };
             if existing.state.kind == FileKind::Directory
@@ -1942,7 +1942,7 @@ impl<'a> Resolver<'a> {
                 incoming,
                 keep_both_name: if matches!(self.policy, OnConflict::KeepBoth | OnConflict::Ask) {
                     questions::keep_both_name(&path, self.keep_both_first, |candidate| {
-                        Snapshot::from_metadata(root.symlink_metadata(candidate), candidate)
+                        Snapshot::from_metadata(extractor.look(candidate)?, candidate)
                             .map(|snap| snap.is_some())
                     })?
                 } else {
@@ -1954,14 +1954,15 @@ impl<'a> Resolver<'a> {
                     .as_ref()
                     .is_some_and(|options| options.skip_identical)
             {
-                let identical = data.identical(root, &conflict)?;
-                if Snapshot::from_metadata(root.symlink_metadata(&path), &path)? != Some(existing) {
+                let identical = data.identical(extractor.destination().0, &conflict)?;
+                if Snapshot::from_metadata(extractor.look(&path)?, &path)? != Some(existing) {
                     continue;
                 }
                 if identical {
                     return Ok(Placement::Unchanged);
                 }
             }
+            let root = extractor.destination().0;
             let directory = path.parent().map(Path::to_owned).unwrap_or_default();
             let mut preview = || {
                 if matches!(entry.kind, Kind::File) {

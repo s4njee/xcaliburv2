@@ -3,6 +3,7 @@
 #[cfg(target_os = "linux")]
 use super::selinux;
 use super::transaction::Transaction;
+use super::writers::{self, Writers};
 use super::{Entry, EntryContent, Kind, backup, stripped};
 use crate::Error;
 use crate::ErrorKind;
@@ -20,7 +21,7 @@ use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use xattr::FileExt;
 
@@ -92,10 +93,12 @@ pub struct Extractor {
     transaction: Option<Transaction>,
     /// Everything goes to a private folder, which this moves into place at the end. Then `root` is
     /// that folder and `transaction` is not used.
+    /// Dropped before the folder that they write to is removed.
+    writers: Option<Writers>,
     staged: Option<Transaction>,
     /// The folder of the last entry. Opening every folder on the way to each file again took more
     /// time than writing small files.
-    folder: Option<(PathBuf, Rc<Dir>)>,
+    folder: Option<(PathBuf, Arc<Dir>)>,
     mark: Option<Mark>,
     /// The device and inode of the archive being read, which no entry may replace.
     archive: Option<(u64, u64)>,
@@ -555,6 +558,53 @@ pub struct Restore {
     pub(crate) bsd_flags: Option<u32>,
 }
 
+impl Restore {
+    /// Nothing but the mode and time in the entry itself.
+    fn is_plain(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.selinux.is_some() {
+            return false;
+        }
+        #[cfg(all(target_os = "macos", feature = "libarchive"))]
+        if self.macos_metadata.is_some() {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        if self.bsd_flags.is_some() {
+            return false;
+        }
+        self.owner.is_none() && self.xattrs.is_empty() && self.clear_xattrs.is_empty()
+    }
+}
+
+/// The contents of a small file.
+fn contents(entry: &Entry, data: &mut dyn EntryContent) -> Result<Vec<u8>> {
+    // One more, to see that it ends there.
+    let mut contents = vec![0; entry.size as usize + 1];
+    let mut filled = 0;
+    while filled < contents.len() {
+        match data.read(&mut contents[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => crate::check_interrupt()?,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if filled as u64 != entry.size {
+        return Err(wrong_size(entry));
+    }
+    contents.truncate(filled);
+    Ok(contents)
+}
+
+fn wrong_size(entry: &Entry) -> Error {
+    Error::corrupt(format!(
+        "incorrect uncompressed size for {}",
+        entry.path.display()
+    ))
+    .at_member(&entry.path)
+}
+
 impl Extractor {
     pub(crate) fn recover(root: &Path) -> Result<()> {
         Transaction::recover(root)
@@ -569,13 +619,14 @@ impl Extractor {
     }
 
     /// Before anything is extracted: if the destination is empty, build everything out of sight and
-    /// move it there when it is complete.
-    pub(crate) fn publish_at_once(&mut self) -> Result<()> {
+    /// move it there when it is complete. With the path of the destination, use several threads.
+    pub(crate) fn publish_at_once(&mut self, threads: Option<&Path>) -> Result<()> {
         if let Some(transaction) = &self.transaction
             && let Some(tree) = transaction.stage_tree()?
         {
             self.root = Destination::Confined(tree);
             self.staged = self.transaction.take();
+            self.writers = threads.and_then(Writers::new);
         }
         Ok(())
     }
@@ -596,6 +647,7 @@ impl Extractor {
 
     /// Undo everything, and tell whether that was possible.
     pub(crate) fn rollback(&mut self) -> Result<bool> {
+        self.writers = None;
         let Some(transaction) = self.transaction.take().or_else(|| self.staged.take()) else {
             return Ok(false);
         };
@@ -727,6 +779,7 @@ impl Extractor {
             links: Vec::new(),
             checked_links: Vec::new(),
             transaction: None,
+            writers: None,
             staged: None,
             folder: None,
             mark: None,
@@ -761,9 +814,20 @@ impl Extractor {
         )
     }
 
+    /// What is at `path` in the destination, when every entry before is there.
+    pub(crate) fn look(&mut self, path: &Path) -> Result<io::Result<Metadata>> {
+        if let Some(writers) = &mut self.writers {
+            writers.settle(path)?;
+        }
+        Ok(match self.folder(path) {
+            Some((dir, leaf)) => dir.symlink_metadata(leaf),
+            None => self.root.symlink_metadata(path),
+        })
+    }
+
     /// The open folder that holds `path`, and the last part of `path`. None if it can't be
     /// opened; the operation on the whole path then tells why.
-    fn folder<'a>(&mut self, path: &'a Path) -> Option<(Rc<Dir>, &'a Path)> {
+    fn folder<'a>(&mut self, path: &'a Path) -> Option<(Arc<Dir>, &'a Path)> {
         let Destination::Confined(root) = &self.root else {
             return None;
         };
@@ -774,7 +838,7 @@ impl Extractor {
         {
             return Some((dir.clone(), leaf));
         }
-        let dir = Rc::new(root.open_dir(parent).ok()?);
+        let dir = Arc::new(root.open_dir(parent).ok()?);
         self.folder = Some((parent.to_owned(), dir.clone()));
         Some((dir, leaf))
     }
@@ -895,6 +959,12 @@ impl Extractor {
         let Some(path) = self.member_path(&entry.path)? else {
             return Ok(ExtractOutcome::default());
         };
+        if let Some(writers) = &mut self.writers {
+            if matches!(entry.kind, Kind::Hardlink(_)) {
+                writers.wait()?;
+            }
+            writers.settle(&path)?;
+        }
         let empty = path.as_os_str().is_empty();
         if empty && self.policy.top_level.is_none() {
             if !matches!(entry.kind, Kind::Directory) {
@@ -1283,6 +1353,19 @@ impl Extractor {
             }
             Kind::File => {
                 self.forget_links(path);
+                if self.writers.is_some()
+                    && existing.is_none()
+                    && entry.size <= writers::LARGEST
+                    && restore.is_plain()
+                    && let Some((folder, leaf)) = self.folder(path)
+                {
+                    let mut job = writers::Job::new(folder, leaf, entry, contents(entry, data)?);
+                    job.digest = data.extraction_digest().cloned();
+                    let writers = self.writers.as_mut().expect("just seen");
+                    writers.write(path, job, self.mark.as_ref())?;
+                    self.record_published_file(path);
+                    return Ok(ExtractOutcome::default());
+                }
                 let (slot, file) = if let Some(transaction) = &mut self.transaction {
                     let (slot, file) = transaction.stage_file(entry.mode & 0o777)?;
                     (Some(slot), file)
@@ -1374,11 +1457,7 @@ impl Extractor {
         visible: &Path,
     ) -> Result<()> {
         if data.write_file_within(&mut file, entry.size)? != entry.size {
-            return Err(Error::corrupt(format!(
-                "incorrect uncompressed size for {}",
-                entry.path.display()
-            ))
-            .at_member(&entry.path));
+            return Err(wrong_size(entry));
         }
         self.metadata(file, entry, restore, visible)
     }
@@ -1633,7 +1712,7 @@ impl Extractor {
         }
         let parent = match self.folder(path) {
             Some((dir, _)) => dir,
-            None => Rc::new(self.root.open_dir(crate::parent_of(path))?),
+            None => Arc::new(self.root.open_dir(crate::parent_of(path))?),
         };
         let leaf = path
             .file_name()
@@ -1733,6 +1812,9 @@ impl Extractor {
     }
 
     fn finish_entries(&mut self) -> Result<()> {
+        if let Some(mut writers) = self.writers.take() {
+            writers.wait()?;
+        }
         self.finish_checked_links(true)?;
         let mut unresolved = HashSet::with_capacity(self.links.len());
         for link in &self.links {
@@ -1799,7 +1881,7 @@ fn transaction_io(error: Error) -> io::Error {
         .unwrap_or_else(io::Error::other)
 }
 
-fn open_file(dir: &Dir, path: &Path, in_place: bool, mode: u32) -> io::Result<File> {
+pub(super) fn open_file(dir: &Dir, path: &Path, in_place: bool, mode: u32) -> io::Result<File> {
     use cap_std::fs::OpenOptionsExt;
     let mut options = OpenOptions::new();
     options

@@ -211,6 +211,11 @@ member before publication and rolls back an unfinished member. Preflight
 reports the peak staged payload in either mode. Stage space and output space
 refer to the same bytes when a member is published by rename.
 
+When the destination is empty, everything is staged and only the top entries are moved, at the end.
+From then on a killed job is finished by the next one, not undone. What appeared in the destination
+in the meantime is kept: folders are merged, and an existing file is a `Conflict` that undoes the
+job, unless the policy is to replace. With `PerFile`, members always appear one by one.
+
 Plain `Extract` and `ExtractSelected` jobs are undone after a failure or a cancel in the same way,
 unless `keep_going` is set. Their staging folder is inside the destination, or beside the first
 folder that the job has to make. Several of them can work in one destination at a time: each undoes

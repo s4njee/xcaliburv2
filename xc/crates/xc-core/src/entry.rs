@@ -3,6 +3,7 @@ pub mod backup;
 mod extract;
 pub(crate) mod selinux;
 mod transaction;
+mod writers;
 #[doc(hidden)]
 pub use extract::check_symlink;
 pub use extract::{Destination, DestinationError, Existing};

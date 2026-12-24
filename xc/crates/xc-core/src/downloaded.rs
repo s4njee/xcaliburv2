@@ -11,6 +11,7 @@ use std::path::Path;
 pub(crate) const ATTRIBUTE: &str = "com.apple.quarantine";
 
 /// The mark of one downloaded file.
+#[derive(Clone)]
 pub(crate) struct Mark {
     #[cfg(target_os = "macos")]
     value: Vec<u8>,

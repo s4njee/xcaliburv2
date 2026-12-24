@@ -1,6 +1,7 @@
 //! Threads and memory the codecs may use.
 //!
-//! The seekable tar.zst writer and large BLAKE3 member hashes use threads. Without limits the writer
+//! The seekable tar.zst writer, large BLAKE3 member hashes and the extraction of small files (at
+//! most four threads) use threads. Without limits the writer
 //! takes one thread per processor that the process may run on (which
 //! already follows a cgroup CPU quota and the CPU affinity mask), and a
 //! memory budget of 2 GiB or half the memory limit, whichever is smaller.
@@ -151,6 +152,11 @@ fn memory_for(level: u32, frame_size: usize, threads: usize) -> u64 {
 /// [`set`] on this machine.
 pub fn zstd_plan(level: u32) -> Plan {
     plan(level, get(), detect())
+}
+
+/// Threads that a job may use now.
+pub(crate) fn threads() -> usize {
+    thread_budget(get(), detect())
 }
 
 fn thread_budget(limits: Resources, machine: &Machine) -> usize {
