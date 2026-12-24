@@ -8,6 +8,7 @@ use crate::archive::{self, Format, MemberSink};
 use crate::browse::{ArchiveIndex, EntryId, EntryKind, OpenOptions};
 use crate::codec::Filter;
 use crate::entry::{self, Entry, Kind, Source, WalkDecision, WalkSettings};
+use crate::messages::Catalogued;
 use crate::progress::{Phase, Progress};
 use crate::tarball::NewMember;
 use crate::{Error, Result};
@@ -44,16 +45,7 @@ pub enum Loss {
 impl Loss {
     /// English text for it.
     pub fn message(self) -> &'static str {
-        match self {
-            Self::Owner => "numeric Unix ownership was not stored in the output",
-            Self::OwnerNames => "user and group names were not copied",
-            Self::Symlinks => "symbolic link targets were stored as text files",
-            Self::Hardlinks => "hard-linked members were written as independent files",
-            Self::ExtendedAttributes => "extended attributes and ACLs were not copied",
-            Self::ExactTimes => "times were shortened to whole seconds",
-            Self::Comments => "archive and member comments were not copied",
-            Self::SpecialFiles => "special filesystem entries were skipped",
-        }
+        self.catalogued().english
     }
 }
 

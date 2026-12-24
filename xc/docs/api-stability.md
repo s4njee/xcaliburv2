@@ -19,6 +19,7 @@ supported:
 | `cancel` | `CancelToken`, `scope`, `check`, `Cancelled` |
 | `diagnostics` | `Warning` and `scope` |
 | `envelope::{Seal, Sealer, Unsealer, Recipient, Identity}` | Files inside age: write them, and read them from the start or at any offset |
+| `messages` | Message IDs and English texts, for translation |
 | `error` | `Error`, `ErrorKind`, `ErrorReport`, `Result` |
 | `archive::Format` | Formats, with `from_path`, `detect`, `support` and `check_create` |
 | `codec::Filter` | Compression filters, with `detect`, `from_suffix`, `levels`, `reader` and the checks |
@@ -64,8 +65,8 @@ store requests and results and read them back with a later engine.
 - The engine's readers ignore fields they do not know, but refuse a
   variant they do not know. Write your own readers the same way, and keep a
   fallback for an unknown event or error kind.
-- `ErrorKind::code()` strings are stable. A code is never reused for a
-  different meaning.
+- `ErrorKind::code()` strings and [message IDs](messages.md) are stable. One is
+  never reused for a different meaning.
 - The worker protocol has a version number ([worker](worker.md)), raised
   whenever a change would make an older client or worker misread a message.
   A client refuses a worker that speaks another version: the job fails with

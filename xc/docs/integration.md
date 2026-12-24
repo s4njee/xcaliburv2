@@ -98,7 +98,8 @@ The full table of questions and answers is in [jobs](jobs.md#questions).
 A failed job's `JobResult.error` is an `ErrorReport`: a `kind` to match on,
 an English `message` with its context, an optional English `suggestion`, and
 the `archive` and `member` it concerns. `kind.code()` is a stable string
-for logs and translation tables. The full list is in [errors](errors.md).
+for logs. The full list is in [errors](errors.md). [Messages](messages.md)
+lists the IDs for translating errors, warnings, questions and phases.
 
 | Kind | What the user sees |
 |---|---|

@@ -41,6 +41,7 @@
 //! ```
 
 use crate::diagnostics::Warning;
+use crate::messages::Catalogued;
 use crate::questions::Question;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -181,19 +182,7 @@ pub enum Phase {
 impl Phase {
     /// An English label, as the CLI shows it.
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Scanning => "Scanning",
-            Self::Compressing => "Compressing",
-            Self::FinishingCompression => "Finishing compression",
-            Self::FinalizingArchive => "Finalizing archive",
-            Self::StagingForRar => "Staging inputs for rar",
-            Self::CompressingWithRar => "Compressing with rar",
-            Self::VerifyingRar => "Verifying RAR archive",
-            Self::Reading => "Reading",
-            Self::Extracting => "Extracting",
-            Self::FinishingExtraction => "Finishing extraction",
-            Self::Decompressing => "Decompressing",
-        }
+        self.catalogued().english
     }
 
     /// Work in this phase happens in an external program, so live input

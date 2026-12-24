@@ -18,7 +18,7 @@
 //!
 //! The supported API is the modules [`job`], [`questions`],
 //! [`capabilities`], [`browse`], [`worker`], [`progress`], [`cancel`],
-//! [`diagnostics`] and [`error`], with [`archive::Format`], and [`codec::Filter`] and the
+//! [`diagnostics`], [`error`] and [`messages`], with [`archive::Format`], and [`codec::Filter`] and the
 //! estimates in [`codec`]. It follows
 //! semantic versioning, and `cargo semver-checks` checks it in CI. Items
 //! hidden from these docs exist for the `xc` and `xct` command lines and may
@@ -48,6 +48,7 @@ mod locked;
 mod macos_metadata;
 #[doc(hidden)]
 pub mod manifest;
+pub mod messages;
 #[doc(hidden)]
 pub mod mutation;
 #[cfg(feature = "libarchive")]
