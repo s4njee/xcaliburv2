@@ -153,6 +153,35 @@ Decoding the member's 16 MiB frame is a small part of it. Building the
 index decodes every frame here, because a tree of small files has a header
 in every frame; the frames are decoded on one thread.
 
+## Compression on several threads
+
+gzip, bzip2, xz and bzip3 cut the input into blocks, compress them on several threads, and join them
+into one ordinary stream, which any tool reads. The output is the same for any number of threads.
+
+| Format | Block | What a block costs |
+|---|---|---|
+| gzip | 256 KiB, with the 32 KiB before it as a dictionary, as pigz does | a few bytes |
+| bzip2 | bzip2's own, four to a thread | the last of the four can be partly empty |
+| xz | three dictionaries, as `xz -T` cuts them: 24 MiB at level 6 | the history at its start, and 142 to 1,058 MiB of memory for a thread at levels 6 to 9 |
+| bzip3 | bzip3's own; decoding also runs on several threads | nothing |
+
+Each thread needs its memory, so xz and bzip3 use fewer threads at high levels to stay in the budget
+described above. At level 9 xz has one thread in 2 GiB; `--memory-limit 8G` gives it more. Where not
+even one block fits, xz makes the blocks smaller, which changes the output.
+
+Measured on 2026-12-23 with `xc compress` on the first 256 MiB of a tar of crates' sources, on a
+10-core Mac (macOS, M1 Max) that was doing other work too. The stock tools have one
+thread, except `xz -T8`.
+
+| Format | 1 thread | 8 threads | Size | Stock tool |
+|---|---:|---:|---:|---|
+| gzip | 1.7 s | 0.22 s | 32,061,353 | `gzip`: 3.1 s, 31,968,774 |
+| bzip2 | 18.5 s | 2.6 s | 23,361,412 | `bzip2 -6`: 23,199,690 |
+| xz | 30.2 s | 6.0 s | 14,004,440 | `xz -T8`: 5.8 s, 14,004,528 |
+
+256 MiB are only 11 blocks for xz. On the whole 645 MB it used 6.5 processors. pigz was not at hand to
+compare with, and bzip3 is not measured.
+
 ## Extraction
 
 Measured on 2026-12-23 on a 10-core Mac (macOS, APFS on the internal SSD) that was doing other work

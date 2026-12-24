@@ -65,7 +65,7 @@ pub struct CreateEncoding {
     pub dictionary_bytes: Option<u32>,
     /// bzip3 block size, expressed in whole MiB.
     pub block_bytes: Option<u64>,
-    /// Maximum number of compression threads for seekable tar.zst.
+    /// Maximum number of compression threads for a compressed tar. Not with `dictionary_bytes`.
     pub threads: Option<usize>,
 }
 
@@ -281,7 +281,9 @@ impl CreateEncoding {
             level = Some(blocks as u32);
         }
         if let Some(threads) = self.threads {
-            if format != Format::Tar(Filter::Zstd) {
+            if !matches!(format, Format::Tar(filter) if filter != Filter::None)
+                || self.dictionary_bytes.is_some()
+            {
                 return Err(unsupported_setting(format, "compression threads"));
             }
             if threads == 0 {

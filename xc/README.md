@@ -551,9 +551,9 @@ pseudo-terminal:
 | Repetitive and random files, tar.zst | 256 MiB | 2509 → 2493 MiB/s | 11.0 MiB | 3.4 ms |
 | 4096 small files, tar.zst | 16 MiB | 15.4 → 15.4 MiB/s | 12.6 MiB | 3.2 ms |
 
-The live display costs at most about 1.6% of wall time. Seekable tar.zst compresses its frames in
-parallel; gzip, bzip2 and xz still run on one thread, and trees of many small files are bound by
-per-file overhead. Both are on the [roadmap](#roadmap).
+The live display costs at most about 1.6% of wall time. Every tar compression runs on all
+processors ([how much that gives](docs/performance.md#compression-on-several-threads)). Trees of many
+small files are bound by per-file overhead, which is on the [roadmap](#roadmap).
 
 ## Tech stack
 

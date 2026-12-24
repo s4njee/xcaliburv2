@@ -159,6 +159,26 @@ pub(crate) fn threads() -> usize {
     thread_budget(get(), detect())
 }
 
+fn memory_budget(limits: Resources, machine: &Machine) -> u64 {
+    limits
+        .memory_limit
+        .unwrap_or_else(|| default_budget(machine))
+}
+
+/// Whether `bytes` are within the memory budget.
+pub(crate) fn fits(bytes: u64) -> bool {
+    bytes <= memory_budget(get(), detect())
+}
+
+/// Threads for work that takes `each` bytes on every thread and `shared` bytes once: as many as the
+/// job may use and the memory budget holds, and at least one.
+pub(crate) fn threads_for(each: u64, shared: u64) -> usize {
+    let room = memory_budget(get(), detect()).saturating_sub(shared) / each.max(1);
+    threads()
+        .min(usize::try_from(room).unwrap_or(usize::MAX))
+        .max(1)
+}
+
 fn thread_budget(limits: Resources, machine: &Machine) -> usize {
     limits
         .threads
