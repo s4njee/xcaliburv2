@@ -207,7 +207,7 @@ source, with small stand-ins for ssh and FFmpeg.
 - **Reference:** [commands](docs/reference/commands.md) · [xdis2.toml](docs/reference/xdis2-toml.md) ·
   [hosts.toml](docs/reference/hosts-toml.md) · [recipes](docs/reference/recipes.md) ·
   [files and exit codes](docs/reference/files.md) · [events](docs/reference/events.md)
-- **Behind it:** [architecture](ARCHITECTURE.md) · [plan](plan.md) · [backlog](backlog.md) ·
+- **Behind it:** [architecture](ARCHITECTURE.md) · [words](docs/glossary.md) · [contributing](CONTRIBUTING.md) · [plan](plan.md) · [backlog](backlog.md) ·
   [documentation backlog](backlog-docs.md)
 
 ## Tech stack
@@ -225,28 +225,10 @@ source, with small stand-ins for ssh and FFmpeg.
 | Checksums | XXH3-128 | Every file that moves between machines |
 | Screen | [ratatui](https://ratatui.rs) | The monitor |
 
-## Project layout
+## Contributing
 
-```text
-xdis2/
-├── crates/       the nine crates below
-├── docs/         guides, reference and help
-├── scripts/      checks, a rehearsal on real machines, the subtitle reader's installer
-├── assets/       the monitor picture and the subtitle fonts
-└── plan.md       the design, the stories and what is left
-```
-
-| Crate | What it holds |
-|---|---|
-| `xdis-core` | Settings, recipes, names, the plan of an encode and its states. No files, no network |
-| `xdis-sched` | The scheduler: one function from the state of the fleet to a list of actions |
-| `xdis-wire` | The messages between coordinator, agents and clients |
-| `xdis-store` | The ledger in SQLite |
-| `xdis-pipeline` | Reading sources, the exact commands, and the checks on their results |
-| `xdis-agent` | Running tasks on one machine, detached, with progress and telemetry |
-| `xdis-fleet` | The coordinator: sessions, copies, leases, publishing |
-| `xdis-monitor` | The monitor's screen |
-| `xdis-cli` | The `xdis2` program |
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to build and test it, which needs neither a second computer nor a video, and
+where each thing is in the code.
 
 ## Status
 

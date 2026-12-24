@@ -139,7 +139,7 @@ tools/xdis2/
 - AC: the status is short and dated, and names what a visitor cannot do yet (see DOC3.1).
 - AC: a reader who should use HandBrake or Av1an instead learns it before the installation.
 
-**DOC2.3 A link from the suite.** P2 · S
+**DOC2.3 A link from the suite.** P2 · S · **done** 2026-12-24
 - The top README of the repository names xdis2 only in its folder tree.
 - AC: it has a line on xdis2 with links to the README and the map.
 
@@ -290,17 +290,17 @@ tools/xdis2/
 
 **P2 · M.**
 
-**DOC7.1 ARCHITECTURE.** P2 · M
+**DOC7.1 ARCHITECTURE.** P2 · M · **done** 2026-12-24
 - *After* DOC1.2.
 - AC: parts on pieces, on live settings and rules, on moving the coordinator and on copies of the ledger, each with what
   it costs.
 - AC: every claim that a test proves names the test, and measurements name their date and machines.
 
-**DOC7.2 A glossary.** P2 · S
+**DOC7.2 A glossary.** P2 · S · **done** 2026-12-24
 - plan.md has one, for its own use.
 - AC: one sentence for each term, with the page that explains it. Commands, monitor and pages use the same words.
 
-**DOC7.3 Contributing.** P2 · M
+**DOC7.3 Contributing.** P2 · M · **done** 2026-12-24
 - AC: building, `scripts/check.sh`, the tests and their stand-ins for ssh and FFmpeg, and what runs only on Linux.
 - AC: the nine crates by "where do I change …", and one change followed through all of them, such as a new setting.
 - AC: the rules that a change must keep (never half a file, never an old result, finished chunks stay valid), and how
@@ -320,6 +320,7 @@ tools/xdis2/
 - AC: a script makes them again from recorded or invented data, so that a changed screen needs one command. No real names.
 
 **DOC8.2 Diagrams.** P2 · S
+- The order of settings and the states of a chunk are in ARCHITECTURE (2026-12-24). What is on which machine is open.
 - AC: in Mermaid: a chunk from plan to checked, what is on which machine, and which setting wins (DOC4.2).
 
 **DOC8.3 A short recording.** P3 · S
@@ -342,7 +343,7 @@ tools/xdis2/
 - AC: a test fails when a key of the settings files, a recipe field, a kind of event or an exit code is missing from its
   reference page.
 
-**DOC9.4 In CI.** P1 · S
+**DOC9.4 In CI.** P1 · S · **done** 2026-12-24
 - AC: DOC9.1 to DOC9.3 run with xdis2's other tests, on Linux and macOS, without the network.
 
 ---

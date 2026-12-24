@@ -4,12 +4,12 @@ This is the plan for a greenfield xdis. It keeps what the current tool proved an
 is put together. The new tool has three jobs:
 
 1. **Queues.** Several named queues of encodes, added to with `xdis add`, kept by **xq**.
-2. **One fleet.** Every queue shares the same machines (freya, apollo, windows) through one
+2. **One fleet.** Every queue shares the same machines (main, workstation1, workstation2) through one
    scheduler, instead of each job bringing its own workers.
 3. **One monitor.** A full-screen live view of the queues, the encodes and the machines, as good
    as today's, with nothing hardcoded.
 
-The first workloads are AV1 encodes of The Vietnam War, The World at War and other TV shows.
+The first workloads are AV1 encodes of A Documentary, An Old Documentary and other TV shows.
 
 The plan is written so that an agent with no prior context can implement it. Read §1 to §4 before
 starting any epic. Every story has acceptance criteria (AC). A story is done only when they pass.
@@ -24,7 +24,7 @@ Working names: the folder is `xdis2/` and the development binary is `xdis2`, so 
 
 ### 1.1 What is running now
 
-- xq job 1, "The Vietnam War E02–E10", runs `xdis video run --snapshot …/video-E1lb8K.json`.
+- xq job 1, "A Documentary E02–E10", runs `xdis video run --snapshot …/video-E1lb8K.json`.
   E01 to E04 are published. E05 is encoding at about 85 fps across the fleet, three chunks per
   machine. E06 is being staged and indexed as lookahead.
 - The source is 1080i AVC with DTS-HD MA 5.1. The output is 1080p59.94 AV1 (QTGMC, SVT-AV1
@@ -33,9 +33,9 @@ Working names: the folder is `xdis2/` and the development binary is `xdis2`, so 
 
 | Name | What it is | Role today |
 |---|---|---|
-| `freya` | This box. Ryzen 9 7950X (16C/32T), 61 GB, CachyOS, ZFS `tank` at `/mnt/raid6` | Coordinator, holds the library, encodes |
-| `apollo` | Ryzen 9 7900X (12C/24T), 30 GB, Arch, NVMe scratch | Encodes, and shows the monitor on its screen |
-| `windows` | A Windows machine, reached as an Arch WSL2 guest over ssh (`windows`; `windows-native` is the host) | Encodes. WSL memory is limited and watched. Its owner's limit in `../xdis/plan-windows.md` was half the CPU |
+| `main` | This box. Ryzen 9 7950X (16C/32T), 61 GB, CachyOS, ZFS `tank` at `/media/library` | Coordinator, holds the library, encodes |
+| `workstation1` | Ryzen 9 7900X (12C/24T), 30 GB, Arch, NVMe scratch | Encodes, and shows the monitor on its screen |
+| `workstation2` | A Windows machine, reached as an Arch WSL2 guest over ssh (`workstation2`; `workstation2-windows` is the host) | Encodes. WSL memory is limited and watched. Its owner's limit in `../xdis/plan-windows.md` was half the CPU |
 
 ### 1.2 How legacy xdis is put together
 
@@ -46,7 +46,7 @@ Legacy xdis is three systems in one binary, plus a fourth outside it.
 | `xdis run`, `xd` (comics, per-file commands) | Rust, `xdis-*` crates | SQLite ledger `xdis.db` | `xdis worker --stdio`, NDJSON over ssh, xs-engine for bytes, leases, fingerprints |
 | `xdis av1`, `xdis ladder` (scenes, target quality, HDR, ladders) | Rust, `src/av1*` | Cache under `OUTPUT/.xdis/av1`, probes in the ledger | Plain `ssh host ffmpeg`, its own slots |
 | `xdis video`, `xdis queue` (recipes, QTGMC, OCR; **what is running**) | 620 lines of Rust around 1,300 lines of embedded Python (`runner.py`, `worker.py`) | JSON files under `OUTPUT/.xdis/video/` | `ssh host python3 worker.py`, rsync or xs |
-| The monitor and helpers | About 25 scripts in `~/.local/share/xdis-war/` and `~/.local/state/xcalibur/xdis/` | JSON files pushed to apollo over ssh | n/a |
+| The monitor and helpers | About 25 scripts in `~/.local/share/xdis-war/` and `~/.local/state/xcalibur/xdis/` | JSON files pushed to workstation1 over ssh | n/a |
 
 ### 1.3 What works and must be kept
 
@@ -83,13 +83,13 @@ These are proven on real encodes. The new tool carries each one over (§6, G6 an
    jobs running at once would each fill the same machines, and neither would know. Changing the
    fleet means re-queueing.
 4. **State is in six places:** `xq.db`, `xdis.db`, JSON under each output directory, caches under
-   `~/.cache/xdis-video` on each machine, monitor files on apollo, and one-off databases. Nothing
+   `~/.cache/xdis-video` on each machine, monitor files on workstation1, and one-off databases. Nothing
    can answer "what is everything doing?" from one place.
 5. **Progress is polled through ssh.** Every 1.5 s the runner starts an ssh command per machine
    that `tail`s FFmpeg's progress files. A second script reads that, adds mux progress by reading
-   file offsets in `/proc`, and pipes the result to apollo, where the monitor polls files twice a
+   file offsets in `/proc`, and pipes the result to workstation1, where the monitor polls files twice a
    second. Telemetry is a third set of ssh streams.
-6. **The monitor is hardcoded.** Host names, "KEN BURNS ENCODE FLEET", `S01E..` patterns and
+6. **The monitor is hardcoded.** Host names, "THE DIRECTOR ENCODE FLEET", `S01E..` patterns and
    "x/10 episodes" are in the script. It was edited by hand for each title (`monitor.before-*.py`).
 7. **Three encode paths** (`av1`, `video`, `run command`) with three worker protocols, three
    caches and three slot models. Scene detection, target quality and HDR exist only in the path
@@ -142,7 +142,7 @@ quality and ladders are added to this pipeline later (G11), not kept as a second
 titles of its own. It runs on any machine through ssh.
 
 **D9. Beside legacy, not on top of it.** The new code shares no state, no scratch and no binary
-name with legacy xdis until cutover. Legacy finishes The Vietnam War and keeps the comics job.
+name with legacy xdis until cutover. Legacy finishes A Documentary and keeps the comics job.
 
 **D10. The suite's contract.** Rust stable, the workspace's lints, `x-config` paths, `x-hosts`
 (`hosts.toml`), `x-term` exit codes and themes, `x-time`, `docs/reference/events.md` for
@@ -185,7 +185,7 @@ name with legacy xdis until cutover. Legacy finishes The Vietnam War and keeps t
 ## 4. Architecture
 
 ```text
- you                          coordinator (freya)                                  each host
+ you                          coordinator (main)                                  each host
 ┌──────────────┐   ┌─────────────────────────────────────────────────┐      ┌──────────────────────┐
 │ xdis add     │──▶│ xq daemon          queues = groups, order,      │      │ xdis agent --stdio   │
 │ xq, xq move… │──▶│                    priority, pause, retry, logs │      │  tasks: stage index  │
@@ -203,9 +203,9 @@ name with legacy xdis until cutover. Legacy finishes The Vietnam War and keeps t
 
 ### 4.1 The life of an episode
 
-1. `xdis add -q docs vietnam-war.toml` resolves the recipe. For each source file it probes the
+1. `xdis add -q docs documentary.toml` resolves the recipe. For each source file it probes the
    file, freezes a spec, writes a job row, and runs
-   `xq add -g docs -n vietnam-war.s01e05 --retry 8 --retry-on 75 --backoff --retry-interrupted -- xdis job run J17`.
+   `xq add -g docs -n documentary.s01e05 --retry 8 --retry-on 75 --backoff --retry-interrupted -- xdis job run J17`.
    It records the xq id beside the job.
 2. The daemon sees new jobs. For the next jobs in each queue (it reads the order from xq) it
    **prepares** ahead: stages the source on hosts, builds indexes, extracts and OCRs subtitles,
@@ -323,16 +323,16 @@ in progress. A returned file that needs another transfer attempt keeps its lease
 
 `<scratch>` comes from `hosts.toml` (`[host.xdis] scratch`). `source-key` is the source's size,
 mtime and the xxh3 of its first and last 16 MiB. A host that can read the library directly
-(`[host.xdis] library = "/mnt/raid6"`) skips staging and reads the source in place.
+(`[host.xdis] library = "/media/library"`) skips staging and reads the source in place.
 
 ### 4.7 Configuration
 
 ```toml
 # ~/.config/xcalibur/hosts.toml (the suite's file; xdis adds its table)
 [[host]]
-name = "apollo"
+name = "workstation1"
 transport = "xsh"
-ssh = "apollo"              # SSH destination for administration
+ssh = "workstation1"              # SSH destination for administration
 roles = ["xdis"]
 [host.xdis]
 scratch = "~/.cache"        # an NVMe directory
@@ -351,7 +351,7 @@ min_free_mib = 4500
 # yield = true              # tasks run at the lowest priority, so other programs go first
 # time_zone = "Europe/Berlin"   # for the schedule, when the machine does not name its own
 # runtime = "~/.local/share/xdis-runtime"   # override the runtime path on this host
-# keepalive = ["ssh", "windows-native", "wsl.exe", "-d", "archlinux", "…"]   for the WSL guest
+# keepalive = ["ssh", "workstation2-windows", "wsl.exe", "-d", "archlinux", "…"]   for the WSL guest
 # [[host.xdis.schedule]]    # other settings at some hours (G17.1); below the other keys
 # days = "mon-fri"
 # from = "09:00"
@@ -366,13 +366,13 @@ nothing. Only the name and scratch folder of its own machine wait for a restart.
 taken out of the file finishes its chunks first and keeps its files; `xdis2 fleet remove` also
 deletes what xdis2 made there.
 
-Install the agent and its runtime on the worker and pair the two machines. On `apollo`, add
+Install the agent and its runtime on the worker and pair the two machines. On `workstation1`, add
 the following to the worker's `xsh.toml`, then apply it with `xsh reload`.
 
 ```toml
 [services.xdis-agent]
 exec = ["xdis2", "agent", "--stdio"]
-args = [["--host", "apollo", "--scratch", "~/.cache"]]
+args = [["--host", "workstation1", "--scratch", "~/.cache"]]
 ```
 
 The argument list must match the host name and scratch path in `hosts.toml`. When the host
@@ -396,7 +396,7 @@ profile = "ken-burns"
 
 [queue.tv]
 weight = 1
-hosts = ["apollo", "windows"]
+hosts = ["workstation1", "workstation2"]
 profile = "tv-1080p"
 
 [profile.ken-burns]
@@ -416,20 +416,20 @@ and `[mux]`, which are refused with a pointer to `hosts.toml`.
 ### 4.8 Command line
 
 ```sh
-xdis add -q docs vietnam-war.toml world-at-war.toml     # titles from recipes
+xdis add -q docs documentary.toml old-documentary.toml     # titles from recipes
 xdis add -q tv --profile tv-1080p -o /media/encodes/Show "/media/tv/Show/Season 01"
-xdis plan world-at-war.toml          # what would be queued: one line per file, and why any is refused
+xdis plan old-documentary.toml          # what would be queued: one line per file, and why any is refused
 
 xdis queue                           # queues: policy, open, waiting, done, ETA
-xdis queue new tv --weight 1 --open 2 --hosts apollo,windows
+xdis queue new tv --weight 1 --open 2 --hosts workstation1,workstation2
 xdis queue set docs weight=3
 xdis queue show docs                 # its jobs, in order, grouped by title, with progress
 xdis queue pause|resume docs         # xq pause -g, said once
 xdis job show|log|retry|stop|rm JOB  # JOB: an xdis id, an xq id or name
 
 xdis fleet                           # hosts: running/target, free memory, fps, tools
-xdis fleet slots freya=5 apollo=4 windows=2
-xdis fleet drain|resume windows
+xdis fleet slots main=5 workstation1=4 workstation2=2
+xdis fleet drain|resume workstation2
 xdis doctor                          # reach, deploy, tools, versions, a test transfer and a test chunk
 
 xdis monitor [--on HOST]             # the live view
@@ -438,7 +438,7 @@ xdis daemon | xdis service install
 ```
 
 Everything also shows in xq, because the jobs are xq's: `xq`, `xq list -g docs`,
-`xq move 47 --before 45`, `xq first 52`, `xq pause -g tv`, `xq log vietnam-war.s01e05 -f`.
+`xq move 47 --before 45`, `xq first 52`, `xq pause -g tv`, `xq log documentary.s01e05 -f`.
 
 ---
 
@@ -469,7 +469,7 @@ Sizes: S (a day or two), M (about a week), L (more).
 - AC: `tools/xdis2/crates/*` exist as in §4.2 and build in the suite's workspace with its lints.
 - AC: `xdis2 --version`, `--help`, a man page and completions come from `x-docs`.
 - AC: `scripts/check.sh` runs fmt, clippy with `-D warnings`, and this project's tests only
-  (`-p` per crate, `CARGO_BUILD_JOBS=8`). `/tmp` on freya is RAM, shared with running encodes:
+  (`-p` per crate, `CARGO_BUILD_JOBS=8`). `/tmp` on main is RAM, shared with running encodes:
   fixtures stay small, and a full-workspace test run is never part of the check.
 
 **G0.2 Shared pieces out of legacy.** M.
@@ -622,7 +622,7 @@ Sizes: S (a day or two), M (about a week), L (more).
 - AC: the agent refuses to start a task when free memory is below the limit it was given, even
   if the daemon asked. The refusal is a transient failure that is not an attempt.
 - AC: `SetLimits` can pin the agent's tasks to a set of physical cores (for the Windows half-CPU
-  limit and for keeping freya responsive).
+  limit and for keeping main responsive).
 
 **G4.5 Detached tasks.** M.
 *As the owner, I want a daemon restart or a network drop to cost nothing.*
@@ -649,7 +649,7 @@ Sizes: S (a day or two), M (about a week), L (more).
 
 **G5.3 Where chunks collect and mux runs.** M.
 - AC: by default verified chunks are pulled to `coordinator_scratch`, and the mux runs there.
-- AC: `[fleet] mux_host = "apollo"` collects chunks on that host instead (its own chunks by
+- AC: `[fleet] mux_host = "workstation1"` collects chunks on that host instead (its own chunks by
   hardlink, others relayed through the coordinator), runs the mux there, and returns the result.
 - AC: the library's disks see one sequential write per episode: the published file.
 
@@ -668,11 +668,11 @@ Sizes: S (a day or two), M (about a week), L (more).
   the planned rate.
 - AC: a task's memory reservation comes from the spec: 3,500 MiB with QTGMC, 1,600 without. Its
   cost is 1.
-- Verified on freya on 2026-12-11. The coordinator encoded two six-second samples in two chunks
+- Verified on main on 2026-12-11. The coordinator encoded two six-second samples in two chunks
   each. The progressive sample produced 180 AV1 frames at 30000/1001. QTGMC produced 360
   10-bit AV1 frames at the planned 60000/1001 rate within Matroska timestamp rounding. Both
   outputs started at zero and decoded cleanly.
-- The fleet smoke test verified another 24 QTGMC chunks across freya, Apollo and Windows WSL.
+- The fleet smoke test verified another 24 QTGMC chunks across main, Workstation1 and Windows WSL.
   Both published samples decoded to 3,000 10-bit AV1 frames at 50 fps.
 
 **G6.3 Audio.** S.
@@ -699,7 +699,7 @@ Sizes: S (a day or two), M (about a week), L (more).
 - AC: a job whose output is already published is `published` at once and uses no host.
 
 **G6.7 Parity with legacy.** M.
-- AC: one Vietnam War episode encoded by the new pipeline has the same frame count, rate,
+- AC: one episode of the documentary encoded by the new pipeline has the same frame count, rate,
   tracks, chapters and encoder settings as legacy's published file for that episode. On a sampled
   minute, its VMAF against the source is within 0.5 of legacy's.
 
@@ -743,16 +743,16 @@ Sizes: S (a day or two), M (about a week), L (more).
 ```text
  XDIS  •  2 queues  •  3 hosts  •  9/9 slots  •  85.4 fps  •  today 3 episodes, 41.2 GiB → 9.8 GiB
  ─ QUEUES ───────────────────────────────────────────────────────────────────────────────────────
-  docs  ▶ w3   open 2   waiting 31   done 4    ETA Sat 14:10    The Vietnam War, The World at War
+  docs  ▶ w3   open 2   waiting 31   done 4    ETA Sat 14:10    A Documentary, An Old Documentary
   tv    ▶ w1   open 1   waiting 22   done 0    ETA Mon 02:30    Show Name S01
  ─ ENCODES ──────────────────────────────────────────────────────────────────────────────────────
-  docs  The Vietnam War  S01E05  ████████████░░░░░░░░░░░░  36.4%  113,591 / 312,096  85.4 fps  39m
+  docs  A Documentary  S01E05  ████████████░░░░░░░░░░░░  36.4%  113,591 / 312,096  85.4 fps  39m
         chunks ▮▮▮▮▮▮▮▮▮▮▮▮▮▮▯▯▯▯▯▯▯▯▯▯····························  14 verified  9 encoding
-        freya 3 at 31.0 fps  •  apollo 3 at 29.8  •  windows 3 at 24.6  •  audio done  •  subs OCR 2/2
-  docs  The Vietnam War  S01E06  preparing  •  indexed on freya, apollo  •  staging on windows 61%
-  docs  The Vietnam War  S01E04  muxing on freya  ██████████░░░░░░  63.0%  •  8.1 GiB written
+        main 3 at 31.0 fps  •  workstation1 3 at 29.8  •  workstation2 3 at 24.6  •  audio done  •  subs OCR 2/2
+  docs  A Documentary  S01E06  preparing  •  indexed on main, workstation1  •  staging on workstation2 61%
+  docs  A Documentary  S01E04  muxing on main  ██████████░░░░░░  63.0%  •  8.1 GiB written
  ─ FLEET ────────────────────────────────────────────────────────────────────────────────────────
- ╭─ freya  3/3 ───────────────╮ ╭─ apollo  3/3 ──────────────╮ ╭─ windows  3/3  (WSL) ───────╮
+ ╭─ main  3/3 ────────────────╮ ╭─ workstation1  3/3 ────────╮ ╭─ workstation2  3/3 (WSL) ──╮
  │ CPU  92%  ━━━━━━━━━━━━━━━╸ │ │ CPU  97%  ━━━━━━━━━━━━━━━━ │ │ CPU  88%  ━━━━━━━━━━━━━━╸  │
  │ history ▅▆▇▇█▇▇█▇▇▆▇█▇▇█   │ │ …                          │ │ …                          │
  │ Memory 37.1 / 61.0 GiB     │ │ free for xdis 10.3 GiB     │ │ free 10.1 GiB  low 6.2     │
@@ -760,7 +760,7 @@ Sizes: S (a day or two), M (about a week), L (more).
  │ CPU 71°C  NVMe 48°C        │ │ 00 ━━━━╸ 96%  01 ━━━━━ 99% │ │ …                          │
  ╰────────────────────────────╯ ╰────────────────────────────╯ ╰────────────────────────────╯
  ─ LOG ──────────────────────────────────────────────────────────────────────────────────────────
-  07:58 published The.Vietnam.War.2017.S01E04.Resolve…  (31.2 GiB → 7.4 GiB, 58m)
+  07:58 published A.Documentary.2017.S01E04.Resolve…  (31.2 GiB → 7.4 GiB, 58m)
  q quit  ←→ host  +/− slots  d drain  Tab pane  ↑↓ select  p pause  K stop  r retry  l log  ? help
 ```
 
@@ -783,7 +783,7 @@ Sizes: S (a day or two), M (about a week), L (more).
 - AC: every key is also a command (§4.8). The monitor holds no state of its own.
 
 **G8.4 On another machine.** S.
-- AC: `xdis monitor --on freya` from apollo runs `ssh freya xdis events --json` and draws
+- AC: `xdis monitor --on main` from workstation1 runs `ssh main xdis events --json` and draws
   locally. It reconnects with backoff and shows the age of its last event when the link is down.
 - AC: `xdis monitor --kiosk` hides the key bar and never exits on a lost link, for a screen that
   is left on.
@@ -860,10 +860,10 @@ Sizes: S (a day or two), M (about a week), L (more).
 
 | Phase | Stories | What you can do at the end |
 |---|---|---|
-| 1. One episode, one host | G0.1, G0.3, G1.1 to G1.3, G4.1, G4.2, G6.1 to G6.6, G10.2 | `xdis2 job run` encodes and publishes one episode on freya, with tests |
-| 2. The fleet | G0.2, G3.1 to G3.5, G4.3 to G4.6, G5.1, G5.2, G7.1, G9.1, G10.1 | One episode across freya, apollo and windows, surviving a daemon restart |
+| 1. One episode, one host | G0.1, G0.3, G1.1 to G1.3, G4.1, G4.2, G6.1 to G6.6, G10.2 | `xdis2 job run` encodes and publishes one episode on main, with tests |
+| 2. The fleet | G0.2, G3.1 to G3.5, G4.3 to G4.6, G5.1, G5.2, G7.1, G9.1, G10.1 | One episode across main, workstation1 and workstation2, surviving a daemon restart |
 | 3. Queues | G1.4, G1.5, G2.1 to G2.5, G7.2, G7.3, G10.3 | `xdis2 add -q docs …` and `-q tv …`: two queues sharing the fleet, ordered in xq |
-| 4. The monitor | G3.6, G8.1 to G8.5, G7.4 | The screen of G8.2 on apollo, with keys |
+| 4. The monitor | G3.6, G8.1 to G8.5, G7.4 | The screen of G8.2 on workstation1, with keys |
 | 5. Cutover | G6.7, G5.3, G9.2 to G9.4, G10.4 | `xdis` is the new tool. The scripts are retired |
 | 6. Later | G11.1 first, then by need | HDR titles, quality targets, DVD shows, comics |
 
@@ -889,24 +889,24 @@ The binary is `xdis2`, beside legacy `xdis` until the cutover. Its settings file
   On SIGINT, SIGTERM or SIGHUP it cancels the process groups and exits 20. On a failure it starts
   nothing new but lets running tasks finish. Either way a rerun goes on from the verified chunks.
 - **Tests.**
-  - Unit tests, including the encode argv pinned to legacy's and the Vietnam chunk plan.
+  - Unit tests, including the encode argv pinned to legacy's and the documentary's chunk plan.
   - Six end-to-end tests on fake tools (`xdis-cli/tests/fakes/fake.py`): publish, retry and
     keep, signal and resume, refuse to overwrite, changed source, and manifest.
-- **Smoke check on freya.** Real tools from `~/.local/share/xdis-war` ran a 6 s 480i clip
+- **Smoke check on main.** Real tools from `~/.local/share/xdis-war` ran a 6 s 480i clip
   with 5.1 audio and chapters through QTGMC, SVT-AV1, Opus and the mux. The result was 360
   10-bit AV1 frames, Opus 5.1 and two chapters, checked, published, and decoded cleanly.
 - The planner checks packet presentation timestamps against the nominal frame rate after
   sorting them into display order. It accepts container rounding and rejects mixed cadence
   before queueing. The real S01E02 remux still plans 305,468 output frames. A generated VFR
   clip is refused through the same `xdis2 plan` entry point.
-- The S01E02 parity rehearsal verified both real PGS OCR tracks through Tesseract on freya.
+- The S01E02 parity rehearsal verified both real PGS OCR tracks through Tesseract on main.
 
-The Vietnam War finishes on legacy xdis well before phase 3. Its role here is the reference:
-G6.7 compares against its published episodes. The World at War is the first title through the
+A Documentary finishes on legacy xdis well before phase 3. Its role here is the reference:
+G6.7 compares against its published episodes. An Old Documentary is the first title through the
 new queues, and TV shows are the test of a second queue.
 
 Until phase 3, legacy can already queue more titles behind the running job:
-`xdis queue add world-at-war.toml --after 1`.
+`xdis queue add old-documentary.toml --after 1`.
 
 ### Phase 2 status (2026-12-11): in progress
 
@@ -939,11 +939,11 @@ Until phase 3, legacy can already queue more titles behind the running job:
   Other platforms can set `[host.xdis] agent` to a native installation.
 - `xdis2 doctor` checks agent build, runtime, FFmpeg, scratch and data transfers. It encodes a
   two-second interlaced sample on each host and checks the pulled AV1 result on the coordinator.
-- The pinned runtime had fingerprint `2c13fefe8538cb6c` on freya, Apollo and Windows WSL.
+- The pinned runtime had fingerprint `2c13fefe8538cb6c` on main, Workstation1 and Windows WSL.
   The doctor checks passed on all three. A synthetic 60-second interlaced episode exercised a
   real three-host restart. The coordinator was killed with one encode running per host and
   adopted all three leases at their original epochs. It verified 12 chunks with no retries
-  (three on freya, five on Apollo and four on WSL), then published 3,000 10-bit AV1 frames at
+  (three on main, five on Workstation1 and four on WSL), then published 3,000 10-bit AV1 frames at
   50 fps. The published file decoded cleanly.
 - The fleet test uses two SSH stand-ins and fake media tools. It kills and restarts the coordinator
   during an encode, adopts the remote leases, verifies three chunks totaling 750 frames, and
@@ -953,7 +953,7 @@ Until phase 3, legacy can already queue more titles behind the running job:
   removes files. Pending evictions survive coordinator restart. Sources referenced by queued,
   running, stopped or failed jobs are retained. Eviction clears only the index for sources
   read in place.
-- Two synthetic interlaced inputs shared one verified upload batch on Apollo and another on
+- Two synthetic interlaced inputs shared one verified upload batch on Workstation1 and another on
   Windows WSL. Both outputs decoded cleanly as 300-frame, 50 fps, 10-bit AV1. The fleet test
   also verified batches of returned chunks. A restart with a raised scratch floor reclaimed
   four staged copies on the real hosts while preserving both sources and outputs in the
@@ -1020,9 +1020,9 @@ Until phase 3, legacy can already queue more titles behind the running job:
   an SSH stand-in changed a slot target remotely, survived coordinator shutdown in kiosk
   mode, and applied a drain command after reconnect. The monitor parent used 0.10% of
   one core over a ten-second idle sample in that rehearsal.
-- A live kiosk display on Apollo showed both smoke-test queues, active encodes and all three
-  hosts over a private SSH-forwarded coordinator socket. Apollo's default environment still
-  lacks a `hosts.toml` and cannot resolve `freya` for a direct `--on freya` connection.
+- A live kiosk display on Workstation1 showed both smoke-test queues, active encodes and all three
+  hosts over a private SSH-forwarded coordinator socket. Workstation1's default environment still
+  lacks a `hosts.toml` and cannot resolve `main` for a direct `--on main` connection.
 
 ### The monitor after its first live run (2026-12-13)
 
@@ -1048,15 +1048,15 @@ Until phase 3, legacy can already queue more titles behind the running job:
 
 ### Phase 5 status (2026-12-11): remote mux and fleet rehearsal
 
-- `[fleet] mux_host = "apollo"` selects the collector and mux worker for new jobs. The ledger
+- `[fleet] mux_host = "workstation1"` selects the collector and mux worker for new jobs. The ledger
   retains each job's placement across coordinator restarts. The collector prepares Opus audio,
   hardlinks its own outputs and verifies relayed artifacts before acknowledging them. The
   completed mux returns to the coordinator for receipt-backed publication. The restart test
   checks that verified chunk leases survive and the published job releases scratch on both hosts.
-- `scripts/smoke.sh --mux-host apollo --bootstrap-agents` rehearses two isolated xq queues on
-  the real fleet. The run verified 24 chunks across freya (14), Apollo (7) and Windows WSL (3).
-  Apollo collected all 24, hardlinking seven and receiving 17 through the coordinator. It also
-  prepared and hardlinked both Opus tracks. Both muxes ran on Apollo and published on freya.
+- `scripts/smoke.sh --mux-host workstation1 --bootstrap-agents` rehearses two isolated xq queues on
+  the real fleet. The run verified 24 chunks across main (14), Workstation1 (7) and Windows WSL (3).
+  Workstation1 collected all 24, hardlinking seven and receiving 17 through the coordinator. It also
+  prepared and hardlinked both Opus tracks. Both muxes ran on Workstation1 and published on main.
   Each output decoded to 3,000 10-bit AV1 frames at 50 fps and one Opus track. The smoke runner
   accepts `--hosts` and `--config` for a pinned fleet setup and stages the matching agent and
   xs helper in private scratch when bootstrapping.
@@ -1081,7 +1081,7 @@ Until phase 3, legacy can already queue more titles behind the running job:
   output names, media settings and FFmpeg build for the import. `xdis2 add` probes the
   existing file and records its size and checksum with the original publication timestamp.
   The mixed-title test imports one episode and queues only the other. An isolated `xdis2 add`
-  imported The Vietnam War S01E02 from its real receipt and recorded no xq job.
+  imported A Documentary S01E02 from its real receipt and recorded no xq job.
 - A private `bin` directory staged the new binary as `xdis` and the legacy binary as
   `xdis-legacy`. Running `xdis-legacy run comics-avif` converted a test CBZ to an archive with
   an AVIF page. The `dekai.sh` check still needs the deployed script.
@@ -1097,20 +1097,20 @@ Until phase 3, legacy can already queue more titles behind the running job:
   move over. [docs/migrate-python-runner.md](docs/migrate-python-runner.md) has the steps.
   - `video.pixel_format`, `video.svt_av1_params` and `video.settings_tag`, `track_names = "clean"`
     and `subtitles.prefer_text`. They are left out of specs that don't use them, so older
-    identities hold. The House encode's argv is pinned to its runner's.
+    identities hold. The drama's encode's argv is pinned to its runner's.
   - One host indexes a source. The others wait, copy the index, and check its frames and rate
     against the plan. A failed copy or a wrong index is rebuilt on that host.
   - A source with missing presentation timestamps is accepted when every decode timestamp is on
-    the frame grid. `frames.vpy` then gets the rate. House seasons 6 and 7 need this: BestSource
+    the frame grid. `frames.vpy` then gets the rate. Seasons 6 and 7 need this: BestSource
     reads S07E01 as 21.445 fps. AVC with a packet per field is counted by decoding.
   - `xdis2 migrate JOB.json` writes a recipe of the unpublished episodes from the receipts.
-  - Checked with real files: a three-host run with the mux on Apollo, where one index served all
+  - Checked with real files: a three-host run with the mux on Workstation1, where one index served all
     three hosts; S07E01 planned, indexed and partly encoded; a 150 s clip of S08E01 published.
     Plans for six published episodes agree with the files in frames, rate, format and track names.
-    The House title itself has not been moved.
+    The drama itself has not been moved.
   - `ocr.py` reads each line with a neural recogniser (PP-OCRv5, `scripts/install-ocr.sh`) and
     checks it against Tesseract (2026-12-14). pgsrip put many subtitles in one picture and got
-    about one in eight English ones wrong in House, mostly `|` for `I`. The mode is still called
+    about one in eight English ones wrong in one drama, mostly `|` for `I`. The mode is still called
     `tesseract`, so identities hold. Without the models, Tesseract reads alone.
   - Every task writes the scripts built into its `xdis2` to the scratch folder, so a script can only
     change with the binary. `scripts/repair-subtitles.py` reads published episodes again and
@@ -1118,7 +1118,7 @@ Until phase 3, legacy can already queue more titles behind the running job:
   - `scripts/style-subtitles.py` turns published text tracks into ASS that looks like Crunchyroll's
     (Roboto Medium, 4.5 px outline at 1080p), with the fonts in the file (2026-12-14). xdis2 itself
     still writes SRT; a `subtitles` setting for the style is not built.
-  - Apollo's `xs-rs` (git 53a2668ff8db) refuses this build's transfers, so `agent` and `xs` must
+  - Workstation1's `xs-rs` (git 53a2668ff8db) refuses this build's transfers, so `agent` and `xs` must
     both name the new `xdis2` there.
 
 ---
@@ -1158,7 +1158,7 @@ Until phase 3, legacy can already queue more titles behind the running job:
   (`a_real_hdr10_clip_keeps_its_tags_and_metadata`, run with `XDIS2_TEST_RUNTIME` set to a
   runtime bundle), in which a 10-bit HEVC clip with its metadata in SEI only goes through two
   chunks and the mux and is read back from the header and from the AV1 stream.
-- **On a library file.** 12 s of a Stranger Things UHD remux (Dolby Vision 7.6, HDR10 at 4000
+- **On a library file.** 12 s of a UHD remux (Dolby Vision 7.6, HDR10 at 4000
   cd/m², MaxCLL 2449, MaxFALL 959): the published file had BT.2020, PQ, limited range and the same
   mastering display and light levels, in the header and in the stream. SSIM Y 0.989 against the
   source over all 312 frames, at CRF 24, preset 6, 0.23× the source's size.
@@ -1185,5 +1185,5 @@ Until phase 3, legacy can already queue more titles behind the running job:
 5. **Windows.** Is half the CPU still the limit? Today's run uses three chunks there.
 6. **The monitor as a window.** Terminal first (this plan), a Blackbird window later (G8.6), or
    the window first.
-7. **Where the mux runs by default.** The coordinator's scratch (this plan) or apollo's NVMe,
+7. **Where the mux runs by default.** The coordinator's scratch (this plan) or workstation1's NVMe,
    which the trials in `mux-trials/` were measuring.

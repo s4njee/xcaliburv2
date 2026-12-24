@@ -755,8 +755,8 @@ would do before.
 ## G27: Send pieces, not sources
 
 **P1 · L.** Today every machine gets the whole source, however few of its chunks it encodes. A 4K remux is about
-27 GB an episode (Stranger Things S02 runs at 77 Mbps). A machine that encodes 6 of its 28 chunks still receives all
-27 GB and keeps them on its disk. With pieces, the coordinator (freya, which reads the library in place) cuts the
+27 GB an episode (one series runs at 77 Mbps). A machine that encodes 6 of its 28 chunks still receives all
+27 GB and keeps them on its disk. With pieces, the coordinator (main, which reads the library in place) cuts the
 video of each chunk out of the source, and only the chunks a machine will encode are sent to it: about 6 GB in that
 example.
 
@@ -767,7 +767,7 @@ whole file's frames before a single frame is encoded.
 
 ### Evidence (2026-12-15)
 
-A test (`/mnt/raid6/temp/piece-test/piece_test.py`, with its results there) decoded each chunk with BestSource from the whole
+A test (`/media/temp/piece-test/piece_test.py`, with its results there) decoded each chunk with BestSource from the whole
 file, as xdis2 does today, and hashed every frame. It then cut the chunk's piece with `ffmpeg -ss KEYFRAME -i SRC
 -t … -map 0:v:0 -c copy`, indexed the piece with BestSource, hashed every frame, and searched the piece for the
 chunk's frames. Four margins were tried, from none to one GOP before and two keyframes after.
@@ -775,7 +775,7 @@ chunk's frames. Four margins were tried, from none to one GOP before and two key
 | Source | Chunks | Pieces | Exact | Size of a piece |
 |---|---|---|---|---|
 | Breaking Bad S02E01, 1080p AVC Blu-ray remux (open GOP) | 3 of 100 s | 12 | 12 | +0.4% with no margin, +4% with the widest |
-| Stranger Things S02E01, 4K HEVC UHD remux, Dolby Vision 7.6 with an enhancement layer | 3 of 50 s | 12 | 12 | +0.4% to +8% (50 s chunks, so the margin weighs double) |
+| A series in 4K HEVC UHD remux, Dolby Vision 7.6 with an enhancement layer | 3 of 50 s | 12 | 12 | +0.4% to +8% (50 s chunks, so the margin weighs double) |
 
 "Exact" means all of the chunk's frames were in the piece, in order, with the same hash, and none were missing. The
 chunk began at a different frame of each piece (26 to 60), so the position has to be found, not assumed.
@@ -855,8 +855,8 @@ How it went:
 
 **G27.3 Choose per machine.** P1 · S · **done 2026-12-16** (branch `xdis2-g27-pieces`), except the report
 - AC: `[host.xdis] staging = "pieces"` or `"whole"`. Pieces by default for machines without `library`.
-  `xdis2 fleet set apollo staging=whole` changes it live (G12.1).
-- AC: the monitor shows "piece 14 → apollo 62%", and `xdis2 report` (G24.1) shows the bytes sent per episode.
+  `xdis2 fleet set workstation1 staging=whole` changes it live (G12.1).
+- AC: the monitor shows "piece 14 → workstation1 62%", and `xdis2 report` (G24.1) shows the bytes sent per episode.
 - Done: owner decision 5, 2026-12-16: pieces by default for every machine without `library`. A live change is kept
   in the ledger (`hosts.staging`, schema 10) on top of `hosts.toml`, like `slots`, and `fleet reset` ends it.
   `xdis2 fleet` shows "pieces" or "whole sources", with "(normally …)" during a live change. `fleet set` is the

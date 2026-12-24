@@ -245,6 +245,30 @@ start. xdis2 therefore counts everything it started in the last six seconds as i
 keeps the amount that you reserved for yourself (`min_free_mib`). The rule is applied twice: by the
 coordinator when it plans, and by the agent, with fresh numbers, when the chunk arrives.
 
+## Changing the fleet while it runs
+
+A computer that encodes is often somebody's desk. So its limits can change at any time, and a chunk that runs must
+survive that.
+
+Each limit comes from several places: the file, the clock, whether somebody uses the machine, a command by hand, and heat
+or power. They are not mixed. Each one is put on top of the one before, always from the start:
+
+```mermaid
+flowchart LR
+  A["hosts.toml"] --> B["the hours of<br>its schedule"] --> C["somebody<br>uses it"] --> D["your command"] --> E["heat and power"] --> F["what counts now"]
+```
+
+So when a reason ends, nothing has to be restored: the same sum without it gives the right value.
+
+Cores, priority and the share of the processor change for running chunks. Slots and memory count for the next chunk,
+because taking them away would throw work away. A pause stops the processes where they are.
+
+**What it costs.** A paused chunk keeps its memory, and the episode may have to wait for it. A limit on heat reacts to a
+reading, so the machine is above it for a moment first.
+
+*Tests:* `live_limits_reach_a_running_encode`, `a_machine_follows_its_schedule`,
+`a_machine_steps_back_for_other_programs`, `a_paused_host_keeps_its_chunk_until_it_resumes_or_gives_it_back`.
+
 ## xq for the queues
 
 Episodes need an order, priorities, pausing, start times and retries. [xq](../xq/README.md), the job queue of
@@ -327,6 +351,28 @@ no longer match. Rename the episode or choose other subtitles, and they still do
 | **SQLite** | One file; transactions that survive power loss; nothing to run | *Used* |
 | PostgreSQL | Many writers; access from other machines | A server to run. There is only one writer here |
 | Files in folders | Easy to look at | "Mark the chunk as checked *and* record its file" is two writes, and a crash can fall between them |
+
+### Copies of the ledger
+
+The ledger is one file on one disk. The coordinator copies it once a day. A copy is always older than the ledger, so each
+published file is also written to a list beside the copies. A restored ledger reads that list, compares each file with
+its checksum, and takes over those that fit.
+
+**What it costs.** Titles that were added after the copy have to be added again, and unfinished chunks from that time are
+encoded again.
+
+*Test:* `a_restored_ledger_finds_files_published_after_the_copy`.
+
+### Moving it to another machine
+
+There must never be two coordinators, and a connection can break at any moment. The old one stops first, and marks its
+ledger as moved. Then the other machine gets the ledger and the checked chunks, and takes over in one step. A coordinator
+whose ledger is marked does not start.
+
+**What it costs.** If the connection breaks just before the last answer, neither side can know whether the move is done.
+Then nobody coordinates, until you repeat the move or take the ledger back. Running chunks carry on meanwhile.
+
+*Test:* `the_coordinator_moves_to_another_machine_while_a_chunk_runs`.
 
 ## Publishing
 
@@ -421,7 +467,7 @@ ruin a season if it is wrong:
 | Publishing | A crash at any moment leaves either no file or the whole file |
 | Keeping | Finished work is never done again, and work that no longer matches is never reused |
 
-The code is laid out along the same lines. The [README](README.md#project-layout) has the list of crates.
+The code is laid out along the same lines. [CONTRIBUTING](CONTRIBUTING.md#where-do-i-change-) says what each crate is for.
 
 ## Read more
 

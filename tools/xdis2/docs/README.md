@@ -43,8 +43,10 @@
 ## Understand it
 
 - [Architecture](../ARCHITECTURE.md): how it works, why, and what else we could have done.
+- [Words](glossary.md): chunk, slot, lease and the others, in one sentence each.
 
 ## Work on it
 
+- [Contributing](../CONTRIBUTING.md): build it, test it, and find your way in the code.
 - [Backlog](../backlog.md) and [documentation backlog](../backlog-docs.md): what is open.
 - [Plan](../plan.md): the design, its decisions and the finished stories.

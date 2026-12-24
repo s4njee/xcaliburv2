@@ -67,6 +67,7 @@ xcalibur keeps the command lines people already know and replaces what is undern
 | [**`xct`**](xc/) | A Rust port of the GNU tar command line | GNU `tar` 1.35 | ![preview](https://img.shields.io/badge/-preview-e6a700?style=flat-square) |
 | [**`xdis`**](tools/xdis/) | Distributed, resumable batch runs across your machines over ssh | GNU `parallel`, across hosts | ![production](https://img.shields.io/badge/-in%20production-2ea44f?style=flat-square) |
 | [**`xd`**](tools/xdis/) | `fd -x`, with the commands spread over xdis's workers | `fd -x` | ![working](https://img.shields.io/badge/-working-2ea44f?style=flat-square) |
+| [**`xdis2`**](tools/xdis2/) | Encode a season or a film to AV1 on all of your computers at once, over ssh ([documentation](tools/xdis2/docs/README.md)) | `Av1an`, across hosts | ![in development](https://img.shields.io/badge/-in%20development-e6a700?style=flat-square) |
 | [**`xv`**](tools/xv/) | Private, peer-to-peer remote desktop with hardware video, driven from the terminal | Parsec, RustDesk | ![early](https://img.shields.io/badge/-early%20development-e6a700?style=flat-square) |
 | [**`xdu`**](tools/xdu/) | Find what fills a disk: parallel scan, browse by size or as a treemap, trash with undo, on this machine or over ssh | `ncdu` | ![new](https://img.shields.io/badge/-new-e6a700?style=flat-square) |
 | [**`xon`**](tools/xon/) | Run commands, stage files, and check tool versions across SSH hosts | `pssh`, `pdsh` | In tree |

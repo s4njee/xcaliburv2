@@ -130,6 +130,8 @@ From the weakest to the strongest:
 4. your command, until `fleet reset` or until its time is over
 5. the limits of heat and power, which nothing raises
 
+[Architecture](../../ARCHITECTURE.md#changing-the-fleet-while-it-runs) has this as a picture.
+
 ---
 
 Next: [Queues and watch folders](queues.md) · [All pages](../README.md)
