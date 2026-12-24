@@ -23,7 +23,7 @@ const PROGRAM: &str = "~/.local/bin/xdis2";
 const ROOMY_MIB: u64 = 100 << 10;
 /// Memory for an encode of an interlaced source, the most that the scheduler counts for a chunk.
 const CHUNK_MIB: u64 = 3500;
-/// What QUICKSTART.md advises for each slot.
+/// What docs/install.md advises for each slot.
 const CHUNK_THREADS: u32 = 6;
 
 #[derive(Debug, clap::Args)]

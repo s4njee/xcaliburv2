@@ -17,7 +17,7 @@ Give it a season or a film. It splits every file between your machines and gives
 [Quick start](#quick-start) ·
 [Usage](#usage) ·
 [When things go wrong](#when-things-go-wrong) ·
-[Tech stack](#tech-stack) ·
+[Documentation](docs/README.md) ·
 [Status](#status) ·
 [Architecture](ARCHITECTURE.md)
 
@@ -93,58 +93,20 @@ While one episode encodes, the next ones are already being prepared, and take ov
 > You cannot set up xdis2 from a fresh copy of this repository yet. It needs a set of encoding tools (the *runtime*)
 > that nothing downloads for you. See [Status](#status).
 
-The [quick start guide](QUICKSTART.md) goes through every step, for people who know HandBrake. In short, build
-xdis2 and its job queue in the top folder of the repository:
+[Install](docs/install.md) builds the programs and says which step fails today. With everything in place, this sets up
+your computer with a few questions, and tests it with two seconds of video:
 
 ```bash
-cargo build --release --locked -p xdis-cli -p xq
+xdis2 setup
 ```
 
-```bash
-install -m755 target/release/xdis2 target/release/xq ~/.local/bin/
-```
-
-With the runtime in place, `xdis2 setup` asks a few questions and writes the settings for you. By hand, list your
-machines in `~/.config/xcalibur/hosts.toml`. The one without an `ssh` line is the coordinator:
-
-```toml
-[[host]]
-name = "main"
-roles = ["xdis"]
-
-[host.xdis]
-slots = 4                        # pieces at once
-min_free_mib = 6000              # memory to leave free for you
-
-[[host]]
-name = "workstation1"
-ssh = "workstation1"             # what you type after "ssh"
-roles = ["xdis"]
-
-[host.xdis]
-slots = 4
-min_free_mib = 4500
-scratch = "~/.cache"             # a folder on a fast disk
-agent = "~/.local/bin/xdis2"
-xs = "~/.local/bin/xdis2"
-```
-
-`fleet add` writes a worker's entry for you, once `ssh workstation1` logs in without a password. It copies the program
-and the runtime, encodes two seconds of video there, and changes `hosts.toml` only if all of that worked:
+This adds another computer, which needs Linux and ssh with a key. It copies what is needed there and tests it, too:
 
 ```bash
 xdis2 fleet add workstation1
 ```
 
-Check every machine at any time:
-
-```bash
-xdis2 doctor
-```
-
-## Usage
-
-See what would be made. This starts nothing:
+See what a season would become. This starts nothing:
 
 ```bash
 xdis2 plan -o /media/encodes/My-Show "/media/rips/My Show/Season 01"
@@ -162,72 +124,44 @@ Watch it, here or from another computer:
 xdis2 monitor
 ```
 
-| You want to | Command |
-|---|---|
-| Have the whole machine this second, and continue later | `xdis2 fleet pause workstation1 --for 2h`, `xdis2 fleet resume workstation1` |
-| Leave room on a slow network | `xdis2 fleet set workstation1 bandwidth=50M` |
-| Keep working on a machine that encodes | `xdis2 fleet set workstation1 yield=on cores=-2` |
-| Have a machine to yourself once its pieces are done, and give it back | `xdis2 fleet drain workstation1`, `xdis2 fleet resume workstation1` |
-| Encode fewer or more pieces at once | `xdis2 fleet slots workstation1=2` |
-| Send a machine whole sources, not pieces | `xdis2 fleet set workstation1 staging=whole` |
-| Go back to the settings in `hosts.toml` | `xdis2 fleet reset workstation1` |
-| Choose a quality and film grain by eye | `xdis2 compare FILE --crf 16,20,24,28 --film-grain 0,8` (`--save tv` keeps the choice in a profile) |
-| Hear how large a season will be, before it starts | `xdis2 plan --estimate …` |
-| Aim for a quality, and let xdis2 find the CRF | `xdis2 add … --vmaf 94` (`--max-size 2G` limits each file) |
-| See subtitle lines that may be read wrongly, with their pictures | `xdis2 job doubts JOB --html > doubts.html` |
-| Put a subtitle line right | `xdis2 job correct JOB 0:12:03.5 "First row" "Second row"`, then `xdis2 redo subtitles JOB` |
-| Read picture subtitles of finished files again | `xdis2 redo subtitles TITLE` (nothing is encoded) |
-| Check that finished files are unchanged | `xdis2 verify` (`--decode` also plays them) |
-| Encode a finished season again with other settings | `xdis2 add … --replace` (`--keep-old DIR` instead of the trash) |
-| See what a title took, on which machines | `xdis2 report TITLE` (`--price 0.32`, `--html`, `--json`) |
-| See whether a machine has become slower | `xdis2 report --speed` |
-| Copy the ledger, or go back to a copy | `xdis2 ledger backup`, `xdis2 ledger restore` |
-| Copy a new build of xdis2 to every worker | `xdis2 fleet upgrade` (`--rollback` goes back) |
-| Take a machine out of the fleet and delete what xdis2 made there | `xdis2 fleet remove workstation1` |
-| Pause a queue and continue it | `xdis2 queue pause tv`, `xdis2 queue resume tv` |
-| Encode an episode sooner | `xdis2 job move 7 --before 4` |
-| Stop an episode, and go on later | `xdis2 job stop 3`, `xdis2 job retry 3` |
-| Find out why one failed | `xdis2 job show 3`, `xdis2 job log 3` |
-| Follow it from a script | `xdis2 events --json` |
+[The first encode](QUICKSTART.md) goes through this step by step. If you know HandBrake, start with
+[its words in xdis2](docs/coming-from-handbrake.md).
 
-### Settings
+## Usage
 
-Settings go into **profiles** in `~/.config/xcalibur/xdis2.toml`, and a queue can have one:
+| You want to | Command | Guide |
+|---|---|---|
+| Have a computer to yourself for a while | `xdis2 fleet pause workstation1 --for 2h` | [Machines in use](docs/guides/limits.md) |
+| Keep working on one that encodes | `xdis2 fleet set workstation1 yield=on cores=-2` | [Machines in use](docs/guides/limits.md) |
+| Choose a quality with your own eyes | `xdis2 compare film.mkv --crf 18,22,26` | [Quality](docs/guides/quality.md) |
+| Correct subtitles that were read wrongly | `xdis2 job doubts 12 --html > doubts.html` | [Subtitles](docs/guides/subtitles.md) |
+| Encode one episode sooner | `xdis2 job move 7 --before 4` | [Queues](docs/guides/queues.md) |
+| Find out why one failed | `xdis2 job show 3` | [Troubleshooting](docs/troubleshooting.md) |
+| Encode a finished season again | `xdis2 add --replace …` | [Finished files](docs/guides/library.md) |
+| See what a season took | `xdis2 report "My Show"` | [Finished files](docs/guides/library.md) |
+
+Settings go into **profiles**, and a queue can have one. [Every setting](docs/reference/xdis2-toml.md) has a default:
 
 ```toml
-[queue.tv]
-open = 3                         # episodes in progress at once
-profile = "tv"
-
 [profile.tv]
-video = { crf = 23, preset = 4, deinterlace = "auto" }
+video = { crf = 23, preset = 4, crop = "auto" }
 audio = { mode = "opus", stereo_kbps = 192, surround_kbps = 384 }
 subtitles = { mode = "copy" }
 ```
 
-A **recipe** is a small file for one show or film that changes some of them, picks tracks and names the output.
-Give it to `plan` and `add` in place of a folder:
-
-```toml
-name = "My Show, season 1"
-input = ["/media/rips/My Show/Season 01"]
-output = "/media/encodes/My-Show"
-output_name = "{title}.S{season:02}E{episode:02}.{height}p.AV1.mkv"
-profile = "tv"
-video = { crf = 20 }
-audio = { tracks = [0] }
-```
+### What it can do
 
 | | |
 |---|---|
 | **Video** | AV1 at constant quality, 8 or 10 bit, with any SVT-AV1 option, film grain included |
 | **Interlaced sources** | QTGMC, at the full field rate |
-| **Black bars** | Cropped with `crop = "auto"`, when they are the same all through the file. Copied Blu-ray subtitles move with the picture |
-| **Smaller or cleaner** | `height = 1080` scales a 4K source down, and `denoise = "light"` calms old film |
+| **Picture** | Black bars cropped, 4K scaled down, old film calmed, or a VapourSynth script of your own |
 | **HDR** | HDR10 and HLG kept in 10 bits, with their mastering display and light levels |
 | **Audio** | Opus, or copied. All tracks or the ones you choose |
-| **Subtitles** | Copied, or Blu-ray pictures read as text |
-| **Queues** | As many as you like, with priorities and weights, all sharing the same machines |
+| **Subtitles** | Copied, or Blu-ray pictures read as text, with a list of the doubtful lines |
+| **Names** | Patterns for file names, and the episodes of a disc from TVmaze |
+| **Queues** | As many as you like, with priorities and weights, all sharing the same machines, and folders whose new files are queued |
+| **Your machines** | Settings by the clock, stepping back while you use one, limits for heat and power |
 
 ### What it cannot do
 
@@ -256,11 +190,25 @@ audio = { tracks = [0] }
 | The output name is taken | The file that is there stays as it is |
 
 Most of this is tested without real machines or encoders: the tests kill the coordinator, fail pieces and change the
-source, with small stand-ins for ssh and FFmpeg. Run the checks from this folder:
+source, with small stand-ins for ssh and FFmpeg.
 
-```bash
-./scripts/check.sh
-```
+[Troubleshooting](docs/troubleshooting.md) goes from what you see to what to do.
+
+## Documentation
+
+**[All pages](docs/README.md)**
+
+- **Start:** [install](docs/install.md) · [the first encode](QUICKSTART.md) · [coming from HandBrake](docs/coming-from-handbrake.md)
+- **Guides:** [machines](docs/guides/machines.md) · [machines in use](docs/guides/limits.md) ·
+  [titles and names](docs/guides/titles.md) · [quality](docs/guides/quality.md) · [subtitles](docs/guides/subtitles.md) ·
+  [queues](docs/guides/queues.md) · [monitor](docs/guides/monitor.md) · [finished files](docs/guides/library.md) ·
+  [coordinator](docs/guides/coordinator.md)
+- **Help:** [troubleshooting](docs/troubleshooting.md) · [questions](docs/faq.md) · [security and privacy](docs/security.md)
+- **Reference:** [commands](docs/reference/commands.md) · [xdis2.toml](docs/reference/xdis2-toml.md) ·
+  [hosts.toml](docs/reference/hosts-toml.md) · [recipes](docs/reference/recipes.md) ·
+  [files and exit codes](docs/reference/files.md) · [events](docs/reference/events.md)
+- **Behind it:** [architecture](ARCHITECTURE.md) · [plan](plan.md) · [backlog](backlog.md) ·
+  [documentation backlog](backlog-docs.md)
 
 ## Tech stack
 
@@ -282,7 +230,7 @@ source, with small stand-ins for ssh and FFmpeg. Run the checks from this folder
 ```text
 xdis2/
 ├── crates/       the nine crates below
-├── docs/         the event stream, the monitor and notifications
+├── docs/         guides, reference and help
 ├── scripts/      checks, a rehearsal on real machines, the subtitle reader's installer
 ├── assets/       the monitor picture and the subtitle fonts
 └── plan.md       the design, the stories and what is left
@@ -299,18 +247,6 @@ xdis2/
 | `xdis-fleet` | The coordinator: sessions, copies, leases, publishing |
 | `xdis-monitor` | The monitor's screen |
 | `xdis-cli` | The `xdis2` program |
-
-## Documentation
-
-- [QUICKSTART.md](QUICKSTART.md): setting it up and encoding a season, with HandBrake's terms translated.
-- [ARCHITECTURE.md](ARCHITECTURE.md): how and why it works, and the alternatives.
-- [docs/events.md](docs/events.md): the monitor, notifications and the event stream.
-- [docs/README.md](docs/README.md): the map of all pages, with every setting, command and file.
-- [backlog.md](backlog.md): open work on the program.
-- [backlog-docs.md](backlog-docs.md): what these pages still lack.
-- [plan.md](plan.md): the design, its decisions and the finished stories.
-
-`xdis2 help <command>` lists every option, as [commands.md](docs/reference/commands.md) does.
 
 ## Status
 

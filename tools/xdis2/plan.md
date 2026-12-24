@@ -145,7 +145,7 @@ titles of its own. It runs on any machine through ssh.
 name with legacy xdis until cutover. Legacy finishes The Vietnam War and keeps the comics job.
 
 **D10. The suite's contract.** Rust stable, the workspace's lints, `x-config` paths, `x-hosts`
-(`hosts.toml`), `x-term` exit codes and themes, `x-time`, `docs/events.md` for
+(`hosts.toml`), `x-term` exit codes and themes, `x-time`, `docs/reference/events.md` for
 `--progress=json`, man pages and completions from `x-docs`, bytes for paths.
 
 ### Alternatives rejected
@@ -1003,7 +1003,7 @@ Until phase 3, legacy can already queue more titles behind the running job:
 
 - `xdis2 events --json [--since SEQ]` exports a snapshot followed by ordered state changes and
   ledger notices. The coordinator keeps a bounded history and closes lagging streams without
-  waiting for clients. The record format and replay rules are in [docs/events.md](docs/events.md).
+  waiting for clients. The record format and replay rules are in [docs/reference/events.md](docs/reference/events.md).
 - The `xdis-monitor` crate reconstructs the fleet from events and renders the queue, encode,
   fleet and log panes for `xdis2 monitor`. It shows
   per-task progress, live xs transfer counters, fleet telemetry, custom sensors and ETAs.
@@ -1074,7 +1074,7 @@ Until phase 3, legacy can already queue more titles behind the running job:
   Configured xq targets can receive `host-offline` and `queue-finished` rules. The queue test
   covers a restart, an untracked xq job that keeps the group busy, and delivery of the final
   notice through a local command target. A timed rehearsal restarted the coordinator after two
-  minutes and delivered one outage notice at 300.470 seconds. See [docs/events.md](docs/events.md#notifications).
+  minutes and delivered one outage notice at 300.470 seconds. See [docs/reference/events.md](docs/guides/monitor.md#notifications).
 - `xdis2 add` can import existing legacy publications. It looks up resolved recipe snapshots in
   `$XDG_STATE_HOME/xcalibur/xdis/queue` (default `~/.local/state/xcalibur/xdis/queue`) and checks
   the matching `published.json` under the output's `.xdis/video` directory. Use the original

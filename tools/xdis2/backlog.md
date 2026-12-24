@@ -129,7 +129,7 @@ xdis2 fleet set workstation1 slots=4 cores=12 cpu=75% yield=on min-free=6G
 **G12.4 Say what changed.** P1 · S · **done 2026-12-23**
 - AC: each change is an event with the machine, the old and the new value, and where it came from: command, monitor,
   file, timer or rule. It is in the monitor's log.
-- AC: the event stream's version and [docs/events.md](docs/events.md) are updated with the new fields.
+- AC: the event stream's version and [docs/reference/events.md](docs/reference/events.md) are updated with the new fields.
 - Done: a `setting` event per change, from `command`, `monitor`, `file` (an edit of `hosts.toml`, seen at the next
   start), `timer` or `agent` (it refused the cores). New fields are optional, so the protocol's version stays 2.
 
@@ -672,7 +672,7 @@ would do before.
 - Today there are notices for a machine that is away and for a finished queue, and xq's for jobs.
 - AC: also for: a machine that gets much slower, a disk that will be full tonight, the same failure on every machine.
 - AC: one message for one cause, and one more when it is over.
-- Done: the rule `attention` in xq.toml's `[notify] when` sends them (docs/events.md has the causes). Tests:
+- Done: the rule `attention` in xq.toml's `[notify] when` sends them (docs/reference/events.md has the causes). Tests:
   `a_concern_is_told_once_and_once_when_it_is_over`, and unit tests of the comparisons. The slow machine and the same
   failure everywhere have not been seen on a real fleet.
 

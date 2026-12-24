@@ -57,7 +57,7 @@ With the source `My.Show.S01E04.The.Fourth.1080p.BluRay.mkv`:
 | `{title}.{season}x{episode:02}.{episode_name}.{channels}.mkv` | `My.Show.1x04.The.Fourth.5.1.mkv` |
 
 When a pattern needs a field that the source's name does not have, `plan` refuses the file and says which one. Put the
-missing name into `[names]`, or let [`xdis2 names`](../../QUICKSTART.md#use-a-recipe-for-anything-special) find it.
+missing name into `[names]`, or let [`xdis2 names`](../guides/titles.md#files-from-a-disc-title_t03mkv) find it.
 
 ---
 

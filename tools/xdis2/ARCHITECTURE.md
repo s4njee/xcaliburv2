@@ -292,7 +292,7 @@ you can set.
 ## The ledger
 
 Everything that must survive a crash is in one SQLite file: the queues, the episodes, every chunk's state, which
-machine has which source, and the last 10,000 events. The [monitor](docs/events.md) is only a reader of that event
+machine has which source, and the last 10,000 events. The [monitor](docs/guides/monitor.md) is only a reader of that event
 stream, which is why it can show the same screen from another machine.
 
 States can only change in ways that make sense. The ledger refuses every other change, so a mistake in the
@@ -426,5 +426,5 @@ The code is laid out along the same lines. The [README](README.md#project-layout
 ## Read more
 
 - [plan.md](plan.md): the design in detail, what was rejected, what is left, and the measurements behind this page.
-- [docs/events.md](docs/events.md): the event stream, the monitor and notifications.
+- [docs/reference/events.md](docs/reference/events.md): the event stream.
 - [xq](../xq/README.md) and [xs](../../xs/README.md): the job queue and the copy engine.

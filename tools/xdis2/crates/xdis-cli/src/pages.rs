@@ -385,6 +385,58 @@ fn the_reference_has_every_setting() {
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
 
+/// Every kind of event, and every exit code that the program names.
+#[test]
+fn the_reference_has_every_event_and_exit_code() {
+    let read = |page: &str| std::fs::read_to_string(root().join(page)).unwrap();
+    let unknown = serde_json::json!({"kind": "?"});
+    let error = serde_json::from_value::<xdis_wire::MonitorChange>(unknown).unwrap_err();
+    // "unknown variant `?`, expected one of `queue`, …"
+    let error = error.to_string();
+    let kinds: Vec<_> = error.split('`').skip(3).step_by(2).collect();
+    assert!(kinds.len() > 5, "{error}");
+    let events = read("docs/reference/events.md");
+    for kind in kinds {
+        assert!(events.contains(&format!("| `{kind}` |")), "event {kind}");
+    }
+
+    let codes = read("../../crates/common/x-term/src/exit.rs");
+    let files = read("docs/reference/files.md");
+    let mut found = 0;
+    for part in ["crates/xdis-cli/src", "crates/xdis-fleet/src"] {
+        for file in walkdir(&root().join(part)) {
+            let text = std::fs::read_to_string(file).unwrap();
+            for rest in text.split("exit::").skip(1) {
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_uppercase() || *c == '_')
+                    .collect();
+                let line = format!("pub const {name}: i32 = ");
+                let Some((_, value)) = codes.split_once(&line).filter(|_| !name.is_empty()) else {
+                    continue;
+                };
+                let value = value.split(';').next().unwrap();
+                assert!(files.contains(&format!("| {value} |")), "exit code {name}");
+                found += 1;
+            }
+        }
+    }
+    assert!(found > 50);
+}
+
+fn walkdir(folder: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(walkdir(&path));
+        } else if path.extension().is_some_and(|end| end == "rs") {
+            files.push(path);
+        }
+    }
+    files
+}
+
 /// The names that recipes.md promises.
 #[test]
 fn name_patterns_give_the_names_of_the_page() {
@@ -414,7 +466,91 @@ fn name_patterns_give_the_names_of_the_page() {
 }
 
 /// The guide of a command, which its part of the reference links to.
-const GUIDES: &[(&str, &str)] = &[];
+const GUIDES: &[(&str, &str)] = &[
+    ("xdis2 setup", "[Machines](../guides/machines.md)"),
+    ("xdis2 plan", "[Titles and names](../guides/titles.md)"),
+    ("xdis2 names", "[Titles and names](../guides/titles.md)"),
+    ("xdis2 add", "[Titles and names](../guides/titles.md)"),
+    (
+        "xdis2 compare",
+        "[Quality, size and picture](../guides/quality.md)",
+    ),
+    (
+        "xdis2 watch",
+        "[Queues and watch folders](../guides/queues.md)",
+    ),
+    (
+        "xdis2 queue",
+        "[Queues and watch folders](../guides/queues.md)",
+    ),
+    (
+        "xdis2 job",
+        "[Queues and watch folders](../guides/queues.md)",
+    ),
+    ("xdis2 job doubts", "[Subtitles](../guides/subtitles.md)"),
+    ("xdis2 job correct", "[Subtitles](../guides/subtitles.md)"),
+    ("xdis2 monitor", "[The monitor](../guides/monitor.md)"),
+    ("xdis2 events", "[Events for scripts](events.md)"),
+    (
+        "xdis2 runtime",
+        "[Install](../install.md#2-install-the-runtime)",
+    ),
+    (
+        "xdis2 fleet",
+        "[Use a machine while it encodes](../guides/limits.md)",
+    ),
+    (
+        "xdis2 fleet slots",
+        "[Use a machine while it encodes](../guides/limits.md)",
+    ),
+    (
+        "xdis2 fleet set",
+        "[Use a machine while it encodes](../guides/limits.md)",
+    ),
+    (
+        "xdis2 fleet pause",
+        "[Use a machine while it encodes](../guides/limits.md)",
+    ),
+    (
+        "xdis2 fleet drain",
+        "[Use a machine while it encodes](../guides/limits.md)",
+    ),
+    (
+        "xdis2 fleet resume",
+        "[Use a machine while it encodes](../guides/limits.md)",
+    ),
+    (
+        "xdis2 fleet tune",
+        "[Use a machine while it encodes](../guides/limits.md)",
+    ),
+    (
+        "xdis2 fleet reset",
+        "[Use a machine while it encodes](../guides/limits.md)",
+    ),
+    ("xdis2 fleet reload", "[Machines](../guides/machines.md)"),
+    ("xdis2 fleet add", "[Machines](../guides/machines.md)"),
+    ("xdis2 fleet upgrade", "[Machines](../guides/machines.md)"),
+    ("xdis2 fleet remove", "[Machines](../guides/machines.md)"),
+    (
+        "xdis2 doctor",
+        "[When something is wrong](../troubleshooting.md#doctor-says-failed)",
+    ),
+    ("xdis2 verify", "[Finished files](../guides/library.md)"),
+    ("xdis2 redo", "[Subtitles](../guides/subtitles.md)"),
+    ("xdis2 report", "[Finished files](../guides/library.md)"),
+    (
+        "xdis2 ledger",
+        "[The coordinator](../guides/coordinator.md)",
+    ),
+    (
+        "xdis2 coordinator",
+        "[The coordinator](../guides/coordinator.md)",
+    ),
+    (
+        "xdis2 service",
+        "[The coordinator](../guides/coordinator.md)",
+    ),
+];
 
 fn escaped(text: &str) -> String {
     text.trim()

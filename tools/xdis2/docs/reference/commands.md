@@ -22,6 +22,8 @@ xdis2 [OPTIONS] <COMMAND>
 
 List what a title would make, one line per file, without adding or running anything
 
+Guide: [Titles and names](../guides/titles.md)
+
 ```text
 xdis2 plan [OPTIONS] <RECIPE|PATH>...
 ```
@@ -40,6 +42,8 @@ xdis2 plan [OPTIONS] <RECIPE|PATH>...
 
 Set xdis2 up on this machine and others, with a few questions
 
+Guide: [Machines](../guides/machines.md)
+
 ```text
 xdis2 setup [OPTIONS] [MACHINES]...
 ```
@@ -52,6 +56,8 @@ xdis2 setup [OPTIONS] [MACHINES]...
 ## xdis2 compare
 
 Encode samples of a file with several settings, to choose one
+
+Guide: [Quality, size and picture](../guides/quality.md)
 
 ```text
 xdis2 compare [OPTIONS] <FILE>
@@ -73,6 +79,8 @@ xdis2 compare [OPTIONS] <FILE>
 
 Find out which episodes the files of a disc are, and write a recipe that names them
 
+Guide: [Titles and names](../guides/titles.md)
+
 ```text
 xdis2 names [OPTIONS] --show <NAME> --season <N> --output <DIR> <PATH>...
 ```
@@ -92,6 +100,8 @@ xdis2 names [OPTIONS] --show <NAME> --season <N> --output <DIR> <PATH>...
 ## xdis2 add
 
 Plan and submit every file of a title to xq
+
+Guide: [Titles and names](../guides/titles.md)
 
 ```text
 xdis2 add [OPTIONS] <RECIPE|PATH>...
@@ -116,6 +126,8 @@ xdis2 add [OPTIONS] <RECIPE|PATH>...
 ## xdis2 watch
 
 Queue new files in the folders of the settings file as they arrive
+
+Guide: [Queues and watch folders](../guides/queues.md)
 
 ```text
 xdis2 watch [OPTIONS]
@@ -143,6 +155,8 @@ xdis2 migrate [OPTIONS] <JOB.JSON>
 ## xdis2 queue
 
 Show queues or change their policies
+
+Guide: [Queues and watch folders](../guides/queues.md)
 
 ```text
 xdis2 queue [OPTIONS] [COMMAND]
@@ -252,6 +266,8 @@ xdis2 queue resume [OPTIONS] <NAME>
 
 Follow coordinator snapshots and ordered events
 
+Guide: [Events for scripts](events.md)
+
 ```text
 xdis2 events [OPTIONS]
 ```
@@ -264,6 +280,8 @@ xdis2 events [OPTIONS]
 ## xdis2 monitor
 
 Watch the queues, encodes and worker hosts in one terminal
+
+Guide: [The monitor](../guides/monitor.md)
 
 ```text
 xdis2 monitor [OPTIONS]
@@ -279,6 +297,8 @@ xdis2 monitor [OPTIONS]
 ## xdis2 job
 
 Jobs: one source file to one published file
+
+Guide: [Queues and watch folders](../guides/queues.md)
 
 ```text
 xdis2 job [OPTIONS] <COMMAND>
@@ -334,6 +354,8 @@ xdis2 job show [OPTIONS] <JOB>
 
 Subtitle lines that the readers are not sure of
 
+Guide: [Subtitles](../guides/subtitles.md)
+
 ```text
 xdis2 job doubts [OPTIONS] <JOB>
 ```
@@ -347,6 +369,8 @@ xdis2 job doubts [OPTIONS] <JOB>
 ### xdis2 job correct
 
 Put a subtitle line right. It is used whenever the file's subtitles are read again
+
+Guide: [Subtitles](../guides/subtitles.md)
 
 ```text
 xdis2 job correct [OPTIONS] <JOB> <TIME> <ROW>...
@@ -469,6 +493,8 @@ xdis2 job log [OPTIONS] <JOB>
 
 The runtime bundle: the tools an encode needs, the same on every host
 
+Guide: [Install](../install.md#2-install-the-runtime)
+
 ```text
 xdis2 runtime [OPTIONS] <COMMAND>
 ```
@@ -561,6 +587,8 @@ xdis2 daemon [OPTIONS]
 
 Inspect or adjust the live fleet
 
+Guide: [Use a machine while it encodes](../guides/limits.md)
+
 ```text
 xdis2 fleet [OPTIONS] [COMMAND]
 ```
@@ -572,6 +600,8 @@ xdis2 fleet [OPTIONS] [COMMAND]
 ### xdis2 fleet slots
 
 Change each named host's chunk slot target, as HOST=N
+
+Guide: [Use a machine while it encodes](../guides/limits.md)
 
 ```text
 xdis2 fleet slots [OPTIONS] <HOST=N>...
@@ -603,6 +633,8 @@ SETTING is one of:
   bandwidth=50M     the most that copies to the host take a second, and those from it; or off
 ```
 
+Guide: [Use a machine while it encodes](../guides/limits.md)
+
 ```text
 xdis2 fleet set [OPTIONS] <HOST|SETTING=VALUE>...
 ```
@@ -618,6 +650,8 @@ xdis2 fleet set [OPTIONS] <HOST|SETTING=VALUE>...
 ### xdis2 fleet pause
 
 Freeze every task on the hosts at once. They keep their memory and their place, and `resume` continues them at the same frame
+
+Guide: [Use a machine while it encodes](../guides/limits.md)
 
 ```text
 xdis2 fleet pause [OPTIONS] <HOST>...
@@ -635,6 +669,8 @@ xdis2 fleet pause [OPTIONS] <HOST>...
 
 Stop assigning work to the hosts as their current tasks finish
 
+Guide: [Use a machine while it encodes](../guides/limits.md)
+
 ```text
 xdis2 fleet drain [OPTIONS] <HOST>...
 ```
@@ -650,6 +686,8 @@ xdis2 fleet drain [OPTIONS] <HOST>...
 
 End a pause or drain: the hosts continue and take new tasks again
 
+Guide: [Use a machine while it encodes](../guides/limits.md)
+
 ```text
 xdis2 fleet resume [OPTIONS] <HOST>...
 ```
@@ -663,6 +701,8 @@ xdis2 fleet resume [OPTIONS] <HOST>...
 
 Read hosts.toml and xdis2.toml again. The coordinator also does so by itself a moment after they change
 
+Guide: [Machines](../guides/machines.md)
+
 ```text
 xdis2 fleet reload [OPTIONS]
 ```
@@ -674,6 +714,8 @@ xdis2 fleet reload [OPTIONS]
 ### xdis2 fleet add
 
 Bring a new machine from "ssh works" to its first chunk: check it, copy the program and the runtime, encode two seconds there, and then add it to hosts.toml
+
+Guide: [Machines](../guides/machines.md)
 
 ```text
 xdis2 fleet add [OPTIONS] [NAME]
@@ -693,6 +735,8 @@ xdis2 fleet add [OPTIONS] [NAME]
 
 Copy this xdis2, and the runtime if it changed, to the machines, one after another. Chunks that run carry on under the old program
 
+Guide: [Machines](../guides/machines.md)
+
 ```text
 xdis2 fleet upgrade [OPTIONS] [HOSTS]...
 ```
@@ -708,6 +752,8 @@ xdis2 fleet upgrade [OPTIONS] [HOSTS]...
 
 Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and then what xdis2 made there is deleted
 
+Guide: [Machines](../guides/machines.md)
+
 ```text
 xdis2 fleet remove [OPTIONS] <HOST>
 ```
@@ -722,6 +768,8 @@ xdis2 fleet remove [OPTIONS] <HOST>
 ### xdis2 fleet tune
 
 Try several numbers of slots during a real encode, and say which is fastest. Nothing is changed for good without --apply
+
+Guide: [Use a machine while it encodes](../guides/limits.md)
 
 ```text
 xdis2 fleet tune [OPTIONS] <HOST>
@@ -741,6 +789,8 @@ xdis2 fleet tune [OPTIONS] <HOST>
 
 Drop the live changes made with `set` and `slots`: the values in hosts.toml count again
 
+Guide: [Use a machine while it encodes](../guides/limits.md)
+
 ```text
 xdis2 fleet reset [OPTIONS] <HOST>...
 ```
@@ -753,6 +803,8 @@ xdis2 fleet reset [OPTIONS] <HOST>...
 ## xdis2 doctor
 
 Check hosts, transfers and a two-second test encode
+
+Guide: [When something is wrong](../troubleshooting.md#doctor-says-failed)
 
 ```text
 xdis2 doctor [OPTIONS] [HOSTS]...
@@ -768,6 +820,8 @@ xdis2 doctor [OPTIONS] [HOSTS]...
 
 Check that published files are still there and unchanged
 
+Guide: [Finished files](../guides/library.md)
+
 ```text
 xdis2 verify [OPTIONS] [TITLE|JOB]...
 ```
@@ -781,6 +835,8 @@ xdis2 verify [OPTIONS] [TITLE|JOB]...
 ## xdis2 redo
 
 Make a part of published files again, without encoding them
+
+Guide: [Subtitles](../guides/subtitles.md)
 
 ```text
 xdis2 redo [OPTIONS] <COMMAND>
@@ -805,6 +861,8 @@ xdis2 redo subtitles [OPTIONS] <TITLE|JOB>...
 
 What a title took: sizes, hours, each machine's share, retries and energy
 
+Guide: [Finished files](../guides/library.md)
+
 ```text
 xdis2 report [OPTIONS] [TITLE]
 ```
@@ -821,6 +879,8 @@ xdis2 report [OPTIONS] [TITLE]
 ## xdis2 ledger
 
 Copies of the ledger, which knows every job and published file
+
+Guide: [The coordinator](../guides/coordinator.md)
 
 ```text
 xdis2 ledger [OPTIONS] <COMMAND>
@@ -860,6 +920,8 @@ xdis2 ledger restore [OPTIONS] [COPY]
 
 Move the coordinator to another machine
 
+Guide: [The coordinator](../guides/coordinator.md)
+
 ```text
 xdis2 coordinator [OPTIONS] <COMMAND>
 ```
@@ -894,6 +956,8 @@ xdis2 coordinator keep [OPTIONS]
 ## xdis2 service
 
 Install systemd user units for socket activation
+
+Guide: [The coordinator](../guides/coordinator.md)
 
 ```text
 xdis2 service [OPTIONS] <COMMAND>
