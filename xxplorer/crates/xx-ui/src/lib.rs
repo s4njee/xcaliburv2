@@ -582,8 +582,7 @@ fn connect_request(address: String, cx: &mut App) {
 
 pub fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
+        window_bounds: Some(WindowBounds::Windowed(centered(
             // The compositor's logical pixels; the minimum below grows with the UI scale.
             size(gpui::px(1280.), gpui::px(800.)),
             cx,
@@ -627,6 +626,15 @@ pub fn open_window_selecting(
     Ok(handle)
 }
 
+/// A window of this size in the middle of the screen, or as much of it as the screen has.
+pub(crate) fn centered(opens: gpui::Size<gpui::Pixels>, cx: &App) -> Bounds<gpui::Pixels> {
+    let bounds = Bounds::centered(None, opens, cx);
+    match cx.primary_display() {
+        Some(display) => fit(bounds, display.visible_bounds()),
+        None => bounds,
+    }
+}
+
 /// `window` moved and shrunk as little as it takes to be all on a display's `space`.
 fn fit(window: Bounds<gpui::Pixels>, space: Bounds<gpui::Pixels>) -> Bounds<gpui::Pixels> {
     let within = window.size.min(&space.size);
@@ -664,11 +672,7 @@ fn new_window_bounds(cx: &App) -> Option<WindowBounds> {
     if crate::settings::general(cx).new_window_size != NewWindowSize::Last {
         return None;
     }
-    let bounds = Bounds::centered(None, last, cx);
-    Some(WindowBounds::Windowed(match cx.primary_display() {
-        Some(display) => fit(bounds, display.visible_bounds()),
-        None => bounds,
-    }))
+    Some(WindowBounds::Windowed(centered(last, cx)))
 }
 
 /// A window at `geometry` with the workspace `build` makes.
@@ -700,6 +704,12 @@ pub(crate) fn open_window_with(
             let display = display.or_else(|| cx.primary_display());
             options.display_id = display.as_ref().map(|display| display.id());
             display.map_or(bounds, |display| fit(bounds, display.visible_bounds()))
+        } else if cfg!(windows) {
+            // A screen may have been unplugged, or be smaller now.
+            (cx.displays().into_iter())
+                .find(|display| display.bounds().intersects(&bounds))
+                .or_else(|| cx.primary_display())
+                .map_or(bounds, |display| fit(bounds, display.visible_bounds()))
         } else {
             bounds
         };

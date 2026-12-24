@@ -560,6 +560,7 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     #[gpui::test]
     fn a_dropped_share_offers_reconnect(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();

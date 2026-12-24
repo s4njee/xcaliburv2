@@ -70,6 +70,18 @@ impl BinItem {
     }
 }
 
+/// Items go to the bin from a hidden folder made beside them, which Windows then takes for the
+/// place they came from.
+fn without_stage(folder: PathBuf) -> PathBuf {
+    let stage = (folder.file_name().and_then(OsStr::to_str))
+        .and_then(|name| name.strip_prefix(".xxpart-trash-put-"))
+        .is_some_and(|nonce| nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit()));
+    match folder.parent() {
+        Some(parent) if stage => parent.to_owned(),
+        _ => folder,
+    }
+}
+
 fn local_drive(path: &std::path::Path) -> bool {
     path.is_absolute()
         && matches!(path.components().next(), Some(Component::Prefix(prefix))
@@ -154,7 +166,7 @@ impl Trash {
                 let original_folder = origin
                     .as_ref()
                     .map(|entry| entry.display_folder.clone())
-                    .or(row.original_folder);
+                    .or(row.original_folder.map(without_stage));
                 let name = origin
                     .as_ref()
                     .map(|entry| entry.name.clone())

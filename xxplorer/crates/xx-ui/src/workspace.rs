@@ -2675,6 +2675,7 @@ mod tests {
 
     /// F4 (plan §6.11): the terminal opens in the folder shown, takes the keys while it has the
     /// focus, goes along, and keeps its shell while hidden.
+    #[cfg(unix)]
     #[gpui::test]
     fn the_terminal_goes_along_and_takes_the_keys(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();

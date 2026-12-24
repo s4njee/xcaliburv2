@@ -165,7 +165,7 @@ mod tests {
         let image = |list| {
             Some(Args {
                 list,
-                image: Some("/tmp/a.iso".into()),
+                image: Some(std::path::absolute("/tmp/a.iso").unwrap()),
             })
         };
         assert_eq!(parse(&["/tmp/a.iso"]), image(false));

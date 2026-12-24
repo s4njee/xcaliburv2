@@ -192,6 +192,7 @@ pub fn run(argv: &[OsString], timeout: Duration, own: Option<&Path>) -> anyhow::
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn parses_registry_and_expands_codes() {
         let t = parse(
@@ -232,6 +233,7 @@ mod tests {
         assert!(parse("x", "[Other]\nExec=sh\nMimeType=a/b;\n").is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn find_prefers_the_most_specific_type_and_first_dir() {
         let d = tempfile::tempdir().unwrap();

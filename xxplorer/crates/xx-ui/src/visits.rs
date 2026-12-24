@@ -73,17 +73,18 @@ mod tests {
     fn recording_can_be_turned_off_and_forgotten(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("frecency");
+        let one = dir.path().join("one");
         cx.update(|cx| {
             crate::settings::install(Default::default(), cx);
             cx.set_global(Visits(Frecency::load(file.clone())));
-            visit(Path::new("/srv/one"), cx);
+            visit(&one, cx);
             let kept = std::fs::read(&file).unwrap();
             let mut prefs = crate::settings::general(cx);
             prefs.record_recent = false;
             crate::settings::set_general(prefs, cx).detach();
-            visit(Path::new("/srv/two"), cx);
+            visit(&dir.path().join("two"), cx);
             assert_eq!(std::fs::read(&file).unwrap(), kept);
-            assert_eq!(latest(5, cx), [PathBuf::from("/srv/one")]);
+            assert_eq!(latest(5, cx), [one]);
             clear(cx).unwrap();
             assert!(latest(5, cx).is_empty());
             assert!(std::fs::read(&file).unwrap().is_empty());

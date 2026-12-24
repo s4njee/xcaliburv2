@@ -205,7 +205,10 @@ fn on_one_disk(paths: &[PathBuf], destination: &Path) -> bool {
         Some(folder.components().next()?.as_os_str().to_owned())
     };
     #[cfg(windows)]
-    let (to, of) = (disk(destination), |path: &PathBuf| disk(path.parent()?));
+    let (to, of) = (disk(destination), |path: &PathBuf| {
+        path.symlink_metadata().ok()?;
+        disk(path.parent()?)
+    });
     // An item that is a link moves as the link.
     to.is_some() && paths.iter().all(|path| of(path) == to)
 }

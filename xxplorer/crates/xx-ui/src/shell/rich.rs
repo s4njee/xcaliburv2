@@ -475,7 +475,10 @@ mod tests {
         let rest: Vec<String> = b[1..]
             .iter()
             .map(|b| match b {
-                Block::Image(p) => format!("{} = {}", p.entry.path.display(), p.alt),
+                Block::Image(p) => {
+                    let path = p.entry.path.to_string_lossy().replace('\\', "/");
+                    format!("{path} = {}", p.alt)
+                }
                 Block::Paragraph(t) | Block::Item { text: t, .. } => t.text.to_string(),
                 other => panic!("{other:?}"),
             })

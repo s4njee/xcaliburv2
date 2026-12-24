@@ -1063,6 +1063,7 @@ mod tests {
     }
 
     /// A zip holding 日本語/日本語.txt, its names in Shift-JIS without the UTF-8 flag.
+    #[cfg(unix)]
     const SHIFT_JIS: &[u8] =
         b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00!\x00\x0e\x0a\xe1\x16\x07\x00\x00\
         \x00\x07\x00\x00\x00\x11\x00\x00\x00\x93\xfa\x96{\x8c\xea/\x93\xfa\x96{\x8c\
@@ -1074,6 +1075,7 @@ mod tests {
 
     /// EXT-ENC: choosing an encoding reads the names again, and an extraction started from the
     /// browser gets it.
+    #[cfg(unix)]
     #[gpui::test]
     fn the_browser_reads_zip_names_in_the_chosen_encoding(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();

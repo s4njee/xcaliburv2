@@ -71,7 +71,7 @@ impl Card {
                     folders.push(path);
                 } else {
                     let inside = path.strip_prefix(&self.pictures).unwrap();
-                    found.push(inside.to_string_lossy().into_owned());
+                    found.push(inside.to_string_lossy().replace('\\', "/"));
                 }
             }
         }

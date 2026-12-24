@@ -35,7 +35,7 @@ mod details;
 #[cfg(target_os = "macos")]
 mod get_info;
 mod look;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 mod notes;
 
 use super::Shell;
@@ -2371,6 +2371,7 @@ mod tests {
         assert_eq!(done_size(&view, visual).bytes, 50);
     }
 
+    #[cfg(unix)]
     #[gpui::test]
     fn a_folder_gets_a_colour_and_loses_it(cx: &mut gpui::TestAppContext) {
         use xx_desktop::folder_look::{COLOURS, FolderLook};

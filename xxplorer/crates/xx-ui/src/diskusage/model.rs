@@ -478,30 +478,23 @@ fn legend(tree: &Tree, zoom: NodeId, req: &Request) -> Vec<LegendRow> {
     if let Some(open) = req.legend_open
         && let Some(row) = rows.iter_mut().find(|r| r.class == open)
     {
-        let mut by_ext: HashMap<Vec<u8>, (u64, u64)> = HashMap::new();
+        let mut by_ext: HashMap<String, (u64, u64)> = HashMap::new();
         let mut stack = vec![zoom];
         while let Some(n) = stack.pop() {
             for c in tree.children(n) {
                 if tree.is_dir(c) {
                     stack.push(c);
                 } else if tree.class(c) == open {
-                    let name = tree.name(c);
-                    let ext = name
-                        .iter()
-                        .rposition(|&b| b == b'.')
-                        .filter(|&i| i > 0)
-                        .map(|i| name[i + 1..].to_ascii_lowercase())
-                        .unwrap_or_default();
+                    let name = tree.name_os(c);
+                    let ext = Path::new(&name).extension().unwrap_or_default();
+                    let ext = ext.to_string_lossy().to_ascii_lowercase();
                     let e = by_ext.entry(ext).or_default();
                     e.0 += tree.size(c, req.mode);
                     e.1 += 1;
                 }
             }
         }
-        let mut exts: Vec<_> = by_ext
-            .into_iter()
-            .map(|(e, (s, n))| (String::from_utf8_lossy(&e).into_owned(), s, n))
-            .collect();
+        let mut exts: Vec<_> = by_ext.into_iter().map(|(e, (s, n))| (e, s, n)).collect();
         exts.sort_by_key(|a| std::cmp::Reverse(a.1));
         exts.truncate(6);
         row.extensions = exts;
@@ -939,7 +932,10 @@ mod tests {
         };
         let snap = build(&tree, &req);
         let names: Vec<_> = snap.rows.iter().map(|r| r.name.clone()).collect();
-        assert_eq!(names, ["code/app", "code/py"]);
+        assert_eq!(
+            names,
+            ["app", "py"].map(|name| Path::new("code").join(name).into_os_string())
+        );
         let rust = &snap.rows[0];
         assert_eq!(rust.path, root.join("code/app/target"));
         let detail = rust.detail.as_deref().unwrap();

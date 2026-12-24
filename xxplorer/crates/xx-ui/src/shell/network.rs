@@ -3265,6 +3265,7 @@ mod tests {
         assert!(visual.debug_bounds("notice-cancel-connect").is_none());
     }
 
+    #[cfg(unix)]
     #[gpui::test]
     fn shares_are_named_for_people(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();

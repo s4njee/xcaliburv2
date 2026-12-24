@@ -2566,13 +2566,13 @@ mod tests {
     #[test]
     fn trashing_says_what_went() {
         let one = super::trashed_words(&["/home/me/notes.txt".into()]);
-        assert_eq!(one(1), "Moved “notes.txt” to the Trash");
+        assert_eq!(one(1), crate::words::bin("Moved “notes.txt” to the Trash"));
         let many = super::trashed_words(&["/a".into(), "/b".into(), "/c".into()]);
-        assert_eq!(many(3), "Moved 3 items to the Trash");
-        assert_eq!(many(1), "Moved 1 item to the Trash");
+        assert_eq!(many(3), crate::words::bin("Moved 3 items to the Trash"));
+        assert_eq!(many(1), crate::words::bin("Moved 1 item to the Trash"));
         assert_eq!(
             super::trashed_words(&[])(1_200),
-            "Moved 1,200 items to the Trash"
+            crate::words::bin("Moved 1,200 items to the Trash")
         );
     }
 
@@ -2600,7 +2600,10 @@ mod tests {
                 "2 of the 5 selected items are locked. Move all of them to the Trash anyway?",
             ),
         ] {
-            assert_eq!(trash_question(count, &paths(locked)), text);
+            assert_eq!(
+                trash_question(count, &paths(locked)),
+                crate::words::bin(text)
+            );
         }
         assert_eq!(locked_note(0), "");
     }

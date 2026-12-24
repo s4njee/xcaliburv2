@@ -417,7 +417,7 @@ mod tests {
             let args: Vec<_> = args.iter().map(Into::into).collect();
             super::download_args(&args, &dir)
         };
-        let folder = dir.canonicalize().unwrap();
+        let folder = xx_core::paths::canonicalize(&dir).unwrap();
         let link = "https://example.org/a.iso";
         assert_eq!(read(&["--select", "x"]), Ok(None));
         assert_eq!(

@@ -162,7 +162,9 @@ mod tests {
     fn reads_plain_and_quoted_names() {
         assert_eq!(name("attachment; filename=report.pdf").as_deref(), Some("report.pdf"));
         assert_eq!(name("attachment; filename=\"two words.txt\"").as_deref(), Some("two words.txt"));
-        assert_eq!(name("Attachment ; FileName = \"a\\\"b.txt\" ; size=3").as_deref(), Some("a\"b.txt"));
+        // Windows has no name with a quotation mark in it.
+        let quoted = name("Attachment ; FileName = \"a\\\"b.txt\" ; size=3");
+        assert_eq!(quoted.as_deref(), cfg!(unix).then_some("a\"b.txt"));
         assert_eq!(name("inline; filename=\"semi;colon.txt\"").as_deref(), Some("semi;colon.txt"));
         assert_eq!(name("attachment; size=3; filename=last.bin").as_deref(), Some("last.bin"));
     }
@@ -223,7 +225,8 @@ mod tests {
     #[test]
     fn remote_names_are_stricter_than_safe_ones() {
         assert!(safe_name(b"-x") && !remote_name(b"-x"));
-        assert!(safe_name(b"a\tb") && !remote_name(b"a\tb"));
+        assert_eq!(safe_name(b"a\tb"), cfg!(unix));
+        assert!(!remote_name(b"a\tb"));
         assert!(remote_name("café.txt".as_bytes()));
     }
 }

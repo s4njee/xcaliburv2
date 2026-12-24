@@ -7105,7 +7105,13 @@ mod tests {
             .collect();
         assert_eq!(
             history_labels(&paths, home),
-            ["Home", "src — ~/a", "src — /srv/b", "/", "tmp"]
+            [
+                "Home",
+                &format!("src — ~{}a", std::path::MAIN_SEPARATOR),
+                "src — /srv/b",
+                "/",
+                "tmp"
+            ]
         );
     }
 
@@ -7728,6 +7734,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn location_expansion() {
         let home = xx_desktop::xdg::home();
@@ -7767,6 +7774,10 @@ mod tests {
         }
         std::fs::write(d.path().join("alfile"), b"").unwrap();
         let base = d.path();
+        let complete_path = |typed: &str, base: &Path| {
+            let sep = std::path::MAIN_SEPARATOR_STR;
+            complete_path(&typed.replace('/', sep), base).map(|done| done.replace(sep, "/"))
+        };
         assert_eq!(complete_path("al", base).as_deref(), Some("alp"));
         assert_eq!(complete_path("b", base).as_deref(), Some("beta/"));
         // Case counts where the disk says so.
@@ -7780,11 +7791,9 @@ mod tests {
         }
         assert_eq!(complete_path("beta/", base), None);
         assert_eq!(complete_path(".h", base).as_deref(), Some(".hidden/"));
-        let abs = format!("{}/alph", base.display());
-        assert_eq!(
-            complete_path(&abs, base),
-            Some(format!("{}/alpha/", base.display()))
-        );
+        let shown = base.display().to_string().replace('\\', "/");
+        let abs = format!("{shown}/alph");
+        assert_eq!(complete_path(&abs, base), Some(format!("{shown}/alpha/")));
         // B21: hidden folders wait for a leading ".".
         let home = d.path().join("beta");
         for n in [".config", "docs"] {

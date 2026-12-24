@@ -146,3 +146,19 @@ fn a_rename_job_never_replaces_anything() {
     assert_eq!(rename("new.txt"), 0);
     assert_eq!(fs::read(folder.path().join("new.txt")).unwrap(), b"mine");
 }
+
+#[test]
+fn only_the_case_of_a_name_can_change() {
+    let folder = tempfile::tempdir().unwrap();
+    let jobs = tempfile::tempdir().unwrap();
+    let path = folder.path().join("photo.JPG");
+    fs::write(&path, b"mine").unwrap();
+    let mapping = [(path, OsString::from("Photo.jpg"))];
+    let mut job = Job::rename(jobs.path(), folder.path(), &mapping, |_| Ok(())).unwrap();
+    let errors = job.run(|_| Ok(())).unwrap().errors;
+    assert!(errors.is_empty(), "{errors:?}");
+    let names: Vec<_> = (fs::read_dir(folder.path()).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["Photo.jpg"]);
+}

@@ -323,10 +323,18 @@ mod tests {
         assert_eq!(lit(cx).1, Some(class));
     }
 
+    /// A Mac's own folder for temporary files is one it won't clean.
+    fn scratch() -> std::io::Result<tempfile::TempDir> {
+        if cfg!(windows) {
+            tempfile::tempdir()
+        } else {
+            tempfile::tempdir_in("/tmp")
+        }
+    }
+
     #[gpui::test]
     fn a_delete_from_the_map_is_a_job(cx: &mut TestAppContext) {
-        // As below.
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = scratch().unwrap();
         let root = dir.path().canonicalize().unwrap();
         std::fs::create_dir(root.join("sub")).unwrap();
         std::fs::write(root.join("sub/a"), b"1234").unwrap();
@@ -356,8 +364,7 @@ mod tests {
 
     #[gpui::test]
     fn trash_from_the_map_asks_when_the_setting_is_on(cx: &mut TestAppContext) {
-        // A Mac's own folder for temporary files is one it won't clean.
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = scratch().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let file = root.join("a");
         std::fs::write(&file, b"1234").unwrap();

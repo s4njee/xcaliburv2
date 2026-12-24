@@ -353,7 +353,7 @@ impl Job {
                 );
             }
             ensure!(
-                operation != Transfer::Move || source.identity != target.identity,
+                operation != Transfer::Move || source.identity != target.identity || name != output,
                 "Choose a different destination folder"
             );
             ensure!(
@@ -791,7 +791,14 @@ impl Job {
         let Some((name, stamp)) = target.0.occupant(&to, target.name_case()?)? else {
             return Ok(());
         };
-        let state = &self.states[index];
+        let (state, item) = (&self.states[index], &self.plan.items[index]);
+        // The item itself, when only the case of its name changes.
+        if !self.copies(item)
+            && item.source.identity == self.plan.target.identity
+            && name == decode(&item.name)?
+        {
+            return Ok(());
+        }
         if !state.replaced
             && let Some((agreed, expected)) = &state.overwrite
             && *agreed == name
@@ -1337,7 +1344,8 @@ impl Job {
 
     /// Stop with this item, leaving what it was and what it was to replace where they were.
     fn leave(&mut self, index: usize, target: &Dir) -> anyhow::Result<()> {
-        if self.states[index].quarantined {
+        // The original may have been set aside just before a crash, with no note of it.
+        if self.states[index].source_stage.is_some() {
             let item = self.plan.items[index].clone();
             self.return_source(index, &item, &item.source.open()?)?;
         }

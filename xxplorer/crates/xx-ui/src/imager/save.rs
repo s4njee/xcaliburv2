@@ -205,7 +205,12 @@ mod tests {
         // A file that came there meanwhile stays.
         let again = save_and_publish(dir.path(), output, |mut file| Ok(file.write_all(b"new")?));
         let again = again.unwrap_err();
+        #[cfg(unix)]
         let kind = again.downcast_ref::<std::io::Error>().map(|e| e.kind());
+        #[cfg(windows)]
+        let kind = again
+            .downcast_ref::<tempfile::PathPersistError>()
+            .map(|e| e.error.kind());
         assert_eq!(kind, Some(std::io::ErrorKind::AlreadyExists));
         assert_eq!(std::fs::read(dir.path().join(output)).unwrap(), b"whole");
         assert_eq!(names(), [output]);

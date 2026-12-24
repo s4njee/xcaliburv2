@@ -37,6 +37,13 @@ pub fn total_size(
     cancel: &AtomicBool,
     progress: impl FnMut(&DirSize),
 ) -> DirSize {
+    #[cfg(windows)]
+    let roots = &roots
+        .iter()
+        .map(|root| {
+            xx_core::windows_path::resolve_folder_argument(root).unwrap_or_else(|_| root.clone())
+        })
+        .collect::<Vec<_>>();
     total_with(
         Arc::new(RealFs),
         MountTable::current(),

@@ -2,9 +2,8 @@
 //! Imager (`xximg`). A slim header where the window draws its own, and the view under it.
 
 use gpui::{
-    AnyElement, App, Bounds, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Size,
-    Styled, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, div,
-    prelude::*, size,
+    AnyElement, App, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Size, Styled,
+    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, div, prelude::*, size,
 };
 
 use crate::scale::px;
@@ -19,7 +18,7 @@ pub(crate) fn options(
     cx: &App,
 ) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, opens, cx))),
+        window_bounds: Some(WindowBounds::Windowed(crate::centered(opens, cx))),
         window_min_size: Some(size(px(640.), px(400.))),
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
