@@ -78,7 +78,7 @@ physical key codes. There are two ways round this:
 **This plan builds B.** It ships without risk to the stream, a crash in a session leaves the app
 running, and the app does not link xv's server code, which cannot build in one graph with
 GPUI (root plan.md, MONO-12). A is looked at again only if B cannot do sessions in tabs well (G5).
-The owner has not confirmed this choice yet (§9).
+The owner chose B on 2026-12-23 (§10).
 
 ```
 ┌────────────────────────┐   JSON lines (stdin/stdout)   ┌──────────────────────┐
@@ -597,7 +597,6 @@ As a user, I can read how to do each thing.
 | Question | Recommended | Needed by |
 |---|---|---|
 | Are the screens right? | | Phase 2 |
-| Sessions in their own process (B), or everything in GPUI (A)? | B | G1.3 |
 | Is teal the accent? | Yes | G0.3 |
 | Keep the name xxvnc, though it does not speak VNC? | Yours to say. The folder, crates and app ID carry it, so change it before phase 1 | G0.1 |
 | May the app save the last frame of each session as the tile's picture? | Yes, readable only by you, with a switch to turn it off | G2.3 |
@@ -614,5 +613,5 @@ Work goes on with the recommended answers until the owner says otherwise.
 | 2026-12-23 | The screens use xxplorer's design system. | Owner |
 | 2026-12-23 | It lives in `apps/xxvnc/`, beside the other desktop apps. | Proposed |
 | 2026-12-23 | Default theme System; screens drawn in Dark. | Proposed |
-| 2026-12-23 | Shape B: each session is an `xv HOST` process driven over a pipe. | Proposed, §9 |
+| 2026-12-23 | Shape B: each session is an `xv HOST` process driven over a pipe. | Owner |
 | 2026-12-23 | The app asks the `xv` command and `xv-ctl`, and links no other xv crate. | Proposed |
