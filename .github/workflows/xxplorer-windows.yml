@@ -6,7 +6,7 @@ name: xxplorer (Windows)
 
 on:
   push:
-    branches: [main, claude/xxplorer-windows-3]
+    branches: [main]
     paths:
       - 'xxplorer/crates/**'
       - 'rust-toolchain.toml'
@@ -62,29 +62,3 @@ jobs:
       - name: Window
         # Opens real windows: a second start hands its folder to the first.
         run: cargo test --locked -p xxplorer-windows --test activation -- --ignored --nocapture
-      - name: Picture
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: |
-          $demo = "$env:RUNNER_TEMP\Demo folder"
-          New-Item -ItemType Directory "$demo\Projects", "$demo\Photos" | Out-Null
-          'x' > "$demo\notes.txt"; 'x' > "$demo\setup.exe"; 'x' > "$demo\Résumé 雪.docx"
-          cargo build --locked -p xxplorer-windows
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          function Shot($name) {
-            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-            [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
-            $i.Save("$env:RUNNER_TEMP\$name.png")
-          }
-          $app = Start-Process target\debug\xxplorer-windows.exe "`"$demo`"" -PassThru
-          Start-Sleep 6; Shot 1-folder
-          [void](New-Object -ComObject WScript.Shell).AppActivate($app.Id)
-          [System.Windows.Forms.SendKeys]::SendWait('{END}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}'); Start-Sleep 1
-          [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 2; Shot 2-run
-          "exited: $($app.HasExited)"; Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: window
-          path: ${{ runner.temp }}/*.png
