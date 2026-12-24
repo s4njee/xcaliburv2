@@ -289,3 +289,47 @@ fn a_cpp_server_takes_an_automatically_compressed_push() {
     assert_eq!(fs::read(dest.join("archive.gz")).unwrap(), fs::read(source.join("archive.gz")).unwrap());
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn files_that_do_not_compress_and_files_that_do_arrive_whole_beside_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    // Photos in runs and singly, with a large one and an empty one among them.
+    let mut state = 1u32;
+    let mut noise = |len: usize| -> Vec<u8> {
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect()
+    };
+    let mut expected = Vec::new();
+    for index in 0..120 {
+        let photo = index % 7 < 4;
+        let len = match index {
+            30 | 33 => 3 << 20,
+            40 => 0,
+            _ => 3000,
+        };
+        let contents = if photo { noise(len) } else { b"some words ".repeat(len / 11) };
+        let name = format!("{index:03}.{}", if photo { "jpg" } else { "txt" });
+        std::fs::write(source.join(&name), &contents).unwrap();
+        expected.push((name, contents));
+    }
+    for jobs in ["-j1", "-j4"] {
+        let dest = dir.path().join(jobs);
+        let shell = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fakessh.sh");
+        let status = std::process::Command::new(xs_rs())
+            .args(["-az", jobs, "-e", shell, &format!("--rsync-path={}", xs_rs())])
+            .arg(format!("{}/", source.display()))
+            .arg(format!("host:{}/", dest.display()))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        for (name, contents) in &expected {
+            assert!(std::fs::read(dest.join(name)).unwrap() == *contents, "{jobs} {name}");
+        }
+    }
+}

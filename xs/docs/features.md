@@ -190,7 +190,7 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Small files packed together | default | Available | Many files' records share one DATA block; listing, reading, sending and writing overlap |
 | Adaptive compression | `-z`, `--compress-level`, `--compress-choice` | Available | zstd; the level follows the link rate and this machine's speed |
 | Automatic compression on pushes | default; `--no-auto-compress` | Available | Compresses while the link is slower than compression, even without `-z` |
-| Skip incompressible data | `--skip-compress=LIST` | Available | rsync's suffix list, plus a sample probe for unknown types |
+| Skip incompressible data | `--skip-compress=LIST` | Available | rsync's suffix list and more photo, book, comic and game formats, plus a sample probe for unknown types |
 | Bulk directory reads | default | Available | `statx` per entry on Linux, `getattrlistbulk` on macOS |
 | Paths relative to open directories | default | Available | `openat`, `renameat`, `futimens`; a directory is opened once, from its parent |
 | Directories created with their own listing | default | Available | About 25% faster on slow cards; fewer write IOs |

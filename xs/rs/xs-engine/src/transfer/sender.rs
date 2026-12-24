@@ -784,6 +784,24 @@ fn record(e: Encoder, block: &mut Vec<u8>) {
     block.extend_from_slice(&e.bytes);
 }
 
+/// In a block's reserved header while it is gathered: its files are not worth compressing
+/// (`--skip-compress`), whoever sends it on.
+const RAW_BLOCK: u8 = 2;
+
+/// Make `block` one for files that are to be compressed or, with `raw`, for ones that are not:
+/// what it holds of the other kind goes first.
+fn block_for(s: &Sending, block: &mut Vec<u8>, raw: bool) -> io::Result<()> {
+    if block.first().is_some_and(|&kind| (kind == RAW_BLOCK) != raw) {
+        flush_data(s, block, s.compress)?;
+        block.clear();
+    }
+    if raw && block.is_empty() {
+        block.resize(DATA_HEADER, 0);
+        block[0] = RAW_BLOCK;
+    }
+    Ok(())
+}
+
 /// Encode a record straight into the DATA block, after its reserved header.
 fn encode_into(block: &mut Vec<u8>, write: impl FnOnce(&mut Encoder) -> io::Result<()>) -> io::Result<()> {
     if block.is_empty() {
@@ -827,13 +845,14 @@ fn data_tx<'s>(s: &'s Sending) -> &'s FrameTx {
 
 fn flush_data(s: &Sending, block: &mut Vec<u8>, compress: bool) -> io::Result<()> {
     if block.len() <= DATA_HEADER {
+        block.clear();
         return Ok(());
     }
     let opts = s.opts;
     let records = &block[DATA_HEADER..];
     let digest = ffi::checksum64(ChecksumSuite::from_features(s.features).frame, records, 0);
     let level = s.level();
-    if compress && s.compressing() {
+    if compress && block[0] != RAW_BLOCK && s.compressing() {
         // Compressed into a reused scratch buffer, then copied out at its own size: a queued
         // frame that kept the scratch buffer would hold 1 MiB for a few hundred KiB of data.
         let started = std::time::Instant::now();
@@ -1196,18 +1215,14 @@ fn send_delta(
 /// Read one task's files into DATA frames of about `BLOCK_TARGET`.
 fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut Vec<u8>) -> io::Result<()> {
     let (opts, features, id) = (s.opts, s.features, task.id);
-    let mut block_skip = false;
     for (position, &idx) in task.indices.iter().enumerate() {
         let entry = &task.dir.dest_entries[idx as usize];
         if entry.meta.kind != T_REG {
             continue;
         }
-        // A skipped suffix gets a block of its own, as `RawFileBlock` isolates it.
+        // Files with a skipped suffix share blocks of their own.
         let skip = s.compress && s.suffixes.matches(&entry.meta.name);
-        if skip || skip != block_skip {
-            flush_data(s, block, s.compress && !block_skip)?;
-        }
-        block_skip = skip;
+        block_for(s, block, skip)?;
         if entry.meta.size <= protocol::SMALL_MAX as i64 {
             // Read into the worker's reused buffer, then once into the block (`read_one`).
             contents.clear();
@@ -1231,7 +1246,7 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                     crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
                     crate::progress::small_file_done();
                     if block.len() >= DATA_BATCH {
-                        flush_data(s, block, s.compress && !block_skip)?;
+                        flush_data(s, block, s.compress)?;
                     }
                 }
                 Err(error) => {
@@ -1255,9 +1270,10 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                 task.eligible[position],
             )?;
             crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
-        }
-        if skip {
-            flush_data(s, block, false)?;
+            if skip {
+                // Its last blocks were not marked.
+                flush_data(s, block, false)?;
+            }
         }
     }
     // The block stays with the worker: a NEED often asks for one file, and flushing
