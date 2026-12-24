@@ -282,6 +282,7 @@ objc2-foundation = { version = "0.3" }
 objc2-screen-capture-kit = { version = "0.3" }
 objc2-video-toolbox = { version = "0.3" }
 oo7 = { version = "0.6.0", default-features = false }
+opendal = { version = "0.60.0", default-features = false }
 opus = { version = "0.4" }
 parse_datetime = { version = "0.18" }
 pbkdf2 = { version = "0.12" }

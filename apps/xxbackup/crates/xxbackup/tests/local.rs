@@ -343,3 +343,38 @@ fn backups_can_run_at_the_same_time() {
     );
     place.run(&["check", "--read-data"], 0);
 }
+
+/// The same against object storage. `scripts/test-s3.sh` starts a server and
+/// sets the address of an empty bucket or prefix.
+#[test]
+#[ignore = "needs an S3 server"]
+fn a_backup_goes_to_s3_and_comes_back() {
+    let place = Place::new();
+    let address = std::env::var("XXB_TEST_S3").expect("XXB_TEST_S3 names the repository");
+    let run = |args: &[&str], code: i32| {
+        let out = place
+            .cli()
+            .env("XXB_REPO", &address)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // Nothing is there yet.
+    run(&["snapshots"], 1);
+    run(&["init"], 0);
+    run(&["init"], 1);
+    run(&["backup", "src"], 0);
+    fs::write(place.path("src/docs/new"), "new").unwrap();
+    run(&["backup", "src"], 0);
+    let listed: serde_json::Value =
+        serde_json::from_str(&run(&["snapshots", "--json"], 0)).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    run(&["check", "--read-data"], 0);
+    // Another computer has no caches.
+    fs::remove_dir_all(place.path("cache")).unwrap();
+    run(&["restore", "latest", "--target", "out", "--verify"], 0);
+    assert_eq!(files(&place.below("out", "src")), files(&place.path("src")));
+    run(&["unlock", "--remove-all"], 0);
+}

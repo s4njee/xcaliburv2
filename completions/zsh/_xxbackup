@@ -15,7 +15,7 @@ _xxbackup() {
 
     local context curcontext="$curcontext" state line
     _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -40,7 +40,7 @@ _xxbackup() {
         case $line[1] in
             (key)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -57,7 +57,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (ls)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -74,7 +74,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (find)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -91,7 +91,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (diff)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -108,7 +108,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (dump)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -125,7 +125,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (mount)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -142,7 +142,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (stats)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -159,7 +159,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (forget)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -176,7 +176,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (prune)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -193,7 +193,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (repair)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -210,7 +210,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (copy)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -227,7 +227,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (replicate)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -244,7 +244,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (rewrite)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -261,7 +261,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (serve)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -278,7 +278,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (import-tar)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -295,7 +295,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (export)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -312,7 +312,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (drill)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -329,7 +329,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (daemon)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -346,7 +346,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (plan)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -363,7 +363,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (role)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -385,7 +385,7 @@ off\:"Anyone who can read the repository can read the backups"))' \
 '--compression=[How parts are compressed]:HOW:((auto\:"Compress unless the content does not get smaller"
 zstd\:"Always compress"
 off\:""))' \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -418,7 +418,7 @@ _arguments "${_arguments_options[@]}" : \
 '--time=[The time in the snapshot, if not now]:TIME:_default' \
 '--files-cache=[How to see that a file did not change\: ctime,size,inode, mtime,size,inode, size, or off to read all]:MODE:_default' \
 '--threads=[Threads that read files \[default\: one per processor\]]:N:_default' \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -449,7 +449,7 @@ _arguments "${_arguments_options[@]}" : \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
 '--latest=[Only the N newest of each group]:N:_default' \
 '--group-by=[Show groups that share host, paths or tags]:FIELDS:_default' \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -484,7 +484,7 @@ always\:""))' \
 '*--path=[Only snapshots of this path]:PATH:_files' \
 '--after=[Only snapshots made at TIME or later]:TIME:_default' \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -508,7 +508,7 @@ always\:""))' \
 (check)
 _arguments "${_arguments_options[@]}" : \
 '(--read-data)--read-data-subset=[Read only some parts\: share N of M (1/7), or a random percentage (5%)]:N/M|P%:_default' \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -526,7 +526,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (unlock)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
@@ -544,7 +544,7 @@ _arguments "${_arguments_options[@]}" : \
 (fake-job)
 _arguments "${_arguments_options[@]}" : \
 '--outcome=[Simulated job outcome]:STATUS:(success partial failed cancelled)' \
-'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--repo=[Repository\: a directory or s3\://BUCKET/PREFIX \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \

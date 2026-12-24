@@ -1,3 +1,4 @@
+use crate::key::{PENDING_PREFIX, invalid_key, valid_prefix, valid_segment};
 use crate::{Backend, Capabilities, Object, ObjectStat, Store};
 use cap_std::{
     ambient_authority,
@@ -5,24 +6,6 @@ use cap_std::{
 };
 use std::io::{self, ErrorKind, Read};
 use std::path::Path;
-
-const PENDING_PREFIX: &str = ".pending-";
-
-fn valid_segment(segment: &str) -> bool {
-    !matches!(segment, "" | "." | "..")
-        && !segment.starts_with(PENDING_PREFIX)
-        && valid_prefix(segment)
-}
-
-fn valid_prefix(prefix: &str) -> bool {
-    prefix
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-}
-
-fn invalid_key() -> io::Error {
-    io::Error::new(ErrorKind::InvalidInput, "invalid repository object key")
-}
 
 fn object_metadata(dir: &Dir, name: &str) -> io::Result<Metadata> {
     let metadata = dir.symlink_metadata(name)?;

@@ -1,8 +1,11 @@
 //! Repository storage backends for xxbackup.
 
+mod key;
 mod local;
+mod remote;
 
 pub use local::LocalStore;
+pub use remote::RemoteStore;
 pub use xb_format::snapshot::{Object, Store};
 
 use std::io::{self, ErrorKind, Read, SeekFrom};

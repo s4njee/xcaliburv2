@@ -24,7 +24,7 @@ function __fish_xxbackup_using_subcommand
     contains -- $cmd[1] $argv
 end
 
-complete -c xxbackup -n "__fish_xxbackup_needs_command" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_needs_command" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -61,7 +61,7 @@ complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "restore" -d 'Rest
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "check" -d 'Verify repository structure and stored data'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "unlock" -d 'Remove stale repository locks'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "fake-job" -d 'Simulate a backup to test progress and exit codes without accessing files'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -70,7 +70,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -l json -d 'Print
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -79,7 +79,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -l json -d 'Print 
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -88,7 +88,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -l json -d 'Prin
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -97,7 +97,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -l json -d 'Prin
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -106,7 +106,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -l json -d 'Prin
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -115,7 +115,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l json -d 'Pri
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -124,7 +124,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -l json -d 'Pri
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -133,7 +133,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l json -d 'Pr
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -142,7 +142,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l json -d 'Pri
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -151,7 +151,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l json -d 'Pr
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -160,7 +160,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l json -d 'Prin
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -169,7 +169,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l json -d 
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -178,7 +178,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l json -d 'P
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -187,7 +187,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l json -d 'Pri
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -196,7 +196,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l json -d
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -205,7 +205,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l json -d 'Pr
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -214,7 +214,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l json -d 'Pri
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -223,7 +223,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l json -d 'Pr
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -232,7 +232,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l json -d 'Prin
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand role" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand role" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand role" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand role" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand role" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -246,7 +246,7 @@ off\t'Anyone who can read the repository can read the backups'"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l compression -d 'How parts are compressed' -r -f -a "auto\t'Compress unless the content does not get smaller'
 zstd\t'Always compress'
 off\t''"
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -271,7 +271,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l group-by -d
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l time -d 'The time in the snapshot, if not now' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l files-cache -d 'How to see that a file did not change: ctime,size,inode, mtime,size,inode, size, or off to read all' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l threads -d 'Threads that read files [default: one per processor]' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -292,7 +292,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l after -d
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l before -d 'Only snapshots made at TIME or earlier' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l latest -d 'Only the N newest of each group' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l group-by -d 'Show groups that share host, paths or tags' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -315,7 +315,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l tag -d 'On
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l path -d 'Only snapshots of this path' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l after -d 'Only snapshots made at TIME or later' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l before -d 'Only snapshots made at TIME or earlier' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -330,7 +330,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -s q -l quiet
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l read-data-subset -d 'Read only some parts: share N of M (1/7), or a random percentage (5%)' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -341,7 +341,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l json -d 'Pri
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
@@ -355,7 +355,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand fake-job" -l outcome -
 partial\t''
 failed\t''
 cancelled\t''"
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand fake-job" -l repo -d 'Local repository path [environment: XXB_REPO]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand fake-job" -l repo -d 'Repository: a directory or s3://BUCKET/PREFIX [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand fake-job" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand fake-job" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand fake-job" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"

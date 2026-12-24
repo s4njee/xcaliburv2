@@ -9,7 +9,11 @@ publish = false
 
 [dependencies]
 cap-std.workspace = true
+blake3.workspace = true
 getrandom.workspace = true
+opendal = { workspace = true, features = ["executors-tokio", "http-transport-reqwest-rustls", "layers-retry", "layers-timeout", "reqsign-rustcrypto", "services-s3"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+url.workspace = true
 xb-format.workspace = true
 xs-wire.workspace = true
 
@@ -17,7 +21,7 @@ xs-wire.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
-blake3.workspace = true
+opendal = { workspace = true, features = ["layers-chaos"] }
 tar.workspace = true
 tempfile.workspace = true
 

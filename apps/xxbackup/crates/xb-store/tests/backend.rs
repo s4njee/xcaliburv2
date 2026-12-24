@@ -1,9 +1,9 @@
 use std::fs;
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use xb_store::{Backend, LocalStore, Store};
+use xb_store::{Backend, LocalStore, RemoteStore, Store};
 
 fn bytes(mut reader: impl Read) -> Vec<u8> {
     let mut data = Vec::new();
@@ -72,6 +72,75 @@ fn local_backend_conforms() {
     assert!(!capabilities.object_lock);
     assert!(!capabilities.storage_classes);
     conformance(&backend);
+}
+
+/// Objects of every size that is uploaded in another way, read back in order
+/// and in pieces.
+fn large_objects(backend: &dyn Backend) {
+    const MIB: usize = 1 << 20;
+    let data: Vec<u8> = (0..20 * MIB as u32 / 4)
+        .flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes())
+        .collect();
+    for size in [8 * MIB - 1, 8 * MIB, 8 * MIB + 1, 20 * MIB] {
+        let key = format!("parts/00/{size}.tar");
+        backend.put_once(&key, &mut &data[..size]).unwrap();
+        assert_eq!(backend.stat(&key).unwrap().size, size as u64);
+        assert!(bytes(backend.get(&key).unwrap()) == data[..size], "{size}");
+        expect_error(
+            backend.put_once(&key, &mut &data[1..size]),
+            ErrorKind::AlreadyExists,
+        );
+        let mut object = backend.get(&key).unwrap();
+        for at in [size - 5, 3, 5 * MIB, 5 * MIB + 7, 0] {
+            object.seek(SeekFrom::Start(at as u64)).unwrap();
+            let mut piece = [0; 5];
+            object.read_exact(&mut piece).unwrap();
+            assert_eq!(piece, data[at..at + 5], "{size} at {at}");
+        }
+        backend.delete(&key).unwrap();
+    }
+}
+
+fn memory() -> opendal::Operator {
+    opendal::Operator::new(opendal::services::Memory::default()).unwrap()
+}
+
+#[test]
+fn remote_backend_conforms_in_memory() {
+    let backend = RemoteStore::with_operator(memory()).unwrap();
+    backend.check_write_once().unwrap();
+    conformance(&backend);
+    large_objects(&backend);
+}
+
+#[test]
+fn remote_backend_survives_errors() {
+    use opendal::layers::{ChaosLayer, RetryLayer};
+    let wait = Duration::from_millis(1);
+    let retry = RetryLayer::new()
+        .with_min_delay(wait)
+        .with_max_delay(wait)
+        .with_max_times(40);
+    let backend = RemoteStore::with_operator(memory().layer(ChaosLayer::new(0.3)))
+        .unwrap()
+        .with_retry(retry);
+    conformance(&backend);
+    large_objects(&backend);
+}
+
+/// `scripts/test-s3.sh` starts a server and sets the address of an empty
+/// bucket or prefix.
+#[test]
+#[ignore = "needs an S3 server"]
+fn s3_backend_conforms() {
+    let address = std::env::var("XXB_TEST_S3").expect("XXB_TEST_S3 names the repository");
+    let backend = RemoteStore::open(&address).unwrap();
+    backend.check_write_once().unwrap();
+    conformance(&backend);
+    large_objects(&backend);
+    for key in backend.list("").unwrap() {
+        backend.delete(&key).unwrap();
+    }
 }
 
 const CRASH_KEY: &str = "parts/a0/object.tar";

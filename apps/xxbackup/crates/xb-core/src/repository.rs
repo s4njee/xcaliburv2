@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use xb_format::snapshot::{Compression, Config, Encryption, Store, random_id};
 use xb_format::{RepositoryIdentity, SecretString};
-use xb_store::{Backend, LocalStore};
+use xb_store::{Backend, LocalStore, RemoteStore};
 
 pub type Repository = xb_format::snapshot::Repository<Arc<dyn Backend>>;
 
@@ -37,32 +37,82 @@ pub fn timestamp() -> String {
         .to_string()
 }
 
-/// Create a repository in a new or empty directory. With a password it is
-/// encrypted, and the password opens the wrapped key in `keys/`.
-pub fn create(
-    path: &Path,
-    compression: Compression,
-    password: Option<&Secret>,
-) -> Result<Repository> {
+/// The address, if `path` is one of remote storage and not a directory.
+fn address(path: &Path) -> Option<&str> {
+    path.to_str()
+        .filter(|address| RemoteStore::is_address(address))
+}
+
+fn remote(address: &str) -> Result<RemoteStore> {
+    RemoteStore::open(address).map_err(|error| match error.kind() {
+        io::ErrorKind::InvalidInput => Error::invalid_request(error.to_string()),
+        _ => Error::io(error, "open", Path::new(address)),
+    })
+}
+
+fn store(path: &Path) -> Result<Arc<dyn Backend>> {
+    Ok(match address(path) {
+        Some(address) => Arc::new(remote(address)?),
+        None => Arc::new(LocalStore::open(path).map_err(|error| missing(error, path))?),
+    })
+}
+
+fn missing(error: io::Error, path: &Path) -> Error {
+    if error.kind() == io::ErrorKind::NotFound {
+        Error::invalid_request(format!("{}: there is no repository", path.display()))
+    } else {
+        Error::io(error, "open", path)
+    }
+}
+
+/// Fail if something is stored at the place for a new repository, which must
+/// not spread over files that belong to something else.
+fn occupied(path: &Path, repository: bool, place: &str) -> Error {
+    let reason = if repository {
+        "there is a repository already".to_owned()
+    } else {
+        format!("the {place} is not empty")
+    };
+    Error::new(ErrorKind::Conflict, format!("{}: {reason}", path.display()))
+}
+
+fn new_store(path: &Path) -> Result<Arc<dyn Backend>> {
+    if let Some(address) = address(path) {
+        let store = remote(address)?;
+        let keys = store
+            .list("")
+            .map_err(|error| Error::io(error, "list", path))?;
+        if !keys.is_empty() {
+            let repository = keys.iter().any(|key| key == "config.json");
+            return Err(occupied(path, repository, "place"));
+        }
+        store
+            .check_write_once()
+            .map_err(|error| Error::io(error, "write to", path))?;
+        return Ok(Arc::new(store));
+    }
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path)
         .map_err(|error| Error::io(error, "create", path))?;
-    // Never spread a repository over files that belong to something else.
     let mut names = std::fs::read_dir(path).map_err(|error| Error::io(error, "read", path))?;
     if names.next().is_some() {
-        let reason = if path.join("config.json").exists() {
-            "there is a repository already"
-        } else {
-            "the directory is not empty"
-        };
-        return Err(Error::new(
-            ErrorKind::Conflict,
-            format!("{}: {reason}", path.display()),
-        ));
+        let repository = path.join("config.json").exists();
+        return Err(occupied(path, repository, "directory"));
     }
-    let store: Arc<dyn Backend> = Arc::new(LocalStore::open(path)?);
+    Ok(Arc::new(LocalStore::open(path)?))
+}
+
+/// Create a repository in a new or empty directory, or at an unused address.
+/// With a password it is encrypted, and the password opens the wrapped key in
+/// `keys/`.
+pub fn create(
+    path: &Path,
+    compression: Compression,
+    password: Option<&Secret>,
+) -> Result<Repository> {
+    let store = new_store(path)?;
     let time = timestamp();
     let Some(password) = password else {
         let mut config = Config::plain(&time)?;
@@ -81,15 +131,8 @@ pub fn create(
 
 /// Open the repository at `path`. `passwords` is asked only if it is encrypted.
 pub fn open(path: &Path, passwords: &mut Passwords<'_>) -> Result<Repository> {
-    let missing = |error: io::Error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            Error::invalid_request(format!("{}: there is no repository", path.display()))
-        } else {
-            Error::io(error, "open", path)
-        }
-    };
-    let store: Arc<dyn Backend> = Arc::new(LocalStore::open(path).map_err(missing)?);
-    let config = Config::read(&store).map_err(missing)?;
+    let store = store(path)?;
+    let config = Config::read(&store).map_err(|error| missing(error, path))?;
     if config.encryption == Encryption::Off {
         return Ok(Repository::open(store)?);
     }
@@ -128,9 +171,8 @@ pub fn open(path: &Path, passwords: &mut Passwords<'_>) -> Result<Repository> {
 
 /// End leases as [`crate::lock::unlock`] does. The password is not needed.
 pub fn unlock(path: &Path, all: bool) -> Result<Vec<crate::lock::Holder>> {
-    let missing = |_| Error::invalid_request(format!("{}: there is no repository", path.display()));
-    let store: Arc<dyn Backend> = Arc::new(LocalStore::open(path).map_err(missing)?);
-    let config = Config::read(&store).map_err(missing)?;
+    let store = store(path)?;
+    let config = Config::read(&store).map_err(|error| missing(error, path))?;
     let host = crate::engine::host_name();
     crate::lock::unlock(&*store, &config.repo_id, &host, all)
 }

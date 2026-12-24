@@ -1408,6 +1408,23 @@ write-once, checksum headers, multipart for big parts, IAM role/profile/static c
 custom endpoints, path-style.
 **Done when:** conformance suite passes on MinIO in CI and on AWS in a manual run.
 
+**Status report · 2026-12-24 · Implemented and verified against Versity Gateway**
+
+- [`RemoteStore`](crates/xb-store/src/remote.rs) uses OpenDAL 0.60. A repository is
+  `s3://BUCKET/PREFIX`, with `?endpoint=`, `?region=` and `?style=path|virtual` for other
+  servers. Credentials come from where the AWS tools look; an address that holds some is refused.
+- Every write sends `If-None-Match: *`. `init` first tests that the server obeys it, because
+  some compatible servers ignore it. If a retried write finds the object there, the stored
+  bytes are compared, since the first attempt can have succeeded without an answer.
+- Requests are retried up to eight times with growing, random waits. Large objects go up in
+  8 MiB chunks. Reads fetch a window that grows while the reading is sequential.
+- [`test-s3.sh`](scripts/test-s3.sh) runs the conformance suite and a whole backup and restore
+  against a server in a container. The suite also passes in memory with 30% of the calls failing.
+- **Decision:** the test server is Versity Gateway. MinIO's repository is archived and
+  its images are gone from the registries.
+- **Open:** checksum headers, a CI job for the script, and a manual run on AWS, which needs an
+  account.
+
 **STO-3 — Immutability (Object Lock / WORM)** · M2 · M · STO-2
 `init --object-lock governance|compliance --retain 30d`: every object written with a retention
 date; prune skips locked objects and records them in the deferred-delete ledger.
@@ -1923,3 +1940,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | `unlock` treats a lock of this host as stale when its process is gone. A second backup on the same caches falls back to memory instead of waiting. |
 | 2026-12-24 | Passphrase wrappers use scrypt work factor 18. Readers accept up to 22. No repository layout changed. |
 | 2026-12-24 | A commit takes its entries as an `EntryList` on disk and leaves out parts that no entry needs. The kit has one builder, inside the commit. |
+| 2026-12-24 | STO-2: S3 through OpenDAL 0.60, tested with Versity Gateway because MinIO is archived. Repositories are `s3://` addresses, and credentials never go in them. |
