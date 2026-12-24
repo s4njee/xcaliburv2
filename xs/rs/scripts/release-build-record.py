@@ -33,7 +33,7 @@ def main():
     for name in ('aws-lc-rs', 'aws-lc-sys', 'libmimalloc-sys'):
         package, = (entry for entry in packages if entry['name'] == name)
         archives.append({'name': f'{name}-{package["version"]}.crate', 'sha256': package['checksum'], 'source': package['source']})
-    keys = Path(os.environ['XS_RS_RELEASE_KEY_DIR'])
+    keys = os.environ.get('XS_RS_RELEASE_KEY_DIR')
     record = {
         'commit': commit,
         'source_state': source_state,
@@ -43,7 +43,7 @@ def main():
         'cargo_lock_sha256': sha256(lock),
         'toolchain': {'rustc': first_line('rustc', '--version'), 'cmake': first_line('cmake', '--version')},
         'components': archives,
-        'release_keys': {key: sha256(keys / key) for key in ('ed25519.der', 'ml-dsa-65.der')},
+        'release_keys': {key: sha256(Path(keys) / key) for key in ('ed25519.der', 'ml-dsa-65.der')} if keys else None,
     }
     if sdk:
         record['toolchain'].update(clang=first_line('clang', '--version'), macos_sdk=sdk)
