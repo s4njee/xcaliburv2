@@ -1,5 +1,6 @@
 //! Windows transfer primitives and the confirmed-overwrite journal.
 
+pub mod archive;
 pub mod attributes;
 pub mod copy;
 pub mod delete;

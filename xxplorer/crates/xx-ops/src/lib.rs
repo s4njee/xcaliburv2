@@ -107,6 +107,8 @@ pub use tree::without_companions;
 pub use undo::{AclReport, ConversionUndo, EditBatch, TrashSnapshot, UndoHistory};
 
 #[cfg(windows)]
+pub use windows::archive;
+#[cfg(windows)]
 pub use windows::{
     transfer::{Job, UnlockPermit, pending_jobs},
     trash::{Trash, TrashEntry},
