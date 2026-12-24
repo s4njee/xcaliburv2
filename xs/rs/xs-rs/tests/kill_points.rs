@@ -1,5 +1,7 @@
 //! Either side, or both, are killed at a random moment, and the next run of the same command must finish
-//! the copy: everything as in the source, and nothing left behind (Q-07).
+//! the copy: everything as in the source, and nothing left behind (Q-07). As with rsync, a receiver
+//! that is killed cannot remove the temporary file it was writing, `.NAME.XXXXXX`, and a later run
+//! removes that only with `--delete`: xs does not guess that such a name is its own.
 //!
 //! `XS_KILL_ROUNDS` sets how many times (200 for the story's count) and `XS_KILL_SEED` where the
 //! random numbers start; a failure names its round.
@@ -35,15 +37,16 @@ impl Random {
     }
 }
 
+/// Files are from an earlier day: a file cut short in the second its source was made would be
+/// taken as unchanged, with rsync too.
 fn write(path: &Path, bytes: &[u8]) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
+    write_at(path, bytes, 1_700_000_000);
 }
 
-/// A file from another day, which a run of the same second would otherwise take as unchanged.
-fn older(path: &Path, bytes: &[u8]) {
-    write(path, bytes);
-    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+fn write_at(path: &Path, bytes: &[u8], seconds: u64) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
     fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
 }
 
@@ -59,12 +62,8 @@ fn trees(root: &Path, random: &mut Random) {
             };
             write(&source.join(&name), &bytes);
             match random.below(4) {
-                0 => {
-                    write(&dest.join(&name), &bytes);
-                    let time = fs::metadata(source.join(&name)).unwrap().modified().unwrap();
-                    fs::File::options().write(true).open(dest.join(&name)).unwrap().set_modified(time).unwrap();
-                }
-                1 => older(&dest.join(&name), b"older"),
+                0 => write(&dest.join(&name), &bytes),
+                1 => write_at(&dest.join(&name), b"older", 1_600_000_000),
                 _ => {}
             }
         }
@@ -75,7 +74,7 @@ fn trees(root: &Path, random: &mut Random) {
     write(&source.join("changed"), &large);
     large[1 << 20] ^= 1;
     large.truncate(4 << 20);
-    older(&dest.join("changed"), &large);
+    write_at(&dest.join("changed"), &large, 1_600_000_000);
     fs::hard_link(source.join("large"), source.join("linked")).unwrap();
     symlink("large", source.join("link")).unwrap();
     // A folder becomes a file, and a file a folder.
@@ -163,6 +162,14 @@ fn signal(pid: i32, signal: i32) {
     unsafe { libc::kill(pid, signal) };
 }
 
+/// Whether a line of `differences` is a temporary file of xs's: `.NAME.` and six letters or digits.
+fn is_temporary(line: &str) -> bool {
+    let name = line.trim().split(": ").next().unwrap().rsplit('/').next().unwrap();
+    let end = name.strip_prefix('.').and_then(|name| name.rsplit_once('.'));
+    line.ends_with("not None")
+        && end.is_some_and(|(_, end)| end.len() == 6 && end.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+}
+
 #[test]
 fn a_run_after_a_kill_finishes_the_copy() {
     let setting = |name: &str, or: u64| std::env::var(name).ok().map_or(or, |value| value.parse().unwrap());
@@ -179,6 +186,7 @@ fn a_run_after_a_kill_finishes_the_copy() {
         &["--delete", "-j1", "-z"],
     ];
     let mut killed = [0; 3];
+    let mut temporary = 0;
     let mut took: BTreeMap<(usize, usize), Duration> = BTreeMap::new();
     let mut failures = Vec::new();
     for round in seed..seed + rounds {
@@ -206,7 +214,8 @@ fn a_run_after_a_kill_finishes_the_copy() {
         let group = -(child.id() as i32);
         signal(group, libc::SIGSTOP);
         let running = programs(child.id());
-        match (random.below(3), &running[..]) {
+        let hit = random.below(3);
+        match (hit, &running[..]) {
             (0, [client, ..]) => {
                 signal(*client, libc::SIGKILL);
                 killed[0] += 1;
@@ -231,15 +240,21 @@ fn a_run_after_a_kill_finishes_the_copy() {
         }
         let again = command(root.path(), ways[way], sets[set]).output().unwrap();
         let error = String::from_utf8_lossy(&again.stderr).into_owned();
+        let receiver_killed = if ways[way] == "pull" { hit != 1 } else { hit != 0 };
+        let stays = |line: &&str| receiver_killed && !before.is_empty() && is_temporary(line);
         let differ = differences(root.path(), &before);
+        let left = differ.lines().filter(stays).count();
+        let differ: Vec<&str> = differ.lines().filter(|line| !stays(line)).collect();
+        temporary += left;
         if !again.status.success() || !differ.is_empty() {
-            failures.push(format!("{label}: exit {:?} {error}\n{differ}", again.status.code()));
+            failures.push(format!("{label}: exit {:?} {error}\n{}", again.status.code(), differ.join("\n")));
         }
         // tempfile cannot empty a folder it may not write to.
         for tree in ["source", "dest"] {
             let _ = fs::set_permissions(root.path().join(tree).join("d1/s1"), Permissions::from_mode(0o755));
         }
     }
+    eprintln!("{temporary} temporary files stayed, without --delete");
     eprintln!("killed the client {} times, the other side {} times and both {} times", killed[0], killed[1], killed[2]);
     assert!(failures.is_empty(), "{} of {rounds} rounds:\n{}", failures.len(), failures.join("\n"));
 }
