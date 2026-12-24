@@ -108,6 +108,8 @@ jobs:
           $failed = $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
           $failed += $LASTEXITCODE
+          cargo test --locked -p xx-sys --test windows_share -- --ignored
+          $failed += $LASTEXITCODE
           exit $failed
       - name: App
         # Opens the app's real windows: a later start hands its folder to the first.

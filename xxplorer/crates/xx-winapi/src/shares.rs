@@ -8,7 +8,8 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::NO_ERROR;
 use windows_sys::Win32::NetworkManagement::NetManagement::NetApiBufferFree;
 use windows_sys::Win32::NetworkManagement::WNet::{
-    CONNECT_TEMPORARY, NETRESOURCEW, RESOURCETYPE_DISK, WNetAddConnection2W,
+    CONNECT_TEMPORARY, CONNECT_UPDATE_PROFILE, NETRESOURCEW, RESOURCETYPE_DISK,
+    WNetAddConnection2W, WNetCancelConnection2W,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     NetShareEnum, SHARE_INFO_1, STYPE_DISKTREE, STYPE_MASK, STYPE_SPECIAL,
@@ -52,6 +53,20 @@ pub fn connect(share: &OsStr, user: Option<&str>, password: Option<&str>) -> io:
     let error =
         unsafe { WNetAddConnection2W(&resource, text(&password), text(&user), CONNECT_TEMPORARY) };
     match error {
+        NO_ERROR => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error as i32)),
+    }
+}
+
+/// Give back the drive letter of a mapped share, now and at the next sign-in, as Explorer's
+/// Disconnect does. Refused while a file on it is open.
+pub fn disconnect(letter: char) -> io::Result<()> {
+    if !letter.is_ascii_alphabetic() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let name = [letter as u16, u16::from(b':'), 0];
+    // SAFETY: a NUL-terminated name that outlives the call.
+    match unsafe { WNetCancelConnection2W(name.as_ptr(), CONNECT_UPDATE_PROFILE, 0) } {
         NO_ERROR => Ok(()),
         error => Err(io::Error::from_raw_os_error(error as i32)),
     }
