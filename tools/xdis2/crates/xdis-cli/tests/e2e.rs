@@ -6292,6 +6292,8 @@ fn a_worker_copies_the_source_from_another_worker() {
         let down = root.join("down");
         std::fs::create_dir(&down).unwrap();
         std::fs::write(down.join("gone"), "").unwrap();
+        // South comes when north has the source; else it may be the first to get it.
+        std::fs::write(down.join("south"), "").unwrap();
         let hold = root.join("release");
         let mut coordinator = f.daemon_with(|daemon| {
             daemon
@@ -6304,13 +6306,21 @@ fn a_worker_copies_the_source_from_another_worker() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        let db = root.join("fleet.db");
+        let north_has_it = || {
+            xdis_store::Store::open_read_only(&db)
+                .and_then(|store| store.sources())
+                .is_ok_and(|rows| rows.iter().any(|row| row.host == "north"))
+        };
+        await_child(&mut client, north_has_it, || f.diagnostics());
+        std::fs::remove_file(down.join("south")).unwrap();
         release_when_both_encode(&f, &hold, &mut client);
         let published = || f.fixture.output().is_file();
         await_child(coordinator.0.as_mut().unwrap(), published, || {
             f.diagnostics()
         });
         assert!(client.wait().unwrap().success());
-        let store = xdis_store::Store::open_read_only(&root.join("fleet.db")).unwrap();
+        let store = xdis_store::Store::open_read_only(&db).unwrap();
         let mut pushes: Vec<_> = store
             .events(0, 1_000)
             .unwrap()
