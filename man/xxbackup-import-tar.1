@@ -4,18 +4,33 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xxbackup\-import\-tar \- Import a tar stream as a snapshot (not yet implemented)
+xxbackup\-import\-tar \- Make a snapshot of what is in a tar
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup import\-tar\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIOPERAND\fR] 
+\fBxxbackup import\-tar\fR [\fB\-\-sign\fR] [\fB\-\-host\fR] [\fB\-\-tag\fR] [\fB\-\-description\fR] [\fB\-\-time\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] <\fIFILE\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-Import a tar stream as a snapshot (not yet implemented)
+Make a snapshot of what is in a tar
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
+.TP
+\fB\-\-sign\fR \fI<FILE>\fR
+Sign the snapshot with the key in FILE, which `key signing` makes [environment: XXB_SIGNING_KEY]
+.TP
+\fB\-\-host\fR \fI<NAME>\fR
+The host in the snapshot, if not this computer\*(Aqs name
+.TP
+\fB\-\-tag\fR \fI<TAG>\fR
+Add tags
+.TP
+\fB\-\-description\fR \fI<TEXT>\fR
+Add a description
+.TP
+\fB\-\-time\fR \fI<TIME>\fR
+The time in the snapshot, if not now
 .TP
 \fB\-\-repo\fR \fI<REPO>\fR
 Repository: a directory, s3://BUCKET/PREFIX or sftp://USER@HOST/PATH [environment: XXB_REPO]
@@ -50,7 +65,7 @@ Show job phases (\-vv also shows individual entries)
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
-[\fIOPERAND\fR]
-Reserved command arguments
+<\fIFILE\fR>
+A tar that is not compressed, or \- for standard input
 .SH "SEE ALSO"
 .BR xxbackup (1)

@@ -14860,12 +14860,14 @@ dependencies = [
  "opendal",
  "russh-sftp",
  "rustix 1.1.6",
+ "serde_json",
  "tar",
  "tempfile",
  "tokio",
  "url",
  "xb-format",
  "xs-wire",
+ "zstd 0.13.6",
 ]
 
 [[package]]
@@ -16352,6 +16354,7 @@ dependencies = [
  "rpassword",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "x-docs",
  "xb-core",

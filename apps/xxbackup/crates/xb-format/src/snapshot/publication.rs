@@ -955,7 +955,11 @@ impl<'a> References<'a> {
     pub fn add(&mut self, entry: &Entry) -> io::Result<()> {
         match &entry.loc {
             Location::Whole { part, member } => {
-                if self.standalone && member != &entry.path {
+                // A hard link can name its primary, which is in the same place.
+                if self.standalone
+                    && member != &entry.path
+                    && (entry.kind != EntryType::Hardlink || entry.target.as_ref() != Some(member))
+                {
                     return Err(invalid("whole member does not match entry"));
                 }
                 // The kit makes hard links from their primary.

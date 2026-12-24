@@ -178,10 +178,11 @@ and metadata as in §7. Confirm every file with §6. Missing data is a failed
 restore even if other files were recovered.
 
 For **standalone** snapshots only, decode the parts in snapshot order and
-extract them directly into an empty root with `tar -xpf`, adding
-`--xattrs --acls --selinux` where supported. Remove the generated
-`.xxb/part.json` and its empty directory between parts. Reapply directory
-metadata last if needed. Verify the resulting tree. A missing index sidecar
+extract them directly into an empty root, private to you, with `tar -xpf`,
+adding `--xattrs --acls --selinux` where supported. Remove the generated
+`.xxb/part.json` and its empty directory between parts. Directories come
+after everything in them, so their metadata is right at the end. Until then
+tar makes them with your umask. Verify the resulting tree. A missing index sidecar
 does not prevent reading the embedded index. A missing manifest or kit is
 damage. If both are lost, extracting individual members is salvage only.
 
@@ -413,7 +414,9 @@ content for duplicate IDs. Concatenation MUST yield the recorded size and
 digest. A hard link repeats its primary's location (including chunks) or
 points to a tar hard-link member with its primary in the same part.
 Standalone exports store all data fresh, whole and at its final path, without
-chunking or cross-snapshot reuse. Shared snapshots can reuse historical data
+chunking or cross-snapshot reuse. They put every hard link into the part of
+its primary as a tar hard-link member, whatever the manifest points to, and
+directories after everything in them, the deepest first. Shared snapshots can reuse historical data
 under different names. A zero-entry snapshot has just the manifest header,
 empty lists and zero stats.
 

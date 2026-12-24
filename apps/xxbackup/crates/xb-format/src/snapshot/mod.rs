@@ -8,8 +8,8 @@ mod restore_kit;
 
 pub use checkpoint::{Checkpoint, CheckpointId};
 pub use manifest::{
-    Acl, ByteName, Device, Entry, EntryList, EntryType, Extent, Location, Stats, VerificationAlias,
-    Xattr,
+    Acl, ByteName, Device, Entries, Entry, EntryList, EntryType, Extent, Location, Stats,
+    VerificationAlias, Xattr,
 };
 pub use publication::{
     NewPart, Object, RecordStore, References, Repository, SnapshotWriter, Store,

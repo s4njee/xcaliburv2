@@ -39,6 +39,31 @@ fn fixture(
     xb_format::snapshot::Snapshot,
     PathBuf,
 ) {
+    let owner = fs::metadata(repo_root.parent().unwrap()).unwrap();
+    let time = "2026-12-19T00:00:00Z";
+    let id = SnapshotId::new(time).unwrap();
+    let repo_id = xb_format::snapshot::random_id().unwrap();
+    fixture_with(repo_root, mode, (owner.uid(), owner.gid()), id, repo_id)
+}
+
+/// The same bytes each time, but for encryption.
+fn golden(repo_root: &Path, mode: &str) {
+    let id = "20261219T000000Z-0123456789abcdef".parse().unwrap();
+    let repo_id = "00112233445566778899aabbccddeeff".into();
+    fixture_with(repo_root, mode, (1000, 1000), id, repo_id);
+}
+
+fn fixture_with(
+    repo_root: &Path,
+    mode: &str,
+    (uid, gid): (u32, u32),
+    id: SnapshotId,
+    repo_id: String,
+) -> (
+    Repository<LocalStore>,
+    xb_format::snapshot::Snapshot,
+    PathBuf,
+) {
     fs::create_dir(repo_root).unwrap();
     let time = "2026-12-19T00:00:00Z";
     let compression = match mode {
@@ -57,6 +82,7 @@ fn fixture(
             .open(repo_root.with_extension("identity"))
             .unwrap();
         let mut config = Config::encrypted(time, compression).unwrap();
+        config.repo_id = repo_id;
         // The recovery has nothing but the printed page (SEC-2).
         let page = identity
             .recovery_kit(&config.repo_id, "/fixture", time)
@@ -66,11 +92,11 @@ fn fixture(
         Repository::init_with_identity(store, config, identity).unwrap()
     } else {
         let mut config = Config::plain(time).unwrap();
+        config.repo_id = repo_id;
         config.compression = compression;
         config.part_target_size = 16 << 20;
         Repository::init(store, config).unwrap()
     };
-    let id = SnapshotId::new(time).unwrap();
     let mut writer = repo
         .begin(SnapshotInfo {
             snapshot_id: id.clone(),
@@ -87,8 +113,8 @@ fn fixture(
         .unwrap();
 
     let mut metadata = Metadata {
-        uid: fs::metadata(repo_root).unwrap().uid(),
-        gid: fs::metadata(repo_root).unwrap().gid(),
+        uid,
+        gid,
         mode: 0o640,
         mtime_ns: 1_700_000_000_123_000_000,
         ..Metadata::default()
@@ -253,6 +279,89 @@ fn write_doomsday_fixture() {
         std::env::var_os("XXBACKUP_DOOMSDAY_FIXTURE").expect("set an absolute output directory");
     let mode = std::env::var("XXBACKUP_DOOMSDAY_MODE").unwrap_or_else(|_| "plain".into());
     fixture(Path::new(&output), &mode);
+}
+
+/// The frozen repositories (FMT-7). Never change one: an intended change of
+/// the format adds a directory, and readers keep passing with the old ones.
+const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/golden/v1");
+
+/// Run once per version of the format:
+/// `cargo test -p xb-store --test restore_kit write_golden -- --ignored`
+#[test]
+#[ignore = "writes the frozen repositories of a new format version"]
+fn write_golden_repositories() {
+    let out = Path::new(GOLDEN);
+    fs::create_dir_all(out).unwrap();
+    for mode in ["plain", "zstd", "age", "auto-age"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(mode);
+        golden(&root, mode);
+        let file = fs::File::create_new(out.join(format!("{mode}.tar"))).unwrap();
+        let mut tar = tar::Builder::new(file);
+        tar.mode(tar::HeaderMode::Deterministic);
+        tar.append_dir_all(".", &root).unwrap();
+        tar.finish().unwrap();
+        if mode.ends_with("age") {
+            let page = root.with_extension("identity");
+            fs::copy(page, out.join(format!("{mode}.html"))).unwrap();
+        }
+    }
+}
+
+/// Objects by their name, without what describes the format in words.
+fn stored(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut all = std::collections::BTreeMap::new();
+    let mut stack = vec![root.to_owned()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(root).unwrap().to_owned();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let mut bytes = fs::read(&path).unwrap();
+            if name.extension().is_some_and(|ext| ext == "md") {
+                continue;
+            }
+            // Other versions of zstd may compress differently.
+            if name.extension().is_some_and(|ext| ext == "zst") {
+                bytes = zstd::decode_all(&bytes[..]).unwrap();
+            }
+            if name.ends_with("snapshot.json") {
+                let mut commit: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                commit["hashes"]["manifest"].take();
+                bytes = commit.to_string().into_bytes();
+            }
+            all.insert(name, bytes);
+        }
+    }
+    all
+}
+
+#[test]
+fn the_writer_still_writes_the_frozen_format() {
+    let temp = tempfile::tempdir().unwrap();
+    let frozen = temp.path().join("frozen");
+    let file = fs::File::open(Path::new(GOLDEN).join("plain.tar")).unwrap();
+    tar::Archive::new(file).unpack(&frozen).unwrap();
+    let fresh = temp.path().join("fresh");
+    golden(&fresh, "plain");
+    let (frozen, fresh) = (stored(&frozen), stored(&fresh));
+    assert!(frozen.len() >= 9, "{:?}", frozen.keys());
+    assert!(
+        frozen.keys().eq(fresh.keys()),
+        "{:?} {:?}",
+        frozen.keys(),
+        fresh.keys()
+    );
+    for (name, bytes) in &frozen {
+        assert!(
+            fresh[name] == *bytes,
+            "{} is different. If that is intended, see FMT-7 in plan.md",
+            name.display()
+        );
+    }
 }
 
 #[test]

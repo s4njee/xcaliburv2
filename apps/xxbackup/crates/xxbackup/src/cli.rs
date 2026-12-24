@@ -127,6 +127,9 @@ pub struct Backup {
     /// Store the content of named pipes and block devices
     #[arg(long)]
     pub read_special: bool,
+    /// Store every file whole and new, so that tar alone unpacks each part. Takes the full space
+    #[arg(long)]
+    pub standalone: bool,
     /// The host in the snapshot, if not this computer's name
     #[arg(long, value_name = "NAME")]
     pub host: Option<String>,
@@ -352,6 +355,60 @@ pub enum Archive {
     /// The same
     #[value(name = "7z")]
     SevenZip,
+}
+
+#[derive(Args)]
+pub struct Export {
+    /// A snapshot ID, how it starts, or latest
+    #[arg(value_name = "SNAPSHOT")]
+    pub snapshot: String,
+    /// The repository that gets the snapshot. It is created if it is not there
+    #[arg(value_name = "DEST", value_hint = ValueHint::DirPath)]
+    pub destination: PathBuf,
+    /// Store every file whole, so that tar alone unpacks each part. This is always so
+    #[arg(long)]
+    pub standalone: bool,
+    /// How a new repository is encrypted
+    #[arg(long, value_name = "HOW", default_value = "age")]
+    pub encryption: Encryption,
+    /// How the parts of a new repository are compressed
+    #[arg(long, value_name = "HOW", default_value = "auto")]
+    pub compression: Compression,
+    /// Read the password of DEST from FILE
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub dest_password_file: Option<PathBuf>,
+    /// Do not lock the repository that is read, for one that cannot be written to
+    #[arg(long)]
+    pub no_lock: bool,
+    #[command(flatten)]
+    pub select: Select,
+}
+
+#[derive(Args)]
+pub struct ImportTar {
+    /// A tar that is not compressed, or - for standard input
+    #[arg(value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub file: PathBuf,
+    /// Sign the snapshot with the key in FILE, which `key signing` makes [environment: XXB_SIGNING_KEY]
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub sign: Option<PathBuf>,
+    /// The host in the snapshot, if not this computer's name
+    #[arg(long, value_name = "NAME")]
+    pub host: Option<String>,
+    /// Add tags
+    #[arg(long, value_name = "TAG", value_delimiter = ',')]
+    pub tag: Vec<String>,
+    /// Add a description
+    #[arg(
+        long,
+        value_name = "TEXT",
+        default_value = "",
+        hide_default_value = true
+    )]
+    pub description: String,
+    /// The time in the snapshot, if not now
+    #[arg(long, value_name = "TIME")]
+    pub time: Option<String>,
 }
 
 #[derive(Args)]
@@ -617,8 +674,6 @@ const STUBS: &[(&str, &str)] = &[
         "Create a revised snapshot with selected paths removed",
     ),
     ("serve", "Serve a repository to remote clients"),
-    ("import-tar", "Import a tar stream as a snapshot"),
-    ("export", "Export a standalone snapshot to disk or tape"),
     ("drill", "Run a verification restore"),
     ("daemon", "Control the backup daemon"),
     ("plan", "Validate, import, export or compare backup plans"),
@@ -661,6 +716,12 @@ pub fn command() -> Command {
         )))
         .subcommand(Restore::augment_args(Command::new("restore").about(
             "Restore a snapshot or selected paths",
+        )))
+        .subcommand(Export::augment_args(Command::new("export").about(
+            "Copy a snapshot into another repository, for tar alone",
+        )))
+        .subcommand(ImportTar::augment_args(Command::new("import-tar").about(
+            "Make a snapshot of what is in a tar",
         )))
         .subcommand(Check::augment_args(Command::new("check").about(
             "Verify repository structure and stored data",

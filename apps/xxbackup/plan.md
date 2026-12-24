@@ -1033,12 +1033,38 @@ Freeze small repositories per format version (plain, zstd, age, chunked, standal
 `tests/golden/`; CI restores each with the current binary and with stock tools.
 **Done when:** the suite exists and a deliberate format change fails it.
 
+**Status report · 2026-12-24 · Implemented**
+
+- [tests/golden/v1](tests/golden/README.md) has repositories without compression and
+  encryption, with either and with both, and a standalone one. The others have whole, chunked, sparse and linked files
+  and names that are not UTF-8.
+- The [CLI](crates/xxbackup/tests/golden.rs) checks and reads them, the doomsday test
+  restores them with stock tools, and the
+  [writer](crates/xb-store/tests/restore_kit.rs) has to produce the plain one again. A pax
+  key renamed as a trial failed both tests.
+
 **FMT-8 — Standalone snapshots, export and import** · M2 · M · FMT-5
 - `backup --standalone` and `export SNAPSHOT --standalone DEST` write every member fresh so plain
   `tar -x` of all parts in order restores exactly (cold archive, legal hold, tape).
 - `import-tar FILE|-` turns any tar (e.g. `borg export-tar`, `restic dump`) into a snapshot.
 **Done when:** a standalone snapshot restores with only `tar -xpf` per part and passes
 `files.b3`; importing a `borg export-tar` stream and restoring it is byte-exact.
+
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
+
+- `backup --standalone` and `export SNAPSHOT DEST` store every file whole at its own path. A
+  file and its hard links share a part, a file larger than the target gets a part alone, and
+  directories come last, so tar leaves the right times. `export` makes the repository at
+  DEST if there is none, with its own password.
+- The [tests](crates/xb-core/tests/standalone.rs) unpack each part with `tar -xpf` and compare
+  modes, times, hard links and `files.b3`. The doomsday test does it to the frozen one.
+- `import-tar` reads a tar once, also from a pipe, with xc's `MemberReader`. The last of two
+  members with one name counts, missing directories are made up, and a tar without its end
+  gives no snapshot. [`test-import.sh`](scripts/test-import.sh) compares tars of borg and
+  restic after a restore.
+- **Limits:** a tar has to be decompressed first. An interrupted import or export starts
+  again. Storing a file whole needs temporary space for it twice, and reading one of more
+  than 64 MiB needs it once. A backup cannot be cancelled in the middle of such a file.
 
 ### Epic BAK — Backup engine
 
@@ -1306,14 +1332,15 @@ devices as file content), `O_NOATIME`.
   labels and capabilities. Hard links, holes, devices and fifos are kept, and
   sockets are skipped with a note. [Tests](crates/xb-core/tests/fidelity.rs).
 - **Open:** macOS ACLs and file flags are not stored. The xb-format suites and
-  doomsday cover stock tar. An engine-made standalone snapshot waits for `export`.
+  doomsday cover stock tar. The frozen standalone snapshot covers
+  extended attributes with `tar` alone. ACLs there are untested.
 
 **BAK-8 — Stdin and command sources** · M2 · S · BAK-2
 `--stdin --stdin-filename NAME` and `--stdin-from-command -- CMD…` (fails the snapshot if the
 command fails, as restic).
 **Done when:** a failing `pg_dump` produces no snapshot and a clear error.
 
-**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
 
 - `backup --stdin` and `backup --stdin-from-command -- CMD…` store one file, named by
   `--stdin-filename` and readable by its owner only. The input goes into chunks
@@ -1342,7 +1369,7 @@ query.
 nothing.
 **Done when:** estimate is within 5% of a real run on the test corpora.
 
-**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
 
 - `backup -n` shows files and bytes, how much of that would be read, the new content and
   the deduplication ratio. A real run right after it had the same numbers, to the byte,
@@ -1377,7 +1404,7 @@ Local SQLite catalog of manifests (lazy per snapshot, rebuildable); `ls SNAP [PA
 `find PATTERN` across snapshots with time/size filters, `find --hash B3`.
 **Done when:** `find '*.odt'` over 365 snapshots of 1M files answers in < 2 s warm.
 
-**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
 
 - [`browse`](crates/xb-core/src/browse.rs) keeps `files.db` in the cache directory.
   Snapshots of the same host and paths form a chain, and a row covers all snapshots of
@@ -1395,7 +1422,7 @@ Local SQLite catalog of manifests (lazy per snapshot, rebuildable); `ls SNAP [PA
 `diff A B [PATH]`: added, removed, modified (content vs metadata), with sizes; `--json`.
 **Done when:** diffs are correct on a scripted change set including renames-as-remove+add.
 
-**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
 
 - `diff OLD NEW [PATH]` shows `+`, `-`, `M` (content) and `T` (type). Entries with only
   another time, owner, mode or attribute are counted, and `--metadata` lists them as `U`.
@@ -1568,7 +1595,7 @@ and lock files; keyed BLAKE3 ids.
 **Done when:** grep of an encrypted repository finds no plaintext path or content from the corpus;
 a known-file test cannot locate a file by its plain BLAKE3.
 
-**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
 
 - The layer itself came with FMT-3. A [test](crates/xxbackup/tests/local.rs) now looks for
   names, link targets, tags, content and the plain digests of known files in the names and
@@ -1584,7 +1611,7 @@ and on demand.
 **Done when:** a repository is restorable from the printed paper key alone via stock `age` (in a
 doomsday test).
 
-**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
 
 - `key list|add|remove|passwd|export` and the global `--identity FILE`. A repository
   opens with any of its passwords, with the age key of a person (X25519, post-quantum or
@@ -1617,7 +1644,7 @@ list; GUI shows signer.
 **Done when:** a tampered or re-signed-by-unknown snapshot fails `check`; stock `minisign -V`
 verifies a signature.
 
-**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
 
 - `key signing FILE` makes the key of a computer and shows the public half.
   `backup --sign FILE` or `XXB_SIGNING_KEY` signs, and `check --signatures FILE` wants one
@@ -1723,7 +1750,7 @@ test); `--max-unused 10%` is honoured; prune is resumable after a crash.
 **Done when:** each injected corruption type (bit flip, truncated part, missing part, missing idx,
 bad manifest hash) is detected and named.
 
-**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
 
 - `check` finds and names each of the listed kinds of damage
   ([tests](crates/xb-core/tests/check.rs)), with `--read-data` or `--read-data-subset`
@@ -1751,7 +1778,7 @@ name-diff + transfer, via xs for ssh/iroh targets).
 growth history for the GUI chart.
 **Done when:** numbers match a brute-force computation on test repositories.
 
-**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
 
 - [`stats`](crates/xb-core/src/stats.rs) shows the size of the files, of their different
   content and of the stored parts, with both ratios, in total and `--by host` or
@@ -2140,3 +2167,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | STO-4: SFTP through the system's `ssh` with `russh-sftp`, not OpenDAL, so ssh's configuration applies and no rename replaces an object. |
 | 2026-12-24 | SEC-4: signing keys have no password, because backups run unattended. Prune leaves signed snapshots as they are: signing them again would vouch for what nobody verified. |
 | 2026-12-24 | SEC-2: `key remove` and `key passwd` delete wrapped keys, the one exception to deletion by prune only. They hold the exclusive lock and keep at least one key. |
+| 2026-12-24 | FMT-8: `export` always writes standalone snapshots and accepts `--standalone` as a word for it. The manifest gives a hard link the place of its primary, so one name alone can be restored. |

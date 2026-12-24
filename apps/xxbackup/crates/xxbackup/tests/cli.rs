@@ -36,8 +36,6 @@ fn help_lists_the_commands_and_each_stub_fails_closed() {
         "replicate",
         "rewrite",
         "serve",
-        "import-tar",
-        "export",
         "drill",
         "daemon",
         "plan",
@@ -55,6 +53,8 @@ fn help_lists_the_commands_and_each_stub_fails_closed() {
     for name in [
         "init",
         "backup",
+        "export",
+        "import-tar",
         "snapshots",
         "ls",
         "find",

@@ -15,7 +15,7 @@ pub use xc_core::questions::{
     FileKind, FileState, OnConflict, QuestionId, Resolution, Scope, Timestamp,
 };
 
-use crate::engine::{BackupOptions, CheckOptions};
+use crate::engine::{BackupOptions, CheckOptions, ImportOptions};
 use crate::prune::{self, PruneOptions};
 use crate::restore::RestoreOptions;
 use crate::snapshots::Filter;
@@ -73,6 +73,19 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "is_default")]
         options: PruneOptions,
     },
+    /// Copy a snapshot into another repository as a standalone one.
+    Export {
+        repo: JobPath,
+        snapshot: String,
+        destination: JobPath,
+    },
+    ImportTar {
+        repo: JobPath,
+        /// `-` is standard input.
+        tar: JobPath,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: Box<ImportOptions>,
+    },
     Copy {
         repo: JobPath,
         destination: JobPath,
@@ -103,6 +116,18 @@ impl Request {
                     "restore needs a snapshot and target",
                 ));
             }
+            Self::Export {
+                snapshot,
+                destination,
+                ..
+            } if snapshot.is_empty() || destination.is_empty() => {
+                return Err(Error::invalid_request(
+                    "export needs a snapshot and a destination",
+                ));
+            }
+            Self::ImportTar { tar, .. } if tar.is_empty() => {
+                return Err(Error::invalid_request("import-tar needs a tar"));
+            }
             Self::Copy { destination, .. } if destination.is_empty() => {
                 return Err(Error::invalid_request("copy needs a destination"));
             }
@@ -121,6 +146,8 @@ impl Request {
             | Self::Check { repo, .. }
             | Self::Forget { repo, .. }
             | Self::Prune { repo, .. }
+            | Self::Export { repo, .. }
+            | Self::ImportTar { repo, .. }
             | Self::Copy { repo, .. }
             | Self::Unlock { repo } => repo,
         };

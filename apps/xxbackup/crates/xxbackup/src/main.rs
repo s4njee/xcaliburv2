@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use xb_core::dump::{self, Archive};
-use xb_core::engine::{self, Access, BackupOptions, CheckOptions};
+use xb_core::engine::{self, Access, BackupOptions, CheckOptions, ImportOptions};
 use xb_core::job::{
     Answer, Error, ErrorKind, Event, JobControl, JobHandle, JobPath, QuestionKind, Reporter,
     Request, Result, Secret, Status,
@@ -89,6 +89,8 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
         "diff" => browse::diff(&parsed(args), options),
         "dump" => dump(&parsed(args), options),
         "restore" => restore(parsed(args), options),
+        "export" => copy_out(&parsed(args), options),
+        "import-tar" => import_tar(parsed(args), options),
         "check" => check(&parsed(args), options),
         "forget" => forget(&parsed(args), options),
         "prune" => prune(&parsed(args), options),
@@ -178,17 +180,12 @@ fn init(args: &cli::Init, options: &Options) -> Result<ExitCode> {
             None => new_password()?,
         }),
     };
-    let compression = match args.compression {
-        cli::Compression::Auto => Compression::Auto,
-        cli::Compression::Zstd => Compression::Zstd,
-        cli::Compression::Off => Compression::Off,
-    };
     if args.recovery_kit.is_some() && password.is_none() {
         return Err(Error::invalid_request(
             "a repository without encryption has no key for a recovery kit",
         ));
     }
-    let made = repository::create(&path, compression, password.as_ref())?;
+    let made = repository::create(&path, args.compression.into(), password.as_ref())?;
     let config = made.config();
     if options.json {
         output::json(&serde_json::json!({
@@ -209,6 +206,16 @@ fn init(args: &cli::Init, options: &Options) -> Result<ExitCode> {
         export(&made, &path, file, options)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+impl From<cli::Compression> for Compression {
+    fn from(compression: cli::Compression) -> Self {
+        match compression {
+            cli::Compression::Auto => Self::Auto,
+            cli::Compression::Zstd => Self::Zstd,
+            cli::Compression::Off => Self::Off,
+        }
+    }
 }
 
 /// What age plugins ask and say.
@@ -303,13 +310,70 @@ fn backup(args: cli::Backup, options: &Options) -> Result<ExitCode> {
             files_cache: Some(args.files_cache),
             threads: args.threads,
             input,
-            sign: args
-                .sign
-                .or_else(|| std::env::var_os("XXB_SIGNING_KEY").map(PathBuf::from))
-                .map(Into::into),
+            standalone: args.standalone,
+            sign: signing_file(args.sign),
         }),
     };
     follow(engine::start(request, access(options, false))?, options)
+}
+
+fn signing_file(given: Option<PathBuf>) -> Option<JobPath> {
+    given
+        .or_else(|| std::env::var_os("XXB_SIGNING_KEY").map(PathBuf::from))
+        .map(Into::into)
+}
+
+fn import_tar(args: cli::ImportTar, options: &Options) -> Result<ExitCode> {
+    let request = Request::ImportTar {
+        repo: repo(options)?.into(),
+        tar: args.file.into(),
+        options: Box::new(ImportOptions {
+            host: args.host,
+            tags: args.tag,
+            time: args.time,
+            description: args.description,
+            sign: signing_file(args.sign),
+        }),
+    };
+    follow(engine::start(request, access(options, false))?, options)
+}
+
+/// Export a snapshot. Unlike a job this asks for two passwords, and first.
+fn copy_out(args: &cli::Export, options: &Options) -> Result<ExitCode> {
+    let filter = filter(&args.select)?;
+    let path = repo(options)?;
+    let from_access = access(options, args.no_lock);
+    let from = from_access.open(&path, &mut |attempt| Ok(ask(&path, attempt)))?;
+    // Only what is meant for the other repository may open it.
+    let to_access = Access {
+        password: args.dest_password_file.clone().map(password::Source::File),
+        identity: None,
+        ..access(options, false)
+    };
+    let destination = &args.destination;
+    let to = if repository::exists(destination)? {
+        to_access.open(destination, &mut |attempt| Ok(ask(destination, attempt)))?
+    } else {
+        let password = match (args.encryption, &to_access.password) {
+            (cli::Encryption::Off, _) => None,
+            (cli::Encryption::Age, Some(source)) => Some(source.read()?),
+            (cli::Encryption::Age, None) => Some(new_password()?),
+        };
+        repository::create(destination, args.compression.into(), password.as_ref())?;
+        // Now with the limit for uploads.
+        to_access.open(destination, &mut |_| {
+            Ok(password
+                .as_ref()
+                .map(|password| Secret::new(password.expose())))
+        })?
+    };
+    let request = Request::Export {
+        repo: path.into(),
+        snapshot: args.snapshot.clone(),
+        destination: destination.clone().into(),
+    };
+    let job = engine::start_export(request, (from_access, from), (to_access, to), filter)?;
+    follow(job, options)
 }
 
 fn filter(select: &Select) -> Result<Filter> {

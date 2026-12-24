@@ -19,17 +19,17 @@ pub struct Stream {
 
 type Ending = dyn FnOnce(&dyn Fn() -> job::Result<()>) -> job::Result<()>;
 
-type Shared<'a> = RefCell<&'a mut dyn Reporter>;
+pub(super) type Shared<'a> = RefCell<&'a mut dyn Reporter>;
 
 /// Reads on another thread, so that a job can be cancelled while nothing comes.
-struct Blocks<'a, 'r> {
+pub(super) struct Blocks<'a, 'r> {
     blocks: mpsc::Receiver<io::Result<Vec<u8>>>,
     current: Cursor<Vec<u8>>,
     reporter: &'a Shared<'r>,
 }
 
 impl<'a, 'r> Blocks<'a, 'r> {
-    fn new(mut input: Box<dyn Read + Send>, reporter: &'a Shared<'r>) -> io::Result<Self> {
+    pub fn new(mut input: Box<dyn Read + Send>, reporter: &'a Shared<'r>) -> io::Result<Self> {
         let (sender, blocks) = mpsc::sync_channel(BLOCKS);
         // Nobody waits for it: it can hang in a read for as long as it wants.
         thread::Builder::new().name("input".into()).spawn(move || {
@@ -73,8 +73,36 @@ impl Read for Blocks<'_, '_> {
     }
 }
 
+/// Counts what is read for a member of any size, and says so.
+struct Counted<'a, 'r, R> {
+    input: R,
+    len: u64,
+    before: u64,
+    stored: u64,
+    last: Instant,
+    reporter: &'a Shared<'r>,
+}
+
+impl<R: Read> Read for Counted<'_, '_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let n = self.input.read(buffer)?;
+        self.len += n as u64;
+        if self.last.elapsed() >= TICK {
+            self.last = Instant::now();
+            let mut reporter = self.reporter.borrow_mut();
+            let bytes = Event::Bytes {
+                input: self.before + self.len,
+                output: self.stored,
+            };
+            let report = reporter.cancelled().and_then(|()| reporter.report(bytes));
+            report.map_err(io::Error::other)?;
+        }
+        Ok(n)
+    }
+}
+
 /// An entry as a scan would give it.
-fn made_up(tree: &Path, kind: ScanKind, mode: u32) -> Node {
+pub(super) fn made_up(tree: &Path, kind: ScanKind, mode: u32) -> Node {
     let now = now();
     Node {
         tree: tree.to_owned(),
@@ -119,10 +147,11 @@ impl<S: Store> Run<'_, S> {
         })?;
         let reporter = RefCell::new(reporter);
         let input = Blocks::new(stream.input, &reporter)?;
-        let result = self.content_of(input, &node, &reporter);
+        let meta = self.metadata(&node.scan, Kind::File, Metadata::default());
+        let result = self.content_of(input, &node.tree, &meta, &[], &reporter);
         // Not as the error of a read that it comes with.
         reporter.borrow().cancelled()?;
-        let (meta, len, b3, loc) = result?;
+        let (len, b3, loc) = result?;
         self.counters.read_files += 1;
         self.counters.read_bytes += len;
         (stream.end)(&|| reporter.borrow().cancelled())?;
@@ -142,14 +171,32 @@ impl<S: Store> Run<'_, S> {
         })
     }
 
-    /// Store the content as for a file: small in one piece, else in chunks.
-    fn content_of(
+    /// Store the content as for a file: small in one piece, else in chunks,
+    /// and for a standalone snapshot always in one piece. Gives its length,
+    /// digest and place.
+    pub(super) fn content_of(
         &mut self,
-        mut input: Blocks<'_, '_>,
-        node: &Node,
+        mut input: impl Read,
+        tree: &Path,
+        meta: &Metadata,
+        links: &[PathBuf],
         reporter: &Shared<'_>,
-    ) -> job::Result<(Metadata, u64, String, Location)> {
-        let meta = self.metadata(&node.scan, Kind::File, Metadata::default());
+    ) -> job::Result<(u64, String, Location)> {
+        if self.fresh.is_some() && self.writer.is_some() {
+            let mut counted = Counted {
+                input,
+                len: 0,
+                before: self.counters.logical_bytes,
+                stored: self.counters.new_bytes,
+                last: Instant::now(),
+                reporter,
+            };
+            let kind = EntryType::File;
+            let (loc, record) =
+                self.append_fresh(tree, kind, None, meta.clone(), &mut counted, links)?;
+            self.counters.logical_bytes += counted.len;
+            return Ok((counted.len, record.b3, loc));
+        }
         let chunking = self.reader.chunking;
         let mut start = Vec::new();
         (&mut input)
@@ -163,9 +210,9 @@ impl<S: Store> Run<'_, S> {
                 id: hex(self.repo.id_hasher().update(&start).finalize()),
             };
             let b3 = hex(blake3::hash(&start));
-            let loc = self.whole(key, &node.tree, meta.clone(), &start)?;
+            let loc = self.whole(key, tree, meta.clone(), &start, links)?;
             self.counters.logical_bytes += len;
-            return Ok((meta, len, b3, loc));
+            return Ok((len, b3, loc));
         }
         let mut whole = blake3::Hasher::new();
         let mut ids = Vec::new();
@@ -227,6 +274,6 @@ impl<S: Store> Run<'_, S> {
             }
         }
         let loc = Location::Chunks { chunks: ids };
-        Ok((meta, len, hex(whole.finalize()), loc))
+        Ok((len, hex(whole.finalize()), loc))
     }
 }

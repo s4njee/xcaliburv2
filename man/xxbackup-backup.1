@@ -8,7 +8,7 @@ xxbackup\-backup \- Back up files and directories
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup backup\fR [\fB\-\-files\-from\fR] [\fB\-\-files\-from\-raw\fR] [\fB\-\-stdin\fR] [\fB\-\-stdin\-from\-command\fR] [\fB\-\-stdin\-filename\fR] [\fB\-\-sign\fR] [\fB\-e\fR|\fB\-\-exclude\fR] [\fB\-\-iexclude\fR] [\fB\-\-exclude\-file\fR] [\fB\-\-exclude\-caches\fR] [\fB\-\-exclude\-if\-present\fR] [\fB\-\-exclude\-larger\-than\fR] [\fB\-\-exclude\-preset\fR] [\fB\-x\fR|\fB\-\-one\-file\-system\fR] [\fB\-\-numeric\-ids\fR] [\fB\-\-read\-special\fR] [\fB\-\-host\fR] [\fB\-\-tag\fR] [\fB\-\-description\fR] [\fB\-\-parent\fR] [\fB\-\-group\-by\fR] [\fB\-\-time\fR] [\fB\-\-files\-cache\fR] [\fB\-\-threads\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIPATH\fR] 
+\fBxxbackup backup\fR [\fB\-\-files\-from\fR] [\fB\-\-files\-from\-raw\fR] [\fB\-\-stdin\fR] [\fB\-\-stdin\-from\-command\fR] [\fB\-\-stdin\-filename\fR] [\fB\-\-sign\fR] [\fB\-e\fR|\fB\-\-exclude\fR] [\fB\-\-iexclude\fR] [\fB\-\-exclude\-file\fR] [\fB\-\-exclude\-caches\fR] [\fB\-\-exclude\-if\-present\fR] [\fB\-\-exclude\-larger\-than\fR] [\fB\-\-exclude\-preset\fR] [\fB\-x\fR|\fB\-\-one\-file\-system\fR] [\fB\-\-numeric\-ids\fR] [\fB\-\-read\-special\fR] [\fB\-\-standalone\fR] [\fB\-\-host\fR] [\fB\-\-tag\fR] [\fB\-\-description\fR] [\fB\-\-parent\fR] [\fB\-\-group\-by\fR] [\fB\-\-time\fR] [\fB\-\-files\-cache\fR] [\fB\-\-threads\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIPATH\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -64,6 +64,9 @@ Store the numbers of owners and not their names
 .TP
 \fB\-\-read\-special\fR
 Store the content of named pipes and block devices
+.TP
+\fB\-\-standalone\fR
+Store every file whole and new, so that tar alone unpacks each part. Takes the full space
 .TP
 \fB\-\-host\fR \fI<NAME>\fR
 The host in the snapshot, if not this computer\*(Aqs name

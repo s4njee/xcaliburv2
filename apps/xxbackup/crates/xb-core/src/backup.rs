@@ -6,6 +6,9 @@
 //! given tree and index. From time to time a checkpoint (BAK-5) records what is
 //! done, and `DiskIndex::sync` lets the next backup go on from there.
 
+mod export;
+mod fresh;
+mod import;
 mod read;
 mod stream;
 
@@ -15,6 +18,9 @@ use crate::files_cache::{Change, FilesCache, Stable, open_for_backup};
 use crate::job::{self, EntryOutcome, Error, ErrorKind, Estimate, Event, Phase, Reporter};
 use crate::lock::utc_now;
 use crate::scan::{self, Item, Kind as ScanKind, ScanOptions, Scanner, Stamp, Time};
+pub use export::export;
+use fresh::Fresh;
+pub use import::import_tar;
 use rayon::prelude::*;
 use read::{BUDGET, Chunk, Content, Done, Hashed, Pool, Reader, Task, WINDOW, cost};
 use serde::{Deserialize, Serialize};
@@ -86,6 +92,9 @@ pub struct BackupSpec {
     pub numeric_ids: bool,
     /// Read block devices like files.
     pub read_special: bool,
+    /// Store every file whole and under its own name, so that each part can be
+    /// unpacked with tar alone.
+    pub standalone: bool,
     /// Find out what would be stored without storing it.
     pub dry_run: bool,
     pub pace: Pace,
@@ -406,6 +415,12 @@ struct Run<'a, S: Store> {
     names_of: &'a HashMap<FileId, u32>,
     /// The first name of each file with several.
     primaries: HashMap<FileId, Entry>,
+    /// The next number of a file with several names.
+    group: u64,
+    /// For a standalone snapshot.
+    fresh: Option<Fresh>,
+    /// The entries still have to be put in order, so there are no checkpoints.
+    loose: bool,
     /// Takes parts to the threads that encode and publish them.
     publisher: Option<mpsc::Sender<Sealed>>,
     /// How many parts can be there at the same time.
@@ -515,7 +530,8 @@ impl<S: Store> Run<'_, S> {
 
     /// Record what is done, for the case that the backup does not finish.
     fn checkpoint(&mut self) -> io::Result<()> {
-        if self.recorded == self.landed.len() {
+        // Nothing may go on from the parts of a standalone snapshot.
+        if self.recorded == self.landed.len() || self.fresh.is_some() || self.loose {
             return Ok(());
         }
         let begun = Instant::now();
@@ -537,6 +553,7 @@ impl<S: Store> Run<'_, S> {
 
     /// Seal the last part and wait for all.
     fn finish(&mut self) -> io::Result<()> {
+        self.directories()?;
         if let Some(writer) = self.writer.take() {
             writer.finish()?;
             self.drain()?;
@@ -573,7 +590,8 @@ impl<S: Store> Run<'_, S> {
         let id = file_id(scan);
         if scan.kind == ScanKind::File && scan.links > 1 && self.names_of.contains_key(&id) {
             // Any number that no other group has.
-            entry.group = Some(self.primaries.len() as u64);
+            entry.group = Some(self.group);
+            self.group += 1;
             self.primaries.insert(id, entry.clone());
         }
         let cache = stamp.map(|stamp| (scan.path.clone(), stamp));
@@ -640,8 +658,16 @@ impl<S: Store> Run<'_, S> {
         tree: &Path,
         meta: Metadata,
         data: &[u8],
+        links: &[PathBuf],
     ) -> io::Result<Location> {
-        let unnamed = self.unnamed().find_map(|filled| {
+        if self.fresh.is_some() && self.writer.is_some() {
+            let device = key.device;
+            return Ok(self
+                .append_fresh(tree, key.kind, device, meta, data, links)?
+                .0);
+        }
+        let fresh = self.fresh.is_some();
+        let unnamed = self.unnamed().filter(|_| !fresh).find_map(|filled| {
             let (member, _) = filled.whole.get(&key)?;
             Some(Location::Whole {
                 part: filled.name(),
@@ -652,7 +678,7 @@ impl<S: Store> Run<'_, S> {
             self.counters.reused_members += 1;
             return Ok(found);
         }
-        if let Some(found) = self.index.whole(&key)? {
+        if !fresh && let Some(found) = self.index.whole(&key)? {
             self.list(&found.part)?;
             self.counters.reused_members += 1;
             return Ok(Location::Whole {
@@ -672,7 +698,16 @@ impl<S: Store> Run<'_, S> {
                 member: ByteName(tree.to_owned()),
             });
         };
-        let record = writer.append(tree, meta, Cursor::new(data))?;
+        let mut name = tree.to_owned();
+        // A tar can have a file twice, and a part cannot.
+        for n in 2.. {
+            if !self.loose || !writer.contains(&name) {
+                break;
+            }
+            name = tree.to_owned();
+            name.as_mut_os_string().push(format!("~{n}"));
+        }
+        let record = writer.append(&name, meta, Cursor::new(data))?;
         self.drain()?;
         let span = Span {
             offset: record.data_offset,
@@ -709,6 +744,15 @@ impl<S: Store> Run<'_, S> {
     /// An entry without content.
     fn special(&mut self, node: &Node, kind: Kind, attributes: Metadata) -> io::Result<()> {
         let meta = self.metadata(&node.scan, kind, attributes);
+        if let Some(entry) = self.contentless(&node.tree, meta)? {
+            self.push(&node.scan, entry, None)?;
+        }
+        Ok(())
+    }
+
+    /// Store an entry without content. A standalone snapshot gets its
+    /// directories at the end, so there is no entry yet.
+    fn contentless(&mut self, tree: &Path, meta: Metadata) -> io::Result<Option<Entry>> {
         let (kind, device, bytes): (_, _, &[u8]) = match &meta.kind {
             Kind::Directory => (EntryType::Dir, None, b""),
             Kind::Symlink(target) => (EntryType::Symlink, None, target.as_os_str().as_bytes()),
@@ -723,9 +767,12 @@ impl<S: Store> Run<'_, S> {
             id: hex(self.repo.id_hasher().update(bytes).finalize()),
         };
         let b3 = hex(blake3::hash(bytes));
-        let loc = self.whole(key, &node.tree, meta.clone(), b"")?;
-        let entry = Entry::new(node.tree.clone(), meta, 0, b3, loc, None);
-        self.push(&node.scan, entry, None)
+        if kind == EntryType::Dir && self.writer.is_some() && self.fresh.is_some() {
+            self.postpone(tree, meta, b3)?;
+            return Ok(None);
+        }
+        let loc = self.whole(key, tree, meta.clone(), b"", &[])?;
+        Ok(Some(Entry::new(tree.to_owned(), meta, 0, b3, loc, None)))
     }
 
     /// A file whose content the repository already has, as the cache says.
@@ -768,17 +815,19 @@ impl<S: Store> Run<'_, S> {
         attributes: Metadata,
         retry: bool,
     ) -> io::Result<bool> {
-        let changed = hashed.changed_during_read;
+        let mut changed = hashed.changed_during_read;
         let stamp = hashed.stamp;
-        let len = hashed.value.len();
+        let mut len = hashed.value.len();
+        let links = self.links(&node.scan);
         let mut meta = self.metadata(&node.scan, Kind::File, attributes);
         if !content.special {
             // The time that goes with these bytes.
             meta.mtime_ns = nanos(stamp.mtime);
         }
+        let logical_size = len;
         let sparse = |extents: Option<Vec<Range<u64>>>| {
             extents.map(|extents| Sparse {
-                logical_size: len,
+                logical_size,
                 extents,
             })
         };
@@ -795,7 +844,21 @@ impl<S: Store> Run<'_, S> {
                     id,
                 };
                 meta.sparse = sparse(extents);
-                (b3, self.whole(key, &node.tree, meta.clone(), &data)?)
+                (
+                    b3,
+                    self.whole(key, &node.tree, meta.clone(), &data, &links)?,
+                )
+            }
+            Hashed::Chunked { b3, extents, .. }
+                if self.fresh.is_some() && self.writer.is_some() =>
+            {
+                meta.sparse = sparse(extents);
+                let Some(stored) = self.large(node, content, &mut meta, &b3, len, &links)? else {
+                    return Ok(false);
+                };
+                changed |= stored.b3 != b3;
+                len = stored.length;
+                (stored.b3, stored.loc)
             }
             Hashed::Chunked {
                 b3,
@@ -1097,7 +1160,7 @@ pub fn backup<S: Store + Sync>(
         started,
         warnings,
         nodes,
-        stream: None,
+        feed: None,
     };
     carry_out(repo, spec, work, cache, index, reporter, check)
 }
@@ -1112,27 +1175,36 @@ pub fn backup_stream<S: Store + Sync>(
     reporter: &mut dyn Reporter,
     check: &mut dyn FnMut() -> job::Result<()>,
 ) -> job::Result<Report> {
-    let work = Work {
-        started: now(),
-        warnings: Vec::new(),
-        nodes: Nodes::new(Sorter::new())?,
-        stream: Some(stream),
-    };
+    let work = Work::fed(Box::new(|run, reporter| run.stream(stream, reporter)))?;
     carry_out(repo, spec, work, None, index, reporter, check)
 }
 
-/// What there is to back up: files or a stream.
-struct Work {
+/// Gives a run what does not come from a scan.
+type Feed<'a, S> = dyn FnOnce(&mut Run<'_, S>, &mut dyn Reporter) -> job::Result<()> + 'a;
+
+/// What there is to back up: files or what a feed gives.
+struct Work<'a, S: Store> {
     started: Time,
     warnings: Vec<Warning>,
     nodes: Nodes,
-    stream: Option<Stream>,
+    feed: Option<Box<Feed<'a, S>>>,
+}
+
+impl<'a, S: Store> Work<'a, S> {
+    fn fed(feed: Box<Feed<'a, S>>) -> io::Result<Self> {
+        Ok(Self {
+            started: now(),
+            warnings: Vec::new(),
+            nodes: Nodes::new(Sorter::new())?,
+            feed: Some(feed),
+        })
+    }
 }
 
 fn carry_out<S: Store + Sync>(
     repo: &Repository<S>,
     spec: &BackupSpec,
-    work: Work,
+    work: Work<'_, S>,
     cache: Option<&FilesCache>,
     index: &mut dyn DedupIndex,
     reporter: &mut dyn Reporter,
@@ -1142,7 +1214,7 @@ fn carry_out<S: Store + Sync>(
         started,
         warnings,
         nodes,
-        stream,
+        feed,
     } = work;
     let chunking = repo.config().chunking.clone();
     check_chunking(&chunking)?;
@@ -1164,7 +1236,7 @@ fn carry_out<S: Store + Sync>(
         description: spec.description.clone(),
         parent: spec.parent.clone(),
         program: spec.program.clone(),
-        standalone: false,
+        standalone: spec.standalone,
     })?;
 
     let sealed = Rc::new(RefCell::new(Vec::new()));
@@ -1186,7 +1258,12 @@ fn carry_out<S: Store + Sync>(
         writer: if spec.dry_run {
             None
         } else {
-            Some(repo.part_writer(publish)?)
+            let writer = repo.part_writer(publish)?;
+            Some(if spec.standalone {
+                writer.with_large_members()
+            } else {
+                writer
+            })
         },
         snap,
         sealed,
@@ -1205,6 +1282,9 @@ fn carry_out<S: Store + Sync>(
         recorded: 0,
         names_of: &nodes.names,
         primaries: HashMap::new(),
+        group: 0,
+        fresh: spec.standalone.then(|| Fresh::new(&nodes)).transpose()?,
+        loose: false,
         publisher: None,
         lanes: 0,
         flights: VecDeque::new(),
@@ -1215,7 +1295,7 @@ fn carry_out<S: Store + Sync>(
     };
 
     reporter.report(Event::Phase(Phase::Compressing))?;
-    let known = stream.is_none();
+    let known = feed.is_none();
     reporter.report(Event::Totals {
         entries: known.then_some(nodes.count),
         bytes: known.then_some(nodes.bytes),
@@ -1253,12 +1333,13 @@ fn carry_out<S: Store + Sync>(
                 }
             });
         }
-        let stored = match stream {
-            Some(stream) => run.stream(stream, reporter),
+        let stored = match feed {
+            Some(feed) => feed(&mut run, reporter),
             None => store(&mut run, nodes.count, &mut planner, &mut pool, reporter),
         };
         let outcome = stored
             .and_then(|()| Ok(run.finish()?))
+            .and_then(|()| run.arrange(reporter))
             .and_then(|()| reporter.cancelled());
         if outcome
             .as_ref()
@@ -1272,6 +1353,11 @@ fn carry_out<S: Store + Sync>(
         drop(pool);
         run.publisher = None;
         outcome
+    })?;
+    // The one before can be older than what was stored last.
+    reporter.report(Event::Bytes {
+        input: run.counters.logical_bytes,
+        output: run.counters.new_bytes,
     })?;
     reporter.report(Event::Phase(Phase::FinalizingArchive))?;
     let Run {

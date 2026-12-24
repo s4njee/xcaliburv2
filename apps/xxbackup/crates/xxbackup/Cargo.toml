@@ -28,6 +28,7 @@ xc-core.workspace = true
 blake3.workspace = true
 regex.workspace = true
 x-docs.workspace = true
+tar.workspace = true
 tempfile.workspace = true
 zstd.workspace = true
 

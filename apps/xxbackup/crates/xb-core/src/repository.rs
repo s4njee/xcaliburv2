@@ -58,6 +58,23 @@ fn store(path: &Path) -> Result<Arc<dyn Backend>> {
     })
 }
 
+/// Whether there is a repository. An address that does not answer is an error.
+pub fn exists(path: &Path) -> Result<bool> {
+    let store = match address(path) {
+        Some(address) => remote(address)?,
+        None => match LocalStore::open(path) {
+            Ok(store) => Arc::new(store) as Arc<dyn Backend>,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(Error::io(error, "open", path)),
+        },
+    };
+    match store.get("config.json") {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(Error::io(error, "open", path)),
+    }
+}
+
 fn missing(error: io::Error, path: &Path) -> Error {
     if error.kind() == io::ErrorKind::NotFound {
         Error::invalid_request(format!("{}: there is no repository", path.display()))

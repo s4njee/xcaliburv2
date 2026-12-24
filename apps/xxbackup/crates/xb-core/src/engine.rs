@@ -3,6 +3,7 @@
 
 use crate::backup::{self, BackupSpec, Source};
 use crate::check::{self, Subset};
+use crate::dedup::MemoryIndex;
 use crate::files_cache::Mode as CacheMode;
 use crate::job::{
     self, Answer, Error, JobContext, JobHandle, JobPath, QuestionKind, Request, Result, Secret,
@@ -66,6 +67,9 @@ pub struct BackupOptions {
     /// Back up this instead of files. There are no sources then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<Input>,
+    /// Store every file whole and new, for `tar -x` alone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub standalone: bool,
     /// The file with the minisign secret key that signs the snapshot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign: Option<JobPath>,
@@ -83,6 +87,23 @@ pub struct CheckOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signatures: Option<JobPath>,
 }
+
+/// How a tar becomes a snapshot.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImportOptions {
+    /// The name of this computer unless given.
+    pub host: Option<String>,
+    pub tags: Vec<String>,
+    /// RFC 3339 or a local date and time. Now unless given.
+    pub time: Option<String>,
+    pub description: String,
+    /// The file with the minisign secret key that signs the snapshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign: Option<JobPath>,
+}
+
+const PROGRAM: &str = concat!("xxbackup ", env!("CARGO_PKG_VERSION"));
 
 pub fn host_name() -> String {
     let name = gethostname::gethostname().to_string_lossy().into_owned();
@@ -192,6 +213,7 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
             | Request::Restore { .. }
             | Request::Check { .. }
             | Request::Prune { .. }
+            | Request::ImportTar { .. }
     ) {
         return Err(Error::invalid_request("this request is not a job"));
     }
@@ -234,6 +256,9 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
         } => {
             let repo = access.open_for(&repo, ctx)?;
             run_prune(&access, &repo, dry_run, options, ctx)
+        }
+        Request::ImportTar { repo, tar, options } => {
+            run_import(&access, &repo, &tar.0, &options, ctx)
         }
         _ => unreachable!("checked before the start"),
     })
@@ -296,6 +321,120 @@ fn run_prune(
     Ok(())
 }
 
+fn snapshot_time(time: Option<&str>) -> Result<String> {
+    Ok(match time {
+        Some(time) => snapshots::parse_time(time)?
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
+            .to_string(),
+        None => repository::timestamp(),
+    })
+}
+
+fn run_import(
+    access: &Access,
+    path: &JobPath,
+    tar: &Path,
+    options: &ImportOptions,
+    ctx: &mut JobContext,
+) -> Result<()> {
+    let time = snapshot_time(options.time.as_deref())?;
+    let signer = options
+        .sign
+        .as_ref()
+        .map(|file| signing::read(&file.0))
+        .transpose()?;
+    let input: Box<dyn std::io::Read + Send> = if tar == Path::new("-") {
+        Box::new(std::io::stdin())
+    } else {
+        Box::new(std::fs::File::open(tar).map_err(|error| Error::io(error, "open", tar))?)
+    };
+    let mut repo = access.open_for(path, ctx)?;
+    if let Some(signer) = signer {
+        repo.sign_with(signer);
+    }
+    let lease = access.lock(&repo, Mode::Shared, ctx)?;
+    let caches = access.caches(&repo)?;
+    let known = snapshots::list(&repo, Some(&caches))?;
+    let mut index = caches.index()?;
+    index.sync_where(&repo, |id| known.iter().any(|snapshot| snapshot.id == id))?;
+    let mut tags = options.tags.clone();
+    tags.sort();
+    tags.dedup();
+    let spec = BackupSpec {
+        time,
+        host: options.host.clone().unwrap_or_else(host_name),
+        user: user_name(),
+        tags,
+        description: options.description.clone(),
+        parent: None,
+        program: PROGRAM.into(),
+        // What the tar has is at the top of the snapshot.
+        sources: vec![Source {
+            disk: "/".into(),
+            tree: PathBuf::new(),
+        }],
+        scan: ScanOptions::default(),
+        numeric_ids: true,
+        read_special: false,
+        standalone: false,
+        dry_run: false,
+        pace: backup::Pace::default(),
+    };
+    backup::import_tar(&repo, &spec, input, &mut index, ctx, &mut || lease.check())?;
+    Ok(())
+}
+
+/// Copy a snapshot into another repository, whole and for `tar -x` alone.
+/// Both repositories are open already.
+pub fn start_export(
+    request: Request,
+    from: (Access, Repository),
+    to: (Access, Repository),
+    filter: Filter,
+) -> Result<JobHandle> {
+    let Request::Export { snapshot, .. } = &request else {
+        return Err(Error::invalid_request("this request is not an export"));
+    };
+    let name = snapshot.clone();
+    job::start(request, move |_, ctx| {
+        let (access, repo) = &from;
+        let _lease = access.lock_to_read(repo, ctx)?;
+        let mut known = snapshots::list(repo, access.caches(repo).ok().as_ref())?;
+        known.retain(|snapshot| filter.matches(snapshot));
+        let id = snapshots::resolve(&known, &name)?.id.parse()?;
+        let snapshot = repo
+            .snapshot(&id)?
+            .ok_or_else(|| Error::no_such_member("the snapshot is gone"))?;
+        let (access, to) = &to;
+        let lease = access.lock(to, Mode::Shared, ctx)?;
+        let sources = snapshot.paths.iter().map(|path| Source {
+            disk: path.0.clone(),
+            tree: PathBuf::new(),
+        });
+        let spec = BackupSpec {
+            time: snapshot.time.clone(),
+            host: snapshot.host.clone(),
+            user: snapshot.user.clone(),
+            tags: snapshot.tags.clone(),
+            description: snapshot.description.clone(),
+            parent: None,
+            program: PROGRAM.into(),
+            sources: sources.collect(),
+            scan: ScanOptions::default(),
+            numeric_ids: true,
+            read_special: false,
+            standalone: true,
+            dry_run: false,
+            pace: backup::Pace::default(),
+        };
+        let mut index = MemoryIndex::default();
+        backup::export(repo, &snapshot, to, &spec, &mut index, ctx, &mut || {
+            lease.check()
+        })?;
+        Ok(())
+    })
+}
+
 fn run_backup(
     access: &Access,
     path: &JobPath,
@@ -321,12 +460,7 @@ fn run_backup(
             })
             .collect::<Result<Vec<_>>>()?,
     };
-    let time = match &options.time {
-        Some(time) => snapshots::parse_time(time)?
-            .strftime("%Y-%m-%dT%H:%M:%SZ")
-            .to_string(),
-        None => repository::timestamp(),
-    };
+    let time = snapshot_time(options.time.as_deref())?;
     let cache_mode = match options.files_cache.as_deref() {
         None => Some(CacheMode::default()),
         Some("off") => None,
@@ -358,8 +492,8 @@ fn run_backup(
         tags: options.tags.clone(),
         description: options.description.clone(),
         parent: None,
-        program: concat!("xxbackup ", env!("CARGO_PKG_VERSION")).into(),
-        standalone: false,
+        program: PROGRAM.into(),
+        standalone: options.standalone,
         entries: 0,
         files: 0,
         bytes: 0,
@@ -376,7 +510,7 @@ fn run_backup(
     index.sync_where(&repo, |id| known.iter().any(|snapshot| snapshot.id == id))?;
     let disks: Vec<&Path> = sources.iter().map(|source| source.disk.as_path()).collect();
     let files = cache_mode
-        .filter(|_| options.input.is_none())
+        .filter(|_| options.input.is_none() && !options.standalone)
         .map(|mode| caches.files(&disks, mode))
         .transpose()?;
     // The repository and the cache change while they are read, and neither
@@ -402,6 +536,7 @@ fn run_backup(
         },
         numeric_ids: options.numeric_ids,
         read_special: options.read_special,
+        standalone: options.standalone,
         dry_run,
         pace: backup::Pace::default(),
         sources,

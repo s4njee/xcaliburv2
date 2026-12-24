@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::iter::Peekable;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -605,6 +605,86 @@ struct Indexed {
     offsets: HashMap<PathBuf, u64>,
 }
 
+/// A standalone snapshot can have files that do not fit into the memory.
+const LARGE: u64 = 64 << 20;
+
+struct Hashing<W> {
+    out: W,
+    hasher: blake3::Hasher,
+}
+
+impl<W: io::Write> io::Write for Hashing<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let n = self.out.write(data)?;
+        self.hasher.update(&data[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// Give `use_it` the content of a member once it is known to be right.
+fn whole(
+    part: &mut Part,
+    offset: u64,
+    entry: &Entry,
+    data: &mut Vec<u8>,
+    use_it: impl FnOnce(&mut dyn Read) -> Result<()>,
+) -> Result<()> {
+    // The member's own digest is right. Is it this file's?
+    let check = |hash: blake3::Hash| {
+        if hash.to_hex().as_str() == entry.b3 {
+            return Ok(());
+        }
+        Err(Error::corrupt(
+            "the content does not have the digest in the manifest",
+        ))
+    };
+    if entry.size <= LARGE {
+        data.clear();
+        part.read_at(offset, entry.size, &mut *data)?;
+        check(blake3::hash(data))?;
+        return use_it(&mut data.as_slice());
+    }
+    let mut out = Hashing {
+        out: tempfile::tempfile()?,
+        hasher: blake3::Hasher::new(),
+    };
+    part.read_at(offset, entry.size, &mut out)?;
+    check(out.hasher.finalize())?;
+    out.out.rewind()?;
+    use_it(&mut out.out)
+}
+
+/// The entries that are chosen, in the order of the manifest.
+pub(crate) fn gather<S: Store>(
+    repo: &Repository<S>,
+    snapshot: &Snapshot,
+    selected: &Selected,
+) -> Result<Items> {
+    let mut select = Select::new(selected, false);
+    let mut failed = None;
+    let read = repo.read_manifest(snapshot, |entry| {
+        select.add(entry).map_err(|error| {
+            let message = error.to_string();
+            failed = Some(error);
+            io::Error::other(message)
+        })
+    });
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    read?;
+    select.finish()?.items.finish()
+}
+
+pub(crate) fn named(item: &Item, error: &Error) -> Error {
+    let message = format!("{}: {}", item.path.0.display(), error.message());
+    Error::new(error.kind().clone(), message)
+}
+
 /// Reads the content of files one after the other.
 pub(crate) struct Fetch<'a, S> {
     content: Content<'a, S>,
@@ -667,18 +747,12 @@ impl<'a, S: Store> Fetch<'a, S> {
                     .offsets
                     .get(&member.0)
                     .ok_or_else(|| Error::corrupt("the part does not have the file's content"))?;
-                self.data.clear();
-                open.part.read_at(offset, entry.size, &mut self.data)?;
+                let result = whole(&mut open.part, offset, entry, &mut self.data, use_it);
                 self.whole.push_back(open);
                 if self.whole.len() > OPEN_PARTS {
                     self.whole.pop_front();
                 }
-                if blake3::hash(&self.data).to_hex().as_str() != entry.b3 {
-                    return Err(Error::corrupt(
-                        "the content does not have the digest in the manifest",
-                    ));
-                }
-                use_it(&mut self.data.as_slice())
+                result
             }
             Location::Chunks { chunks } => use_it(&mut Chunks {
                 content: &self.content,
@@ -773,15 +847,10 @@ fn work<S: Store>(
                         let offset = *offsets.get(&member.0).ok_or_else(|| {
                             Error::corrupt("the part does not have the file's content")
                         })?;
-                        data.clear();
-                        reader.read_at(offset, item.entry.size, &mut data)?;
-                        // The member's own digest is right. Is it this file's?
-                        if blake3::hash(&data).to_hex().as_str() != item.entry.b3 {
-                            return Err(Error::corrupt(
-                                "the content does not have the digest in the manifest",
-                            ));
-                        }
-                        restorer.restore(&meta, &item.path.0, &mut data.as_slice())?;
+                        whole(reader, offset, &item.entry, &mut data, |data| {
+                            restorer.restore(&meta, &item.path.0, data)?;
+                            Ok(())
+                        })?;
                     }
                     (Location::Whole { .. }, Some(Err(error))) => {
                         return Err(Error::corrupt(error.clone()));

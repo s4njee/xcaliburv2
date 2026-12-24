@@ -5,7 +5,7 @@
 //! temporary directory first.
 
 use crate::job::{Error, Event, Reporter, Result, Warning};
-use crate::restore::{self, Fetch, Item, RestoreOptions, Select, Selected};
+use crate::restore::{self, Fetch, RestoreOptions, Selected};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -48,20 +48,7 @@ pub fn dump<S: Store + Sync>(
         ..RestoreOptions::default()
     };
     let selected = Selected::new(&options)?;
-    let mut select = Select::new(&selected, false);
-    let mut failed = None;
-    let read = repo.read_manifest(snapshot, |entry| {
-        select.add(entry).map_err(|error| {
-            let message = error.to_string();
-            failed = Some(error);
-            io::Error::other(message)
-        })
-    });
-    if let Some(error) = failed {
-        return Err(error);
-    }
-    read?;
-    let items = select.finish()?.items.finish()?;
+    let items = restore::gather(repo, snapshot, &selected)?;
     // A directory itself is not among them, only what is in it.
     let one = items
         .iter()?
@@ -159,7 +146,7 @@ fn tar<S: Store, W: Write>(
                     _ => Err(Error::corrupt("the content is shorter than it should be")),
                 }
             })
-            .map_err(|error| named(&item, &error))?;
+            .map_err(|error| restore::named(&item, &error))?;
     }
     tar.finish()
 }
@@ -178,11 +165,6 @@ impl io::Read for Noted<'_> {
             same
         })
     }
-}
-
-fn named(item: &Item, error: &Error) -> Error {
-    let message = format!("{}: {}", item.path.0.display(), error.message());
-    Error::new(error.kind().clone(), message)
 }
 
 /// Passes on warnings and drops the rest, which is about files that nobody

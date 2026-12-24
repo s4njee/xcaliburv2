@@ -26,6 +26,8 @@ rustix = { workspace = true, features = ["fs"] }
 opendal = { workspace = true, features = ["layers-chaos"] }
 tar.workspace = true
 tempfile.workspace = true
+zstd.workspace = true
+serde_json.workspace = true
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

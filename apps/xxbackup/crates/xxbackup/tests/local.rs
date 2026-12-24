@@ -982,3 +982,81 @@ fn keys_are_added_changed_removed_and_printed() {
             .contains(key)
     );
 }
+
+#[test]
+fn a_snapshot_goes_out_for_tar_and_a_tar_comes_in() {
+    let place = Place::new();
+    place.run(&["init"], 0);
+    place.run(&["backup", "src", "--host", "box", "--tag", "kept"], 0);
+    let expected = files(&place.path("src"));
+
+    // An archive that needs neither a password nor xxbackup.
+    let out = ["export", "latest", "cold", "--standalone"];
+    let bare = ["--encryption", "off", "--compression", "off"];
+    place.run(&[&out[..], &bare[..]].concat(), 0);
+    let listed = place.json(&["--repo", "cold", "snapshots", "--json"]);
+    assert_eq!(listed[0]["standalone"], true);
+    assert_eq!(listed[0]["host"], "box");
+    assert_eq!(listed[0]["tags"], serde_json::json!(["kept"]));
+    fs::create_dir(place.path("tar")).unwrap();
+    for (name, _) in files(&place.path("cold/parts")) {
+        if name.extension().is_some_and(|ext| ext == "tar") {
+            let tar = Command::new("tar")
+                .arg("-xpf")
+                .arg(place.path("cold/parts").join(name))
+                .arg("-C")
+                .arg(place.path("tar"))
+                .status();
+            assert!(tar.unwrap().success());
+        }
+    }
+    assert_eq!(files(&place.below("tar", "src")), expected);
+
+    // The other repository has a password of its own.
+    fs::write(place.path("other"), "battery staple\n").unwrap();
+    let safe = ["export", "latest", "safe"];
+    place.run(&safe, 1);
+    assert!(!place.path("safe").exists());
+    let safe = [&safe[..], &["--dest-password-file", "other"]].concat();
+    place.run(&safe, 0);
+    place.run(&safe, 0);
+    place.run(&["--repo", "safe", "snapshots"], 1);
+    let listed = place.json(&[
+        "--repo",
+        "safe",
+        "--password-file",
+        "other",
+        "snapshots",
+        "--json",
+    ]);
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+
+    // A backup can be like that from the start.
+    place.run(&["backup", "src", "--standalone", "--host", "alone"], 0);
+    let alone = place.json(&["snapshots", "--host", "alone", "--json"]);
+    assert_eq!(alone[0]["standalone"], true);
+    place.run(&["check", "--read-data"], 0);
+
+    let dumped = place.run(&["dump", "latest", "/", "--archive", "tar"], 0);
+    fs::write(place.path("in.tar"), &dumped.stdout).unwrap();
+    let imported = place.run(&["import-tar", "in.tar", "--host", "from-file"], 0);
+    let said = String::from_utf8_lossy(&imported.stdout);
+    assert!(said.contains(" processed, "), "{said}");
+    assert!(!said.contains(" 0 B in"), "{said}");
+    let mut pipe = place.cli();
+    pipe.args(["import-tar", "-", "--host", "from-pipe"]);
+    pipe.stdin(fs::File::open(place.path("in.tar")).unwrap());
+    assert!(pipe.status().unwrap().success());
+    for host in ["from-file", "from-pipe"] {
+        place.run(&["restore", "latest", "--host", host, "--target", host], 0);
+        assert_eq!(files(&place.below(host, "src")), expected);
+        assert_eq!(
+            fs::metadata(place.below(host, "src/hard")).unwrap().ino(),
+            fs::metadata(place.below(host, "src/docs/a.txt"))
+                .unwrap()
+                .ino()
+        );
+    }
+    fs::write(place.path("cut.tar"), &dumped.stdout[..5000]).unwrap();
+    place.run(&["import-tar", "cut.tar"], 1);
+}

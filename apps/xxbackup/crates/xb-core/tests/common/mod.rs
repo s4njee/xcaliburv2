@@ -62,6 +62,7 @@ pub fn spec(source: &Path) -> BackupSpec {
         },
         numeric_ids: false,
         read_special: false,
+        standalone: false,
         dry_run: false,
         pace: Pace::default(),
     }
