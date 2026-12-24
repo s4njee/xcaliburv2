@@ -680,6 +680,12 @@ enum Action {
         /// Keep AppleDouble and Finder metadata when unpacking ZIPs.
         #[arg(long)]
         keep_mac_metadata: bool,
+        /// Don't restore the extended attributes that a tar holds.
+        #[arg(long)]
+        no_xattrs: bool,
+        /// Restore the access control lists that a tar holds. Linux only.
+        #[arg(long)]
+        acls: bool,
         /// Expected number of archive bytes when reading a pipe.
         #[arg(long, value_name = "BYTES")]
         size_hint: Option<u64>,
@@ -1694,6 +1700,8 @@ fn run(cli: Cli) -> Result<()> {
             no_verify,
             no_sandbox,
             keep_mac_metadata,
+            no_xattrs,
+            acls,
             size_hint,
             no_input,
             strip_components,
@@ -1749,6 +1757,7 @@ fn run(cli: Cli) -> Result<()> {
                         && !check.as_ref().is_some_and(|check| check.covers_stream()),
                     undo: (!keep_partial && !salvage).then(Default::default),
                     before_publish: check.as_ref().map(expect::Check::hook),
+                    attributes: Some(xc_core::tarball::Attributes::everyday(!no_xattrs, acls)),
                     ..Default::default()
                 };
                 let request = job::Extract {

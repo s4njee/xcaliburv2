@@ -547,6 +547,7 @@ fn run_with_prompt<T>(
         verify_manifest: options.verify_manifest,
         undo: options.undo,
         before_publish: options.before_publish,
+        attributes: options.attributes,
         decision: (progress::verbose() >= 2)
             .then_some(&mut decision as &mut job::RestoreDecision<'_>),
         prompt: if request.conflicts == OnConflict::Ask {
@@ -669,7 +670,7 @@ fn details(summary: &ExtractSummary) -> Vec<String> {
     }
     if left_out.attributes > 0 {
         details.push(format!(
-            "left out the extended attributes or ACLs of {}",
+            "left out extended attributes or ACLs of {}",
             left_out.attributes
         ));
     }

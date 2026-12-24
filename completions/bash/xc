@@ -511,7 +511,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__create)
-            opts="-f -C -r -R -T -q -v -h --format --level --fast --balanced --smallest --overwrite --frame-size --no-seekable --dry-run --verify --no-verify --checksum --manifest --no-manifest --sign --sign-also --hash --outboard --plain-hashes --for --keep-mac-metadata --print-size-hint --reproducible --directory --as --absolute-names --prefix --exclude --exclude-from --exclude-vcs --gitignore --no-xcignore --git --split-size --encrypt --password-file --password-fd --weak-ok --recipient --recipients-file --work-factor --classic-ok --armor --pad --no-pad --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
+            opts="-f -C -r -R -T -q -v -h --format --level --fast --balanced --smallest --overwrite --frame-size --no-seekable --dry-run --verify --no-verify --checksum --manifest --no-manifest --sign --sign-also --hash --outboard --plain-hashes --for --keep-mac-metadata --print-size-hint --reproducible --no-xattrs --directory --as --absolute-names --prefix --exclude --exclude-from --exclude-vcs --gitignore --no-xcignore --git --split-size --encrypt --password-file --password-fd --weak-ok --recipient --recipients-file --work-factor --classic-ok --armor --pad --no-pad --threads --memory-limit --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -675,7 +675,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__extract)
-            opts="-C -i -q -v -h --dry-run --directory --here --overwrite --skip-existing --keep-newer --rename --backup --on-conflict --skip-identical --keep-partial --salvage --expect --sums --sig --by --keep --no-verify --no-sandbox --keep-mac-metadata --size-hint --no-input --strip-components --glob --exclude --exclude-from --ignore-case --allow-empty --re-root --max-ratio --max-entries --max-size --max-depth --no-limits --password-file --password-fd --identity --identity-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
+            opts="-C -i -q -v -h --dry-run --directory --here --overwrite --skip-existing --keep-newer --rename --backup --on-conflict --skip-identical --keep-partial --salvage --expect --sums --sig --by --keep --no-verify --no-sandbox --keep-mac-metadata --no-xattrs --acls --size-hint --no-input --strip-components --glob --exclude --exclude-from --ignore-case --allow-empty --re-root --max-ratio --max-entries --max-size --max-depth --no-limits --password-file --password-fd --identity --identity-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

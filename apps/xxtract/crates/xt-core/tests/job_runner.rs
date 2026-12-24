@@ -291,11 +291,8 @@ fn fake_password_round_trip() {
 fn cancel_large_create_within_250_ms() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("large.dat");
-    // Sparse on disk, expensive to read and compress as part of a tar.gz.
-    fs::File::create(&src)
-        .unwrap()
-        .set_len(512 * 1024 * 1024)
-        .unwrap();
+    // Written out, because a tar leaves out holes.
+    fs::write(&src, vec![b'x'; 512 * 1024 * 1024]).unwrap();
     let archive = dir.path().join("cancelled.tar.gz");
     let mut runner = XcRunner::default();
     let id = runner.start(create(&archive, src, None)).unwrap();

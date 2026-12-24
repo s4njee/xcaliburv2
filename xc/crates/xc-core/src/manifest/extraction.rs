@@ -298,6 +298,10 @@ impl EntryContent for VerifiedContent<'_> {
         self.input.extras()
     }
 
+    fn take_attributes(&mut self) -> crate::tarball::Pax {
+        self.input.take_attributes()
+    }
+
     fn write_file_within(&mut self, file: &mut File, size: u64) -> io::Result<u64> {
         let mut hashers = self.digest.hashers();
         let bytes =

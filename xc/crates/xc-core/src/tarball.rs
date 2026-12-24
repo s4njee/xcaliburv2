@@ -97,18 +97,21 @@ pub fn create(
         progress,
         verbose,
         CreateSettings {
-            style,
             record_size,
-            metadata: &CreateMetadata::default(),
-            dumpdirs: None,
-            names: NameWriting::default(),
-            metadata_error: None,
-            read_failure: None,
-            completed_source: None,
-            label: None,
-            manifest_member: None,
+            ..CreateSettings::new(style, &CreateMetadata::default())
         },
     )
+}
+
+/// Write a tar that keeps what [`CreateMetadata::everyday`] does.
+pub(crate) fn create_everyday(
+    output: &mut dyn Write,
+    sources: &[Source],
+    progress: &Progress,
+) -> Result<()> {
+    let metadata = CreateMetadata::everyday(true);
+    let settings = CreateSettings::new(Style::Pax, &metadata);
+    create_with(output, sources, progress, None, settings)
 }
 
 pub struct CreateSettings<'a> {
@@ -126,6 +129,24 @@ pub struct CreateSettings<'a> {
     pub label: Option<&'a ArchiveLabel>,
     /// Record successfully written members of a GNU tar archive.
     pub manifest_member: Option<ManifestMembers<'a>>,
+}
+
+impl<'a> CreateSettings<'a> {
+    /// A plain archive in `style`, from sources that have to be read without a failure.
+    pub fn new(style: Style, metadata: &'a CreateMetadata) -> Self {
+        Self {
+            style,
+            record_size: None,
+            metadata,
+            dumpdirs: None,
+            names: NameWriting::default(),
+            metadata_error: None,
+            read_failure: None,
+            completed_source: None,
+            label: None,
+            manifest_member: None,
+        }
+    }
 }
 
 pub struct ManifestMembers<'a> {
@@ -212,8 +233,9 @@ pub fn create_streaming<S: Borrow<Source>>(
             .map_or(1, |recorder| recorder.hash_threads),
     );
     ensure!(
-        manifest_member.is_none() || style == Style::Gnu && read_failure.is_none(),
-        "manifest recording requires GNU tar with strict source reads"
+        manifest_member.is_none()
+            || matches!(style, Style::Gnu | Style::Pax) && read_failure.is_none(),
+        "manifest recording requires GNU or PAX tar with strict source reads"
     );
     let mut output = Meter {
         inner: output,
@@ -608,7 +630,11 @@ pub fn create_streaming<S: Borrow<Source>>(
                 Kind::Hardlink(_) => manifest::Kind::Hardlink,
                 Kind::Unsupported => unreachable!(),
             };
-            let mtime = header_timestamp(&header)?;
+            let mtime = if style == Style::Pax {
+                metadata.effective_time(source)
+            } else {
+                header_timestamp(&header)?
+            };
             let integrity = member_tap.map(Tap::finish).transpose()?.unwrap_or_default();
             (recorder.visit)(manifest::Member {
                 atime: None,
@@ -760,6 +786,63 @@ fn long_field(
     header.set_mode(0o644);
     header.set_cksum();
     archive.append(&header, bytes.chain(&[0][..]))
+}
+
+/// Write the extended header of a member that goes from one archive to another: the part of its time
+/// below a second, and its attributes.
+pub(crate) fn append_kept<W: Write>(
+    archive: &mut Builder<W>,
+    entry: &Entry,
+    attributes: Pax,
+) -> Result<()> {
+    let mut fields = Vec::new();
+    if let Some(time) = entry
+        .mtime
+        .filter(|time| time.nanoseconds() != 0 || time.unix_seconds() < 0)
+    {
+        fields.push((b"mtime".to_vec(), metadata::pax_time(time)));
+    }
+    let mut pax = Pax::from_fields(fields);
+    pax.extend(attributes);
+    let time = entry.mtime.map_or(0, |time| time.unix_seconds());
+    append_pax(archive, &pax, &PaxOptions::default(), &entry.path, time)
+}
+
+/// A file to add to an archive, with the attributes that `xc create` would store.
+#[doc(hidden)]
+pub struct NewMember<'a> {
+    input: &'a mut dyn Read,
+    attributes: Pax,
+}
+
+impl<'a> NewMember<'a> {
+    /// The contents of `source` from `input`. `file` is it opened, unless it is a folder or a link.
+    pub fn new(
+        source: &Source,
+        file: Option<&std::fs::File>,
+        input: &'a mut dyn Read,
+    ) -> Result<Self> {
+        let mut fields = Vec::new();
+        if matches!(source.entry.kind, Kind::File | Kind::Directory) {
+            Attributes::everyday(true, true).gather(source, file, false, &mut fields)?;
+        }
+        Ok(Self {
+            input,
+            attributes: Pax::from_fields(fields),
+        })
+    }
+}
+
+impl Read for NewMember<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.input.read(buffer)
+    }
+}
+
+impl crate::entry::EntryContent for NewMember<'_> {
+    fn take_attributes(&mut self) -> Pax {
+        std::mem::take(&mut self.attributes)
+    }
 }
 
 fn append_pax<W: Write>(

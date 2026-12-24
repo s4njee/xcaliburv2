@@ -11,6 +11,11 @@ These change what existing commands do.
   allows, usually 0644; they were always 0600. An output made from one file (`compress`,
   `decompress`, `convert`, `recompress`) gets no permission that file lacks, except that its owner
   can always read and write it. A replaced file keeps its permissions.
+- **More of each file is kept.** The tars that `xc create`, `append` and `add` write have times to the
+  nanosecond, holes in files, extended attributes and ACLs, as `xct` could store. `xc extract` restores
+  them, ACLs only with `--acls`. `--no-xattrs` leaves attributes out, in either command. Where a file
+  was downloaded from is not stored. `convert`, `add`, `rm` and `mv` keep what an archive has. These
+  tars have PAX headers, which every current tar program reads; `--reproducible` ones are as before.
 - **Exit status.** Every command uses the statuses `xc verify` had: 2 usage, 3 not found,
   4 unsupported, 5 damaged, 6 conflict or refused, 7 stopped by `--strict`. Most failures used to
   exit 1. See [docs/errors.md](docs/errors.md#exit-status).

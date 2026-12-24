@@ -146,7 +146,7 @@ fn files_belong_to_whoever_extracts_them() {
 }
 
 #[test]
-fn extended_attributes_and_acls_are_left_out() {
+fn attributes_that_are_not_a_persons_are_left_out() {
     each(
         |archive| {
             for (path, key) in [
@@ -162,8 +162,12 @@ fn extended_attributes_and_acls_are_left_out() {
             }
         },
         |result, out| {
-            left_out(result, &[(Attribute::ExtendedAttributes, 4)]);
-            for name in ["attribute", "capability", "acl", "label"] {
+            // Where the file system takes none, all four are left out.
+            let kept = xattr::get(out.join("attribute"), "user.note").unwrap();
+            assert!(matches!(kept.as_deref(), None | Some(b"value")), "{kept:?}");
+            let missing = 3 + u64::from(kept.is_none());
+            left_out(result, &[(Attribute::ExtendedAttributes, missing)]);
+            for name in ["capability", "acl", "label"] {
                 let kept: Vec<_> = xattr::list(out.join(name))
                     .unwrap()
                     // The system adds its own.

@@ -9923,10 +9923,8 @@ fn a_mutating_input_fails_without_a_success_summary() {
     let dir = tempdir().unwrap();
     let root = dir.path();
     let source = root.join("changing");
-    fs::File::create(&source)
-        .unwrap()
-        .set_len(16 * 1024 * 1024)
-        .unwrap();
+    // Not a hole, which would be left out.
+    fs::write(&source, vec![b'x'; 16 * 1024 * 1024]).unwrap();
     let mut child = Command::new(XC)
         .env("TERM", "xterm")
         .args(["create", "-", "changing", "--progress=always"])
@@ -9963,10 +9961,7 @@ fn a_builtin_encoder_cancels_without_a_success_summary() {
     use std::io::Read;
     let dir = tempdir().unwrap();
     let root = dir.path();
-    fs::File::create(root.join("source"))
-        .unwrap()
-        .set_len(16 * 1024 * 1024)
-        .unwrap();
+    fs::write(root.join("source"), vec![b'x'; 16 * 1024 * 1024]).unwrap();
     let mut child = Command::new(XC)
         .env("TERM", "xterm")
         .args(["create", "-", "source", "--progress=always"])

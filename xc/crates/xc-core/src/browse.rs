@@ -842,8 +842,26 @@ impl ArchiveIndex {
     pub(crate) fn extras(&self, info: &EntryInfo) -> crate::entry::Extras {
         crate::entry::Extras {
             uid: info.uid.map(u64::from),
-            attributes: self.store.records[info.id.0 as usize].has(store::flag::ATTRIBUTES),
+            attributes: self.has_attributes(info.id),
         }
+    }
+
+    /// Whether the member `id` has extended attributes, ACLs or a security label.
+    #[doc(hidden)]
+    pub fn has_attributes(&self, id: EntryId) -> bool {
+        self.store.records[id.0 as usize].has(store::flag::ATTRIBUTES)
+    }
+
+    /// The attributes of the member `id`, when its headers can be read on their own.
+    pub(crate) fn attributes(&self, id: EntryId) -> Result<crate::tarball::Pax> {
+        let record = &self.store.records[id.0 as usize];
+        if !record.has(store::flag::ATTRIBUTES)
+            || !matches!(self.format, Format::Tar(_))
+            || self.format != Format::Tar(Filter::None) && self.frames.is_none()
+        {
+            return Ok(crate::tarball::Pax::default());
+        }
+        read::attributes(&self.source, self.frames.as_ref(), record)
     }
 
     pub(crate) fn extraction_entry(&self, info: &EntryInfo) -> crate::entry::Entry {
@@ -1429,7 +1447,8 @@ pub fn append_seekable(
     let mut reader = framed::FramedReader::new(source.clone(), table.clone())?;
     let mut first = [0u8; 512];
     reader.read_exact(&mut first)?;
-    if tar::Header::from_byte_slice(&first).as_gnu().is_none() {
+    let first = tar::Header::from_byte_slice(&first);
+    if first.as_gnu().is_none() && first.as_ustar().is_none() {
         return Err(reject());
     }
     reader.seek(SeekFrom::Start(tail))?;
@@ -1462,14 +1481,7 @@ pub fn append_seekable(
     if copied != tail - decoded {
         return Err(Error::corrupt("the tail frame was truncated"));
     }
-    crate::tarball::create(
-        &mut writer,
-        sources,
-        crate::tarball::Style::Gnu,
-        progress,
-        None,
-        None,
-    )?;
+    crate::tarball::create_everyday(&mut writer, sources, progress)?;
     writer.finish_after(preceding)?.flush()?;
     source.check()?;
     Ok(cloned)

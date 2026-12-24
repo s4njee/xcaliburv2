@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use xc_core::archive::{self, Format};
 use xc_core::browse::ArchiveIndex;
 use xc_core::entry::{self, Kind as EntryKind, WalkDecision, WalkSettings};
+use xc_core::tarball::NewMember;
 use xc_core::{Error, Result as CoreResult};
 
 #[derive(Default, clap::Args)]
@@ -330,10 +331,14 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
                     for source in &sources {
                         if matches!(source.entry.kind, EntryKind::File) {
                             let mut file = source.open()?;
-                            emit(&source.entry, None, &mut file)?;
+                            let opened = file.try_clone()?;
+                            let mut member = NewMember::new(source, Some(&opened), &mut file)?;
+                            emit(&source.entry, None, &mut member)?;
                             source.check_file(&file)?;
                         } else {
-                            emit(&source.entry, None, &mut io::empty())?;
+                            let mut nothing = io::empty();
+                            let mut member = NewMember::new(source, None, &mut nothing)?;
+                            emit(&source.entry, None, &mut member)?;
                         }
                     }
                     Ok(())

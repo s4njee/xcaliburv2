@@ -115,6 +115,10 @@ impl EntryContent for Replay<'_> {
         self.original.extras()
     }
 
+    fn take_attributes(&mut self) -> crate::tarball::Pax {
+        self.original.take_attributes()
+    }
+
     fn extraction_digest(&self) -> Option<&crate::manifest::ExtractionDigest> {
         self.original.extraction_digest()
     }

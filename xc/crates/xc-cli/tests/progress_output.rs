@@ -286,7 +286,8 @@ fn plain_dumb_and_ci_progress_use_complete_lines_without_redraws() {
         log.contains("::group::xc verbose output\nCreating source/0\n::endgroup::\n"),
         "{log}"
     );
-    assert!(grouped.stdout.starts_with(b"source/0"));
+    let archive = String::from_utf8_lossy(&grouped.stdout);
+    assert!(archive.contains("source/0") && !archive.contains("::group::"));
 }
 
 /// `--progress=json`: the suite's events (docs/events.md) on stderr, and stdout unchanged.

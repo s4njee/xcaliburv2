@@ -368,7 +368,14 @@ impl Filter {
 fn attributes(metadata: Metadata) -> Vec<Attribute> {
     use Attribute::*;
     match metadata {
-        Metadata::TarRecords => vec![Mode, ModifiedTime, Owner, Symlinks, Hardlinks],
+        Metadata::TarRecords => vec![
+            Mode,
+            ModifiedTime,
+            Owner,
+            Symlinks,
+            Hardlinks,
+            ExtendedAttributes,
+        ],
         Metadata::UnixBasics => vec![Mode, ModifiedTime, Symlinks],
         Metadata::StagedFilesAndDirectories => vec![Mode, ModifiedTime],
     }

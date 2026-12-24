@@ -14,7 +14,7 @@ use crate::error::{Context, Result, require};
 use crate::native;
 use crate::progress::Phase;
 use crate::progress::Progress;
-use crate::tarball::{self, Style};
+use crate::tarball;
 use crate::{Error, ErrorKind};
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Write};
@@ -401,7 +401,7 @@ impl Format {
                     output,
                     level,
                     compression,
-                    |writer| tarball::create(writer, sources, Style::Gnu, progress, None, None),
+                    |writer| tarball::create_everyday(writer, sources, progress),
                     || progress.phase(crate::progress::Phase::FinishingCompression),
                 );
             }
@@ -427,7 +427,8 @@ impl Format {
 
 /// A writer for a single member while converting an archive.
 #[doc(hidden)]
-pub type MemberSink<'a> = dyn FnMut(&Entry, Option<(u32, u32)>, &mut dyn Read) -> Result<()> + 'a;
+pub type MemberSink<'a> =
+    dyn FnMut(&Entry, Option<(u32, u32)>, &mut dyn EntryContent) -> Result<()> + 'a;
 
 /// Encode an archive from a sequential producer without an extracted tree.
 #[doc(hidden)]
@@ -470,6 +471,9 @@ pub fn encode_members_with_index(
                         header.set_mtime(time.unix_seconds().max(0) as u64);
                     }
                     progress.file(&entry.path, Some(entry.size));
+                    if matches!(entry.kind, Kind::File | Kind::Directory | Kind::Symlink(_)) {
+                        tarball::append_kept(&mut archive, entry, data.take_attributes())?;
+                    }
                     match &entry.kind {
                         Kind::File => {
                             header.set_entry_type(tar::EntryType::Regular);
@@ -534,8 +538,8 @@ pub fn encode_members_with_index(
             // format needs to stage members on disk before encoding.
             let stage = tempfile::tempdir()?;
             let mut extractor = crate::entry::Extractor::new(stage.path(), false, false, 0)?;
-            feed(&mut |entry, _, mut data| {
-                extractor.entry_with(entry, &mut data, crate::entry::Restore::default())
+            feed(&mut |entry, _, data| {
+                extractor.entry_with(entry, data, crate::entry::Restore::default())
             })?;
             extractor.finish()?;
             let mut roots = std::fs::read_dir(stage.path())?

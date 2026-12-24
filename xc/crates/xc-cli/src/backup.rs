@@ -55,6 +55,9 @@ pub(crate) struct Options {
     /// Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS.
     #[arg(long)]
     pub reproducible: bool,
+    /// Leave extended attributes and ACLs out of a tar.
+    #[arg(long)]
+    pub no_xattrs: bool,
     #[command(flatten)]
     pub names: crate::release::Names,
     #[command(flatten)]
@@ -743,6 +746,12 @@ fn run_create(
         .reproducible
         .then(crate::release::timestamp)
         .transpose()?;
+    let headers = epoch.map_or(
+        crate::release::Headers::Everything {
+            attributes: !options.no_xattrs,
+        },
+        crate::release::Headers::Reproducible,
+    );
     if epoch.is_some() && !matches!(format, Format::Tar(_) | Format::Zip) {
         return Err(Error::invalid_request(
             "--reproducible is available for tar and ZIP",
@@ -895,7 +904,7 @@ fn run_create(
                 limit,
                 format,
                 level: request.level,
-                epoch,
+                headers,
                 verify: options.verify,
                 checksum: options.checksum,
                 manifest: options.manifest.then_some(member_options),
@@ -923,7 +932,7 @@ fn run_create(
                         request.level,
                         &sources,
                         progress,
-                        epoch,
+                        headers,
                         None,
                     )
                 },
@@ -949,7 +958,7 @@ fn run_create(
                     request.level,
                     &sources,
                     progress,
-                    epoch,
+                    headers,
                     None,
                 )?;
             }
@@ -966,7 +975,7 @@ fn run_create(
                 request.level,
                 &sources,
                 progress,
-                epoch,
+                headers,
                 None,
             )?;
         }
@@ -993,7 +1002,7 @@ fn run_create(
                 request.level,
                 &sources,
                 progress,
-                epoch,
+                headers,
                 options.hashes.inside_options(member_options, key),
             );
         }
@@ -1004,7 +1013,7 @@ fn run_create(
                 request.level,
                 &sources,
                 progress,
-                epoch,
+                headers,
                 None,
             )?;
             output.flush()?;
@@ -1018,7 +1027,7 @@ fn run_create(
                 request.level,
                 &sources,
                 progress,
-                epoch,
+                headers,
                 member_options,
             )?);
             return Ok(None);
@@ -1033,7 +1042,7 @@ fn run_create(
             request.level,
             &sources,
             progress,
-            epoch,
+            headers,
             None,
         )?;
         let mut writer = writer.into_inner().map_err(|error| error.into_error())?;
@@ -1108,7 +1117,7 @@ fn run_create(
             path,
             format,
             request.level,
-            epoch,
+            headers,
             archive,
             member_options.outboard,
             records,
@@ -1212,7 +1221,7 @@ fn write_sealed_manifest(
     level: Option<u32>,
     sources: &[Source],
     progress: &xc_core::progress::Progress,
-    epoch: Option<filetime::FileTime>,
+    headers: crate::release::Headers,
     options: manifest::MemberOptions<'_>,
 ) -> xc_core::Result<Option<codec::ZstdSeekIndex>> {
     let format = Format::Tar(codec::Filter::Zstd);
@@ -1225,7 +1234,7 @@ fn write_sealed_manifest(
         level,
         sources,
         progress,
-        epoch,
+        headers,
         Some(xc_core::tarball::ManifestMembers {
             options,
             hash_threads: 1,
@@ -1239,7 +1248,7 @@ fn write_sealed_manifest(
     let Some(index) = index else {
         return Ok(None);
     };
-    let header = manifest_header(format, level, epoch, archive, false);
+    let header = manifest_header(format, level, headers.epoch(), archive, false);
     records.append(&header, index, output).map(Some)
 }
 
@@ -1251,7 +1260,7 @@ pub(crate) fn write_tar_manifest(
     level: Option<u32>,
     sources: &[Source],
     progress: &xc_core::progress::Progress,
-    epoch: Option<filetime::FileTime>,
+    headers: crate::release::Headers,
     options: manifest::MemberOptions<'_>,
 ) -> xc_core::Result<tempfile::NamedTempFile> {
     let algorithms = options.algorithms;
@@ -1267,7 +1276,7 @@ pub(crate) fn write_tar_manifest(
         level,
         sources,
         progress,
-        epoch,
+        headers,
         Some(xc_core::tarball::ManifestMembers {
             options,
             hash_threads: 1,
@@ -1281,7 +1290,7 @@ pub(crate) fn write_tar_manifest(
         path,
         format,
         level,
-        epoch,
+        headers,
         archive,
         options.outboard,
         records,
@@ -1299,12 +1308,12 @@ fn stage_manifest(
     path: &Path,
     format: Format,
     level: Option<u32>,
-    epoch: Option<filetime::FileTime>,
+    headers: crate::release::Headers,
     archive: manifest::Archive,
     outboard: bool,
     records: BufWriter<File>,
 ) -> xc_core::Result<tempfile::NamedTempFile> {
-    let header = manifest_header(format, level, epoch, archive, outboard);
+    let header = manifest_header(format, level, headers.epoch(), archive, outboard);
     let mut records = records.into_inner().map_err(|error| error.into_error())?;
     records.rewind()?;
     let mut manifest = xc_core::stage_output(path, None)?;

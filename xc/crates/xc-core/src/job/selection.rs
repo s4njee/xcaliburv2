@@ -401,6 +401,8 @@ struct Row {
 struct Indexed<'a> {
     input: &'a mut dyn entry::EntryContent,
     extras: entry::Extras,
+    /// Its attributes, when they don't come with `input`.
+    attributes: Option<crate::tarball::Pax>,
 }
 
 impl Read for Indexed<'_> {
@@ -424,6 +426,12 @@ impl entry::EntryContent for Indexed<'_> {
 
     fn extras(&self) -> entry::Extras {
         self.extras
+    }
+
+    fn take_attributes(&mut self) -> crate::tarball::Pax {
+        self.attributes
+            .take()
+            .unwrap_or_else(|| self.input.take_attributes())
     }
 
     fn extraction_digest(&self) -> Option<&crate::manifest::ExtractionDigest> {
@@ -450,6 +458,10 @@ impl Read for BoundedContent<'_> {
 impl entry::EntryContent for BoundedContent<'_> {
     fn extras(&self) -> entry::Extras {
         self.input.extras()
+    }
+
+    fn take_attributes(&mut self) -> crate::tarball::Pax {
+        self.input.take_attributes()
     }
 
     fn write_file(&mut self, file: &mut File) -> io::Result<u64> {
@@ -843,9 +855,13 @@ impl Selected {
         } else {
             None
         };
-        let mut restore = |input: &mut dyn entry::EntryContent| {
+        let mut restore = |input: &mut dyn entry::EntryContent, attributes| {
             let extras = row.extras;
-            let data = &mut Indexed { input, extras };
+            let data = &mut Indexed {
+                input,
+                extras,
+                attributes,
+            };
             if let Some(digest) = &digest {
                 visit(&row.entry, &mut VerifiedContent::new(data, digest))
             } else {
@@ -853,17 +869,20 @@ impl Selected {
             }
         };
         let Some(id) = row.contents else {
+            if let Some(stream) = stream {
+                return restore(stream, None);
+            }
             let mut empty: &mut dyn Read = &mut io::empty();
-            return restore(&mut empty);
+            return restore(&mut empty, Some(self.index.attributes(row.id)?));
         };
         if id == row.id
             && let Some(stream) = stream
         {
-            return restore(stream);
+            return restore(stream, None);
         }
         let mut input = progress.reader(self.index.read(id)?);
         let mut data: &mut dyn Read = &mut input;
-        restore(&mut data)
+        restore(&mut data, Some(self.index.attributes(id)?))
     }
 }
 

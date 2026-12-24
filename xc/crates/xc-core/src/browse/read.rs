@@ -358,7 +358,7 @@ fn tar_member(
     record: &Record,
     out: &mut dyn io::Write,
 ) -> Result<()> {
-    let read = |entry: &crate::entry::Entry, data: &mut dyn Read| -> Result<()> {
+    let read = |entry: &crate::entry::Entry, data: &mut tar_reader::Payload<'_>| -> Result<()> {
         let _ = entry;
         pump(data, out)
     };
@@ -380,6 +380,34 @@ fn tar_member(
         return Err(Error::truncated("the archive ends before the member"));
     }
     tar_reader::read_member(decoded, read)
+}
+
+/// The attributes of the tar member `record`, from its headers. Only for an archive in which they
+/// are found without reading what is before them.
+pub(crate) fn attributes(
+    source: &Arc<dyn Source>,
+    frames: Option<&Arc<SeekTable>>,
+    record: &Record,
+) -> Result<tar_reader::Pax> {
+    use crate::entry::EntryContent;
+    let mut attributes = None;
+    let read = |_: &crate::entry::Entry, data: &mut tar_reader::Payload<'_>| {
+        attributes = Some(data.take_attributes());
+        // Stop here: its contents, which may be large, are not wanted.
+        Err(Error::invalid_request("only the headers were wanted"))
+    };
+    let result = if let Some(table) = frames {
+        let mut decoded = FramedReader::new(source.clone(), table.clone())?;
+        decoded.seek(SeekFrom::Start(record.header))?;
+        tar_reader::read_member(decoded, read)
+    } else {
+        let start = Cursor::new(source.clone(), record.header, source.len());
+        tar_reader::read_member(BufReader::new(start), read)
+    };
+    match attributes {
+        Some(attributes) => Ok(attributes),
+        None => result.map(|()| tar_reader::Pax::default()),
+    }
 }
 
 #[cfg(feature = "libarchive")]

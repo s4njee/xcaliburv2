@@ -110,6 +110,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--keep-mac-metadata[Include .DS_Store when creating a ZIP]' \
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
 '--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
+'--no-xattrs[Leave extended attributes and ACLs out of a tar]' \
 '--absolute-names[Store absolute inputs under their whole path, without the leading /]' \
 '--exclude-vcs[Leave out the files and folders of version control systems, such as .git]' \
 '(--git)--gitignore[Leave out what the .gitignore files in and above the inputs say]' \
@@ -201,6 +202,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--keep-mac-metadata[Include .DS_Store when creating a ZIP]' \
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
 '--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
+'--no-xattrs[Leave extended attributes and ACLs out of a tar]' \
 '--absolute-names[Store absolute inputs under their whole path, without the leading /]' \
 '--exclude-vcs[Leave out the files and folders of version control systems, such as .git]' \
 '(--git)--gitignore[Leave out what the .gitignore files in and above the inputs say]' \
@@ -1102,6 +1104,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--no-verify[Skip digest checks against a detached or embedded manifest]' \
 '--no-sandbox[Do not limit what xc can reach while it extracts. See docs/security.md]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
+'--no-xattrs[Don'\''t restore the extended attributes that a tar holds]' \
+'--acls[Restore the access control lists that a tar holds. Linux only]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
 '-i[Ignore case when matching names and patterns]' \
 '--ignore-case[Ignore case when matching names and patterns]' \
@@ -1168,6 +1172,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--no-verify[Skip digest checks against a detached or embedded manifest]' \
 '--no-sandbox[Do not limit what xc can reach while it extracts. See docs/security.md]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
+'--no-xattrs[Don'\''t restore the extended attributes that a tar holds]' \
+'--acls[Restore the access control lists that a tar holds. Linux only]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
 '-i[Ignore case when matching names and patterns]' \
 '--ignore-case[Ignore case when matching names and patterns]' \

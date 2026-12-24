@@ -65,7 +65,7 @@ use crate::codec::Filter;
 use crate::diagnostics;
 use crate::diagnostics::Warning;
 use crate::downloaded::Mark;
-use crate::entry::{self, Destination, EntryContent, Extractor, Kind, Restore};
+use crate::entry::{self, Destination, EntryContent, Extractor, Kind};
 use crate::error::Context;
 use crate::progress::{self, Phase, Progress};
 use crate::progress::{Event, Observer};
@@ -73,6 +73,7 @@ use crate::questions::{
     self, Answer, Asker, Conflict, ConflictKind, FileKind, Mailbox, OnConflict, QuestionId,
     QuestionKind, Resolution, Scope, Snapshot,
 };
+use crate::tarball::Attributes;
 use crate::{Error, ErrorKind, ErrorReport, Result, Sink, tarball};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -132,6 +133,9 @@ pub struct ExtractOptions<'a> {
     /// It stays unset where the destination cannot hold an undo journal.
     pub undo: Option<Arc<AtomicBool>>,
     pub before_publish: Option<BeforePublish>,
+    /// Which extended attributes and ACLs of a tar to restore. By default, the attributes of the
+    /// files' owner and no ACLs.
+    pub attributes: Option<crate::tarball::Attributes>,
 }
 
 /// Called once, before anything is written where others can see it: with `true` when everything was
@@ -1630,6 +1634,10 @@ fn restore_entries(
         return Err(error);
     }
     extractor.protect_archive(identity);
+    let attributes = frontend
+        .as_mut()
+        .and_then(|options| options.attributes.take())
+        .unwrap_or_else(|| Attributes::everyday(true, false));
     let compare = frontend
         .as_ref()
         .is_some_and(|options| options.skip_identical);
@@ -1755,7 +1763,15 @@ fn restore_entries(
                 }
             },
         };
-        let extras = data.extras();
+        let mut extras = data.extras();
+        let stored = data.take_attributes();
+        let known = stored.records().next().is_some();
+        let (restore, missed) = attributes
+            .restore_stored(&entry.kind, stored)
+            .map_err(|error| error.at_member(&entry.path))?;
+        if known {
+            extras.attributes = missed;
+        }
         // Otherwise it could be linked to an older file with that name.
         if selection.salvage
             && let Kind::Hardlink(target) = &entry.kind
@@ -1773,7 +1789,7 @@ fn restore_entries(
             progress.file_failed();
             return Ok(());
         }
-        match extractor.restore_entry(entry, &mut data, Restore::default()) {
+        match extractor.restore_entry(entry, &mut data, restore) {
             Ok(outcome) => {
                 if let Some(resolver) = &mut resolver
                     && matches!(entry.kind, Kind::Directory)
@@ -1844,6 +1860,7 @@ fn restore_entries(
     if let Err(error) = checked.and_then(|()| extractor.complete()) {
         return Err(undo(&mut extractor, error, ledger));
     }
+    ledger.left_out.attributes += extractor.without_attributes();
     if entries > 0 {
         ledger.wrote(destination);
     }

@@ -102,6 +102,8 @@ pub struct Extractor {
     mark: Option<Mark>,
     /// The device and inode of the archive being read, which no entry may replace.
     archive: Option<(u64, u64)>,
+    /// How many entries the destination could not give all their attributes.
+    without_attributes: std::cell::Cell<u64>,
 }
 
 struct DeferredLink {
@@ -547,6 +549,8 @@ impl DirectoryQueue {
 
 #[derive(Default)]
 pub struct Restore {
+    /// Go on when the destination can't hold an attribute, and count the entry.
+    pub(crate) lenient: bool,
     pub owner: Option<(u32, u32)>,
     pub xattrs: Vec<(OsString, Vec<u8>)>,
     pub clear_xattrs: Vec<OsString>,
@@ -679,6 +683,12 @@ impl Extractor {
         Ok(())
     }
 
+    /// The entries that were extracted without all of their attributes, because the destination
+    /// doesn't take them.
+    pub(crate) fn without_attributes(&self) -> u64 {
+        self.without_attributes.get()
+    }
+
     pub fn destination(&self) -> (&Destination, usize) {
         (&self.root, self.policy.strip)
     }
@@ -794,6 +804,7 @@ impl Extractor {
             folder: None,
             mark: None,
             archive: None,
+            without_attributes: Default::default(),
         })
     }
 
@@ -1642,11 +1653,43 @@ impl Extractor {
             crate::macos_metadata::unpack(&metadata, &file)
                 .context("restoring AppleDouble metadata")?;
         }
-        // Before the permissions, which can take away the right to do it.
+        // ACLs change the permissions, and so come after them. The other attributes come before,
+        // because permissions can take away the right to set them. A new file has its final
+        // permissions already, so a read-only one is made writable meanwhile.
+        let (acls, xattrs): (Vec<_>, Vec<_>) = restore
+            .xattrs
+            .into_iter()
+            .partition(|(name, _)| name.as_encoded_bytes().starts_with(b"system."));
+        let failed = std::cell::Cell::new(false);
+        let set = |name: &std::ffi::OsStr, value: &[u8]| match file.set_xattr(name, value) {
+            Err(_) if restore.lenient => {
+                failed.set(true);
+                Ok(())
+            }
+            result => result.with_context(|| format!("setting xattr {}", name.to_string_lossy())),
+        };
+        let read_only = if xattrs.is_empty() && self.mark.is_none() {
+            None
+        } else {
+            let mode = file.metadata()?.mode() & 0o7777;
+            (mode & 0o200 == 0).then_some(mode)
+        };
+        if let Some(mode) = read_only {
+            file.set_permissions(fs::Permissions::from_mode(mode | 0o200))?;
+        }
+        for (name, value) in xattrs {
+            // The mark of the archive itself says more than one that came in it.
+            if self.mark.is_none() || name != "com.apple.quarantine" {
+                set(&name, &value)?;
+            }
+        }
         if let Some(mark) = &self.mark
             && matches!(entry.kind, Kind::File)
         {
             mark.put(&file)?;
+        }
+        if let Some(mode) = read_only {
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
         }
         if let Some((uid, gid)) = restore.owner {
             let current = file.metadata()?;
@@ -1676,6 +1719,7 @@ impl Extractor {
         }
         for name in restore.clear_xattrs {
             if let Err(error) = file.remove_xattr(&name)
+                && !restore.lenient
                 && error.raw_os_error() != Some(no_xattr_error())
                 && error.kind() != io::ErrorKind::Unsupported
             {
@@ -1683,9 +1727,12 @@ impl Extractor {
                     .with_context(|| format!("removing xattr {}", name.to_string_lossy()));
             }
         }
-        for (name, value) in restore.xattrs {
-            file.set_xattr(&name, &value)
-                .with_context(|| format!("setting xattr {}", name.to_string_lossy()))?;
+        for (name, value) in acls {
+            set(&name, &value)?;
+        }
+        if failed.get() {
+            self.without_attributes
+                .set(self.without_attributes.get() + 1);
         }
         if self.policy.restore_times
             && let Some(mtime) = entry.mtime

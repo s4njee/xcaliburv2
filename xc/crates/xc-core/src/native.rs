@@ -958,7 +958,7 @@ pub fn create(
             let owner = Some((source.metadata.uid(), source.metadata.gid()));
             if matches!(source.entry.kind, Kind::File) {
                 let mut file = source.open()?;
-                emit(&source.entry, owner, &mut file)?;
+                emit(&source.entry, owner, &mut (&mut file as &mut dyn Read))?;
                 #[cfg(target_os = "macos")]
                 if let Some(output) = &mut metadata_file
                     && let Some(name) = crate::macos_metadata::sidecar_name(&source.entry.path)
@@ -972,11 +972,15 @@ pub fn create(
                         mode: 0o644,
                         mtime: source.entry.mtime,
                     };
-                    emit(&sidecar, None, output)?;
+                    emit(&sidecar, None, &mut (&mut *output as &mut dyn Read))?;
                 }
                 source.check_file(&file)?;
             } else {
-                emit(&source.entry, owner, &mut io::empty())?;
+                emit(
+                    &source.entry,
+                    owner,
+                    &mut (&mut io::empty() as &mut dyn Read),
+                )?;
             }
         }
         Ok(())

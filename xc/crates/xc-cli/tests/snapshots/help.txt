@@ -162,6 +162,7 @@ Options:
       --keep-mac-metadata       Include .DS_Store when creating a ZIP
       --print-size-hint         Print the exact encoded byte count for the receiver of a pipe
       --reproducible            Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS
+      --no-xattrs               Leave extended attributes and ACLs out of a tar
   -C, --directory <DIR>         Resolve the inputs from this directory. The archive's own path is not affected
       --as <SRC=DST>            Add SRC under the name DST. Repeat for more inputs. The last = separates the two
       --absolute-names          Store absolute inputs under their whole path, without the leading /
@@ -323,6 +324,9 @@ Options:
 
       --reproducible
           Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS
+
+      --no-xattrs
+          Leave extended attributes and ACLs out of a tar
 
   -C, --directory <DIR>
           Resolve the inputs from this directory. The archive's own path is not affected
@@ -2267,6 +2271,10 @@ Options:
           Do not limit what xc can reach while it extracts. See docs/security.md
       --keep-mac-metadata
           Keep AppleDouble and Finder metadata when unpacking ZIPs
+      --no-xattrs
+          Don't restore the extended attributes that a tar holds
+      --acls
+          Restore the access control lists that a tar holds. Linux only
       --size-hint <BYTES>
           Expected number of archive bytes when reading a pipe
       --no-input
@@ -2416,6 +2424,12 @@ Options:
 
       --keep-mac-metadata
           Keep AppleDouble and Finder metadata when unpacking ZIPs
+
+      --no-xattrs
+          Don't restore the extended attributes that a tar holds
+
+      --acls
+          Restore the access control lists that a tar holds. Linux only
 
       --size-hint <BYTES>
           Expected number of archive bytes when reading a pipe

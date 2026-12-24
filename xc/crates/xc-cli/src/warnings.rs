@@ -162,6 +162,10 @@ pub fn engine_warning(warning: &Warning) {
             Kind::SecurityContext,
             format!("{}: {reason}", path.display()),
         ),
+        Warning::AttributeNotStored { path, name, reason } => (
+            Kind::Other,
+            format!("{}: left out {name}: {reason}", path.display()),
+        ),
         other => (Kind::Other, format!("{other:?}")),
     };
     note(kind, message);

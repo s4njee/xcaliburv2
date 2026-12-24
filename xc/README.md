@@ -329,6 +329,12 @@ inputs in another directory, and `--as SRC=DST` stores one under a name you choo
 xc create app.tar.zst -C build --as out=app-1.2 LICENSE
 ```
 
+A tar keeps each file's permissions, owner, exact time, hard links and holes, and the extended
+attributes that you or a program gave it, such as Finder tags. The address a file was downloaded from
+stays out of it. On Linux it also stores ACLs. `xc extract` puts them back, ACLs only with `--acls`.
+`--no-xattrs` leaves attributes and ACLs out, in either command. A `--reproducible` archive has none of
+them, and one time for all files. ZIP and 7z don't store them.
+
 See [Backing up with xc](docs/backups.md) for dated archives, verification, scheduling, and restore drills.
 See [Reproducible release archives](docs/release-archives.md) for tracked files and release prefixes,
 and [Send and inspect archives across hosts](docs/remote-archives-xc.md) for SSH streams and HTTPS ranges.

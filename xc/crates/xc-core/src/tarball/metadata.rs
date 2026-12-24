@@ -6,6 +6,7 @@ pub use mapping::AccountMap;
 pub use mode::Mode;
 
 use super::Pax;
+use crate::diagnostics::{self, Warning};
 use crate::entry::{Entry, Kind, Restore, Source, selinux};
 use crate::error::{Context, Result};
 #[cfg(target_os = "linux")]
@@ -44,9 +45,89 @@ pub struct Attributes {
     pub selinux: bool,
     include: Vec<CString>,
     exclude: Vec<CString>,
+    /// Go on without an attribute that can't be read or is too large to store.
+    lenient: bool,
+}
+
+/// The most that the attributes of one member may take in an archive that xc makes. A reader refuses
+/// a header of more than 16 MiB.
+const MAX_ATTRIBUTES: usize = 8 << 20;
+
+/// What `xc` stores and restores without being asked (XS-1). The names that say where a file was
+/// downloaded from are left out, because archives are given to others.
+const EVERYDAY: &[&str] = if cfg!(target_os = "macos") {
+    &[
+        "user.*",
+        "com.apple.quarantine",
+        "com.apple.FinderInfo",
+        "com.apple.ResourceFork",
+        "com.apple.metadata:_kMDItemUserTags",
+    ]
+} else {
+    &["user.*"]
+};
+const PRIVATE: &[&str] = &["user.xdg.origin.*", "user.xdg.referrer.*"];
+
+/// Whether the PAX record `key` holds an extended attribute, an ACL or a security label.
+pub(crate) fn is_attribute(key: &[u8]) -> bool {
+    [
+        &b"SCHILY.xattr."[..],
+        b"SCHILY.acl.",
+        b"LIBARCHIVE.xattr.",
+        b"RHT.security.",
+    ]
+    .iter()
+    .any(|prefix| key.starts_with(prefix))
 }
 
 impl Attributes {
+    /// The attributes that `xc` keeps by default: those that a person or a program gave a file, not
+    /// those of the system. ACLs only with `acls`.
+    pub fn everyday(xattrs: bool, acls: bool) -> Self {
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| CString::new(*name).expect("no NUL in it"))
+                .collect()
+        };
+        Self {
+            xattrs,
+            acls,
+            selinux: false,
+            include: names(EVERYDAY),
+            exclude: names(PRIVATE),
+            lenient: true,
+        }
+    }
+
+    /// What to restore of `stored`, the attributes of a member of `kind`, and whether that leaves
+    /// any out.
+    pub(crate) fn restore_stored(
+        &self,
+        kind: &Kind,
+        stored: super::Pax,
+    ) -> Result<(Restore, bool)> {
+        if stored.records().next().is_none() {
+            return Ok((Restore::default(), false));
+        }
+        let mut restore = Restore {
+            lenient: self.lenient,
+            ..Restore::default()
+        };
+        self.restore_into(kind, &stored, &mut restore)?;
+        let attributes = stored
+            .records()
+            .filter(|(key, _)| {
+                is_attribute(key)
+                    // bsdtar stores an attribute in both forms.
+                    && key
+                        .strip_prefix(b"LIBARCHIVE.xattr.")
+                        .is_none_or(|name| stored.get(&[PAX_XATTR, name].concat()).is_none())
+            })
+            .count();
+        Ok((restore, attributes > restore_count(&stored, self, kind)))
+    }
+
     pub fn mask(&mut self, pattern: &OsStr, include: bool) -> Result<()> {
         let pattern = CString::new(pattern.as_bytes()).context("NUL in xattr mask")?;
         self.xattrs = true;
@@ -159,6 +240,14 @@ impl Attributes {
         if !self.active() {
             return Ok(());
         }
+        let mut stored = 0;
+        let left_out = |name: &OsStr, reason: String| {
+            diagnostics::warn(Warning::AttributeNotStored {
+                path: source.disk.clone(),
+                name: name.to_string_lossy().into_owned(),
+                reason,
+            });
+        };
         #[cfg(target_os = "linux")]
         let directory = matches!(source.entry.kind, Kind::Directory);
         let unsupported = |error: &io::Error| error.kind() == io::ErrorKind::Unsupported;
@@ -217,8 +306,24 @@ impl Attributes {
             match names {
                 Ok(names) => {
                     for name in names {
-                        if self.permits(name.as_bytes(), true)
-                            && let Some(value) = get(&name)?
+                        if !self.permits(name.as_bytes(), true) {
+                            continue;
+                        }
+                        let value = match get(&name) {
+                            Ok(Some(value)) => value,
+                            Ok(None) => continue,
+                            Err(error) if self.lenient => {
+                                left_out(&name, error.to_string());
+                                continue;
+                            }
+                            Err(error) => return Err(error.into()),
+                        };
+                        stored += value.len();
+                        if self.lenient && stored > MAX_ATTRIBUTES {
+                            left_out(&name, "it is too large for a tar header".to_owned());
+                            stored -= value.len();
+                            continue;
+                        }
                         {
                             let mut key = PAX_XATTR.to_vec();
                             key.extend_from_slice(name.as_bytes());
@@ -227,6 +332,9 @@ impl Attributes {
                     }
                 }
                 Err(error) if unsupported(&error) => {}
+                Err(error) if self.lenient => {
+                    left_out(OsStr::new("extended attributes"), error.to_string());
+                }
                 Err(error) => return Err(error).context("listing extended attributes"),
             }
         }
@@ -254,8 +362,13 @@ impl Attributes {
                 .map(selinux::terminated),
             ..Restore::default()
         };
-        if !matches!(&entry.kind, Kind::File | Kind::Directory) {
-            return Ok(result);
+        self.restore_into(&entry.kind, pax, &mut result)?;
+        Ok(result)
+    }
+
+    fn restore_into(&self, kind: &Kind, pax: &Pax, result: &mut Restore) -> Result<()> {
+        if !matches!(kind, Kind::File | Kind::Directory) {
+            return Ok(());
         }
         let mut values = BTreeMap::new();
         #[cfg(target_os = "linux")]
@@ -267,7 +380,7 @@ impl Attributes {
                 // effective mode (which may include an umask).
                 result.clear_xattrs.push(OsString::from(ACL_ACCESS));
             }
-            if matches!(&entry.kind, Kind::Directory) {
+            if matches!(kind, Kind::Directory) {
                 if let Some(value) = pax.get(PAX_DEFAULT).filter(|bytes| !bytes.is_empty()) {
                     values.insert(OsString::from(ACL_DEFAULT), Acl::from_text(value)?.binary());
                 } else {
@@ -290,8 +403,28 @@ impl Attributes {
             }
         }
         result.xattrs = values.into_iter().collect();
-        Ok(result)
+        Ok(())
     }
+}
+
+/// How many of the attributes in `stored` are ones that `attributes` restores.
+fn restore_count(stored: &Pax, attributes: &Attributes, kind: &Kind) -> usize {
+    if !matches!(kind, Kind::File | Kind::Directory) {
+        return 0;
+    }
+    stored
+        .records()
+        .filter(|(key, value)| match key.strip_prefix(PAX_XATTR) {
+            Some(name) => attributes.xattrs && attributes.permits(name, false),
+            None => {
+                cfg!(target_os = "linux")
+                    && attributes.acls
+                    && (*key == PAX_ACCESS
+                        || *key == PAX_DEFAULT
+                            && (value.is_empty() || matches!(kind, Kind::Directory)))
+            }
+        })
+        .count()
 }
 
 #[derive(Clone, Debug)]
@@ -346,6 +479,8 @@ impl Account {
 pub struct CreateMetadata {
     /// Use the supplied entry mode and omit machine-specific access/change times.
     pub reproducible: bool,
+    /// Leave access and change times out of a PAX header.
+    pub only_modified: bool,
     pub atime: crate::entry::atime::Atime,
     pub attributes: Attributes,
     pub sparse: super::SparseOptions,
@@ -389,6 +524,20 @@ impl AccountRange {
 }
 
 impl CreateMetadata {
+    /// What the tars that `xc` makes keep of each file (XS-1): its time to the nanosecond, holes, and
+    /// with `attributes` its extended attributes and ACLs. For [`Style::Pax`](super::Style::Pax).
+    pub fn everyday(attributes: bool) -> Self {
+        Self {
+            only_modified: true,
+            attributes: Attributes::everyday(attributes, attributes),
+            sparse: super::SparseOptions {
+                enabled: true,
+                ..super::SparseOptions::default()
+            },
+            ..Self::default()
+        }
+    }
+
     pub(super) fn effective_time(&self, source: &Source) -> FileTime {
         let original = crate::times::modified(&source.metadata);
         self.time
@@ -494,7 +643,7 @@ impl CreateMetadata {
             if time.nanoseconds() != 0 || !(0..=0o77777777777).contains(&seconds) {
                 fields.push((b"mtime".to_vec(), pax_time(time)));
             }
-            if !self.reproducible {
+            if !self.reproducible && !self.only_modified {
                 fields.push((
                     b"atime".to_vec(),
                     pax_time(crate::times::accessed(&source.metadata)),

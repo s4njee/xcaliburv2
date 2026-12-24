@@ -1,4 +1,5 @@
 //! Streaming tar reader. PAX record lengths, not newlines, delimit metadata.
+use super::metadata::is_attribute;
 use super::{PaxOptions, ReadOptions, Style, input::Input, volume, wire};
 use crate::entry::{Entry, EntryContent, Extras, Kind};
 use crate::error::{Context, Result, bail, ensure, require};
@@ -25,6 +26,10 @@ impl Pax {
 
     pub(super) fn extend_fields(&mut self, fields: super::metadata::Fields) {
         self.0.extend(fields);
+    }
+
+    pub(super) fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
     }
 
     pub fn records(&self) -> impl DoubleEndedIterator<Item = (&[u8], &[u8])> + '_ {
@@ -404,7 +409,7 @@ pub(crate) fn scan_members<R: Read>(
 /// handing its logical contents to `read`.
 pub(crate) fn read_member(
     input: impl Read,
-    read: impl FnOnce(&Entry, &mut dyn Read) -> Result<()>,
+    read: impl FnOnce(&Entry, &mut Payload<'_>) -> Result<()>,
 ) -> Result<()> {
     let stop = std::cell::Cell::new(false);
     let mut read = Some(read);
@@ -863,6 +868,7 @@ fn walk<T: Read>(
                         header_block: 0,
                         legacy_blocks: 0,
                         extras: Extras::default(),
+                        attributes: Pax::default(),
                     };
                     let label_fields;
                     let fields = if !streaming {
@@ -1112,6 +1118,7 @@ fn walk<T: Read>(
                     uid: effective.uid().ok(),
                     attributes: has_attributes(&pax),
                 },
+                attributes: attributes(&pax),
             };
             visitor(
                 &entry,
@@ -1160,14 +1167,18 @@ fn walk<T: Read>(
 
 /// Whether the PAX records hold an extended attribute, an ACL or a security label.
 pub(crate) fn has_attributes(pax: &Pax) -> bool {
-    let prefixes = [
-        &b"SCHILY.xattr."[..],
-        b"SCHILY.acl.",
-        b"LIBARCHIVE.xattr.",
-        b"RHT.security.",
-    ];
-    pax.records()
-        .any(|(key, _)| prefixes.iter().any(|prefix| key.starts_with(prefix)))
+    pax.records().any(|(key, _)| is_attribute(key))
+}
+
+/// The records of `pax` that hold attributes. Not file flags: an archive could make files that
+/// can't be deleted.
+fn attributes(pax: &Pax) -> Pax {
+    Pax(pax
+        .0
+        .iter()
+        .filter(|(key, _)| is_attribute(key))
+        .cloned()
+        .collect())
 }
 
 /// What [`salvage`] is reading, which decides how damage under it is told.
@@ -1628,6 +1639,7 @@ pub struct Payload<'a> {
     header_block: u64,
     legacy_blocks: u64,
     extras: Extras,
+    attributes: Pax,
 }
 
 pub struct SparseOutput<'a> {
@@ -1697,6 +1709,10 @@ impl EntryContent for Payload<'_> {
         self.extras
     }
 
+    fn take_attributes(&mut self) -> Pax {
+        std::mem::take(&mut self.attributes)
+    }
+
     fn write_to(&mut self, file: &mut crate::entry::FileOutput<'_>) -> io::Result<u64> {
         let Some(layout) = &self.sparse else {
             return crate::copy(&mut self.raw, file);
@@ -1739,6 +1755,7 @@ mod tests {
             header_block: 0,
             legacy_blocks: 0,
             extras: Extras::default(),
+            attributes: Pax::default(),
         };
         let mut bytes = [1; 64];
         payload.read_exact(&mut bytes).unwrap();

@@ -12,9 +12,7 @@ use xc_core::archive::Format;
 use xc_core::codec::ZstdSeekIndex;
 use xc_core::entry::{self, Kind, Source};
 use xc_core::progress::{Phase, Progress};
-use xc_core::tarball::{
-    self, Account, CreateMetadata, CreateSettings, NameKind, NameWriting, Style,
-};
+use xc_core::tarball::{self, Account, CreateMetadata, CreateSettings, NameKind, Style};
 use xc_core::{Error, Result};
 
 pub(crate) fn tracked(paths: &[PathBuf], directory: Option<&Path>) -> Result<Vec<PathBuf>> {
@@ -257,19 +255,38 @@ pub(crate) fn normalize(sources: &mut [Source], stamp: FileTime) {
     }
 }
 
+/// What the headers of a tar say about each file.
+#[derive(Clone, Copy)]
+pub(crate) enum Headers {
+    /// All that `xc extract` restores: exact times, holes, and with `attributes` extended attributes
+    /// and ACLs.
+    Everything { attributes: bool },
+    /// The same for the same files on any machine, with this time for all of them.
+    Reproducible(FileTime),
+}
+
+impl Headers {
+    pub(crate) fn epoch(self) -> Option<FileTime> {
+        match self {
+            Self::Everything { .. } => None,
+            Self::Reproducible(epoch) => Some(epoch),
+        }
+    }
+}
+
 pub(crate) fn write(
     format: Format,
     output: &mut dyn Write,
     level: Option<u32>,
     sources: &[Source],
     progress: &Progress,
-    stamp: Option<FileTime>,
+    headers: Headers,
     mut manifest_member: Option<tarball::ManifestMembers<'_>>,
 ) -> Result<Option<ZstdSeekIndex>> {
-    if stamp.is_none() && manifest_member.is_none() {
-        return format.encode_with_index(output, level, sources, progress);
-    }
     let Format::Tar(filter) = format else {
+        if headers.epoch().is_none() && manifest_member.is_none() {
+            return format.encode_with_index(output, level, sources, progress);
+        }
         return Err(Error::invalid_request("this writer requires tar output"));
     };
     let use_parallel_hashing = manifest_member.as_ref().is_some_and(|recorder| {
@@ -306,16 +323,19 @@ pub(crate) fn write(
             }
         }
     }
-    let metadata = match stamp {
-        Some(stamp) => CreateMetadata {
-            reproducible: true,
-            owner: Some(Account::parse(OsStr::new("0"), NameKind::User, None)?),
-            group: Some(Account::parse(OsStr::new("0"), NameKind::Group, None)?),
-            numeric_owner: true,
-            time: Some(stamp),
-            ..CreateMetadata::default()
-        },
-        None => CreateMetadata::default(),
+    let (style, metadata) = match headers {
+        Headers::Reproducible(stamp) => (
+            Style::Gnu,
+            CreateMetadata {
+                reproducible: true,
+                owner: Some(Account::parse(OsStr::new("0"), NameKind::User, None)?),
+                group: Some(Account::parse(OsStr::new("0"), NameKind::Group, None)?),
+                numeric_owner: true,
+                time: Some(stamp),
+                ..CreateMetadata::default()
+            },
+        ),
+        Headers::Everything { attributes } => (Style::Pax, CreateMetadata::everyday(attributes)),
     };
     let options = manifest_member.as_ref().map(|recorder| recorder.options);
     let mut visit = |member| (manifest_member.as_mut().expect("manifest recorder").visit)(member);
@@ -330,20 +350,12 @@ pub(crate) fn write(
                 progress,
                 None,
                 CreateSettings {
-                    style: Style::Gnu,
-                    record_size: None,
-                    metadata: &metadata,
-                    dumpdirs: None,
-                    names: NameWriting::default(),
-                    metadata_error: None,
-                    read_failure: None,
-                    completed_source: None,
-                    label: None,
                     manifest_member: options.map(|options| tarball::ManifestMembers {
                         options,
                         hash_threads,
                         visit: &mut visit,
                     }),
+                    ..CreateSettings::new(style, &metadata)
                 },
             )
         },

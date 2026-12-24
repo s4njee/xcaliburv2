@@ -81,8 +81,11 @@ A wrong digest ends with status 5, a missing or bad signature with 10, and an un
 - **Archive bombs are stopped.** The files may be at most 1,000 times the archive's size once past
   1 GiB, and no more than the destination has free, with at most 1,000,000 members and 256 levels of
   folders. `--max-ratio`, `--max-entries`, `--max-depth` and `--max-size` change the limits.
-- **Privileges are left out.** Extracted files belong to you. Set-uid, set-gid and sticky bits,
-  extended attributes, ACLs and SELinux labels are not restored, and your umask applies.
+- **Privileges are left out.** Extracted files belong to you. Set-uid, set-gid and sticky bits, ACLs
+  and SELinux labels are not restored, and your umask applies. Of the extended attributes only those
+  that people and programs give files (`user.*`, and on macOS the Finder's) are restored, never the
+  system's, such as Linux capabilities. `--no-xattrs` leaves them all out. `--acls` restores ACLs: use
+  it for your own archives, because an ACL can let other people read or change a file.
   The closing summary, which a terminal or `--progress=always` shows, says how many entries lost
   special bits, attributes or ACLs. Devices and pipes are refused.
 - **Downloads stay marked.** On macOS, files from a downloaded archive get its quarantine mark, so

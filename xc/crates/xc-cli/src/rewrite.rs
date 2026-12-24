@@ -3,7 +3,7 @@
 use crate::diagnostics::{self, Result};
 use crate::progress::{self, Job, Kind as ProgressKind, Mode};
 use std::fs::{self, File, Metadata};
-use std::io::{self, BufRead, BufReader, Seek, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use xc_core::archive::{self, Format, MemberSink};
 use xc_core::browse::{ArchiveIndex, EntryId, EntryKind};
@@ -176,7 +176,11 @@ pub(crate) fn run(
             &mut Reader::new(BufReader::new(source.file))?,
             &mut Reader::new(BufReader::new(output.as_file_mut()))?,
             "the output format changes a manifest member",
-            |_, _| {},
+            |original, observed| {
+                if !matches!(target, Format::Tar(_)) {
+                    accept_coarser_time(original, observed);
+                }
+            },
         )?;
         if !entry::unchanged_file(&source_before, &fs::metadata(&input)?) {
             return Err(Error::source_changed("input archive changed while converting it").into());
@@ -417,6 +421,17 @@ fn validate_declared(actual: &mut File, declared: &mut Reader<impl BufRead>) -> 
     )
 }
 
+/// ZIP keeps whole seconds and 7z tenths of a microsecond: take the time that is left for the one
+/// that was there.
+fn accept_coarser_time(original: &Member, observed: &mut Member) {
+    if let (Some(from), Some(to)) = (original.mtime, observed.mtime)
+        && from.seconds == to.seconds
+        && (to.nanos == 0 || to.nanos == from.nanos / 100 * 100)
+    {
+        observed.mtime = original.mtime;
+    }
+}
+
 fn compare_members(
     source: &mut Reader<impl BufRead>,
     output: &mut Reader<impl BufRead>,
@@ -449,6 +464,8 @@ pub(crate) fn losses(index: &ArchiveIndex, target: Format) -> Vec<&'static str> 
     let mut hardlinks = false;
     let mut comments = index.info().comment.is_some();
     let mut unsupported = false;
+    let mut attributes = false;
+    let mut exact_times = false;
     for entry in index.entries() {
         ownership |= entry.uid.is_some_and(|uid| uid != 0) || entry.gid.is_some_and(|gid| gid != 0);
         owner_names |= entry.user.as_deref().is_some_and(|name| !name.is_empty())
@@ -457,6 +474,8 @@ pub(crate) fn losses(index: &ArchiveIndex, target: Format) -> Vec<&'static str> 
         hardlinks |= entry.kind == EntryKind::Hardlink;
         unsupported |= entry.kind == EntryKind::Other;
         comments |= entry.comment.is_some();
+        attributes |= index.has_attributes(entry.id);
+        exact_times |= entry.modified.is_some_and(|time| time.nanoseconds != 0);
     }
     let mut result = Vec::new();
     if ownership && matches!(target, Format::SevenZip | Format::Rar) {
@@ -470,6 +489,12 @@ pub(crate) fn losses(index: &ArchiveIndex, target: Format) -> Vec<&'static str> 
     }
     if hardlinks && !matches!(target, Format::Tar(_)) {
         result.push("hard-linked members were written as independent files");
+    }
+    if attributes && !matches!(target, Format::Tar(_)) {
+        result.push("extended attributes and ACLs were not copied");
+    }
+    if exact_times && target == Format::Zip {
+        result.push("times were shortened to whole seconds");
     }
     if comments {
         result.push("archive and member comments were not copied");
@@ -490,7 +515,7 @@ pub(crate) fn visit_index(
 ) -> CoreResult<()> {
     let mut seen = 0;
     let preserve_manifest = declared.is_some();
-    let mut visit = |original: &Entry, mut data: &mut dyn entry::EntryContent| {
+    let mut visit = |original: &Entry, data: &mut dyn entry::EntryContent| {
         let id = EntryId(seen);
         seen += 1;
         let Some(mut entry) = transform(original)? else {
@@ -532,7 +557,7 @@ pub(crate) fn visit_index(
             let size = reader.size();
             entry.kind = Kind::File;
             entry.size = size;
-            return emit(&entry, owner, &mut reader);
+            return emit(&entry, owner, &mut (&mut reader as &mut dyn Read));
         }
         if let Kind::Symlink(target_path) = &entry.kind
             && target == Format::Rar
@@ -540,9 +565,9 @@ pub(crate) fn visit_index(
             let payload = target_path.as_os_str().as_encoded_bytes().to_vec();
             entry.kind = Kind::File;
             entry.size = payload.len() as u64;
-            return emit(&entry, owner, &mut &payload[..]);
+            return emit(&entry, owner, &mut (&mut &payload[..] as &mut dyn Read));
         }
-        emit(&entry, owner, &mut data)
+        emit(&entry, owner, data)
     };
     if preserve_manifest {
         archive::visit_stored(input, &mut visit)

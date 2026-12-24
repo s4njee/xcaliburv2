@@ -204,7 +204,7 @@ fn what_is_left_out_is_counted() {
     let mut archive = tar::Builder::new(fs::File::create(path).unwrap());
     for (name, mode) in [("plain", 0o644), ("one", 0o4755), ("two", 0o2755)] {
         if name == "plain" {
-            let note = ("SCHILY.xattr.user.note", &b"value"[..]);
+            let note = ("SCHILY.xattr.security.capability", &b"value"[..]);
             archive.append_pax_extensions([note]).unwrap();
         }
         let mut header = tar::Header::new_gnu();
@@ -230,7 +230,7 @@ fn what_is_left_out_is_counted() {
         ] {
             match count {
                 Some(count) => {
-                    let expected = format!("left out the {what} of {count}");
+                    let expected = format!("{what} of {count}");
                     assert!(said.contains(&expected), "{args:?}: {said}");
                 }
                 None => assert!(!said.contains(what), "{args:?}: {said}"),
