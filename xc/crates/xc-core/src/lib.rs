@@ -66,6 +66,8 @@ pub mod tarball;
 #[doc(hidden)]
 pub mod times;
 pub mod worker;
+#[doc(hidden)]
+pub mod zip_comment;
 
 pub use error::{Error, ErrorKind, ErrorReport, Result};
 

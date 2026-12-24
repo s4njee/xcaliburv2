@@ -65,6 +65,7 @@ fn edit(archive: &Path) -> Edit {
         add_as: vec![],
         remove: vec![],
         rename: vec![],
+        comment: None,
     }
 }
 

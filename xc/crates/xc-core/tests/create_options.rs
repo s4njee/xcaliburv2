@@ -134,3 +134,96 @@ fn a_job_uses_the_rar_that_it_names() {
     });
     assert_eq!(zip.unwrap_err().kind(), &ErrorKind::InvalidRequest);
 }
+
+#[cfg(feature = "libarchive")]
+#[test]
+fn a_zip_gets_a_comment_and_keeps_it() {
+    use xc_core::browse::ArchiveIndex;
+    use xc_core::job::{Convert, Edit, Limitation, Loss};
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = tree(dir.path(), &["a"], 0o600);
+    let comment = |path: &Path| ArchiveIndex::open(path).unwrap().info().comment;
+    let with = |text: &str, reproducible| {
+        let mut encoding = CreateEncoding::default();
+        encoding.comment = Some(text.into());
+        encoding.reproducible = reproducible;
+        encoding
+    };
+    let text = "Made for J\u{f6}rg\nin two lines";
+    let archive = dir.path().join("a.zip");
+    create(&archive, &source, with(text, None)).unwrap();
+    assert_eq!(comment(&archive).as_deref(), Some(text));
+    create(&dir.path().join("b.zip"), &source, with(text, Some(0))).unwrap();
+    assert_eq!(comment(&dir.path().join("b.zip")).as_deref(), Some(text));
+    if let Ok(output) = std::process::Command::new("unzip")
+        .arg("-z")
+        .arg(&archive)
+        .output()
+    {
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("in two lines"));
+    }
+
+    // Changing members leaves it, and an edit can change it too.
+    let edit = |remove: &[&str], comment: Option<&str>| {
+        let request = Request::Edit(Edit {
+            archive: archive.clone(),
+            add: vec![],
+            add_as: vec![],
+            remove: remove.iter().map(PathBuf::from).collect(),
+            rename: vec![],
+            comment: comment.map(Into::into),
+        });
+        run(&request, None, &Progress::default()).unwrap();
+    };
+    edit(&["tree/link"], None);
+    assert_eq!(comment(&archive).as_deref(), Some(text));
+    let convert = |output: &str| {
+        xc_core::job::Engine::new().run(Request::Convert(Convert {
+            archive: archive.clone(),
+            output: dir.path().join(output),
+            format: None,
+            level: None,
+            overwrite: false,
+            rar: None,
+        }))
+    };
+    let lost = Limitation::NotCopied {
+        loss: Loss::Comments,
+        entries: 1,
+    };
+    assert!(convert("c.tar").limitations.contains(&lost));
+    assert!(!convert("c.zip").limitations.contains(&lost));
+    assert_eq!(comment(&dir.path().join("c.zip")).as_deref(), Some(text));
+    edit(&[], Some("other"));
+    assert_eq!(comment(&archive).as_deref(), Some("other"));
+    edit(&[], Some(""));
+    assert_eq!(comment(&archive), None);
+
+    let tar = dir.path().join("x.tar");
+    assert!(create(&tar, &source, with(text, None)).is_err());
+    let long = "x".repeat(70_000);
+    assert!(create(&dir.path().join("l.zip"), &source, with(&long, None)).is_err());
+}
+
+#[test]
+fn a_listing_has_modification_times() {
+    use xc_core::job::{List, Outcome};
+    let dir = tempfile::tempdir().unwrap();
+    let source = tree(dir.path(), &["a"], 0o600);
+    let archive = dir.path().join("a.tar");
+    create(&archive, &source, CreateEncoding::default()).unwrap();
+    let request = Request::List(List {
+        archive,
+        print_names: false,
+    });
+    let Outcome::Listed { members } = run(&request, None, &Progress::default()).unwrap() else {
+        panic!("not a listing");
+    };
+    let file = members
+        .iter()
+        .find(|member| member.path == Path::new("tree/a"));
+    let modified = file.unwrap().modified.unwrap();
+    assert_eq!(modified.seconds, 1_600_000_000 + 0o600);
+}

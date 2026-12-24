@@ -9,10 +9,10 @@ use xc_core::archive::{self, Format, MemberSink};
 use xc_core::browse::{ArchiveIndex, EntryId};
 use xc_core::entry::{self, Entry};
 use xc_core::error::Context;
-use xc_core::job::emit_member;
+use xc_core::job::{emit_member, kept_comment};
 use xc_core::manifest::{self, Member, Reader};
 use xc_core::progress::Progress;
-use xc_core::{Error, Result as CoreResult};
+use xc_core::{Error, Result as CoreResult, zip_comment};
 
 mod publication;
 pub(crate) use publication::{Bundle, Targets, lock_parent, publish_new_bundle};
@@ -153,17 +153,15 @@ pub(crate) fn run(
                 .as_mut()
                 .map(|manifest| Reader::new(BufReader::new(&mut manifest.file)))
                 .transpose()?;
-            archive::encode_members_with_index(
-                target,
-                &mut progress.writer(writer),
-                level,
-                progress,
-                |emit| {
+            let comment = kept_comment(&index, target);
+            let mut writer = progress.writer(writer);
+            zip_comment::write(&mut writer, comment.as_deref(), |writer| {
+                archive::encode_members_with_index(target, writer, level, progress, |emit| {
                     visit_index(&input, &index, target, declared.as_mut(), emit, |entry| {
                         Ok(Some(entry.clone()))
                     })
-                },
-            )
+                })
+            })
         },
     )
     .map_err(|error| diagnostics::archive_error(&input, error))?;

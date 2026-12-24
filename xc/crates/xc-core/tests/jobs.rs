@@ -81,6 +81,7 @@ fn every_request(dir: &Path) -> Vec<Request> {
                 from: "a".into(),
                 to: "b".into(),
             }],
+            comment: Some("text".into()),
         }),
         Request::Convert(Convert {
             rar: None,
@@ -197,6 +198,7 @@ fn invalid_requests_fail_before_any_io() {
         add_as: vec![],
         remove: vec![],
         rename: vec![],
+        comment: None,
     });
     for request in invalid.into_iter().chain([nothing_to_change]) {
         let error = engine.start(request.clone()).err().expect("refused");

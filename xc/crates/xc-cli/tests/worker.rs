@@ -547,3 +547,87 @@ fn worker_passwords_are_absent_from_the_protocol_and_receipts() {
         assert!(!surface.contains(WRONG));
     }
 }
+
+/// Every confirmation that a job can ask for, through the worker, with both answers.
+#[test]
+fn confirmations_are_asked_and_answered_through_the_worker() {
+    use std::os::unix::fs::PermissionsExt;
+    use xc_core::job::{
+        CreateMapped, ExtractSelected, MemberSelector, OverwritePolicy, SourceMapping,
+        SpecialPermissions,
+    };
+    use xc_core::questions::Action;
+
+    for yes in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("tool");
+        fs::write(&tool, vec![0; 1000]).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o4755)).unwrap();
+        let archive = dir.path().join("a.tar");
+        let create = Request::CreateMapped(CreateMapped {
+            archive: archive.clone(),
+            sources: vec![SourceMapping {
+                source: tool,
+                member: "tool".into(),
+            }],
+            excludes: vec![],
+            follow_symlinks: false,
+            one_file_system: false,
+            encoding: Default::default(),
+            overwrite: OverwritePolicy::Ask,
+        });
+        let ask = |request| {
+            let mut asked = Vec::new();
+            let job = worker().start_with(request, Options::default()).unwrap();
+            let result = collect(job, |job, event| {
+                let Event::Question(question) = event else {
+                    return;
+                };
+                let QuestionKind::Confirmation { action, .. } = &question.kind else {
+                    panic!("{question:?}")
+                };
+                asked.push(*action);
+                job.answer(question.id, Answer::Confirm { yes }).unwrap();
+            });
+            (result, asked)
+        };
+        let expected = |status| if yes { Status::Succeeded } else { status };
+        let (first, asked) = ask(create.clone());
+        assert_eq!(first.status, Status::Succeeded, "{first:?}");
+        assert!(asked.is_empty());
+        let (again, asked) = ask(create);
+        assert_eq!(asked, [Action::ReplaceArchive]);
+        assert_eq!(again.status, expected(Status::Cancelled), "{again:?}");
+
+        let limits = xc_core::job::Limits {
+            member_bytes: Some(10),
+            ask: true,
+            ..Default::default()
+        };
+        let extract = |name: &str, limits| Extract {
+            archive: archive.clone(),
+            destination: dir.path().join(name),
+            conflicts: OnConflict::Fail,
+            strip_components: 0,
+            members: vec![],
+            keep_going: false,
+            limits,
+        };
+        let (large, asked) = ask(Request::Extract(extract("large", limits)));
+        assert_eq!(asked, [Action::ExceedLimit]);
+        assert_eq!(large.status, expected(Status::Failed), "{large:?}");
+
+        let (set_id, asked) = ask(Request::ExtractSelected(ExtractSelected {
+            extract: extract("set-id", Default::default()),
+            selection: vec![MemberSelector::Glob("**".into())],
+            re_root: false,
+            flatten: false,
+            special_permissions: SpecialPermissions::Ask,
+            matching: Default::default(),
+        }));
+        assert_eq!(asked, [Action::KeepSpecialPermissions]);
+        assert_eq!(set_id.status, Status::Succeeded, "{set_id:?}");
+        let mode = fs::metadata(dir.path().join("set-id/tool")).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o4000 != 0, yes);
+    }
+}

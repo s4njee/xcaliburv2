@@ -70,7 +70,7 @@ use crate::error::Context;
 use crate::progress::{self, Phase, Progress};
 use crate::progress::{Event, Observer};
 use crate::questions::{
-    self, Answer, Asker, Conflict, ConflictKind, FileKind, Mailbox, OnConflict, QuestionId,
+    self, Action, Answer, Asker, Conflict, ConflictKind, FileKind, Mailbox, OnConflict, QuestionId,
     QuestionKind, Resolution, Scope, Snapshot,
 };
 use crate::tarball::Attributes;
@@ -103,14 +103,15 @@ pub use preflight::{
 };
 #[doc(hidden)]
 pub use rewrite::{
-    Changes, check_editable, check_not_age, clean_name, clean_names, conversion_losses, emit_member,
+    Changes, check_editable, check_not_age, clean_name, clean_names, conversion_losses,
+    emit_member, kept_comment,
 };
 pub use rewrite::{Loss, Renaming};
 #[doc(hidden)]
 pub use salvage::salvage_frontend;
 #[doc(hidden)]
 pub use selection::{Exclusions, Selected};
-pub use selection::{ExtractSelected, Matching, MemberSelector};
+pub use selection::{ExtractSelected, Matching, MemberSelector, SpecialPermissions};
 #[doc(hidden)]
 pub use sync::{Leftover, leftovers, remove_leftovers};
 
@@ -176,13 +177,14 @@ pub struct LeftOut {
 }
 
 impl LeftOut {
-    fn add(&mut self, entry: &entry::Entry, extras: entry::Extras) {
+    fn add(&mut self, entry: &entry::Entry, extras: entry::Extras, set_id: bool) {
         let user = rustix::process::geteuid().as_raw();
         self.owner += u64::from(extras.uid.is_some_and(|uid| uid != u64::from(user)));
         self.attributes += u64::from(extras.attributes);
         // The mode of a link says nothing: a hard link has that of its file.
         self.special_permissions += u64::from(
-            matches!(entry.kind, Kind::File | Kind::Directory) && entry.mode & 0o7000 != 0,
+            matches!(entry.kind, Kind::File | Kind::Directory)
+                && entry.mode & if set_id { 0o1000 } else { 0o7000 } != 0,
         );
     }
 
@@ -350,6 +352,9 @@ pub struct Edit {
     /// Members to rename or move.
     #[serde(default)]
     pub rename: Vec<Renaming>,
+    /// The new comment of a ZIP archive. An empty one takes it away, and by default it stays.
+    #[serde(default)]
+    pub comment: Option<String>,
 }
 
 /// Rewrite an archive in another format.
@@ -415,6 +420,9 @@ pub struct Member {
     pub size: u64,
     /// Its permission bits.
     pub mode: u32,
+    /// When it was last modified, when the archive says so.
+    #[serde(default)]
+    pub modified: Option<questions::Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -558,6 +566,7 @@ impl Request {
             Self::Extract(extract) => extract.conflicts == OnConflict::Ask,
             Self::ExtractSelected(request) | Self::Salvage(request) => {
                 request.extract.conflicts == OnConflict::Ask
+                    || request.special_permissions == SpecialPermissions::Ask
             }
             Self::CreateMapped(create) => create.asks_questions(),
             _ => false,
@@ -749,6 +758,8 @@ pub fn stage_selection(
         },
         selection: members.into_iter().map(MemberSelector::Id).collect(),
         re_root: false,
+        flatten: false,
+        special_permissions: Default::default(),
         matching: Matching::default(),
     };
     let selected = Selected::for_members(index, &request)?;
@@ -836,6 +847,7 @@ fn restore_selection(
         report_restored: true,
         limits: request.limits,
         publication,
+        special_permissions: selected.special_permissions,
         // The caller of a bounded one cleans up its own destination.
         undoable: frontend
             .as_ref()
@@ -1101,6 +1113,7 @@ fn run_recording(
                     kind: MemberKind::from(&entry.kind),
                     size: entry.size,
                     mode: entry.mode,
+                    modified: entry.mtime.map(Into::into),
                 });
                 Ok(())
             })?;
@@ -1420,6 +1433,7 @@ struct Selection<'a> {
     limits: Limits,
     skip_root_marker: bool,
     publication: Option<ExtractPublication>,
+    special_permissions: SpecialPermissions,
     /// Without a publication mode: undo everything on failure, where the destination allows it.
     undoable: bool,
 }
@@ -1436,6 +1450,7 @@ impl<'a> From<&'a Extract> for Selection<'a> {
             limits: request.limits,
             skip_root_marker: false,
             publication: None,
+            special_permissions: SpecialPermissions::default(),
             undoable: !request.keep_going,
         }
     }
@@ -1621,7 +1636,7 @@ fn restore_entries(
     // After the destination exists, so that its free space can be read.
     let mut budget = limits::Budget::new(selection.limits, archive_bytes, destination);
     if selection.conflicts == OnConflict::Backup {
-        extractor.keep_backups();
+        extractor.keep_backups(true);
     }
     extractor.mark_downloaded(mark);
     if selection.publication != Some(ExtractPublication::PerFile) {
@@ -1798,6 +1813,14 @@ fn restore_entries(
             progress.file_failed();
             return Ok(());
         }
+        let set_id = selection.special_permissions == SpecialPermissions::Ask
+            && matches!(entry.kind, Kind::File)
+            && entry.mode & 0o6000 != 0
+            && allow_set_id(entry, asker)?;
+        extractor.keep_set_id(set_id);
+        if selection.conflicts == OnConflict::Ask {
+            extractor.keep_backups(resolver.as_ref().is_some_and(|resolver| resolver.back_up));
+        }
         match extractor.restore_entry(entry, &mut data, restore) {
             Ok(outcome) => {
                 if let Some(resolver) = &mut resolver
@@ -1817,7 +1840,7 @@ fn restore_entries(
                 } else {
                     entries += 1;
                 }
-                ledger.left_out.add(entry, extras);
+                ledger.left_out.add(entry, extras, set_id);
                 if matches!(entry.kind, Kind::File) {
                     ledger.restored_bytes = ledger.restored_bytes.saturating_add(entry.size);
                 }
@@ -1885,6 +1908,26 @@ fn restore_entries(
     Ok(entries)
 }
 
+/// Ask whether `entry` keeps its setuid and setgid bits. No answer in time means no.
+fn allow_set_id(entry: &entry::Entry, asker: Option<&Asker>) -> Result<bool> {
+    let bits = match entry.mode & 0o6000 {
+        0o4000 => "setuid bit",
+        0o2000 => "setgid bit",
+        _ => "setuid and setgid bits",
+    };
+    let answer = asker
+        .ok_or_else(|| Error::invalid_request(NO_ANSWERS))?
+        .ask(QuestionKind::Confirmation {
+            action: Action::KeepSpecialPermissions,
+            path: entry.path.clone(),
+            message: format!(
+                "Keep the {bits} of {}? Whoever runs it then does so with your rights.",
+                entry.path.display()
+            ),
+        })?;
+    Ok(matches!(answer, Some(Answer::Confirm { yes: true })))
+}
+
 /// Whether two paths in `root` are one regular file.
 fn same_file(root: &entry::Destination, one: &Path, other: &Path) -> bool {
     use cap_std::fs::MetadataExt;
@@ -1942,6 +1985,8 @@ struct Resolver<'a> {
     /// Whether the last entry is a folder that is there already, as the archive has it. It is still
     /// restored, because files that go into it change its time.
     folder_matches: bool,
+    /// Whether what the last entry replaces gets a backup name.
+    back_up: bool,
 }
 
 impl<'a> Resolver<'a> {
@@ -1961,6 +2006,7 @@ impl<'a> Resolver<'a> {
             directory_spellings: std::collections::HashMap::new(),
             keep_both_first,
             folder_matches: false,
+            back_up: false,
         }
     }
 
@@ -1997,6 +2043,7 @@ impl<'a> Resolver<'a> {
         mut frontend: Option<&mut ExtractOptions<'_>>,
     ) -> Result<Placement> {
         self.folder_matches = false;
+        self.back_up = false;
         // A name the extractor will refuse or ignore needs no decision.
         let Ok(Some(original)) = entry::stripped(&entry.path, strip) else {
             return Ok(Placement::Write);
@@ -2089,6 +2136,10 @@ impl<'a> Resolver<'a> {
             };
             match resolution {
                 Resolution::Replace => break,
+                Resolution::Backup => {
+                    self.back_up = true;
+                    break;
+                }
                 Resolution::Skip => {
                     if incoming.kind == FileKind::Directory {
                         self.skipped_dirs.push(path.clone());

@@ -39,7 +39,7 @@ each thing that the old archive had and the new one doesn't, such as `owner_name
 
 `Edit` writes the archive again beside the old one and then puts it in its place, so a cancelled or
 failed edit leaves the archive as it was. A member keeps its place, contents, times, mode, owner numbers
-and attributes. What the writer can't carry over, such as user names and comments, is in
+and attributes, and a ZIP keeps its comment, which `comment` changes. What the writer can't carry over, such as user names and members' comments, is in
 `limitations`. An edit is refused for an archive that is encrypted, has a manifest, holds
 special files, or is in several volumes. For an archive with a manifest, use `xc add`, `rm` and `mv`.
 
@@ -162,13 +162,22 @@ compression-thread cap.
 
 `CreateEncoding::reproducible` makes a tar or ZIP that is identical for the same names, contents and
 permissions, as `xc create --reproducible` does. `rar` names the RARLAB program for a RAR archive, and
-`Convert` has the same field. To show the user the version of a program they chose, use
+`Convert` has the same field. `comment` gives a ZIP a comment. To show the user the version of a program they chose, use
 `Build::compiled().with_rar(path)`.
 
 `OverwritePolicy::Ask` gives the job a `ReplaceArchive` confirmation. If the
 destination changes while the question waits or before publication, a fresh
 confirmation is needed. Use `Engine::start` and answer through the normal
 job handle. The completed archive is published atomically.
+
+## Extracting without folders, and setuid files
+
+`ExtractSelected::flatten` puts every selected file right into the destination and leaves the folders
+out. Files with the same name are then in conflict, and the request's policy settles that. A symbolic
+link keeps its target, which it may no longer reach.
+
+The setuid and setgid bits of files are cleared. With `SpecialPermissions::Ask` the job asks for each
+file that has one, and keeps them only after a yes. The files still belong to whoever extracts them.
 
 ## Testing archive integrity
 
@@ -257,9 +266,9 @@ sending `Event::Question(Question { id, kind })` and waits for
 
 | Question | Carries | Answers |
 |---|---|---|
-| `Conflict` | The destination-relative `path`; `existing` and `incoming` (kind, size, modified time); `keep_both_name`, the name "keep both" would use. | `Answer::Conflict { resolution, scope }` with `replace`, `skip`, `keep_both`, `rename { name }`, `replace_if_newer` or `cancel`; scope `item`, `directory` or `job`. |
+| `Conflict` | The destination-relative `path`; `existing` and `incoming` (kind, size, modified time); `keep_both_name`, the name "keep both" would use. | `Answer::Conflict { resolution, scope }` with `replace`, `backup` (rename what exists), `skip`, `keep_both`, `rename { name }`, `replace_if_newer` or `cancel`; scope `item`, `directory` or `job`. |
 | `Password` | The archive, the member (none when headers are encrypted), the attempt number. | `Answer::Password { password }` or `Answer::Skip`. |
-| `Confirmation` | The action, such as keeping a setuid bit, its path and an English message. | `Answer::Confirm { yes }`. Nothing asks yet. |
+| `Confirmation` | The action: replacing an archive, going past a limit, or keeping a setuid or setgid bit; its path and an English message. | `Answer::Confirm { yes }`. |
 
 Protected ZIP and 7z extraction can ask for a password. An incorrect
 password produces another question with the next attempt number while the

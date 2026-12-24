@@ -39,7 +39,8 @@ use password::{Handshake, Key};
 
 use crate::error::Context;
 use crate::job::{
-    Control, Engine, Extract, JobControl, JobHandle, JobId, JobResult, NO_STDOUT, Request, Status,
+    Control, Engine, Extract, JobControl, JobHandle, JobId, JobResult, NO_STDOUT, Request,
+    SpecialPermissions, Status,
 };
 use crate::progress::{self, Event, Observer};
 use crate::questions::{self, Answer, QuestionId, QuestionKind};
@@ -364,9 +365,13 @@ fn confine(request: &Request) -> Result<Option<Created>> {
     if request.validate().is_err() || !extract.archive.exists() {
         return Ok(None);
     }
-    let Ok((plan, created)) = Plan::extraction(&extract.archive, &extract.destination, left) else {
+    let Ok((mut plan, created)) = Plan::extraction(&extract.archive, &extract.destination, left)
+    else {
         return Ok(None);
     };
+    if let Request::ExtractSelected(request) = request {
+        plan.set_id = request.special_permissions == SpecialPermissions::Ask;
+    }
     plan.confine()?;
     Ok(Some(created))
 }

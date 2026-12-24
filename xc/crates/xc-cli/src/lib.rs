@@ -1863,6 +1863,8 @@ fn run(cli: Cli) -> Result<()> {
                         extract: request,
                         selection,
                         re_root,
+                        flatten: false,
+                        special_permissions: Default::default(),
                         matching,
                     };
                     return extract::salvage(
@@ -1882,6 +1884,8 @@ fn run(cli: Cli) -> Result<()> {
                         extract: request,
                         selection,
                         re_root,
+                        flatten: false,
+                        special_permissions: Default::default(),
                         matching,
                     };
                     if dry_run {

@@ -95,6 +95,7 @@ pub struct Extractor {
     /// that folder and `transaction` is not used.
     /// Dropped before the folder that they write to is removed.
     writers: Option<Writers>,
+    keep_set_id: bool,
     staged: Option<Transaction>,
     /// The folder of the last entry. Opening every folder on the way to each file again took more
     /// time than writing small files.
@@ -710,8 +711,14 @@ impl Extractor {
         self.archive = archive;
     }
 
-    pub(crate) fn keep_backups(&mut self) {
-        self.policy.backup = Some(backup::Policy::keep_previous());
+    /// Whether what the next entries replace is kept under a backup name.
+    pub(crate) fn keep_backups(&mut self, keep: bool) {
+        self.policy.backup = keep.then(backup::Policy::keep_previous);
+    }
+
+    /// Whether the next entries keep their setuid and setgid bits.
+    pub(crate) fn keep_set_id(&mut self, keep: bool) {
+        self.keep_set_id = keep;
     }
 
     pub fn new(
@@ -807,6 +814,7 @@ impl Extractor {
             checked_links: Vec::new(),
             transaction: None,
             writers: None,
+            keep_set_id: false,
             staged: None,
             folder: None,
             mark: None,
@@ -1382,6 +1390,7 @@ impl Extractor {
             Kind::File => {
                 self.forget_links(path);
                 if self.writers.is_some()
+                    && !self.keep_set_id
                     && existing.is_none()
                     && entry.size <= writers::LARGEST
                     && restore.is_plain()
@@ -1719,9 +1728,17 @@ impl Extractor {
         } else {
             // Do not add permissions that were removed by the process umask.
             let current = file.metadata()?.mode();
-            let mode = current & entry.mode & 0o777;
+            let set_id = if self.keep_set_id { 0o6000 } else { 0 };
+            let mode = current & entry.mode & 0o777 | entry.mode & set_id;
             if current & 0o7777 != mode {
                 file.set_permissions(fs::Permissions::from_mode(mode))?;
+            }
+            // A sandbox can leave them out without an error.
+            if self.keep_set_id && file.metadata()?.mode() & 0o6000 != entry.mode & 0o6000 {
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "the system did not let the file keep its setuid or setgid bit",
+                ));
             }
         }
         for name in restore.clear_xattrs {

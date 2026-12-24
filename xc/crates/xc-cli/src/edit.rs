@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use xc_core::archive;
 use xc_core::browse::ArchiveIndex;
 use xc_core::entry::{self, WalkDecision, WalkSettings};
-use xc_core::job::{Changes, clean_name, clean_names};
-use xc_core::{Error, Result as CoreResult};
+use xc_core::job::{Changes, clean_name, clean_names, kept_comment};
+use xc_core::{Error, Result as CoreResult, zip_comment};
 
 #[derive(Default, clap::Args)]
 pub(crate) struct Options {
@@ -248,18 +248,17 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
             .map(xc_core::manifest::Header::member_options),
         None,
         |writer| {
-            archive::encode_members_with_index(
-                target,
-                &mut display.progress().writer(writer),
-                None,
-                display.progress(),
-                |emit| {
+            let progress = display.progress();
+            let comment = kept_comment(&index, target);
+            let mut writer = progress.writer(writer);
+            zip_comment::write(&mut writer, comment.as_deref(), |writer| {
+                archive::encode_members_with_index(target, writer, None, progress, |emit| {
                     rewrite::visit_index(&dest, &index, target, None, emit, |original| {
                         changes.apply(original)
                     })?;
                     changes.append(emit)
-                },
-            )
+                })
+            })
         },
     )?;
     stage

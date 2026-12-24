@@ -7,9 +7,11 @@ use std::path::Path;
 use tar::{Builder, EntryType, Header};
 use xc_core::capabilities::Attribute;
 use xc_core::job::{
-    Engine, Extract, ExtractSelected, JobResult, Limitation, MemberSelector, Request, Status,
+    Engine, Extract, ExtractSelected, JobResult, Limitation, MemberSelector, Request,
+    SpecialPermissions, Status,
 };
-use xc_core::questions::OnConflict;
+use xc_core::progress::Event;
+use xc_core::questions::{Action, Answer, OnConflict, QuestionKind};
 
 type Archive = Builder<File>;
 
@@ -67,6 +69,8 @@ fn each(fill: impl Fn(&mut Archive), check: impl Fn(&JobResult, &Path)) {
                 extract,
                 selection: vec![MemberSelector::Glob("**".into())],
                 re_root: false,
+                flatten: false,
+                special_permissions: Default::default(),
                 matching: Default::default(),
             })
         } else {
@@ -233,4 +237,72 @@ fn a_hard_link_is_not_counted_with_its_file() {
         },
         |result, _| left_out(result, &[(Attribute::SpecialPermissions, 1)]),
     );
+}
+
+/// Extract an archive with a program that runs with its owner's rights, and answer `yes`.
+fn ask_about_setuid(yes: bool) -> (JobResult, u32, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("a.tar");
+    let mut builder = Builder::new(File::create(&archive).unwrap());
+    file(&mut builder, "plain", 0o1755);
+    file(&mut builder, "tool", 0o6755);
+    builder.finish().unwrap();
+    let out = dir.path().join("out");
+    let request = |special_permissions| {
+        Request::ExtractSelected(ExtractSelected {
+            extract: Extract {
+                archive: archive.clone(),
+                destination: out.clone(),
+                conflicts: OnConflict::Fail,
+                strip_components: 0,
+                members: Vec::new(),
+                keep_going: false,
+                limits: Default::default(),
+            },
+            selection: vec![MemberSelector::Glob("**".into())],
+            re_root: false,
+            flatten: false,
+            special_permissions,
+            matching: Default::default(),
+        })
+    };
+    // Without anyone to ask, it doesn't start.
+    let refused = Engine::new().run(request(SpecialPermissions::Ask));
+    assert_eq!(refused.status, Status::Failed);
+    assert!(!out.exists());
+
+    let mut asked = Vec::new();
+    let job = Engine::new()
+        .start(request(SpecialPermissions::Ask))
+        .unwrap();
+    while let Some(event) = job.events().recv() {
+        if let Event::Question(question) = event {
+            let QuestionKind::Confirmation {
+                action: Action::KeepSpecialPermissions,
+                path,
+                message,
+            } = &question.kind
+            else {
+                panic!("{question:?}");
+            };
+            assert_eq!(path, Path::new("tool"));
+            asked.push(message.clone());
+            job.answer(question.id, Answer::Confirm { yes }).unwrap();
+        }
+    }
+    let mode = fs::metadata(out.join("tool")).unwrap().mode();
+    (job.wait(), mode & 0o7777, asked)
+}
+
+#[test]
+fn a_setuid_program_stays_one_only_after_a_yes() {
+    let (result, mode, asked) = ask_about_setuid(true);
+    assert_eq!(mode & 0o7700, 0o6700, "{mode:o}");
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains("setuid and setgid bits of tool"));
+    left_out(&result, &[(Attribute::SpecialPermissions, 1)]);
+
+    let (result, mode, _) = ask_about_setuid(false);
+    assert_eq!(mode & 0o7700, 0o700, "{mode:o}");
+    left_out(&result, &[(Attribute::SpecialPermissions, 2)]);
 }

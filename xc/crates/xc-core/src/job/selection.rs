@@ -34,9 +34,28 @@ pub struct ExtractSelected {
     /// `strip_components`. Glob matches retain their full archive paths.
     #[serde(default)]
     pub re_root: bool,
+    /// Extract every file right into the destination, without the folders it is in. Folders are left
+    /// out. Files with the same name are in conflict, as with one that is there already.
+    #[serde(default)]
+    pub flatten: bool,
+    /// What happens to the setuid and setgid bits of files.
+    #[serde(default)]
+    pub special_permissions: SpecialPermissions,
     /// How names are compared, and what to leave out.
     #[serde(default)]
     pub matching: Matching,
+}
+
+/// What happens to the setuid and setgid bits of files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SpecialPermissions {
+    /// They are cleared, and the result counts the files.
+    #[default]
+    Clear,
+    /// Ask for each file ([`crate::questions::Action::KeepSpecialPermissions`]).
+    Ask,
 }
 
 /// How a selection compares names, and what it leaves out.
@@ -397,6 +416,7 @@ impl<'a> SelectorIndex<'a> {
 pub struct Selected {
     index: Arc<ArchiveIndex>,
     rows: Vec<Row>,
+    pub(super) special_permissions: SpecialPermissions,
 }
 
 struct Row {
@@ -583,9 +603,18 @@ impl Selected {
                 } else {
                     normalized
                 };
-                if let Some(path) = entry::stripped(name, request.extract.strip_components)?
-                    && (!path.as_os_str().is_empty() || !matches!(member.kind, Kind::Directory))
+                let directory = matches!(member.kind, Kind::Directory);
+                if request.flatten && directory {
+                    continue;
+                }
+                if let Some(mut path) = entry::stripped(name, request.extract.strip_components)?
+                    && (!path.as_os_str().is_empty() || !directory)
                 {
+                    if request.flatten
+                        && let Some(name) = path.file_name()
+                    {
+                        path = name.into();
+                    }
                     selected.push(Row {
                         id: info.id,
                         original: member.path.clone(),
@@ -608,6 +637,7 @@ impl Selected {
         Ok(Self {
             index,
             rows: selected,
+            special_permissions: request.special_permissions,
         })
     }
 

@@ -96,7 +96,11 @@ pub fn conversion_losses(index: &ArchiveIndex, target: Format) -> Vec<(Loss, u64
         add(entry.comment.is_some(), Loss::Comments);
         add(entry.kind == EntryKind::Other, Loss::SpecialFiles);
     }
-    add(index.info().comment.is_some(), Loss::Comments);
+    // A ZIP keeps the comment of the archive itself.
+    add(
+        index.info().comment.is_some() && target != Format::Zip,
+        Loss::Comments,
+    );
     found.sort_by_key(|&(loss, _)| loss as u8);
     found
 }
@@ -179,6 +183,15 @@ fn special(entry: &Entry) -> EntryReport {
     }
 }
 
+/// The comment that a new archive takes over from the one behind `index`.
+#[doc(hidden)]
+pub fn kept_comment(index: &ArchiveIndex, target: Format) -> Option<String> {
+    let comment = index.info().comment.filter(|_| target == Format::Zip)?;
+    crate::zip_comment::check(&comment)
+        .is_ok()
+        .then_some(comment)
+}
+
 fn limitations(index: &ArchiveIndex, target: Format) -> Vec<Limitation> {
     conversion_losses(index, target)
         .into_iter()
@@ -215,6 +228,7 @@ impl Convert {
                 _ => crate::parent_of(&self.output),
             },
         );
+        let comment = kept_comment(&index, format);
         let mut entries = 0;
         crate::write_output(
             sink(stdout, &self.output)?,
@@ -222,22 +236,22 @@ impl Convert {
             None,
             |output| {
                 crate::capabilities::with_rar(self.rar.as_deref(), || {
-                    archive::encode_members(
-                        format,
+                    crate::zip_comment::write(
                         &mut progress.writer(output),
-                        self.level,
-                        progress,
-                        |emit| {
-                            rewrite((&self.archive, &file), &index, format, emit, |entry| {
-                                budget
-                                    .admit(entry)
-                                    .map_err(|error| error.at_member(&entry.path))?;
-                                if matches!(entry.kind, Kind::Unsupported) {
-                                    ledger.skipped.push(special(entry));
-                                } else {
-                                    entries += 1;
-                                }
-                                Ok(Some(entry.clone()))
+                        comment.as_deref(),
+                        |output| {
+                            archive::encode_members(format, output, self.level, progress, |emit| {
+                                rewrite((&self.archive, &file), &index, format, emit, |entry| {
+                                    budget
+                                        .admit(entry)
+                                        .map_err(|error| error.at_member(&entry.path))?;
+                                    if matches!(entry.kind, Kind::Unsupported) {
+                                        ledger.skipped.push(special(entry));
+                                    } else {
+                                        entries += 1;
+                                    }
+                                    Ok(Some(entry.clone()))
+                                })
                             })
                         },
                     )
@@ -427,6 +441,7 @@ impl Edit {
             && self.add_as.is_empty()
             && self.remove.is_empty()
             && self.rename.is_empty()
+            && self.comment.is_none()
         {
             return Err(Error::invalid_request("the edit changes nothing"));
         }
@@ -543,6 +558,16 @@ impl Edit {
         check_editable(&index)?;
         refuse_manifest(&path, &file, format)?;
         ledger.losses = limitations(&index, format);
+        if let Some(comment) = &self.comment {
+            if format != Format::Zip {
+                return Err(Error::invalid_request("only a ZIP archive has a comment"));
+            }
+            crate::zip_comment::check(comment)?;
+        }
+        let comment = self
+            .comment
+            .clone()
+            .or_else(|| kept_comment(&index, format));
         let changes = self.changes(&path, &index)?;
         progress.start(None);
         let mut entries = 0;
@@ -556,20 +581,20 @@ impl Edit {
             Some(&before),
             None,
             |output| {
-                archive::encode_members(
-                    format,
+                crate::zip_comment::write(
                     &mut progress.writer(output),
-                    None,
-                    progress,
-                    |emit| {
-                        let emit: &mut MemberSink<'_> = &mut |entry, owner, data| {
-                            entries += 1;
-                            emit(entry, owner, data)
-                        };
-                        rewrite((&path, &file), &index, format, emit, |entry| {
-                            changes.apply(entry)
-                        })?;
-                        changes.append(emit)
+                    comment.as_deref(),
+                    |output| {
+                        archive::encode_members(format, output, None, progress, |emit| {
+                            let emit: &mut MemberSink<'_> = &mut |entry, owner, data| {
+                                entries += 1;
+                                emit(entry, owner, data)
+                            };
+                            rewrite((&path, &file), &index, format, emit, |entry| {
+                                changes.apply(entry)
+                            })?;
+                            changes.append(emit)
+                        })
                     },
                 )
             },

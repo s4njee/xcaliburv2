@@ -74,6 +74,8 @@ pub struct CreateEncoding {
     pub reproducible: Option<i64>,
     /// The RARLAB `rar` that writes a RAR archive. By default the one on `PATH`.
     pub rar: Option<PathBuf>,
+    /// A comment for a ZIP archive, which programs can show when they open it.
+    pub comment: Option<String>,
 }
 
 /// Publication policy for an archive whose output name is already taken.
@@ -206,14 +208,18 @@ impl CreateMapped {
             None,
             |output| {
                 crate::capabilities::with_rar(self.encoding.rar.as_deref(), || {
-                    request.format.encode_with(
-                        &mut progress.writer(output),
-                        request.level,
-                        request.compression,
-                        stamp,
-                        &sources,
-                        progress,
-                    )
+                    let mut output = progress.writer(output);
+                    let comment = self.encoding.comment.as_deref();
+                    crate::zip_comment::write(&mut output, comment, |output| {
+                        request.format.encode_with(
+                            output,
+                            request.level,
+                            request.compression,
+                            stamp,
+                            &sources,
+                            progress,
+                        )
+                    })
                 })
                 .map(|_| ())
             },
@@ -295,6 +301,12 @@ impl CreateEncoding {
                 ));
             }
             level = Some(blocks as u32);
+        }
+        if let Some(comment) = &self.comment {
+            if format != Format::Zip {
+                return Err(unsupported_setting(format, "a comment"));
+            }
+            crate::zip_comment::check(comment)?;
         }
         if self.rar.is_some() && format != Format::Rar {
             return Err(unsupported_setting(format, "a rar program"));

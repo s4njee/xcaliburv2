@@ -15,6 +15,11 @@ These change what existing commands do.
   what was done, and `--jsonl` for a line per entry. `list` has `--jsonl`, `--format '{path}\t{size}'`
   and `-0`. `--error-format=json` writes the error that ends any command as JSON. Every document has a
   `schema_version` and a schema; see [JSON for scripts](docs/json.md).
+- **Engine: what a file manager asks for.** `ExtractSelected::flatten` extracts files without their
+  folders. `Resolution::Backup` renames the existing file in answer to a conflict.
+  `SpecialPermissions::Ask` asks before a file keeps its setuid or setgid bit. `CreateEncoding::comment`
+  and `Edit::comment` write the comment of a ZIP, and `Member::modified` is in listings.
+- **`xc convert`, `add`, `rm` and `mv`** keep the comment of a ZIP archive that stays a ZIP.
 - **Engine: reproducible archives and a chosen `rar`.** `CreateEncoding::reproducible` makes the archives
   that `xc create --reproducible` does. `CreateEncoding::rar` and `Convert::rar` name the program that
   writes RAR archives, and `Build::with_rar` tells its version.

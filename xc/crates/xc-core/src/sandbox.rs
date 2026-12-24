@@ -25,6 +25,8 @@ pub struct Plan {
     pub names: bool,
     /// Installed programs may be started, and are as limited as this process.
     pub programs: bool,
+    /// Files in `write` may get setuid and setgid bits.
+    pub set_id: bool,
 }
 
 /// Folders made for an extraction. They are removed again when dropped, if they are empty.
@@ -79,6 +81,7 @@ impl Plan {
             network: false,
             names: false,
             programs: needs_program(archive),
+            set_id: false,
         };
         if destination.as_os_str().is_empty() {
             plan.write[0] = PathBuf::from(".");
@@ -232,6 +235,10 @@ mod system {
                 profile,
                 "(allow file-read-data file-read-xattr file-write* (subpath {path}))"
             );
+            // The rule above does not cover it.
+            if plan.set_id {
+                let _ = writeln!(profile, "(allow file-write-setugid (subpath {path}))");
+            }
         }
         for path in &plan.remove {
             let _ = writeln!(
