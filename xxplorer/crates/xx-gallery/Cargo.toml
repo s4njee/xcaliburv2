@@ -9,8 +9,13 @@ publish = false
 [dependencies]
 xx-core.workspace = true
 jiff.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 ignore.workspace = true
 kamadak-exif.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tempfile.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

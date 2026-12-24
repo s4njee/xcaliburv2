@@ -27,7 +27,20 @@ fn git_field(line: &str) -> String {
 /// replaced by as many other hex digits.
 fn other_build(dir: &Path) -> PathBuf {
     let field = git_field(&version_line(xs_rs()));
-    let other: String = field.chars().map(|c| if c.is_ascii_hexdigit() { if c == 'e' { 'd' } else { 'e' } } else { c }).collect();
+    let other: String = field
+        .chars()
+        .map(|c| {
+            if c.is_ascii_hexdigit() {
+                if c == 'e' {
+                    'd'
+                } else {
+                    'e'
+                }
+            } else {
+                c
+            }
+        })
+        .collect();
     let mut bytes = fs::read(xs_rs()).unwrap();
     let mut replaced = 0;
     let mut at = 0;

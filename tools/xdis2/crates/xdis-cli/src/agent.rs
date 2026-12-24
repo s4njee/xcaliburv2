@@ -116,7 +116,7 @@ pub(crate) fn serve(env: &Env, args: AgentArgs) -> Result<i32> {
         &agent,
         facts,
         BufReader::new(io::stdin()),
-        io::stdout().lock(),
+        io::stdout(),
         |lease| {
             let mut worker = Command::new(&executable);
             worker

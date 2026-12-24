@@ -773,8 +773,9 @@ impl Shell {
         };
         self.listing.set_sort(self.settings.sort);
         let mime = cx.try_global::<Desktop>().map(|d| d.mime.clone());
+        let by_activity = crate::recents::by_activity(cx);
         let load = cx.background_spawn(async move {
-            let all = crate::recents::all();
+            let all = crate::recents::all(by_activity);
             // Files on a share that isn't mounted stay listed: opening one mounts it (N15).
             let unmounted =
                 |path: &std::path::Path| super::network::unmounted_share(path).is_some();

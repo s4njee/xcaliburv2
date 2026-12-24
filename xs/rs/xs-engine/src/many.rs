@@ -87,7 +87,8 @@ fn jobs(paths: &[OsString]) -> Result<Vec<Job>, String> {
     for source in sources {
         let spec = cli::parse_remote(source);
         let shown = source.to_string_lossy();
-        if !spec.remote || spec.host.is_empty() || spec.iroh || spec.xsh || cli::daemon_address(source) || cli::object_url(source) {
+        if !spec.remote || spec.host.is_empty() || spec.iroh || spec.xsh || cli::daemon_address(source) || cli::object_url(source)
+        {
             return Err(format!("get copies from other computers over ssh (HOST:PATH), not {shown}"));
         }
         let host = std::str::from_utf8(&spec.host).map_err(|_| format!("{shown}: the host is not valid text"))?;
@@ -107,7 +108,10 @@ fn jobs(paths: &[OsString]) -> Result<Vec<Job>, String> {
         }
     }
     if jobs.len() > 1 && named(dest, "a") == named(dest, "b") {
-        return Err(format!("put {{host}} in {}, so that each computer's files get a folder of their own", dest.to_string_lossy()));
+        return Err(format!(
+            "put {{host}} in {}, so that each computer's files get a folder of their own",
+            dest.to_string_lossy()
+        ));
     }
     Ok(jobs)
 }
@@ -173,15 +177,27 @@ fn get(args: &[OsString]) -> Result<i32, Failure> {
     let mut args = args.to_vec();
     let at_once = match crate::plan::take(&mut args, "--hosts")? {
         None => AT_ONCE,
-        Some(count) => count.to_str().and_then(|count| count.parse().ok()).filter(|count| *count > 0).ok_or_else(|| usage("--hosts needs a number from 1"))?,
+        Some(count) => count
+            .to_str()
+            .and_then(|count| count.parse().ok())
+            .filter(|count| *count > 0)
+            .ok_or_else(|| usage("--hosts needs a number from 1"))?,
     };
     let parsed = cli::parse(args.clone()).map_err(|text| usage(crate::with_suggestion(text)))?;
     let json = parsed.progress_mode == crate::progress::Mode::Json;
     let refused = [
-        (parsed.server || parsed.install.is_some() || parsed.upgrade || parsed.version || parsed.options.list_only, "needs a copy: xs get HOST:PATH... FOLDER"),
+        (
+            parsed.server || parsed.install.is_some() || parsed.upgrade || parsed.version || parsed.options.list_only,
+            "needs a copy: xs get HOST:PATH... FOLDER",
+        ),
         (parsed.watch, "does not work with --watch"),
         (json, "does not work with --progress=json"),
-        (parsed.options.files_from_set || parsed.files_from.as_ref().is_some_and(|file| file == "-") || parsed.filter_stdin.is_some(), "cannot read a list from stdin for several copies: save it in a file"),
+        (
+            parsed.options.files_from_set
+                || parsed.files_from.as_ref().is_some_and(|file| file == "-")
+                || parsed.filter_stdin.is_some(),
+            "cannot read a list from stdin for several copies: save it in a file",
+        ),
     ];
     if let Some((_, why)) = refused.iter().find(|(refused, _)| *refused) {
         return Err(usage(format!("get {why}")));
@@ -209,8 +225,14 @@ fn get(args: &[OsString]) -> Result<i32, Failure> {
         }
         let mut at = 0;
         while at < running.len() {
-            let Ok(status) = running[at].child.try_wait() else { at += 1; continue };
-            let Some(status) = status else { at += 1; continue };
+            let Ok(status) = running[at].child.try_wait() else {
+                at += 1;
+                continue;
+            };
+            let Some(status) = status else {
+                at += 1;
+                continue;
+            };
             let run = running.swap_remove(at);
             run.said.into_iter().for_each(|said| drop(said.join()));
             let code = status.code().unwrap_or(12);

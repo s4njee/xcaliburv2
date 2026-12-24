@@ -37,8 +37,16 @@ impl<'a> Decoding<'a> {
     pub(crate) fn frame(&mut self, frame: Frame) -> io::Result<()> {
         match frame.kind {
             frame_type::DIR => {
-                let dir =
-                    parse_dir(self.opts, self.features, &frame, &mut self.streams, &self.ids, &mut self.seen, &self.budget, None)?;
+                let dir = parse_dir(
+                    self.opts,
+                    self.features,
+                    &frame,
+                    &mut self.streams,
+                    &self.ids,
+                    &mut self.seen,
+                    &self.budget,
+                    None,
+                )?;
                 for entry in &dir.entries {
                     // A name that is more than one component would be written outside its directory.
                     assert!(!entry.name.is_empty() && entry.name != b"." && entry.name != b"..");

@@ -13,7 +13,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use crate::cli::{self, Cli};
-use crate::release::{Mirror, version_components};
+use crate::release::{version_components, Mirror};
 
 /// rsync's `RERR_CMD_NOTFOUND`: what a remote shell returns when the program is missing.
 pub const NOT_FOUND: i32 = 127;
@@ -355,10 +355,13 @@ fn is_cpp_engine(installed: &str) -> bool {
 }
 
 fn replacing_is_allowed(installed: &str, candidate: &str, force: bool) -> bool {
-    force || installed.is_empty() || is_cpp_engine(installed) || match (parse_version(installed), version_components(candidate)) {
-        (Some(current), Some(next)) => current <= next,
-        _ => false,
-    }
+    force
+        || installed.is_empty()
+        || is_cpp_engine(installed)
+        || match (parse_version(installed), version_components(candidate)) {
+            (Some(current), Some(next)) => current <= next,
+            _ => false,
+        }
 }
 
 fn same_executable(before: &Metadata, now: &Metadata) -> bool {
@@ -462,8 +465,8 @@ pub fn install(cli: &Cli, host: &OsStr, force: bool) -> io::Result<i32> {
     };
     let current = env!("CARGO_PKG_VERSION");
     let verbose = cli.verbose > 0;
-    let check_latest = !installed.is_empty() &&
-        (mirror.is_some() || (Mirror::has_trusted_keys() && std::env::var_os("XSYNC_RELEASE_DIR").is_none()));
+    let check_latest = !installed.is_empty()
+        && (mirror.is_some() || (Mirror::has_trusted_keys() && std::env::var_os("XSYNC_RELEASE_DIR").is_none()));
     let (source, version) = if check_latest {
         let mirror = mirror.unwrap_or_else(Mirror::latest);
         let release = mirror.signed_release(verbose)?;
@@ -484,7 +487,9 @@ pub fn install(cli: &Cli, host: &OsStr, force: bool) -> io::Result<i32> {
         let explicit_mirror = mirror.is_some();
         let source = match find_binary(asset, mirror, verbose) {
             Ok(source) => source,
-            Err(error) if explicit_mirror => return fail(FILE_IO, format!("could not install {asset} from the release mirror: {error}")),
+            Err(error) if explicit_mirror => {
+                return fail(FILE_IO, format!("could not install {asset} from the release mirror: {error}"))
+            }
             Err(error) => return fail(FILE_IO, format!("no {asset} binary to install: {error}; set XSYNC_RELEASE_DIR")),
         };
         (source, current.to_owned())
@@ -600,7 +605,11 @@ mod tests {
     #[test]
     fn quoting_survives_a_shell() {
         let text = b"it's a \"test\" $HOME `x`";
-        let output = Command::new("sh").arg("-c").arg(OsStr::from_bytes(&[b"printf %s ", &shell_quote(text)[..]].concat())).output().unwrap();
+        let output = Command::new("sh")
+            .arg("-c")
+            .arg(OsStr::from_bytes(&[b"printf %s ", &shell_quote(text)[..]].concat()))
+            .output()
+            .unwrap();
         assert_eq!(output.stdout, text);
     }
 }

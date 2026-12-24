@@ -1,7 +1,6 @@
 //! The recursive walk (plan §6.8): `ignore`'s parallel walker, the query's cheap tests on every
 //! entry, then tags and content only where those pass. Hits stream to the caller in batches.
 
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,7 +10,6 @@ use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
 use ignore::{DirEntry, ParallelVisitor, ParallelVisitorBuilder, WalkBuilder, WalkState};
 use xx_core::cloud;
-use xx_du::mounts::MountTable;
 
 use crate::query::{Candidate, Probe, Query};
 
@@ -71,8 +69,52 @@ pub struct Stats {
     pub cancelled: bool,
 }
 
+/// Which folders below the search root are walked, by what is mounted there.
+#[cfg(unix)]
+struct Mounts {
+    table: xx_du::mounts::MountTable,
+    root: u64,
+    root_remote: bool,
+}
+
+#[cfg(unix)]
+impl Mounts {
+    fn below(root: &std::fs::Metadata) -> Self {
+        let table = xx_du::mounts::MountTable::current();
+        let root = std::os::unix::fs::MetadataExt::dev(root);
+        Self {
+            root_remote: table.get(root).is_some_and(|m| remote(&m.fstype)),
+            table,
+            root,
+        }
+    }
+
+    fn walked(&self, folder: &std::fs::Metadata) -> bool {
+        let dev = std::os::unix::fs::MetadataExt::dev(folder);
+        dev == self.root
+            || !self.table.is_kernel_fs(dev)
+                && (self.root_remote || !self.table.get(dev).is_some_and(|m| remote(&m.fstype)))
+    }
+}
+
+/// Windows mounts a volume at a junction, which the walk doesn't follow.
+#[cfg(not(unix))]
+struct Mounts;
+
+#[cfg(not(unix))]
+impl Mounts {
+    fn below(_: &std::fs::Metadata) -> Self {
+        Self
+    }
+
+    fn walked(&self, _: &std::fs::Metadata) -> bool {
+        true
+    }
+}
+
 /// Network and FUSE filesystems. Mounts of these below the search root are skipped: a dead
 /// server would hang the walk (share backlog N0). Searching from inside one still works.
+#[cfg(unix)]
 fn remote(fstype: &str) -> bool {
     matches!(
         fstype,
@@ -89,9 +131,7 @@ pub fn search(
     cancel: &AtomicBool,
     sink: &(dyn Fn(Vec<Hit>) + Sync),
 ) -> anyhow::Result<Stats> {
-    let root_dev = std::fs::metadata(root)?.dev();
-    let mounts = Arc::new(MountTable::current());
-    let root_remote = mounts.get(root_dev).is_some_and(|m| remote(&m.fstype));
+    let mounts = Mounts::below(&std::fs::metadata(root)?);
     // Rules that aren't on this computer can't apply.
     let gitignore = options.gitignore && !root.ancestors().any(online_only_rules);
     // The walker's threads read a folder before any code of ours can guard them, so what they
@@ -126,10 +166,7 @@ pub fn search(
             {
                 return false;
             }
-            let dev = meta.dev();
-            let walked = dev == root_dev
-                || !mounts.is_kernel_fs(dev)
-                    && (root_remote || !mounts.get(dev).is_some_and(|m| remote(&m.fstype)));
+            let walked = mounts.walked(&meta);
             if walked
                 && (cloud::is_online_only(entry.path(), &meta)
                     || gitignore && online_only_rules(entry.path()))
@@ -387,7 +424,12 @@ impl Probe for FileProbe {
                 .collect();
             (!parts.is_empty()).then(|| parts.join(" "))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            let _ = (path, field);
+            None
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
         {
             if field != crate::query::Field::Comment {
                 return None;

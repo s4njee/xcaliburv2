@@ -13,17 +13,22 @@ default = ["archives"]
 archives = ["dep:bzip2", "dep:flate2", "dep:lzma-rust2", "dep:tar", "dep:xx-archive", "dep:zip", "dep:zstd"]
 
 [dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+xx-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+xx-winapi.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 xs-download.workspace = true
 rusqlite.workspace = true
 url.workspace = true
 xx-archive = { workspace = true, optional = true }
-xx-core.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 tempfile.workspace = true
-serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
 jiff.workspace = true
 bzip2 = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
@@ -44,6 +49,9 @@ objc2-foundation = { workspace = true, features = ["std", "block2", "NSError", "
 objc2-foundation = { workspace = true, features = ["NSFilePresenter", "NSFileVersion", "NSOperation"] }
 
 [dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
 rustix = { workspace = true, features = ["net"] }
 # A server whose certificate nobody trusts.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }

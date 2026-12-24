@@ -135,7 +135,10 @@ fn an_unreadable_source_fails_alone() {
 /// `--no-atomic`: a large new file grows under its own name, and goes if the copy is stopped.
 #[test]
 fn no_atomic_writes_under_the_final_name() {
-    for (args, direct) in [(&["-a", "--bwlimit=500", "--no-auto-compress"][..], false), (&["-a", "--bwlimit=500", "--no-auto-compress", "--no-atomic"], true)] {
+    for (args, direct) in [
+        (&["-a", "--bwlimit=500", "--no-auto-compress"][..], false),
+        (&["-a", "--bwlimit=500", "--no-auto-compress", "--no-atomic"], true),
+    ] {
         let trees = trees();
         let mut child = Command::new(support::xs_rs())
             .args(args)

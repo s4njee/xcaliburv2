@@ -39,6 +39,7 @@ mod look;
 mod notes;
 
 use super::Shell;
+use crate::operations::admin::{self, Again};
 use crate::theme::{Palette, palette};
 
 actions!(xxplorer, [ShowProperties]);
@@ -148,6 +149,8 @@ pub(crate) struct PropertiesView {
     owner_id: Entity<TextField>,
     group_id: Entity<TextField>,
     saving: bool,
+    /// The change that was just refused, to try as administrator (PLAN-ADMIN).
+    again: Option<Again>,
     cancel: Arc<AtomicBool>,
     notice: Option<String>,
     /// Whether the item is a regular file (it gets Checksums), once loaded.
@@ -191,6 +194,12 @@ fn current_uid() -> u32 {
 
 fn can_edit(info: &Info) -> bool {
     !info.entry.is_symlink && (current_uid() == 0 || info.attributes.uid == current_uid())
+}
+
+/// Whether a change may be tried: by the owner, or by anyone where a refusal can be tried again
+/// as administrator (PLAN-ADMIN).
+fn can_try(info: &Info) -> bool {
+    can_edit(info) || (!info.entry.is_symlink && admin::available())
 }
 
 impl PropertiesView {
@@ -244,6 +253,7 @@ impl PropertiesView {
             owner_id,
             group_id,
             saving: false,
+            again: None,
             cancel: Arc::new(AtomicBool::new(false)),
             notice: None,
             is_file: None,
@@ -503,7 +513,7 @@ impl PropertiesView {
 
     fn loaded(&mut self, info: Info, cx: &mut Context<Self>) {
         let mode = info.entry.mode;
-        let own = can_edit(&info);
+        let own = can_try(&info);
         self.mode = mode;
         self.update_owner_fields(info.attributes, cx);
         self.perms = PERM_BITS
@@ -744,6 +754,22 @@ impl PropertiesView {
     fn apply_mode(&mut self, cx: &mut Context<Self>) {
         let mode = self.new_mode(cx);
         let recursive = self.recursive.read(cx).is_checked();
+        let again = Again::Permissions {
+            path: self.path.clone(),
+            mask: (self.mode ^ mode) & 0o777,
+            mode: mode & 0o777,
+            inside: recursive,
+        };
+        if self.not_mine() {
+            // Someone else's: the system says no, and the notice offers the administrator.
+            self.save_attributes(
+                move |attributes, path| Ok((attributes.chmod(path, mode)?, None)),
+                "Permissions changed",
+                Some(again),
+                cx,
+            );
+            return;
+        }
         if recursive && let Some(attributes) = self.editable_folder() {
             // Folder contents: a journaled job on the operations panel (per-item retry,
             // resumes after a restart).
@@ -761,8 +787,35 @@ impl PropertiesView {
                 }
             },
             "Permissions changed",
+            None,
             cx,
         );
+    }
+
+    fn not_mine(&self) -> bool {
+        self.info.as_ref().is_some_and(|info| !can_edit(info))
+    }
+
+    fn show_attributes(&mut self, attributes: EntryAttributes, cx: &mut Context<Self>) {
+        self.mode = attributes.mode;
+        if let Some(info) = self.info.as_mut() {
+            info.attributes = attributes;
+            info.entry.mode = attributes.mode;
+            info.owner = xx_core::info::user_name(attributes.uid)
+                .unwrap_or_else(|| attributes.uid.to_string());
+            info.group = xx_core::info::group_name(attributes.gid)
+                .unwrap_or_else(|| attributes.gid.to_string());
+        }
+        for (field, (_, bit)) in self.perms.iter().zip(PERM_BITS) {
+            field.update(cx, |field, cx| {
+                field.set_checked(attributes.mode & bit != 0, cx)
+            });
+        }
+        self.update_owner_fields(attributes, cx);
+        #[cfg(target_os = "macos")]
+        self.sync_levels(cx);
+        #[cfg(target_os = "linux")]
+        self.load_access(cx);
     }
 
     fn update_owner_fields(&self, attributes: EntryAttributes, cx: &mut Context<Self>) {
@@ -785,7 +838,7 @@ impl PropertiesView {
                 .ok()
                 .filter(|&value| value != u32::MAX)
         };
-        let uid = if current_uid() == 0 {
+        let uid = if self.names_owner() {
             id(&self.owner_id)?
         } else {
             attributes.uid
@@ -797,12 +850,33 @@ impl PropertiesView {
         ))
     }
 
+    /// Whether the owner can be changed too, not only the group.
+    fn names_owner(&self) -> bool {
+        current_uid() == 0 || admin::available()
+    }
+
     fn apply_ownership(&mut self, cx: &mut Context<Self>) {
         let recursive = self.recursive.read(cx).is_checked();
         if let Some((uid, gid)) = self
             .ownership(cx)
             .filter(|&(uid, gid)| uid.is_some() || gid.is_some())
         {
+            // Only the administrator gives something away. One try says so, or does it.
+            if self.not_mine() || (uid.is_some() && current_uid() != 0) {
+                let again = Again::Owner {
+                    path: self.path.clone(),
+                    uid,
+                    gid,
+                    inside: recursive,
+                };
+                self.save_attributes(
+                    move |attributes, path| Ok((attributes.chown(path, uid, gid)?, None)),
+                    "Ownership changed",
+                    Some(again),
+                    cx,
+                );
+                return;
+            }
             if recursive && let Some(attributes) = self.editable_folder() {
                 let edit = xx_ops::AttributeChange::Ownership { uid, gid };
                 self.queue_recursive(attributes, edit, cx);
@@ -818,6 +892,7 @@ impl PropertiesView {
                     }
                 },
                 "Ownership changed",
+                None,
                 cx,
             );
         }
@@ -856,26 +931,24 @@ impl PropertiesView {
         + Send
         + 'static,
         success: &'static str,
+        again: Option<Again>,
         cx: &mut Context<Self>,
     ) {
         let Some(info) = self
             .info
             .as_ref()
-            .filter(|info| !self.saving && can_edit(info))
+            .filter(|info| !self.saving && can_try(info))
         else {
             return;
         };
         self.saving = true;
         self.notice = None;
+        self.again = None;
         cx.notify();
         let original = info.attributes;
         let path = self.path.clone();
         let task = cx.background_spawn(async move {
             let (attributes, report) = operation(original, &path)?;
-            let owner = xx_core::info::user_name(attributes.uid)
-                .unwrap_or_else(|| attributes.uid.to_string());
-            let group = xx_core::info::group_name(attributes.gid)
-                .unwrap_or_else(|| attributes.gid.to_string());
             let notice = match &report {
                 Some(report) if let Some(error) = &report.first_error => {
                     format!(
@@ -886,34 +959,51 @@ impl PropertiesView {
                 Some(report) => format!("{success} · {} items updated", report.updated),
                 None => success.to_owned(),
             };
-            Ok::<_, std::io::Error>((attributes, owner, group, notice))
+            Ok::<_, std::io::Error>((attributes, notice))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 this.saving = false;
                 match result {
-                    Ok((attributes, owner, group, notice)) => {
-                        this.mode = attributes.mode;
-                        if let Some(info) = this.info.as_mut() {
-                            info.attributes = attributes;
-                            info.entry.mode = attributes.mode;
-                            info.owner = owner;
-                            info.group = group;
-                        }
-                        for (field, (_, bit)) in this.perms.iter().zip(PERM_BITS) {
-                            field.update(cx, |field, cx| {
-                                field.set_checked(attributes.mode & bit != 0, cx)
-                            });
-                        }
-                        this.update_owner_fields(attributes, cx);
-                        #[cfg(target_os = "macos")]
-                        this.sync_levels(cx);
-                        #[cfg(target_os = "linux")]
-                        this.load_access(cx);
+                    Ok((attributes, notice)) => {
+                        this.show_attributes(attributes, cx);
                         this.notice = Some(notice);
                     }
-                    Err(e) => this.notice = Some(format!("Couldn't update attributes · {e}")),
+                    Err(e) => {
+                        this.again = again
+                            .filter(|_| xx_core::access::is_permission_error(&e))
+                            .filter(|_| admin::available());
+                        this.notice = Some(format!("Couldn't update attributes · {e}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The refused change again, as administrator (PLAN-ADMIN). What it did is read back.
+    fn try_as_admin(&mut self, cx: &mut Context<Self>) {
+        let Some(again) = self.again.take() else {
+            return;
+        };
+        self.notice = None;
+        self.saving = true;
+        cx.notify();
+        let result = admin::enqueue_admin(again, cx);
+        let path = self.path.clone();
+        cx.spawn(async move |this, cx| {
+            // Closed without a word: not done, or not all of it. The card says so.
+            let _ = result.recv().await;
+            let read = cx
+                .background_spawn(async move { std::fs::symlink_metadata(path) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                if let Ok(meta) = read {
+                    this.show_attributes(EntryAttributes::from(&meta), cx);
                 }
                 cx.notify();
             })
@@ -1393,7 +1483,7 @@ impl PropertiesView {
 
     fn permissions(&self, info: &Info, p: Palette, cx: &Context<Self>) -> gpui::Div {
         let e = &info.entry;
-        let own = can_edit(info);
+        let own = can_try(info);
         let changed = !self.perms.is_empty() && self.new_mode(cx) != self.mode;
         let mut body = div()
             .flex()
@@ -1474,7 +1564,7 @@ impl PropertiesView {
                         .flex()
                         .items_end()
                         .gap(px(8.))
-                        .when(current_uid() == 0, |d| {
+                        .when(self.names_owner(), |d| {
                             d.child(id_field("Owner ID", self.owner_id.clone(), p))
                         })
                         .child(id_field("Group ID", self.group_id.clone(), p))
@@ -1945,6 +2035,14 @@ impl Render for PropertiesView {
                     .text_color(p.text_muted)
                     .child(n),
             )
+            .when(self.again.is_some(), |d| {
+                d.child(div().flex().child(Self::action_button(
+                    90,
+                    "Try as Administrator",
+                    Self::try_as_admin,
+                    cx,
+                )))
+            })
         }))
     }
 }
@@ -2282,6 +2380,41 @@ mod tests {
         view.read_with(visual, |v, _| {
             assert!(v.info.as_ref().unwrap().look.is_none())
         });
+    }
+
+    #[gpui::test]
+    fn a_refused_new_folder_offers_the_administrator(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        if current_uid() == 0 {
+            return; // Nothing is refused.
+        }
+        let d = tempfile::tempdir().unwrap();
+        let locked = d.path().canonicalize().unwrap().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (shell, visual) = open(cx, &locked);
+        let make = |folder: &Path, visual: &mut gpui::VisualTestContext| {
+            let folder = folder.to_owned();
+            shell.update(visual, |s, cx| {
+                s.create_entry(folder, "new".into(), None, true, cx)
+            });
+            visual.run_until_parked();
+            shell.read_with(visual, |s, _| (s.notice.clone(), s.notice_admin.clone()))
+        };
+        let (notice, again) = make(&locked, visual);
+        assert!(notice.unwrap().starts_with("Could not create item"));
+        assert_eq!(
+            again,
+            Some(Again::NewFolder {
+                folder: locked.clone(),
+                name: "new".into()
+            })
+        );
+        assert!(visual.debug_bounds("notice-admin").is_some());
+        // Another failure isn't one the administrator would be spared.
+        let (notice, again) = make(&locked.join("gone"), visual);
+        assert!(notice.is_some() && again.is_none(), "{notice:?}");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[gpui::test]

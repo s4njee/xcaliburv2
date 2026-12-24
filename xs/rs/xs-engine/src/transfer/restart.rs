@@ -51,7 +51,11 @@ fn boot() -> &'static [u8] {
             let code = unsafe {
                 libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), id.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0)
             };
-            if code == 0 { id[..len.min(id.len())].to_vec() } else { Vec::new() }
+            if code == 0 {
+                id[..len.min(id.len())].to_vec()
+            } else {
+                Vec::new()
+            }
         }
         #[cfg(not(target_os = "macos"))]
         fs::read("/proc/sys/kernel/random/boot_id").unwrap_or_default()
@@ -68,7 +72,11 @@ fn lock(file: &File) -> bool {
 /// longer. What a drive then loses, the comparison with the source finds.
 fn sync(file: &File) -> io::Result<()> {
     // SAFETY: a plain call on a descriptor held open.
-    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// The note for temporary file `temp` of a file in `dir`.
@@ -161,7 +169,8 @@ impl Notes {
         let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&self.path)?;
         let data = data.try_clone().map(Arc::new);
         // Without locks, another run could take a file that is still being written.
-        let ready = if lock(&file) { file.write_all_at(&text.bytes, 0).and(data) } else { Err(io::ErrorKind::Unsupported.into()) };
+        let ready =
+            if lock(&file) { file.write_all_at(&text.bytes, 0).and(data) } else { Err(io::ErrorKind::Unsupported.into()) };
         match ready {
             Ok(data) => {
                 self.note = Some(Note { file: Arc::new(file), data, durable: 0, syncing: Arc::default() });
@@ -239,7 +248,9 @@ pub(super) fn recover<'a>(opts: &Options, dir: &Path, names: impl Iterator<Item 
         // For writing too: NFS locks nothing else.
         let opened = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path);
         // Another run still writes there, or this is none of ours to judge.
-        let Some(file) = opened.ok().filter(|file| file.metadata().is_ok_and(|note| note.is_file()) && lock(file)) else { continue };
+        let Some(file) = opened.ok().filter(|file| file.metadata().is_ok_and(|note| note.is_file()) && lock(file)) else {
+            continue;
+        };
         let Some(left) = read(&file) else { continue };
         let temp = opts.temp_dir.as_deref().unwrap_or(dir).join(OsStr::from_bytes(&left.temp));
         changed = true;
@@ -267,7 +278,10 @@ fn keep(opts: &Options, dir: &Path, left: &Left, temp: &Path) {
         // the run that was killed had left whole.
         None => fs::symlink_metadata(&final_path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
     };
-    let kept = better && length >= opts.least_kept() && file.set_len(length as u64).is_ok() && keep_partial(temp, kept_at.as_deref().unwrap_or(&final_path));
+    let kept = better
+        && length >= opts.least_kept()
+        && file.set_len(length as u64).is_ok()
+        && keep_partial(temp, kept_at.as_deref().unwrap_or(&final_path));
     if !kept {
         let _ = fs::remove_file(temp);
     }
@@ -290,7 +304,12 @@ mod tests {
         // Here they may last a moment longer than in a killed run: in the thread that writes the
         // note out, or in a program that another test is just starting.
         let note = File::open(note_path(dir, &temp)).unwrap();
-        let free = (0..500).any(|_| lock(&note) || { std::thread::sleep(std::time::Duration::from_millis(10)); false });
+        let free = (0..500).any(|_| {
+            lock(&note) || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                false
+            }
+        });
         assert!(free, "the note is still locked");
         // Closing it is not enough, for the same reason: such a program has this lock too.
         // SAFETY: a plain call on a descriptor held open.

@@ -19,10 +19,12 @@ pub enum Class {
     Executable,
     Database,
     Vm,
+    #[cfg(windows)]
+    OnlineOnly,
 }
 
 impl Class {
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 12 + cfg!(windows) as usize;
     pub const ALL: [Class; Class::COUNT] = [
         Class::Video,
         Class::Audio,
@@ -35,6 +37,8 @@ impl Class {
         Class::Executable,
         Class::Database,
         Class::Vm,
+        #[cfg(windows)]
+        Class::OnlineOnly,
         Class::Other,
     ];
 
@@ -61,6 +65,8 @@ impl Class {
             Class::Database => [0xd3, 0x72, 0x95],
             Class::Vm => [0x8c, 0xd1, 0x7d],
             Class::Other => [0xba, 0xb0, 0xac],
+            #[cfg(windows)]
+            Class::OnlineOnly => [0x77, 0x95, 0xaf],
         }
     }
 
@@ -80,6 +86,8 @@ impl Class {
             Class::Database => [0xc6, 0x47, 0x75],
             Class::Vm => [0x5d, 0x6d, 0x1e],
             Class::Other => [0x81, 0x71, 0x6b],
+            #[cfg(windows)]
+            Class::OnlineOnly => [0x48, 0x67, 0x83],
         }
     }
 
@@ -97,6 +105,8 @@ impl Class {
             Class::Database => "Databases",
             Class::Vm => "VMs & containers",
             Class::Other => "Other",
+            #[cfg(windows)]
+            Class::OnlineOnly => "Online only",
         }
     }
 

@@ -74,7 +74,17 @@ impl Shell {
 
     /// What copies onto and off an SFTP folder use: xs where the server has it, and SFTP
     /// otherwise and until that is known.
+    /// Or, on an xs folder, that it takes nothing else.
     fn copies_with(&self, bar: &ServerBar) -> &'static str {
+        if bar.info.protocol == "xs" {
+            let remote = xx_sys::network::xs::remote_of(&self.location);
+            return match remote {
+                Some(remote) if remote.read_only => {
+                    " · read-only, because its xs is too old to change files"
+                }
+                _ => "",
+            };
+        }
         if bar.info.protocol != "SFTP" || bar.info.backend != Backend::Xxplorer {
             return "";
         }

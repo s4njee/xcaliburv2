@@ -8,14 +8,20 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
+#[cfg(unix)]
 use std::ffi::OsStr;
+#[cfg(unix)]
 use std::io;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::entry::Entry;
 use crate::group::GroupBy;
 use crate::sort::natural_cmp;
+#[cfg(windows)]
+#[path = "view_windows.rs"]
+mod windows;
 
 /// Which icons stand for an item's kind (plan §6.2): the design's line glyphs, one of the four
 /// bundled raster sets (`crates/xx-ui/assets/kind-icons`), or the desktop's icon theme.
@@ -1050,10 +1056,12 @@ pub struct ViewStore {
 }
 
 /// How the lines of `below` are marked in the file: real paths start with `/`.
+#[cfg(unix)]
 const BELOW: &[u8] = b"@below";
 
 impl ViewStore {
     /// `$XDG_STATE_HOME/xxplorer/views` (callers pass the state dir; xx-core has no XDG code).
+    #[cfg(unix)]
     pub fn load(file: PathBuf) -> Self {
         let mut store = std::fs::read(&file)
             .map(|b| Self::parse(&b))
@@ -1062,6 +1070,7 @@ impl ViewStore {
         store
     }
 
+    #[cfg(unix)]
     pub fn parse(bytes: &[u8]) -> Self {
         let mut store = ViewStore::default();
         for line in bytes.split(|&b| b == b'\n') {
@@ -1097,6 +1106,7 @@ impl ViewStore {
         store
     }
 
+    #[cfg(unix)]
     pub fn serialize(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(self.default.encode().as_bytes());
@@ -1249,6 +1259,7 @@ impl ViewStore {
     }
 
     /// Write atomically (temp file + rename) so a crash never leaves a torn file.
+    #[cfg(unix)]
     pub fn save(&self) -> io::Result<()> {
         let Some(file) = &self.file else {
             return Ok(());
@@ -1291,7 +1302,7 @@ pub(crate) fn unescape(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

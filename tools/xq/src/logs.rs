@@ -69,6 +69,11 @@ fn packed(path: &Path, n: u32) -> (PathBuf, PathBuf) {
     )
 }
 
+/// There while the parts are being renamed: a reader waits for that to be over.
+fn turning(path: &Path) -> PathBuf {
+    path.with_extension("log.turning")
+}
+
 fn dropped(path: &Path) -> PathBuf {
     path.with_extension("log.dropped")
 }
@@ -156,8 +161,35 @@ impl LogWriter {
 
     fn rotate(&mut self) -> io::Result<()> {
         let (older, older_index) = (older(&self.path), older_index(&self.path));
-        if older.exists() {
-            let keep = self.rules.keep;
+        let keep = self.rules.keep;
+        let replaces = older.exists();
+        // The slow part, before anything that a reader sees changes.
+        let new = self.path.with_extension("log.zst.new");
+        if replaces && keep > 0 {
+            let _ = fs::remove_file(&new);
+            let mut out = private_append(&new)?;
+            zstd::stream::copy_encode(File::open(&older)?, &mut out, 3)?;
+        }
+        let turning = turning(&self.path);
+        private_append(&turning)?;
+        let turned = self.turn(replaces, &new, &older, &older_index);
+        let _ = fs::remove_file(turning);
+        turned?;
+        self.began_ms = now_ms();
+        self.last = None;
+        Ok(())
+    }
+
+    /// Gives each part its next name, and starts a new one.
+    fn turn(
+        &mut self,
+        replaces: bool,
+        new: &Path,
+        older: &Path,
+        older_index: &Path,
+    ) -> io::Result<()> {
+        let keep = self.rules.keep;
+        if replaces {
             if keep == 0 || packed(&self.path, keep + 1).0.exists() {
                 File::create(dropped(&self.path))?;
             }
@@ -168,18 +200,14 @@ impl LogWriter {
             }
             if keep > 0 {
                 let (log, idx) = packed(&self.path, 2);
-                let _ = fs::remove_file(&log);
-                let mut out = private_append(&log)?;
-                zstd::stream::copy_encode(File::open(&older)?, &mut out, 3)?;
-                let _ = fs::rename(&older_index, idx);
+                fs::rename(new, log)?;
+                let _ = fs::rename(older_index, idx);
             }
         }
-        fs::rename(&self.path, &older)?;
-        let _ = fs::rename(index(&self.path), &older_index);
+        fs::rename(&self.path, older)?;
+        let _ = fs::rename(index(&self.path), older_index);
         self.file = private_append(&self.path)?;
         self.index = private_append(&index(&self.path))?;
-        self.began_ms = now_ms();
-        self.last = None;
         Ok(())
     }
 }
@@ -265,86 +293,125 @@ fn cut(bytes: &[u8], at: u64, index: &[Entry]) -> Vec<Record> {
     out
 }
 
-/// The kept parts, oldest first: their bytes, and where their indexes are.
-fn parts(path: &Path) -> io::Result<Vec<(Vec<u8>, PathBuf)>> {
-    let mut out = past_parts(path)?;
-    out.extend(part(path, index(path))?);
-    Ok(out)
+/// A part before the current one, open: what it is called may change while it is read.
+struct Part {
+    log: File,
+    index: Option<File>,
+    packed: bool,
 }
 
-fn part(log: &Path, idx: PathBuf) -> io::Result<Option<(Vec<u8>, PathBuf)>> {
-    match fs::read(log) {
-        Ok(bytes) => Ok(Some((bytes, idx))),
+impl Part {
+    fn bytes(&mut self) -> io::Result<Vec<u8>> {
+        if self.packed {
+            return zstd::stream::decode_all(&self.log);
+        }
+        let mut bytes = Vec::new();
+        self.log.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn records(&mut self) -> io::Result<Vec<Record>> {
+        let mut index = Vec::new();
+        if let Some(file) = &mut self.index {
+            file.read_to_end(&mut index)?;
+        }
+        Ok(cut(&self.bytes()?, 0, &entries(&index)))
+    }
+}
+
+fn open(path: &Path) -> io::Result<Option<File>> {
+    match File::open(path) {
+        Ok(file) => Ok(Some(file)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
 }
 
-/// Those before the current one.
-fn past_parts(path: &Path) -> io::Result<Vec<(Vec<u8>, PathBuf)>> {
+/// The parts before the current one, oldest first.
+fn past_parts(path: &Path) -> io::Result<Vec<Part>> {
     let mut out = Vec::new();
-    let mut packed_parts: Vec<u32> = (2..).take_while(|n| packed(path, *n).0.exists()).collect();
-    packed_parts.reverse();
-    for n in packed_parts {
-        let (log, idx) = packed(path, n);
-        out.push((zstd::stream::decode_all(File::open(log)?)?, idx));
+    for n in 2.. {
+        let (log, index) = packed(path, n);
+        let Some(log) = open(&log)? else {
+            break;
+        };
+        out.push(Part {
+            log,
+            index: open(&index)?,
+            packed: true,
+        });
     }
-    out.extend(part(&older(path), older_index(path))?);
+    out.reverse();
+    if let Some(log) = open(&older(path))? {
+        out.push(Part {
+            log,
+            index: open(&older_index(path))?,
+            packed: false,
+        });
+    }
     Ok(out)
+}
+
+/// Opens all parts as they were at one moment, the current one to be followed.
+fn open_parts(path: &Path) -> io::Result<(Vec<Part>, Follow)> {
+    open_parts_with(path, || {})
+}
+
+/// `opened` is called each time the current part is open and the ones before it are not yet: tests
+/// rotate the log there.
+fn open_parts_with(path: &Path, mut opened: impl FnMut()) -> io::Result<(Vec<Part>, Follow)> {
+    let turning = turning(path);
+    let mut tries = 0;
+    loop {
+        let before = turning.exists();
+        let follow = Follow::new(path)?;
+        opened();
+        let past = past_parts(path);
+        let during = before || turning.exists();
+        tries += 1;
+        // Bounded: a daemon that was killed in the middle leaves the sign there.
+        if tries < 100 && (during || follow.moved() || past.is_err()) {
+            if during {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            continue;
+        }
+        return Ok((past?, follow));
+    }
 }
 
 /// What is kept of a job's output, with a line saying when earlier output was dropped.
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    if dropped(path).exists() {
-        out.extend_from_slice(b"[xq: earlier output was not kept]\n");
-    }
-    for (bytes, _) in parts(path)? {
-        out.extend_from_slice(&bytes);
-    }
-    Ok(out)
+    Ok(read_and_follow(path)?.0)
 }
 
 /// The same, with times and streams.
 pub fn records(path: &Path) -> io::Result<Vec<Record>> {
-    let mut out = Vec::new();
-    for (bytes, idx) in parts(path)? {
-        let index = entries(&fs::read(idx).unwrap_or_default());
-        out.extend(cut(&bytes, 0, &index));
-    }
-    Ok(out)
+    Ok(records_and_follow(path)?.0)
 }
 
 /// What is kept, as [`records`] gives it, and what is written from there on.
 pub fn records_and_follow(path: &Path) -> io::Result<(Vec<Record>, Follow)> {
-    let mut tries = 0;
-    loop {
-        let mut follow = Follow::new(path);
-        let past = past_parts(path);
-        tries += 1;
-        // Rotated in between: a part before may be the one that is open here, or one was packed
-        // while it was read.
-        if tries < 100 && (follow.rotated() || past.is_err()) {
-            continue;
-        }
-        let mut out = Vec::new();
-        for (bytes, idx) in past? {
-            let index = entries(&fs::read(idx).unwrap_or_default());
-            out.extend(cut(&bytes, 0, &index));
-        }
-        out.extend(follow.records()?);
-        return Ok((out, follow));
+    let (past, mut follow) = open_parts(path)?;
+    let mut out = Vec::new();
+    for mut part in past {
+        out.extend(part.records()?);
     }
+    out.extend(follow.rest()?);
+    Ok((out, follow))
 }
 
 /// What is kept, as [`read`] gives it, and what is written from there on.
 pub fn read_and_follow(path: &Path) -> io::Result<(Vec<u8>, Follow)> {
-    let (records, follow) = records_and_follow(path)?;
+    let (past, mut follow) = open_parts(path)?;
     let mut out = Vec::new();
     if dropped(path).exists() {
         out.extend_from_slice(b"[xq: earlier output was not kept]\n");
     }
-    out.extend(records.into_iter().flat_map(|r| r.bytes));
+    for mut part in past {
+        out.append(&mut part.bytes()?);
+    }
+    out.extend(follow.rest()?.into_iter().flat_map(|r| r.bytes));
     Ok((out, follow))
 }
 
@@ -402,6 +469,8 @@ pub fn remove(path: &Path) {
         path.to_path_buf(),
         older(path),
         dropped(path),
+        turning(path),
+        path.with_extension("log.zst.new"),
         index(path),
         older_index(path),
         crate::input::of(path),
@@ -429,7 +498,9 @@ pub struct Follow {
 
 impl Follow {
     /// Starts at the beginning of the log's current part.
-    fn new(path: &Path) -> Follow {
+    fn new(path: &Path) -> io::Result<Follow> {
+        // One that cannot be read is no empty log.
+        open(path)?;
         let mut follow = Follow {
             path: path.to_path_buf(),
             file: None,
@@ -438,14 +509,25 @@ impl Follow {
             at: 0,
         };
         follow.reopen();
-        follow
+        Ok(follow)
     }
 
     /// Whether the log has begun another part since the last look.
     fn rotated(&self) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let now = fs::metadata(&self.path).map(|m| m.ino()).unwrap_or(0);
+        let now = self.current();
         now != self.ino && now != 0
+    }
+
+    /// Whether the part that is open here is no longer the log's current one. Between two parts
+    /// there is none for a moment.
+    fn moved(&self) -> bool {
+        self.current() != self.ino
+    }
+
+    /// The current part's inode, or 0.
+    fn current(&self) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(&self.path).map_or(0, |m| m.ino())
     }
 
     fn reopen(&mut self) {
@@ -656,5 +738,69 @@ mod tests {
             assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1), "{numbers:?}");
         }
         writer.join().unwrap();
+    }
+
+    #[test]
+    fn a_rotation_while_a_log_is_opened_gives_nothing_twice_and_loses_nothing() {
+        // The writer renames the full part, then starts a new one: a reader may see only the first.
+        for finished in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("1.log");
+            fs::write(&path, "1\n2\n").unwrap();
+            let mut rotations = 0;
+            let (past, mut follow) = open_parts_with(&path, || {
+                rotations += 1;
+                if rotations == 1 {
+                    fs::rename(&path, older(&path)).unwrap();
+                    if finished {
+                        fs::write(&path, "3\n").unwrap();
+                    }
+                }
+            })
+            .unwrap();
+            let mut text = Vec::new();
+            for mut part in past {
+                text.extend(part.bytes().unwrap());
+            }
+            if !finished {
+                fs::write(&path, "3\n").unwrap();
+            }
+            text.extend(follow.more().unwrap());
+            assert_eq!(String::from_utf8(text).unwrap(), "1\n2\n3\n", "{finished}");
+        }
+    }
+
+    #[test]
+    fn a_log_that_rotates_often_is_read_whole() {
+        for keep in [0, 3] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("1.log");
+            let writer = {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let rules = Rules {
+                        keep,
+                        ..rules(20_000)
+                    };
+                    let mut log = LogWriter::open(&path, &rules).unwrap();
+                    for n in 0..100_000 {
+                        log.write(format!("{n}\n").as_bytes()).unwrap();
+                    }
+                })
+            };
+            while !writer.is_finished() {
+                let text = String::from_utf8(read(&path).unwrap()).unwrap();
+                // Whole lines only: the first and the last may be cut.
+                let lines: Vec<&str> = text.split('\n').collect();
+                let numbers: Vec<u32> = lines[..lines.len() - 1]
+                    .iter()
+                    .skip(2)
+                    .map(|line| line.parse().unwrap())
+                    .collect();
+                let broken = numbers.windows(2).find(|w| w[1] != w[0] + 1);
+                assert_eq!(broken, None, "keep {keep}");
+            }
+            writer.join().unwrap();
+        }
     }
 }

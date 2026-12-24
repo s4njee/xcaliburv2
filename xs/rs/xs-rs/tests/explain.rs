@@ -19,7 +19,11 @@ fn it_says_why_a_file_is_sent_or_is_not() {
     };
     for name in ["same", "size", "zone", "sub/deep"] {
         write(&format!("src/{name}"), "contents", 3600);
-        write(&format!("dst/{name}"), if name == "size" { "more contents" } else { "contents" }, if name == "zone" { 0 } else { 3600 });
+        write(
+            &format!("dst/{name}"),
+            if name == "size" { "more contents" } else { "contents" },
+            if name == "zone" { 0 } else { 3600 },
+        );
     }
     write("src/new", "x", 0);
     write("src/left.o", "x", 0);
@@ -27,7 +31,10 @@ fn it_says_why_a_file_is_sent_or_is_not() {
     for remote in [false, true] {
         let run = |file: &str, options: &[&str]| -> Output {
             let mut command = Command::new(support::xs_rs());
-            command.env("XSYNC_CONFIG", "").args(["-rt", "--delete", "--exclude=*.o", &format!("--explain={file}")]).args(options);
+            command
+                .env("XSYNC_CONFIG", "")
+                .args(["-rt", "--delete", "--exclude=*.o", &format!("--explain={file}")])
+                .args(options);
             if remote {
                 command.arg("-e").arg(support::fakessh()).arg(format!("--rsync-path={}", support::xs_rs().display()));
             }
@@ -46,10 +53,16 @@ fn it_says_why_a_file_is_sent_or_is_not() {
         ] {
             let output = run(file, options);
             let text = String::from_utf8_lossy(&output.stdout);
-            assert!(output.status.success() && text.starts_with(said) && text.lines().count() == 1, "{file} {options:?} remote {remote}: {output:?}");
+            assert!(
+                output.status.success() && text.starts_with(said) && text.lines().count() == 1,
+                "{file} {options:?} remote {remote}: {output:?}"
+            );
         }
         let output = run("left.o", &[]);
-        assert!(output.status.code() == Some(23) && String::from_utf8_lossy(&output.stderr).contains("is no part of this copy"), "{output:?}");
+        assert!(
+            output.status.code() == Some(23) && String::from_utf8_lossy(&output.stderr).contains("is no part of this copy"),
+            "{output:?}"
+        );
         assert!(!path("dst/new").exists() && path("dst/extra").exists());
     }
 }

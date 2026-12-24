@@ -39,6 +39,7 @@ import concurrent.futures
 import hashlib
 import os
 import random
+import re
 import shlex
 import shutil
 import signal
@@ -976,7 +977,7 @@ CASES = []
 
 
 def case(name, build, *steps, rc=0, unchanged=None, verify=None, skip=(), ignore=(),
-         serial=False, ref_args=()):
+         serial=False, ref_args=(), since=(0,)):
     """Register a case.
 
     steps      one or more argument lists (a str is split with shlex) that are
@@ -998,6 +999,7 @@ def case(name, build, *steps, rc=0, unchanged=None, verify=None, skip=(), ignore
                before starting the other side.  Used by the large-file cases
                to halve their peak disk usage; all other cases run the two
                sides concurrently.
+    since      the first reference version, such as (3, 5), that does this.
     """
     assert all(c.name != name for c in CASES), "duplicate case name " + name
     assert not set(skip) - set(ALL_ATTRS), skip
@@ -1006,6 +1008,7 @@ def case(name, build, *steps, rc=0, unchanged=None, verify=None, skip=(), ignore
     assert len(rcs) == len(parsed), name
     c = Case(name, build, parsed, rcs, unchanged, verify, skip, ignore, serial)
     c.ref_args = list(ref_args)
+    c.since = since
     CASES.append(c)
 
 
@@ -1633,6 +1636,64 @@ case("link_dest_with_compare_dest", snapshots, "-a --link-dest=../prev --compare
 case("link_dest_too_many", snapshots,
      "-a " + " ".join("--link-dest=../p%d" % i for i in range(21)) + " src/ dst/", rc=1)
 
+
+def alternates(t):
+    for name, mode, when in (("same", 0o644, T1), ("mode", 0o600, T1), ("time", 0o644, T2)):
+        t.f("src/" + name, b"contents\n", mtime=T1)
+        t.f("prev/" + name, b"contents\n", mode=mode, mtime=when)
+    t.f("src/near", b"contents\n" * 9, mtime=T1)
+    t.f("prev/near", b"contents\n", mode=0o600, mtime=T2)
+    t.ln("src/link", "same", mtime=T1)
+    t.ln("prev/link", "same", mtime=T1)
+    t.ln("src/link2", "same", mtime=T1)
+    t.ln("prev/link2", "other", mtime=T1)
+    t.fifo("src/fifo", mtime=T1)
+    t.fifo("prev/fifo", mtime=T1)
+    t.d("dst", mtime=T2)
+
+
+def alternates_over(t):
+    alternates(t)
+    for name in ("same", "mode", "time"):
+        t.f("dst/" + name, b"old\n", mtime=T2)
+    t.ln("dst/link", "elsewhere", mtime=T2)
+
+
+for kind in ("copy", "link", "compare"):
+    for flags in ("-a", "-rlD", "-ab", "-aO", "-a --remove-source-files"):
+        tag = "%s_dest%s" % (kind, re.sub(r"\W+", "_", flags))
+        case(tag + "_fresh", alternates, "%s -ii --%s-dest=../prev src/ dst/" % (flags, kind))
+        # xs keeps what --compare-dest removes under -b; rsync does not.
+        if (kind, flags) != ("compare", "-ab"):
+            case(tag + "_over", alternates_over, "%s -ii --%s-dest=../prev src/ dst/" % (flags, kind))
+    case(kind + "_dest_new_name", alternates, "-ai --%s-dest=../prev src/near dst/same" % kind)
+
+
+def linked_alternates(t):
+    for top in ("src", "prev"):
+        t.f(top + "/a/1", b"one\n", mtime=T1)
+        t.hl(top + "/a/2", top + "/a/1")
+        t.f(top + "/b/3", b"three\n", mtime=T1)
+    t.hl("src/b/4", "src/b/3")
+    t.f("src/new", b"new\n", mtime=T1)
+    t.hl("src/a/new", "src/new")
+    t.d("dst")
+
+
+def linked_over(t):
+    linked_alternates(t)
+    t.f("dst/a/1", b"was one\n", mtime=T2)
+    t.f("dst/a/2", b"was two\n", mtime=T2)
+    t.f("dst/b/4", b"three\n", mode=0o600, mtime=T1)
+
+
+for kind in ("copy", "link", "compare"):
+    # Versions before 3.5.2 can wait for ever for the names --compare-dest left out.
+    case("linked_%s_dest" % kind, linked_alternates, "-aHi --%s-dest=../prev src/ dst/" % kind, since=(3, 5, 2) if kind == "compare" else (0,))
+    case("linked_%s_dest_over" % kind, linked_over, "-aHi --%s-dest=../prev src/ dst/" % kind, since=(3, 5, 2) if kind == "compare" else (0,))
+case("linked_link_dest_order", lambda t: (t.f("src/d/a/1", b"x\n", mtime=T1), t.hl("src/d/a-b/2", "src/d/a/1"), t.f("dst/d/a/1", b"x\n", mtime=T1),
+                                         t.f("prev/d/a-b/2", b"x\n", mtime=T1)), "-aHi --link-dest=../prev src/ dst/")
+
 # P1-13: -b keeps what a transfer replaces or deletes.
 def backups(t):
     t.f("src/f.txt", b"new content\n")
@@ -1669,6 +1730,90 @@ case("backup_dir_inside", backups, "-a --backup-dir=bk --suffix=.1 src/ dst/", v
 case("backup_dir_absolute", backups, "-a --backup-dir={ROOT}/bak src/ dst/", verify=present("bak/f.txt"))
 case("backup_empty_suffix", backups, "-a -b --suffix= src/ dst/", rc=1)
 case("backup_suffix_slash", backups, "-a -b --suffix=a/b src/ dst/", rc=1)
+
+
+# What must go but may not, and what must be written but is read-only.
+def read_only(t):
+    t.f("src/f", b"new contents\n", mode=0o444, mtime=T1)
+    t.f("dst/f", b"old\n", mode=0o444, mtime=T2)
+    t.f("src/d/in", b"in\n", mtime=T1)
+    t.d("src/d", mode=0o555, mtime=T1)
+    t.f("dst/gone/x", b"x\n", mtime=T2)
+    t.d("dst/gone", mode=0o555, mtime=T2)
+
+
+for flags in ("-ai --inplace --delete", "-ai --inplace -b", "-ai --delete", "-ai --delete --backup-dir=../old", "-ri --delete"):
+    case("read_only" + re.sub(r"\W+", "_", flags), read_only, flags + " src/ dst/", since=(3, 5) if "--inplace" in flags else (0,))
+
+
+def in_the_way(t):
+    t.f("src/d", b"a file\n", mtime=T1)
+    t.f("dst/d/a", b"a\n", mtime=T2)
+    t.f("dst/d/s/b", b"b\n", mtime=T2)
+    t.f("dst/z", b"z\n", mtime=T2)
+
+
+for how, limit, rc in (("--force", 0, 23), ("--force", 1, 23), ("--force", 3, 0), ("--delete-before", 0, 23), ("--delete-after", 9, 0)):
+    case("in_the_way%s_%d" % (how.replace("-", "_"), limit), in_the_way, "-ai %s --max-delete=%d src/ dst/" % (how, limit), rc=rc)
+case("in_the_way_dry_run", in_the_way, "-ain src/ dst/", rc=23, unchanged=0)
+
+
+def link_replaced(t):
+    t.f("src/same", b"same\n", mtime=T1)
+    for root in ("src", "prev"):
+        t.ln(root + "/link", "same", mtime=T1)
+    t.ln("dst/link", "elsewhere", mtime=T2)
+
+
+case("backup_link_dest_symlink", link_replaced, "-ab --link-dest=../prev src/ dst/", verify=present("dst/link~"))
+
+
+# Which rules hold where, and sources named in more than one way.
+def rule_files(t):
+    """Rule files at the source's root, inside it, above it, and in the destination."""
+    t.f(".rules", b"- above\n")
+    for top in ("src", "dst"):
+        t.f(top + "/.rules", b"- *.log\n- /only\n")
+        for d in ("", "/sub", "/sub/deep"):
+            for name in ("x.log", "only", "above", "keep"):
+                t.f(top + d + "/" + name, (top + d + name).encode(), mtime=T1 if top == "src" else T2)
+    t.f("src/sub/.rules", b"- /keep\n")
+    t.f("dst/gone/y.log", b"y\n")
+    t.f("dst/gone/z", b"z\n")
+
+
+for name, rule in (("inherited", ": .rules"), ("not_inherited", ":n .rules"), ("from_above", ": /.rules"),
+                   ("left_out", ":e .rules"), ("sender_only", ":s .rules"), ("receiver_only", ":r .rules")):
+    for when in ("--delete", "--delete-after", "--delete-excluded"):
+        case("rule_file_%s_%s" % (name, when[2:].replace("-", "_")), rule_files, ["-rti", when, "--filter=" + rule, "src/", "dst/"])
+    case("rule_file_%s_push" % name, rule_files, "-rti --delete '--filter=%s' %s src/ fakehost:{ROOT}/dst/" % (rule, R))
+    case("rule_file_%s_pull" % name, rule_files, "-rti --delete '--filter=%s' %s fakehost:{ROOT}/src/ dst/" % (rule, R))
+    case("rule_file_%s_named" % name, rule_files, ["-rti", "--filter=" + rule, "src/sub", "new/"])
+    case("rule_file_%s_relative" % name, rule_files, ["-rtiR", "--filter=" + rule, "src/sub/deep", "new/"])
+case("rule_anchored_relative", rule_files, "-rtiR --exclude=/sub --exclude=/src/only src/sub src/only new/")
+case("rule_cleared_in_a_file", B(rule_files, lambda t: t.f("src/sub/deep/.rules", b"!\n- above\n")), ["-rti", "--filter=: .rules", "src/", "new/"])
+for when in ("--delete", "--delete-excluded"):
+    for way, args in (("local", "src/ dst/"), ("push", R + " src/ fakehost:{ROOT}/dst/"), ("pull", R + " fakehost:{ROOT}/src/ dst/")):
+        case("cvs_%s_%s" % (when[2:].replace("-", "_"), way),
+             lambda t: (t.f("src/a.o", b"o", mtime=T1), t.f("src/a.c", b"c", mtime=T1), t.f("src/.cvsignore", b"ig\n", mtime=T1),
+                        t.f("dst/b.o", b"o", mtime=T1), t.f("dst/ig", b"i", mtime=T1), t.f("dst/plain", b"p", mtime=T1)),
+             "-rtiC %s %s" % (when, args))
+
+
+def overlapping(t):
+    t.f("src/a/b/f", b"new\n", mtime=T1)
+    t.f("src/a/g", b"g\n", mtime=T1)
+    t.f("dst/a/b/f", b"old\n", mtime=T2)
+
+
+# A file, and a directory above it: it is sent once, and -b keeps what was there before.
+case("relative_overlap", overlapping, "-aiRb src/./a/b/f src/./a dst/")
+case("relative_overlap_other_way", overlapping, "-aiRb src/./a src/./a/b/f dst/")
+case("relative_overlap_push", overlapping, "-aiRb %s src/./a/b/f src/./a fakehost:{ROOT}/dst/" % R)
+case("relative_overlap_pull", overlapping, "-aiRb %s fakehost:{ROOT}/src/./a/b/f fakehost:{ROOT}/src/./a dst/" % R)
+case("relative_same_twice", overlapping, "-rR src/./a/g src/./a/g new")
+case("relative_dot_twice", basic, "-aiR ./src/./sub/ new")
+
 
 case("symlink_modes", symlink_modes, "-a src/ dst/")
 case("symlink_modes_no_perms", symlink_modes, "-rlt src/ dst/")
@@ -2202,6 +2347,13 @@ def main():
     cfg.ssh = without_spaces(FAKESSH, cfg.tmp, "ssh")
     cfg.rsync = without_spaces(cfg.rsync, cfg.tmp, "rsync")
     cfg.xsync = without_spaces(cfg.xsync, cfg.tmp, "xsync")
+
+    version = re.search(r"version (\d+)\.(\d+)(?:\.(\d+))?", subprocess.run([cfg.rsync, "--version"], stdout=subprocess.PIPE, text=True).stdout)
+    version = tuple(int(part or 0) for part in version.groups()) if version else (99,)
+    newer = [c.name for c in selected if c.since > version]
+    if newer:
+        print("left out, for a newer reference rsync: " + " ".join(newer))
+        selected = [c for c in selected if c.since <= version]
 
     print("reference: %s\nunder test: %s\nscratch:   %s" % (cfg.rsync, cfg.xsync, cfg.tmp))
     cfg.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)

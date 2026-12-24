@@ -31,8 +31,18 @@ pub(super) struct HLinkMember {
     source: Vec<u8>,
     kind: u8,
     size: i64,
-    existed: bool,
+    pub(super) existed: bool,
     before_inode: Option<(u64, u64)>,
+    /// `--link-dest`: the inode in the alternate directory that this name was linked to.
+    alternate: Option<Box<(u64, u64)>>,
+    /// An alternate directory had its data, which is in place by now.
+    held: bool,
+    /// `--compare-dest` has it, so it is made only if another name of the group is.
+    omitted: bool,
+    /// Its event is for when it is linked to another name; by itself it has nothing to say.
+    quiet: bool,
+    /// `--copy-dest`, `--compare-dest`: it is reported as a change from what was found there.
+    compared: bool,
     follower: bool,
     /// Its path and source are left empty when they are `rel` and `source`.
     event: Option<Box<OutputEvent>>,
@@ -100,6 +110,17 @@ impl HardLinks {
         self.register_transfer(key, member, false).map(|_| ())
     }
 
+    /// A name that `--compare-dest` leaves out: it has none of the source's data.
+    pub(super) fn register_omitted(&mut self, key: HardlinkKey, mut member: HLinkMember) -> io::Result<()> {
+        member.omitted = true;
+        let leader = self.groups.get(&key).and_then(|group| group.leader);
+        self.register_transfer(key.clone(), member, false)?;
+        if let Some(group) = self.groups.get_mut(&key) {
+            group.leader = leader;
+        }
+        Ok(())
+    }
+
     /// Returns true when this new name may reuse an inode another name holds.
     pub(super) fn register_transfer(&mut self, key: HardlinkKey, mut member: HLinkMember, may_follow: bool) -> io::Result<bool> {
         if member.elsewhere.as_ref().is_some_and(|path| **path == under(&self.dest, &member.rel)) {
@@ -129,7 +150,11 @@ impl HardLinks {
 
     pub(super) fn defer_event(&mut self, key: &HardlinkKey, rel: &[u8], mut event: OutputEvent) -> io::Result<()> {
         fn event_bytes(event: &OutputEvent) -> usize {
-            std::mem::size_of::<OutputEvent>() + event.code.capacity() + event.path.capacity() + event.source.capacity() + event.target.capacity()
+            std::mem::size_of::<OutputEvent>()
+                + event.code.capacity()
+                + event.path.capacity()
+                + event.source.capacity()
+                + event.target.capacity()
         }
         if let Some(member) = self.groups.get_mut(key).and_then(|group| group.members.iter_mut().rev().find(|m| m.rel == rel)) {
             if event.path == member.rel {
@@ -144,6 +169,7 @@ impl HardLinks {
             }
             self.bytes = bytes;
             member.event = Some(Box::new(event));
+            member.quiet = false;
         }
         Ok(())
     }
@@ -174,8 +200,21 @@ mod limit_tests {
         links.bytes = MAX_HARDLINK_BYTES;
         let key = HardlinkKey { dev: 1, ino: 2, kind: T_REG, target: Vec::new() };
         let member = HLinkMember {
-            rel: b"name".to_vec(), elsewhere: None, source: Vec::new(), kind: T_REG,
-            size: 0, existed: false, before_inode: None, follower: false, event: None, removal: None,
+            rel: b"name".to_vec(),
+            elsewhere: None,
+            source: Vec::new(),
+            kind: T_REG,
+            size: 0,
+            existed: false,
+            before_inode: None,
+            alternate: None,
+            held: false,
+            omitted: false,
+            quiet: false,
+            compared: false,
+            follower: false,
+            event: None,
+            removal: None,
         };
         let error = links.register_ready(key, member).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -188,8 +227,21 @@ mod limit_tests {
         let mut links = HardLinks::new(true, Path::new("dest"));
         let key = HardlinkKey { dev: 1, ino: 2, kind: T_REG, target: Vec::new() };
         let member = |rel: &str, path: &str| HLinkMember {
-            rel: rel.into(), elsewhere: Some(Box::new(path.into())), source: b"from".to_vec(), kind: T_REG,
-            size: 0, existed: false, before_inode: None, follower: false, event: None, removal: None,
+            rel: rel.into(),
+            elsewhere: Some(Box::new(path.into())),
+            source: b"from".to_vec(),
+            kind: T_REG,
+            size: 0,
+            existed: false,
+            before_inode: None,
+            alternate: None,
+            held: false,
+            omitted: false,
+            quiet: false,
+            compared: false,
+            follower: false,
+            event: None,
+            removal: None,
         };
         links.register_ready(key.clone(), member("sub/a", "dest/sub/a")).unwrap();
         links.register_ready(key.clone(), member("b", "other/c")).unwrap();
@@ -218,9 +270,30 @@ pub(super) fn hardlink_member(entry: &EntryMeta, rel: &[u8], path: &Path, before
         size: entry.attrs.size,
         existed,
         before_inode: if existed { before.map(|m| (m.dev(), m.ino())) } else { None },
+        alternate: None,
+        held: false,
+        omitted: false,
+        quiet: false,
+        compared: false,
         follower: false,
         event: None,
         removal: None,
+    }
+}
+
+impl HLinkMember {
+    /// What linking it would change, should another name's data take its place.
+    pub(super) fn would_change(&mut self, event: OutputEvent) {
+        (self.event, self.quiet) = (Some(Box::new(event)), true);
+    }
+
+    pub(super) fn found_in_alternate(&mut self, inode: Option<(u64, u64)>, compared: bool) {
+        (self.alternate, self.held, self.compared) = (inode.map(Box::new), true, compared);
+    }
+
+    /// Whether both were linked to one inode of an alternate directory.
+    fn shares_alternate(&self, other: &Self) -> bool {
+        self.alternate.is_some() && self.alternate == other.alternate
     }
 }
 
@@ -229,6 +302,15 @@ pub(super) fn hardlink_dir(rel: &[u8]) -> &[u8] {
         Some(slash) => &rel[..slash],
         None => &[],
     }
+}
+
+/// Directories' order, rsync's: as if each name ended in a slash (`a-b` before `a`).
+fn compare_dirs(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
+    let with_slash = |dir: &[u8]| dir.iter().copied().chain((!dir.is_empty()).then_some(b'/')).collect::<Vec<u8>>();
+    if left == right {
+        return std::cmp::Ordering::Equal;
+    }
+    with_slash(left).cmp(&with_slash(right))
 }
 
 pub(super) fn kind_letter(kind: u8) -> u8 {
@@ -253,10 +335,13 @@ fn linked_event(member: &HLinkMember, anchor: &HLinkMember, already: bool, symli
     } else {
         event.target = anchor.rel.clone();
         event.hardlink_target = true;
-        if !member.existed {
+        if !member.existed && !member.compared {
             event.code = b"hf+++++++++".to_vec();
         } else if event.code.is_empty() {
             event.code = b".f         ".to_vec();
+        } else if member.kind == T_REG && event.code.get(2) == Some(&b'c') {
+            // Nothing of its own was sent, so -c found nothing out.
+            event.code[2] = b'.';
         }
     }
     if event.code.len() >= 2 {
@@ -354,14 +439,31 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
         order.sort_by(|&left, &right| {
             let a = &group.members[left];
             let b = &group.members[right];
-            (hardlink_dir(&a.rel), &a.rel).cmp(&(hardlink_dir(&b.rel), &b.rel))
+            compare_dirs(hardlink_dir(&a.rel), hardlink_dir(&b.rel)).then_with(|| a.rel.cmp(&b.rel))
+        });
+        let mut left = std::collections::HashSet::new();
+        // The data comes from this name or a later one. What --compare-dest left out of a
+        // directory before that one's stays out, as in rsync.
+        let Some(supplier) = order.iter().find(|&&index| !group.members[index].omitted) else { continue };
+        // rsync goes back to it when it has the whole list from the start.
+        let whole_list = opts.delete_before || opts.delete_after || opts.delay_updates || opts.prune_empty;
+        let from = hardlink_dir(&group.members[*supplier].rel).to_vec();
+        order.retain(|&index| {
+            let member = &group.members[index];
+            let stays = !member.omitted || whole_list || compare_dirs(hardlink_dir(&member.rel), &from).is_ge();
+            if !stays {
+                left.insert(index);
+            }
+            stays
         });
         let mut anchor_index = order[0];
         if group.members[anchor_index].kind == T_REG {
-            anchor_index = *order.last().unwrap();
+            anchor_index = *order.iter().rfind(|&&index| !group.members[index].omitted).unwrap();
         }
+        // As in rsync, what an alternate directory had counts as existing.
         for &index in &order {
-            if group.members[index].existed {
+            let member = &group.members[index];
+            if !member.omitted && (member.existed || member.held) {
                 anchor_index = index;
                 break;
             }
@@ -407,18 +509,19 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
         }
         let anchor = group.members[anchor_index].clone();
         let anchor_path = anchor.path(&dest);
-        if let Some(event) = anchor.event() {
+        if let Some(event) = anchor.event().filter(|_| !anchor.quiet) {
             report_event(output, local_output.as_deref_mut(), features, opts, event)?;
         }
         for (index, member) in group.members.iter().enumerate() {
-            if index == anchor_index || Some(index) == failed {
+            if index == anchor_index || Some(index) == failed || left.contains(&index) {
                 continue;
             }
             // A dry run writes no anchor, so an original alias counts as already linked
             // unless it was itself to be transferred (`hardlink_finalize`).
             let transferred = member.event.as_ref().is_some_and(|event| matches!(event.code.first(), Some(b'>' | b'<')));
             let already = if opts.dry_run {
-                member.existed && anchor.existed && member.before_inode == anchor.before_inode && !transferred
+                (member.existed && anchor.existed && member.before_inode == anchor.before_inode && !transferred)
+                    || member.shares_alternate(&anchor)
             } else {
                 same_inode(&anchor_path, &member.path(&dest))
             };
@@ -430,9 +533,8 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
                     *created_files += 1;
                 }
             }
-            let original = member.existed
-                && anchor.existed
-                && member.before_inode == anchor.before_inode;
+            let original = member.existed && anchor.existed && member.before_inode == anchor.before_inode
+                || member.shares_alternate(&anchor);
             let already_output = original && already;
             // An already linked alias's planned attribute changes are still previewed.
             let preview = opts.dry_run

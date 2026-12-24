@@ -94,8 +94,7 @@ fn send_batch(sock: &UdpSocket, to: SocketAddr, datagrams: &[Vec<u8>]) -> std::i
         let mut sent = 0;
         while sent < msgs.len() {
             // SAFETY: msgs[sent..] are initialised headers over buffers that outlive the call.
-            let n =
-                unsafe { libc::sendmmsg(sock.as_raw_fd(), msgs[sent..].as_mut_ptr(), (msgs.len() - sent) as u32, 0) };
+            let n = unsafe { libc::sendmmsg(sock.as_raw_fd(), msgs[sent..].as_mut_ptr(), (msgs.len() - sent) as u32, 0) };
             if n < 0 {
                 let error = std::io::Error::last_os_error();
                 if error.kind() == std::io::ErrorKind::WouldBlock || error.raw_os_error() == Some(libc::ENOBUFS) {
@@ -478,8 +477,7 @@ impl Incoming {
             v.truncate(self.len as usize);
             return Some((v, false));
         }
-        let mut decoder =
-            SourceBlockDecoder::new(0, &oti(self.len, self.symbol), padded(self.len, self.symbol) as u64);
+        let mut decoder = SourceBlockDecoder::new(0, &oti(self.len, self.symbol), padded(self.len, self.symbol) as u64);
         let packets = self
             .source
             .iter()

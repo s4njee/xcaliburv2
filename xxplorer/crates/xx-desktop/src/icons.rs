@@ -331,7 +331,7 @@ fn parse_ini(text: &str) -> HashMap<String, HashMap<String, String>> {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

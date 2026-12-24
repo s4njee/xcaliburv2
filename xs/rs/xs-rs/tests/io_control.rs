@@ -70,12 +70,7 @@ fn io_control_crosses_both_implementations_in_both_directions() {
             let dest = root.join(format!("dest-{}-{pull}", program.replace('/', "_")));
             fs::create_dir_all(&dest).unwrap();
             let output = transfer(Path::new(program), remote, &source, &dest, pull, &["--bwlimit=1m", "--timeout=2"]);
-            assert!(
-                output.status.success(),
-                "{program} {:?} failed: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
+            assert!(output.status.success(), "{program} {:?} failed: {}", output.status, String::from_utf8_lossy(&output.stderr));
             assert_same(&source, &dest);
         }
     }

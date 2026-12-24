@@ -48,6 +48,21 @@ pub struct SourceRoot {
     pub selection: Option<Selection>,
 }
 
+impl SourceRoot {
+    /// The rules for the entries of the root. A selection is filtered already; sources named
+    /// themselves are held against the rules given, not a merge file's beside them, as rsync's.
+    pub fn rules(&self, opts: &Options) -> FilterList {
+        if self.selection.is_some() {
+            FilterList::default()
+        } else if self.attrs.is_some() {
+            opts.filters.in_directory(&self.base, b"", false)
+        } else {
+            let first = self.entries.first().and_then(|entry| entry.path.parent());
+            opts.filters.at(first.unwrap_or(&self.base))
+        }
+    }
+}
+
 /// Open a source file for reading: with O_NOATIME under `--open-noatime`, and without it
 /// when the kernel refuses it (EPERM on a file this user does not own), as rsync does.
 pub fn open_source(path: &Path) -> io::Result<fs::File> {
@@ -308,7 +323,11 @@ fn stat_entry(path: &Path, rel: &[u8], item: &fs::DirEntry, opts: &Options) -> O
     let child = path.join(item.file_name());
     // DirEntry::metadata does not follow a symlink and, on Linux, is a statx relative to
     // the directory's fd, as linux_scan.cpp does, rather than a walk of the whole path.
-    let entry = match if opts.copy_links { entry_for(&child, name, opts) } else { item.metadata().and_then(|m| entry_from(&child, name, &m, opts)) } {
+    let entry = match if opts.copy_links {
+        entry_for(&child, name, opts)
+    } else {
+        item.metadata().and_then(|m| entry_from(&child, name, &m, opts))
+    } {
         Ok(entry) => entry,
         Err(error) => {
             crate::errors::stat_failed(&child, Some(&join_rel(rel, item.file_name().as_bytes())), &error, opts.copy_links);
@@ -323,7 +342,10 @@ fn stat_entry(path: &Path, rel: &[u8], item: &fs::DirEntry, opts: &Options) -> O
 /// A name costs about 60 bytes until its run is taken, against about 500 for a listed
 /// entry. On macOS the whole directory is read in bulk, then handed out in runs.
 pub enum DirRuns {
-    Names { path: PathBuf, names: std::vec::IntoIter<fs::DirEntry> },
+    Names {
+        path: PathBuf,
+        names: std::vec::IntoIter<fs::DirEntry>,
+    },
     #[cfg(target_os = "macos")]
     Listed(std::vec::IntoIter<SourceEntry>),
 }
@@ -370,7 +392,7 @@ impl DirRuns {
             DirRuns::Listed(entries) => entries.by_ref().take(count).collect(),
         };
         follow_links(&mut entries, rel, opts);
-        entries.retain(|entry| !filters.excluded(&join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR));
+        entries.retain(|entry| !filters.hides(&join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR));
         entries
     }
 }
@@ -553,16 +575,20 @@ impl RelativePath {
     fn new(argument: &[u8], source: Option<&Path>, relative: bool) -> io::Result<Self> {
         let contents = argument.is_empty() || argument == b"." || argument.ends_with(b"/") || argument.ends_with(b"/.");
         let mut text = if argument.is_empty() { b".".to_vec() } else { argument.to_vec() };
-        let cut = if text.starts_with(b"./") {
-            Some(0)
-        } else {
-            text.windows(3).position(|w| w == b"/./")
-        };
+        // Only what follows the first `/./` is sent; a `./` left in front of that goes too.
+        let mut cut = text.windows(3).position(|w| w == b"/./").map(|at| (at, 3));
+        if cut.is_none() && text.starts_with(b"./") {
+            cut = Some((0, 2));
+        }
         let cut_prefix = cut.is_some();
         let mut base;
-        if let Some(at) = cut {
-            base = if at == 0 { b".".to_vec() } else { text[..at].to_vec() };
-            text.drain(..at + if at == 0 { 2 } else { 3 });
+        if let Some((at, dot)) = cut {
+            base = match (at, dot) {
+                (0, 3) => b"/".to_vec(),
+                (0, _) => b".".to_vec(),
+                _ => text[..at].to_vec(),
+            };
+            text.drain(..at + dot);
         } else {
             base = if text.starts_with(b"/") { b"/".to_vec() } else { b".".to_vec() };
         }
@@ -589,19 +615,17 @@ impl RelativePath {
                     base = if cut_prefix { join_rel(&join_rel(&base, b"."), &logical) } else { join_rel(&base, &logical) };
                     logical.clear();
                 } else if let Some(at) = logical.iter().rposition(|&b| b == b'/') {
-                    base = if cut_prefix { join_rel(&join_rel(&base, b"."), &logical[..at]) } else { join_rel(&base, &logical[..at]) };
+                    base = if cut_prefix {
+                        join_rel(&join_rel(&base, b"."), &logical[..at])
+                    } else {
+                        join_rel(&base, &logical[..at])
+                    };
                     logical = logical[at + 1..].to_vec();
                 }
             }
         }
         let physical = if cut_prefix { join_rel(&join_rel(&base, b"."), &logical) } else { join_rel(&base, &logical) };
-        Ok(Self {
-            base,
-            logical,
-            physical: PathBuf::from(OsString::from_vec(physical)),
-            contents,
-            cut_prefix,
-        })
+        Ok(Self { base, logical, physical: PathBuf::from(OsString::from_vec(physical)), contents, cut_prefix })
     }
 }
 
@@ -648,14 +672,20 @@ fn scan_selected(
     let dir = selection.dirs.entry(logical.to_vec()).or_default();
     dir.attrs = Some(attrs.clone());
     dir.complete = true;
-    dir.entries.extend(entries);
+    // What another source already named in here is listed once; a folder only passed through on
+    // the way to it is now listed for itself.
+    let named: std::collections::HashMap<Vec<u8>, usize> =
+        dir.entries.iter().enumerate().map(|(at, entry)| (entry.meta.name.clone(), at)).collect();
+    for entry in entries {
+        match named.get(&entry.meta.name) {
+            Some(&at) if entry.meta.kind == T_DIR => dir.entries[at] = entry,
+            Some(_) => {}
+            None => dir.entries.push(entry),
+        }
+    }
     if recursive {
-        let children: Vec<SourceEntry> = selection.dirs[logical]
-            .entries
-            .iter()
-            .filter(|entry| entry.meta.kind == T_DIR)
-            .cloned()
-            .collect();
+        let children: Vec<SourceEntry> =
+            selection.dirs[logical].entries.iter().filter(|entry| entry.meta.kind == T_DIR).cloned().collect();
         for child in children {
             let child_rel = join_rel(logical, &child.meta.name);
             scan_selected(selection, &child_rel, &child.path, &child.meta.attrs, opts, &context, true, visited)?;
@@ -669,7 +699,7 @@ pub fn scan_dir_filtered(path: &Path, opts: &Options, filters: &FilterList, rel:
     follow_links(&mut entries, rel, opts);
     entries.retain(|entry| {
         let child_rel = join_rel(rel, &entry.meta.name);
-        !filters.excluded(&child_rel, entry.meta.kind == T_DIR)
+        !filters.hides(&child_rel, entry.meta.kind == T_DIR)
     });
     Ok(entries)
 }
@@ -717,7 +747,12 @@ fn follow_links(entries: &mut Vec<SourceEntry>, rel: &[u8], opts: &Options) {
     });
 }
 
-pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &Options, filters: &FilterList) -> io::Result<SourceRoot> {
+pub fn build_selection(
+    sources: &[OsString],
+    names: Option<&[Vec<u8>]>,
+    opts: &Options,
+    filters: &FilterList,
+) -> io::Result<SourceRoot> {
     let mut selection = Selection { root_base: PathBuf::from("."), ..Selection::default() };
     selection.dirs.insert(Vec::new(), SelectedDir::default());
     let arguments: Vec<Vec<u8>> = match names {
@@ -752,9 +787,13 @@ pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &O
         if kind == T_DIR && !opts.recursive && !opts.dir_requested {
             continue;
         }
-        if !path.logical.is_empty() && filters.excluded(&path.logical, kind == T_DIR) {
+        // As rsync, a source is held against the rules given and, below, the merge files of the
+        // folders named on the way to it. What --files-from names is not held to any.
+        let above = path.physical.join("..");
+        if names.is_none() && !path.logical.is_empty() && filters.at(&above).hides(&path.logical, kind == T_DIR) {
             continue;
         }
+        let mut context = filters.clone();
         let mut logical = Vec::new();
         let mut physical = if path.cut_prefix {
             PathBuf::from(OsString::from_vec(join_rel(&path.base, b".")))
@@ -787,6 +826,9 @@ pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &O
             };
             insert_entry(&mut selection, &logical, implied);
             logical = join_rel(&logical, &name);
+            if names.is_none() {
+                context = context.in_directory(&physical, &logical, false);
+            }
             let slot = selection.dirs.entry(logical.clone()).or_default();
             if slot.attrs.is_none() {
                 slot.attrs = Some(attrs_at(&physical, &implied_meta, opts));
@@ -815,6 +857,9 @@ pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &O
             entry.meta.selected = true;
         }
         let child_rel = join_rel(&logical, &name);
+        if names.is_none() && context.at(&above).hides(&child_rel, entry.meta.kind == T_DIR) {
+            continue;
+        }
         if entry.meta.kind == T_DIR {
             selection.dirs.entry(child_rel.clone()).or_default().attrs = Some(entry.meta.attrs.clone());
             if opts.recursive || path.contents {
@@ -824,15 +869,11 @@ pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &O
                     &entry.path,
                     &entry.meta.attrs,
                     opts,
-                    filters,
+                    &context,
                     opts.recursive,
                     &mut visited,
                 )?;
             }
-        }
-        let context = if names.is_some() { FilterList::default() } else { filters.in_directory(&path.physical, b"", false) };
-        if context.excluded(&entry.meta.name, entry.meta.kind == T_DIR) {
-            continue;
         }
         insert_entry(&mut selection, &logical, entry);
         any_contents |= path.contents;
@@ -841,11 +882,8 @@ pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &O
         dir.entries.sort_by(|a, b| a.meta.name.cmp(&b.meta.name));
     }
     let root = selection.dirs.get(&Vec::new()).cloned().unwrap_or_default();
-    let single = sources.len() == 1
-        && names.is_none()
-        && !any_contents
-        && root.entries.len() == 1
-        && root.entries[0].meta.kind != T_DIR;
+    let single =
+        sources.len() == 1 && names.is_none() && !any_contents && root.entries.len() == 1 && root.entries[0].meta.kind != T_DIR;
     Ok(SourceRoot {
         attrs: selection.root_attrs.clone(),
         entries: root.entries,

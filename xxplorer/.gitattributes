@@ -1,0 +1,2 @@
+# Captured files, compared byte for byte.
+crates/*/tests/fixtures/linux-v1/* -text whitespace=-blank-at-eol

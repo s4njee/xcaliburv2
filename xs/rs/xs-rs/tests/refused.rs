@@ -113,7 +113,10 @@ fn a_locked_folder_loses_only_what_goes_in_it() {
             let said = errors(&output);
             assert_eq!(output.status.code(), Some(23), "{options:?}: {said}");
             for name in ["new", "link", "small", "large"] {
-                assert!(said.contains(&format!("dst/shut/{name}\": Operation not permitted (1)\n")), "{options:?} {name}: {said}");
+                assert!(
+                    said.contains(&format!("dst/shut/{name}\": Operation not permitted (1)\n")),
+                    "{options:?} {name}: {said}"
+                );
             }
             assert!(said.contains("xs: hint: the destination refuses changes even to its owner"), "{said}");
             assert!(lab.has("top") && lab.has("open/small"), "{options:?}: {said}");
@@ -164,7 +167,10 @@ fn a_mode_or_time_that_cannot_be_set_is_reported() {
         assert!(Command::new("chflags").arg("nouchg").arg(&path).status().unwrap().success());
         let said = errors(&output);
         assert_eq!(output.status.code(), Some(23), "{said}");
-        assert!(said.contains("xs: failed to set permissions on \"") && said.contains("dst/top\": Operation not permitted (1)\n"), "{said}");
+        assert!(
+            said.contains("xs: failed to set permissions on \"") && said.contains("dst/top\": Operation not permitted (1)\n"),
+            "{said}"
+        );
         assert!(said.contains("xs: hint: only an owner may set these"), "{said}");
         assert!(lab.has("shut/large"));
     }

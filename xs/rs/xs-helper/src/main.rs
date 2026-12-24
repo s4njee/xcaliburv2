@@ -151,7 +151,11 @@ fn validate_data_transport(via: u8, require_pq: bool) -> Result<()> {
 }
 
 fn encrypted_tcp_via(alpn: &[u8]) -> u8 {
-    if alpn == ALPN_CHACHA { VIA_TCP_CHACHA } else { VIA_TCP_AES }
+    if alpn == ALPN_CHACHA {
+        VIA_TCP_CHACHA
+    } else {
+        VIA_TCP_AES
+    }
 }
 
 fn data_transport(mode: Option<&str>, streams: u32) -> Result<u8> {
@@ -216,10 +220,7 @@ impl EndpointHooks for KeyExchange {
                 "xs-helper: refused the connection with {}: X25519MLKEM768 is required (negotiated {name})",
                 conn.remote_id().fmt_short()
             );
-            AfterHandshakeOutcome::Reject {
-                error_code: CLASSICAL_REFUSED.into(),
-                reason: b"X25519MLKEM768 is required".to_vec(),
-            }
+            AfterHandshakeOutcome::Reject { error_code: CLASSICAL_REFUSED.into(), reason: b"X25519MLKEM768 is required".to_vec() }
         } else {
             AfterHandshakeOutcome::accept()
         };
@@ -532,7 +533,8 @@ async fn serve(
         // One TCP connection per data stream: the client connects them with the transfer's token.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
         let sockets = loop {
-            let ready = tcp.lock().unwrap().get(&token).is_some_and(|v| v.len() >= streams as usize && v.iter().all(Option::is_some));
+            let ready =
+                tcp.lock().unwrap().get(&token).is_some_and(|v| v.len() >= streams as usize && v.iter().all(Option::is_some));
             if ready {
                 break tcp.lock().unwrap().remove(&token).unwrap();
             }
@@ -602,7 +604,13 @@ async fn serve(
     Ok(())
 }
 
-async fn listen(allowed: HashSet<EndpointId>, any: bool, program: PathBuf, port: Option<u16>, tcp_port: Option<u16>) -> Result<()> {
+async fn listen(
+    allowed: HashSet<EndpointId>,
+    any: bool,
+    program: PathBuf,
+    port: Option<u16>,
+    tcp_port: Option<u16>,
+) -> Result<()> {
     let endpoint = make_endpoint(helper_alpns(xs_wire::hardware::has_aes()), port).await?;
     let sessions: Sessions = Default::default();
     let tcp: TcpSessions = Default::default();
@@ -771,8 +779,16 @@ fn report_stats(label: &str, conn: &Connection) {
         eprintln!(
             "xs-helper: {label}: rtt {:?} cwnd {} congestion events {} lost {}/{} packets, {} B a packet, \
              tx {} datagrams in {} calls ({tx_batch:.1} each), rx {} in {} ({rx_batch:.1} each)",
-            s.rtt, s.cwnd, s.congestion_events, s.lost_packets, s.sent_packets, per_packet,
-            s.udp_tx.datagrams, s.udp_tx.ios, s.udp_rx.datagrams, s.udp_rx.ios
+            s.rtt,
+            s.cwnd,
+            s.congestion_events,
+            s.lost_packets,
+            s.sent_packets,
+            per_packet,
+            s.udp_tx.datagrams,
+            s.udp_tx.ios,
+            s.udp_rx.datagrams,
+            s.udp_rx.ios
         );
     }
 }
@@ -854,8 +870,11 @@ async fn connect(peer: EndpointId, command: Vec<String>) -> Result<i32> {
         }
     }
     let (side_tx, side_rx) = tokio::sync::oneshot::channel();
-    let sinks: Sinks =
-        std::sync::Arc::new(std::sync::Mutex::new(if streams > 0 { recv_fds.into_iter().map(Some).collect() } else { Vec::new() }));
+    let sinks: Sinks = std::sync::Arc::new(std::sync::Mutex::new(if streams > 0 {
+        recv_fds.into_iter().map(Some).collect()
+    } else {
+        Vec::new()
+    }));
     tokio::spawn(accept_streams(conn.clone(), sinks.clone(), Some(side_tx)));
     for (_, data_conn) in &extra {
         tokio::spawn(accept_streams(data_conn.clone(), sinks.clone(), None));
@@ -1003,8 +1022,8 @@ mod tests {
     use rustls::NamedGroup;
 
     use super::{
-        check_plain_tcp_peer, data_transport, dial, encrypted_tcp_via, helper_alpns, key_exchange,
-        validate_data_transport, KeyExchange, ALPN_LEGACY, VIA_QUIC, VIA_TCP_AES, VIA_TCP_CHACHA, VIA_TCP_PLAIN_INSECURE,
+        check_plain_tcp_peer, data_transport, dial, encrypted_tcp_via, helper_alpns, key_exchange, validate_data_transport,
+        KeyExchange, ALPN_LEGACY, VIA_QUIC, VIA_TCP_AES, VIA_TCP_CHACHA, VIA_TCP_PLAIN_INSECURE,
     };
     use xs_helper::{crypto_provider, hybrid_only_provider};
 
@@ -1021,25 +1040,13 @@ mod tests {
         assert!(validate_data_transport(VIA_TCP_AES, true).is_ok());
         assert!(validate_data_transport(255, false).is_err());
 
-        for addr in [
-            "10.0.0.2:9",
-            "172.31.255.255:9",
-            "192.168.0.2:9",
-            "127.0.0.1:9",
-            "[::1]:9",
-            "[fd00::2]:9",
-            "[::ffff:192.168.0.2]:9",
-        ] {
+        for addr in
+            ["10.0.0.2:9", "172.31.255.255:9", "192.168.0.2:9", "127.0.0.1:9", "[::1]:9", "[fd00::2]:9", "[::ffff:192.168.0.2]:9"]
+        {
             assert!(check_plain_tcp_peer(addr.parse().unwrap()).is_ok(), "{addr}");
         }
-        for addr in [
-            "172.32.0.1:9",
-            "100.64.0.1:9",
-            "198.51.100.2:9",
-            "0.0.0.0:9",
-            "[2001:db8::2]:9",
-            "[::ffff:198.51.100.2]:9",
-        ] {
+        for addr in ["172.32.0.1:9", "100.64.0.1:9", "198.51.100.2:9", "0.0.0.0:9", "[2001:db8::2]:9", "[::ffff:198.51.100.2]:9"]
+        {
             assert!(check_plain_tcp_peer(addr.parse().unwrap()).is_err(), "{addr}");
         }
     }
@@ -1123,12 +1130,10 @@ mod tests {
             let client_alpns = helper_alpns(client_aes);
             let connecting = dial(&client, peer_address(&server), &client_alpns);
             let accepting = async { server.accept().await.unwrap().await.unwrap() };
-            let (client_conn, server_conn) = tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                async { tokio::join!(connecting, accepting) },
-            )
-            .await
-            .expect("the helper negotiation completed");
+            let (client_conn, server_conn) =
+                tokio::time::timeout(std::time::Duration::from_secs(10), async { tokio::join!(connecting, accepting) })
+                    .await
+                    .expect("the helper negotiation completed");
             let client_conn = client_conn.unwrap();
             assert_eq!(client_conn.alpn(), server_conn.alpn());
             assert_eq!(encrypted_tcp_via(client_conn.alpn()), expected);

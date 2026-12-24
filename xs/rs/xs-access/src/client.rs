@@ -12,7 +12,10 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 use xs_wire::Decoder;
 
-use crate::{ALPN, CHANGES, Changes, Code, Cursor, DATA, END, ENTRIES, ERROR, Entry, Error, Invitation, MAX_ANSWER, MAX_READ, NOT_ALLOWED, OPENED, ROOT, Request, Result, Root, UNREADABLE, read_frame};
+use crate::{
+    read_frame, Changes, Code, Cursor, Entry, Error, Invitation, Request, Result, Root, ALPN, CHANGES, DATA, END, ENTRIES, ERROR,
+    MAX_ANSWER, MAX_READ, NOT_ALLOWED, OPENED, ROOT, UNREADABLE,
+};
 
 /// What `xs-helper listen` answers to. Offered last, only to tell such a server from none at all:
 /// one that knows none of a client's protocols refuses the handshake, and that does not always
@@ -112,7 +115,10 @@ async fn dial(endpoint: &Endpoint, server: &EndpointAddr) -> Result<Connection> 
     let connection = connecting.await.map_err(|error| failed(&error))?;
     if connection.alpn() != ALPN {
         connection.close(0u32.into(), b"looking for xs-access");
-        return Err(Error::new(Code::BadRequest, "the server offers no folders: xs-helper serve is not what runs there, or is too old"));
+        return Err(Error::new(
+            Code::BadRequest,
+            "the server offers no folders: xs-helper serve is not what runs there, or is too old",
+        ));
     }
     Ok(connection)
 }
@@ -173,7 +179,12 @@ impl Client {
 
     /// Have `server`, whose owner shows `invitation`, know this device from now on, as `name`, and
     /// connect to it.
-    pub async fn pair(endpoint: &Endpoint, server: impl Into<EndpointAddr>, invitation: &Invitation, name: &str) -> Result<Client> {
+    pub async fn pair(
+        endpoint: &Endpoint,
+        server: impl Into<EndpointAddr>,
+        invitation: &Invitation,
+        name: &str,
+    ) -> Result<Client> {
         let server = server.into();
         let used = |error: Error| match error.code {
             // The server expects no device at all now.

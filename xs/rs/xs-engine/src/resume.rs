@@ -37,7 +37,15 @@ fn hash_prefix(file: &mut File, size: i64, digest: FileDigest) -> io::Result<[u6
 }
 
 fn revision(metadata: &Metadata) -> (u64, u64, i64, i64, i64, i64, i64) {
-    (metadata.dev(), metadata.ino(), metadata.size() as i64, metadata.mtime(), metadata.mtime_nsec(), metadata.ctime(), metadata.ctime_nsec())
+    (
+        metadata.dev(),
+        metadata.ino(),
+        metadata.size() as i64,
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    )
 }
 
 fn source_unchanged(file: &File, path: &Path, before: &Metadata) -> bool {

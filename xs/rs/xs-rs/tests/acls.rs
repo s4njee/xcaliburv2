@@ -36,11 +36,8 @@ fn fakessh() -> PathBuf {
 
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
-    let unique = format!(
-        "xs-acl-{tag}-{}-{}",
-        std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-    );
+    let unique =
+        format!("xs-acl-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     path.push(unique);
     fs::create_dir_all(&path).unwrap();
     path
@@ -139,11 +136,7 @@ fn run(mut command: Command) {
 
 fn command(program: &Path, remote: &Path, source: &Path, dest: &Path, pull: bool) -> Command {
     let mut command = Command::new(program);
-    command
-        .arg("-aA")
-        .arg("-e")
-        .arg(fakessh())
-        .arg(format!("--rsync-path={}", remote.display()));
+    command.arg("-aA").arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", remote.display()));
     if pull {
         command.arg(format!("fake:{}/", source.display())).arg(format!("{}/", dest.display()));
     } else {
@@ -191,8 +184,7 @@ fn a_changed_named_acl_is_carried_on_the_next_pass() {
     let dest = root.join("dest");
     fs::create_dir_all(&dest).unwrap();
     run(command(&cpp, Path::new(xs_rs()), &source, &dest, false));
-    let changed =
-        value(&[(1, 7, UNDEFINED), (2, 1, 60000), (4, 5, UNDEFINED), (16, 5, UNDEFINED), (32, 5, UNDEFINED)]);
+    let changed = value(&[(1, 7, UNDEFINED), (2, 1, 60000), (4, 5, UNDEFINED), (16, 5, UNDEFINED), (32, 5, UNDEFINED)]);
     set_acl(&source.join("named.txt"), ACCESS, &changed).unwrap();
     let default = value(&[(1, 7, UNDEFINED), (2, 3, 60001), (4, 5, UNDEFINED), (16, 5, UNDEFINED), (32, 5, UNDEFINED)]);
     set_acl(&source.join("sub"), ACCESS, &default).unwrap();

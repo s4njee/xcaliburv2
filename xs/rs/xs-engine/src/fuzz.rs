@@ -213,7 +213,8 @@ pub fn configuration(input: &[u8]) {
         options.compress = true;
         options.del = true;
         let features = setup.features & !feature::FILES_FROM;
-        let _ = crate::config::read_configuration(&mut &rest[..], &mut io::sink(), &mut options, features, role, &IoControl::new());
+        let _ =
+            crate::config::read_configuration(&mut &rest[..], &mut io::sink(), &mut options, features, role, &IoControl::new());
     }
     for from0 in [false, true] {
         let _ = crate::config::receive_files(&mut &rest[..], from0, true);
@@ -548,7 +549,16 @@ pub fn record(features: u64, bits: u16) -> (i32, Vec<u8>, Vec<u8>) {
             let _run = spoken();
             let dest = root.path().join("dest");
             let mut input = BufReader::new(Tee { inner: server.try_clone().unwrap(), copy: from_sender.clone() });
-            run_receiver(&mut input, server, &opts, features, dest.as_os_str().as_bytes(), Arc::new(IoControl::new()), None, Vec::new())
+            run_receiver(
+                &mut input,
+                server,
+                &opts,
+                features,
+                dest.as_os_str().as_bytes(),
+                Arc::new(IoControl::new()),
+                None,
+                Vec::new(),
+            )
         });
         let _run = spoken();
         let source: OsString = root.path().join("source/").into();

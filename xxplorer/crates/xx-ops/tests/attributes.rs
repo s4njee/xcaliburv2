@@ -1,6 +1,8 @@
 //! Journaled recursive permission changes: resume after interruption, per-item retry and
 //! skip, torn journals, and a replaced root.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;

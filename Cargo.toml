@@ -89,7 +89,9 @@ members = [
     "xxplorer/crates/xx-thumb",
     "xxplorer/crates/xx-ui",
     "xxplorer/crates/xx-watch",
+    "xxplorer/crates/xx-winapi",
     "xxplorer/crates/xxplorer",
+    "xxplorer/crates/xxplorer-windows",
     "xxplorer/spikes",
     "apps/xxtract/crates/xt-core",
     "apps/xxtract/crates/xt-ui",
@@ -178,7 +180,9 @@ default-members = [
     "xxplorer/crates/xx-thumb",
     "xxplorer/crates/xx-ui",
     "xxplorer/crates/xx-watch",
+    "xxplorer/crates/xx-winapi",
     "xxplorer/crates/xxplorer",
+    "xxplorer/crates/xxplorer-windows",
     "apps/xxtract/crates/xt-core",
     "apps/xxtract/crates/xt-ui",
     "apps/xxtract/crates/xxtract",
@@ -391,6 +395,7 @@ xx-term = { path = "xxplorer/crates/xx-term" }
 xx-thumb = { path = "xxplorer/crates/xx-thumb" }
 xx-ui = { path = "xxplorer/crates/xx-ui" }
 xx-watch = { path = "xxplorer/crates/xx-watch" }
+xx-winapi = { path = "xxplorer/crates/xx-winapi" }
 xxhash-rust = { version = "0.8.21" }
 xz2 = { version = "0.1" }
 yaml-rust2 = { version = "0.10" }

@@ -223,6 +223,15 @@ Earlier history is in the original repositories: [xsyncv4](https://github.com/s4
 [xc](https://github.com/s4njee/xc), [xdis](https://github.com/s4njee/xdis) and
 [xv](https://github.com/s4njee/xv).
 
+## Downloads
+
+[Releases](https://github.com/s4njee/xcaliburv2/releases) have `xs` and `xxplorer` for Linux
+(x86-64 and ARM64) and macOS (one build for Apple silicon and Intel). They aren't signed yet, and
+macOS blocks apps that aren't notarized: the release notes say how to open them.
+
+To make a release, push a tag: `git tag v0.1.0 && git push origin v0.1.0`. CI builds and tests
+every file before it publishes any.
+
 ## Building
 
 One Cargo workspace builds every Rust tool. The toolchain is pinned to Rust 1.100.1 in

@@ -3,8 +3,8 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use xs_wire::feature;
 use xs_wire::io_control::IoControl;
@@ -12,7 +12,7 @@ use xs_wire::io_control::IoControl;
 use crate::context::{self, Context};
 use crate::protocol::Options;
 
-use super::{DataIn, DataLaneLimit, DataOut, DataOutputs, run_receiver, run_sender};
+use super::{run_receiver, run_sender, DataIn, DataLaneLimit, DataOut, DataOutputs};
 
 struct ObservedLane {
     socket: UnixStream,

@@ -265,7 +265,7 @@ fn copy_through_xs(root: &Path, port: u16, program: &Path) {
         "xs signs in with the key and the accepted host key"
     );
     let remote = xs::remote_of(&at).unwrap();
-    assert!(!remote.browses);
+    assert!(!remote.read_only);
     let run = |plan: &copy::Plan| copy::run(plan, program, &|| false, &mut |_| {});
 
     let pull = copy::plan(&[at.join("album")], &here).unwrap().unwrap();
@@ -290,7 +290,7 @@ fn copy_through_xs(root: &Path, port: u16, program: &Path) {
     fs::write(here.join("later.txt"), "x").unwrap();
     let push = copy::plan(&[here.join("later.txt")], &at).unwrap().unwrap();
     assert!(copy::run(&push, Path::new("/usr/bin/false"), &|| false, &mut |_| {}).is_err());
-    assert!(push.leave_to_sftp());
+    assert!(push.leave_to_engine());
     assert!(copy::plan(&[here.join("later.txt")], &at).is_none());
     mount.disconnect().unwrap();
 
