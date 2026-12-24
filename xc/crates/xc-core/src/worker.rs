@@ -220,6 +220,7 @@ pub fn serve(
         }
     }
     let (password_public_key, password_key) = if let Some(peer) = greeting.password_public_key {
+        crate::locked::no_core_dumps();
         let local = Handshake::new().map_err(refuse)?;
         let public = local.public;
         (Some(public), Some(local.agree(peer).map_err(refuse)?))

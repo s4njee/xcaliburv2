@@ -1,10 +1,11 @@
 //! Keys for archives inside age (PQ1): `--identity` to open them, `-r` and `-R` to make them.
 
 use crate::diagnostics::{Diagnostic, Result};
+use crate::keys::Keys;
 use crate::passwd;
-use age::secrecy::SecretString;
+use age::secrecy::{ExposeSecret, SecretString};
 use std::fs::File;
-use std::io::{self, BufReader, IsTerminal, Read};
+use std::io::{self, BufReader, IsTerminal};
 use std::path::{Path, PathBuf};
 use xc_core::envelope::{self, Header, Seal as Sealing};
 use xc_core::{Error, ErrorKind};
@@ -26,21 +27,32 @@ pub(crate) fn inner_name(name: &Path) -> Option<PathBuf> {
 
 #[derive(clap::Args, Default)]
 pub(crate) struct Open {
-    /// Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or
-    /// AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files.
-    #[arg(long = "identity", value_name = "FILE")]
+    /// Open an age-encrypted archive with this key: a name from xc key list, or a file of age
+    /// identities as age-keygen writes it. Repeat for more. By default xc tries its own keys.
+    #[arg(long = "identity", value_name = "NAME|FILE")]
     identities: Vec<PathBuf>,
+    /// Read age identities from an already-open descriptor.
+    #[arg(long, value_name = "FD")]
+    identity_fd: Option<i32>,
 }
 
 impl Open {
-    /// Whether `install` can find a key for an archive with `header` without failing: an
-    /// identity file was given, or it takes a passphrase that can be read or asked for.
-    pub(crate) fn has_key(&self, password: &passwd::Input, header: &Header) -> bool {
-        !self.identities.is_empty() || header.is_passphrase() && (password.given() || terminal())
+    fn given(&self) -> bool {
+        !self.identities.is_empty() || self.identity_fd.is_some()
     }
 
-    /// Make the keys that open `archive` this thread's until the scope is dropped: the identity
-    /// files, and for a passphrase-encrypted archive the passphrase from `password`'s file or
+    /// Whether `install` may find a key for an archive with `header`: one was given, xc keeps
+    /// one of its kind, or it takes a passphrase that can be read or asked for.
+    pub(crate) fn has_key(&self, password: &passwd::Input, header: &Header) -> bool {
+        if header.is_passphrase() {
+            return self.given() || password.given() || terminal();
+        }
+        let mut keys = Keys::new(None, false);
+        self.given() || keys.managed(Some(header)).is_ok() && !keys.is_empty()
+    }
+
+    /// Make the keys that open `archive` this thread's until the scope is dropped: the identities
+    /// given, or else the keys xc keeps, and for a passphrase-encrypted archive the passphrase from `password`'s file or
     /// descriptor, or from the terminal when `allow_prompt`. None when `archive` is not
     /// encrypted with age and no identity was given.
     pub(crate) fn install(
@@ -53,13 +65,39 @@ impl Open {
         // Standard input can't be looked at in advance: a password given for it may be an age
         // passphrase, and ZIP, the other use for one, can't be read from a pipe.
         let piped = archive == Path::new("-") && password.given();
-        if header.is_none() && self.identities.is_empty() && !piped {
+        let stdin = archive == Path::new("-");
+        if header.is_none() && !self.given() && !stdin {
+            return Ok(None);
+        }
+        // A password given for an archive that takes a key unlocks the key.
+        let sealed_to_key = header
+            .as_ref()
+            .is_some_and(|header| !header.is_passphrase());
+        let unlocks = if sealed_to_key {
+            crate::keys::supplied(password, false)?
+        } else {
+            None
+        };
+        let mut keys = Keys::new(unlocks, allow_prompt && terminal());
+        for name in &self.identities {
+            keys.named(name)?;
+        }
+        if let Some(fd) = self.identity_fd {
+            if fd == 0 && stdin {
+                return Err(Error::invalid_request(
+                    "the archive and identity cannot both use stdin",
+                )
+                .into());
+            }
+            keys.read(passwd::descriptor(fd)?, format!("descriptor {fd}"))?;
+        }
+        if !self.given() && (sealed_to_key || stdin) {
+            keys.managed(header.as_ref())?;
+        }
+        if !piped && header.is_none() && keys.is_empty() {
             return Ok(None);
         }
         let mut identities = Vec::new();
-        for path in &self.identities {
-            identities.extend(read_identities(path)?);
-        }
         if header.as_ref().is_some_and(Header::is_passphrase) || piped {
             let passphrase = match password.read(archive)? {
                 Some(secret) => passphrase_text(secret.expose())?,
@@ -77,17 +115,22 @@ impl Open {
                 }
             };
             identities.push(envelope::passphrase_identity(passphrase));
-        } else if header.is_some() && identities.is_empty() {
+        } else if header.is_some() && keys.is_empty() {
             let who = header.as_ref().map(Header::describe).unwrap_or_default();
             return Err(Diagnostic::with_hint(
                 Error::new(
                     ErrorKind::PasswordRequired,
                     format!("the archive is encrypted with age, to {who}"),
                 ),
-                "Give the matching key with --identity FILE.",
+                "Give the matching key with --identity NAME or FILE.",
             ));
         }
-        Ok(Some(envelope::IdentityScope::new(identities)))
+        identities.extend(keys.finish());
+        let scope = envelope::IdentityScope::new(identities);
+        if sealed_to_key {
+            envelope::check_identities(File::open(archive)?)?;
+        }
+        Ok(Some(scope))
     }
 }
 
@@ -104,22 +147,6 @@ pub(crate) fn header(archive: &Path) -> xc_core::Result<Option<Header>> {
         return Ok(None);
     }
     Header::read(file)
-}
-
-fn read_identities(path: &Path) -> xc_core::Result<Vec<envelope::Identity>> {
-    let mut file = File::open(path)
-        .map_err(|error| Error::from(error).context(format!("reading {}", show(path))))?;
-    let mut magic = [0u8; 8];
-    let n = file.read(&mut magic)?;
-    if envelope::is_age(&magic[..n]) {
-        return Err(Error::invalid_request(format!(
-            "{} is itself encrypted; decrypt it with age -d first",
-            show(path)
-        )));
-    }
-    let file = File::open(path)?;
-    envelope::parse_identities(BufReader::new(file))
-        .map_err(|error| error.context(format!("reading {}", show(path))))
 }
 
 fn passphrase_text(bytes: &[u8]) -> xc_core::Result<SecretString> {
@@ -143,17 +170,31 @@ fn show(path: &Path) -> String {
 
 #[derive(clap::Args, Default)]
 pub(crate) struct Seal {
-    /// Encrypt to RECIPIENT: age1pq1… (post-quantum) or age1… (X25519). Repeat for more;
-    /// each can open the archive alone. Used with a name ending in .age, or --encrypt age.
+    /// Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or
+    /// age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending
+    /// in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting
+    /// encrypt.recipients, then a passphrase.
     #[arg(short = 'r', long = "recipient", value_name = "RECIPIENT")]
     recipients: Vec<String>,
     /// Encrypt to every recipient in FILE, one a line, as age -R reads it.
     #[arg(short = 'R', long = "recipients-file", value_name = "FILE")]
     recipient_files: Vec<PathBuf>,
-    /// For a passphrase, scrypt's work factor: log2 of N, 10 to 30. By default age picks one
+    /// For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one
     /// that takes about a second on this machine.
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(10..=30))]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(10..=22))]
     work_factor: Option<u8>,
+    /// Write the age file as text, for mail and paste. For archives up to 16 MiB.
+    #[arg(long)]
+    armor: bool,
+    /// Do not warn that X25519 recipients are open to a future quantum computer.
+    #[arg(long)]
+    classic_ok: bool,
+}
+
+/// Who an archive is encrypted to, and how it is written.
+pub(crate) struct Sealed {
+    pub(crate) to: Sealing,
+    pub(crate) armor: bool,
 }
 
 impl Seal {
@@ -162,14 +203,36 @@ impl Seal {
         !self.recipients.is_empty()
             || !self.recipient_files.is_empty()
             || self.work_factor.is_some()
+            || self.armor
+            || self.classic_ok
     }
 
     /// Who to encrypt `archive` to: the recipients given, else a passphrase from `password`'s
-    /// file or descriptor, or asked twice on the terminal.
-    pub(crate) fn sealing(&self, password: &passwd::Input, archive: &Path) -> Result<Sealing> {
+    /// file or descriptor, else the default recipients of `sources`, else a passphrase asked
+    /// twice on the terminal.
+    pub(crate) fn sealing(
+        &self,
+        password: &passwd::Input,
+        weak_ok: bool,
+        archive: &Path,
+        sources: &[PathBuf],
+    ) -> Result<Sealed> {
+        Ok(Sealed {
+            to: self.to(password, weak_ok, archive, sources)?,
+            armor: self.armor,
+        })
+    }
+
+    fn to(
+        &self,
+        password: &passwd::Input,
+        weak_ok: bool,
+        archive: &Path,
+        sources: &[PathBuf],
+    ) -> Result<Sealing> {
         let mut recipients = Vec::new();
         for text in &self.recipients {
-            recipients.push(envelope::parse_recipient(text)?);
+            recipients.extend(crate::keys::resolve(text)?);
         }
         for path in &self.recipient_files {
             let file = File::open(path)
@@ -178,6 +241,9 @@ impl Seal {
                 envelope::parse_recipients(BufReader::new(file))
                     .map_err(|error| error.context(format!("reading {}", show(path))))?,
             );
+        }
+        if recipients.is_empty() && !password.given() && self.work_factor.is_none() {
+            recipients = crate::keys::defaults(sources)?;
         }
         if !recipients.is_empty() {
             if self.work_factor.is_some() {
@@ -188,12 +254,19 @@ impl Seal {
             }
             // A mix of both kinds is refused when the file is written; warn only for X25519 alone.
             let classical = !recipients.iter().any(|recipient| recipient.post_quantum);
+            if classical && crate::config::get().encrypt_require_pq() {
+                return Err(Error::invalid_request(
+                    "encrypt.require-pq refuses X25519 recipients, which are not safe against a \
+                     future quantum computer; ask for a post-quantum key (age1pq1…)",
+                )
+                .into());
+            }
             let sealing = Sealing::Recipients(recipients);
-            if classical {
+            if classical && !self.classic_ok {
                 crate::warnings::note(
                     crate::warnings::Kind::WeakEncryption,
                     "X25519 recipients are not safe against a future quantum computer; use \
-                     age1pq1… recipients from age-keygen -pq for new archives",
+                     age1pq1… keys, as xc key new makes, or --classic-ok to accept it",
                 );
                 crate::warnings::check()?;
             }
@@ -204,7 +277,6 @@ impl Seal {
             None if terminal() => {
                 let first = prompt_passphrase("Passphrase for the new archive: ")?;
                 let again = prompt_passphrase("The same passphrase again: ")?;
-                use age::secrecy::ExposeSecret;
                 if first.expose_secret() != again.expose_secret() {
                     return Err(Error::invalid_request("the passphrases differ").into());
                 }
@@ -217,6 +289,7 @@ impl Seal {
                 ));
             }
         };
+        crate::strength::check(passphrase.expose_secret(), weak_ok)?;
         Ok(Sealing::Passphrase(passphrase, self.work_factor))
     }
 }

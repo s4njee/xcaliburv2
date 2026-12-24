@@ -310,6 +310,9 @@ As a player, Ctrl+Alt+Shift+S shows a frame-time graph alongside BL-210's number
   - The graph shows each frame's capture-to-present time over the last 5 s, with stalls coloured
     by cause (PF-004).
   - It costs under 0.2 ms a frame to draw.
+- **Status (2026-12-23) · Built, not seen in a live session.** The panel is redrawn 10 times a second
+  and took 0.06 ms each time on an Apple silicon Mac. Where the clocks cannot be compared, the graph
+  shows arrival to screen and says so. GPU time on the Pi is not measured.
 
 **C4.4 · A dogfood log.**
 As the owner, every time I reach for another tool, or retry in xv, it is written down.
@@ -317,6 +320,9 @@ As the owner, every time I reach for another tool, or retry in xv, it is written
   - `xv note "TEXT"` appends to a local friction log with the session's stats attached.
   - A two-week run on the home machines, for both work and play, produces the next round of
     stories.
+- **Status (2026-12-23) · Command built, the two-week run is Sanjee's.** `xv note TEXT` adds a line
+  to `notes.jsonl` with the running session's report, or the latest one's from the past hour.
+  `xv note` lists them.
 
 ### C5 · The viewer as an app (after v1)
 
@@ -351,6 +357,10 @@ As a viewer, one shortcut opens a small menu: mode, display, scaling, audio devi
 only, send file, disconnect.
 - **Done when:** every item has a keyboard shortcut and a `config.toml` key. The menu adds no
   setting that has neither.
+- **Status (2026-12-23) · Built, except "send file"; not seen in a live session.** The menu also shows
+  the connection, types the clipboard and saves a replay. Sending a file waits for BL-209. Switching
+  displays (plan.md XV-803) starts the stream again on the same connection. Tests cover the choice
+  of display, the scaling and the menu, but not a switch on a server with several monitors.
 
 **C5.4 · A tray item on the server.**
 As a server owner, a tray or menu-bar item shows sharing state, who is connected and in which
@@ -518,6 +528,10 @@ As a user, `xv cp`, `xv ls HOST:~/Downloads` and `xv get HOST:PATH` work from a 
 opening a window.
 - **Done when:** they reuse the device's `files` grant. Folders use xs-rs for large trees (plan.md
   "v2 and later").
+- **Status (2026-12-23) · Built and tested on loopback, except large trees.** They reach only the
+  server's shared folder, Downloads by default, not the whole disk. A folder can hold at most 256
+  entries, Streetlight's limit; xs-rs is not used yet. Like `xv send`, they need the server to be
+  free of other viewers.
 
 **W3.3 · A shared drop folder.**
 As a user, anything I put in `~/xv/HOST/` appears in that machine's `~/xv/VIEWER/`, and the
@@ -837,6 +851,13 @@ shows it again.
   - The viewer follows it within one frame.
   - Desktop apps that hide the cursor while typing do not trigger it: only full-screen or
     play-mode sessions do.
+
+- **Status (2026-12-23) · Implemented, not yet tried with a game.** KWin's cursor metadata goes to
+  the viewer, which draws the pointer and locks its own once the app has hidden it for 100 ms (the
+  delay is Streetlight's). It unlocks on the next pass, at most 8 ms after the news arrives. The
+  shortcut and the held Escape win until the game's next change. A test on Metal checks how the
+  pointer blends. Gamescope and servers on macOS or Windows report no visibility, so play mode
+  locks from the start there. Still open: a real game on KDE, and native Wayland.
 
 **P2.3 · Every count arrives.**
 As a player with a 1000 Hz, high-DPI mouse, no motion is lost, and none is added.
@@ -1247,12 +1268,21 @@ As a player, Ctrl+Alt+Shift+R saves the last 30 seconds of the stream as an MP4.
     keyframe or intra-refresh point, and remuxes it without re-encoding.
   - It costs under 1% CPU while it is armed.
   - It is off by default and needs the server's `view` grant only.
+- **Status (2026-12-23) · Built, with Ctrl+Alt+Shift+I.** R already captures the pointer. A server
+  sends keyframes only when asked, so an armed viewer asks for one every 10 seconds and a clip holds
+  30 to 40 seconds. Arming copies no video, but its CPU use has not been measured in a live session.
 
 **P11.2 · A session report.**
 As a player after a session, `xv last` shows how it went: frame-time percentiles, worst stalls
 with their causes, codec, bitrate, path and input latency.
 - **Done when:** the report is written from `--stats-json` at the end of every session and kept for
   the last 20 sessions per host.
+- **Status (2026-12-23) · Built, input latency left out.** Every session writes a record under the
+  viewer's folder, whether or not it was started with `--stats-json`, and rewrites it every 10
+  seconds so a viewer that crashes still leaves one. `xv last [HOST]`, `--list` and `--json` read
+  them. Input latency needs a known picture on the server (`xv bench input`), so an ordinary
+  session cannot report it. Checked on macOS over loopback with placeholder frames; a windowed
+  session on a real link is still to be looked at.
 
 ---
 

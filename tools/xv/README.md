@@ -215,8 +215,8 @@ pinned Streetlight commit itself.
 ```bash
 # Arch
 sudo pacman -S --needed rust clang pkgconf ffmpeg pipewire libva opus alsa-lib
-# Debian / Ubuntu
-sudo apt install clang pkg-config libavcodec-dev libavutil-dev libva-dev libpipewire-0.3-dev \
+# Debian / Ubuntu (PipeWire 1.6 or newer: Ubuntu 26.04)
+sudo apt install clang pkg-config libavcodec-dev libavformat-dev libavutil-dev libva-dev libpipewire-0.3-dev \
   libspa-0.2-dev libopus-dev libasound2-dev
 ```
 
@@ -297,20 +297,29 @@ xv HOST                   view and control HOST: an address, host:port, saved na
   --resize-remote         request a virtual display sized to the viewer
   --view-only             send no keyboard or mouse input
   --fullscreen            start fullscreen
+  --scaling fit|fill|actual   how the picture fits the window
   --display N|all         which of the server's displays to show
   --displays match        recreate the viewer's monitors on a KDE server
+  --invited               use an invitation from `xv server invite`; asks for its PIN
   --no-audio              do not request audio
   --via ADDR|IFACE        connect only through this address or local interface
   --audio-device NAME     play sound on this output device; `list` shows them
   --stats-json FILE       write stream statistics as JSON
+  --instant-replay        keep the last 30 seconds, for Ctrl+Alt+Shift+I to save
 
 xv server                 share this desktop until Ctrl+C
   --name NAME  --port N  --view-only  --no-audio  --no-advertise  --once
 xv server pair 4821       approve the viewer showing 4821
 xv server devices         paired viewers and what each may do
-xv server allow|deny DEVICE view|control|gamepad|audio|clipboard|files|apps|wake|curtain|all
+xv server allow|deny DEVICE view|control|gamepad|audio|clipboard|files|open|apps|wake|curtain|microphone|all
+xv server invite --for 1h  a one-time PIN for a guest, who may only watch; --cancel ends it
 xv server revoke|kick|status|stop
+xv server log [DEVICE]    who connected in the last 90 days and what they did; --json
 
+xv cp FILE... HOST:PATH   copy into the host's shared folder (Downloads unless set)
+xv ls HOST:PATH           list it; --json
+xv get HOST:PATH [DIR]    copy from it
+xv open HOST URL          open a web address in the host's browser
 xv send HOST PATH...     offer files or folders for the host to approve
 xv recv HOST [DIR]       receive the host's offer (defaults to Downloads)
 xv server files status   show file offers and transfer IDs
@@ -320,6 +329,10 @@ xv server files offer PATH
 xv list [--json]          servers on this network
 xv apps HOST [--json]     app IDs and names announced by a server
 xv play HOST APP          launch an announced app by ID or name and connect
+xv shot HOST FILE.png     save a picture of the screen; --display N|all, --size WIDTHxHEIGHT
+xv record HOST FILE.mp4   record screen and sound; --for 30s, or until Ctrl+C; .mkv works too
+xv last [HOST]            how the last session went; --list shows every one on record, --json
+xv note "TEXT"            write down what went wrong, with that report; `xv note` shows the notes
 xv wake HOST              wake a saved host and wait for its pinned identity
 xv hosts [--json]         saved hosts; also show, rename, set-address, forget
 xv hosts show HOST        effective work profile and the source for each setting
@@ -334,6 +347,51 @@ xv completions zsh        shell completions (bash, zsh, fish, powershell)
 fingerprint and short fingerprint. Pairing and trusted reconnects save the
 peer's certificate. The JSON then includes its complete public key in `key`,
 with `key_format` set to `spki-der-hex`.
+
+`xv last` shows frame times, the worst stalls and their causes, the codec, bitrate and path of a
+session. The last 20 sessions with each host are kept in the viewer's own folder. A running session
+is updated every 10 seconds, so `xv note` can be used while something is wrong. Input latency needs
+a test pattern on the server to measure, so it is not in the report; use `xv bench input`.
+
+`xv shot` and `xv record` need only the `view` grant, and send no input. They open a session of their
+own, so close another viewer of the same server first. A recording is the stream as it arrived, not
+encoded again. If the stream changes size it goes on in a second file, and after a lost frame it
+skips to the next keyframe. A file that is there already is never replaced.
+
+`--mic`, or `mic = true` under `[viewer]` or a host, lets the server hear this computer's default
+microphone, for calls on the remote desktop. The server has to allow it by name, with
+`xv server allow DEVICE microphone`; `all` does not include it. It needs control, and goes off when
+control or the grant goes. On a Linux server it is a PipeWire source and the default input while it is
+on. Servers on macOS and Windows cannot take it yet. On a Mac, macOS asks once whether the terminal
+may use the microphone.
+
+Instant replay is off unless a session starts with `--instant-replay` or `instant_replay = true` is
+set under `[viewer]` or a host. Ctrl+Alt+Shift+I then saves the last 30 to 40 seconds as an MP4 in
+`replay_folder`, which is "xv" in your videos folder unless set. The clip is held in memory, about
+100 MB at 20 Mbit/s, and nothing is written until you ask. `--kms` has no instant replay.
+
+`xv server log` lists each session's device, address, length, what the device was allowed to do,
+what it did, and the files that went either way. It is kept for 90 days in the server's folder.
+
+`config.toml` can name commands to run when a session starts and ends:
+
+```toml
+[server.hooks]               # on the computer being viewed
+on_connect = "notify-send \"$XV_DEVICE connected\""
+on_control = "playerctl pause"      # the viewer first used the keyboard or mouse
+on_disconnect = "loginctl lock-session"
+
+[viewer.hooks]               # on the computer viewing; [hosts.NAME.hooks] replaces it for one host
+on_connect = "playerctl pause"
+timeout = 5                  # seconds each may take, 10 unless set
+```
+
+Each is a line for `sh` (`cmd` on Windows). Its environment has `XV_HOOK`, `XV_HOST`, `XV_DEVICE`,
+the other computer's `XV_FINGERPRINT` and `XV_ADDRESS`, and `XV_REASON` for a disconnect. The other
+computer chooses its own name, so keep `"$XV_DEVICE"` in quotes and never pass it to `eval`. Hooks
+run one at a time and never hold up the session. One that fails or runs too long is logged. A server
+counts a viewer that drops out and comes back as two sessions; a viewer counts it as one. `xv kvm`,
+`xv send` and `xv recv` run the server's hooks but not the viewer's.
 
 Work requests 60 fps and starts with a 20 ms adaptive audio buffer. Play requests the
 viewer's current display rate, falling back to 60 fps when it is unavailable. Play prefers
@@ -372,7 +430,23 @@ disable it, set `lock_on_leave` to `true` or `false` in the host's
 macOS, the server needs Accessibility permission to send the Lock Screen
 shortcut.
 
-File commands open a new desktop session without a viewer window. Close an existing
+A device with the `files` permission shares one folder with the server: its Downloads, or
+`files_folder` in the server's `[server]` configuration. Drop files on the viewer window to
+put them there, or use `xv cp`, `xv ls` and `xv get` from a script. Nobody at the server is
+asked about each file, nothing outside the folder can be named, and nothing in it is
+replaced: `xv cp` refuses a name that is taken, and a dropped file gets a number. A device
+that had `files` before this existed needs `xv server allow DEVICE files` once more. Dropping
+files does not work in a Wayland window.
+
+`xv open HOST URL` needs its own permission, `xv server allow DEVICE open`. Only `http` and
+`https` addresses open, and the server's terminal and `xv server log` show each one.
+
+`xv server invite --for 1h` prints a PIN for someone you are helping. They run
+`xv HOST --invited` and type it. The first computer to use the PIN can watch, and come back,
+until the time is up. It is never saved as a device and cannot control anything. The PIN has
+four digits, so an invitation takes no more than three attempts.
+
+File commands and `xv open` open a new desktop session without a viewer window. Close an existing
 viewer session first to free the server. Grant a paired
 viewer access with `xv server allow DEVICE files`. For an upload, run
 `xv send HOST PATH` on the viewer, then use `xv server files status` and
@@ -514,10 +588,32 @@ remote desktop's own shortcuts:
 | Ctrl+Alt+Shift+F | Toggle fullscreen |
 | Ctrl+Alt+Shift+V | Toggle view only |
 | Ctrl+Alt+Shift+M | Mute |
-| Ctrl+Alt+Shift+S | Print stream statistics |
+| Ctrl+Alt+Shift+K | Turn the microphone off or on, with `--mic` |
+| Ctrl+Alt+Shift+1 to 9, 0 | Show that display of the server, or all of them |
+| Ctrl+Alt+Shift+Z | Fit the picture to the window, fill the window with it, or show it pixel for pixel |
+| Ctrl+Alt+Shift+U | Play sound on the next output device |
+| Ctrl+Alt+Shift+S | Show the connection's numbers and a graph of the last 5 seconds of frames |
+| Ctrl+Alt+Shift+I | Save the last 30 seconds, with `--instant-replay` |
+| Ctrl+Alt+Shift+T | Type the clipboard's text on the server, for prompts that take no paste |
 | Ctrl+Alt+Shift+P | Switch the viewer's presentation and audio buffer between work and play |
 | Ctrl+Alt+Shift+G | Grab keyboard shortcuts or release the active grabs |
 | Ctrl+Alt+Shift+R | Toggle pointer capture independently |
+
+In play mode and in fullscreen, the pointer locks when a game hides its cursor and is free again when
+a menu shows it. Ctrl+Alt+Shift+R or a held Escape still decides until the game's next change. The
+server must be Linux with KDE Plasma. With any other server, and for games in gamescope, play mode
+locks the pointer from the start. In these sessions the viewer draws the server's pointer itself, so
+instant replays do not show it, and `xv shot`, `xv record` and `--kms` cannot join a session that is
+already played this way.
+
+A red square in the corner means that frames stalled or were lost in the last 3 seconds. In the graph,
+each green bar is one frame and its height is how long the frame took. A full-height bar is a stall:
+red for packets lost on the network, yellow for waiting for a keyframe, orange for decoding and purple
+for drawing.
+
+Typing the clipboard sends about 200 characters a second, up to 10,000. More than 200 characters or
+more than one line needs a second press. Any key stops it. A server older than this feature takes only
+what a US keyboard can type.
 
 Play captures the pointer while the viewer has focus and control permission. Hold Escape
 for one second to release it.
@@ -530,8 +626,14 @@ the viewer `control` and `gamepad` with `xv server allow DEVICE control gamepad`
 
 In the window or on the KMS console, hold Guide, press Start, and keep both
 buttons down for half a second to open the session menu. Use the D-pad to
-highlight Resume or Disconnect, A to select, and B to resume. The window also
-accepts the arrow keys, Enter, and Escape while the menu is open.
+move, A to select, and B to resume. The window also
+accepts the arrow keys, Enter, and Escape while the menu is open. In the window the
+menu holds the actions above with their shortcuts. On the KMS console it has Resume
+and Disconnect.
+
+These keys set how a session starts, under `[viewer]` or a host: `mode`, `display`,
+`scaling` ("fit", "fill" or "actual"), `audio_device`, `audio`, `mic`, `view_only`,
+`fullscreen` and `instant_replay`.
 
 Set the shortcut in `config.toml`. The first button is reserved for the menu.
 You can set these keys in `[viewer]`, the launch mode, or a host profile.

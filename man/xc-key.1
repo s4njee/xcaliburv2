@@ -4,7 +4,7 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xc\-key \- Manage named signing keys
+xc\-key \- Manage named keys for encryption and signing, and other people\*(Aqs public keys
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
@@ -12,7 +12,7 @@ xc\-key \- Manage named signing keys
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-Manage named signing keys
+Manage named keys for encryption and signing, and other people\*(Aqs public keys
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
@@ -54,13 +54,19 @@ Print help (see a summary with \*(Aq\-h\*(Aq)
 .SH SUBCOMMANDS
 .TP
 xc\-key\-new(1)
-Generate a named key pair
+Generate a named key pair: a post\-quantum encryption key, or a signing key
 .TP
 xc\-key\-list(1)
-List named keys and fingerprints
+List named keys, saved recipients and their fingerprints
 .TP
 xc\-key\-show(1)
-Print a named key\*(Aqs public half
+Print a named key\*(Aqs public half, for others to encrypt to or to check signatures with
+.TP
+xc\-key\-add\-recipient(1)
+Save other people\*(Aqs public keys under a name, for \-r NAME
+.TP
+xc\-key\-passphrase(1)
+Print a new passphrase of eight random words
 .TP
 xc\-key\-trust(1)
 Trust a published signing key under a local name

@@ -192,12 +192,12 @@ so verification recognizes the signer automatically.
 [Signing and key setup](docs/manifest.md#signing-a-manifest)
 
 Name an archive `backup.tar.zst.age` to encrypt the whole of it with
-[age](https://age-encryption.org/v1), names and sizes included. Give `-r`
-with a post-quantum `age1pq1…` key from `age-keygen`, or nothing for a passphrase.
-Read it with `--identity KEY` or the passphrase, or without xc through
-`age -d -i KEY backup.tar.zst.age | tar -x --zstd`. Encryption is a preview
-until it has had an outside review: see [Encryption](docs/encryption.md) for
-what it protects and what it does not.
+[age](https://age-encryption.org/v1), names and sizes included. `xc key new laptop` makes a
+post-quantum key, `-r laptop` encrypts to it, and xc then opens the archive by itself. `-r` also
+takes other people's keys, which `xc key add-recipient` saves under a name. Without a recipient, xc
+asks for a passphrase. Any archive opens without xc through
+`age -d -i KEY backup.tar.zst.age | tar -x --zstd`. Encryption is a preview until it has had an
+outside review: see [Encryption](docs/encryption.md) for what it protects.
 
 Add `--hash blake3 --outboard` to record range proofs for members larger than
 64 MiB. Use `xc cat backup.tar.zst project/video.mp4 --range 0-4095 --verify`

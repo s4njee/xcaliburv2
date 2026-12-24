@@ -8,7 +8,7 @@ xc\-info \- Show an archive\*(Aqs format, entry counts, sizes, and metadata
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc info\fR [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-no\-pager\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-password\-file\fR] [\fB\-\-strict\fR] [\fB\-\-password\-fd\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-identity\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+\fBxc info\fR [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-no\-pager\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-password\-file\fR] [\fB\-\-strict\fR] [\fB\-\-password\-fd\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -56,8 +56,11 @@ always
 never
 .RE
 .TP
-\fB\-\-identity\fR \fI<FILE>\fR
-Open an age\-encrypted archive with the identities in FILE: AGE\-SECRET\-KEY\-PQ\-1\[u2026] or AGE\-SECRET\-KEY\-1\[u2026] lines, as age\-keygen writes them. Repeat for more files
+\fB\-\-identity\fR \fI<NAME|FILE>\fR
+Open an age\-encrypted archive with this key: a name from xc key list, or a file of age identities as age\-keygen writes it. Repeat for more. By default xc tries its own keys
+.TP
+\fB\-\-identity\-fd\fR \fI<FD>\fR
+Read age identities from an already\-open descriptor
 .TP
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply

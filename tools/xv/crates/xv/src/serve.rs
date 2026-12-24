@@ -55,6 +55,8 @@ struct Shared {
     hardware_video: Vec<String>,
     /// Each prompt's owner → when it was first seen, and how it was answered.
     seen: Mutex<HashMap<u64, (Instant, Option<Answer>)>>,
+    invites: Mutex<crate::invites::Invites>,
+    open_grants: crate::desk::OpenGrants,
 }
 
 impl Shared {
@@ -104,9 +106,11 @@ impl Shared {
         match request {
             Request::Status => Reply::Status(self.status()),
             Request::Pair { pin, guest } => match self.pending() {
-                Some(p) => self
-                    .answer(p.owner, Some(pin.trim()), guest, false)
-                    .map_or_else(error, |m| ok(format!("\"{}\": {m}", p.client_name))),
+                Some(p) => {
+                    self.invites.lock().unwrap().forget(&p.fingerprint);
+                    self.answer(p.owner, Some(pin.trim()), guest, false)
+                        .map_or_else(error, |m| ok(format!("\"{}\": {m}", p.client_name)))
+                }
                 None => error("no pairing request is waiting".into()),
             },
             Request::Refuse => match self.pending() {
@@ -115,6 +119,23 @@ impl Shared {
                     .map_or_else(error, |_| ok(format!("refused \"{}\"", p.client_name))),
                 None => error("no pairing request is waiting".into()),
             },
+            Request::Invite { seconds } => {
+                let length = Duration::from_secs(seconds.clamp(1, 24 * 3600));
+                let pin = self.invites.lock().unwrap().create(length);
+                let until = chrono::Local::now() + length;
+                ok(format!(
+                    "PIN {pin}, until {}. One guest may watch until then: on their computer, \
+                     `xv HOST --invited`. `xv server invite --cancel` ends it sooner.",
+                    until.format("%H:%M")
+                ))
+            }
+            Request::CancelInvite => {
+                if self.invites.lock().unwrap().cancel() {
+                    ok("the invitation is withdrawn, and its guest's session ends".into())
+                } else {
+                    ok("there was no open invitation; any guest from an earlier one leaves".into())
+                }
+            }
             Request::Devices => Reply::Devices {
                 devices: self.devices(),
             },
@@ -126,7 +147,12 @@ impl Shared {
                 .grant(&device, &permissions, allow)
                 .unwrap_or_else(error),
             Request::Revoke { device } => match self.find_device(&device) {
-                Ok(d) => match self.service.set_device_policy(&d.fingerprint, None) {
+                Ok(d) => match self
+                    .open_grants
+                    .set(&d.fingerprint, false)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|()| self.service.set_device_policy(&d.fingerprint, None))
+                {
                     Ok(()) => ok(format!(
                         "revoked \"{}\" ({}); it must pair again",
                         d.name, d.id
@@ -272,13 +298,22 @@ impl Shared {
             .into_iter()
             .map(|d| Device {
                 id: d.fingerprint.chars().take(8).collect(),
-                permissions: device_permissions(&d),
+                permissions: self.permissions(&d),
                 name: d.name,
                 key: crate::hosts::certificate_public_key(&d.certificate_der, &d.fingerprint),
                 fingerprint: d.fingerprint,
                 paired_at: d.paired_at,
             })
             .collect()
+    }
+
+    /// What a device may do, with what xv itself keeps track of.
+    fn permissions(&self, client: &PairedClient) -> Vec<String> {
+        let mut permissions = device_permissions(client);
+        if self.open_grants.has(&client.fingerprint) {
+            permissions.push("open".into());
+        }
+        permissions
     }
 
     /// A device by display fingerprint, hex prefix (4+ digits) or name.
@@ -338,7 +373,27 @@ impl Shared {
         let mut wake = current.wake;
         let mut curtain = current.curtain;
         let mut asks_for_gamepad = false;
+        let mut open = None;
+        let mut microphone = current.microphone;
         for name in names {
+            if ["microphone", "mic"]
+                .iter()
+                .any(|own| name.eq_ignore_ascii_case(own))
+            {
+                if allow && !self.guard.supports_microphone() {
+                    return Err("this server backend cannot take a viewer's microphone".into());
+                }
+                microphone = allow;
+                next.view |= allow;
+                continue;
+            }
+            if name.eq_ignore_ascii_case("open") {
+                open = Some(allow);
+                // Links arrive over the chat, as requests for files do.
+                next.view |= allow;
+                next.chat |= allow;
+                continue;
+            }
             if name.eq_ignore_ascii_case("curtain") {
                 if allow && !self.guard.supports_curtain() {
                     return Err("this server backend does not support curtain mode".into());
@@ -371,6 +426,9 @@ impl Shared {
                 gamepad = allow && self.guard.accepts_gamepads();
             }
             if name.eq_ignore_ascii_case("all") {
+                open = Some(allow);
+                // Allowed only by name: it becomes the microphone of this computer's calls.
+                microphone &= allow;
                 apps = allow && self.guard.supports_apps();
                 wake = allow && self.guard.supports_wake_relay();
             }
@@ -381,8 +439,19 @@ impl Shared {
         if allow && asks_for_gamepad && !next.control {
             return Err("grant control before gamepad".into());
         }
+        if !next.view {
+            open = Some(false);
+        }
+        if let Some(open) = open {
+            self.open_grants
+                .set(&d.fingerprint, open)
+                .map_err(|e| format!("cannot save who may open links: {e}"))?;
+        }
         self.service
             .set_device_extended_grants(&d.fingerprint, next, gamepad, apps, wake, curtain)
+            .map_err(|e| format!("{e:#}"))?;
+        self.service
+            .set_device_microphone(&d.fingerprint, microphone)
             .map_err(|e| format!("{e:#}"))?;
         let now = self
             .service
@@ -391,7 +460,7 @@ impl Shared {
             .into_iter()
             .find(|p| p.fingerprint == d.fingerprint)
             .ok_or_else(|| "paired device disappeared".to_string())?;
-        let granted = device_permissions(&now);
+        let granted = self.permissions(&now);
         let mut message = format!(
             "\"{}\" ({}) may now: {}",
             d.name,
@@ -407,7 +476,9 @@ impl Shared {
                 if n.eq_ignore_ascii_case("apps") {
                     return !now.apps;
                 }
-                !n.eq_ignore_ascii_case("gamepad")
+                !["gamepad", "open", "microphone", "mic"]
+                    .iter()
+                    .any(|own| n.eq_ignore_ascii_case(own))
                     && !crate::perms::apply(now.permissions, n, true)
                         .is_ok_and(|p| p == now.permissions)
             })
@@ -423,7 +494,7 @@ impl Shared {
     }
 }
 
-fn device_permissions(client: &PairedClient) -> Vec<String> {
+pub(crate) fn device_permissions(client: &PairedClient) -> Vec<String> {
     let mut permissions = crate::perms::names(client.permissions);
     if client.gamepad {
         permissions.push("gamepad".into());
@@ -436,6 +507,9 @@ fn device_permissions(client: &PairedClient) -> Vec<String> {
     }
     if client.curtain {
         permissions.push("curtain".into());
+    }
+    if client.microphone {
+        permissions.push("microphone".into());
     }
     permissions
 }
@@ -609,6 +683,7 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
         }
     })?);
     guard.bind_service(&service);
+    let peers = forwarded.clone();
     let remote = defaults
         .remote
         .as_ref()
@@ -637,6 +712,8 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
             .map(|profile| format!("{} {}-bit", profile.name(), profile.bit_depth()))
             .collect(),
         seen: Mutex::new(HashMap::new()),
+        invites: Mutex::default(),
+        open_grants: crate::desk::OpenGrants::load(&data_dir),
     });
     let control_path = listener.path().to_path_buf();
     {
@@ -673,6 +750,11 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
         }
     ));
     backend.attach(&service);
+    let files_folder = crate::desk::folder(defaults.files_folder.as_deref());
+    out(format!(
+        "  files        {} (for devices with the files permission)",
+        files_folder.display()
+    ));
     out(format!("  capture      {}", backend.capture));
     out(format!("  encoder      {}", backend.encoder));
     if let Err(why) = &backend.input {
@@ -740,7 +822,32 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
     let lines = stdin_lines();
     let mut stdin_open = true;
     let mut watch = Watch::default();
+    let mut log = crate::audit::Log::new(&data_dir);
+    let mut desk = crate::desk::Desk::new(files_folder, backend.fake.is_some());
+    let hooks = crate::hooks::Runner::new(defaults.hooks.as_ref());
+    let run_hooks = |changes: Vec<crate::audit::Change>| {
+        use crate::audit::Change;
+        use crate::hooks::{About, Event};
+        for change in changes {
+            let (event, entry) = match change {
+                Change::Connected(entry) => (Event::Connect, entry),
+                Change::Control(entry) => (Event::Control, entry),
+                Change::Left(entry) => (Event::Disconnect, entry),
+            };
+            hooks.run(
+                event,
+                About {
+                    host: name.clone(),
+                    device: entry.device,
+                    fingerprint: entry.fingerprint,
+                    address: entry.address,
+                    reason: entry.ended.unwrap_or_default(),
+                },
+            );
+        }
+    };
     let mut had_session = false;
+    let mut guest_over = false;
     let mut decided: Option<String> = None;
     // Accessibility can be allowed while the server runs (BL-106).
     #[cfg(target_os = "macos")]
@@ -796,6 +903,14 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
                     (Some(_), _) => {
                         let _ = shared.answer(p.owner, None, false, false);
                     }
+                    _ if p.client_name.ends_with(crate::invites::MARK) => {
+                        let pin = shared
+                            .invites
+                            .lock()
+                            .unwrap()
+                            .answer(&p.client_name, &p.fingerprint);
+                        let _ = shared.answer(p.owner, pin.as_deref(), true, false);
+                    }
                     _ if first_seen.elapsed()
                         >= args.pair_timeout.map_or(PAIR_TIMEOUT, Duration::from_secs) =>
                     {
@@ -805,7 +920,41 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
                 }
             }
         }
+        {
+            let mut invites = shared.invites.lock().unwrap();
+            if let Some(news) = invites.look(status.client_fingerprint.as_deref()) {
+                out(news);
+            }
+            let paired = |fp: &str| status.devices.iter().any(|d| d.fingerprint == fp);
+            if status
+                .client_fingerprint
+                .as_deref()
+                .is_some_and(|fp| invites.over(fp) && !paired(fp))
+            {
+                if !guest_over {
+                    guest_over = true;
+                    out("the guest's time is up".into());
+                }
+                service.disconnect_viewer();
+            } else if status
+                .watchers
+                .iter()
+                .any(|name| invites.over_by_name(name))
+            {
+                // Streetlight can end a watcher only together with everyone else.
+                out("the guest's time is up; every viewer has to connect again".into());
+                service.set_sharing(false);
+                service.set_sharing(true);
+            } else {
+                guest_over = false;
+            }
+        }
+        let opened = desk.tick(&service, &shared.open_grants, &out);
         watch.update(&shared, &out);
+        run_hooks(log.tick(&service, &guard, |peer| peers.describe(peer)));
+        if !opened.is_empty() {
+            log.opened(opened);
+        }
         had_session |= watch.client.is_some();
         if args.once && had_session && watch.client.is_none() && !guard.lock_pending() {
             out("the viewer left; stopping (--once)".into());
@@ -819,6 +968,9 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
                         Some(rest) => (true, rest.trim()),
                         None => (false, text),
                     };
+                    if !pin.is_empty() {
+                        shared.invites.lock().unwrap().forget(&p.fingerprint);
+                    }
                     let reply = if pin.is_empty() && !guest {
                         shared.answer(p.owner, None, false, false)
                     } else if pin.is_empty() {
@@ -845,11 +997,13 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
     let stopping = Instant::now();
     service.halt();
     guard.lock_due();
+    run_hooks(log.stop(&guard));
     drop(frames);
     drop(shared);
     drop(service);
     // The listener thread lives until exit; take its socket away now so `status` says "not running".
     let _ = std::fs::remove_file(&control_path);
+    drop(hooks);
     tracing::debug!(ms = stopping.elapsed().as_millis() as u64, "stopped");
     out("stopped".into());
     Ok(())
@@ -864,6 +1018,7 @@ fn service_config_advertised(args: &ServerArgs) -> bool {
 struct Watch {
     prompt: Option<PairPrompt>,
     client: Option<String>,
+    microphone: Option<String>,
     format: Option<StreamFormat>,
     devices: Option<Vec<String>>,
     /// A PIN was typed for this (fingerprint, name): it paired unless the device fails to appear.
@@ -943,6 +1098,14 @@ impl Watch {
             }
         }
         self.devices = Some(devices);
+        if status.microphone != self.microphone {
+            match (&self.microphone, &status.microphone) {
+                (_, Some(name)) => out(format!("\"{name}\" turned its microphone on here")),
+                (Some(name), None) => out(format!("\"{name}\"'s microphone is off")),
+                _ => {}
+            }
+            self.microphone = status.microphone.clone();
+        }
         if status.client != self.client || status.format != self.format {
             match (&self.client, &status.client, &status.format) {
                 (_, Some(client), Some(f)) => out(format!(
@@ -986,7 +1149,7 @@ fn spawn_fake_frames(
                 let keyframe = controls.keyframe || n.is_multiple_of(fps);
                 service.video(
                     epoch,
-                    FakePlatform::frame(n),
+                    FakePlatform::frame(),
                     keyframe,
                     streetlight_proto::now_us() as u32,
                 );

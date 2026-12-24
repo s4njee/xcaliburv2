@@ -37,6 +37,7 @@ mod shards;
 mod signing;
 mod stdout;
 mod streams;
+mod strength;
 mod tar_habit;
 mod theme;
 mod trust;
@@ -258,7 +259,7 @@ enum Action {
         #[command(flatten)]
         progress: ProgressOptions,
     },
-    /// Manage named signing keys.
+    /// Manage named keys for encryption and signing, and other people's public keys.
     #[command(after_help = help::SEE_ALSO, after_long_help = help::KEY_EXAMPLES)]
     Key {
         #[command(subcommand)]
