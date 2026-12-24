@@ -222,9 +222,11 @@ fn a_write_failure_is_named_by_the_receiving_side() {
     // Writes past 4 MiB fail with EFBIG on the receiving end: the server through its
     // --rsync-path on a push, this client on a pull.
     const LIMIT: &str = "ulimit -f 4096; trap '' XFSZ; exec \"$@\"";
-    for push in [true, false] {
-        let lab = Lab::new(if push { "write-push" } else { "write-pull" });
-        fs::write(lab.path("src/big"), noise(8 << 20)).unwrap();
+    // The second size fails in its last write, mostly after the sender has sent everything.
+    let sizes = [8 << 20, (4 << 20) + 50_000, (4 << 20) + 50_000, (4 << 20) + 50_000];
+    for (push, size) in [true, false].into_iter().flat_map(|push| sizes.map(|size| (push, size))) {
+        let lab = Lab::new(&format!("write-{}", if push { "push" } else { "pull" }));
+        fs::write(lab.path("src/big"), noise(size)).unwrap();
         let child = if push {
             let limited = lab.path("limited");
             fs::write(&limited, format!("#!/bin/sh\n{}\n", LIMIT.replace("\"$@\"", &format!("'{}' \"$@\"", xs_rs().display()))))
