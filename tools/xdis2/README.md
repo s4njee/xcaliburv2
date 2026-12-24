@@ -25,7 +25,7 @@ Give it a season or a film. It splits every file between your machines and gives
 
 <img src="assets/monitor.svg" alt="The xdis2 monitor: one queue with its progress, three open episodes, a log, and a panel for each of two machines with the load of every core, temperatures, memory, network and disk" width="100%">
 
-<sub>The monitor during a real encode, replayed from its event stream. The names of the show and the machines are changed.</sub>
+<sub>The monitor, drawn by the program from an invented fleet. <code>workstation2</code> has stepped back, because somebody uses it.</sub>
 
 </div>
 
@@ -74,15 +74,16 @@ flowchart LR
 
 1. **Plan.** It reads the source and decides the frame rate, the tracks and whether to deinterlace. A file that it
    cannot handle correctly is refused now.
-2. **Copy** the source to a fast disk on each machine, and check the copy.
-3. **Index** it once, so that every machine can open any exact frame.
+2. **Index** it once on the coordinator, so that every frame can be found exactly.
+3. **Send** each machine only the parts of the source that it encodes, and check their frames there. Some files still go
+   as a whole, such as interlaced ones.
 4. **Encode** the pieces, several at a time on each machine. Filters see the frames on both sides of a cut, and
    every piece aims for the same quality, so the joins do not show.
 5. **Check** the format, the frame rate and the exact number of frames of every piece.
 6. **Join** them with the audio, subtitles and chapters, check the result, and put it in your output folder. An existing
    file is replaced only when you ask for it (`--replace`), and your sources are never changed.
 
-While one episode encodes, the next ones are already being copied, and take over any free slot.
+While one episode encodes, the next ones are already being prepared, and take over any free slot.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains why it is built this way, and what that costs.
 
@@ -233,10 +234,12 @@ audio = { tracks = [0] }
 - **Variable frame rates.** Such files are refused.
 - **Dolby Vision and HDR10+.** HDR10 and HLG are kept, with their mastering data. A Dolby Vision file is encoded as its
   HDR10 (or HLG) base layer, and its dynamic metadata is dropped; `xdis2 plan` says so. Profile 5 is refused.
-- **Resizing, denoising and burned-in subtitles.**
+- **Burned-in subtitles.**
+- **Making a picture larger.** `height` only makes it smaller.
 - **Any codec but AV1, or any encoder on a graphics card.**
 - **Workers on macOS or Windows itself.** Linux under WSL2 works. All machines need the same type of CPU.
-- **A target file size.** Quality is constant, and the size follows from it.
+- **An exact file size.** Quality is constant, and the size follows from it. With `--vmaf`, `--max-size` sets a limit, by
+  samples taken before the encode.
 
 ## When things go wrong
 
@@ -279,7 +282,7 @@ source, with small stand-ins for ssh and FFmpeg. Run the checks from this folder
 ```text
 xdis2/
 ├── crates/       the nine crates below
-├── docs/         the event stream and monitor, and moving from the Python runner
+├── docs/         the event stream, the monitor and notifications
 ├── scripts/      checks, a rehearsal on real machines, the subtitle reader's installer
 ├── assets/       the monitor picture and the subtitle fonts
 └── plan.md       the design, the stories and what is left
@@ -302,8 +305,7 @@ xdis2/
 - [QUICKSTART.md](QUICKSTART.md): setting it up and encoding a season, with HandBrake's terms translated.
 - [ARCHITECTURE.md](ARCHITECTURE.md): how and why it works, and the alternatives.
 - [docs/events.md](docs/events.md): the monitor, notifications and the event stream.
-- [docs/migrate-python-runner.md](docs/migrate-python-runner.md): moving a half-finished season from the old runner.
-- [backlog.md](backlog.md): open work, first of all changing the fleet while it runs.
+- [backlog.md](backlog.md): open work on the program.
 - [backlog-docs.md](backlog-docs.md): what these pages still lack.
 - [plan.md](plan.md): the design, its decisions and the finished stories.
 

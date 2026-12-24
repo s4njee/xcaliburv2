@@ -43,9 +43,9 @@ For each file, xdis2 does this:
 
 1. **Plans.** It reads the source and decides the frame rate, the audio and subtitle tracks, and
    whether to deinterlace. Files it cannot handle correctly are refused now, not hours later.
-2. **Copies** the source to each worker's local disk. You do not need a network share.
-3. **Indexes** the source. The index lets a worker jump to any exact frame. One machine builds it and
-   the others get a copy, so each episode is indexed only once.
+2. **Indexes** the source on the coordinator. The index finds any exact frame.
+3. **Sends** each worker only the part of the source that belongs to its next piece, over ssh. You do not
+   need a network share. Interlaced files, and a few others that cannot be cut safely, go as a whole.
 4. **Encodes** pieces of 100 seconds each. When a machine finishes a piece, it gets the next one, so
    a fast machine simply does more of them. A 45-minute episode is 27 pieces.
 5. **Checks** the format, frame rate and exact frame count of every piece.
@@ -57,7 +57,7 @@ piece aims for the same quality and there is no bitrate to share out. Pieces are
 frames, and filters can see the frames on both sides of a cut.
 
 **The CPUs stay busy.** Each machine runs several pieces at the same time. While one episode
-encodes, the next ones are already being copied and indexed. When the current episode has no pieces
+encodes, the next ones are already being indexed. When the current episode has no pieces
 left to give out, free machines start on the next episode.
 
 **Interruptions cost little.** Finished pieces are kept. If a worker disappears, only the pieces it
@@ -76,8 +76,8 @@ was encoding are done again.
 | Audio and subtitle tabs | `audio` and `subtitles` in a profile or recipe |
 | Simultaneous encodes | **Slots**: how many pieces one machine encodes at once |
 
-Some things HandBrake does are missing: **resizing, denoising, burned-in subtitles, Dolby
-Vision, and any codec other than AV1**. Files with a variable frame rate are refused. HDR10 and HLG
+Some things HandBrake does are missing: **burned-in subtitles, Dolby Vision, an exact file size, and any
+codec other than AV1**. The README has [the whole list](README.md#what-it-cannot-do). Files with a variable frame rate are refused. HDR10 and HLG
 are kept as they are; a Dolby Vision file becomes its HDR10 base layer, and `xdis2 plan` says what
 is dropped.
 
@@ -90,7 +90,8 @@ You need:
   asking for a password.
 - VapourSynth (`vspipe`) on every machine. Tesseract on the coordinator, if you want picture
   subtitles turned into text. `xdis2 plan` says which languages have no model yet, and how to get it.
-- Free disk space on every machine for about four full source files. Use an SSD.
+- Free disk space on an SSD of every machine. For whole sources (interlaced files, or `staging = "whole"`), allow about
+  four source files. Otherwise a worker holds only the pieces that it encodes and the next ones.
 
 ### 1. Build the programs
 

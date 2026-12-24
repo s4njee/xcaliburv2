@@ -65,13 +65,24 @@ The obvious way to cut a video is to copy its compressed stream into several fil
 at a keyframe, so the pieces have uneven lengths, and the frames next to a cut can be lost or repeated. With
 interlaced or badly muxed sources this goes wrong without an error.
 
-xdis2 does not cut the source. Every machine opens the **whole** file and encodes frames 2,400 to 4,799 of it, say.
+A chunk is therefore always a range of frames of the **whole** file: frames 2,400 to 4,799, say.
 [BestSource](https://github.com/vapoursynth/bestsource) makes that exact. It decodes the whole file once, writes
 an index, and afterwards returns frame number *n* and no other.
 
-**What it costs.** Every machine needs the whole source, not only its part, and somebody has to read the
-whole file once before the first chunk can start. xdis2 limits the damage: one machine builds the index, and the
-others get a copy of it, which is a megabyte or less.
+**Sending only a part.** A worker does not need tens of gigabytes to encode a few of these ranges. For each chunk the
+coordinator copies a *piece* out of the source, from a keyframe before the chunk to one after it. The piece is only
+transport, and it does not decide what is encoded. With it go the hashes of the chunk's first two and last two frames,
+taken from the whole file. The worker looks for the first two in the piece, checks the last two at the right distance,
+and only then encodes. A lost or repeated frame moves the last ones, and the piece is refused. The job then uses whole
+sources, and no attempt is lost.
+
+We compared 24 pieces of two episodes, frame by frame, with the whole files, and all were exact. A piece was at most 8 %
+larger than its chunk. Chunks with QTGMC, with a filter script of your own or from files with misread timestamps are
+encoded from the whole source, because that check would not be enough or has not been done.
+
+**What it costs.** Somebody has to read the whole file once before the first chunk can start, and the coordinator cuts
+every piece. Where workers need whole sources, one machine builds the index, and the others get a copy of it, which is
+a megabyte or less.
 
 ### What the filters see
 
@@ -92,7 +103,8 @@ xdis2 encodes at constant quality (CRF) only. Every chunk aims for the same qual
 to share. A keyframe is due every 10 seconds anyway, and a 100-second chunk ends where one would be, so by default a
 cut does not add a keyframe.
 
-**What we give up.** There is no target file size and no two-pass encoding. If you set encoder options of your own,
+**What we give up.** There is no exact file size and no two-pass encoding. `--vmaf` and `--max-size` find a CRF from
+samples before the encode starts, and all chunks then use it. If you set encoder options of your own,
 the encoder also picks its keyframes, and each chunk then starts with one that it might not have needed.
 
 ### The alternatives
@@ -100,7 +112,7 @@ the encoder also picks its keyframes, and each chunk then starts with one that i
 | Method | Strengths | Why not here |
 |---|---|---|
 | **Frame ranges of the whole source** | Exact to the frame; filters see across a cut; every chunk has a known length | *Used* |
-| Copying the stream into pieces | Fast; each machine gets only its part | Cuts only at keyframes, and can lose or repeat frames there |
+| Copying the stream into pieces, and encoding those | Simple; nothing to index | Cuts only at keyframes, and can lose or repeat frames there. xdis2 uses pieces for transport, and checks them |
 | Cutting at scene changes | A keyframe belongs at a scene change, so a cut there costs nothing | Needs another pass over the video first; chunks of very different lengths are harder to share out |
 | One file per machine | Nothing to cut or join | The last episode of a season runs on one machine while the others wait. Available as `schedule = "files"` |
 
@@ -254,8 +266,9 @@ xq is not running, the coordinator has to notice and say so.
 
 ## Moving bytes
 
-A source can be tens of gigabytes, and every machine needs all of it. xdis2 copies it to a fast disk on each
-machine before the episode's turn comes, and keeps it until that disk gets full.
+A source can be tens of gigabytes. By default a worker gets a [piece](#where-the-cut-is) of it for each chunk, one chunk
+ahead for each slot, and deletes it when the chunk is done. Where whole sources are needed, xdis2 copies them to a fast
+disk on each machine before the episode's turn comes, and keeps them until that disk gets full.
 
 The copies are made by the engine of [xs](../../xs/README.md), which is built into the program. Sources and
 results travel in batches and not one by one, because many small transfers would each pay for a new start. Every
@@ -265,15 +278,16 @@ Copies run outside the coordinator's loop. A slow disk or a slow network delays 
 
 | Method | Strengths | Why not here |
 |---|---|---|
-| **Copy to each machine's disk** | Needs only ssh; reads are local; the network can fail during an encode | *Used* |
+| **Copy each chunk's piece to the machine's disk** | Least to copy; needs only ssh; reads are local; the network can fail during an encode | *Used* |
+| **Copy whole sources** | The same, and always possible | *Used* where a piece is not, or with `staging = "whole"` |
 | A network share (NFS, SMB) | No copies; no space needed on the workers | Every chunk decodes over the network, and if the share stops, so do all encodes |
 | Sending decoded frames | The worker needs neither source nor filters | A 1080p frame is about 3 MB, so one busy machine fills a gigabit network |
-| Sending only a chunk's part | Less to copy | Needs the stream cut at a keyframe, which is the problem we avoided above |
 
 If you already have a share, set `library` for a machine, and it reads sources there without copying.
 
-**What it costs.** Disk space on every machine, about four sources' worth. Old copies are deleted, oldest first,
-when free space falls below a limit that you can set.
+**What it costs.** With pieces, the coordinator's disk and network do most of the work. With whole sources, every machine
+needs disk space for about four of them. Old copies are deleted, oldest first, when free space falls below a limit that
+you can set.
 
 ## The ledger
 

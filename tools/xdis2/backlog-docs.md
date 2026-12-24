@@ -94,14 +94,14 @@ tools/xdis2/
 
 **P0 · S.** These pages already tell visitors something untrue.
 
-**DOC1.1 Limits that no longer exist.** P0 · S
+**DOC1.1 Limits that no longer exist.** P0 · S · **done** 2026-12-24
 - README's "What it cannot do" and QUICKSTART's comparison both say that resizing and denoising are missing. Both exist:
   `video.height` and `video.denoise`.
 - README says that there is no target file size. `--max-size` limits each file, together with `--vmaf`; an exact size
   is still not possible.
 - AC: each line of both lists is checked against the code. The list stands in one page, and the other links to it.
 
-**DOC1.2 Pieces, not whole sources.** P0 · S
+**DOC1.2 Pieces, not whole sources.** P0 · S · **done** 2026-12-24
 - Machines without `library` get only the part of a source that they encode, since G27. README's step 2, QUICKSTART's
   steps and its "about four full source files" of disk space, and ARCHITECTURE's "Every machine needs the whole source"
   and "Moving bytes" describe the old way.
@@ -109,13 +109,13 @@ tools/xdis2/
 - AC: all three say what is sent by default, when whole sources still go (QTGMC, `staging = "whole"`, files that cannot
   be cut), and how much disk space each way needs. How a cut stays exact is explained.
 
-**DOC1.3 Help texts that leave things out.** P0 · S
+**DOC1.3 Help texts that leave things out.** P0 · S · **done** 2026-12-24
 - `xdis2 fleet set --help` does not list `cpu=50%`, which works. `xdis2 queue set --help` names no key at all; it takes
   `priority`, `weight`, `open`, `prepare_ahead` and `hosts`.
 - AC: both list every key that the program accepts, and a test compares them. The man pages are generated again
   (`scripts/gen-docs.sh`).
 
-**DOC1.4 Old pointers and private names.** P0 · S
+**DOC1.4 Old pointers and private names.** P0 · S · **done** 2026-12-24
 - README calls backlog.md "first of all changing the fleet while it runs", which is built.
 - docs/events.md and docs/migrate-python-runner.md use the names of the owner's machines and of a real title.
 - AC: the pointers are right, and the examples follow rule 4.
@@ -300,16 +300,16 @@ tools/xdis2/
 - AC: the rules that a change must keep (never half a file, never an old result, finished chunks stay valid), and how
   backlogs, plan.md and these pages divide the work.
 
-**DOC7.4 The old runner's page.** P3 · S
-- AC: docs/migrate-python-runner.md leaves the map and goes to `docs/legacy`, or is deleted if the owner no longer
-  needs it.
+**DOC7.4 The old runner's page.** P3 · S · **done** 2026-12-24
+- The owner keeps it, marked as old. It says so at its top, and no map or README links to it.
 
 ## DOC8: Pictures
 
 **P2 · M.** Each one shows something that the text cannot, and has a description for people who don't see it.
 
 **DOC8.1 Pictures from the program.** P2 · M
-- Only `assets/monitor.svg` exists.
+- Done: `assets/monitor.svg` is drawn by a test from an invented recording, and the test fails when the screen has changed
+  (`XCAL_BLESS=1 cargo test -p xdis-monitor picture` draws it again). The others are open.
 - AC: the monitor wide and narrow, a machine's settings in it, `plan`, `doctor`, `fleet` and the page of `report --html`.
 - AC: a script makes them again from recorded or invented data, so that a changed screen needs one command. No real names.
 
@@ -324,10 +324,11 @@ tools/xdis2/
 
 **P1 · M.** DOC1 exists because nothing noticed that the program had moved on.
 
-**DOC9.1 Links.** P1 · S
-- AC: a test finds broken relative links and anchors in all pages of `tools/xdis2`. On 2026-12-24 there are none.
+**DOC9.1 Links.** P1 · S · **done** 2026-12-24
+- AC: a test finds broken relative links and anchors in all pages of `tools/xdis2`.
+- Done: `crates/xdis-cli/src/pages.rs`, as DOC9.2.
 
-**DOC9.2 Examples.** P1 · M
+**DOC9.2 Examples.** P1 · M · **done** 2026-12-24
 - AC: the program's own parser reads every `toml` block, and checks every `xdis2 …` command line in the pages. Nothing is
   run. A block that is only a part says so in a hidden comment.
 
@@ -364,10 +365,9 @@ numbers of DOC4.4 for the runtime and a film; DOC8.3 for two machines.
 
 ## Decisions for the owner
 
-1. **The name.** G18.4 renames `xdis2` to `xdis`. Writing these pages first means changing the name in all of them
-   later; a search and replace can do most of it. *Proposal:* do not wait.
-2. **The runtime.** Until G18.1 is done, nobody else can follow the installation. *Proposal:* write the pages now, with
-   the limit at the top of README and install.md.
-3. **A film for examples.** Something free to show, such as a Blender open film, for DOC4.4 and the pictures. *Proposal:*
-   yes. The download needs the owner's OK.
-4. **The old runner's page.** Keep it as legacy, or delete it (DOC7.4)?
+All were decided on 2026-12-24, as proposed.
+
+1. **The name.** The pages are written before G18.4 renames `xdis2` to `xdis`.
+2. **The runtime.** The pages are written before G18.1, with the limit at the top of README and install.md.
+3. **A film for examples.** A free Blender film may be downloaded for DOC4.4 and the pictures.
+4. **The old runner's page.** It stays, marked as old.

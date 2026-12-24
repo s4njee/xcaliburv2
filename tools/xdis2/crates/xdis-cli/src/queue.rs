@@ -314,6 +314,15 @@ enum QueueAction {
         options: PolicyArgs,
     },
     /// Update a queue's policy with one or more KEY=VALUE settings.
+    ///
+    /// KEY is one of:
+    ///   priority=N        the higher one always goes first
+    ///   weight=N          the share among queues of the same priority
+    ///   open=N            how many of its files are in progress at once
+    ///   prepare_ahead=N   how many more are prepared before their turn
+    ///   hosts=A,B         the machines it may use, or all
+    ///   profile=NAME      the settings for files added later; empty for none
+    #[command(verbatim_doc_comment)]
     Set {
         name: String,
         #[arg(required = true, value_name = "KEY=VALUE")]
@@ -348,6 +357,16 @@ struct PolicyArgs {
     #[arg(long)]
     profile: Option<String>,
 }
+
+/// What `queue set` takes.
+pub(crate) const POLICY_KEYS: [&str; 6] = [
+    "priority",
+    "weight",
+    "open",
+    "prepare_ahead",
+    "hosts",
+    "profile",
+];
 
 fn hosts(value: &str) -> Result<Option<Vec<String>>> {
     if value == "all" {
@@ -393,7 +412,10 @@ fn update(
                     .map_err(anyhow::Error::msg)?;
                 policy.profile = Some(value.to_owned());
             }
-            _ => bail!("unknown queue setting {key}"),
+            _ => bail!(
+                "{key} is not a setting of a queue; they are {}",
+                POLICY_KEYS.join(", ")
+            ),
         }
     }
     ensure!(

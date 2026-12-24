@@ -127,7 +127,7 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and not __fish_seen_s
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and not __fish_seen_subcommand_from show new set rm pause resume help" -s h -l help -d 'Print help'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and not __fish_seen_subcommand_from show new set rm pause resume help" -f -a "show" -d 'List jobs in a queue, grouped by title'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and not __fish_seen_subcommand_from show new set rm pause resume help" -f -a "new" -d 'Set up a queue with its initial policy'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and not __fish_seen_subcommand_from show new set rm pause resume help" -f -a "set" -d 'Update a queue\'s policy with one or more KEY=VALUE settings'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and not __fish_seen_subcommand_from show new set rm pause resume help" -f -a "set" -d 'Update a queue\'s policy with one or more KEY=VALUE settings.'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and not __fish_seen_subcommand_from show new set rm pause resume help" -f -a "rm" -d 'Remove an unused queue and its xq group'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and not __fish_seen_subcommand_from show new set rm pause resume help" -f -a "pause" -d 'Pause the group\'s starts and fleet dispatch'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and not __fish_seen_subcommand_from show new set rm pause resume help" -f -a "resume" -d 'Resume the group\'s starts and fleet dispatch'
@@ -152,7 +152,7 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subco
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from set" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from set" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from set" -l json -d 'Output JSON'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from set" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from set" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from rm" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from rm" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from rm" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
@@ -170,7 +170,7 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subco
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from resume" -s h -l help -d 'Print help'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from help" -f -a "show" -d 'List jobs in a queue, grouped by title'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from help" -f -a "new" -d 'Set up a queue with its initial policy'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from help" -f -a "set" -d 'Update a queue\'s policy with one or more KEY=VALUE settings'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from help" -f -a "set" -d 'Update a queue\'s policy with one or more KEY=VALUE settings.'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from help" -f -a "rm" -d 'Remove an unused queue and its xq group'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from help" -f -a "pause" -d 'Pause the group\'s starts and fleet dispatch'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand queue; and __fish_seen_subcommand_from help" -f -a "resume" -d 'Resume the group\'s starts and fleet dispatch'
@@ -616,7 +616,7 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and not __fish_seen_su
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and not __fish_seen_subcommand_from plan setup compare names add watch migrate queue events monitor job runtime agent daemon fleet doctor verify redo report ledger coordinator service agent-worker help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from queue" -f -a "show" -d 'List jobs in a queue, grouped by title'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from queue" -f -a "new" -d 'Set up a queue with its initial policy'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from queue" -f -a "set" -d 'Update a queue\'s policy with one or more KEY=VALUE settings'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from queue" -f -a "set" -d 'Update a queue\'s policy with one or more KEY=VALUE settings.'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from queue" -f -a "rm" -d 'Remove an unused queue and its xq group'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from queue" -f -a "pause" -d 'Pause the group\'s starts and fleet dispatch'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from queue" -f -a "resume" -d 'Resume the group\'s starts and fleet dispatch'

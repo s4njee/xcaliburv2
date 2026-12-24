@@ -8,7 +8,7 @@ JSON record. To record the stream, redirect it to a file. Use
 xdis2 events --json > fleet.ndjson
 xdis2 events --json --since 1248
 xdis2 monitor
-xdis2 monitor --on freya --kiosk
+xdis2 monitor --on main --kiosk
 ```
 
 ## Records and replay
@@ -119,7 +119,7 @@ argument vector to the named agent. Use a path available on that machine.
 
 ```toml
 [[sensor]]
-host = "freya"
+host = "workstation1"
 command = ["/home/operator/.local/bin/read-wall-meter", "--json"]
 ```
 
@@ -163,13 +163,14 @@ names the cause:
 The monitor and event stream show these notices. To also send them through xq's
 notification targets, add `host-offline`, `queue-finished` or `attention` to `[notify] when` in the
 coordinator's `xq.toml`. An optional `@HOST` or `@QUEUE` selects a particular subject.
-For example, the following sends job notices for `docs`, outages on `windows`, and
+For example, the following sends job notices for `docs`, outages on `workstation1`, and
 completion of the `docs` queue.
 
+<!-- not checked: xq.toml belongs to xq -->
 ```toml
 [notify]
 to = ["desktop"]
-when = ["failed@docs", "succeeded@docs", "host-offline@windows", "queue-finished@docs", "attention"]
+when = ["failed@docs", "succeeded@docs", "host-offline@workstation1", "queue-finished@docs", "attention"]
 ```
 
 The coordinator records notices before handing them to its background delivery worker.

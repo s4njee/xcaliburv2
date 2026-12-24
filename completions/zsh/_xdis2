@@ -203,8 +203,8 @@ _arguments "${_arguments_options[@]}" : \
 '--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
 '--json[Output JSON]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ':name:_default' \
 '*::settings:_default' \
 && ret=0
@@ -2250,7 +2250,7 @@ _xdis2__subcmd__help__subcmd__queue_commands() {
     local commands; commands=(
 'show:List jobs in a queue, grouped by title' \
 'new:Set up a queue with its initial policy' \
-'set:Update a queue'\''s policy with one or more KEY=VALUE settings' \
+'set:Update a queue'\''s policy with one or more KEY=VALUE settings.' \
 'rm:Remove an unused queue and its xq group' \
 'pause:Pause the group'\''s starts and fleet dispatch' \
 'resume:Resume the group'\''s starts and fleet dispatch' \
@@ -2628,7 +2628,7 @@ _xdis2__subcmd__queue_commands() {
     local commands; commands=(
 'show:List jobs in a queue, grouped by title' \
 'new:Set up a queue with its initial policy' \
-'set:Update a queue'\''s policy with one or more KEY=VALUE settings' \
+'set:Update a queue'\''s policy with one or more KEY=VALUE settings.' \
 'rm:Remove an unused queue and its xq group' \
 'pause:Pause the group'\''s starts and fleet dispatch' \
 'resume:Resume the group'\''s starts and fleet dispatch' \
@@ -2641,7 +2641,7 @@ _xdis2__subcmd__queue__subcmd__help_commands() {
     local commands; commands=(
 'show:List jobs in a queue, grouped by title' \
 'new:Set up a queue with its initial policy' \
-'set:Update a queue'\''s policy with one or more KEY=VALUE settings' \
+'set:Update a queue'\''s policy with one or more KEY=VALUE settings.' \
 'rm:Remove an unused queue and its xq group' \
 'pause:Pause the group'\''s starts and fleet dispatch' \
 'resume:Resume the group'\''s starts and fleet dispatch' \

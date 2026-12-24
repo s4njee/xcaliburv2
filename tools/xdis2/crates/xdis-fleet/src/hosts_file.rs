@@ -140,6 +140,21 @@ pub(crate) fn locate(text: &str, message: &str) -> String {
     }
 }
 
+/// Whether the coordinator would accept `text` as hosts.toml, machine by machine.
+pub fn check(text: &str) -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let defaults = crate::host::Defaults {
+        ssh: folder.path().into(),
+        scratch: "/scratch".into(),
+        slots: 2,
+        floor: 2048,
+    };
+    for host in x_hosts::Hosts::parse(text, "hosts.toml")?.iter() {
+        crate::host::target(host.clone(), &defaults)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

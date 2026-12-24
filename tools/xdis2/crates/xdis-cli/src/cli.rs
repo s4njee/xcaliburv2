@@ -13,7 +13,7 @@ use xdis_store::Store;
     version,
     about = "Queues of distributed video encodes (the rebuild of xdis)"
 )]
-struct Cli {
+pub(crate) struct Cli {
     /// The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
     #[arg(long, global = true, value_name = "FILE")]
     config: Option<PathBuf>,
