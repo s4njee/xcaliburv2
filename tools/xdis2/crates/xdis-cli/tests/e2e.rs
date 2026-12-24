@@ -1190,6 +1190,7 @@ impl Drop for DaemonProcess {
     }
 }
 
+#[track_caller]
 fn await_child(
     child: &mut std::process::Child,
     condition: impl Fn() -> bool,
@@ -5856,7 +5857,15 @@ fn jobs_with_the_same_source_do_not_wait_for_each_others_pieces() {
     let store = || xdis_store::Store::open_read_only(&root.join("fleet.db")).unwrap();
     let key = |job| store().job(job).unwrap().spec.source_key();
     assert_eq!(key(1), key(2));
-    let mut coordinator = f.daemon();
+    // One worker: with two, the second job's piece would go to the other one.
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    let (one, _) = hosts.split_at(hosts.rfind("\n[[host]]").unwrap());
+    std::fs::write(&f.hosts, one).unwrap();
+    // Its chunk is held, so that the next piece has to wait for as long as it takes.
+    let hold = root.join("go-on");
+    let mut coordinator = f.daemon_with(|command| {
+        command.env("XDIS2_FAKE_HOLD", &hold);
+    });
     let run = |job: &str| {
         let client = f
             .command(&["job", "run", job])
@@ -5877,6 +5886,7 @@ fn jobs_with_the_same_source_do_not_wait_for_each_others_pieces() {
     await_child(daemon, waiting, || f.diagnostics());
     first.crash();
     let _second = run("2");
+    std::fs::write(&hold, "").unwrap();
     await_child(
         daemon,
         || store().job(2).unwrap().state == xdis_core::JobState::Published,
