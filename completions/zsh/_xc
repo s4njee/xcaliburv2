@@ -855,6 +855,44 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '*::archives -- Archives to search:_files' \
 && ret=0
 ;;
+(sum)
+_arguments "${_arguments_options[@]}" : \
+'--hash=[The checksum to compute]:ALGORITHM:((blake3\:""
+crc32\:"What ZIP and gzip store. It finds accidents, not forgeries"
+sha256\:""
+sha3-256\:""
+sha512\:""))' \
+'*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
+'*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
+'-i[Ignore case when matching names and patterns]' \
+'--ignore-case[Ignore case when matching names and patterns]' \
+'--allow-empty[Do not fail when a name or glob matches nothing]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive to read. This command needs a named file:_files' \
+'*:members -- Only these members, each with everything below it: _xc_members' \
+&& ret=0
+;;
 (diff)
 _arguments "${_arguments_options[@]}" : \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
@@ -1544,7 +1582,7 @@ _arguments "${_arguments_options[@]}" : \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-'::topic -- Command or topic to explain. Omit to show top-level help:(create verify sign key rekey manifest convert recompress append add rm mv grep diff find list info cat view browse extract compress decompress test worker config doctor help formats levels presets)' \
+'::topic -- Command or topic to explain. Omit to show top-level help:(create verify sign key rekey manifest convert recompress append add rm mv grep diff find sum list info cat view browse extract compress decompress test worker config doctor help formats levels presets)' \
 && ret=0
 ;;
         esac
@@ -1569,6 +1607,7 @@ _xc_commands() {
 'rm:Remove selected members from an existing archive' \
 'mv:Rename an archive member or directory' \
 'grep:Search the contents of archived files' \
+'sum:Write checksums of the files in an archive, as sha256sum and its like do' \
 'diff:Show what changed between two archives, or between an archive and a folder' \
 'find:Find which archives hold a file, by its contents or its name' \
 'list:List entries in an archive, detecting the format from its contents' \
@@ -1766,6 +1805,11 @@ _xc__subcmd__rm_commands() {
 _xc__subcmd__sign_commands() {
     local commands; commands=()
     _describe -t commands 'xc sign commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__sum_commands] )) ||
+_xc__subcmd__sum_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc sum commands' commands "$@"
 }
 (( $+functions[_xc__subcmd__test_commands] )) ||
 _xc__subcmd__test_commands() {

@@ -55,6 +55,7 @@ complete -c xc -n "__fish_xc_needs_command" -f -a "add" -d 'Add or replace membe
 complete -c xc -n "__fish_xc_needs_command" -f -a "rm" -d 'Remove selected members from an existing archive'
 complete -c xc -n "__fish_xc_needs_command" -f -a "mv" -d 'Rename an archive member or directory'
 complete -c xc -n "__fish_xc_needs_command" -f -a "grep" -d 'Search the contents of archived files'
+complete -c xc -n "__fish_xc_needs_command" -f -a "sum" -d 'Write checksums of the files in an archive, as sha256sum and its like do'
 complete -c xc -n "__fish_xc_needs_command" -f -a "diff" -d 'Show what changed between two archives, or between an archive and a folder'
 complete -c xc -n "__fish_xc_needs_command" -f -a "find" -d 'Find which archives hold a file, by its contents or its name'
 complete -c xc -n "__fish_xc_needs_command" -f -a "list" -d 'List entries in an archive, detecting the format from its contents'
@@ -711,6 +712,41 @@ complete -c xc -n "__fish_xc_using_subcommand grep" -s v -l verbose -d 'Print pr
 complete -c xc -n "__fish_xc_using_subcommand grep" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand grep" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand grep" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand sum" -l hash -d 'The checksum to compute' -r -f -a "blake3\t''
+crc32\t'What ZIP and gzip store. It finds accidents, not forgeries'
+sha256\t''
+sha3-256\t''
+sha512\t''"
+complete -c xc -n "__fish_xc_using_subcommand sum" -l glob -d 'Match a glob against archive paths. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand sum" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand sum" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand sum" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
+complete -c xc -n "__fish_xc_using_subcommand sum" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand sum" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand sum" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
+complete -c xc -n "__fish_xc_using_subcommand sum" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand sum" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand sum" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand sum" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand sum" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand sum" -s i -l ignore-case -d 'Ignore case when matching names and patterns'
+complete -c xc -n "__fish_xc_using_subcommand sum" -l allow-empty -d 'Do not fail when a name or glob matches nothing'
+complete -c xc -n "__fish_xc_using_subcommand sum" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand sum" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand sum" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand sum" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand sum" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand diff" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand diff" -l password-fd -d 'Read the password from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand diff" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F

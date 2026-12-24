@@ -51,3 +51,17 @@ archive is not beside it, perhaps because that is on another disk, counts too. H
 over because they have no manifest is said on stderr. An archive inside age is searched only when a manifest of
 its members is beside it. The exit status is 1 when nothing was found, and `--json` writes
 [one document](find.schema.json).
+
+## Checksums
+
+`xc sum ARCHIVE [MEMBER...]` writes a checksum for each file, or for each one that is named or below a folder
+that is named, in the order of the archive:
+
+```bash
+xc sum backup.tar.zst project > files.sha256
+sha256sum -c files.sha256   # where the archive was extracted
+```
+
+`--hash` takes `sha256` (unless told otherwise), `sha512`, `sha3-256`, `blake3` and `crc32`. The lines are as
+`sha256sum`, `sha512sum` and `b3sum` write them. The archive is always read, never its manifest; `xc manifest
+--export` writes a list from a manifest. CRC-32 finds accidents, but anyone can make a file with a given CRC-32.

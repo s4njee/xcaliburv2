@@ -192,7 +192,7 @@ pub(crate) fn amend(shell: &str, script: String) -> String {
                 });
             }
             let script = lines.join("\n") + "\n";
-            assert!(script.matches(": _xc_members'").count() == 12);
+            assert!(script.matches(": _xc_members'").count() == 13);
             let at = script
                 .rfind("\nif [ \"$funcstack")
                 .expect("the registration comes last")

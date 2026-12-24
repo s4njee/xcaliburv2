@@ -401,7 +401,13 @@ xc diff monday.tar.zst tuesday.zip --content
 xc find --hash photo.jpg ~/backups
 ```
 
-[More about both](docs/compare.md).
+`xc sum` writes checksums of the files in an archive, for `sha256sum -c`, `sha512sum -c` or `b3sum -c`:
+
+```bash
+xc sum backup.tar.zst project/README.md --hash sha512
+```
+
+[More about these](docs/compare.md).
 
 ### Progress
 

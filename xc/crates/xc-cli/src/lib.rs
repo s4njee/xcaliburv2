@@ -51,6 +51,7 @@ mod signing;
 mod stdout;
 mod streams;
 mod strength;
+mod sum;
 mod sync;
 mod tar_habit;
 mod template;
@@ -561,6 +562,29 @@ enum Action {
         #[command(flatten)]
         progress: ProgressOptions,
     },
+    /// Write checksums of the files in an archive, as sha256sum and its like do.
+    ///
+    /// `sha256sum -c`, `sha512sum -c` and `b3sum -c` can check extracted files against them. The
+    /// archive is read once, whatever is selected.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::SUM_EXAMPLES)]
+    Sum {
+        /// Archive to read. This command needs a named file.
+        archive: PathBuf,
+        /// Only these members, each with everything below it.
+        #[arg(value_name = "MEMBER")]
+        members: Vec<PathBuf>,
+        /// The checksum to compute.
+        #[arg(long, value_enum, value_name = "ALGORITHM", default_value = "sha256")]
+        hash: sum::Sum,
+        #[command(flatten)]
+        select: select::Patterns,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
+        #[command(flatten)]
+        progress: ProgressOptions,
+    },
     /// Show what changed between two archives, or between an archive and a folder.
     ///
     /// The formats can differ. What only one of them records, such as owners, is not
@@ -919,6 +943,7 @@ impl Action {
         match self {
             Self::List { select, .. }
             | Self::Extract { select, .. }
+            | Self::Sum { select, .. }
             | Self::Test { select, .. } => select.names.encoding(),
             Self::Grep { names, .. }
             | Self::Diff { names, .. }
@@ -1495,6 +1520,21 @@ fn run(cli: Cli) -> Result<()> {
             places,
             options,
         } => return find::run(&wanted, &places, &options),
+        Action::Sum {
+            archive,
+            members,
+            hash,
+            select,
+            password,
+            open,
+            progress,
+        } => {
+            let _keys = open.install(&password, &archive, true)?;
+            let selection = select.resolve(members)?;
+            return password.access(&archive, true, || {
+                sum::run(&archive, hash, selection.as_ref(), progress.mode(root))
+            });
+        }
         Action::Diff {
             old,
             new,

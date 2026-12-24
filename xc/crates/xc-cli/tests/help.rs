@@ -24,6 +24,7 @@ const COMMANDS: &[&str] = &[
     "grep",
     "diff",
     "find",
+    "sum",
     "list",
     "info",
     "cat",

@@ -29,6 +29,8 @@ These change what existing commands do.
   `xc -c PATH` makes `PATH.tar.zst` from a folder or `PATH.zst` from a file. Anything unclear is refused.
 - **Tab completes paths in an archive**, in bash, zsh and fish: `xc cat backup.tar.zst pro<Tab>`.
 - **`xc grep`** searches on all processors, at about the speed at which the archive is decompressed.
+- **`xc sum`** writes SHA-256, SHA-512, SHA3-256, BLAKE3 or CRC-32 checksums of the files in an archive, or of
+  some of them, in the form that `sha256sum -c` and its like check.
 - **`xc diff`** compares two archives in any formats, or an archive and a folder: what was added, removed,
   renamed and changed, and with `--content` the lines of text. Manifests make it instant. **`xc find`** says which
   archives below a folder hold a file, by its contents or name, from their manifests. See
