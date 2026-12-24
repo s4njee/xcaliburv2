@@ -20,6 +20,7 @@ pub mod image_lru;
 pub mod imager;
 pub mod keymap;
 mod keymap_editor;
+mod libraries;
 pub mod mac_frame;
 pub mod mac_icons;
 #[cfg(target_os = "macos")]
@@ -298,6 +299,7 @@ pub fn init(cx: &mut App) {
         apps: Arc::new(AppIndex::load()),
     });
     searches::init(cx);
+    libraries::init(cx);
     pinned::init(cx);
     tags::init(cx);
     visits::init(cx);

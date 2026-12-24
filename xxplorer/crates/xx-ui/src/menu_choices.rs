@@ -139,6 +139,7 @@ fn fixed() -> Vec<(
             "Add to Places",
             &["place-add", "place-remove"],
         ),
+        (true, Items, "libraries", "Libraries", &["libraries"]),
         (true, Items, "tags", "Tags", &["tags"]),
         (
             true,

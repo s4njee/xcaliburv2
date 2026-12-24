@@ -22,6 +22,7 @@ pub mod history;
 pub mod image_text;
 pub mod info;
 pub mod keymap;
+pub mod libraries;
 pub mod listing;
 pub mod localized;
 pub mod logs;
