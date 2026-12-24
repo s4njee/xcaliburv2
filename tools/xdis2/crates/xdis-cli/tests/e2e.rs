@@ -755,6 +755,7 @@ impl Drop for AgentSession {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs CPU affinity")]
 fn agent_rejoins_a_detached_encode_and_reports_a_verified_manifest() {
     use xdis_wire::{
         AgentReply as Reply, AgentRequest as Request, Assignment, Lease, LeaseState, Limits,
@@ -816,7 +817,7 @@ fn agent_rejoins_a_detached_encode_and_reports_a_verified_manifest() {
             ..Limits::default()
         },
     });
-    first.receive(|r| matches!(r, Reply::LimitsSet { cpus: Some(cpus) } if !cpus.is_empty()));
+    first.receive(|r| matches!(r, Reply::LimitsSet { cpus: Some(cpus), .. } if !cpus.is_empty()));
     first.send(assign(index, Task::Index));
     first.receive(|r| matches!(r, Reply::Done { lease, manifest: None } if *lease == index));
     let chunk = spec.decision.chunks[0].clone();
@@ -891,6 +892,113 @@ fn agent_rejoins_a_detached_encode_and_reports_a_verified_manifest() {
     second.receive(|r| matches!(r, Reply::Released { job: 1 }));
     assert!(!manifest.path.exists());
     second.close();
+}
+
+/// G15.1 and G15.3: new limits reach every process of an encode that runs already.
+#[test]
+fn live_limits_reach_a_running_encode() {
+    use xdis_wire::{
+        AgentReply as Reply, AgentRequest as Request, Assignment, Lease, Limits, Task, VERSION,
+    };
+    let linux = cfg!(target_os = "linux");
+    let f = Fixture::new();
+    f.add();
+    let spec = xdis_store::Store::open(&f.root().join("fleet.db"))
+        .unwrap()
+        .job(1)
+        .unwrap()
+        .spec;
+    let mut agent = AgentSession::open(&f);
+    agent.send(Request::Hello { version: VERSION });
+    agent.receive(|r| matches!(r, Reply::Hello { facts, .. } if facts.live_limits));
+    for (id, task) in [
+        (1, Task::Index),
+        (2, Task::Encode(spec.decision.chunks[0].clone())),
+    ] {
+        let lease = Lease {
+            job: 1,
+            task: id,
+            epoch: 1,
+        };
+        agent.send(Request::Assign {
+            assignment: Box::new(Assignment {
+                lease,
+                task,
+                source: spec.source.clone(),
+                spec: spec.clone(),
+            }),
+        });
+        agent.receive(|r| match r {
+            Reply::Done { lease: l, .. } => *l == lease && id == 1,
+            Reply::Progress { lease: l, .. } => *l == lease && id == 2,
+            _ => false,
+        });
+    }
+    // The encoder writes under this test's own folder. Each with its nice value and its CPUs.
+    let encoders = || -> Vec<(i32, String)> {
+        let table = Command::new("ps")
+            .args(["-axww", "-o", "pid=,nice=,command="])
+            .output()
+            .unwrap();
+        String::from_utf8(table.stdout)
+            .unwrap()
+            .lines()
+            .filter(|line| {
+                line.contains("chunks/00000") && line.contains(f.root().to_str().unwrap())
+            })
+            .map(|line| {
+                let mut words = line.split_whitespace();
+                let pid = words.next().unwrap();
+                let nice = words.next().unwrap().parse().unwrap();
+                let status = std::fs::read_to_string(format!("/proc/{pid}/status"));
+                let cpus = status
+                    .unwrap_or_default()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                (nice, cpus)
+            })
+            .collect()
+    };
+    let before = encoders();
+    assert!(
+        !before.is_empty() && before.iter().all(|(nice, _)| *nice < 19),
+        "{before:?}"
+    );
+    agent.send(Request::SetLimits {
+        limits: Limits {
+            choice: linux.then(|| "1".into()),
+            yields: true,
+            ..Limits::default()
+        },
+    });
+    let Reply::LimitsSet { cpus, .. } =
+        agent.receive(|r| matches!(r, Reply::LimitsSet { .. } | Reply::LimitsRejected { .. }))
+    else {
+        panic!("the agent rejected the limits");
+    };
+    let now = encoders();
+    assert_eq!(now.len(), before.len());
+    assert!(now.iter().all(|(nice, _)| *nice == 19), "{now:?}");
+    if linux {
+        let cpus: Vec<_> = cpus.unwrap().into_iter().map(usize::from).collect();
+        let list = x_hosts::cpus::list(&cpus);
+        assert!(now.iter().all(|(_, cpus)| *cpus == list), "{list}: {now:?}");
+        // And back: every CPU again.
+        agent.send(Request::SetLimits {
+            limits: Limits {
+                yields: true,
+                ..Limits::default()
+            },
+        });
+        agent.receive(|r| matches!(r, Reply::LimitsSet { cpus: None, .. }));
+        assert_eq!(encoders()[0].1, before[0].1);
+    }
+    std::fs::write(f.root().join("finish"), "").unwrap();
+    agent.receive(|r| matches!(r, Reply::Done { lease, .. } if lease.task == 2));
+    agent.close();
 }
 
 #[test]
@@ -1534,6 +1642,7 @@ receipt.write_text(json.dumps([recipe_id, out.stat().st_size]))
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs an xq daemon on Linux")]
 fn xq_orders_lookahead_moves_and_withdraws_jobs() {
     use std::os::unix::ffi::OsStrExt;
     use xq::ledger::{NewJob, State};
@@ -2415,6 +2524,267 @@ fn hosts_toml_edits_count_and_live_slots_stay_until_reset() {
     );
 }
 
+fn fleet_json(f: &FleetFixture, args: &[&str]) -> Value {
+    let out = f.command(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn fleet_host(f: &FleetFixture, name: &str) -> Value {
+    fleet_json(f, &["fleet", "--json"])["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|host| host["name"] == name)
+        .unwrap()
+        .clone()
+}
+
+/// G12.3, G12.4 and G14.3: one request changes several settings of several hosts or nothing, says
+/// so in the log, and goes back when its time is over, also across a restart.
+#[test]
+fn one_command_changes_settings_for_a_while_and_logs_them() {
+    let f = FleetFixture::empty();
+    let mut daemon = f.daemon();
+    let done = |what: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + PATIENCE;
+        while !what() {
+            assert!(Instant::now() < deadline, "{}", f.diagnostics());
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    };
+    done(&|| {
+        fleet_host(&f, "north")["online"] == true && fleet_host(&f, "south")["online"] == true
+    });
+    let changed = fleet_json(
+        &f,
+        &[
+            "fleet",
+            "set",
+            "north",
+            "south",
+            "slots=3",
+            "min-free=1M",
+            "--json",
+        ],
+    );
+    let north = &changed["hosts"][0];
+    assert_eq!(north["host"], "north");
+    assert_eq!(
+        (&north["before"]["slots"], &north["after"]["slots"]),
+        (&json!(1), &json!(3))
+    );
+    assert_eq!(north["after"]["min_free_mib"], 1);
+    assert_eq!(changed["hosts"].as_array().unwrap().len(), 2);
+    // One wrong host or value, and nothing changes.
+    for wrong in [
+        &["fleet", "set", "north", "nowhere", "slots=2"][..],
+        &["fleet", "set", "north", "slots=2", "cores=4000"],
+        &["fleet", "set", "north", "slots=2", "min-free=9000000G"],
+    ] {
+        let out = f.command(wrong).output().unwrap();
+        assert!(!out.status.success(), "{wrong:?}");
+    }
+    assert_eq!(fleet_host(&f, "north")["slots"], 3);
+    let out = f
+        .command(&["fleet", "slots", "north=2", "--for", "4s"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let host = fleet_host(&f, "north");
+    assert_eq!(
+        (&host["slots"], &host["normal_slots"]),
+        (&json!(2), &json!(1))
+    );
+    assert!(host["timers"]["slots"].is_i64(), "{host}");
+    // The time runs out while no coordinator is there.
+    daemon.crash();
+    std::thread::sleep(Duration::from_secs(4));
+    let _second = f.daemon();
+    done(&|| fleet_host(&f, "north")["slots"] == 3);
+    assert!(fleet_host(&f, "north").get("timers").is_none());
+    fleet_json(&f, &["fleet", "reset", "all", "--json"]);
+    let store = xdis_store::Store::open(&f.fixture.root().join("fleet.db")).unwrap();
+    let log: Vec<_> = store
+        .events(0, 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "setting" && event.body["host"] == "north")
+        .filter(|event| event.body["setting"] == "slots")
+        .map(|event| {
+            (
+                event.body["old"].as_u64().unwrap(),
+                event.body["new"].as_u64().unwrap(),
+                event.body["source"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let row = |old, new, source: &str| (old, new, source.to_owned());
+    assert_eq!(
+        log,
+        [
+            row(1, 3, "command"),
+            row(3, 2, "command"),
+            row(2, 3, "timer"),
+            row(3, 1, "command")
+        ]
+    );
+}
+
+/// G14.2: a paused machine's encode stops at once and keeps its lease, also while the coordinator
+/// restarts. It continues after `resume`, and `--give-back` hands it to the other machine.
+#[test]
+fn a_paused_host_keeps_its_chunk_until_it_resumes_or_gives_it_back() {
+    let f = FleetFixture::new();
+    let hold = f.fixture.root().join("go-on");
+    let start = || {
+        f.daemon_with(|command| {
+            command.env("XDIS2_FAKE_HOLD", &hold);
+        })
+    };
+    let mut first = start();
+    assert!(
+        f.command(&["fleet", "drain", "south"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut client = DaemonProcess(Some(client));
+    let task = || {
+        xdis_store::Store::open(&f.fixture.root().join("fleet.db"))
+            .unwrap()
+            .tasks(1)
+            .unwrap()
+            .into_iter()
+            .find(|task| task.kind == xdis_core::TaskKind::Encode && task.host.is_some())
+    };
+    let running = |host: &str| {
+        task().is_some_and(|task| {
+            task.host.as_deref() == Some(host) && task.state == xdis_core::TaskState::Running
+        })
+    };
+    await_child(
+        first.0.as_mut().unwrap(),
+        || running("north"),
+        || f.diagnostics(),
+    );
+    let changed = fleet_json(&f, &["fleet", "pause", "north", "--json"]);
+    assert_eq!(changed["hosts"][0]["after"]["paused"], true);
+    let before = task().unwrap();
+    let host = fleet_host(&f, "north");
+    assert_eq!(host["paused"]["chunks"], 1, "{host}");
+    assert!(host["paused"]["held_mib"].as_u64().unwrap() > 0);
+    std::fs::write(&hold, "").unwrap();
+    first.crash();
+    let mut second = start();
+    let client_gone = Instant::now() + PATIENCE;
+    while client.0.as_mut().unwrap().try_wait().unwrap().is_none() {
+        assert!(Instant::now() < client_gone);
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    await_child(
+        second.0.as_mut().unwrap(),
+        || fleet_host(&f, "north")["online"] == true,
+        || f.diagnostics(),
+    );
+    // Long enough for the encode to end if it ran.
+    std::thread::sleep(Duration::from_secs(5));
+    let now = task().unwrap();
+    assert_eq!((now.epoch, now.state), (before.epoch, before.state));
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _client = DaemonProcess(Some(client));
+    for args in [
+        &["fleet", "pause", "north", "--give-back", "1s"][..],
+        &["fleet", "resume", "south"],
+    ] {
+        assert!(f.command(args).status().unwrap().success());
+    }
+    await_child(
+        second.0.as_mut().unwrap(),
+        || running("south") || f.fixture.output().is_file(),
+        || f.diagnostics(),
+    );
+    assert!(
+        f.command(&["fleet", "resume", "north"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    await_child(
+        second.0.as_mut().unwrap(),
+        || f.fixture.output().is_file(),
+        || f.diagnostics(),
+    );
+}
+
+/// G14.1: `--now` gives back the chunk beyond the new slots, without counting an attempt.
+#[test]
+fn fewer_slots_now_gives_a_chunk_back() {
+    let f = FleetFixture::new();
+    let hold = f.fixture.root().join("go-on");
+    let mut daemon = f.daemon_with(|command| {
+        command.env("XDIS2_FAKE_HOLD", &hold);
+    });
+    for args in [
+        &["fleet", "drain", "south"][..],
+        &["fleet", "slots", "north=2"],
+    ] {
+        assert!(f.command(args).status().unwrap().success());
+    }
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _client = DaemonProcess(Some(client));
+    let running = || fleet_host(&f, "north")["running"].as_u64().unwrap();
+    await_child(
+        daemon.0.as_mut().unwrap(),
+        || running() == 2,
+        || f.diagnostics(),
+    );
+    assert!(
+        f.command(&["fleet", "slots", "north=1"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(running(), 2, "without --now a chunk is never cut short");
+    assert!(
+        f.command(&["fleet", "slots", "north=1", "--now"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    await_child(
+        daemon.0.as_mut().unwrap(),
+        || running() == 1,
+        || f.diagnostics(),
+    );
+    let tasks = xdis_store::Store::open(&f.fixture.root().join("fleet.db"))
+        .unwrap()
+        .tasks(1)
+        .unwrap();
+    assert!(tasks.iter().all(|task| task.attempts == 0), "{tasks:?}");
+}
+
 /// G13.1: a host taken out of hosts.toml while it held a lease, the mux placement and checked
 /// results gives all of them back at the next start, and the job finishes on the hosts left.
 #[test]
@@ -2519,6 +2889,450 @@ fn a_host_removed_from_hosts_toml_gives_back_its_work() {
     );
     let probe = f.fixture.probe(&f.fixture.output());
     assert_eq!(probe["streams"][0]["nb_read_packets"], "750");
+}
+
+/// Waits until the hold file exists, so that a chunk runs as long as the test needs.
+fn held_fleet(f: &FleetFixture) -> (DaemonProcess, DaemonProcess) {
+    let coordinator = f.daemon_with(|command| {
+        command.env("XDIS2_FAKE_HOLD", f.fixture.root().join("go-on"));
+    });
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    (coordinator, DaemonProcess(Some(client)))
+}
+
+fn encodes(f: &FleetFixture) -> Vec<xdis_store::TaskRow> {
+    xdis_store::Store::open(&f.fixture.root().join("fleet.db"))
+        .unwrap()
+        .tasks(1)
+        .unwrap()
+        .into_iter()
+        .filter(|task| task.kind == xdis_core::TaskKind::Encode)
+        .collect()
+}
+
+/// The chunk that runs on `host`.
+fn running_on(f: &FleetFixture, host: &str) -> Option<xdis_store::TaskRow> {
+    encodes(f).into_iter().find(|task| {
+        task.host.as_deref() == Some(host) && task.state == xdis_core::TaskState::Running
+    })
+}
+
+fn host_names(f: &FleetFixture) -> Vec<String> {
+    fleet_json(f, &["fleet", "--json"])["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|host| host["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// G12.1 and G13.2: a machine written into hosts.toml joins without a restart, a mistake changes
+/// nothing and is shown with its line, and running work stays.
+#[test]
+fn hosts_toml_counts_without_a_restart() {
+    let f = FleetFixture::new();
+    let full = std::fs::read_to_string(&f.hosts).unwrap();
+    let (first, south) = full.split_at(full.rfind("\n[[host]]").unwrap());
+    std::fs::write(&f.hosts, first).unwrap();
+    let (mut coordinator, _client) = held_fleet(&f);
+    let daemon = coordinator.0.as_mut().unwrap();
+    await_child(
+        daemon,
+        || running_on(&f, "north").is_some(),
+        || f.diagnostics(),
+    );
+    let task = running_on(&f, "north").unwrap();
+
+    // By itself, soon after the change.
+    std::fs::write(&f.hosts, &full).unwrap();
+    await_child(
+        daemon,
+        || running_on(&f, "south").is_some(),
+        || f.diagnostics(),
+    );
+    assert_eq!(host_names(&f), ["here", "north", "south"]);
+
+    let wrong = full.replacen("slots = 1", "slots = 99", 1);
+    std::fs::write(&f.hosts, &wrong).unwrap();
+    let out = f.command(&["fleet", "reload"]).output().unwrap();
+    assert!(!out.status.success());
+    let line = 1 + full[..full.find("name = \"north\"").unwrap()]
+        .matches('\n')
+        .count()
+        - 1;
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        text.contains(&format!("the [[host]] on line {line}: ")),
+        "{text}"
+    );
+    let fleet = f.command(&["fleet"]).output().unwrap();
+    let fleet = String::from_utf8(fleet.stdout).unwrap();
+    assert!(
+        fleet.contains("note: ") && fleet.contains("between 0 and 32"),
+        "{fleet}"
+    );
+    assert_eq!(fleet_host(&f, "north")["slots"], 1);
+
+    // Another order, other slots and a new connection: the chunk runs on.
+    let changed = first.replace("slots = 1", "slots = 2\nkeepalive = [\"sleep\", \"600\"]");
+    let (here, north) = changed.split_at(changed.find("\n[[host]]").unwrap());
+    std::fs::write(&f.hosts, format!("{here}{south}{north}")).unwrap();
+    let out = f.command(&["fleet", "reload"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("north reconnects"));
+    assert_eq!(host_names(&f), ["here", "south", "north"]);
+    assert_eq!(fleet_json(&f, &["fleet", "--json"])["notes"], Value::Null);
+    await_child(
+        daemon,
+        || {
+            let north = fleet_host(&f, "north");
+            north["online"] == true && north["slots"] == 2
+        },
+        || f.diagnostics(),
+    );
+    std::fs::write(f.fixture.root().join("go-on"), "").unwrap();
+    await_child(daemon, || f.fixture.output().is_file(), || f.diagnostics());
+    let after = encodes(&f).into_iter().find(|t| t.id == task.id).unwrap();
+    assert_eq!(after.epoch, task.epoch, "{after:?}");
+}
+
+/// G13.4: a removed machine finishes its chunk, hands its muxes over, and leaves only the folder
+/// of the agent behind. Its other uses in hosts.toml stay.
+#[test]
+fn a_removed_host_finishes_its_chunk_and_is_cleaned() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    let hosts = hosts.replace(
+        "ssh = \"north\"\nroles = [\"xdis\"]",
+        "ssh = \"north\" # the old one\nroles = [\"xs\", \"xdis\"]",
+    );
+    std::fs::write(&f.hosts, hosts).unwrap();
+    let (mut coordinator, _client) = held_fleet(&f);
+    let daemon = coordinator.0.as_mut().unwrap();
+    await_child(
+        daemon,
+        || running_on(&f, "north").is_some() && running_on(&f, "south").is_some(),
+        || f.diagnostics(),
+    );
+    let task = running_on(&f, "north").unwrap();
+    assert!(root.join("north/xdis2/sources").is_dir());
+    let refused = f.command(&["fleet", "remove", "here"]).output().unwrap();
+    assert!(!refused.status.success());
+
+    let out = f.command(&["fleet", "remove", "north"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("when its chunk is done"), "{text}");
+    assert_eq!(fleet_host(&f, "north")["leaving"]["chunks"], 1);
+    let written = std::fs::read_to_string(&f.hosts).unwrap();
+    assert!(
+        written.contains("ssh = \"north\" # the old one\nroles = [\"xs\"]\n"),
+        "{written}"
+    );
+    assert!(written.contains("name = \"south\"") && !written.contains("/north"));
+
+    // A restart in between changes nothing.
+    coordinator.crash();
+    let mut coordinator = f.daemon_with(|command| {
+        command.env("XDIS2_FAKE_HOLD", root.join("go-on"));
+    });
+    let daemon = coordinator.0.as_mut().unwrap();
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _client = DaemonProcess(Some(client));
+    assert_eq!(fleet_host(&f, "north")["leaving"]["chunks"], 1);
+    std::fs::write(root.join("go-on"), "").unwrap();
+    await_child(daemon, || f.fixture.output().is_file(), || f.diagnostics());
+    let after = encodes(&f).into_iter().find(|t| t.id == task.id).unwrap();
+    assert_eq!(
+        (after.epoch, after.host.as_deref()),
+        (task.epoch, Some("north"))
+    );
+    await_child(
+        daemon,
+        || {
+            f.diagnostics()
+                .contains("what xdis2 made on north is deleted: ")
+        },
+        || f.diagnostics(),
+    );
+    assert_eq!(host_names(&f), ["here", "south"]);
+    let left: Vec<_> = std::fs::read_dir(root.join("north/xdis2"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["agent"]);
+}
+
+/// G13.4 with `--now`: the machine is out within seconds, its chunk runs elsewhere, and it can
+/// come back.
+#[test]
+fn a_host_removed_now_gives_its_chunk_back_at_once() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let before = std::fs::read_to_string(&f.hosts).unwrap();
+    let (mut coordinator, _client) = held_fleet(&f);
+    let daemon = coordinator.0.as_mut().unwrap();
+    await_child(
+        daemon,
+        || running_on(&f, "north").is_some() && running_on(&f, "south").is_some(),
+        || f.diagnostics(),
+    );
+    let started = Instant::now();
+    let out = f
+        .command(&["fleet", "remove", "north", "--now"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success() && text.contains("freed"),
+        "{text}\n{}",
+        f.diagnostics()
+    );
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert_eq!(host_names(&f), ["here", "south"]);
+    assert!(!root.join("north/xdis2/sources").exists());
+    assert!(
+        encodes(&f)
+            .iter()
+            .all(|task| task.host.as_deref() != Some("north"))
+    );
+
+    std::fs::write(&f.hosts, before).unwrap();
+    await_child(
+        daemon,
+        || running_on(&f, "north").is_some(),
+        || f.diagnostics(),
+    );
+    std::fs::write(root.join("go-on"), "").unwrap();
+    await_child(daemon, || f.fixture.output().is_file(), || f.diagnostics());
+}
+
+/// G13.4: a machine that is away when it is removed is cleaned when it can be reached again, also
+/// after a restart. And one with a new scratch folder changes over when it has no work.
+#[test]
+fn a_host_that_is_away_is_cleaned_when_it_returns() {
+    let f = FleetFixture::empty();
+    let root = f.fixture.root();
+    let down = root.join("down");
+    std::fs::create_dir(&down).unwrap();
+    std::fs::write(down.join("south"), "").unwrap();
+    let sources = root.join("south/xdis2/sources/abc");
+    std::fs::create_dir_all(&sources).unwrap();
+    std::fs::write(sources.join("source.mkv"), vec![0; 5 << 20]).unwrap();
+    let start = || {
+        f.daemon_with(|command| {
+            command.env("XDIS2_FAKE_DOWN", &down);
+        })
+    };
+    let mut first = start();
+    let out = f.command(&["fleet", "remove", "south"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success() && text.contains("when it can be reached"),
+        "{text}"
+    );
+    assert_eq!(host_names(&f), ["here", "north"]);
+    first.crash();
+    let mut second = start();
+    let daemon = second.0.as_mut().unwrap();
+    assert_eq!(host_names(&f), ["here", "north"]);
+    assert!(sources.exists());
+
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    let old = root.join("north").display().to_string();
+    std::fs::write(&f.hosts, hosts.replace(&old, &format!("{old}-new"))).unwrap();
+    await_child(
+        daemon,
+        || root.join("north-new/xdis2/agent").exists() && fleet_host(&f, "north")["online"] == true,
+        || f.diagnostics(),
+    );
+    assert!(
+        f.diagnostics()
+            .contains("north works in its new scratch folder")
+    );
+
+    std::fs::remove_file(down.join("south")).unwrap();
+    await_child(daemon, || !sources.exists(), || f.diagnostics());
+    await_child(
+        daemon,
+        || fleet_json(&f, &["fleet", "--json"])["notes"].is_null(),
+        || f.diagnostics(),
+    );
+    let log = f.diagnostics();
+    assert!(log.contains("deleted: 5.0 MiB freed"), "{log}");
+}
+
+/// G13.3: a machine goes from "ssh works" to its place in the fleet with one command, and
+/// hosts.toml changes only when every check has passed.
+#[test]
+fn one_command_adds_a_machine() {
+    let f = FleetFixture::empty();
+    let root = f.fixture.root();
+    let runtime = root.join("fake-runtime");
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::write(runtime.join("pinned"), "fixture runtime").unwrap();
+    let config = root.join("xdis2.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let tools = format!("[tools]\nruntime = {:?}\n", runtime.to_str().unwrap());
+    std::fs::write(&config, text.replace("[tools]\n", &tools)).unwrap();
+    let text = std::fs::read_to_string(&f.hosts).unwrap();
+    let hosts = format!("# mine\n{}", &text[..text.rfind("\n[[host]]").unwrap()]);
+    std::fs::write(&f.hosts, &hosts).unwrap();
+    let mut coordinator = f.daemon();
+    let down = root.join("down");
+    std::fs::create_dir(&down).unwrap();
+    std::fs::write(down.join("south.lan"), "").unwrap();
+    let scratch = root.join("south").display().to_string();
+    let add = || {
+        f.command(&["fleet", "add", "south", "--ssh", "south.lan"])
+            .args(["--slots", "3", "--scratch", &scratch])
+            .env("XDIS2_FAKE_DOWN", &down)
+            .output()
+            .unwrap()
+    };
+    let out = add();
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        !out.status.success() && error.contains("ssh does not work yet"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_to_string(&f.hosts).unwrap(), hosts);
+
+    std::fs::remove_file(down.join("south.lan")).unwrap();
+    let out = add();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for step in [
+        "ssh: ",
+        "settings: slots 3",
+        "(installed)",
+        "encode: ",
+        "south joins the fleet",
+    ] {
+        assert!(text.contains(step), "{step}: {text}");
+    }
+    assert!(root.join("home/.local/bin/xdis2").is_file());
+    let now = std::fs::read_to_string(&f.hosts).unwrap();
+    assert!(now.starts_with(&hosts), "{now}");
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || {
+            let south = fleet_host(&f, "south");
+            south["online"] == true && south["slots"] == 3
+        },
+        || f.diagnostics(),
+    );
+    assert!(!add().status.success());
+}
+
+/// The same program as another build: with another hash, and it still runs.
+fn other_build(to: &Path) {
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_xdis2"), to).unwrap();
+    if cfg!(target_os = "macos") {
+        // A changed file needs a new signature, which is change enough.
+        let signed = Command::new("codesign")
+            .args(["--force", "--sign", "-", "--identifier", "another-build"])
+            .arg(to)
+            .output()
+            .unwrap();
+        assert!(signed.status.success(), "{signed:?}");
+    } else {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(to).unwrap();
+        file.write_all(b"another build").unwrap();
+    }
+    await_executable(to);
+}
+
+/// G13.6: another build is reported, and replaced while a chunk runs on under it.
+#[test]
+fn an_upgrade_replaces_the_program_under_a_running_chunk() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let program = root.join("north-bin/xdis2");
+    other_build(&program);
+    let old = std::fs::read(&program).unwrap();
+    let own = std::fs::read(env!("CARGO_BIN_EXE_xdis2")).unwrap();
+    assert!(old != own);
+    let text = std::fs::read_to_string(&f.hosts).unwrap();
+    let named = format!("agent = {:?}", env!("CARGO_BIN_EXE_xdis2"));
+    let text = text.replacen(
+        &named,
+        &format!("agent = {:?}", program.to_str().unwrap()),
+        1,
+    );
+    std::fs::write(&f.hosts, text).unwrap();
+    let (mut coordinator, _client) = held_fleet(&f);
+    let daemon = coordinator.0.as_mut().unwrap();
+    await_child(
+        daemon,
+        || running_on(&f, "north").is_some(),
+        || f.diagnostics(),
+    );
+    let task = running_on(&f, "north").unwrap();
+    let notes = || fleet_json(&f, &["fleet", "--json"])["notes"].to_string();
+    assert!(
+        notes().contains("runs on north; `xdis2 fleet upgrade`"),
+        "{}",
+        notes()
+    );
+
+    let upgrade = |args: &[&str]| {
+        let out = f
+            .command(&["fleet", "upgrade"])
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{text}\n{errors}");
+        text
+    };
+    let text = upgrade(&[]);
+    assert!(
+        text.contains("is replaced") && text.contains("south: up to date"),
+        "{text}"
+    );
+    assert!(std::fs::read(&program).unwrap() == own);
+    await_child(daemon, || notes() == "null", || f.diagnostics());
+    std::fs::write(root.join("go-on"), "").unwrap();
+    await_child(daemon, || f.fixture.output().is_file(), || f.diagnostics());
+    let after = encodes(&f).into_iter().find(|t| t.id == task.id).unwrap();
+    assert_eq!(after.epoch, task.epoch, "{after:?}");
+
+    upgrade(&["north", "--rollback"]);
+    assert!(std::fs::read(&program).unwrap() == old);
+    // Nothing that is not an xdis2 is installed.
+    let wrong = f
+        .command(&["fleet", "upgrade", "north", "--from", "/bin/echo"])
+        .output()
+        .unwrap();
+    assert!(!wrong.status.success());
+    assert!(std::fs::read(&program).unwrap() == old);
 }
 
 #[test]
@@ -2636,6 +3450,8 @@ fn a_recipe_named_without_its_folder_still_publishes_beside_itself() {
         String::from_utf8_lossy(&add.stderr)
     );
     let output = PathBuf::from(f.show()["spec"]["output"].as_str().unwrap());
+    // The command sees its own folder without symlinks (macOS's temporary folder is one).
+    let here = here.canonicalize().unwrap();
     assert_eq!(output.parent().unwrap(), here.join("published"));
     // The job runs from another folder, as the coordinator does.
     assert!(f.job_run(&[]).status.success());
@@ -2754,6 +3570,7 @@ fn two_sources_share_a_checked_staging_transfer() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs systemd")]
 fn coordinator_accepts_an_inherited_socket_and_guards_the_ledger() {
     let f = Fixture::new();
     let root = f.root();
@@ -2824,6 +3641,7 @@ os.execv(sys.argv[2], sys.argv[2:])
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs GNU mv on the worker")]
 fn runtime_push_verifies_the_bundle_before_switching_the_host() {
     let f = FleetFixture::new();
     let root = f.fixture.root();
@@ -3192,4 +4010,507 @@ fn a_real_sdr_clip_keeps_its_colour_tags() {
             "{o}"
         );
     }
+}
+
+/// A fleet with a progressive source, so pieces can be cut from it. Its remote hosts have no
+/// `library`, so they take chunks as pieces by default (G27.3).
+fn piece_fleet() -> FleetFixture {
+    let f = FleetFixture::empty();
+    let source = f.fixture.root().join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+    media["streams"][0]["field_order"] = json!("progressive");
+    std::fs::write(&source, media.to_string()).unwrap();
+    f.fixture.add();
+    f
+}
+
+fn run_fleet_job(f: &FleetFixture, coordinator: &mut DaemonProcess) {
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || f.fixture.output().is_file(),
+        || f.diagnostics(),
+    );
+    assert!(client.wait_with_output().unwrap().status.success());
+}
+
+fn files_named(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(files_named(&path, name));
+            } else if path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().contains(name))
+            {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// G27.2: the remote hosts get only the pieces of the chunks they encode, cut by the
+/// coordinator, one ahead per slot; no whole source goes to them, and every piece is deleted.
+#[test]
+fn piece_hosts_get_pieces_and_never_the_source() {
+    let f = piece_fleet();
+    let root = f.fixture.root();
+    let mut coordinator = f.daemon();
+    run_fleet_job(&f, &mut coordinator);
+    let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let encodes: Vec<_> = store
+        .tasks(1)
+        .unwrap()
+        .into_iter()
+        .filter(|task| task.kind == xdis_core::TaskKind::Encode)
+        .collect();
+    assert_eq!(encodes.len(), 3);
+    for task in &encodes {
+        assert!(
+            matches!(task.host.as_deref(), Some("north" | "south")),
+            "{task:?}"
+        );
+        assert_eq!(task.attempts, 0, "{task:?}");
+    }
+    let events = store.events(0, 1000).unwrap();
+    let directions: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == "transfer")
+        .map(|e| e.body["direction"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        directions.iter().filter(|d| *d == "piece").count(),
+        3,
+        "{directions:?}"
+    );
+    assert!(!directions.iter().any(|d| d == "push"), "{directions:?}");
+    let cuts = f
+        .fixture
+        .log()
+        .into_iter()
+        .filter(|l| l.starts_with("cut "))
+        .count();
+    assert_eq!(cuts, 3);
+    for host in ["north", "south"] {
+        assert_eq!(
+            files_named(&root.join(host), "source.mkv"),
+            Vec::<PathBuf>::new()
+        );
+        let pieces = root.join(host).join("xdis2/pieces");
+        assert_eq!(
+            files_named(&pieces, ".mkv"),
+            Vec::<PathBuf>::new(),
+            "{host}"
+        );
+    }
+    assert_eq!(
+        files_named(&root.join("fleet-scratch/xdis2/pieces"), ".mkv").len(),
+        0
+    );
+    assert!(store.pieces().unwrap().is_empty());
+    assert!(store.whole_only().unwrap().is_empty());
+}
+
+/// G27.3: `fleet set north staging=whole` sends north the whole source while south keeps
+/// getting pieces; `fleet` shows the change on top of hosts.toml, and `reset` ends it.
+#[test]
+fn a_live_change_sends_one_host_whole_sources() {
+    let f = piece_fleet();
+    let root = f.fixture.root();
+    let mut coordinator = f.daemon();
+    let fleet = |args: &[&str]| {
+        let out = f.command(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let listed = fleet(&["fleet"]);
+    assert!(
+        listed.contains("north · ") && listed.contains(" · pieces"),
+        "{listed}"
+    );
+    fleet(&["fleet", "set", "north", "staging=whole"]);
+    let listed = fleet(&["fleet"]);
+    let north = listed.lines().find(|l| l.starts_with("north ")).unwrap();
+    assert!(
+        north.contains("whole sources (normally pieces)"),
+        "{listed}"
+    );
+    let refused = f
+        .command(&["fleet", "set", "north", "staging=most"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+
+    run_fleet_job(&f, &mut coordinator);
+    let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let transfers: Vec<_> = store
+        .events(0, 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "transfer")
+        .map(|e| {
+            (
+                e.body["host"].as_str().unwrap_or_default().to_owned(),
+                e.body["direction"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert!(
+        transfers.contains(&("north".into(), "push".into())),
+        "{transfers:?}"
+    );
+    assert!(
+        !transfers.contains(&("north".into(), "piece".into())),
+        "{transfers:?}"
+    );
+    assert!(
+        !transfers.contains(&("south".into(), "push".into())),
+        "{transfers:?}"
+    );
+    assert!(
+        store
+            .tasks(1)
+            .unwrap()
+            .iter()
+            .any(|t| t.host.as_deref() == Some("south") && t.kind == xdis_core::TaskKind::Encode)
+    );
+
+    fleet(&["fleet", "reset", "north"]);
+    let listed = fleet(&["fleet"]);
+    let north = listed.lines().find(|l| l.starts_with("north ")).unwrap();
+    assert!(
+        north.contains(" · pieces") && !north.contains("normally"),
+        "{listed}"
+    );
+}
+
+/// G27.2: a piece that fails its check turns the job to whole sources, without using up an
+/// attempt; the hosts are staged as before, and the job publishes.
+#[test]
+fn a_piece_that_fails_its_check_sends_whole_sources() {
+    let f = piece_fleet();
+    let root = f.fixture.root();
+    let mut coordinator = f.daemon_with(|daemon| {
+        daemon.env("XDIS2_FAKE_BAD_PIECE", "1");
+    });
+    run_fleet_job(&f, &mut coordinator);
+    let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let why = store.whole_only().unwrap();
+    assert!(
+        why.get(&1)
+            .is_some_and(|m| m.contains("its last frames differ")),
+        "{why:?}"
+    );
+    for task in store.tasks(1).unwrap() {
+        if task.kind == xdis_core::TaskKind::Encode {
+            assert_eq!(task.attempts, 0, "{task:?}");
+            assert!(task.failure.is_none(), "{task:?}");
+        }
+    }
+    let events = store.events(0, 1000).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == "transfer" && e.body["direction"] == "push")
+    );
+    assert!(store.pieces().unwrap().is_empty());
+}
+
+/// G27.2: a piece that arrived before the coordinator crashed is kept and encoded after it
+/// restarts, not cut and sent again.
+#[test]
+fn a_checked_piece_outlives_a_coordinator_restart() {
+    let f = piece_fleet();
+    let root = f.fixture.root();
+    let db = root.join("fleet.db");
+    let waiting = || -> Option<i64> {
+        let store = xdis_store::Store::open_read_only(&db).ok()?;
+        store.pieces().ok()?.into_iter().find_map(|piece| {
+            let task = store.task(piece.task).ok()?;
+            (task.state == xdis_core::TaskState::Planned).then_some(piece.task)
+        })
+    };
+    let mut first = f.daemon();
+    let mut client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    await_child(&mut client, || waiting().is_some(), || f.diagnostics());
+    let kept = waiting().unwrap();
+    first.crash();
+    let _ = client.wait();
+
+    let mut restarted = f.daemon();
+    run_fleet_job(&f, &mut restarted);
+    let store = xdis_store::Store::open(&db).unwrap();
+    let chunk = store.task(kept).unwrap().ordinal;
+    let cut = format!("cut {chunk:05}.partial.mkv ");
+    let log = f.fixture.log();
+    assert_eq!(
+        log.iter().filter(|l| l.starts_with(&cut)).count(),
+        1,
+        "{log:?}"
+    );
+    assert!(store.pieces().unwrap().is_empty());
+}
+
+/// Two jobs with the same source, as with two profiles: a piece that waits for the first, which
+/// stopped, does not keep the second from its own piece of the same chunk.
+#[test]
+fn jobs_with_the_same_source_do_not_wait_for_each_others_pieces() {
+    let f = FleetFixture::empty();
+    let root = f.fixture.root();
+    let source = root.join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+    media["streams"][0]["field_order"] = json!("progressive");
+    std::fs::write(&source, media.to_string()).unwrap();
+    let twin = root.join("library").join(EPISODE.replace("E02", "E03"));
+    std::fs::copy(&source, &twin).unwrap();
+    let modified = source.metadata().unwrap().modified().unwrap();
+    let times = std::fs::FileTimes::new().set_modified(modified);
+    let file = std::fs::File::options().write(true).open(&twin).unwrap();
+    file.set_times(times).unwrap();
+    f.fixture.add();
+    let store = || xdis_store::Store::open_read_only(&root.join("fleet.db")).unwrap();
+    let key = |job| store().job(job).unwrap().spec.source_key();
+    assert_eq!(key(1), key(2));
+    let mut coordinator = f.daemon();
+    let run = |job: &str| {
+        let client = f
+            .command(&["job", "run", job])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        DaemonProcess(Some(client))
+    };
+    let mut first = run("1");
+    let waiting =
+        || {
+            store().pieces().unwrap().into_iter().any(|piece| {
+                store().task(piece.task).unwrap().state == xdis_core::TaskState::Planned
+            })
+        };
+    let daemon = coordinator.0.as_mut().unwrap();
+    await_child(daemon, waiting, || f.diagnostics());
+    first.crash();
+    let _second = run("2");
+    await_child(
+        daemon,
+        || store().job(2).unwrap().state == xdis_core::JobState::Published,
+        || f.diagnostics(),
+    );
+}
+
+/// G27.1 on the fake tools: a QTGMC job sends whole sources; a progressive one's chunk is cut
+/// from a keyframe a GOP before it, found where its timestamps say, and encoded from the piece.
+#[test]
+fn a_piece_is_cut_found_and_encoded() {
+    let f = Fixture::new();
+    let fake_log = f.root().join("fake.log");
+    let fake = [("XDIS2_FAKE_LOG", fake_log.to_str().unwrap())];
+    let scratch = f.root().join("pieces");
+    let piece = |chunk: &str| {
+        f.run(
+            &[
+                "job",
+                "piece",
+                "1",
+                chunk,
+                "--scratch",
+                scratch.to_str().unwrap(),
+            ],
+            &fake,
+        )
+    };
+    f.add();
+    let o = piece("1");
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("capability: no pieces: QTGMC"),
+        "{o:?}"
+    );
+
+    let f = Fixture::new();
+    let fake_log = f.root().join("fake.log");
+    let fake = [("XDIS2_FAKE_LOG", fake_log.to_str().unwrap())];
+    let scratch = f.root().join("pieces");
+    let source = f.root().join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+    media["streams"][0]["field_order"] = json!("progressive");
+    std::fs::write(&source, media.to_string()).unwrap();
+    f.add();
+    // 375 frames at 29.97 in chunks of 150, with keyframes every 48: chunk 1 is frames 150 to
+    // 299, its piece starts at keyframe 96, and no keyframe is two after it, so it runs to the end.
+    let o = f.run(
+        &[
+            "job",
+            "piece",
+            "1",
+            "1",
+            "--scratch",
+            scratch.to_str().unwrap(),
+        ],
+        &fake,
+    );
+    assert!(o.status.success());
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["fingerprint"]["expected"], 54, "{v}");
+    assert_eq!(v["fingerprint"]["count"], 150);
+    let logged = std::fs::read_to_string(&fake_log).unwrap();
+    assert!(
+        logged.contains("cut 00001.partial.mkv frames 96 to 374"),
+        "{logged}"
+    );
+    assert!(logged.contains("encode 00001.partial.mkv"), "{logged}");
+    let chunk: Value =
+        serde_json::from_slice(&std::fs::read(v["path"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(chunk["streams"][0]["packets"], 150);
+    let task_log = scratch.join("xdis2/jobs/1/logs/encode-00001.log");
+    assert!(
+        std::fs::read_to_string(task_log)
+            .unwrap()
+            .contains("xdis2: piece: chunk 1 is at frame 54 of 279 (expected at 54)")
+    );
+}
+
+/// G27.1 with the real tools (`XDIS2_TEST_RUNTIME`): a chunk encoded from its piece, an open-GOP
+/// x264 clip with B-frames cut at keyframes, is byte for byte the chunk encoded from the whole
+/// file. A piece missing a frame, and a fingerprint that is not the chunk's, are refused before
+/// a frame is encoded.
+#[test]
+fn a_real_piece_encodes_to_the_same_chunk_as_the_whole_file() {
+    let Some(runtime) = std::env::var_os("XDIS2_TEST_RUNTIME").map(PathBuf::from) else {
+        eprintln!("skipped: XDIS2_TEST_RUNTIME is not set");
+        return;
+    };
+    let f = Fixture::new();
+    std::fs::write(
+        f.root().join("xdis2.toml"),
+        format!(
+            "[tools]\nruntime = {:?}\n\n[profile.test]\naudio = {{ mode = \"none\" }}\n\
+             video = {{ chunk_seconds = 5, preset = 12 }}\n",
+            runtime.display().to_string()
+        ),
+    )
+    .unwrap();
+    let ffmpeg = runtime.join("bin/ffmpeg");
+    let path = f.root().join("library").join(EPISODE);
+    let made = Command::new(&ffmpeg)
+        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("testsrc2=s=320x240:r=24000/1001:d=31")
+        .args(["-frames:v", "720", "-pix_fmt", "yuv420p", "-c:v", "libx264"])
+        // Open GOPs of two seconds, with B-frames that refer across a keyframe.
+        .args([
+            "-x264-params",
+            "keyint=48:min-keyint=48:scenecut=0:open-gop=1:bframes=3",
+        ])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    f.add();
+    let piece = |scratch: &str, more: &[&str]| -> (Output, Value) {
+        let dir = f.root().join(scratch);
+        let mut args = vec!["job", "piece", "1", "3", "--scratch", dir.to_str().unwrap()];
+        args.extend_from_slice(more);
+        let o = f.run(&args, &[]);
+        let v = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+        (o, v)
+    };
+    let (o, whole) = piece("whole", &["--whole"]);
+    assert!(o.status.success());
+    let (o, cut) = piece("piece", &[]);
+    assert!(o.status.success());
+    // Each packet's timestamps, size and hash: the files differ in Matroska's random segment ID.
+    let packets = |v: &Value| {
+        let o = Command::new(&ffmpeg)
+            .args(["-nostdin", "-v", "error", "-i", v["path"].as_str().unwrap()])
+            .args(["-map", "0:v:0", "-c", "copy", "-f", "framemd5", "-"])
+            .output()
+            .unwrap();
+        assert!(o.status.success());
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let (a, b) = (packets(&cut), packets(&whole));
+    assert_eq!(a.lines().filter(|l| !l.starts_with('#')).count(), 120);
+    assert_eq!(a, b);
+    let source = std::fs::metadata(&path).unwrap().len();
+    let size = cut["piece_size"].as_u64().unwrap();
+    // Chunk 3 is 5 of the 30 seconds, with a GOP before it and two keyframes after.
+    assert!(size < source / 2, "a piece of {size} bytes, of {source}");
+
+    // The piece again, losslessly, without its 100th frame: the chunk's head is found, and its
+    // tail is a frame late.
+    let fp = f.root().join("fingerprint.json");
+    std::fs::write(&fp, cut["fingerprint"].to_string()).unwrap();
+    let short = f.root().join("short.mkv");
+    let made = Command::new(&ffmpeg)
+        .args(["-nostdin", "-v", "error", "-y", "-i"])
+        .arg(cut["piece"].as_str().unwrap())
+        .args([
+            "-vf",
+            "select=not(eq(n\\,100)),setpts=N/FRAME_RATE/TB",
+            "-c:v",
+            "ffv1",
+        ])
+        .arg(&short)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let refused = |piece: &Path, fp: &Path, why: &str| {
+        let o = piece_from(&f, piece, fp);
+        assert!(!o.status.success());
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            err.contains("capability: piece: ") && err.contains(why),
+            "{err}"
+        );
+        let chunk = f.root().join("refused/xdis2/jobs/1/chunks/00003.mkv");
+        assert!(!chunk.exists() && !chunk.with_extension("partial.mkv").exists());
+    };
+    refused(&short, &fp, "a frame is missing or repeated");
+
+    // A fingerprint whose first frame is the chunk's second.
+    let mut wrong = cut["fingerprint"].clone();
+    wrong["head"][0] = wrong["head"][1].clone();
+    let wrong_fp = f.root().join("wrong.json");
+    std::fs::write(&wrong_fp, wrong.to_string()).unwrap();
+    refused(
+        Path::new(cut["piece"].as_str().unwrap()),
+        &wrong_fp,
+        "its first frames are not in",
+    );
+}
+
+fn piece_from(f: &Fixture, piece: &Path, fp: &Path) -> Output {
+    let dir = f.root().join("refused");
+    f.run(
+        &[
+            "job",
+            "piece",
+            "1",
+            "3",
+            "--scratch",
+            dir.to_str().unwrap(),
+            "--piece",
+            piece.to_str().unwrap(),
+            "--fingerprint",
+            fp.to_str().unwrap(),
+        ],
+        &[],
+    )
 }

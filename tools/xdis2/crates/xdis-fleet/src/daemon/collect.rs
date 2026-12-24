@@ -17,9 +17,8 @@ impl Coordinator {
         self.store
             .mux_host(job)?
             .map(|name| {
-                self.hosts
-                    .iter()
-                    .position(|host| host.target.defaults.name == name)
+                self.require_host(&name)
+                    .ok()
                     .with_context(|| format!("job {job} is collected at unknown mux host {name}"))
             })
             .transpose()

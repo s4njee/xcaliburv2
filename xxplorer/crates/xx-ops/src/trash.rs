@@ -35,7 +35,8 @@ enum Backend {
     System(Option<Vec<PathBuf>>),
 }
 
-/// The disk `.0` is on has no Trash: a read-only disk, or most network shares. The only way to
+/// The disk `.0` is on has no Trash: a read-only disk, most network shares, or on Linux a disk
+/// where the user can't make one. The only way to
 /// remove something there is to delete it. Nothing was changed.
 #[derive(Clone, Debug)]
 pub struct NoTrash(pub PathBuf);
@@ -440,7 +441,7 @@ impl Trash {
         };
         fallback
             .open(true)
-            .context("This volume does not have a writable Trash")?;
+            .map_err(|error| error.context(NoTrash(original.to_owned())))?;
         Ok(fallback)
     }
 

@@ -94,6 +94,7 @@ pub fn search(
     let set_aside = Arc::new(Mutex::new(Vec::<DirEntry>::new()));
     let later = set_aside.clone();
     let exclude = options.exclude.clone();
+    let with_hidden = options.hidden;
     let mut walk = WalkBuilder::new(root);
     walk.hidden(!options.hidden)
         .git_ignore(gitignore)
@@ -114,6 +115,12 @@ pub fn search(
             let Ok(meta) = entry.metadata() else {
                 return true;
             };
+            if !with_hidden
+                && entry.depth() > 0
+                && xx_core::fs::platform_hidden(entry.path(), &meta)
+            {
+                return false;
+            }
             let dev = meta.dev();
             let walked = dev == root_dev
                 || !mounts.is_kernel_fs(dev)
@@ -249,6 +256,10 @@ impl ParallelVisitor for Visitor<'_, '_> {
             shared.errors.fetch_add(1, Ordering::Relaxed);
             return WalkState::Continue;
         };
+        // Folders were left out before they were read.
+        if !shared.options.hidden && xx_core::fs::platform_hidden(entry.path(), &meta) {
+            return WalkState::Continue;
+        }
         let is_symlink = meta.file_type().is_symlink();
         // Content is only read from regular files, never through a link.
         if shared.reads_content && is_symlink {

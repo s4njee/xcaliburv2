@@ -26,6 +26,7 @@ enum UError {
     #[zbus(error)]
     ZBus(zbus::Error),
     DeviceBusy(String),
+    NotAuthorizedDismissed(String),
     Failed(String),
 }
 
@@ -86,6 +87,55 @@ impl Manager {
             )],
         );
         out
+    }
+}
+
+/// A block that hands out `opens` when it is opened, as udisks2 does a drive's device.
+struct Whole {
+    log: Log,
+    opens: &'static str,
+    /// Refuse `O_DIRECT`, as some drives do.
+    no_direct: bool,
+    authorized: bool,
+}
+
+#[zbus::interface(name = "org.freedesktop.UDisks2.Block")]
+impl Whole {
+    fn open_device(
+        &self,
+        mode: String,
+        options: HashMap<String, OwnedValue>,
+    ) -> Result<zbus::zvariant::OwnedFd, UError> {
+        let flags = i32::try_from(options["flags"].try_clone().unwrap()).unwrap() as u32;
+        let has = |f: rustix::fs::OFlags| flags & f.bits() != 0;
+        assert!(has(rustix::fs::OFlags::EXCL), "nothing else may open it");
+        let direct = has(rustix::fs::OFlags::DIRECT);
+        self.log.lock().unwrap().push(format!(
+            "open {mode}{}",
+            if direct { " direct" } else { "" }
+        ));
+        if !self.authorized {
+            return Err(UError::NotAuthorizedDismissed("dismissed".into()));
+        }
+        if direct && self.no_direct {
+            return Err(UError::Failed("Error opening device: EINVAL".into()));
+        }
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(self.opens)
+            .unwrap();
+        Ok(std::os::fd::OwnedFd::from(file).into())
+    }
+
+    fn rescan(&self, _options: HashMap<String, OwnedValue>) {
+        self.log.lock().unwrap().push("rescan".into());
+    }
+
+    /// `/dev/null`'s, which stands in for the drive.
+    #[zbus(property)]
+    fn device_number(&self) -> u64 {
+        rustix::fs::stat("/dev/null").unwrap().st_rdev
     }
 }
 
@@ -153,8 +203,17 @@ impl Drive {
 
 // zbus 5.19 deprecates the std-socket form in favour of an async-io socket; this test-only
 // fake keeps the plain std socket pair rather than adding async-io as a dependency.
-#[allow(deprecated)]
 fn fake(busy: bool) -> (UDisks, Log, zbus::blocking::Connection) {
+    fake_with(busy, "/dev/null", false, true)
+}
+
+#[allow(deprecated)]
+fn fake_with(
+    busy: bool,
+    opens: &'static str,
+    no_direct: bool,
+    authorized: bool,
+) -> (UDisks, Log, zbus::blocking::Connection) {
     let log: Log = Arc::default();
     let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
     let guid = zbus::Guid::generate();
@@ -187,6 +246,16 @@ fn fake(busy: bool) -> (UDisks, Log, zbus::blocking::Connection) {
             .serve_at(
                 "/org/freedesktop/UDisks2/block_devices/sdz2",
                 Encrypted { log: l.clone() },
+            )
+            .unwrap()
+            .serve_at(
+                "/org/freedesktop/UDisks2/block_devices/sdz",
+                Whole {
+                    log: l.clone(),
+                    opens,
+                    no_direct,
+                    authorized,
+                },
             )
             .unwrap()
             .serve_at("/org/freedesktop/UDisks2/drives/stick", Drive { log: l })
@@ -257,4 +326,102 @@ fn busy_unmount_is_reported_and_nothing_powers_off() {
         log.lock().unwrap().is_empty(),
         "no power-off after a failed unmount"
     );
+}
+
+/// The stick as the imager sees it: a mounted partition, and an unlocked container with a
+/// mounted volume in it.
+fn stick() -> (xx_image::targets::Snapshot, xx_image::targets::Target) {
+    use xx_image::targets::{Block, Drive, Snapshot, sort};
+    let at = |name: &str| format!("/org/freedesktop/UDisks2/block_devices/{name}");
+    let drive = "/org/freedesktop/UDisks2/drives/stick".to_owned();
+    let block = |name: &str| Block {
+        object: at(name),
+        device: format!("/dev/{name}").into(),
+        drive: Some(drive.clone()),
+        size: 8_000_000_000,
+        ..Default::default()
+    };
+    let part = |name: &str| Block {
+        partition_of: Some(at("sdz")),
+        ..block(name)
+    };
+    let snapshot = Snapshot {
+        drives: vec![Drive {
+            object: drive.clone(),
+            removable: true,
+            bus: "usb".into(),
+            ..Default::default()
+        }],
+        blocks: vec![
+            block("sdz"),
+            Block {
+                mount_points: vec!["/run/media/me/DATA".into()],
+                ..part("sdz1")
+            },
+            part("sdz2"),
+            Block {
+                crypto_backing: Some(at("sdz2")),
+                mount_points: vec!["/run/media/me/vault".into()],
+                ..block("dm_2d0")
+            },
+        ],
+    };
+    let target = sort(&snapshot, None, None, None).0.remove(0);
+    (snapshot, target)
+}
+
+#[test]
+fn a_drive_is_opened_for_an_image_once_nothing_on_it_is_in_use() {
+    let (snapshot, target) = stick();
+    let (u, log, _server) = fake(false);
+    u.open_for_writing(&snapshot, &target).unwrap();
+    u.rescan(&target.block.object).unwrap();
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            "unmount DATA",
+            "unmount vault",
+            "lock vault",
+            "open rw direct",
+            "rescan"
+        ]
+    );
+}
+
+#[test]
+fn a_drive_that_takes_no_direct_writes_is_opened_without() {
+    let (snapshot, target) = stick();
+    let (u, log, _server) = fake_with(false, "/dev/null", true, true);
+    u.open_for_writing(&snapshot, &target).unwrap();
+    assert!(
+        log.lock()
+            .unwrap()
+            .ends_with(&["open rw direct".into(), "open rw".into()])
+    );
+}
+
+#[test]
+fn a_busy_a_refused_and_a_mixed_up_drive_are_not_written_to() {
+    let (snapshot, target) = stick();
+    let (u, log, _server) = fake(true);
+    let why = u.open_for_writing(&snapshot, &target).unwrap_err();
+    assert!(why.starts_with("/run/media/me/DATA is in use"), "{why}");
+    assert!(log.lock().unwrap().is_empty(), "it isn't opened");
+
+    // The password dialog was closed: asked once, not again without O_DIRECT.
+    let (u, log, _server) = fake_with(false, "/dev/null", false, false);
+    let why = u.open_for_writing(&snapshot, &target).unwrap_err();
+    assert_eq!(why, "The system didn't give access to the drive.");
+    assert_eq!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.starts_with("open"))
+            .count(),
+        1
+    );
+
+    let (u, _log, _server) = fake_with(false, "/dev/zero", false, true);
+    let why = u.open_for_writing(&snapshot, &target).unwrap_err();
+    assert!(why.contains("another drive"), "{why}");
 }

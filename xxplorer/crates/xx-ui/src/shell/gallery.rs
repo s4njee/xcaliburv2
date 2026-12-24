@@ -361,7 +361,7 @@ impl Shell {
     /// timeline covers the listing.
     pub(super) fn show_gallery(&mut self, cx: &mut Context<Self>) {
         let home = xx_desktop::xdg::home();
-        if self.location != home || self.is_searching() || self.is_computer() {
+        if self.location != home || self.is_searching() || self.covered() {
             self.navigate(home, cx);
         }
         self.search

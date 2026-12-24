@@ -154,7 +154,7 @@ impl Screen<'_> {
             let help = if self.replay {
                 "q quit   Tab pane   ↑↓ select   ←→ host   ? help"
             } else {
-                "q quit   Tab pane   ↑↓ select   ←→ host   +/− slots   d drain   p pause   K stop   l log   ? help"
+                "q quit   Tab pane   ↑↓ select   ←→ host   +/− slots   Enter edit   d drain   p pause   K stop   l log   ? help"
             };
             let line = if self.status.is_empty() {
                 help
@@ -227,6 +227,9 @@ impl Screen<'_> {
             "  ·  REPLAY".into()
         } else if !state.xq_available {
             "  ·  xq offline".into()
+        } else if let Some(note) = state.notes.first() {
+            // The whole text is in the log and in `xdis2 fleet`.
+            format!("  ·  {}", self.fit(note, usize::from(rect.width) / 3))
         } else {
             String::new()
         };
@@ -522,12 +525,17 @@ impl Screen<'_> {
             }
         }
         for transfer in &job.transfers {
+            let percent = transfer.bytes.saturating_mul(100) / transfer.total_bytes.max(1);
             let kind = match transfer.direction {
                 TransferDirection::Stage => "staging",
                 TransferDirection::Return => "returning",
+                TransferDirection::Piece => {
+                    let chunk = transfer.chunk.unwrap_or_default();
+                    labels.push(format!("piece {chunk} → {} {percent}%", transfer.host));
+                    continue;
+                }
             };
             let batch = if transfer.batch { " batch" } else { "" };
-            let percent = transfer.bytes.saturating_mul(100) / transfer.total_bytes.max(1);
             labels.push(format!("{} {kind}{batch} {percent}%", transfer.host));
         }
         for (host, source) in &job.sources {
@@ -670,6 +678,12 @@ pub(super) fn bytes(value: u64) -> String {
 
 pub(super) fn rate(value: u64) -> String {
     format!("{}/s", bytes(value))
+}
+
+/// An amount of memory given in MiB.
+pub fn gib(mib: u64) -> String {
+    let text = format!("{:.1}", mib as f64 / 1024.0);
+    format!("{} GiB", text.strip_suffix(".0").unwrap_or(&text))
 }
 
 pub fn duration(seconds: u64) -> String {

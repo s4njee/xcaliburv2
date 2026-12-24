@@ -16,6 +16,9 @@ pub struct MonitorState {
     pub jobs: BTreeMap<i64, MonitorJob>,
     pub hosts: BTreeMap<String, HostView>,
     pub today: PublishTotals,
+    /// What needs the owner's eye, such as a mistake in hosts.toml.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -75,6 +78,9 @@ pub struct MonitorTransfer {
     pub batch: bool,
     pub bytes: u64,
     pub total_bytes: u64,
+    /// The chunk whose piece this is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +88,8 @@ pub struct MonitorTransfer {
 pub enum TransferDirection {
     Stage,
     Return,
+    /// A chunk's piece of the source, on its way to the host that encodes it (G27).
+    Piece,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -164,6 +172,12 @@ pub enum MonitorChange {
     },
     Host {
         host: Box<HostView>,
+    },
+    HostRemoved {
+        name: String,
+    },
+    Notes {
+        notes: Vec<String>,
     },
     Stats {
         host: String,

@@ -186,6 +186,10 @@ fn name_of(group: bool, id: u32, numeric: bool) -> Vec<u8> {
 }
 
 fn id_of(group: bool, id: u32, name: &[u8], opts: &Options) -> u32 {
+    let rules = if group { &opts.ownership.group_rules } else { &opts.ownership.user_rules };
+    if let Some(id) = crate::idmap::mapped(rules, id, name) {
+        return id;
+    }
     if group && opts.ownership.group_set {
         return opts.ownership.gid_for(id);
     }

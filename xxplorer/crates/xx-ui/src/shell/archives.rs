@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use crate::scale::px;
 use gpui::{
     Context, Entity, EntityId, Focusable, IntoElement, ParentElement, Render, Styled, Subscription,
-    WeakEntity, Window, div, prelude::*, uniform_list,
+    Task, WeakEntity, Window, div, prelude::*, uniform_list,
 };
 use mkit::button::{Button, Size, Variant};
 use mkit::context_menu::MenuItem;
 use mkit::dialog::{Dialog, OpenChanged};
+use mkit::select::{Select, ValueChanged};
 use xx_core::format_size;
 use xx_ops::JobControl;
 use xx_ops::archive::{self, Entry, EntryKind, Format, MacMetadata};
@@ -59,6 +60,23 @@ pub(super) struct ExtractPrompt {
 
 type Folders = BTreeMap<PathBuf, Vec<Entry>>;
 
+/// The archive's members by folder, folders first.
+fn read_folders(
+    path: &Path,
+    options: &archive::ReadOptions,
+    control: &JobControl,
+) -> Result<Folders, String> {
+    let mut folders: Folders = BTreeMap::new();
+    for entry in archive::list_with(path, options, control).map_err(|e| format!("{e:#}"))? {
+        let parent = entry.path.parent().unwrap_or(Path::new("")).to_path_buf();
+        folders.entry(parent).or_default().push(entry);
+    }
+    for entries in folders.values_mut() {
+        entries.sort_by_key(|entry| entry.kind != EntryKind::Directory);
+    }
+    Ok(folders)
+}
+
 struct ArchiveView {
     source: PathBuf,
     shell: WeakEntity<Shell>,
@@ -66,43 +84,79 @@ struct ArchiveView {
     result: Option<Result<Folders, String>>,
     /// Members chosen for Extract Selected (paths in the archive, any folder).
     selected: BTreeSet<PathBuf>,
+    /// The encoding of zip names that aren't stored as UTF-8 (EXT-ENC): what the names shown were
+    /// read with, and what an extraction started here uses.
+    encoding: Entity<Select>,
+    /// Whether the archive is a zip, which `encoding` is offered for.
+    zip: bool,
     cancel: JobControl,
+    _reading: Task<()>,
+    _probe: Task<()>,
+    _encoding: Subscription,
 }
 
 impl ArchiveView {
     fn new(path: PathBuf, shell: WeakEntity<Shell>, cx: &mut Context<Self>) -> Self {
-        let source = path.clone();
-        let cancel = JobControl::default();
-        let task = {
-            let cancel = cancel.clone();
-            cx.background_spawn(async move {
-                let mut folders: Folders = BTreeMap::new();
-                for entry in archive::list(&path, &cancel).map_err(|e| format!("{e:#}"))? {
-                    let parent = entry.path.parent().unwrap_or(Path::new("")).to_path_buf();
-                    folders.entry(parent).or_default().push(entry);
-                }
-                for entries in folders.values_mut() {
-                    entries.sort_by_key(|entry| entry.kind != EntryKind::Directory);
-                }
-                Ok(folders)
-            })
-        };
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
+        let charset = crate::settings::archives(cx).zip_encoding;
+        let encoding = crate::extract::options::encoding_select(&charset.unwrap_or_default(), cx);
+        let changed = cx.subscribe(&encoding, |this, _, _: &ValueChanged, cx| this.read(cx));
+        let probed = path.clone();
+        let probe = cx.spawn(async move |this, cx| {
+            let zip = cx
+                .background_spawn(async move {
+                    archive::probe(&probed).is_ok_and(|p| p.family == archive::Family::Zip)
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
-                this.result = Some(result);
+                this.zip = zip;
                 cx.notify();
             });
-        })
-        .detach();
-        Self {
-            source,
+        });
+        let mut this = Self {
+            source: path,
             shell,
             folder: PathBuf::new(),
             result: None,
             selected: BTreeSet::new(),
-            cancel,
-        }
+            encoding,
+            zip: false,
+            cancel: JobControl::default(),
+            _reading: Task::ready(()),
+            _probe: probe,
+            _encoding: changed,
+        };
+        this.read(cx);
+        this
+    }
+
+    fn charset(&self, cx: &gpui::App) -> Option<String> {
+        let chosen = self.encoding.read(cx).value().unwrap_or_default();
+        (!chosen.is_empty()).then(|| chosen.to_owned())
+    }
+
+    /// List the members, with the chosen encoding. The folder shown and the selection are names
+    /// in the old one, so they go.
+    fn read(&mut self, cx: &mut Context<Self>) {
+        self.cancel.cancel();
+        self.cancel = JobControl::default();
+        self.result = None;
+        self.selected.clear();
+        self.folder = PathBuf::new();
+        let (path, cancel) = (self.source.clone(), self.cancel.clone());
+        let options = archive::ReadOptions {
+            zip_charset: self.charset(cx),
+            ..crate::extract::read_options(cx)
+        };
+        self._reading = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { read_folders(&path, &options, &cancel) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.result = Some(result);
+                cx.notify();
+            });
+        });
+        cx.notify();
     }
 
     /// A click on a member: select it (Ctrl toggles it in the selection); a double click on a
@@ -129,7 +183,14 @@ impl ArchiveView {
 }
 
 /// What a browser button does once the browser is closed.
-type BrowserAction = fn(&mut Shell, PathBuf, Vec<PathBuf>, &mut Window, &mut Context<Shell>);
+type BrowserAction = fn(&mut Shell, Chosen, &mut Window, &mut Context<Shell>);
+
+/// What was open in the browser, for its buttons.
+struct Chosen {
+    source: PathBuf,
+    members: Vec<PathBuf>,
+    charset: Option<String>,
+}
 
 impl Drop for ArchiveView {
     fn drop(&mut self) {
@@ -150,18 +211,19 @@ impl Render for ArchiveView {
                     .variant(variant)
                     .disabled(!enabled)
                     .on_activate(move |window, cx| {
-                        let Ok((shell, source, selected)) = this.read_with(cx, |v, _| {
-                            (
-                                v.shell.clone(),
-                                v.source.clone(),
-                                v.selected.iter().cloned().collect::<Vec<_>>(),
-                            )
+                        let Ok((shell, chosen)) = this.read_with(cx, |v, cx| {
+                            let chosen = Chosen {
+                                source: v.source.clone(),
+                                members: v.selected.iter().cloned().collect(),
+                                charset: v.charset(cx),
+                            };
+                            (v.shell.clone(), chosen)
                         }) else {
                             return;
                         };
                         let _ = shell.update(cx, |shell, cx| {
                             shell.close_archive(window, cx);
-                            f(shell, source, selected, window, cx);
+                            f(shell, chosen, window, cx);
                         });
                     })
             };
@@ -170,6 +232,20 @@ impl Render for ArchiveView {
             .flex_col()
             .gap(px(12.))
             .child(self.members(window, cx))
+            .when(self.zip, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_color(palette(cx).text_muted)
+                                .child("Filename encoding (for names not stored as UTF-8)"),
+                        )
+                        .child(self.encoding.clone()),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -181,14 +257,14 @@ impl Render for ArchiveView {
                         0,
                         Variant::Outline,
                         true,
-                        |_, _, _, _, _| {},
+                        |_, _, _, _| {},
                     ))
                     .child(button(
                         "Extract Here".into(),
                         2,
                         Variant::Outline,
                         ready,
-                        |shell, source, _, window, cx| {
+                        |shell, chosen, window, cx| {
                             let prefs = crate::settings::archives(cx);
                             let placement =
                                 if prefs.extract_here == xx_core::config::ExtractHere::Folder {
@@ -196,7 +272,14 @@ impl Render for ArchiveView {
                                 } else {
                                     archive::Placement::Smart
                                 };
-                            shell.extract(source, placement, prefs.trash_archive_after, window, cx)
+                            shell.extract_named(
+                                chosen.source,
+                                placement,
+                                prefs.trash_archive_after,
+                                chosen.charset,
+                                window,
+                                cx,
+                            )
                         },
                     ))
                     .child(button(
@@ -204,8 +287,14 @@ impl Render for ArchiveView {
                         1,
                         Variant::Outline,
                         ready,
-                        |shell, source, _, window, cx| {
-                            shell.prompt_extract_options(source, Vec::new(), window, cx)
+                        |shell, chosen, window, cx| {
+                            shell.prompt_extract_options(
+                                chosen.source,
+                                Vec::new(),
+                                chosen.charset,
+                                window,
+                                cx,
+                            )
                         },
                     ))
                     .child(button(
@@ -217,8 +306,14 @@ impl Render for ArchiveView {
                         3,
                         Variant::Default,
                         ready && count > 0,
-                        |shell, source, selected, window, cx| {
-                            shell.prompt_extract_options(source, selected, window, cx)
+                        |shell, chosen, window, cx| {
+                            shell.prompt_extract_options(
+                                chosen.source,
+                                chosen.members,
+                                chosen.charset,
+                                window,
+                                cx,
+                            )
                         },
                     )),
             )
@@ -503,6 +598,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let charset = crate::settings::archives(cx).zip_encoding;
+        self.extract_named(source, placement, trash_after, charset, window, cx);
+    }
+
+    /// [`Self::extract`], reading zip names that aren't stored as UTF-8 as `charset`.
+    fn extract_named(
+        &mut self,
+        source: PathBuf,
+        placement: archive::Placement,
+        trash_after: bool,
+        charset: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(folder) = source.parent() else {
             return;
         };
@@ -512,7 +621,10 @@ impl Shell {
                 source,
                 output,
                 placement,
-                options: crate::extract::read_options(cx),
+                options: archive::ReadOptions {
+                    zip_charset: charset,
+                    ..crate::extract::read_options(cx)
+                },
                 trash_after,
                 reveal: false,
             },
@@ -723,16 +835,18 @@ impl Shell {
             .collect()
     }
 
-    /// Extract To…: the options dialog, then the Extract dialog.
+    /// Extract To…: the options dialog, then the Extract dialog. `charset` is the encoding of zip
+    /// names it starts with.
     pub(super) fn prompt_extract_options(
         &mut self,
         source: PathBuf,
         only: Vec<PathBuf>,
+        charset: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         use crate::extract::options::{ExtractOptions, OptionsEvent};
-        let view = cx.new(|cx| ExtractOptions::new(&source, only, cx));
+        let view = cx.new(|cx| ExtractOptions::new(&source, only, charset, cx));
         let title = format!(
             "Extract “{}”",
             source
@@ -908,5 +1022,50 @@ mod tests {
         }
         assert_eq!(compress_choice("tar-clean"), None);
         assert_eq!(compress_choice("nope"), None);
+    }
+
+    /// A zip holding 日本語/日本語.txt, its names in Shift-JIS without the UTF-8 flag.
+    const SHIFT_JIS: &[u8] =
+        b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00!\x00\x0e\x0a\xe1\x16\x07\x00\x00\
+        \x00\x07\x00\x00\x00\x11\x00\x00\x00\x93\xfa\x96{\x8c\xea/\x93\xfa\x96{\x8c\
+        \xea.txtnihongoPK\x01\x02\x14\x03\x14\x00\x00\x00\x00\x00\x00\x00!\x00\x0e\x0a\
+        \xe1\x16\x07\x00\x00\x00\x07\x00\x00\x00\x11\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x00\x80\x01\x00\x00\x00\x00\x93\xfa\x96{\x8c\xea/\x93\xfa\x96{\x8c\
+        \xea.txtPK\x05\x06\x00\x00\x00\x00\x01\x00\x01\x00?\x00\x00\x006\x00\x00\x00\
+        \x00\x00";
+
+    /// EXT-ENC: choosing an encoding reads the names again, and an extraction started from the
+    /// browser gets it.
+    #[gpui::test]
+    fn the_browser_reads_zip_names_in_the_chosen_encoding(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().unwrap();
+        let zip = folder.path().join("jp.zip");
+        std::fs::write(&zip, SHIFT_JIS).unwrap();
+        let view = cx.new(|cx| ArchiveView::new(zip, WeakEntity::new_invalid(), cx));
+        cx.run_until_parked();
+        let in_root = |view: &ArchiveView| -> Vec<PathBuf> {
+            let folders = view.result.as_ref().unwrap().as_ref().unwrap();
+            let entries = folders.get(Path::new("")).into_iter().flatten();
+            entries.map(|entry| entry.path.clone()).collect()
+        };
+        view.update(cx, |view, cx| {
+            assert!(view.zip);
+            assert_eq!(view.charset(cx), None);
+            assert!(!in_root(view).contains(&PathBuf::from("日本語")));
+            view.folder = "old name".into();
+            view.selected.insert("old name/file".into());
+            view.encoding.update(cx, |select, cx| {
+                select.set_value(Some("SHIFT_JIS".into()), cx);
+                cx.emit(ValueChanged(Some("SHIFT_JIS".into())));
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.charset(cx).as_deref(), Some("SHIFT_JIS"));
+            assert_eq!(in_root(view), [PathBuf::from("日本語")]);
+            // The folder and the selection were names in the old encoding.
+            assert!(view.folder.as_os_str().is_empty() && view.selected.is_empty());
+        });
     }
 }

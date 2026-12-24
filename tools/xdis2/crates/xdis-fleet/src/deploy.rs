@@ -6,7 +6,7 @@ use std::process::Stdio;
 
 use anyhow::{Context, Result, ensure};
 use x_hosts::{
-    Hosts,
+    Host, Hosts, Transport,
     ssh::{self, Ssh, sh_quote},
 };
 use xdis_pipeline::files;
@@ -17,17 +17,269 @@ use crate::{
     transfer::Remote,
 };
 
-fn remote_for(name: &str) -> Result<Remote> {
-    let hosts = Hosts::load()?.unwrap_or_default();
-    let host = hosts
-        .get(name)
-        .with_context(|| format!("unknown host {name}; check hosts.toml"))?;
-    let options = options_for(host)?;
-    ssh::write_host_options(&hosts)?;
-    Ok(Remote::Ssh {
-        ssh: Ssh::for_host(&ssh::shared_dir()?.join("xdis2-deploy"), host)?,
-        xs: options.xs.unwrap_or_else(|| "xs-rs".into()),
-    })
+/// A machine to install things on.
+pub struct Machine {
+    pub name: String,
+    /// What starts the agent there, as hosts.toml has it.
+    program: Option<String>,
+    runtime: Option<String>,
+    remote: Remote,
+}
+
+/// What a machine offers, to propose settings from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Resources {
+    pub threads: u32,
+    pub memory_mib: u64,
+    /// Free MiB and path of each filesystem that the user may write to, with the home folder's
+    /// first.
+    pub disks: Vec<(u64, String)>,
+}
+
+pub struct Installed {
+    pub path: String,
+    /// False when the same program was there already.
+    pub changed: bool,
+}
+
+/// `sum FILE` prints its SHA-256, also where there is only macOS's own tool.
+const SUM: &str = r#"set -eu
+sum() {
+    if command -v sha256sum >/dev/null; then sha256sum -- "$1"; else shasum -a 256 -- "$1"; fi |
+        cut -d ' ' -f 1
+}
+is_xdis2() {
+    case "$("$1" --version 2>/dev/null)" in "xdis2 "*) return 0 ;; esac
+    printf '%s is not an xdis2 that runs here\n' "$1" >&2
+    return 1
+}
+"#;
+
+impl Machine {
+    pub fn find(name: &str) -> Result<Self> {
+        let hosts = Hosts::load()?.unwrap_or_default();
+        let host = hosts
+            .get(name)
+            .with_context(|| format!("unknown host {name}; check hosts.toml"))?;
+        Self::new(host, &hosts)
+    }
+
+    /// `host` is one of `hosts`, which may be the file's machines and one more.
+    pub fn new(host: &Host, hosts: &Hosts) -> Result<Self> {
+        ensure!(
+            host.ssh.is_some(),
+            "{} is this machine, or has no ssh destination in hosts.toml",
+            host.name
+        );
+        let options = options_for(host)?;
+        ssh::write_host_options(hosts)?;
+        // The service that xsh starts finds its program on the PATH.
+        let by_name = host.transport == Transport::Xsh;
+        Ok(Self {
+            name: host.name.clone(),
+            program: options.agent.or_else(|| by_name.then(|| "xdis2".into())),
+            runtime: options.runtime,
+            remote: Remote::Ssh {
+                ssh: Ssh::for_host(&ssh::shared_dir()?.join("xdis2-deploy"), host)?,
+                xs: options.xs.unwrap_or_else(|| "xs-rs".into()),
+            },
+        })
+    }
+
+    fn ssh(&self) -> &Ssh {
+        self.remote.ssh().expect("made with SSH")
+    }
+
+    /// Such as `Linux x86_64`.
+    pub fn platform(&self) -> Result<String> {
+        run(self.ssh(), "uname -sm").map(|out| out.trim().to_owned())
+    }
+
+    pub fn resources(&self) -> Result<Resources> {
+        let out = run(
+            self.ssh(),
+            r#"threads=$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)
+printf 'threads %s\n' "$threads"
+if [ -r /proc/meminfo ]; then
+    awk '/^MemTotal:/ { printf "memory %d\n", $2 / 1024 }' /proc/meminfo
+else
+    printf 'memory %s\n' "$(($(sysctl -n hw.memsize) / 1048576))"
+fi
+free() { df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }'; }
+printf 'disk %s %s\n' "$(free "$HOME")" "$HOME"
+df -Pk 2>/dev/null | awk 'NR > 1 && $1 ~ /^\// { sub(/^.*% +/, ""); print }' |
+while IFS= read -r mount; do
+    if [ -d "$mount" ] && [ -w "$mount" ]; then
+        printf 'disk %s %s\n' "$(free "$mount")" "$mount"
+    fi
+done
+"#,
+        )?;
+        let mut found = Resources::default();
+        for line in out.lines() {
+            match line.split_once(' ') {
+                Some(("threads", n)) => found.threads = n.trim().parse().unwrap_or(0),
+                Some(("memory", n)) => found.memory_mib = n.trim().parse().unwrap_or(0),
+                Some(("disk", rest)) => {
+                    if let Some((free, path)) = rest.split_once(' ')
+                        && let Ok(free) = free.parse()
+                    {
+                        found.disks.push((free, path.to_owned()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        ensure!(
+            found.threads > 0 && found.memory_mib > 0,
+            "{} did not say what it has: {out}",
+            self.name
+        );
+        Ok(found)
+    }
+
+    /// The path of the program there, with links followed, so that they stay links.
+    fn program(&self) -> Result<String> {
+        let program = self.program.as_deref().with_context(|| {
+            format!(
+                "{}: the coordinator copies its own program there; restart the coordinator to \
+                 update it",
+                self.name
+            )
+        })?;
+        let out = run(
+            self.ssh(),
+            &format!(
+                r#"set -eu
+to={}
+case "$to" in
+    */*) ;;
+    *) to=$(command -v -- "$to") || {{ printf '%s is not on the PATH\n' {} >&2; exit 1; }} ;;
+esac
+if [ -L "$to" ]; then to=$(readlink -f -- "$to"); fi
+printf '%s\n' "$to"
+"#,
+                shell_program(program),
+                sh_quote(program)
+            ),
+        )?;
+        let path = out.strip_suffix('\n').unwrap_or_default();
+        ensure!(
+            path.starts_with('/') && !path.contains('\n'),
+            "{} returned no path for {program}",
+            self.name
+        );
+        Ok(path.to_owned())
+    }
+
+    /// Whether [`Self::install`] has something to replace: hosts.toml names the program.
+    pub fn has_program(&self) -> bool {
+        self.program.is_some()
+    }
+
+    /// Replaces the program with `from`, once the copy is checked and runs there. Whatever runs
+    /// keeps the old one, which stays beside it for [`Self::roll_back`].
+    pub fn install(&self, from: &Path) -> Result<Installed> {
+        let path = self.program()?;
+        let hash = files::sha256_file(from).with_context(|| from.display().to_string())?;
+        let to = sh_quote(&path);
+        let there = run(
+            self.ssh(),
+            &format!(
+                r#"{SUM}
+to={to}
+if [ -e "$to" ]; then
+    case "$(basename -- "$to")" in xdis2*) ;; *) is_xdis2 "$to" ;; esac
+    sum "$to"
+fi
+"#
+            ),
+        )?;
+        if there.trim() == hash {
+            return Ok(Installed {
+                path,
+                changed: false,
+            });
+        }
+        // Through ssh itself: xs on both sides may be of the two builds that differ.
+        let output = self
+            .ssh()
+            .command(&format!(
+                r#"{SUM}
+to={to}
+umask 022
+mkdir -p -- "$(dirname -- "$to")"
+part="$to.new-$$"
+trap 'rm -f -- "$part"' EXIT
+cat > "$part"
+if [ "$(sum "$part")" != {hash} ]; then
+    printf 'the copy is not complete\n' >&2
+    exit 1
+fi
+chmod 755 "$part"
+is_xdis2 "$part"
+if [ -e "$to" ]; then ln -f -- "$to" "$to.previous"; fi
+mv -f -- "$part" "$to"
+"#
+            ))
+            .stdin(std::fs::File::open(from)?)
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}: {} was not replaced: {}",
+            self.name,
+            path,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(Installed {
+            path,
+            changed: true,
+        })
+    }
+
+    /// Changes the program for the one before it. Doing it again undoes that.
+    pub fn roll_back(&self) -> Result<Installed> {
+        let path = self.program()?;
+        run(
+            self.ssh(),
+            &format!(
+                r#"{SUM}
+to={}
+if [ ! -e "$to.previous" ]; then
+    printf 'there is no earlier program beside %s\n' "$to" >&2
+    exit 1
+fi
+is_xdis2 "$to.previous"
+ln -f -- "$to" "$to.swap"
+mv -f -- "$to.previous" "$to"
+mv -f -- "$to.swap" "$to.previous"
+"#,
+                sh_quote(&path)
+            ),
+        )?;
+        Ok(Installed {
+            path,
+            changed: true,
+        })
+    }
+
+    /// The fingerprint of the runtime that [`runtime`] installed there.
+    pub fn runtime(&self) -> Result<Option<String>> {
+        let to = self.runtime.as_deref().map_or_else(
+            || r#""${XDG_DATA_HOME:-$HOME/.local/share}/xdis-runtime""#.to_owned(),
+            shell_program,
+        );
+        let out = run(self.ssh(), &format!("readlink -- {to} || true"))?;
+        let link = Path::new(out.trim_end_matches('\n'));
+        let managed = link
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|folder| folder.to_string_lossy().ends_with(".versions"));
+        Ok(link
+            .file_name()
+            .filter(|_| managed)
+            .map(|name| name.to_string_lossy().into_owned()))
+    }
 }
 
 pub(crate) fn run(ssh: &Ssh, script: &str) -> Result<String> {
@@ -46,7 +298,8 @@ pub(crate) fn run(ssh: &Ssh, script: &str) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-pub(crate) fn platform() -> String {
+/// This machine's, as [`Machine::platform`] says it.
+pub fn platform() -> String {
     let os = match std::env::consts::OS {
         "linux" => "Linux",
         "macos" => "Darwin",
@@ -60,11 +313,14 @@ pub(crate) fn platform() -> String {
 }
 
 /// Transfer the version to a private staging directory, check it and atomically set the active link.
-pub fn runtime(host: &str, source: &Path, to: Option<&str>, fingerprint: &str) -> Result<String> {
-    let remote = remote_for(host)?;
-    let ssh = remote
-        .ssh()
-        .context("runtime installation needs an SSH destination")?;
+pub fn runtime(
+    machine: &Machine,
+    source: &Path,
+    to: Option<&str>,
+    fingerprint: &str,
+) -> Result<String> {
+    let (host, remote, ssh) = (&machine.name, &machine.remote, machine.ssh());
+    let to = to.or(machine.runtime.as_deref());
     let default;
     let to = match to {
         Some(to) => to,

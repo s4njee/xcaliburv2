@@ -21,8 +21,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{Access, access};
 use url::Url;
-pub use xs_download::{Checksum, StreamSnapshot, StreamState, is_url, parse_url};
-use xs_download::{Client, Download, Error, Offer, Place, Request, Settings};
+pub use xs_download::{
+    Checksum, StreamSnapshot, StreamState, is_url, parse_url, private as is_private, site,
+    site_header,
+};
+use xs_download::{
+    Client, Download, Error, Offer, Place, Request, Settings, SiteHeaders, SpeedLimit,
+};
 use xx_core::names::Rules;
 
 use store::{Record, Saved, Store};
@@ -46,6 +51,20 @@ impl DownloadId {
     }
 }
 
+/// Looks up the headers saved for a site (its host, and its port unless that is the usual one)
+/// when a download from it starts, on that download's thread: a keyring may ask the user first
+/// (DL-02.7). The error is part of a sentence, and must not hold a value.
+#[derive(Clone)]
+pub struct SignIn(pub Arc<SignInLookup>);
+
+pub type SignInLookup = dyn Fn(&str) -> Result<Vec<(String, String)>, String> + Send + Sync;
+
+impl std::fmt::Debug for SignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignIn")
+    }
+}
+
 /// How the queue shares out connections. The defaults are aria2's `-x4 -s4 -j4`, with a cap so
 /// that one site never gets all sixteen.
 #[derive(Clone, Debug)]
@@ -56,6 +75,10 @@ pub struct DownloadOptions {
     pub at_once: usize,
     /// Connections to one server, over all downloads.
     pub per_server: usize,
+    /// The most bytes per second over all downloads. A change applies to running ones too.
+    pub speed_limit: Option<u64>,
+    /// Headers for sites that need a sign-in.
+    pub sign_in: Option<SignIn>,
     /// Attempts per request, and the wait between them.
     pub tries: usize,
     pub retry_wait: Duration,
@@ -73,6 +96,8 @@ impl Default for DownloadOptions {
             streams: 4,
             at_once: 4,
             per_server: 8,
+            speed_limit: None,
+            sign_in: None,
             tries: 5,
             retry_wait: Duration::from_secs(2),
             timeout: Duration::from_secs(30),
@@ -258,6 +283,9 @@ struct Inner {
     rows: Vec<Row>,
     options: DownloadOptions,
     client: Arc<Client>,
+    /// One for every client this queue makes.
+    speed: Arc<SpeedLimit>,
+    sites: Arc<SiteHeaders>,
     closing: bool,
     /// A thread is watching for space.
     watching: bool,
@@ -293,10 +321,16 @@ struct Shared {
 #[derive(Clone)]
 pub struct DownloadQueue(Arc<Shared>);
 
-fn client(options: &DownloadOptions) -> Arc<Client> {
+fn client(
+    options: &DownloadOptions,
+    speed: &Arc<SpeedLimit>,
+    sites: &Arc<SiteHeaders>,
+) -> Arc<Client> {
     Arc::new(Client::new(Settings {
         connections: options.streams.clamp(1, MAX_STREAMS),
         server_connections: Some(options.per_server.max(1)),
+        speed: Some(speed.clone()),
+        sites: Some(sites.clone()),
         min_split: 1 << 20,
         tries: options.tries.max(1),
         retry_wait: options.retry_wait,
@@ -336,9 +370,13 @@ impl DownloadQueue {
             .filter(|row| row.removed())
             .map(|row| row.record.id)
             .collect();
+        let speed = Arc::new(SpeedLimit::new(options.speed_limit));
+        let sites = Arc::new(SiteHeaders::default());
         let queue = Self(Arc::new(Shared {
             inner: Mutex::new(Inner {
-                client: client(&options),
+                client: client(&options, &speed, &sites),
+                speed,
+                sites,
                 store,
                 rows,
                 options,
@@ -549,7 +587,8 @@ impl DownloadQueue {
     /// Changes the limits. Running downloads keep the connections they have.
     pub fn set_options(&self, options: DownloadOptions) {
         let mut inner = self.0.lock();
-        inner.client = client(&options);
+        inner.speed.set(options.speed_limit);
+        inner.client = client(&options, &inner.speed, &inner.sites);
         inner.options = options;
         self.0.start(&mut inner);
     }
@@ -643,11 +682,12 @@ impl Shared {
                 .with_connections(row.record.streams),
             );
             let (shared, client, id) = (self.clone(), inner.client.clone(), row.record.id);
+            let sign_in = inner.options.sign_in.clone();
             let thread = {
                 let download = download.clone();
                 std::thread::Builder::new()
                     .name("download".into())
-                    .spawn(move || shared.run(id, &download, &client, check))
+                    .spawn(move || shared.run(id, &download, &client, check, sign_in))
             };
             match thread {
                 Ok(_) => {
@@ -682,6 +722,7 @@ impl Shared {
         download: &Download,
         client: &Client,
         check: Option<Check>,
+        sign_in: Option<SignIn>,
     ) {
         let place = Placing {
             shared: &self,
@@ -691,6 +732,13 @@ impl Shared {
         let folder = download.request().path.parent().map(Path::to_owned);
         let result = catch_unwind(AssertUnwindSafe(|| {
             check_folder(folder.as_deref().unwrap_or(Path::new("/")))?;
+            if let (Some(sign_in), Some(sites)) = (sign_in, &client.settings().sites) {
+                let site = site(&download.request().url);
+                let set = (sign_in.0)(site).and_then(|headers| sites.set(site, &headers));
+                set.map_err(|e| {
+                    Error::Invalid(format!("its saved sign-in header can't be used ({e})"))
+                })?;
+            }
             match check {
                 Some(Check::Digest(digest)) => download.expect(digest),
                 Some(Check::Beside) => download.expect(find_digest(client, download)?),

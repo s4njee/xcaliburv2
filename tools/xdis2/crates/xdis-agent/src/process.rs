@@ -129,6 +129,16 @@ pub fn run(
     cancel: &CancelToken,
     line: impl FnMut(&str) + Send,
 ) -> Result<(), TaskError> {
+    run_read(cmd, log, cancel, |out| stream_lines(out, line))
+}
+
+/// Runs `cmd`, giving its stdout to `read`, which reads it to the end. stderr goes to `log`.
+pub fn run_read<R: Send>(
+    cmd: &mut Command,
+    log: &Path,
+    cancel: &CancelToken,
+    read: impl FnOnce(std::process::ChildStdout) -> R + Send,
+) -> Result<R, TaskError> {
     if cancel.is_cancelled() {
         return Err(TaskError::Cancelled);
     }
@@ -138,16 +148,19 @@ pub fn run(
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(file);
     let (group, mut child) = ProcessGroup::spawn(cmd).map_err(|e| spawn_failed(cmd, e))?;
     let out = child.stdout.take().expect("stdout is piped");
-    let status = thread::scope(|scope| {
-        let reader = scope.spawn(move || stream_lines(out, line));
+    let (statuses, read) = thread::scope(|scope| {
+        let reader = scope.spawn(move || read(out));
         let statuses = wait_all(std::slice::from_mut(&mut child), group, cancel);
-        let _ = reader.join();
-        statuses
-    })?[0];
+        (statuses, reader.join())
+    });
+    let status = statuses?[0];
     if !status.success() {
         return Err(failed(&what, status, log, from));
     }
-    Ok(())
+    read.map_err(|_| TaskError::Failed {
+        class: FailureClass::Transient,
+        message: format!("reading the output of {what} failed"),
+    })
 }
 
 /// Runs `source | sink` in one process group, calling `line` with each line of the sink's stdout

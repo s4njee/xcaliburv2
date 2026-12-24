@@ -229,10 +229,25 @@ pub fn root() -> PathBuf {
 /// Checks the checked-in man pages and completions for `cmd` against what it gives now; with
 /// `XCAL_BLESS=1`, writes them.
 pub fn check(cmd: Command, extra: &str) {
+    check_with(cmd, extra, |_, script| script);
+}
+
+/// [`check`], with each completion script passed through `amend` (the shell's name, then the
+/// script), for what a tool completes beyond its options.
+pub fn check_with(cmd: Command, extra: &str, amend: impl Fn(&str, String) -> String) {
     let root = root();
     let bless = std::env::var_os("XCAL_BLESS").is_some_and(|v| !v.is_empty() && v != "0");
     let mut stale = Vec::new();
-    for (path, content) in files(cmd, extra) {
+    for (path, mut content) in files(cmd, extra) {
+        if let Ok(rest) = path.strip_prefix("completions") {
+            let shell = rest
+                .iter()
+                .next()
+                .and_then(|shell| shell.to_str())
+                .expect("a shell");
+            let script = String::from_utf8(content).expect("a script is text");
+            content = amend(shell, script).into_bytes();
+        }
         let full = root.join(&path);
         if std::fs::read(&full).ok().as_deref() == Some(&content[..]) {
             continue;

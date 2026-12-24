@@ -8,15 +8,18 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use x_hosts::{
     Host, Hosts, Transport,
+    cpus::Choice,
     ssh::{self, Ssh},
 };
 use xdis_store::HostRow;
-use xdis_wire::{AgentFacts, AgentReply, AgentRequest, AgentStats, VERSION};
+use xdis_wire::{AgentFacts, AgentReply, AgentRequest, AgentStats, Limits, VERSION};
 
 use crate::{deploy, transfer::Remote};
 
 const PING: Duration = Duration::from_secs(5);
 const HANDSHAKE: Duration = Duration::from_secs(60);
+/// How long an agent may delete files without answering.
+const CLEANING: Duration = Duration::from_secs(600);
 pub(crate) const LEASE_GRACE: Duration = Duration::from_secs(15);
 
 #[derive(Deserialize, Default)]
@@ -28,28 +31,109 @@ pub(crate) struct Options {
     min_scratch_free_mib: Option<u64>,
     library: Option<PathBuf>,
     keepalive: Vec<String>,
-    agent: Option<String>,
-    runtime: Option<String>,
+    pub(crate) agent: Option<String>,
+    pub(crate) runtime: Option<String>,
     #[serde(alias = "xs_rs_path")]
     pub(crate) xs: Option<String>,
     cpus: Option<Vec<u16>>,
-    cores: Option<u32>,
+    /// A number, or a choice such as `"-2"`, `"leave-threads=4"` or `"fast"`.
+    cores: Option<Cores>,
+    #[serde(rename = "yield")]
+    yields: bool,
+    /// `"pieces"`, the default for a machine without `library`: chunks come as pieces of their
+    /// source (backlog.md G27). `"whole"`: the whole source is staged.
+    staging: Option<String>,
+    optional: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Cores {
+    Count(i64),
+    Text(String),
 }
 
 pub(crate) struct Target {
+    /// The machine's own entry in hosts.toml.
+    pub entry: Host,
     pub defaults: HostRow,
     pub remote: Option<Remote>,
     pub library: Option<PathBuf>,
     pub cpus: Option<Vec<u16>>,
-    pub cores: Option<u32>,
+    pub cores: Option<Choice>,
+    /// Tasks run at the lowest priority, so that other programs go first.
+    pub yields: bool,
     pub scratch_floor: u64,
+    /// hosts.toml's choice: chunks as pieces of their source (G27). By default, for a machine
+    /// without `library`.
+    pub pieces: bool,
+    /// It comes and goes, so nobody is told when it does.
+    pub optional: bool,
     pub(crate) scratch: PathBuf,
     pub(crate) executable: Option<String>,
     runtime: Option<String>,
     keepalive: Vec<String>,
+    /// The xs program there.
+    xs: Option<String>,
 }
 
 impl Target {
+    /// Everything that only a new connection takes up.
+    fn connection(&self) -> String {
+        let entry = &self.entry;
+        format!(
+            "{:?}",
+            (
+                (&entry.ssh, entry.transport, &entry.address, entry.port),
+                (&entry.ssh_options, &self.scratch, &self.executable),
+                (&self.runtime, &self.keepalive, &self.xs),
+            )
+        )
+    }
+
+    /// The entry as hosts.toml text of its own.
+    pub(crate) fn entry_text(&self) -> Result<String> {
+        Ok(Hosts::from_hosts(vec![self.entry.clone()])?.to_toml())
+    }
+
+    /// hosts.toml's cores in one word: a choice, or a list of CPUs.
+    pub(crate) fn file_cores(&self) -> String {
+        match (&self.cpus, self.cores) {
+            (Some(cpus), _) => {
+                let cpus: Vec<_> = cpus.iter().map(|&cpu| usize::from(cpu)).collect();
+                format!("cpus {}", x_hosts::cpus::list(&cpus))
+            }
+            (None, choice) => choice.unwrap_or(Choice::All).to_string(),
+        }
+    }
+
+    /// The limits for the host's agent, with the live changes `cores` and `yields` on top. An
+    /// agent without `live` limits gets what it knows.
+    pub(crate) fn limits(
+        &self,
+        live: bool,
+        min_free_mib: u64,
+        cores: Option<&str>,
+        yields: Option<bool>,
+    ) -> Limits {
+        let mut limits = Limits {
+            min_free_mib,
+            cpus: self.cpus.clone(),
+            ..Limits::default()
+        };
+        if live {
+            limits.yields = yields.unwrap_or(self.yields);
+            limits.choice = self.cores.map(|choice| choice.to_string());
+            if let Some(cores) = cores {
+                limits.cpus = None;
+                limits.choice = Some(cores.to_owned());
+            }
+        } else if let Some(Choice::Cores(count)) = self.cores {
+            limits.cores = Some(count);
+        }
+        limits
+    }
+
     pub(crate) fn remote(&self) -> Option<Remote> {
         self.remote.clone()
     }
@@ -138,18 +222,35 @@ pub(crate) fn shell_program(path: &str) -> String {
     }
 }
 
-pub(crate) fn load_targets(
-    dir: &Path,
-    scratch: &Path,
-    slots: u16,
-    floor: u64,
+/// Where the coordinator keeps things, and what a machine gets that hosts.toml says nothing about.
+pub(crate) struct Defaults {
+    pub ssh: PathBuf,
+    pub scratch: PathBuf,
+    pub slots: u16,
+    pub floor: u64,
+}
+
+pub(crate) fn load_targets(defaults: &Defaults) -> Result<Vec<Target>> {
+    targets(Hosts::load()?.unwrap_or_default(), &[], defaults)
+}
+
+/// The machines of hosts.toml. `departing` have left the file but are still connected to.
+pub(crate) fn targets(
+    hosts: Hosts,
+    departing: &[Host],
+    defaults: &Defaults,
 ) -> Result<Vec<Target>> {
-    let hosts = Hosts::load()?.unwrap_or_default();
+    let over_ssh = |host: &Host| host.transport != Transport::Xsh && !host.is_local();
     if hosts
         .iter()
-        .any(|host| host.has_role("xdis") && host.transport != Transport::Xsh && !host.is_local())
+        .any(|host| host.has_role("xdis") && over_ssh(host))
+        || departing.iter().any(over_ssh)
     {
-        ssh::write_host_options(&hosts)?;
+        let known = |host: &&Host| hosts.get(&host.name).is_none_or(|h| h.ssh != host.ssh);
+        let all = hosts.iter().chain(departing.iter().filter(known)).cloned();
+        let mut names = std::collections::BTreeSet::new();
+        let all = all.filter(|host| names.insert(host.name.clone())).collect();
+        ssh::write_host_options(&Hosts::from_hosts(all)?)?;
     }
     let mut selected: Vec<_> = hosts
         .iter()
@@ -175,73 +276,97 @@ pub(crate) fn load_targets(
     }
     selected
         .into_iter()
-        .map(|host| {
-            let options = options_for(&host)?;
-            let slot_target = options
-                .slots
-                .map(u32::from)
-                .or(host.slots)
-                .unwrap_or_else(|| u32::from(slots));
-            ensure!(
-                slot_target <= 32,
-                "{}: xdis slots must be between 0 and 32",
-                host.name
-            );
-            ensure!(
-                options.cores.is_none_or(|n| n > 0)
-                    && (options.cores.is_none() || options.cpus.is_none()),
-                "{}: specify positive physical cores or a logical CPU list",
-                host.name
-            );
-            ensure!(
-                options
-                    .library
-                    .as_ref()
-                    .is_none_or(|path| path.is_absolute()),
-                "{}: xdis library must be absolute",
-                host.name
-            );
-            let remote = if host.transport == Transport::Xsh {
-                Some(Remote::Xsh(host.name.clone()))
-            } else if host.is_local() {
-                None
-            } else {
-                Some(Remote::Ssh {
-                    ssh: Ssh::for_host(dir, &host)?,
-                    xs: options.xs.unwrap_or_else(|| "xs-rs".into()),
-                })
-            };
-            let local = remote.is_none();
-            Ok(Target {
-                remote,
-                defaults: HostRow {
-                    name: host.name,
-                    slots: slot_target as u16,
-                    min_free_mib: options.min_free_mib.unwrap_or(floor),
-                    draining: false,
-                    normal_slots: None,
-                    normal_min_free_mib: None,
-                },
-                library: options.library,
-                cpus: options.cpus,
-                cores: options.cores,
-                scratch_floor: options
-                    .min_scratch_free_mib
-                    .unwrap_or(4096)
-                    .saturating_mul(1 << 20),
-                scratch: options.scratch.unwrap_or_else(|| {
-                    if local {
-                        scratch.to_owned()
-                    } else {
-                        "~/.cache".into()
-                    }
-                }),
-                executable: options.agent,
-                runtime: options.runtime,
-                keepalive: options.keepalive,
-            })
-        })
+        .map(|host| target(host, defaults))
         .collect()
+}
+
+/// One machine as the coordinator uses it.
+pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
+    let entry = host.clone();
+    let options = options_for(&host)?;
+    let slot_target = options
+        .slots
+        .map(u32::from)
+        .or(host.slots)
+        .unwrap_or_else(|| u32::from(defaults.slots));
+    ensure!(
+        slot_target <= 32,
+        "{}: xdis slots must be between 0 and 32",
+        host.name
+    );
+    let cores = options
+        .cores
+        .map(|cores| match cores {
+            Cores::Count(count) => count.to_string().parse(),
+            Cores::Text(text) => text.parse(),
+        })
+        .transpose()
+        .map_err(|error| anyhow::anyhow!("{}: xdis cores: {error}", host.name))?;
+    ensure!(
+        cores != Some(Choice::Cores(0)) && (cores.is_none() || options.cpus.is_none()),
+        "{}: specify positive physical cores or a logical CPU list",
+        host.name
+    );
+    ensure!(
+        options
+            .library
+            .as_ref()
+            .is_none_or(|path| path.is_absolute()),
+        "{}: xdis library must be absolute",
+        host.name
+    );
+    // Pieces by default for a machine that does not read the library itself.
+    let pieces = match options.staging.as_deref() {
+        None => options.library.is_none(),
+        Some("whole") => false,
+        Some("pieces") => true,
+        Some(other) => anyhow::bail!(
+            "{}: xdis staging is \"pieces\" or \"whole\", not {other:?}",
+            host.name
+        ),
+    };
+    let remote = if host.transport == Transport::Xsh {
+        Some(Remote::Xsh(host.name.clone()))
+    } else if host.is_local() {
+        None
+    } else {
+        Some(Remote::Ssh {
+            ssh: Ssh::for_host(&defaults.ssh, &host)?,
+            xs: options.xs.clone().unwrap_or_else(|| "xs-rs".into()),
+        })
+    };
+    let local = remote.is_none();
+    Ok(Target {
+        entry,
+        remote,
+        defaults: HostRow {
+            name: host.name,
+            slots: slot_target as u16,
+            min_free_mib: options.min_free_mib.unwrap_or(defaults.floor),
+            ..HostRow::default()
+        },
+        library: options.library,
+        cpus: options.cpus,
+        cores,
+        yields: options.yields,
+        pieces,
+        optional: options.optional,
+        xs: options.xs,
+        scratch_floor: options
+            .min_scratch_free_mib
+            .unwrap_or(4096)
+            .saturating_mul(1 << 20),
+        scratch: options.scratch.unwrap_or_else(|| {
+            if local {
+                defaults.scratch.clone()
+            } else {
+                "~/.cache".into()
+            }
+        }),
+        executable: options.agent,
+        runtime: options.runtime,
+        keepalive: options.keepalive,
+    })
 }
 
 pub(crate) struct Message {
@@ -266,13 +391,44 @@ impl Drop for Connection {
     }
 }
 
+/// Whether a machine stays in the fleet (G13.4). A machine that is gone keeps its place in the
+/// coordinator's list, so that a late message or copy never finds another one there; the place is
+/// used again only for a machine of the same name.
+pub(crate) enum Stay {
+    Stays,
+    Leaving(Leaving),
+    /// Out of the fleet, but what xdis2 made there is not deleted yet.
+    Cleaning(Cleaning),
+    Gone,
+}
+
+/// A machine whose work is done first. It gets no new chunks.
+pub(crate) struct Leaving {
+    pub keep_files: bool,
+    /// It comes back at once, as this. For a new scratch folder: results wait in the old one.
+    pub returns: Option<Box<Target>>,
+    /// Open jobs whose results it holds.
+    pub episodes: usize,
+}
+
+pub(crate) struct Cleaning {
+    pub keep_files: bool,
+    pub since: Instant,
+    pub asked: Option<Instant>,
+    /// What went wrong the last time.
+    pub error: Option<String>,
+}
+
 pub(crate) struct Session {
     pub target: Target,
+    pub stay: Stay,
     pub facts: Option<AgentFacts>,
     pub stats: AgentStats,
     pub generation: u64,
     pub unavailable: Option<String>,
     pub limits_blocked: Option<String>,
+    /// Its tasks are frozen, and it gets no new ones.
+    pub paused: bool,
     pub disconnected: Option<Instant>,
     retry_at: Instant,
     backoff: Duration,
@@ -287,6 +443,7 @@ impl Session {
     pub fn new(target: Target) -> Self {
         Self {
             target,
+            stay: Stay::Stays,
             facts: None,
             stats: AgentStats::default(),
             generation: 0,
@@ -295,11 +452,61 @@ impl Session {
             disconnected: Some(Instant::now()),
             retry_at: Instant::now(),
             backoff: PING,
+            paused: false,
             conn: None,
             deploying: None,
             deployed: None,
             keeper: None,
             restart_keeper: Instant::now(),
+        }
+    }
+
+    /// Whether the machine has a place in the fleet: it is not gone, and its work is not all
+    /// handed back.
+    pub fn present(&self) -> bool {
+        !matches!(self.stay, Stay::Cleaning(_) | Stay::Gone)
+    }
+
+    pub fn leaving(&self) -> Option<&Leaving> {
+        match &self.stay {
+            Stay::Leaving(leaving) => Some(leaving),
+            _ => None,
+        }
+    }
+
+    /// Takes up a changed hosts.toml entry. True when that needs a new connection, which this
+    /// starts; tasks run on meanwhile.
+    pub fn retarget(&mut self, target: Target) -> bool {
+        let reconnect = self.target.connection() != target.connection();
+        self.target = target;
+        if reconnect {
+            self.reconnect("hosts.toml changed");
+        }
+        reconnect
+    }
+
+    /// Starts over with a new connection. Tasks are detached from it and run on.
+    pub fn reconnect(&mut self, reason: &str) {
+        self.lose(reason);
+        self.deployed = None;
+        self.deploying = None;
+        self.stop_keeper();
+        self.retry_at = Instant::now();
+        self.backoff = PING;
+    }
+
+    /// Ends the connection for good.
+    pub fn close(&mut self) {
+        self.lose("it left the fleet");
+        self.deploying = None;
+        self.stop_keeper();
+        self.stay = Stay::Gone;
+    }
+
+    fn stop_keeper(&mut self) {
+        if let Some(mut keeper) = self.keeper.take() {
+            let _ = keeper.kill();
+            let _ = keeper.wait();
         }
     }
 
@@ -358,7 +565,12 @@ impl Session {
     pub fn tick(&mut self, host: usize, exe: &Path, config: &Path, output: &SyncSender<Message>) {
         self.keepalive();
         if let Some(conn) = &mut self.conn {
-            let expired = if self.facts.is_some() {
+            // Deleting a few hundred gigabytes can keep an agent from answering.
+            let cleaning = matches!(&self.stay, Stay::Cleaning(c)
+                if c.asked.is_some_and(|at| at.elapsed() < CLEANING));
+            let expired = if cleaning {
+                false
+            } else if self.facts.is_some() {
                 conn.last_pong.elapsed() >= LEASE_GRACE
             } else {
                 conn.started.elapsed() >= HANDSHAKE
@@ -458,10 +670,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Some(keeper) = &mut self.keeper {
-            let _ = keeper.kill();
-            let _ = keeper.wait();
-        }
+        self.stop_keeper();
     }
 }
 

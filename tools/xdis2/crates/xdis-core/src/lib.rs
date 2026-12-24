@@ -6,6 +6,7 @@ pub mod config;
 pub mod decide;
 pub mod naming;
 pub mod path_serde;
+pub mod piece;
 pub mod probe;
 pub mod rate;
 pub mod settings;
@@ -16,6 +17,7 @@ pub use config::{Config, ConfigError, QueuePolicy, Recipe, Tools};
 pub use decide::{
     AudioAction, AudioLabel, AudioTrack, Chunk, Decision, Hdr, Refusal, SubAction, SubTrack,
 };
+pub use piece::Fingerprint;
 pub use probe::{Chapter, Probe, SideData, Stream};
 pub use rate::Rate;
 pub use settings::{

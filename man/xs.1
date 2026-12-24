@@ -8,7 +8,7 @@ xs \- copy files like rsync, faster, over ssh
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxs\fR [\fB\-a\fR|\fB\-\-archive\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-safe\-links\fR] [\fB\-\-inplace\fR] [\fB\-\-no\-clone\fR] [\fB\-\-plan\fR] [\fB\-\-apply\fR] [\fB\-\-no\-mkpath\fR] [\fB\-\-gitignore\fR] [\fB\-\-no\-git\-dir\fR] [\fB\-\-skip\fR] [\fB\-\-only\fR] [\fB\-\-newer\-than\fR] [\fB\-\-older\-than\fR] [\fB\-\-eject\fR] [\fB\-\-no\-defaults\fR] [\fB\-\-confirm\fR] [\fB\-\-reconnect\fR] [\fB\-\-memory\fR] [\fB\-\-no\-atomic\fR] [\fB\-\-trash\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-z\fR|\fB\-\-compress\fR] [\fB\-\-no\-auto\-compress\fR] [\fB\-\-direct\fR] [\fB\-e\fR|\fB\-\-rsh\fR] [\fB\-\-rsync\-path\fR] [\fB\-\-progress\fR] [\fB\-\-install\fR] [\fB\-\-upgrade\fR] [\fB\-\-force\fR] [\fB\-\-insecure\-mirror\fR] [\fB\-\-receiver\-sandbox\fR] [\fB\-\-no\-fallback\fR] [\fB\-\-require\-same\-version\fR] [\fB\-\-require\-version\fR] [\fB\-\-require\-pq\fR] [\fB\-\-lanes\fR] [\fB\-\-write\-devices\fR] [\fB\-\-force\-device\fR] [\fB\-\-no\-verify\fR] [\fB\-\-server\fR] [\fB\-\-browse\fR] [\fB\-\-download\fR] [\fB\-s\fR|\fB\-\-split\fR] [\fB\-x\fR|\fB\-\-max\-connection\-per\-server\fR] [\fB\-\-max\-concurrent\-downloads\fR] [\fB\-k\fR|\fB\-\-min\-split\-size\fR] [\fB\-c\fR|\fB\-\-continue\fR] [\fB\-\-allow\-overwrite\fR] [\fB\-d\fR|\fB\-\-dir\fR] [\fB\-o\fR|\fB\-\-out\fR] [\fB\-i\fR|\fB\-\-input\-file\fR] [\fB\-\-checksum\fR] [\fB\-\-max\-tries\fR] [\fB\-\-retry\-wait\fR] [\fB\-\-timeout\fR] [\fB\-\-connect\-timeout\fR] [\fB\-\-header\fR] [\fB\-\-user\-agent\fR] [\fB\-\-referer\fR] [\fISRC... DEST\fR] 
+\fBxs\fR [\fB\-a\fR|\fB\-\-archive\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-safe\-links\fR] [\fB\-\-inplace\fR] [\fB\-\-no\-clone\fR] [\fB\-\-plan\fR] [\fB\-\-apply\fR] [\fB\-\-explain\fR] [\fB\-\-explain\-cmd\fR] [\fB\-\-no\-mkpath\fR] [\fB\-\-gitignore\fR] [\fB\-\-no\-git\-dir\fR] [\fB\-\-skip\fR] [\fB\-\-only\fR] [\fB\-B\fR|\fB\-\-block\-size\fR] [\fB\-y\fR|\fB\-\-fuzzy\fR] [\fB\-\-detect\-renames\fR] [\fB\-\-checksum\-choice\fR] [\fB\-4\fR|\fB\-\-ipv4\fR] [\fB\-6\fR|\fB\-\-ipv6\fR] [\fB\-\-port\fR] [\fB\-\-contimeout\fR] [\fB\-\-newer\-than\fR] [\fB\-\-older\-than\fR] [\fB\-\-snapshot\-dest\fR] [\fB\-\-then\fR] [\fB\-\-then\-if\-changed\fR] [\fB\-\-notify\fR] [\fB\-\-allow\-sleep\fR] [\fB\-\-remote\-sudo\fR] [\fB\-\-usermap\fR] [\fB\-\-groupmap\fR] [\fB\-\-fake\-super\fR] [\fB\-M\fR|\fB\-\-remote\-option\fR] [\fB\-\-eject\fR] [\fB\-\-no\-defaults\fR] [\fB\-\-confirm\fR] [\fB\-\-reconnect\fR] [\fB\-\-memory\fR] [\fB\-\-no\-atomic\fR] [\fB\-\-trash\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-z\fR|\fB\-\-compress\fR] [\fB\-\-no\-auto\-compress\fR] [\fB\-\-direct\fR] [\fB\-e\fR|\fB\-\-rsh\fR] [\fB\-\-rsync\-path\fR] [\fB\-\-progress\fR] [\fB\-\-install\fR] [\fB\-\-upgrade\fR] [\fB\-\-force\fR] [\fB\-\-insecure\-mirror\fR] [\fB\-\-receiver\-sandbox\fR] [\fB\-\-no\-fallback\fR] [\fB\-\-require\-same\-version\fR] [\fB\-\-require\-version\fR] [\fB\-\-require\-pq\fR] [\fB\-\-lanes\fR] [\fB\-\-write\-devices\fR] [\fB\-\-force\-device\fR] [\fB\-\-no\-verify\fR] [\fB\-\-server\fR] [\fB\-\-browse\fR] [\fB\-\-download\fR] [\fB\-s\fR|\fB\-\-split\fR] [\fB\-x\fR|\fB\-\-max\-connection\-per\-server\fR] [\fB\-\-max\-concurrent\-downloads\fR] [\fB\-k\fR|\fB\-\-min\-split\-size\fR] [\fB\-c\fR|\fB\-\-continue\fR] [\fB\-\-allow\-overwrite\fR] [\fB\-d\fR|\fB\-\-dir\fR] [\fB\-o\fR|\fB\-\-out\fR] [\fB\-i\fR|\fB\-\-input\-file\fR] [\fB\-\-checksum\fR] [\fB\-\-max\-tries\fR] [\fB\-\-retry\-wait\fR] [\fB\-\-timeout\fR] [\fB\-\-connect\-timeout\fR] [\fB\-\-header\fR] [\fB\-\-user\-agent\fR] [\fB\-\-referer\fR] [\fISRC... DEST\fR] 
 .SH DESCRIPTION
 .B xs
 copies files and trees like
@@ -52,6 +52,12 @@ save what the copy would do in FILE, and change nothing else
 \fB\-\-apply\fR \fI<FILE>\fR
 do what the plan in FILE says, unless either side changed since
 .TP
+\fB\-\-explain\fR \fI<PATH>\fR
+say whether the copy would send this file, and why, and change nothing
+.TP
+\fB\-\-explain\-cmd\fR
+say in words what the command would do, and do nothing
+.TP
 \fB\-\-no\-mkpath\fR
 stop if the destination\*(Aqs parent folder is missing, rather than create it and say so
 .TP
@@ -67,11 +73,65 @@ leave out a named set: junk, caches, build or your own; `list` shows them
 \fB\-\-only\fR \fI<PATH,...>\fR
 copy only these paths inside the source, in their places
 .TP
+\fB\-B\fR, \fB\-\-block\-size\fR \fI<SIZE>\fR
+compare changed files in blocks of SIZE, 1K to 256K
+.TP
+\fB\-y\fR, \fB\-\-fuzzy\fR
+compare a new file with one of a similar name in its folder
+.TP
+\fB\-\-detect\-renames\fR
+do not send large files (over 1M) again that were only moved in the source
+.TP
+\fB\-\-checksum\-choice\fR \fI<NAME>\fR
+xxh128, xxh3 or auto, which all mean what xs uses
+.TP
+\fB\-4\fR, \fB\-\-ipv4\fR
+connect over IPv4 only (ssh)
+.TP
+\fB\-6\fR, \fB\-\-ipv6\fR
+connect over IPv6 only (ssh)
+.TP
+\fB\-\-port\fR \fI<PORT>\fR
+the port of the remote ssh server
+.TP
+\fB\-\-contimeout\fR \fI<SECONDS>\fR
+give up connecting over ssh after this long
+.TP
 \fB\-\-newer\-than\fR \fI<WHEN>\fR
 copy only files changed since WHEN: an age such as 7d, or a date
 .TP
 \fB\-\-older\-than\fR \fI<WHEN>\fR
 copy only files last changed before WHEN
+.TP
+\fB\-\-snapshot\-dest\fR[=\fI<NAME>\fR]
+after a copy without errors, take a snapshot of the ZFS dataset that received it, called NAME and the time
+.TP
+\fB\-\-then\fR \fI<COMMAND>\fR
+after a copy without errors, run COMMAND on the computer that received it
+.TP
+\fB\-\-then\-if\-changed\fR \fI<COMMAND>\fR
+as \-\-then, if the copy changed files
+.TP
+\fB\-\-notify\fR
+say on the desktop when the run has ended, or run COMMAND
+.TP
+\fB\-\-allow\-sleep\fR
+let this computer sleep during a long copy
+.TP
+\fB\-\-remote\-sudo\fR
+run the other end as root, where sudo needs no password for it
+.TP
+\fB\-\-usermap\fR \fI<FROM:TO,...>\fR
+give files of some owners to others
+.TP
+\fB\-\-groupmap\fR \fI<FROM:TO,...>\fR
+give files of some groups to others
+.TP
+\fB\-\-fake\-super\fR
+keep owners, set\-id bits and devices in an attribute of each file
+.TP
+\fB\-M\fR, \fB\-\-remote\-option\fR \fI<OPTION>\fR
+give \-\-fake\-super or \-\-super to the other end only
 .TP
 \fB\-\-eject\fR
 unmount the destination\*(Aqs removable disk after a copy without errors

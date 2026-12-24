@@ -469,6 +469,22 @@ impl Listing {
         self.selected = self.entries.iter().map(|e| e.path.clone()).collect();
     }
 
+    /// Select what `pattern` matches, and nothing else; the first of them, which gets the cursor.
+    pub fn select_matching(&mut self, pattern: &crate::name_pattern::NamePattern) -> Option<usize> {
+        self.clear_selection();
+        let hits = (self.entries.iter().enumerate())
+            .filter(|(_, e)| e.path.file_name().is_some_and(|name| pattern.matches(name)));
+        let hits: Vec<usize> = hits.map(|(ix, _)| ix).collect();
+        self.selected = hits
+            .iter()
+            .map(|&ix| self.entries[ix].path.clone())
+            .collect();
+        let first = *hits.first()?;
+        self.anchor = Some(self.entries[first].path.clone());
+        self.cursor = self.anchor.clone();
+        Some(first)
+    }
+
     pub fn invert_selection(&mut self) {
         self.selected = self
             .entries
@@ -599,6 +615,23 @@ mod tests {
         let mut l = Listing::default();
         l.add_batch(["a", "b", "c", "d"].iter().map(|n| e(n, false)).collect());
         l
+    }
+
+    #[test]
+    fn selecting_by_pattern_replaces_the_selection_and_skips_what_is_filtered_out() {
+        let pattern = |text| crate::name_pattern::NamePattern::parse(text).unwrap();
+        let mut l = abcd();
+        l.select_only(0);
+        assert_eq!(l.select_matching(&pattern("c, D")), Some(2));
+        assert_eq!(sel(&l), ["c", "d"]);
+        // Shift extends from the first match.
+        l.select_range_to(1);
+        assert_eq!(sel(&l), ["b", "c"]);
+        l.set_filter("d");
+        assert_eq!(l.select_matching(&pattern("*")), Some(0));
+        assert_eq!(sel(&l), ["d"]);
+        assert_eq!(l.select_matching(&pattern("z")), None);
+        assert!(sel(&l).is_empty());
     }
 
     #[test]

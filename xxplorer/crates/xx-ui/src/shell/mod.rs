@@ -17,6 +17,7 @@ mod draft;
 mod empty_folder;
 mod file_ops;
 mod file_progress;
+mod flash;
 mod folder_sizes;
 mod folder_tree;
 mod format;
@@ -29,6 +30,7 @@ mod item_tip;
 pub(crate) use file_ops::DragFiles;
 pub(crate) use mutations::{AcceptFileOperation, CONTEXT as FORM_CONTEXT};
 pub(crate) use mutations::{cloud_note, locked_note, rename_finished, trash_changed, undo_notice};
+pub(crate) use properties::overlay;
 mod computer;
 pub(crate) use computer::tilde;
 pub(crate) use network::remote_folder_changed;
@@ -63,6 +65,7 @@ mod rich;
 mod rich_preview;
 mod scrollbar;
 mod search;
+mod select_matching;
 mod send_to;
 mod server_bar;
 pub(crate) mod service_menus;
@@ -105,6 +108,7 @@ use gpui::{
 use mkit::context_menu::{CheckedChanged, ContextMenu, ItemSelected, MenuItem, OpenChanged};
 use mkit::search_field::{SearchChanged, SearchField};
 use mkit::text_field::TextField;
+use xx_core::config::Tool;
 use xx_core::fs::{ListOptions, count_visible, hidden_entry_state, stat_changed};
 use xx_core::group::GroupBy;
 use xx_core::history::{History, PaneView, Visit};
@@ -150,6 +154,7 @@ actions!(
         ExtendPageDown,
         SelectAll,
         InvertSelection,
+        SelectMatching,
         ClearSelection,
         ToggleHidden,
         ShowList,
@@ -283,6 +288,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-pagedown", ExtendPageDown, l),
         KeyBinding::new("ctrl-a", SelectAll, l),
         KeyBinding::new("ctrl-shift-a", InvertSelection, l),
+        KeyBinding::new("ctrl-s", SelectMatching, l),
         KeyBinding::new("escape", ClearSelection, l),
         KeyBinding::new("ctrl-shift-c", CopyPath, l),
         KeyBinding::new("ctrl-c", CopyFiles, l),
@@ -372,6 +378,8 @@ pub(crate) enum PaneEvent {
     LocationChanged,
     /// Open a disk usage tab on this folder (plan-ncdu.md §9.1).
     AnalyzeDiskUsage(PathBuf),
+    /// Open a Flash tab, to write an image to a drive (plan-imager.md §8).
+    Flash(crate::imager::Start),
     /// A successful explicit SFTP connection should replace the originating tab's right pane.
     OpenSftpRight(PathBuf),
     /// Links were dropped on this folder: download them there (DL-04.1).
@@ -393,6 +401,8 @@ pub struct Shell {
     /// own with deadlines, so a server that stops answering can't stall the window (N9).
     on_share: bool,
     attached: bool,
+    /// The page a tab shows over this pane, where it isn't a folder: the location bar says so.
+    page_name: Option<&'static str>,
     visible: bool,
     pane_active: bool,
     in_split: bool,
@@ -518,8 +528,8 @@ pub struct Shell {
     menu: Option<Menu>,
     /// How many hidden items an empty folder has (UI-20).
     hidden_count: empty_folder::HiddenCount,
-    /// Back's or Forward's history menu is open: their tooltips would cover its first row.
-    history_menu: bool,
+    /// A menu of the header's buttons is open: their tooltips would cover its first row.
+    header_menu: bool,
     file_prompt: Option<mutations::Prompt>,
     /// Connect to Server's form, sign-in sheet, share picker or Disconnect question (share
     /// backlog N2–N4, N8).
@@ -577,6 +587,11 @@ pub struct Shell {
     pending_paste: Option<paste_from::PendingPaste>,
 }
 
+/// A toolbar button that is only an icon, which narrow windows drop (UI-24).
+fn plain_tool(tool: Tool) -> bool {
+    matches!(tool, Tool::NewFolder | Tool::Terminal)
+}
+
 impl Shell {
     pub fn new(location: PathBuf, cx: &mut Context<Self>) -> Self {
         Self::create(location, false, true, PaneView::default(), cx)
@@ -617,6 +632,7 @@ impl Shell {
             share_root: None,
             on_share: false,
             attached,
+            page_name: None,
             visible,
             pane_active: true,
             in_split: false,
@@ -687,7 +703,7 @@ impl Shell {
             watch_task: None,
             pending_updates: Vec::new(),
             menu: None,
-            history_menu: false,
+            header_menu: false,
             hidden_count: None,
             file_prompt: None,
             network_dialog: None,
@@ -783,7 +799,7 @@ impl Shell {
     /// The pane goes to another window: what only the old one could finish is put away.
     pub(crate) fn leave_window(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
-        self.history_menu = false;
+        self.header_menu = false;
         self.renaming = None;
         self.location_bar = None;
         cx.notify();
@@ -1016,6 +1032,11 @@ impl Shell {
             self.forget_cloud();
             self.forget_git();
         }
+    }
+
+    /// Set by the workspace, which also clears it when the pane goes anywhere.
+    pub(crate) fn set_page_name(&mut self, name: Option<&'static str>) {
+        self.page_name = name;
     }
 
     pub(crate) fn tab_title(&self) -> String {
@@ -2059,6 +2080,10 @@ impl Shell {
         items: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        // Home, from a page that covers it.
+        if dir == self.location && self.page_name.is_some() {
+            cx.emit(PaneEvent::LocationChanged);
+        }
         // Going to the folder a search or Recent view sits in shows the folder itself.
         if dir == self.location && (self.is_searching() || self.covered()) {
             self.load(dir, items, cx);
@@ -2096,9 +2121,9 @@ impl Shell {
     }
 
     /// Back to the previous folder with its selection and scroll as they were left (B19).
-    /// Whether a page (My Computer, the Gallery) covers `~`'s listing.
+    /// Whether a page (My Computer, the Gallery, Flash) covers `~`'s listing.
     fn covered(&self) -> bool {
-        self.is_computer() || self.is_gallery()
+        self.is_computer() || self.is_gallery() || self.page_name.is_some()
     }
 
     fn go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
@@ -2151,7 +2176,7 @@ impl Shell {
             })
             .collect();
         self.show_menu(items, Vec::new(), position, window, cx);
-        self.history_menu = true;
+        self.header_menu = true;
     }
 
     /// `steps` Back or Forward steps at once, from the history menu.
@@ -2825,7 +2850,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut items = vec![self.view_menu(cx), self.sort_menu(), self.group_menu()];
+        let toolbar = MenuItem::new("toolbar", "Toolbar").submenu(self.toolbar_menu(None, cx));
+        let mut items = vec![
+            self.view_menu(cx),
+            self.sort_menu(),
+            self.group_menu(),
+            toolbar,
+        ];
         if self.is_searching() {
             items.insert(
                 0,
@@ -2872,6 +2903,9 @@ impl Shell {
         items.push(
             MenuItem::new("invert-selection", "Invert selection")
                 .shortcut(pick("Ctrl+Shift+A", "")),
+        );
+        items.push(
+            MenuItem::new("select-matching", "Select matching…").shortcut(pick("Ctrl+S", "")),
         );
         if self.attached {
             items.push(MenuItem::separator());
@@ -3069,6 +3103,7 @@ impl Shell {
                     .icon("icons/grid.svg")
                     .submenu(apps),
             );
+            items.extend(self.flash_menu(&targets, cx));
             items.push(MenuItem::new("terminal", "Open Terminal Here").icon("icons/terminal.svg"));
             let mut tools = Self::assistant_items(cx);
             #[cfg(target_os = "macos")]
@@ -3372,7 +3407,7 @@ impl Shell {
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        self.history_menu = false;
+        self.header_menu = false;
         // "Rename…" has just focused the inline editor; taking focus back would commit it.
         if self.renaming.is_none() {
             window.focus(&self.list_focus, cx);
@@ -3392,7 +3427,8 @@ impl Shell {
         match id {
             "extract-to" => {
                 if let Some(source) = targets.into_iter().next() {
-                    self.prompt_extract_options(source, Vec::new(), window, cx);
+                    let charset = crate::settings::archives(cx).zip_encoding;
+                    self.prompt_extract_options(source, Vec::new(), charset, window, cx);
                 }
             }
             "extract-here" | "extract-here-trash" | "extract-folder" => {
@@ -3569,6 +3605,10 @@ impl Shell {
             self.pick_search_option(pick, cx);
             return;
         }
+        if let Some(pick) = id.strip_prefix("tool:") {
+            self.pick_tool(pick, cx);
+            return;
+        }
         if let Some(pick) = id.strip_prefix("facet:") {
             self.pick_facet(pick, cx);
             return;
@@ -3593,6 +3633,17 @@ impl Shell {
             if let Some(folder) = targets.first() {
                 self.add_gallery_folder(folder.clone(), cx);
             }
+            return;
+        }
+        if let Some(drive) = id.strip_prefix("flash-to:") {
+            cx.emit(PaneEvent::Flash(crate::imager::Start {
+                image: targets.first().cloned(),
+                drive: (!drive.is_empty()).then(|| drive.to_owned()),
+            }));
+            return;
+        }
+        if id == "flash-drive" {
+            cx.emit(PaneEvent::Flash(crate::imager::Start::default()));
             return;
         }
         if id == "format-drive" {
@@ -3895,6 +3946,7 @@ impl Shell {
                 self.listing.select_all();
                 self.after_selection(None, cx);
             }
+            "select-matching" => self.prompt_select_matching(window, cx),
             "invert-selection" => {
                 self.listing.invert_selection();
                 self.after_selection(None, cx);
@@ -4216,15 +4268,19 @@ impl Shell {
         } else {
             0.
         };
-        let lay_out = if crate::settings::downloads(cx).toolbar_button {
-            header_fit::header
-        } else {
-            header_fit::fit
-        };
-        let fit = lay_out(
+        // Which of the rest is there, and in what order, is the user's choice (UI-24).
+        let toolbar = crate::settings::general(cx).toolbar;
+        let split_open = split_open.filter(|_| toolbar.contains(&Tool::Split));
+        let fit = header_fit::header(
             width - (left - 12.) + controls,
             sidebar_hidden,
             split_open.is_some(),
+            header_fit::Tools {
+                view: toolbar.contains(&Tool::View),
+                search: toolbar.contains(&Tool::Search),
+                downloads: crate::settings::downloads(cx).toolbar_button,
+                extra: toolbar.iter().filter(|tool| plain_tool(**tool)).count(),
+            },
             &widths,
         );
         if !fit.downloads
@@ -4242,8 +4298,110 @@ impl Shell {
             handle.is_focused(window) || handle.contains_focused(window, cx)
         };
         // A collapsed search field opens in the breadcrumb's place while it's in use.
-        let searching = fit.search == header_fit::Search::Button
-            && (focused || !self.search.read(cx).query().is_empty());
+        let searching = matches!(
+            fit.search,
+            header_fit::Search::Button | header_fit::Search::Hidden
+        ) && (focused || !self.search.read(cx).query().is_empty());
+        // The field is mounted but hidden while it isn't drawn; Ctrl+F or the button focuses
+        // it, and it opens.
+        let unseen = |field: &Entity<SearchField>| {
+            div()
+                .w(px(0.))
+                .h(px(0.))
+                .overflow_hidden()
+                .child(field.clone())
+        };
+        let mut plain_left = fit.extra;
+        let mut tools: Vec<AnyElement> = Vec::new();
+        for tool in toolbar.iter().copied() {
+            let shown = match tool {
+                Tool::View => {
+                    (fit.switcher).then(|| self.render_view_switcher(p, cx).into_any_element())
+                }
+                Tool::Search if searching => None,
+                Tool::Search if fit.search == header_fit::Search::Button => Some(
+                    div()
+                        .flex()
+                        .child(unseen(&self.search))
+                        .child(
+                            tip(
+                                hint("Search", "FocusSearch", pick("Ctrl+F", ""), cx),
+                                icon_button("search-button", "search", 32., p.text, p)
+                                    .w(px(fit.icon_button_width))
+                                    .aria_label("Search")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.focus_search(window, cx)
+                                    })),
+                            )
+                            .disabled(self.header_menu),
+                        )
+                        .into_any_element(),
+                ),
+                Tool::Search => Some(
+                    self.render_search(fit.search == header_fit::Search::Full, p, cx)
+                        .w(px(fit.search.width(fit.icon_button_width)))
+                        .into_any_element(),
+                ),
+                Tool::Split => split_open.zip(fit.split_width).map(|(open, width)| {
+                    let (caption, label, glyph, help) = if open {
+                        (
+                            "Close",
+                            "Close split view",
+                            "split-close",
+                            hint("Close split view", "ToggleSplit", "F3", cx),
+                        )
+                    } else {
+                        (
+                            "Split",
+                            "Split view",
+                            "split-open",
+                            hint("Split view", "ToggleSplit", "F3", cx),
+                        )
+                    };
+                    tip(
+                        help,
+                        nav_button("split-toggle", glyph, true, p)
+                            .flex_none()
+                            .w(nav(width))
+                            .gap(px(6.))
+                            .role(Role::Button)
+                            .aria_label(label)
+                            .when(fit.split_labeled(), |button| button.child(caption))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::workspace::ToggleSplit), cx);
+                            }),
+                    )
+                    .disabled(self.header_menu)
+                    .into_any_element()
+                }),
+                Tool::NewFolder | Tool::Terminal => (plain_left > 0).then(|| {
+                    plain_left -= 1;
+                    self.plain_tool_button(tool, p, cx)
+                        .w(px(fit.icon_button_width))
+                        .into_any_element()
+                }),
+            };
+            if let Some(shown) = shown {
+                tools.push(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .debug_selector(move || format!("tool-{}", tool.token()))
+                        .child(shown)
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.open_toolbar_menu(Some(tool), e.position, window, cx);
+                            }),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        if fit.search == header_fit::Search::Hidden && !searching {
+            tools.push(unseen(&self.search).into_any_element());
+        }
         div()
             .id("header")
             .role(Role::Toolbar)
@@ -4303,7 +4461,7 @@ impl Shell {
                                     }),
                                 ),
                         )
-                        .disabled(self.history_menu),
+                        .disabled(self.header_menu),
                     )
                     .child(
                         tip(
@@ -4324,7 +4482,7 @@ impl Shell {
                                     }),
                                 ),
                         )
-                        .disabled(self.history_menu),
+                        .disabled(self.header_menu),
                     ),
             )
             .child(match &self.location_bar {
@@ -4349,78 +4507,17 @@ impl Shell {
                         self.render_search(true, p, cx)
                             .flex_1()
                             // The search button isn't drawn meanwhile; its slot goes to the field.
-                            .max_w(px(
-                                fit.breadcrumb + fit.icon_button_width + fit.gap - header_fit::DRAG
-                            )),
+                            .max_w(px(fit.breadcrumb
+                                + fit.search.width(fit.icon_button_width)
+                                + fit.gap
+                                - header_fit::DRAG)),
                     )
                     .into_any_element(),
                 None => self
                     .render_breadcrumb(crumbs, fit.breadcrumb - header_fit::DRAG, p, cx)
                     .into_any_element(),
             })
-            .when(fit.switcher, |d| d.child(self.render_view_switcher(p, cx)))
-            .map(|d| match fit.search {
-                header_fit::Search::Button if searching => d,
-                header_fit::Search::Button => {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            // Mounted but hidden; Ctrl+F or the button focuses it, and it opens.
-                            .child(
-                                div()
-                                    .w(px(0.))
-                                    .h(px(0.))
-                                    .overflow_hidden()
-                                    .child(self.search.clone()),
-                            )
-                            .child(tip(
-                                hint("Search", "FocusSearch", pick("Ctrl+F", ""), cx),
-                                icon_button("search-button", "search", 32., p.text, p)
-                                    .w(px(fit.icon_button_width))
-                                    .aria_label("Search")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.focus_search(window, cx)
-                                    })),
-                            )),
-                    )
-                }
-                search => d.child(
-                    self.render_search(search == header_fit::Search::Full, p, cx)
-                        .w(px(search.width(fit.icon_button_width)))
-                        .flex_none(),
-                ),
-            })
-            .when_some(split_open.zip(fit.split_width), |d, (open, width)| {
-                let (caption, label, glyph, help) = if open {
-                    (
-                        "Close",
-                        "Close split view",
-                        "split-close",
-                        hint("Close split view", "ToggleSplit", "F3", cx),
-                    )
-                } else {
-                    (
-                        "Split",
-                        "Split view",
-                        "split-open",
-                        hint("Split view", "ToggleSplit", "F3", cx),
-                    )
-                };
-                d.child(tip(
-                    help,
-                    nav_button("split-toggle", glyph, true, p)
-                        .flex_none()
-                        .w(nav(width))
-                        .gap(px(6.))
-                        .role(Role::Button)
-                        .aria_label(label)
-                        .when(fit.split_labeled(), |button| button.child(caption))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::workspace::ToggleSplit), cx);
-                        }),
-                ))
-            })
+            .children(tools)
             .map(|header| {
                 let downloads = fit
                     .downloads
@@ -4430,7 +4527,14 @@ impl Shell {
                         // A link dropped on it goes to the folder in view.
                         div()
                             .id("downloads-drop")
-                            .child(button)
+                            .child(button.disabled(self.header_menu))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_toolbar_menu(None, e.position, window, cx);
+                                }),
+                            )
                             .on_drop(cx.listener(
                                 |this, paths: &gpui::ExternalPaths, window, cx| {
                                     if xx_sys::link_dnd::from_paths(paths.paths()).is_some() {
@@ -4511,6 +4615,100 @@ impl Shell {
             .into_any_element()
     }
 
+    /// A toolbar button that is only an icon (UI-24).
+    fn plain_tool_button(
+        &self,
+        tool: Tool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let (id, glyph, help) = match tool {
+            Tool::Terminal => (
+                "tool-terminal",
+                "terminal",
+                hint("Open Terminal Here", "OpenTerminalHere", "Shift+F4", cx),
+            ),
+            _ => (
+                "tool-new-folder",
+                "folder-plus",
+                hint("New folder", "NewFolder", pick("Ctrl+Shift+N", ""), cx),
+            ),
+        };
+        let enabled = !self.covered() && !self.is_searching() && !self.is_trash();
+        div().id((id, 0_usize)).child(
+            tip(
+                help,
+                nav_button(id, glyph, enabled, p)
+                    .role(Role::Button)
+                    .aria_label(tool.label())
+                    .when(enabled, |d| {
+                        d.on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| match tool {
+                                Tool::Terminal => this.open_terminal(this.location.clone(), cx),
+                                _ => this.new_folder(window, cx),
+                            },
+                        ))
+                    }),
+            )
+            .disabled(self.header_menu),
+        )
+    }
+
+    fn open_toolbar_menu(
+        &mut self,
+        on: Option<Tool>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.toolbar_menu(on, cx);
+        self.show_menu(items, Vec::new(), position, window, cx);
+        self.header_menu = true;
+    }
+
+    /// UI-24: what the toolbar holds, and with `on`, the button under the pointer, its place.
+    fn toolbar_menu(&self, on: Option<Tool>, cx: &App) -> Vec<MenuItem> {
+        let shown = crate::settings::general(cx).toolbar;
+        let mut items: Vec<MenuItem> = (Tool::ALL.iter())
+            .map(|tool| {
+                MenuItem::new(format!("tool:show:{}", tool.token()), tool.label())
+                    .checked(shown.contains(tool))
+            })
+            .collect();
+        items.push(
+            MenuItem::new("tool:downloads", "Downloads")
+                .checked(crate::settings::downloads(cx).toolbar_button),
+        );
+        if let Some(at) = on.and_then(|on| shown.iter().position(|tool| *tool == on)) {
+            let id = |way: &str| format!("tool:{way}:{}", shown[at].token());
+            items.push(MenuItem::separator());
+            items.push(MenuItem::new(id("left"), "Move left").disabled(at == 0));
+            items.push(MenuItem::new(id("right"), "Move right").disabled(at + 1 == shown.len()));
+        }
+        items.push(MenuItem::separator());
+        items.push(MenuItem::new("tool:reset", "Reset toolbar").disabled(shown == Tool::DEFAULT));
+        items
+    }
+
+    fn pick_tool(&mut self, pick: &str, cx: &mut Context<Self>) {
+        let mut prefs = crate::settings::general(cx);
+        match pick
+            .split_once(':')
+            .map(|(way, tool)| (way, Tool::from_token(tool)))
+        {
+            Some(("show", Some(tool))) => tool.toggle(&mut prefs.toolbar),
+            Some((way, Some(tool))) => tool.shift(&mut prefs.toolbar, way == "right"),
+            _ if pick == "downloads" => {
+                let mut downloads = crate::settings::downloads(cx);
+                downloads.toolbar_button = !downloads.toolbar_button;
+                crate::settings::set_downloads(downloads, cx).detach();
+            }
+            _ => prefs.toolbar = Tool::DEFAULT.to_vec(),
+        }
+        crate::settings::set_general(prefs, cx).detach();
+        cx.refresh_windows();
+    }
+
     /// What paths start at instead of Home or `/`, with its name and icon: the share (N7) or
     /// cloud folder (MAC-C4) this is in.
     fn named_root(&self) -> Option<(PathBuf, String, &'static str)> {
@@ -4578,6 +4776,15 @@ impl Shell {
     /// `/`, each with its rendered width.
     fn crumbs(&self, window: &Window) -> Vec<Crumb> {
         let home = xx_desktop::xdg::home();
+        if let Some(name) = self.page_name {
+            let width = text_width(window, name, FontWeight::SEMIBOLD) + 16. + 20.;
+            return vec![Crumb {
+                path: home,
+                label: name.into(),
+                icon: Some("eject"),
+                width,
+            }];
+        }
         if let Some(crumbs) = self.gallery_crumbs() {
             let last = crumbs.len() - 1;
             return crumbs
@@ -5207,6 +5414,9 @@ impl Shell {
             .on_action(cx.listener(|this, _: &InvertSelection, _, cx| {
                 this.listing.invert_selection();
                 this.after_selection(None, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectMatching, window, cx| {
+                this.prompt_select_matching(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
                 this.clear_selection_or_filter(window, cx)
@@ -7109,6 +7319,41 @@ mod tests {
                 assert_eq!(shell.listing.facets().len(), 1);
                 shell.navigate(path.parent().unwrap().to_path_buf(), cx);
                 assert!(shell.listing.facets().is_empty());
+            });
+        });
+    }
+
+    /// UI-24: the toolbar's menu shows, hides and moves its buttons, in every window.
+    #[gpui::test]
+    fn the_toolbar_menu_changes_the_toolbar(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            crate::settings::install(Default::default(), cx);
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+        });
+        let path = dir.path().to_path_buf();
+        let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(path, cx));
+        visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                for pick in [
+                    "show:new-folder",
+                    "left:new-folder",
+                    "show:view",
+                    "downloads",
+                ] {
+                    shell.activate_menu_item(&format!("tool:{pick}"), window, cx);
+                }
+                let tools = crate::settings::general(cx).toolbar;
+                assert_eq!(tools, [Tool::Search, Tool::NewFolder, Tool::Split]);
+                assert!(!crate::settings::downloads(cx).toolbar_button);
+                shell.activate_menu_item("tool:show:search", window, cx);
+                let _ = shell.render_header(palette(cx), false, Some(false), window, cx);
+                shell.activate_menu_item("tool:reset", window, cx);
+                assert_eq!(crate::settings::general(cx).toolbar, Tool::DEFAULT);
             });
         });
     }
