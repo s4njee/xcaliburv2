@@ -1540,11 +1540,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     if let Some(begin) = journal.as_ref().and_then(|run| run.begin()) {
         output.tx().send(frame_type::JOURNAL_BEGIN, begin.to_vec())?;
     }
-    let root_filters = if root.selection.is_some() {
-        crate::filter::FilterList::default()
-    } else {
-        opts.filters.in_directory(&root.base, b"", false)
-    };
+    let root_filters = root.rules(opts);
     let attrs = root.attrs.clone().unwrap_or_default();
     // Named sources (no trailing slash) do not own the rest of the destination.
     let mut flags = if root.attrs.is_some() { protocol::DF_ATTRS } else { protocol::DF_NODELETE };

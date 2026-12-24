@@ -295,6 +295,8 @@ pub(super) struct Receiving<'a> {
     failed: Mutex<Option<i32>>,
     /// `--delete` with merge files: each directory's rules (`Receiving::rules_in`).
     rules: Mutex<HashMap<Vec<u8>, Arc<crate::filter::FilterList>>>,
+    /// The destination itself stands for a folder of the source, so its own merge file counts.
+    root_sent: AtomicBool,
     control: Arc<IoControl>,
     /// Decoding state the reader keeps and DATA records read: xattr values by stream id, and
     /// the sender's id map. (Locked after `data` and `table`.)
@@ -733,7 +735,11 @@ fn receive_worker(r: &Receiving, prefers_dirs: bool) {
                 (result, charge)
             }
         };
-        // Before the job counts as done, so the end pass never runs beside it.
+        // Both before the job counts as done: the reader takes idle workers without a failure
+        // for a transfer that is complete, and the end pass never runs beside this one.
+        if let Err(error) = result {
+            r.fail(&error);
+        }
         settle_finals(r);
         {
             let mut lanes = r.lanes.lock().unwrap();
@@ -742,9 +748,6 @@ fn receive_worker(r: &Receiving, prefers_dirs: bool) {
             lanes.listed = lanes.listed.saturating_sub(listed);
         }
         r.wake_settled();
-        if let Err(error) = result {
-            r.fail(&error);
-        }
     }
 }
 
@@ -811,12 +814,23 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
             }
             changed.temp_dir = Some(full);
         }
+        if !base.exists() && !dest.ends_with(b"/") && !opts.alt_dirs.is_empty() {
+            let parent = base.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            changed.beside = Some(Arc::new(protocol::Beside {
+                renamed: AtomicBool::new(false),
+                alt_dirs: opts.alt_dirs.iter().map(|dir| parent.join(dir)).filter(|dir| dir.is_dir()).collect(),
+            }));
+        }
+        let beside = changed.beside.clone().unwrap_or_default();
         // One that does not exist is left out, with rsync's warning.
         changed.alt_dirs.retain_mut(|dir| {
             *dir = base.join(&*dir);
-            // A destination still to be made cannot be walked through yet: `dst/../prev`
-            // is looked for as `prev`, and found through `dst` once it is made.
-            let found = dir.is_dir() || (!base.exists() && without_parents(dir).is_dir());
+            // A destination still to be made (or in a dry run, not made) cannot be walked
+            // through: `dst/../prev` is `prev`.
+            if !base.exists() {
+                *dir = without_parents(dir);
+            }
+            let found = dir.is_dir() || !beside.alt_dirs.is_empty();
             if !found {
                 let name = crate::cli::ALT_DESTS[usize::from(opts.alt_dest.max(1) - 1)];
                 crate::progress::eprint(&format!("--{name} arg does not exist: {}", dir.display()));
@@ -892,6 +906,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         settle_waiters: AtomicUsize::new(0),
         failed: Mutex::new(None),
         rules: Mutex::default(),
+        root_sent: AtomicBool::new(false),
         control,
         streams: Mutex::new(xattr::Incoming::new()),
         ids: Mutex::new(idmap::Receiver::default()),
@@ -1293,10 +1308,11 @@ fn receive<R: Read, W: Write + Send + 'static>(
     } else if write_failed {
         // rsync's RERR_FILEIO.
         11
+    } else if partial_failure {
+        // Before the limit, as rsync's.
+        23
     } else if r.delete_limited.load(Ordering::Relaxed) {
         delete::DELETE_LIMIT
-    } else if partial_failure {
-        23
     } else {
         0
     };

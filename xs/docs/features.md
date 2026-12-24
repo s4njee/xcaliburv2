@@ -104,7 +104,7 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Delete extraneous files | `--delete` | Available | Skipped after a source I/O error unless `--ignore-errors` |
 | Delete timings | `--delete-before`, `--delete-during`, `--delete-delay`, `--delete-after` | Partial | All accepted. xs deletes at the end, once every file is in place, and lists the deletions where rsync does |
 | Delete excluded files | `--delete-excluded` | Available | |
-| Cap deletions | `--max-delete=N` | Available | |
+| Cap deletions | `--max-delete=N` | Available | Also counts what `--force` or `--delete` removes from a folder that a file replaces, as rsync does |
 | Deletion guard by share of the destination | `--max-delete=N%` | Available | Deletes nothing, exit 25, when more than N% of the destination would go; names an empty source as the likely cause. Not with `--journal`, `--watch` or `--files-from` (UX-U6) |
 | Mirror a directory | `xs mirror SRC/ DST/` | Available | `-aHAX --delete --max-delete=50%`; refuses, before writing, a non-empty destination with nothing the source has at its top level (exit 25); never falls back to rsync (UX-U5) |
 | Replace a non-empty directory | `--force` | Available | Without it, a non-empty directory that a file would replace is kept |
@@ -277,7 +277,7 @@ source and reads the destination's folders in full.
 | Dated backups | `xs backup SRC... DST` | Available | `DST/2026-12-22T19-05-33/` holds everything; unchanged files are hard links to the backup before. A dated folder appears only once the copy is complete and on disk (UX-U10) |
 | Remove old backups | `xs backup prune --keep=daily=7,weekly=4 [--yes] DST` | Available | Shows what would go; deletes with `--yes` (UX-U11) |
 | Find and restore a version | `xs backup list`, `versions`, `restore` | Available | `restore` copies into a folder and replaces nothing (UX-U12) |
-| Hard-link snapshots | `--link-dest`, `--compare-dest`, `--copy-dest` | Available | What `xs backup` is made of |
+| Hard-link snapshots | `--link-dest`, `--compare-dest`, `--copy-dest` | Available | What `xs backup` is made of. A changed file is made from the earlier copy, so only what changed is sent |
 | Keep what a copy replaces or deletes | `--trash`, `xs trash list`, `restore`, `empty` | Available | In `DST/.xs-trash/DATE/`; an older xs or rsync with `--delete` at the other end would delete that folder (UX-U7) |
 | Undo the last copy | `xs undo DST` | Available | After a copy with `--trash`; leaves files that changed since, unless `--force` (UX-U17) |
 | Move with a check | `xs mv SRC... DST` | Available | Renames on one disk. Otherwise compares by content and writes to disk before the source goes (UX-U8) |
