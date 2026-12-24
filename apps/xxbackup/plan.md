@@ -1237,6 +1237,17 @@ limits (`--limit-upload`), backpressure when the spool is full.
 **Done when:** a flaky fault-injection backend (30% errors) still completes with identical results;
 spool never exceeds its configured size.
 
+**Status report · 2026-12-24 · Implemented**
+
+- Up to four threads encode, encrypt and upload sealed parts (BAK-2), and the backup waits
+  when all are busy. That bounds the spool to the parts in flight, so there is no
+  setting for its size. Retries are in `RemoteStore` (STO-2).
+- [`Limited`](crates/xb-store/src/limit.rs) is `--limit-upload SIZE`, per second, for all
+  uploads together. It paces the data that goes into a request, so chunks of 8 MiB still go out
+  at full speed with pauses between them, and data that is sent again is not counted.
+- A test backs up to a store that fails 30% of its calls. The manifest matches the one
+  from a store without errors, and every part verifies.
+
 **BAK-5 — Checkpoints and resume** · M2 · M · BAK-4
 Every N minutes or GiB, write a checkpoint manifest (`snapshots/<id>.<sequence>.checkpoint[.age]`) listing
 uploaded parts and finished files; an interrupted backup resumes without re-reading finished files.

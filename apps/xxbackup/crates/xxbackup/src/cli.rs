@@ -22,6 +22,9 @@ pub struct Options {
     /// Wait up to TIME (90s, 5m, 2h) for others that use the repository
     #[arg(long, global = true, value_name = "TIME", value_parser = duration)]
     pub retry_lock: Option<Duration>,
+    /// Send at most SIZE per second to the repository (500K, 2M)
+    #[arg(long, global = true, value_name = "SIZE", value_parser = rate)]
+    pub limit_upload: Option<u64>,
     /// Print JSON to stdout: a line per job event, or one document for a list
     #[arg(long, global = true)]
     pub json: bool,
@@ -258,6 +261,13 @@ fn duration(text: &str) -> Result<Duration, String> {
 
 fn size(text: &str) -> Result<u64, String> {
     xb_core::parse_size(text).ok_or_else(|| "this is not a size such as 500M or 2G".into())
+}
+
+fn rate(text: &str) -> Result<u64, String> {
+    match size(text)? {
+        0 => Err("the limit must be more than 0".into()),
+        rate => Ok(rate),
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]

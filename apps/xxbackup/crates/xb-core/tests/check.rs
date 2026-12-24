@@ -154,7 +154,7 @@ fn every_kind_of_damage_is_named() {
             &place(part.index_key().unwrap()),
             &root.join("snapshots").join(last.snapshot_id.as_str()),
         );
-        let repo = open_repository(&root, &mut |_| Ok(None)).unwrap();
+        let repo = open_repository(&root, None, &mut |_| Ok(None)).unwrap();
         let quick = look(&repo, false);
         assert_eq!(
             quick.problems.is_empty(),

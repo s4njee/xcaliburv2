@@ -1,9 +1,11 @@
 //! Repository storage backends for xxbackup.
 
 mod key;
+mod limit;
 mod local;
 mod remote;
 
+pub use limit::Limited;
 pub use local::LocalStore;
 pub use remote::RemoteStore;
 pub use xb_format::snapshot::{Object, Store};

@@ -3,7 +3,7 @@ use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use xb_store::{Backend, LocalStore, RemoteStore, Store};
+use xb_store::{Backend, Limited, LocalStore, RemoteStore, Store};
 
 fn bytes(mut reader: impl Read) -> Vec<u8> {
     let mut data = Vec::new();
@@ -99,6 +99,23 @@ fn large_objects(backend: &dyn Backend) {
         }
         backend.delete(&key).unwrap();
     }
+}
+
+#[test]
+fn a_limit_holds_for_all_uploads_together() {
+    let root = tempfile::tempdir().unwrap();
+    let limited = Limited::new(LocalStore::open(root.path()).unwrap(), 1 << 20);
+    conformance(&limited);
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        for name in ["a", "b"] {
+            let limited = &limited;
+            scope.spawn(move || limited.put_once(name, &mut [7u8; 256 << 10].as_slice()));
+        }
+    });
+    // Half a MiB in all, at one MiB per second.
+    assert!(start.elapsed() >= Duration::from_millis(480));
+    assert_eq!(bytes(limited.get("a").unwrap()).len(), 256 << 10);
 }
 
 fn memory() -> opendal::Operator {

@@ -112,6 +112,7 @@ fn access(options: &Options, no_lock: bool) -> Access {
         cache: options.cache_dir.clone(),
         retry_lock: options.retry_lock.unwrap_or_default(),
         no_lock,
+        limit_upload: options.limit_upload,
     }
 }
 

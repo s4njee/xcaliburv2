@@ -1,6 +1,6 @@
 # Print an optspec for argparse to handle cmd's options that are independent of any subcommand.
 function __fish_xxbackup_global_optspecs
-    string join \n repo= password-file= password-command= cache-dir= retry-lock= json q/quiet v/verbose h/help V/version
+    string join \n repo= password-file= password-command= cache-dir= retry-lock= limit-upload= json q/quiet v/verbose h/help V/version
 end
 
 function __fish_xxbackup_needs_command
@@ -29,6 +29,7 @@ complete -c xxbackup -n "__fish_xxbackup_needs_command" -l password-file -d 'Rea
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_needs_command" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -66,6 +67,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -l password-file 
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -75,6 +77,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -l password-file -
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand ls" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -84,6 +87,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -l password-file
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand find" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -93,6 +97,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -l password-file
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand diff" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -102,6 +107,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -l password-file
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand dump" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -111,6 +117,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l password-fil
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -120,6 +127,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -l password-fil
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -129,6 +137,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l password-fi
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand forget" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -138,6 +147,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l password-fil
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -147,6 +157,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l password-fi
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -156,6 +167,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l password-file
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -165,6 +177,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l password
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -174,6 +187,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l password-f
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -183,6 +197,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l password-fil
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -192,6 +207,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l passwor
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -201,6 +217,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l password-fi
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -210,6 +227,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l password-fil
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -219,6 +237,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l password-fi
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -228,6 +247,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l password-file
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -237,6 +257,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand role" -l password-file
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand role" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand role" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand role" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand role" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand role" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand role" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand role" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -251,6 +272,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l password-file
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
@@ -276,6 +298,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l password-fi
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l exclude-caches -d 'Leave out what is in directories with a valid CACHEDIR.TAG'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -s x -l one-file-system -d 'Do not enter other file systems'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l numeric-ids -d 'Store the numbers of owners and not their names'
@@ -297,6 +320,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l password
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -s c -l compact -d 'Show one short line per snapshot'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand snapshots" -s q -l quiet -d 'Suppress human-readable progress and summaries'
@@ -320,6 +344,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l password-f
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l delete -d 'Remove what the snapshot does not have from the restored directories'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l verify -d 'Read each restored file again and compare its digest'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l numeric-ids -d 'As root, use the numbers of owners and not their names'
@@ -335,6 +360,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l password-fil
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l read-data -d 'Also read and verify the content of all parts'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l no-lock -d 'Do not lock the repository, for one that cannot be written to'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand check" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
@@ -346,6 +372,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l password-fi
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l remove-all -d 'Remove every lock. Safe only when nothing else uses the repository'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -s q -l quiet -d 'Suppress human-readable progress and summaries'
@@ -360,6 +387,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand fake-job" -l password-
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand fake-job" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand fake-job" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand fake-job" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand fake-job" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand fake-job" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand fake-job" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand fake-job" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'

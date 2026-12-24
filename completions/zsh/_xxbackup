@@ -20,6 +20,7 @@ _xxbackup() {
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -45,6 +46,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -62,6 +64,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -79,6 +82,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -96,6 +100,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -113,6 +118,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -130,6 +136,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -147,6 +154,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -164,6 +172,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -181,6 +190,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -198,6 +208,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -215,6 +226,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -232,6 +244,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -249,6 +262,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -266,6 +280,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -283,6 +298,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -300,6 +316,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -317,6 +334,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -334,6 +352,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -351,6 +370,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -368,6 +388,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -390,6 +411,7 @@ off\:""))' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -423,6 +445,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--exclude-caches[Leave out what is in directories with a valid CACHEDIR.TAG]' \
 '-x[Do not enter other file systems]' \
 '--one-file-system[Do not enter other file systems]' \
@@ -454,6 +477,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '-c[Show one short line per snapshot]' \
 '--compact[Show one short line per snapshot]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
@@ -489,6 +513,7 @@ always\:""))' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--delete[Remove what the snapshot does not have from the restored directories]' \
 '--verify[Read each restored file again and compare its digest]' \
 '--numeric-ids[As root, use the numbers of owners and not their names]' \
@@ -513,6 +538,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--read-data[Also read and verify the content of all parts]' \
 '--no-lock[Do not lock the repository, for one that cannot be written to]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
@@ -531,6 +557,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--remove-all[Remove every lock. Safe only when nothing else uses the repository]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
@@ -549,6 +576,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \

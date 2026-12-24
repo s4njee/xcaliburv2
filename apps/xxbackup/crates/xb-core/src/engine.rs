@@ -30,6 +30,8 @@ pub struct Access {
     pub retry_lock: Duration,
     /// Read without a lock, for a repository that cannot be written to.
     pub no_lock: bool,
+    /// Bytes per second.
+    pub limit_upload: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,15 +90,19 @@ impl Access {
         path: &Path,
         ask: &mut dyn FnMut(u32) -> Result<Option<Secret>>,
     ) -> Result<Repository> {
-        repository::open(path, &mut |attempt| match &self.password {
-            // It would only say the same again.
-            Some(_) if attempt > 1 => Err(Error::new(
-                job::ErrorKind::WrongPassword,
-                "no key of the repository opens with this password",
-            )),
-            Some(source) => source.read().map(Some),
-            None => ask(attempt),
-        })
+        repository::open(
+            path,
+            self.limit_upload,
+            &mut |attempt| match &self.password {
+                // It would only say the same again.
+                Some(_) if attempt > 1 => Err(Error::new(
+                    job::ErrorKind::WrongPassword,
+                    "no key of the repository opens with this password",
+                )),
+                Some(source) => source.read().map(Some),
+                None => ask(attempt),
+            },
+        )
     }
 
     pub fn caches(&self, repo: &Repository) -> Result<Caches> {

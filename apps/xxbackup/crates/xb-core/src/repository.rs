@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use xb_format::snapshot::{Compression, Config, Encryption, Store, random_id};
 use xb_format::{RepositoryIdentity, SecretString};
-use xb_store::{Backend, LocalStore, RemoteStore};
+use xb_store::{Backend, Limited, LocalStore, RemoteStore};
 
 pub type Repository = xb_format::snapshot::Repository<Arc<dyn Backend>>;
 
@@ -130,8 +130,16 @@ pub fn create(
 }
 
 /// Open the repository at `path`. `passwords` is asked only if it is encrypted.
-pub fn open(path: &Path, passwords: &mut Passwords<'_>) -> Result<Repository> {
-    let store = store(path)?;
+/// Uploads take at most `limit_upload` bytes per second.
+pub fn open(
+    path: &Path,
+    limit_upload: Option<u64>,
+    passwords: &mut Passwords<'_>,
+) -> Result<Repository> {
+    let mut store = store(path)?;
+    if let Some(rate) = limit_upload {
+        store = Arc::new(Limited::new(store, rate));
+    }
     let config = Config::read(&store).map_err(|error| missing(error, path))?;
     if config.encryption == Encryption::Off {
         return Ok(Repository::open(store)?);
