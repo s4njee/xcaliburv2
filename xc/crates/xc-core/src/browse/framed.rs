@@ -92,6 +92,54 @@ impl SeekTable {
         }))
     }
 
+    /// A table of the frames that start at these compressed and decoded offsets.
+    pub(super) fn from_starts(starts: &[(u64, u64)], end: (u64, u64)) -> Self {
+        let (compressed, decoded) = starts.iter().copied().chain([end]).unzip();
+        Self {
+            compressed,
+            decoded,
+            decodes: AtomicU64::new(0),
+        }
+    }
+
+    /// Whether each frame that still states its size states the table's.
+    pub(super) fn agrees(&self, source: &dyn Source) -> io::Result<bool> {
+        for frame in 0..self.frames() {
+            crate::check_interrupt()?;
+            let mut header = [0; 18];
+            let n = read_at_most(source, &mut header, self.compressed[frame])?;
+            let decoded = self.decoded_range(frame);
+            if let Ok(Some(size)) = zstd::zstd_safe::get_frame_content_size(&header[..n])
+                && size != decoded.end - decoded.start
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether every frame ends in a checksum of its contents.
+    pub(super) fn has_checksums(&self, source: &dyn Source) -> io::Result<bool> {
+        let magic = zstd::zstd_safe::MAGICNUMBER.to_le_bytes();
+        for &start in &self.compressed[..self.frames()] {
+            let mut header = [0; 5];
+            read_at_most(source, &mut header, start)?;
+            // Damaged frames are not read, and other frames have no contents.
+            if header[..4] == magic && header[4] & 0x04 == 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) fn compressed_range(&self, frame: usize) -> Range<u64> {
+        self.compressed[frame]..self.compressed[frame + 1]
+    }
+
+    pub(super) fn decoded_range(&self, frame: usize) -> Range<u64> {
+        self.decoded[frame]..self.decoded[frame + 1]
+    }
+
     /// The number of frames.
     pub fn frames(&self) -> usize {
         self.compressed.len() - 1
@@ -165,7 +213,7 @@ impl SeekTable {
     }
 
     /// The frame holding decoded offset `at`, which is before the end.
-    fn frame_at(&self, at: u64) -> usize {
+    pub(super) fn frame_at(&self, at: u64) -> usize {
         self.decoded.partition_point(|&start| start <= at) - 1
     }
 
@@ -237,6 +285,19 @@ impl FramedReader {
             compressed: Vec::new(),
             decoder: zstd::bulk::Decompressor::new()?,
         })
+    }
+
+    pub(super) fn table(&self) -> &SeekTable {
+        &self.table
+    }
+
+    pub(super) fn position(&self) -> u64 {
+        self.position
+    }
+
+    /// Pass over `bytes` without decoding them.
+    pub(super) fn advance(&mut self, bytes: u64) {
+        self.position += bytes;
     }
 
     fn corrupt(what: &str) -> io::Error {

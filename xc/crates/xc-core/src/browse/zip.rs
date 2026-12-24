@@ -521,6 +521,40 @@ pub(crate) fn scan<R: Read + Seek>(
     Ok(facts)
 }
 
+/// What a member's own header says of it.
+pub(super) struct Local {
+    pub method: u16,
+    pub crc: u32,
+    pub packed: u64,
+    pub size: u64,
+    pub modified: Option<i64>,
+}
+
+/// Read a local header: its fixed part, then its name and extra fields. None when the extra fields
+/// make no sense, as when what looked like a header is not one.
+pub(super) fn local(fixed: &[u8; 30], variable: &[u8]) -> Option<Local> {
+    let (name, extra) = variable.split_at_checked(usize::from(le16(fixed, 26)))?;
+    let (packed, size) = (le32(fixed, 18), le32(fixed, 22));
+    // Unknown sizes are zero here, and follow the contents.
+    let known = le16(fixed, 6) & 8 == 0;
+    let big = |value: u32| known && value == u32::MAX;
+    let extra = extras(extra, name, b"", (big(size), big(packed), false)).ok()?;
+    let method = le16(fixed, 8);
+    Some(Local {
+        method: if method == AES {
+            extra.aes_method?
+        } else {
+            method
+        },
+        crc: le32(fixed, 14),
+        packed: extra.packed.unwrap_or(u64::from(packed)),
+        size: extra.size.unwrap_or(u64::from(size)),
+        modified: extra.times[0]
+            .map(|(seconds, _)| seconds)
+            .or_else(|| dos_time(le16(fixed, 12), le16(fixed, 10))),
+    })
+}
+
 /// Read past the local header that `input` starts at, so that it is at
 /// the member's data, and return the header's length.
 pub(crate) fn skip_local_header(input: &mut impl Read) -> Result<u64> {

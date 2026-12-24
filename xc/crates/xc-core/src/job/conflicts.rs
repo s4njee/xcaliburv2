@@ -111,6 +111,10 @@ impl Read for Replay<'_> {
 }
 
 impl EntryContent for Replay<'_> {
+    fn extras(&self) -> crate::entry::Extras {
+        self.original.extras()
+    }
+
     fn extraction_digest(&self) -> Option<&crate::manifest::ExtractionDigest> {
         self.original.extraction_digest()
     }

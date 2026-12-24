@@ -14,13 +14,23 @@ These change what existing commands do.
 - **Exit status.** Every command uses the statuses `xc verify` had: 2 usage, 3 not found,
   4 unsupported, 5 damaged, 6 conflict or refused, 7 stopped by `--strict`. Most failures used to
   exit 1. See [docs/errors.md](docs/errors.md#exit-status).
-
 - **Weak passwords.** A new password for a ZIP, an age-encrypted archive or a protected key is
   refused when it is easy to guess (under about 80 bits). `--weak-ok` accepts it. Scripts that
   create archives with a short password need the option.
+- **Downloaded files.** On macOS, files from a downloaded archive keep the mark that makes the
+  system check them before they open.
 - **`xc key` without `--sign`** now means an encryption key; it used to be an error. `xc key list`
   shows every kind of key, and `--sign` only signing keys, as before.
+- **`--exclude` in `add`, `rm` and `mv`.** A pattern without a `/` now matches at any depth:
+  `--exclude target` leaves out every `target`. Start it with `/` to match only at the top.
+- **`xc list A B`** without `--json` lists the member `B` of the archive `A`; it used to be an error.
 - A terminal now asks for a new ZIP password twice.
+
+Choosing members:
+
+- `extract`, `list` and `test` take the same names and patterns: members with everything below them,
+  `--glob`, `--exclude`, `--exclude-from`, `-i` to ignore case, and `--allow-empty` to accept a
+  pattern that matches nothing. The error for such a pattern names it.
 
 Encryption, still a preview (see [docs/encryption.md](docs/encryption.md)):
 
@@ -46,9 +56,47 @@ New options for `xc create`:
 
 - `-C DIR` finds the inputs in DIR.
 - `--as SRC=DST` adds SRC under the name DST.
+- `--exclude` and `--exclude-from` leave out names and globs, `--exclude-vcs` leaves out `.git` and
+  the like, and `--gitignore` leaves out what `.gitignore` files say. A `.xcignore` file, in the
+  same form, counts without an option; `--no-xcignore` turns that off. A note says how much was
+  left out and why, and `-vv` names each one.
+
+- `--dry-run` shows what would go into the archive, without writing anything.
 
 New elsewhere:
 
+- **A sandbox for extraction.** `xc extract` and extractions by the worker can reach only the archive,
+  the destination, temporary files and the system's own files, on Linux 5.19 or later and macOS. An
+  archive that needs a decoder program outside `/usr`, `/bin`, `/opt` and `/nix/store` needs
+  `--no-sandbox`. See [docs/security.md](docs/security.md#the-sandbox).
+- **Compression on every core.** gzip, bzip2, xz and bzip3 use all processors, or `--threads`, as zstd
+  did, in `create`, `compress` and `convert`. The output is still one ordinary stream, but its bytes
+  differ from what older versions wrote. xz needs more memory for that; `--memory-limit` bounds it.
+  `xc compress` to `.zst` also uses all processors, and adds a seek table to large files.
+- **Checked downloads.** `xc extract` can check the archive first. `--expect sha256:…` (or `sha512:`, `blake3:`) and
+  `--sums SHA256SUMS` refuse an archive with another digest, with status 5. `--sig FILE --by KEY`
+  refuses one without a good minisign or xc signature, with the new status 10. Pipes work too, and
+  nothing appears in the destination before the check
+  ([details](docs/security.md#checking-a-download)).
+- **`xc extract https://…`** extracts straight from a URL, with the same checks. `--keep` keeps the
+  archive ([details](docs/remote-archives-xc.md#extract-from-a-url)).
+- **`xc extract` is all or nothing.** After an error, Ctrl-C or a crash, the destination goes back to
+  what it was, replaced files included. Use `--keep-partial` in scripts that count on partial results.
+  Engine `Extract` jobs do the same unless they keep going.
+- Extracting many small files to an empty folder is three to four times as fast, with up to four
+  threads writing them, and faster than `tar -xf` ([measurements](docs/performance.md)). An empty
+  destination is filled at the end, in one step, unless `--keep-partial` is given.
+- **`xc extract --salvage`** recovers what can be read of a damaged archive and names what is lost.
+  Engines have the `Salvage` job.
+- The summary of `xc extract` says how many entries lost setuid, setgid or sticky bits, extended
+  attributes or ACLs, which it does not restore by default. Engine jobs list them, and foreign
+  owners, in `limitations`.
+- `xc extract` names every unsafe entry of an archive and why it is refused, not just the first.
+  [Extracting safely](docs/security.md) tells what xc protects you from.
+- `--exclude` takes names such as `../x` and `/etc/passwd`, so that the rest can be extracted.
+- With `--overwrite`, an entry can no longer replace the archive that it comes from.
+- `xc extract --dry-run` shows what would be written, replaced, skipped or refused, and ends with the
+  status that the extraction would have.
 - Stopping `xc create` (Ctrl-C, or a cancelled job) no longer waits for the zstd frame at hand. At
   level 19 that took most of a minute. Archives of level 6 and up are up to 0.2% larger for it.
 - `xc test` goes on past a damaged member and names every one, or says that the rest could not

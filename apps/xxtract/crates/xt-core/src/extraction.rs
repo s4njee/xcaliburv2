@@ -166,6 +166,7 @@ impl ExtractPlan {
                 extract: self.options,
                 selection: Vec::new(),
                 re_root: false,
+                matching: Default::default(),
             })
         };
         Ok((request, reservation))

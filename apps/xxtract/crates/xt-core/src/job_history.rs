@@ -66,7 +66,7 @@ impl JobHistory {
     fn map_paths(&mut self, map: fn(&mut PathBuf) -> io::Result<()>) -> io::Result<()> {
         match &mut self.request {
             Request::Extract(request) => map_extraction_paths(request, map)?,
-            Request::ExtractSelected(request) => {
+            Request::ExtractSelected(request) | Request::Salvage(request) => {
                 map_extraction_paths(&mut request.extract, map)?;
                 for selector in &mut request.selection {
                     if let MemberSelector::Path(path) | MemberSelector::Tree(path) = selector {
@@ -280,6 +280,7 @@ mod tests {
                 MemberSelector::Tree(raw(b"folder-\xfc")),
             ],
             re_root: false,
+            matching: Default::default(),
         });
         let selected_file = temp.path().join("selected.json");
         JobHistory::write(&selected_file, &selected, &result).unwrap();

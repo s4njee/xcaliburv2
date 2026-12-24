@@ -255,6 +255,9 @@ fn scan_tar(
             record.gid = gid;
             record.flags |= flag::GID;
         }
+        if tar_reader::has_attributes(pax) {
+            record.flags |= flag::ATTRIBUTES;
+        }
         if let Some(user) = pax.get(b"uname").or_else(|| header.username_bytes()) {
             record.user = builder.owner(user);
         }
