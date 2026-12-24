@@ -172,7 +172,7 @@ impl Nodes {
     }
 
     /// A rename keeps the inode (and those of everything below a renamed folder).
-    fn rename(&mut self, from: &Path, to: &Path) {
+    pub(crate) fn rename(&mut self, from: &Path, to: &Path) {
         self.remove(to);
         let moved: Vec<(PathBuf, INodeNo)> = self
             .paths
@@ -197,7 +197,7 @@ impl Nodes {
     }
 
     /// The entry is gone: its number goes stale (and the path can get a new one later).
-    fn remove(&mut self, path: &Path) {
+    pub(crate) fn remove(&mut self, path: &Path) {
         let gone: Vec<(PathBuf, INodeNo)> = self
             .paths
             .iter()

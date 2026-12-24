@@ -4,17 +4,23 @@ use crate::diagnostics::{self, Diagnostic, Result};
 use crate::progress::{self, Job, Kind, Mode};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, IsTerminal, Read, Seek};
+use std::io::{self, IsTerminal, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, FileTypeExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use xc_core::archive::{Format, NonTarStream};
 use xc_core::browse::{ArchiveIndex, EntryKind, OpenOptions};
 use xc_core::capabilities::{self, Availability, Build};
 use xc_core::codec::Filter;
 use xc_core::error::Context;
-use xc_core::job::{self, Decompress, Extract, ExtractOptions, ExtractSummary, Request};
-use xc_core::questions::{Conflict, OnConflict};
+use xc_core::job::{
+    self, Decompress, DestinationChoice, Extract, ExtractOptions, ExtractSummary, PlannedAction,
+    PlannedEntry, Request,
+};
+use xc_core::questions::{Conflict, FileKind, OnConflict};
+use xc_core::sandbox::{Created, Left, Plan};
 use xc_core::{Error, ErrorKind};
 
 pub(crate) enum Layout {
@@ -68,6 +74,65 @@ fn layout_with_metadata(index: &ArchiveIndex, strip: usize, keep: bool) -> xc_co
     })
 }
 
+/// Set by `xc` itself.
+pub(crate) static CONFINE: AtomicBool = AtomicBool::new(false);
+
+/// Leave this process only what the extraction needs, before it reads the archive. The folders made
+/// for it, if there is a destination.
+pub(crate) fn confine(
+    archive: &Path,
+    destination: Option<&Path>,
+    (dry_run, left): (bool, Left),
+    (network, check): (bool, Option<&crate::expect::Check>),
+) -> Result<Option<Created>> {
+    // Nothing gives the rights back, so only the program itself gives them up.
+    if !CONFINE.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let stream = archive == Path::new("-");
+    // What is wrong with an archive or a destination is reported where it is used.
+    if !stream && !network && !archive.exists() {
+        return Ok(None);
+    }
+    let (mut plan, created) = if dry_run {
+        let folder = destination.unwrap_or(Path::new("."));
+        let mut plan = Plan {
+            write: vec![std::env::temp_dir()],
+            read: Plan::beside(archive),
+            names: true,
+            programs: xc_core::sandbox::needs_program(archive),
+            ..Plan::default()
+        };
+        if folder.is_dir() {
+            plan.read.push(folder.to_owned());
+        }
+        (plan, None)
+    } else {
+        let folder = destination.unwrap_or(Path::new("."));
+        match Plan::extraction(archive, folder, left) {
+            Ok((plan, created)) => (plan, Some(created)),
+            Err(_) => return Ok(None),
+        }
+    };
+    // A single compressed file is unpacked next to itself.
+    if destination.is_none()
+        && !dry_run
+        && !stream
+        && !network
+        && matches!(Format::from_path(archive), None | Some(Format::Tar(_)))
+    {
+        plan.write.push(xc_core::parent_of(archive).to_owned());
+    }
+    plan.network = network;
+    if let Some(check) = check {
+        check.needs(&mut plan);
+    }
+    if !plan.confine()? && crate::progress::verbose() > 0 {
+        eprintln!("xc: extracting without a sandbox, which this system does not offer here");
+    }
+    Ok(created)
+}
+
 pub fn run(
     mut request: Extract,
     automatic: bool,
@@ -76,8 +141,10 @@ pub fn run(
     keep_mac_metadata: bool,
     mut options: ExtractOptions<'static>,
 ) -> Result<()> {
+    let undo = options.undo.clone();
     let size_hint = options.size_hint;
     let skip_identical = options.skip_identical;
+    let before_publish = options.before_publish.clone();
     let archive = request.archive.clone();
     let named = archive != Path::new("-");
     if interactive(&archive, no_input) {
@@ -119,11 +186,12 @@ pub fn run(
             }
             Err(error) => {
                 let Some(stream) = error.downcast_ref::<NonTarStream>() else {
-                    return Err(restore_error(&request, &display, error));
+                    return Err(restore_error(&request, &display, error, undo.as_ref()));
                 };
                 // The tar reader rejected the stream before restoring any entry.
                 drop(display);
                 file.rewind()?;
+                check_before(before_publish.as_ref(), &archive)?;
                 return unpack_raw(&request, file, stream.0, false, mode, skip_identical);
             }
         }
@@ -208,6 +276,7 @@ pub fn run(
             }
             drop(planning);
             file.rewind()?;
+            check_before(before_publish.as_ref(), &archive)?;
             return unpack_raw(&request, file, stream.0, true, mode, skip_identical);
         }
     };
@@ -219,10 +288,12 @@ pub fn run(
         Layout::Wrap(reason) => reason,
         Layout::Empty => "the archive has no entries to extract",
     };
+    let mut reserved = None;
     let destination = match plan {
         Layout::Directory(name) => PathBuf::from(name),
         Layout::Wrap(_) | Layout::Empty => {
             request.destination = reserve_directory(&archive_stem(&archive))?;
+            reserved = Some(request.destination.clone());
             request.destination.clone()
         }
     };
@@ -231,7 +302,8 @@ pub fn run(
     display.progress().expect_entries(entry_total);
     file.rewind()?;
     options.skip_mac_metadata = skip_mac;
-    let mut summary = restore(&request, Some(file), &display, options)?;
+    let mut summary = restore(&request, Some(file), &display, options)
+        .inspect_err(|error| release_directory(error, reserved.as_deref()))?;
     // The engine counts an explicit `.` directory marker as an entry. It
     // has no separately restored path in an otherwise empty archive.
     if empty {
@@ -243,6 +315,7 @@ pub fn run(
 
 pub(crate) fn run_selection(
     mut request: job::ExtractSelected,
+    index: Option<ArchiveIndex>,
     automatic: bool,
     mode: Mode,
     no_input: bool,
@@ -256,15 +329,21 @@ pub(crate) fn run_selection(
         }
         request.extract.limits.ask = true;
     }
-    let selected = job::prepare_selection(&request, &xc_core::progress::Progress::default())
-        .map_err(|error| diagnostics::extract_error(&archive, error))?;
+    let selected = match index {
+        Some(index) => job::prepare_opened_selection(index, &request),
+        None => job::prepare_selection(&request, &xc_core::progress::Progress::default()),
+    }
+    .map_err(|error| diagnostics::extract_error(&archive, error))?;
     let skip_mac_metadata = selected.is_zip() && !keep_mac_metadata;
     options.skip_mac_metadata = skip_mac_metadata;
+    let undo = options.undo.clone();
+    let mut reserved = None;
     let target = if automatic {
         if let Some(root) = selected.root(skip_mac_metadata) {
             PathBuf::from(root)
         } else {
             request.extract.destination = reserve_directory(&archive_stem(&archive))?;
+            reserved = Some(request.extract.destination.clone());
             request.extract.destination.clone()
         }
     } else {
@@ -274,9 +353,125 @@ pub(crate) fn run_selection(
     let summary = run_with_prompt(&request.extract, &display, options, |options| {
         job::extract_selected_frontend(&request.extract, &selected, display.progress(), options)
     })
-    .map_err(|error| restore_error(&request.extract, &display, error))?;
+    .map_err(|error| restore_error(&request.extract, &display, error, undo.as_ref()))
+    .inspect_err(|error| release_directory(error, reserved.as_deref()))?;
     finish(display, summary, &show(&target), None);
     Ok(())
+}
+
+const UNCHECKED: &str =
+    "This archive has no checksum for each file, so check the contents of what was recovered.";
+
+/// Extract what can be read of a damaged archive.
+pub(crate) fn salvage(
+    mut request: job::ExtractSelected,
+    automatic: bool,
+    mode: Mode,
+    no_input: bool,
+    keep_mac_metadata: bool,
+    mut options: ExtractOptions<'static>,
+) -> Result<()> {
+    let archive = request.extract.archive.clone();
+    // Before a folder is made for it, which can have the same name.
+    let file = archive != Path::new("-")
+        && fs::metadata(&archive)
+            .map_err(|error| Error::from(error).context(format!("opening {}", show(&archive))))?
+            .is_file();
+    if !file {
+        return Err(Error::new(
+            ErrorKind::InvalidRequest,
+            "--salvage needs an archive in a regular file",
+        )
+        .into());
+    }
+    if interactive(&archive, no_input) {
+        if request.extract.conflicts == OnConflict::Fail {
+            request.extract.conflicts = OnConflict::Ask;
+        }
+        request.extract.limits.ask = true;
+    }
+    options.skip_mac_metadata =
+        !keep_mac_metadata && Format::from_path(&archive) == Some(Format::Zip);
+    let mut reserved = None;
+    if automatic {
+        // Always a new folder: the archive can't tell its layout reliably.
+        request.extract.destination = reserve_directory(&archive_stem(&archive))?;
+        reserved = Some(request.extract.destination.clone());
+    }
+    let target = show(&request.extract.destination);
+    let display = extracting(&archive, target.clone(), mode);
+    let result = run_with_prompt(&request.extract, &display, options, |options| {
+        job::salvage_frontend(&request, display.progress(), options)
+    })
+    .map_err(|error| restore_error(&request.extract, &display, error, None));
+    if let Some(directory) = &reserved {
+        // Fails when something was extracted to it, as it should.
+        let _ = fs::remove_dir(directory);
+    }
+    let (summary, failed) = result?;
+    if failed.is_empty() {
+        let unchecked = summary.unchecked;
+        finish(display, summary, &target, None);
+        if unchecked {
+            crate::warnings::tip(format!("No damage was found. {UNCHECKED}"));
+        }
+        return Ok(());
+    }
+    display.clear_live_rows();
+    let lossy = |entry: &&job::EntryReport| {
+        matches!(
+            entry.reason.kind,
+            ErrorKind::Corrupt { .. } | ErrorKind::Truncated
+        )
+    };
+    let (damaged, unwritten): (Vec<_>, Vec<_>) = failed.iter().partition(lossy);
+    for (kind, entries) in [
+        (crate::warnings::Kind::Damaged, &damaged),
+        (crate::warnings::Kind::Unwritten, &unwritten),
+    ] {
+        for entry in entries {
+            let (name, reason) = (show(&entry.path).to_string(), &entry.reason.message);
+            crate::warnings::note(
+                kind,
+                if entry.path == archive || reason.starts_with(&name) {
+                    reason.clone()
+                } else {
+                    format!("{name}: {reason}")
+                },
+            );
+        }
+    }
+    let recovered = match summary.entries {
+        0 => "nothing could be recovered".to_owned(),
+        1 => format!("recovered 1 entry into {target}"),
+        n => format!("recovered {n} entries into {target}"),
+    };
+    if damaged.is_empty() {
+        let kind = unwritten[0].reason.kind.clone();
+        let message = format!(
+            "{}: {recovered}; {} named above could not be written",
+            show(&archive),
+            unwritten.len()
+        );
+        return Err(crate::diagnostics::extract_error(
+            &archive,
+            Error::new(kind, message),
+        ));
+    }
+    // The others are parts of the archive, which may have held any number.
+    let lost = match failed.iter().filter(|entry| entry.path != archive).count() {
+        0 => String::new(),
+        n => format!("; {n} named above could not be"),
+    };
+    let message = format!("{} is damaged: {recovered}{lost}", show(&archive));
+    let hint = if summary.entries == 0 {
+        "The warnings above say what is damaged.".to_owned()
+    } else if summary.unchecked {
+        format!("The warnings above say what is missing. {UNCHECKED}")
+    } else {
+        "The warnings above say what is missing. The rest matches its checksums.".to_owned()
+    };
+    Err(Diagnostic::with_hint(Error::corrupt(message), hint))
 }
 
 pub(crate) fn selected(
@@ -311,6 +506,7 @@ pub(crate) fn selected(
         &display,
         ExtractOptions {
             skip_mac_metadata: index.format() == Format::Zip,
+            undo: Some(Default::default()),
             ..Default::default()
         },
     )?;
@@ -349,6 +545,8 @@ fn run_with_prompt<T>(
         skip_mac_metadata: options.skip_mac_metadata,
         size_hint: options.size_hint,
         verify_manifest: options.verify_manifest,
+        undo: options.undo,
+        before_publish: options.before_publish,
         decision: (progress::verbose() >= 2)
             .then_some(&mut decision as &mut job::RestoreDecision<'_>),
         prompt: if request.conflicts == OnConflict::Ask {
@@ -369,29 +567,58 @@ fn restore(
     display: &progress::Display,
     options: ExtractOptions<'static>,
 ) -> Result<ExtractSummary> {
+    let undo = options.undo.clone();
     run_with_prompt(request, display, options, |options| {
         job::extract_frontend(request, file, display.progress(), options)
     })
-    .map_err(|error| restore_error(request, display, error))
+    .map_err(|error| restore_error(request, display, error, undo.as_ref()))
 }
 
-fn restore_error(request: &Extract, display: &progress::Display, error: Error) -> Diagnostic {
-    if !error.is_cancelled() {
-        return diagnostics::extract_error(&request.archive, error);
-    }
+fn restore_error(
+    request: &Extract,
+    display: &progress::Display,
+    error: Error,
+    undo: Option<&Arc<AtomicBool>>,
+) -> Diagnostic {
+    let undone = undo.is_some_and(|undone| undone.load(Ordering::Relaxed));
     let (done, total) = display.restored();
-    let amount = match total {
-        Some(n) => format!("{done} of {n} entries"),
-        None if done == 1 => "1 entry".to_owned(),
-        None => format!("{done} entries"),
+    let mut diagnostic = if error.is_cancelled() {
+        let amount = match total {
+            Some(n) => format!("{done} of {n} entries"),
+            None if done == 1 => "1 entry".to_owned(),
+            None => format!("{done} entries"),
+        };
+        let destination = show(&request.destination);
+        Diagnostic::interrupted(
+            error,
+            if undone {
+                format!("Interrupted. {destination} is as it was before.")
+            } else {
+                format!("Interrupted after restoring {amount} in {destination}.")
+            },
+        )
+    } else {
+        let diagnostic = diagnostics::extract_error(&request.archive, error);
+        // A conflict comes with its own ways on.
+        if undone && done > 0 && *diagnostic.error.kind() != ErrorKind::Conflict {
+            diagnostic
+                .after_undo("What was extracted is undone again; --keep-partial would keep it.")
+        } else {
+            diagnostic
+        }
     };
-    Diagnostic::interrupted(
-        error,
-        format!(
-            "Interrupted after restoring {amount} in {}.",
-            show(&request.destination)
-        ),
-    )
+    diagnostic.undone = undone;
+    diagnostic
+}
+
+/// Take away a folder made for the archive, if its extraction left nothing in it.
+fn release_directory(error: &Diagnostic, reserved: Option<&Path>) {
+    if error.undone
+        && let Some(directory) = reserved
+    {
+        // Fails when something else is in it, as it should.
+        let _ = fs::remove_dir(directory);
+    }
 }
 
 fn finish(
@@ -432,6 +659,20 @@ fn details(summary: &ExtractSummary) -> Vec<String> {
     if summary.backed_up > 0 {
         details.push(format!("backed up {}", summary.backed_up));
     }
+    // Not the owner: most archives come from someone else.
+    let left_out = &summary.left_out;
+    if left_out.special_permissions > 0 {
+        details.push(format!(
+            "left out the setuid, setgid or sticky bits of {}",
+            left_out.special_permissions
+        ));
+    }
+    if left_out.attributes > 0 {
+        details.push(format!(
+            "left out the extended attributes or ACLs of {}",
+            left_out.attributes
+        ));
+    }
     details
 }
 
@@ -463,6 +704,13 @@ fn spool(mut input: impl Read) -> Result<File> {
     xc_core::copy(&mut input, &mut file).context("copying archive stream to temporary storage")?;
     file.rewind()?;
     Ok(file)
+}
+
+fn check_before(check: Option<&job::BeforePublish>, archive: &Path) -> Result<()> {
+    match check {
+        Some(check) => check(false).map_err(|error| diagnostics::archive_error(archive, error)),
+        None => Ok(()),
+    }
 }
 
 fn verify_unchanged(file: &File, before: &fs::Metadata) -> Result<()> {
@@ -502,6 +750,9 @@ fn archive_stem(archive: &Path) -> OsString {
     if archive == Path::new("-") {
         return "archive".into();
     }
+    let remote = archive.to_str().filter(|_| crate::remote::is_url(archive));
+    let remote = remote.map(|url| PathBuf::from(crate::remote::file_name(url)));
+    let archive = remote.as_deref().unwrap_or(archive);
     let Some(name) = archive.file_name() else {
         return "archive".into();
     };
@@ -539,21 +790,22 @@ fn reserve_directory(stem: &OsStr) -> Result<PathBuf> {
     unreachable!()
 }
 
-fn unpack_raw(
-    request: &Extract,
-    file: File,
-    filter: Filter,
-    automatic: bool,
-    mode: Mode,
-    skip_identical: bool,
-) -> Result<()> {
+fn check_raw(request: &Extract) -> Result<()> {
     if request.strip_components != 0 {
         return Err(Diagnostic::with_hint(
             Error::invalid_request("a raw compressed file has no archive path components"),
             "Omit --strip-components to unpack it.",
         ));
     }
-    let dir = if automatic {
+    Ok(())
+}
+
+/// Where the contents of a raw compressed file go: the folder, and the name in it.
+fn raw_output(request: &Extract, filter: Filter, automatic: bool) -> (&Path, OsString) {
+    let downloaded = crate::expect::download().is_some_and(|(local, _)| *local == request.archive);
+    let dir = if automatic && downloaded {
+        Path::new(".")
+    } else if automatic {
         xc_core::parent_of(&request.archive)
     } else {
         &request.destination
@@ -572,6 +824,250 @@ fn unpack_raw(
             }),
         None => "stdin.out".into(),
     };
+    (dir, name)
+}
+
+/// Why a member is refused, in words for people, if it is because it is unsafe (TRUST-1).
+fn unsafe_reason(entry: &PlannedEntry) -> Option<String> {
+    let PlannedAction::Reject(report) = &entry.action else {
+        return None;
+    };
+    if !matches!(report.kind, ErrorKind::UnsafePath { .. }) {
+        return None;
+    }
+    Some(if entry.member.is_absolute() {
+        "its path starts at the root of the file system".into()
+    } else if entry
+        .member
+        .components()
+        .any(|part| part == Component::ParentDir)
+    {
+        "its path leads out of the destination".into()
+    } else if report.message.starts_with("refusing symlink")
+        || report.message.starts_with("refusing unsafe archive path")
+    {
+        "it links to something outside the destination".into()
+    } else {
+        report.message.clone()
+    })
+}
+
+/// An extraction stops at the first unsafe entry. Name every one, with its reason, so that people
+/// see what the archive tried.
+pub(crate) fn explain_refusals(
+    error: Diagnostic,
+    request: Request,
+    automatic: bool,
+    keep_mac_metadata: bool,
+) -> Diagnostic {
+    let (Request::Extract(extract)
+    | Request::ExtractSelected(job::ExtractSelected { extract, .. })) = &request
+    else {
+        return error;
+    };
+    if !matches!(error.error.kind(), ErrorKind::UnsafePath { .. })
+        || extract.archive == Path::new("-")
+    {
+        return error;
+    }
+    // What cannot be planned is left at the first error.
+    let Ok((preview, _)) = job::preview_extraction(request, automatic, !keep_mac_metadata) else {
+        return error;
+    };
+    for entry in &preview.entries {
+        if let Some(reason) = unsafe_reason(entry) {
+            let message = format!("refused {}: {reason}", entry.member.display());
+            crate::warnings::note(crate::warnings::Kind::Refused, message);
+        }
+    }
+    let written = if error.undone {
+        "Nothing was extracted."
+    } else {
+        "Nothing was written outside the destination."
+    };
+    let mut explained = Diagnostic::with_hint(
+        error.error,
+        format!(
+            "{written} To extract the rest, leave these entries out with --exclude, or name the members you want."
+        ),
+    );
+    explained.undone = error.undone;
+    explained
+}
+
+/// Say what the extraction would do, and end as it would (SEL-4). Nothing is written.
+pub(crate) fn dry_run(
+    mut request: Request,
+    automatic: bool,
+    no_input: bool,
+    keep_mac_metadata: bool,
+) -> Result<()> {
+    let (Request::Extract(extract)
+    | Request::ExtractSelected(job::ExtractSelected { extract, .. })) = &mut request
+    else {
+        unreachable!("an extraction");
+    };
+    if extract.archive == Path::new("-") {
+        return Err(Diagnostic::with_hint(
+            Error::invalid_request("--dry-run needs an archive file, not standard input"),
+            "Save the archive to a file first.",
+        ));
+    }
+    if extract.conflicts == OnConflict::Fail && interactive(&extract.archive, no_input) {
+        extract.conflicts = OnConflict::Ask;
+    }
+    let extract = extract.clone();
+    let whole = matches!(request, Request::Extract(_));
+    let planned = job::preview_extraction(request, automatic, !keep_mac_metadata);
+    let mut out = crate::stdout::stdout();
+    let (preview, stops_at) = match planned {
+        Ok(planned) => planned,
+        Err(error) => {
+            let Some(stream) = error.downcast_ref::<NonTarStream>().filter(|_| whole) else {
+                return Err(diagnostics::extract_error(&extract.archive, error));
+            };
+            return dry_run_raw(&mut out, &extract, stream.0, automatic);
+        }
+    };
+    let base = match &preview.choice {
+        DestinationChoice::ArchiveRoot(_) => PathBuf::new(),
+        DestinationChoice::Wrapper => preview.destination.file_name().unwrap_or_default().into(),
+        _ => extract.destination.clone(),
+    };
+    let mut counts = [0u64; 3];
+    for entry in &preview.entries {
+        let [replaced, skipped, refused] = &mut counts;
+        let named = |path: &Path| {
+            let mut name = crate::listing::safe(&path.to_string_lossy());
+            if entry.kind == FileKind::Directory && !name.ends_with('/') {
+                name.push('/');
+            }
+            name
+        };
+        let member = named(&entry.member);
+        let target = entry
+            .destination
+            .as_ref()
+            .map_or_else(|| member.clone(), |path| named(&base.join(path)));
+        let size = if entry.kind == FileKind::File {
+            format!(" ({})", progress::amount(entry.bytes))
+        } else {
+            String::new()
+        };
+        match &entry.action {
+            PlannedAction::Create => writeln!(out, "Would write {target}{size}")?,
+            // The folder is there already.
+            PlannedAction::Merge => {}
+            PlannedAction::Replace => {
+                *replaced += 1;
+                writeln!(out, "Would replace {target}{size}")?;
+            }
+            PlannedAction::Backup => {
+                *replaced += 1;
+                writeln!(out, "Would replace {target}{size}, keeping a backup")?;
+            }
+            PlannedAction::KeepBoth => {
+                writeln!(out, "Would write {target}{size} for {member}, which exists")?;
+            }
+            PlannedAction::Ask => {
+                writeln!(out, "Would ask about {target}{size}, which exists")?;
+            }
+            // The archive's own root, which is not a member that anyone chose.
+            PlannedAction::Skip(_)
+                if entry.destination.is_none() && entry.kind == FileKind::Directory => {}
+            PlannedAction::Skip(reason) => {
+                *skipped += 1;
+                let reason = crate::listing::safe(reason);
+                writeln!(out, "Would skip {target}: {reason}")?;
+            }
+            PlannedAction::Reject(report) => {
+                *refused += 1;
+                let reason = unsafe_reason(entry).unwrap_or_else(|| report.message.clone());
+                let reason = crate::listing::safe(&reason);
+                writeln!(out, "Would refuse {target}: {reason}")?;
+            }
+            _ => writeln!(out, "Would write {target}{size}")?,
+        }
+    }
+    let mut summary = format!(
+        "Dry run: {} {} ({}) into {}",
+        preview.write_entries,
+        if preview.write_entries == 1 {
+            "entry"
+        } else {
+            "entries"
+        },
+        progress::amount(preview.write_bytes),
+        if base.as_os_str().is_empty() {
+            ".".into()
+        } else {
+            show(&base)
+        }
+    );
+    for (count, what) in counts.iter().zip(["replaced", "skipped", "refused"]) {
+        if *count > 0 {
+            summary.push_str(&format!(", {count} {what}"));
+        }
+    }
+    let free = progress::amount(preview.available_bytes);
+    writeln!(out, "{summary}; {free} free. Nothing was written.")?;
+    out.flush()?;
+    match stops_at {
+        Some(error) => Err(diagnostics::extract_error(&extract.archive, error)),
+        None => Ok(()),
+    }
+}
+
+fn dry_run_raw(
+    out: &mut impl Write,
+    request: &Extract,
+    filter: Filter,
+    automatic: bool,
+) -> Result<()> {
+    check_raw(request)?;
+    let (dir, name) = raw_output(request, filter, automatic);
+    let output = dir.join(name);
+    let visible = show(&output);
+    let line = match (output.symlink_metadata(), request.conflicts) {
+        (Err(_), _) => format!("Would write {visible}"),
+        (_, OnConflict::Fail) => {
+            let error = Error::new(ErrorKind::Conflict, format!("{visible} already exists"));
+            return Err(diagnostics::extract_error(
+                &request.archive,
+                error.at_member(&output),
+            ));
+        }
+        (_, OnConflict::Skip) => format!("Would skip {visible}: it already exists"),
+        (_, OnConflict::Replace) => format!("Would replace {visible}"),
+        (_, OnConflict::Backup) => format!("Would replace {visible}, keeping a backup"),
+        (_, OnConflict::KeepBoth) => {
+            format!("Would write under another name, because {visible} exists")
+        }
+        (_, OnConflict::ReplaceIfNewer) => {
+            format!("Would replace {visible} if the archive's copy is newer")
+        }
+        _ => format!("Would ask about {visible}, which exists"),
+    };
+    writeln!(out, "{line}")?;
+    writeln!(
+        out,
+        "Dry run: 1 file, whose size is known only once it is decompressed. Nothing was written."
+    )?;
+    out.flush()?;
+    Ok(())
+}
+
+fn unpack_raw(
+    request: &Extract,
+    file: File,
+    filter: Filter,
+    automatic: bool,
+    mode: Mode,
+    skip_identical: bool,
+) -> Result<()> {
+    check_raw(request)?;
+    let (dir, name) = raw_output(request, filter, automatic);
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", show(dir)))?;
     let output = dir.join(name);
     let visible = show(&output);
     let request_raw = Decompress {

@@ -2,7 +2,7 @@
 
 fn main() {
     let data = xx_desktop::xdg::data_home();
-    let all = xx_desktop::recent::all(&data);
+    let all = xx_desktop::recent::all(&data, None);
     let files = xx_desktop::recent::files(&all, 50);
     let folders = xx_desktop::recent::folders(&all, &xx_desktop::xdg::home(), 50);
     println!(

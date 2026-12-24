@@ -298,10 +298,27 @@ pub fn icon_label_lines() -> u8 {
     ICON_LABEL_LINES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Lay the icon grid out with the chosen lines per name (S18).
-pub fn apply_icon_label_lines(cx: &App) {
-    let lines = general(cx).icon_label_lines.clamp(1, 4);
+/// How far apart its icons are (MAC-A14), kept the same way.
+static ICON_SPACING: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(xx_core::config::IconSpacing::Normal as u8);
+
+pub fn icon_spacing() -> xx_core::config::IconSpacing {
+    use xx_core::config::IconSpacing;
+    let now = ICON_SPACING.load(std::sync::atomic::Ordering::Relaxed);
+    (IconSpacing::ALL.iter().copied())
+        .find(|spacing| *spacing as u8 == now)
+        .unwrap_or_default()
+}
+
+/// Lay the icon grid out with the chosen lines per name (S18) and spacing.
+pub fn apply_icon_grid(cx: &App) {
+    let general = general(cx);
+    let lines = general.icon_label_lines.clamp(1, 4);
     ICON_LABEL_LINES.store(lines, std::sync::atomic::Ordering::Relaxed);
+    ICON_SPACING.store(
+        general.icon_spacing as u8,
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 /// Write sizes everywhere in the chosen units (S5), Plasma's read from kdeglobals, permissions
@@ -332,7 +349,7 @@ pub fn set_general(
     // Names (S2), sizes (S5) and the tab bar (S12) redraw.
     if !cfg!(test) {
         apply_size_units(cx);
-        apply_icon_label_lines(cx);
+        apply_icon_grid(cx);
     }
     cx.refresh_windows();
     cx.background_spawn(async move {

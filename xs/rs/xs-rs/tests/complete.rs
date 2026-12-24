@@ -34,7 +34,11 @@ impl Lab {
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
         let path = format!("{}:{}", self.path().join("bin").display(), std::env::var("PATH").unwrap());
-        command.env("PATH", path).env("LAB", self.path()).env_remove("XSYNC_CONFIG").env("XDG_CONFIG_HOME", self.path().join("config"));
+        command
+            .env("PATH", path)
+            .env("LAB", self.path())
+            .env_remove("XSYNC_CONFIG")
+            .env("XDG_CONFIG_HOME", self.path().join("config"));
         command.env_remove("XSYNC_RSH").env_remove("RSYNC_RSH").current_dir(self.path());
         command
     }

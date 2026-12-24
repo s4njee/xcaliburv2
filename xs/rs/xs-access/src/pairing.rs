@@ -190,11 +190,22 @@ mod tests {
     fn a_code_lets_one_device_in_once() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("serve.toml");
-        std::fs::write(&file, format!("state = \"{}\"\n[roots]\ntv = {{ path = \"/tv\" }}\nfilms = {{ path = \"/films\" }}\n", dir.path().display())).unwrap();
+        std::fs::write(
+            &file,
+            format!(
+                "state = \"{}\"\n[roots]\ntv = {{ path = \"/tv\" }}\nfilms = {{ path = \"/films\" }}\n",
+                dir.path().display()
+            ),
+        )
+        .unwrap();
         let config = Config::read(&file).unwrap();
         let id = || SecretKey::generate().public();
         let (server, tablet, phone) = (id(), id(), id());
-        assert!(!config.expects_a_device() && config.invite(server, &["books".into()]).is_err() && config.invite(server, &[]).is_err());
+        assert!(
+            !config.expects_a_device()
+                && config.invite(server, &["books".into()]).is_err()
+                && config.invite(server, &[]).is_err()
+        );
 
         let first = config.invite(server, &["tv".into()]).unwrap();
         assert!(!format!("{first:?}").contains(&first.to_string()[first.to_string().len() - 32..]), "a code is not for logs");

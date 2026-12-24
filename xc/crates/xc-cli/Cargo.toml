@@ -39,6 +39,7 @@ crossterm = { workspace = true, features = ["events"] }
 encoding_rs.workspace = true
 filetime.workspace = true
 globset.workspace = true
+ignore.workspace = true
 libc.workspace = true
 minisign.workspace = true
 qrcode = { workspace = true, features = ["std"] }
@@ -47,6 +48,7 @@ regex.workspace = true
 rpassword.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+blake3.workspace = true
 sha2.workspace = true
 slh-dsa = { workspace = true, features = ["zeroize"] }
 shlex.workspace = true
@@ -70,7 +72,7 @@ security-framework = "3.7"
 keyring = { version = "3.6.3", features = ["windows-native"] }
 
 [dev-dependencies]
-blake3.workspace = true
+rustix = { workspace = true, features = ["process"] }
 flate2.workspace = true
 hex.workspace = true
 jsonschema = { version = "0.60.2", default-features = false }

@@ -6,13 +6,13 @@ use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct NameRules {
+pub(crate) struct NameRules {
     pub(super) fold_case: bool,
     pub(super) normalize: bool,
 }
 
 impl NameRules {
-    pub(super) fn for_directory(path: &Path) -> Self {
+    pub(crate) fn for_directory(path: &Path) -> Self {
         #[cfg(target_os = "macos")]
         {
             use std::ffi::CString;
@@ -46,7 +46,7 @@ impl NameRules {
         }
     }
 
-    pub(super) fn key(self, path: &Path) -> Cow<'_, Path> {
+    pub(crate) fn key(self, path: &Path) -> Cow<'_, Path> {
         if !self.fold_case && !self.normalize {
             return Cow::Borrowed(path);
         }

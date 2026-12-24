@@ -47,12 +47,7 @@ struct Frame {
 
 fn captured(program: &Path, remote: &Path, log: &Path, source: &Path, dest: &Path, pull: bool, flags: &[&str]) {
     let recorder = repo("rs/xs-rs/tests/frame_recorder.py");
-    let helper = format!(
-        "python3 {} {} {}",
-        recorder.display(),
-        log.display(),
-        remote.display()
-    );
+    let helper = format!("python3 {} {} {}", recorder.display(), log.display(), remote.display());
     let mut command = Command::new(program);
     command
         .arg("-a")
@@ -168,13 +163,8 @@ fn a_rust_sender_uses_the_policy_a_cpp_client_sends() {
 }
 
 fn hostile_server(compress: bool, features: u64) -> (std::process::Child, std::process::ChildStdin, std::process::ChildStdout) {
-    let mut child = Command::new(xs_rs())
-        .arg("--server")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child =
+        Command::new(xs_rs()).arg("--server").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = child.stdout.take().unwrap();
     let mut hello = Encoder::new();
@@ -192,7 +182,12 @@ fn hostile_server(compress: bool, features: u64) -> (std::process::Child, std::p
     (child, input, output)
 }
 
-fn rejected(mut child: std::process::Child, mut input: std::process::ChildStdin, mut output: std::process::ChildStdout, data: &[u8]) {
+fn rejected(
+    mut child: std::process::Child,
+    mut input: std::process::ChildStdin,
+    mut output: std::process::ChildStdout,
+    data: &[u8],
+) {
     input.write_all(data).unwrap();
     input.flush().unwrap();
     let mut frame = read_frame(&mut output).unwrap().expect("a refusal");

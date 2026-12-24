@@ -170,15 +170,15 @@ fn finishing_extraction_can_be_cancelled_and_retried() {
         assert!(token.is_cancelled());
         assert!(result.unwrap_err().is_cancelled());
 
-        assert_eq!(fs::read(&member).unwrap(), contents);
-        for alias in [&link, &middle] {
+        // Everything is as it was before the job.
+        for path in [&member, &link, &middle] {
             if existing_links {
-                assert_eq!(fs::read(alias).unwrap(), b"from a previous extraction");
+                assert_eq!(fs::read(path).unwrap(), b"from a previous extraction");
             } else {
-                assert!(!alias.exists());
+                assert!(!path.exists());
             }
         }
-        assert_ne!(fs::metadata(&folder).unwrap().mtime(), restored_time as i64);
+        assert_eq!(folder.exists(), existing_links);
 
         assert_eq!(
             Engine::new().run(Request::Extract(extraction)).status,

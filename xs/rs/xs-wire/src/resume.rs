@@ -68,10 +68,7 @@ mod tests {
     fn a_nonzero_prefix_is_the_size_then_low_and_high_sums() {
         let prefix = ResumePrefix { size: 2 * 1024 * 1024, sum: [0x0302_0100, 0x0706_0504] };
         // 2 MiB is LEB128 0x80 0x80 0x80 0x01; the sums follow little-value-first.
-        assert_eq!(
-            prefix_bytes(prefix),
-            [0x80, 0x80, 0x80, 0x01, 0x80, 0x82, 0x88, 0x18, 0x84, 0x8a, 0x98, 0x38]
-        );
+        assert_eq!(prefix_bytes(prefix), [0x80, 0x80, 0x80, 0x01, 0x80, 0x82, 0x88, 0x18, 0x84, 0x8a, 0x98, 0x38]);
         let encoded = prefix_bytes(prefix);
         let mut d = Decoder::new(&encoded);
         assert_eq!(ResumePrefix::get(&mut d).unwrap(), prefix);

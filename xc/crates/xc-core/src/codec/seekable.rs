@@ -8,14 +8,9 @@
 //! and zstd's contrib tools write and read it too. The reader is in
 //! `browse::framed`.
 
-use std::collections::BTreeMap;
+use super::ordered::Ordered;
 use std::io::{self, Read, Write};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
 use zstd::zstd_safe::{self, zstd_sys};
 
 /// The magic number of the skippable frame that holds the seek table.
@@ -217,114 +212,6 @@ fn check_code(code: usize) -> io::Result<usize> {
     }
 }
 
-/// A frame's input, numbered in order.
-type Job = (u64, Vec<u8>);
-/// A frame, compressed, with its number and the size of its input.
-type Done = (u64, io::Result<Vec<u8>>, usize);
-
-/// Threads compressing frames, which come back in any order.
-struct Pool {
-    jobs: Option<SyncSender<Job>>,
-    done: Receiver<Done>,
-    /// Set when the frames are no longer wanted.
-    given_up: Arc<AtomicBool>,
-    workers: Vec<JoinHandle<()>>,
-    /// Frames sent, and frames written.
-    sent: u64,
-    written: u64,
-    /// Compressed frames that wait for an earlier one.
-    waiting: BTreeMap<u64, (Vec<u8>, usize)>,
-    /// The most frames in flight at once.
-    limit: u64,
-}
-
-impl Pool {
-    fn new(threads: usize, level: i32) -> io::Result<Self> {
-        let (jobs, queue) = sync_channel::<Job>(threads);
-        let (finished, done) = channel::<Done>();
-        let queue = Arc::new(Mutex::new(queue));
-        let given_up = Arc::new(AtomicBool::new(false));
-        let mut workers = Vec::with_capacity(threads);
-        for _ in 0..threads {
-            let queue = Arc::clone(&queue);
-            let finished = finished.clone();
-            let given_up = Arc::clone(&given_up);
-            let mut local = Compressor::new(level)?;
-            let worker = thread::Builder::new()
-                .name("xc-zstd-frame".into())
-                .spawn(move || {
-                    loop {
-                        let job = queue.lock().map(|queue| queue.recv());
-                        let Ok(Ok((number, input))) = job else {
-                            return;
-                        };
-                        let compressed = local.compress(&input, || {
-                            if given_up.load(Ordering::Relaxed) {
-                                return Err(io::Error::other("the frame is no longer wanted"));
-                            }
-                            Ok(())
-                        });
-                        if finished.send((number, compressed, input.len())).is_err() {
-                            return;
-                        }
-                    }
-                })?;
-            workers.push(worker);
-        }
-        Ok(Self {
-            jobs: Some(jobs),
-            done,
-            given_up,
-            workers,
-            sent: 0,
-            written: 0,
-            waiting: BTreeMap::new(),
-            // Every thread busy, and two frames ready for the next free one:
-            // input held is about (threads + 2) frames.
-            limit: threads as u64 + 2,
-        })
-    }
-
-    /// Wait for one more frame to come back, or for the job to be cancelled.
-    fn receive(&mut self) -> io::Result<()> {
-        let (number, compressed, input) = loop {
-            crate::check_interrupt()?;
-            match self.done.recv_timeout(Duration::from_millis(20)) {
-                Ok(done) => break done,
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err(io::Error::other(
-                        "a zstd compression thread stopped unexpectedly",
-                    ));
-                }
-            }
-        };
-        self.waiting.insert(number, (compressed?, input));
-        Ok(())
-    }
-
-    /// End the threads. Frames that have not come back are given up.
-    fn stop(&mut self) {
-        self.given_up.store(true, Ordering::Relaxed);
-        self.jobs = None;
-        for worker in self.workers.drain(..) {
-            let _ = worker.join();
-        }
-    }
-}
-
-impl Drop for Pool {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-/// How frames are compressed: here, or on threads.
-enum Compress {
-    Here(Box<Compressor>),
-    Threads(Pool),
-}
-
 /// Writes the zstd seekable format: input is cut into frames of
 /// `frame_size` bytes, compressed independently (on `threads` threads),
 /// written in order, and followed by the seek table on [`finish`].
@@ -336,7 +223,8 @@ pub(crate) struct Writer<W: Write> {
     frame_size: usize,
     input: Vec<u8>,
     frames: Vec<FrameSizes>,
-    compress: Compress,
+    /// Compressed frames, with the size of their input.
+    work: Ordered<Vec<u8>, (Vec<u8>, usize)>,
 }
 
 impl<W: Write> Writer<W> {
@@ -352,71 +240,61 @@ impl<W: Write> Writer<W> {
                 format!("a zstd frame size must be between 1 byte and {MAX_FRAME_SIZE} bytes"),
             ));
         }
-        let compress = if threads > 1 {
-            Compress::Threads(Pool::new(threads, level)?)
-        } else {
-            Compress::Here(Box::new(Compressor::new(level)?))
-        };
+        let work = Ordered::new(threads, move || {
+            let mut compressor = Compressor::new(level)?;
+            Ok(Box::new(move |input: Vec<u8>, check| {
+                Ok((compressor.compress(&input, check)?, input.len()))
+            }))
+        });
         Ok(Self {
             output,
             frame_size,
             input: Vec::with_capacity(frame_size),
             frames: Vec::new(),
-            compress,
+            work,
         })
     }
 
     /// Write one compressed frame, and note its sizes.
-    fn put(
-        output: &mut W,
-        frames: &mut Vec<FrameSizes>,
-        compressed: &[u8],
-        input: usize,
-    ) -> io::Result<()> {
+    fn put(&mut self, (compressed, input): (Vec<u8>, usize)) -> io::Result<()> {
         let size = |n: usize| {
             u32::try_from(n).map_err(|_| io::Error::other("a zstd frame is too large to list"))
         };
-        output.write_all(compressed)?;
-        frames.push(FrameSizes {
+        self.output.write_all(&compressed)?;
+        self.frames.push(FrameSizes {
             compressed: size(compressed.len())?,
             decompressed: size(input)?,
         });
         Ok(())
     }
 
-    /// Write the frames that are next in order and ready.
-    fn drain(pool: &mut Pool, output: &mut W, frames: &mut Vec<FrameSizes>) -> io::Result<()> {
-        while let Some((compressed, input)) = pool.waiting.remove(&pool.written) {
-            Self::put(output, frames, &compressed, input)?;
-            pool.written += 1;
+    /// Compress the frame `input`.
+    fn cut(&mut self, input: Vec<u8>, last: bool) -> io::Result<()> {
+        while self.work.is_full()
+            && let Some(frame) = self.work.next()?
+        {
+            self.put(frame)?;
+        }
+        self.work.give(input, last)?;
+        while let Some(frame) = self.work.ready() {
+            self.put(frame?)?;
         }
         Ok(())
-    }
-
-    /// Compress the frame `input`.
-    fn cut(&mut self, input: Vec<u8>) -> io::Result<()> {
-        match &mut self.compress {
-            Compress::Here(compressor) => {
-                let compressed = compressor.compress(&input, crate::check_interrupt)?;
-                Self::put(&mut self.output, &mut self.frames, &compressed, input.len())
-            }
-            Compress::Threads(pool) => {
-                while pool.sent - pool.written >= pool.limit {
-                    pool.receive()?;
-                    Self::drain(pool, &mut self.output, &mut self.frames)?;
-                }
-                let jobs = pool.jobs.as_ref().expect("jobs are open until finish");
-                jobs.send((pool.sent, input))
-                    .map_err(|_| io::Error::other("the zstd compression threads stopped"))?;
-                pool.sent += 1;
-                Ok(())
-            }
-        }
     }
 
     /// Compress what is left, write the seek table, and return the output and index.
     pub(crate) fn finish(self) -> io::Result<(W, ZstdSeekIndex)> {
         self.finish_indexed(Vec::new())
+    }
+
+    /// Like [`Self::finish`], but without a seek table when there is nothing to seek to.
+    pub(crate) fn finish_stream(mut self) -> io::Result<W> {
+        if self.work.given() > 0 {
+            return self.finish().map(|(output, _)| output);
+        }
+        let input = std::mem::take(&mut self.input);
+        self.cut(input, true)?;
+        Ok(self.output)
     }
 
     pub(crate) fn finish_after(self, preceding: Vec<FrameSizes>) -> io::Result<W> {
@@ -426,28 +304,16 @@ impl<W: Write> Writer<W> {
     fn finish_indexed(mut self, mut preceding: Vec<FrameSizes>) -> io::Result<(W, ZstdSeekIndex)> {
         // An empty input still gets one frame, so the output starts like
         // any other zstd file.
-        if !self.input.is_empty() || self.sent() == 0 {
+        if !self.input.is_empty() || self.work.given() == 0 {
             let last = std::mem::take(&mut self.input);
-            self.cut(last)?;
+            self.cut(last, true)?;
         }
-        if let Compress::Threads(pool) = &mut self.compress {
-            pool.jobs = None;
-            while pool.written < pool.sent {
-                pool.receive()?;
-                Self::drain(pool, &mut self.output, &mut self.frames)?;
-            }
-            pool.stop();
+        while let Some(frame) = self.work.next()? {
+            self.put(frame)?;
         }
         preceding.append(&mut self.frames);
         self.output.write_all(&seek_table(&preceding))?;
         Ok((self.output, ZstdSeekIndex(preceding)))
-    }
-
-    fn sent(&self) -> u64 {
-        match &self.compress {
-            Compress::Here(_) => self.frames.len() as u64,
-            Compress::Threads(pool) => pool.sent,
-        }
     }
 }
 
@@ -458,7 +324,7 @@ impl<W: Write> Write for Writer<W> {
         self.input.extend_from_slice(&buf[..n]);
         if self.input.len() == self.frame_size {
             let full = std::mem::replace(&mut self.input, Vec::with_capacity(self.frame_size));
-            self.cut(full)?;
+            self.cut(full, false)?;
         }
         Ok(n)
     }

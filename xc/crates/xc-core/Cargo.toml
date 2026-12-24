@@ -29,12 +29,12 @@ bzip2.workspace = true
 cap-std.workspace = true
 crc32fast.workspace = true
 filetime.workspace = true
-flate2.workspace = true
+flate2 = { workspace = true, features = ["zlib-rs"] }
 globset.workspace = true
 libc.workspace = true
 rayon.workspace = true
 ring.workspace = true
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 tar = { workspace = true, features = ["default"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

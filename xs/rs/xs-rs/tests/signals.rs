@@ -111,7 +111,13 @@ fn an_interrupted_partial_transfer_keeps_its_prefix_and_resumes() {
     let kept = fs::read(dest.join("big")).unwrap();
     assert!(!kept.is_empty() && kept.len() < bytes.len(), "kept {} bytes", kept.len());
     assert_eq!(kept[..], bytes[..kept.len()], "the kept prefix is the source's");
-    let finish = Command::new(xs_rs()).args(["-a", "--partial"]).arg(format!("{}/", source.display())).arg(format!("{}/", dest.display())).env("XSYNC_CONFIG", "").output().unwrap();
+    let finish = Command::new(xs_rs())
+        .args(["-a", "--partial"])
+        .arg(format!("{}/", source.display()))
+        .arg(format!("{}/", dest.display()))
+        .env("XSYNC_CONFIG", "")
+        .output()
+        .unwrap();
     assert!(finish.status.success(), "{}", String::from_utf8_lossy(&finish.stderr));
     assert_eq!(fs::read(dest.join("big")).unwrap(), bytes);
     let _ = fs::remove_dir_all(&root);

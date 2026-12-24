@@ -107,11 +107,8 @@ impl Cancel {
         for active in state.runs.iter().filter_map(Weak::upgrade) {
             let stats = &active.stats;
             let total = stats.planned_bytes.load(Relaxed);
-            let done = if stats.acknowledged.load(Relaxed) {
-                stats.acked_bytes.load(Relaxed)
-            } else {
-                stats.done_bytes.load(Relaxed)
-            };
+            let done =
+                if stats.acknowledged.load(Relaxed) { stats.acked_bytes.load(Relaxed) } else { stats.done_bytes.load(Relaxed) };
             progress.total_bytes = progress.total_bytes.saturating_add(total);
             progress.bytes = progress.bytes.saturating_add(done.min(total));
         }
@@ -331,7 +328,11 @@ impl Transfer {
             Ok(code) => code,
             Err(error) => {
                 eprintln!("xs: {error}");
-                if error.kind() == std::io::ErrorKind::InvalidData { 2 } else { 12 }
+                if error.kind() == std::io::ErrorKind::InvalidData {
+                    2
+                } else {
+                    12
+                }
             }
         }
     }

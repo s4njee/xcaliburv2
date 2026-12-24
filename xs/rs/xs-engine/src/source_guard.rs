@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 use xs_wire::{Decoder, Encoder};
 
-use crate::protocol::{MAX_PATH_BYTES, bad, decode_err, path_field};
+use crate::protocol::{bad, decode_err, path_field, MAX_PATH_BYTES};
 
 #[derive(Clone, Debug)]
 pub(crate) struct SourceGuard {

@@ -68,6 +68,8 @@ pub mod link_dnd;
 pub mod login_servers;
 #[cfg(target_os = "macos")]
 pub mod media;
+#[cfg(target_os = "macos")]
+pub mod menu_bar_item;
 pub mod mounts;
 pub mod nearby;
 pub mod network;
@@ -79,6 +81,8 @@ pub mod open_service;
 pub mod openers;
 #[cfg(target_os = "macos")]
 pub mod pictures;
+#[cfg(target_os = "linux")]
+pub mod plasma_activities;
 #[cfg(target_os = "linux")]
 pub mod print;
 #[cfg(target_os = "macos")]

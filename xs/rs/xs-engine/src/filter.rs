@@ -53,6 +53,8 @@ struct Rule {
 pub struct FilterList {
     rules: Vec<Rule>,
     pub from0: bool,
+    /// `-vv` on the client's side: say what the sender leaves out, and why.
+    pub say: bool,
 }
 
 /// `dowild`'s results: besides a match or not, the text ran out (no later start can match),
@@ -310,7 +312,9 @@ fn git_path_matches(pattern: &[Vec<u8>], path: &[&[u8]]) -> bool {
         [] => path.is_empty(),
         [last] if last == b"**" => !path.is_empty(),
         [first, rest @ ..] if first == b"**" => (0..path.len()).any(|at| git_path_matches(rest, &path[at..])),
-        [first, rest @ ..] => path.first().is_some_and(|name| dowild(first, name) == Wild::True) && git_path_matches(rest, &path[1..]),
+        [first, rest @ ..] => {
+            path.first().is_some_and(|name| dowild(first, name) == Wild::True) && git_path_matches(rest, &path[1..])
+        }
     }
 }
 
@@ -333,12 +337,7 @@ impl FilterList {
     }
 
     pub fn needs_extended(&self) -> bool {
-        self.rules.iter().any(|r| {
-            r.merge
-                || r.cvs
-                || r.sides != 0
-                || r.modifiers.iter().any(|m| matches!(m, b'/' | b'p' | b'x'))
-        })
+        self.rules.iter().any(|r| r.merge || r.cvs || r.sides != 0 || r.modifiers.iter().any(|m| matches!(m, b'/' | b'p' | b'x')))
     }
 
     pub fn has_merges(&self) -> bool {
@@ -448,7 +447,13 @@ impl FilterList {
                     });
                 }
                 negate |= m == b'!';
-                sides |= if m == b's' { 1 } else if m == b'r' { 2 } else { 0 };
+                sides |= if m == b's' {
+                    1
+                } else if m == b'r' {
+                    2
+                } else {
+                    0
+                };
                 modifiers.push(m);
             }
         }
@@ -525,7 +530,8 @@ impl FilterList {
 
     /// filter.cpp's `add_rule` (rsync's `add_rule` classification in exclude.c).
     fn add_rule(&mut self, pat: &[u8], include: bool, negate: bool) {
-        let mut rule = self.base_rule(pat, if include { b'+' } else { b'-' }, include, negate, 0, if negate { b"!" } else { b"" });
+        let mut rule =
+            self.base_rule(pat, if include { b'+' } else { b'-' }, include, negate, 0, if negate { b"!" } else { b"" });
         let mut pat = pat;
         // Exactly one trailing slash is stripped.
         if pat.len() > 1 && pat.ends_with(b"/") {
@@ -587,6 +593,22 @@ impl FilterList {
         self.decide(path, is_dir) == Some(false)
     }
 
+    /// `excluded`, for a sender's names: with `-vv` it says so, in rsync's words.
+    pub fn hides(&self, path: &[u8], is_dir: bool) -> bool {
+        let Some(rule) = self.decider(path, is_dir, false, false, false).filter(|rule| !rule.include) else { return false };
+        if self.say {
+            let mut line = format!("[sender] hiding {} ", if is_dir { "directory" } else { "file" }).into_bytes();
+            line.extend(crate::output::escape_name(path, false));
+            line.extend(b" because of pattern ");
+            line.extend(crate::output::escape_name(&rule.text, false));
+            if rule.dir_only && !rule.text.ends_with(b"/") {
+                line.push(b'/');
+            }
+            crate::output::info(&String::from_utf8_lossy(&line));
+        }
+        true
+    }
+
     pub fn has_xattr_filters(&self) -> bool {
         self.rules
             .iter()
@@ -610,7 +632,13 @@ impl FilterList {
             if !rule.modifiers.contains(&b'x') {
                 continue;
             }
-            let sides = if rule.sides != 0 { rule.sides } else if delete_excluded { 1 } else { 3 };
+            let sides = if rule.sides != 0 {
+                rule.sides
+            } else if delete_excluded {
+                1
+            } else {
+                3
+            };
             if sides & if receiver { 2 } else { 1 } == 0 {
                 continue;
             }
@@ -634,9 +662,26 @@ impl FilterList {
         self.decide_on(path, is_dir, false, false, false)
     }
 
-    /// The first rule that matches `path` on one side, as `FilterList::match` in filter.cpp:
-    /// Some(include), or None when no rule does.
-    fn decide_on(&self, path: &[u8], is_dir: bool, receiver: bool, delete_excluded: bool, deleting_directory: bool) -> Option<bool> {
+    fn decide_on(
+        &self,
+        path: &[u8],
+        is_dir: bool,
+        receiver: bool,
+        delete_excluded: bool,
+        deleting_directory: bool,
+    ) -> Option<bool> {
+        self.decider(path, is_dir, receiver, delete_excluded, deleting_directory).map(|rule| rule.include)
+    }
+
+    /// The first rule that matches `path` on one side, as `FilterList::match` in filter.cpp.
+    fn decider(
+        &self,
+        path: &[u8],
+        is_dir: bool,
+        receiver: bool,
+        delete_excluded: bool,
+        deleting_directory: bool,
+    ) -> Option<&Rule> {
         if path.is_empty() {
             return None;
         }
@@ -645,7 +690,11 @@ impl FilterList {
             let perishable = r.modifiers.contains(&b'p');
             if r.cvs {
                 if !(receiver && deleting_directory && perishable) {
-                    if let Some(result) = r.merged.as_ref().and_then(|merged| merged.decide_on(path, is_dir, receiver, delete_excluded, deleting_directory)) {
+                    if let Some(result) = r
+                        .merged
+                        .as_ref()
+                        .and_then(|merged| merged.decider(path, is_dir, receiver, delete_excluded, deleting_directory))
+                    {
                         return Some(result);
                     }
                 }
@@ -665,9 +714,13 @@ impl FilterList {
                 continue;
             }
             if r.merge {
-                if let Some(result) = r.merged.as_ref().and_then(|merged| merged.decide_on(path, is_dir, receiver, delete_excluded, deleting_directory)) {
+                if let Some(result) = r
+                    .merged
+                    .as_ref()
+                    .and_then(|merged| merged.decider(path, is_dir, receiver, delete_excluded, deleting_directory))
+                {
                     // A `!` line takes back what a .gitignore said, not what other rules say.
-                    if !(result && r.modifiers.contains(&b'g')) {
+                    if !(result.include && r.modifiers.contains(&b'g')) {
                         return Some(result);
                     }
                 }
@@ -679,7 +732,7 @@ impl FilterList {
             // A directory-only rule matches no file, so a negated one matches every file.
             let matched = (is_dir || !r.dir_only) && rule_matches(r, path, is_dir);
             if matched != r.negate {
-                return Some(r.include);
+                return Some(r);
             }
         }
         None
@@ -697,7 +750,7 @@ impl FilterList {
             // reads it: joined whole, a leading slash would make it the root's.
             let name = String::from_utf8_lossy(&rule.text);
             let file = physical.join(name.trim_start_matches('/'));
-            let mut local = FilterList { rules: Vec::new(), from0: self.from0 };
+            let mut local = FilterList { from0: self.from0, ..Default::default() };
             let content = fs::read(file).ok();
             if let Some(content) = content.as_ref().filter(|_| rule.modifiers.contains(&b'g')) {
                 local.load_gitignore(content, rel);
@@ -723,7 +776,7 @@ impl FilterList {
     fn cvs_list(&self, marker: &Rule) -> FilterList {
         const BUILT_IN: &[u8] = b"RCS SCCS CVS CVS.adm RCSLOG cvslog.* tags TAGS .make.state .nse_depinfo *~ #* .#* ,* _$* \
             *$ *.old *.bak *.BAK *.orig *.rej .del-* *.a *.olb *.o *.obj *.so *.exe *.Z *.elc *.ln core .svn/ .git/ .hg/ .bzr/";
-        let mut list = FilterList { rules: Vec::new(), from0: self.from0 };
+        let mut list = FilterList { from0: self.from0, ..Default::default() };
         let mut defaults = marker.clone();
         defaults.modifiers.push(b'C');
         list.load_merge(BUILT_IN, &defaults, true);
@@ -779,7 +832,8 @@ impl FilterList {
             rule.lead_slash = pattern.contains(&b'/');
             rule.pat = pattern.to_vec();
             if rule.lead_slash {
-                rule.parts = pattern.strip_prefix(b"/").unwrap_or(pattern).split(|&byte| byte == b'/').map(<[u8]>::to_vec).collect();
+                rule.parts =
+                    pattern.strip_prefix(b"/").unwrap_or(pattern).split(|&byte| byte == b'/').map(<[u8]>::to_vec).collect();
                 rule.parts.dedup_by(|b, a| a == b"**" && b == b"**");
             }
             self.rules.push(rule);
@@ -799,11 +853,7 @@ impl FilterList {
         let from0 = self.from0;
         let mut rest = content;
         loop {
-            let end = if from0 {
-                rest.iter().position(|&b| b == 0)
-            } else {
-                rest.iter().position(|&b| b == b'\r' || b == b'\n')
-            };
+            let end = if from0 { rest.iter().position(|&b| b == 0) } else { rest.iter().position(|&b| b == b'\r' || b == b'\n') };
             let line = &rest[..end.unwrap_or(rest.len())];
             let line = &line[..line.iter().position(|&b| b == 0).unwrap_or(line.len())];
             self.load_line(line, defaults, no_prefix, true);

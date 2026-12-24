@@ -55,8 +55,12 @@ fn run(way: &Way, args: &[&str], src: &str, dst: &str) -> Output {
     command.env("XSYNC_CONFIG", "").env("XSYNC_FALLBACK", "0").args(args);
     match way {
         Way::Local => command.arg(src).arg(dst),
-        Way::Push(server) => command.arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", server.display())).arg(src).arg(format!("fake:{dst}")),
-        Way::Pull(server) => command.arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", server.display())).arg(format!("fake:{src}")).arg(dst),
+        Way::Push(server) => {
+            command.arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", server.display())).arg(src).arg(format!("fake:{dst}"))
+        }
+        Way::Pull(server) => {
+            command.arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", server.display())).arg(format!("fake:{src}")).arg(dst)
+        }
     };
     command.output().unwrap()
 }

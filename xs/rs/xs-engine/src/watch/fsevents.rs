@@ -96,14 +96,8 @@ pub fn start(source: &Path, opts: &crate::protocol::Options, shared: Arc<Shared>
         merges.push(b".cvsignore".to_vec());
     }
     let path = base.as_os_str().as_bytes().to_vec();
-    let watcher = Watcher {
-        base,
-        id: (meta.dev(), meta.ino()),
-        filters: opts.filters.clone(),
-        merges,
-        one_fs: opts.one_fs > 0,
-        shared,
-    };
+    let watcher =
+        Watcher { base, id: (meta.dev(), meta.ino()), filters: opts.filters.clone(), merges, one_fs: opts.one_fs > 0, shared };
 
     let file = c"/System/Library/Frameworks/CoreServices.framework/CoreServices";
     // SAFETY: a system library, opened by its full path and never closed.
@@ -112,7 +106,8 @@ pub fn start(source: &Path, opts: &crate::protocol::Options, shared: Arc<Shared>
         return Err("cannot load macOS's CoreServices".into());
     }
     let string = function!(library, c"CFStringCreateWithBytes", fn(*const c_void, *const u8, isize, u32, u8) -> *const c_void);
-    let array = function!(library, c"CFArrayCreate", fn(*const c_void, *const *const c_void, isize, *const c_void) -> *const c_void);
+    let array =
+        function!(library, c"CFArrayCreate", fn(*const c_void, *const *const c_void, isize, *const c_void) -> *const c_void);
     let create = function!(
         library,
         c"FSEventStreamCreate",

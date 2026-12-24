@@ -16,13 +16,17 @@ use xs_wire::frame::{read_frame_with_limit, write_frame};
 use xs_wire::{Decoder, Encoder};
 
 use crate::{
-    Entry, Failure, Space, CANCEL, DATA, END, ENTRIES, ENTRY, ERROR, HELLO, LIST, MAX_READ, MAX_REPLY, READ, SPACE, STAT, STATFS, VERSION,
+    Attributes, Entry, Failure, OpenHow, Replace, Space, CANCEL, CLOSE, COPIED, COPY, DATA, END, ENTRIES, ENTRY, ERROR, HARDLINK,
+    HELLO, LIST, MAX_READ, MAX_REPLY, MAX_WRITE, MKDIR, OLDEST, OPEN, OPENED, READ, REMOVE, RENAME, SETATTR, SPACE, STAT, STATFS,
+    SYMLINK, SYNC, SYNCDIR, VERSION, WRITE, WRITE_ENV,
 };
 
 /// How long the server may take to start (ssh's own connect timeout is shorter).
 const START: Duration = Duration::from_secs(30);
 /// How long a request may go without a reply frame before it is given up.
 const QUIET: Duration = Duration::from_secs(60);
+/// How long a file may take to reach a slow disk.
+const SYNCING: Duration = Duration::from_secs(600);
 /// The last bytes of the server's stderr kept for error messages.
 const STDERR_TAIL: usize = 4096;
 
@@ -83,9 +87,10 @@ fn config_name(destination: &str) -> String {
 /// The remote script: `program` if given, then `xs-rs` on the PATH and `~/.local/bin/xs-rs`
 /// (the name before MONO-7, which `xs --install` now links to `xs`), `$XSYNC_REMOTE_PATH`, then
 /// `xs` the same two ways; exit 127 when none is there. An `xs` that is the retired C++ engine
-/// refuses `--browse`, which the session reports.
+/// refuses `--browse`, which the session reports. The session may change files; an xs from before
+/// that ignores the variable, and says so in its hello.
 pub fn lookup_script(program: Option<&OsStr>) -> OsString {
-    let mut script = OsString::from("set -- --browse; ");
+    let mut script = OsString::from(format!("set -- --browse; export {WRITE_ENV}=1; "));
     if let Some(program) = program.filter(|p| !p.is_empty()) {
         script.push("p=");
         script.push(x_hosts::ssh::sh_quote_os(program));
@@ -110,6 +115,8 @@ enum Reply {
     Entries(Vec<Entry>),
     Data(u64, Vec<u8>),
     Space(Space),
+    Opened(u64),
+    Copied(u64),
     End,
     Error(Failure, String),
 }
@@ -159,6 +166,7 @@ pub struct Client {
     home: Vec<u8>,
     server_version: String,
     max_read: u64,
+    writes: bool,
 }
 
 impl Client {
@@ -238,15 +246,16 @@ impl Client {
         let mut d = Decoder::new(&frame.payload);
         let bad = |e: xs_wire::DecodeError| io::Error::new(io::ErrorKind::InvalidData, e.to_string());
         let version = d.var().map_err(bad)?;
-        if version < VERSION {
+        if version < OLDEST {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                format!("{label} speaks browse version {version}; {VERSION} is needed"),
+                format!("{label} speaks browse version {version}; {OLDEST} is needed"),
             ));
         }
         let max_read = d.var().map_err(bad)?.clamp(4096, MAX_READ);
         let home = d.str().map_err(bad)?.to_vec();
         let server_version = d.text().map_err(bad)?;
+        let writes = version >= 2 && d.byte().map_err(bad)? != 0;
 
         let shared = Arc::new(Shared {
             writer: Mutex::new(Box::new(output)),
@@ -258,7 +267,7 @@ impl Client {
         });
         let reading = shared.clone();
         thread::Builder::new().name("xs-browse".into()).spawn(move || read_replies(input, &reading))?;
-        Ok(Client { shared, child: Mutex::new(None), home, server_version, max_read })
+        Ok(Client { shared, child: Mutex::new(None), home, server_version, max_read, writes })
     }
 
     /// The remote user's home folder.
@@ -274,6 +283,11 @@ impl Client {
     /// The longest single read the server serves.
     pub fn max_read(&self) -> u64 {
         self.max_read
+    }
+
+    /// Whether the session may change files.
+    pub fn writes(&self) -> bool {
+        self.writes
     }
 
     /// The name shown for the other end.
@@ -367,6 +381,125 @@ impl Client {
         Ok(data)
     }
 
+    /// A request that is done, or isn't.
+    fn change(&self, kind: u8, within: Duration, build: impl FnOnce(&mut Encoder)) -> io::Result<()> {
+        if !self.writes {
+            // One from before version 2 would end the session over it.
+            return Err(Failure::ReadOnly.into_error("this session is read-only"));
+        }
+        match self.request(kind, build)?.next_within(within)? {
+            Reply::End => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Open the file at `path` for changes, making it with `mode` if `how` says so. Close the
+    /// handle with [`Client::close`].
+    pub fn open(&self, path: &[u8], how: OpenHow, mode: u32) -> io::Result<u64> {
+        if !self.writes {
+            return Err(Failure::ReadOnly.into_error("this session is read-only"));
+        }
+        let mut request = self.request(OPEN, |e| {
+            e.str(path).byte(how.byte()).var(u64::from(mode));
+        })?;
+        match request.next()? {
+            Reply::Opened(handle) => Ok(handle),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Write all of `data` at `offset`.
+    pub fn write(&self, handle: u64, offset: u64, data: &[u8]) -> io::Result<()> {
+        for (n, part) in data.chunks(MAX_WRITE).enumerate() {
+            self.change(WRITE, QUIET, |e| {
+                e.var(handle).var(offset + (n * MAX_WRITE) as u64).raw(part);
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Copy up to `len` bytes of the file at `path` into an open one, without them leaving the
+    /// server. How much it copied: less than `len` for a long part, none at the file's end.
+    pub fn copy_range(&self, path: &[u8], from: u64, handle: u64, to: u64, len: u64) -> io::Result<u64> {
+        if !self.writes {
+            return Err(Failure::ReadOnly.into_error("this session is read-only"));
+        }
+        let mut request = self.request(COPY, |e| {
+            e.str(path).var(from).var(handle).var(to).var(len);
+        })?;
+        match request.next()? {
+            Reply::Copied(count) if count <= len => Ok(count),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Bring what was written to the disk there.
+    pub fn sync(&self, handle: u64) -> io::Result<()> {
+        self.change(SYNC, SYNCING, |e| {
+            e.var(handle);
+        })
+    }
+
+    pub fn close(&self, handle: u64) -> io::Result<()> {
+        self.change(CLOSE, QUIET, |e| {
+            e.var(handle);
+        })
+    }
+
+    /// Bring a folder's names to the disk there.
+    pub fn sync_dir(&self, path: &[u8]) -> io::Result<()> {
+        self.change(SYNCDIR, SYNCING, |e| {
+            e.str(path);
+        })
+    }
+
+    /// Change the item at `path`, never what a link there points to; through `handle` if it is open.
+    pub fn set_attributes(&self, path: &[u8], handle: Option<u64>, to: &Attributes) -> io::Result<()> {
+        self.change(SETATTR, QUIET, |e| {
+            e.str(path).var(handle.unwrap_or(0));
+            to.put(e);
+        })
+    }
+
+    pub fn make_dir(&self, path: &[u8], mode: u32) -> io::Result<()> {
+        self.change(MKDIR, QUIET, |e| {
+            e.str(path).var(u64::from(mode));
+        })
+    }
+
+    /// Remove the file or link at `path`.
+    pub fn remove_file(&self, path: &[u8]) -> io::Result<()> {
+        self.change(REMOVE, QUIET, |e| {
+            e.str(path).byte(0);
+        })
+    }
+
+    /// Remove the folder at `path`, which must be empty.
+    pub fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
+        self.change(REMOVE, QUIET, |e| {
+            e.str(path).byte(1);
+        })
+    }
+
+    pub fn rename(&self, from: &[u8], to: &[u8], replace: Replace) -> io::Result<()> {
+        self.change(RENAME, QUIET, |e| {
+            e.str(from).str(to).byte(replace.byte());
+        })
+    }
+
+    /// Make a link at `path` that says `target`.
+    pub fn symlink(&self, path: &[u8], target: &[u8]) -> io::Result<()> {
+        self.change(SYMLINK, QUIET, |e| {
+            e.str(path).str(target);
+        })
+    }
+
+    pub fn hard_link(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+        self.change(HARDLINK, QUIET, |e| {
+            e.str(from).str(to);
+        })
+    }
+
     /// The space on the filesystem holding `path`.
     pub fn statfs(&self, path: &[u8]) -> io::Result<Space> {
         let mut request = self.request(STATFS, |e| {
@@ -403,7 +536,11 @@ struct Request<'a> {
 impl Request<'_> {
     /// The next reply; the server's error as an I/O error.
     fn next(&mut self) -> io::Result<Reply> {
-        let reply = match self.replies.recv_timeout(QUIET) {
+        self.next_within(QUIET)
+    }
+
+    fn next_within(&mut self, quiet: Duration) -> io::Result<Reply> {
+        let reply = match self.replies.recv_timeout(quiet) {
             Ok(reply) => reply,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, format!("{} stopped answering", self.client.label())))
@@ -464,6 +601,8 @@ fn read_replies(mut input: impl Read, shared: &Shared) {
                     Reply::Data(at, d.rest().to_vec())
                 }
                 SPACE => Reply::Space(Space::get(&mut d)?),
+                OPENED => Reply::Opened(d.var()?),
+                COPIED => Reply::Copied(d.var()?),
                 END => Reply::End,
                 ERROR => {
                     let failure = Failure::from_code(d.var()?);

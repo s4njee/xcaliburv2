@@ -1,5 +1,6 @@
 //! Window-independent operation progress and recovery. Worker threads own file I/O.
 
+pub(crate) mod admin;
 mod after;
 mod cloud_fetch;
 mod compare;
@@ -133,6 +134,8 @@ pub(crate) fn sync_system(cx: &mut App) {
             this.system.downloads = downloads;
             this.system.sync(&this.jobs);
         });
+        #[cfg(target_os = "macos")]
+        crate::menu_bar_item::refresh(cx);
     }
 }
 
@@ -142,6 +145,43 @@ pub(crate) fn undo_from_notice(undo: crate::notices::Undo, cx: &mut App) {
     if let Some(ui) = view(cx) {
         ui.update(cx, |ui, cx| ui.undo_noticed(undo, cx));
     }
+}
+
+/// What each running job does and how far it is, and how far all are, for the Mac's menu bar
+/// (MAC-H10). Downloads count as one.
+#[cfg(target_os = "macos")]
+pub(crate) fn menu_bar_jobs(cx: &App) -> (Vec<(String, Option<f64>)>, Option<f64>) {
+    let Some(ui) = view(cx) else {
+        return Default::default();
+    };
+    let ui = ui.read(cx);
+    let mut jobs: Vec<_> = (ui.jobs.values())
+        .filter_map(|card| {
+            let State::Running {
+                progress, paused, ..
+            } = &card.state
+            else {
+                return None;
+            };
+            let mut text = card.operation.running().to_owned();
+            if matches!(card.operation, CardOperation::Transfer(_))
+                && let Some(folder) = card.destination.file_name()
+            {
+                text = format!("{text} to “{}”", folder.to_string_lossy());
+            }
+            if *paused {
+                text.push_str(" (paused)");
+            }
+            Some((text, progress.fraction().map(f64::from)))
+        })
+        .collect();
+    let (downloads, done) = ui.system.downloads;
+    if downloads > 0 {
+        let files = if downloads == 1 { "file" } else { "files" };
+        jobs.push((format!("Downloading {downloads} {files}"), done));
+    }
+    let all = system::summary(&ui.jobs, ui.system.downloads).fraction;
+    (jobs, all)
 }
 
 /// How many jobs are running or paused (MAC-H5).
@@ -484,6 +524,27 @@ pub(crate) fn enqueue_flash(request: FlashRequest, cx: &mut App) -> Option<(usiz
     }))
 }
 
+/// Save a drive as an image, as a job with its own card (IMG-I5). The drive counts as its
+/// source, so nothing is written to it or erased meanwhile.
+pub(crate) fn enqueue_save_drive(request: crate::imager::save::SaveRequest, cx: &mut App) {
+    if let Some(ui) = view(cx) {
+        ui.update(cx, |ui, cx| {
+            let control = JobControl::default();
+            let id = ui.insert(Card {
+                operation: CardOperation::SaveDrive,
+                destination: request.output.clone(),
+                sources: vec![request.drive.block.device.clone()],
+                journal: None,
+                cleanup: After::default(),
+                merged: 0,
+                dialog: false,
+                state: running(control.clone()),
+            });
+            ui.spawn(id, Work::SaveDrive(Box::new(request)), control, cx);
+        });
+    }
+}
+
 pub(crate) fn templates(cx: &App) -> Vec<PathBuf> {
     view(cx).map_or_else(Vec::new, |ui| ui.read(cx).templates.clone())
 }
@@ -562,6 +623,10 @@ pub(crate) enum CardOperation {
     DiskImage,
     /// An image written to a drive (IMG-I3).
     Flash,
+    /// A drive saved as an image (IMG-I5).
+    SaveDrive,
+    /// A refused operation tried again as administrator (PLAN-ADMIN).
+    Admin,
     /// Items moved to the Trash, or deleted for good (DU-JOBS).
     Remove {
         trash: bool,
@@ -749,6 +814,9 @@ enum Work {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     DiskImage(Box<xx_sys::images::Create>),
     Flash(Box<FlashRequest>),
+    SaveDrive(Box<crate::imager::save::SaveRequest>),
+    /// And where to say that all of it was done.
+    Admin(Box<admin::Again>, async_channel::Sender<bool>),
     /// And where to send what it did.
     Remove(Box<RemoveRequest>, async_channel::Sender<xx_ops::Removed>),
     Attributes {
@@ -1012,22 +1080,19 @@ impl Operations {
             self.spawn(id, Work::Refused(why), control, cx);
             return;
         }
-        // Onto or off an xs mount: an xs transfer, or why not. SFTP folders take plain copies
-        // this way and leave the rest to the job engine.
+        // Plain copies onto and off xs and SFTP folders run as xs transfers where they can. The
+        // job engine does the rest, unless the folder takes no changes.
         use xx_sys::network::xs::copy;
-        let plain = operation == Transfer::Copy && !duplicate;
-        let plan = copy::plan(&paths, &destination)
-            .filter(|plan| plain || !plan.as_ref().is_ok_and(copy::Plan::sftp_can));
-        if let Some(plan) = plan {
-            let work = match plan {
-                Ok(_) if duplicate => Work::Refused("xs folders are read-only for now".into()),
-                Ok(plan) if operation == Transfer::Copy => Work::Xs(plan),
-                Ok(_) => Work::Refused(
-                    "Only copies onto and off xs folders work yet; moves and links come later"
-                        .into(),
-                ),
+        let work = if operation == Transfer::Copy && !duplicate {
+            copy::plan(&paths, &destination).map(|plan| match plan {
+                Ok(plan) => Work::Xs(plan),
                 Err(why) => Work::Refused(why),
-            };
+            })
+        } else {
+            copy::refused(&paths, &destination, operation == Transfer::Move)
+                .map(|why| Work::Refused(why.into()))
+        };
+        if let Some(work) = work {
             self.spawn(id, work, control, cx);
             return;
         }
@@ -1083,6 +1148,8 @@ impl Operations {
             | CardOperation::Cloud(_)
             | CardOperation::DiskImage
             | CardOperation::Remove { .. }
+            | CardOperation::SaveDrive
+            | CardOperation::Admin
             | CardOperation::Flash => return,
             CardOperation::Attributes => Work::ExistingAttributes {
                 journal,
@@ -1929,7 +1996,10 @@ impl Operations {
                     Ok(Some(_))
                         if matches!(
                             card.operation,
-                            CardOperation::Flash | CardOperation::Remove { .. }
+                            CardOperation::Flash
+                                | CardOperation::SaveDrive
+                                | CardOperation::Admin
+                                | CardOperation::Remove { .. }
                         ) =>
                     {
                         State::Complete(last)
@@ -1968,6 +2038,8 @@ impl Operations {
                                     | CardOperation::Cloud(_)
                                     | CardOperation::DiskImage
                                     | CardOperation::Remove { .. }
+                                    | CardOperation::SaveDrive
+                                    | CardOperation::Admin
                                     | CardOperation::Flash => unreachable!(),
                                 },
                                 if count == 1 { "item" } else { "items" },
@@ -2322,6 +2394,8 @@ impl CardOperation {
             Self::Rename => "Renaming",
             Self::DiskImage => "Making disk image",
             Self::Flash => "Writing to a drive",
+            Self::SaveDrive => "Saving a drive",
+            Self::Admin => "Working as administrator",
             Self::Remove { trash: true } => "Moving to the Trash",
             Self::Remove { trash: false } => "Deleting",
         }
@@ -2506,8 +2580,8 @@ fn run(
     let work = match work {
         Work::Xs(plan) => match copy_with_xs(&plan, control, tx) {
             Ok(outcome) => return Ok(outcome),
-            Err(error) if plan.leave_to_sftp() => {
-                tracing::info!("{error:#}; copying over SFTP");
+            Err(error) if plan.leave_to_engine() => {
+                tracing::info!("{error:#}; copying through the mount");
                 Work::New {
                     paths: plan.paths,
                     destination: plan.folder,
@@ -2527,8 +2601,20 @@ fn run(
         Work::Xs(_) => unreachable!("run above"),
         Work::Refused(why) => anyhow::bail!(why),
         Work::Remove(request, done) => return remove::run(*request, done, root, control, tx),
+        Work::Admin(again, done) => return admin::run(&again, &done, control, tx),
         Work::Flash(request) => {
             return crate::imager::run(*request, control, |text, fraction| {
+                let _ = tx.try_send(Message::Status(text, fraction));
+            })
+            .map(|()| {
+                Some(JobOutcome {
+                    completed: 1,
+                    ..JobOutcome::default()
+                })
+            });
+        }
+        Work::SaveDrive(request) => {
+            return crate::imager::save::run(*request, control, |text, fraction| {
                 let _ = tx.try_send(Message::Status(text, fraction));
             })
             .map(|()| {
@@ -2795,11 +2881,7 @@ fn open_now(path: &Path) -> bool {
 
 /// Whether a job error is about permissions (the card then offers Why?, the doctor).
 fn refused(error: &JobError) -> bool {
-    error
-        .error
-        .chain()
-        .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
-        .any(xx_core::access::is_permission_error)
+    admin::refused(&error.error)
 }
 
 /// What the doctor checks for a failed item, most likely cause first: writing where it goes,
@@ -3141,13 +3223,15 @@ impl Render for Operations {
                                     } else {
                                         progress
                                     }))
-                                    .child(button(
-                                        0,
-                                        if is_paused { "Continue" } else { "Pause" },
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.set_paused(id, !is_paused, cx)
-                                        }),
-                                    ))
+                                    .when(!matches!(card.operation, CardOperation::Admin), |d| {
+                                        d.child(button(
+                                            0,
+                                            if is_paused { "Continue" } else { "Pause" },
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_paused(id, !is_paused, cx)
+                                            }),
+                                        ))
+                                    })
                                     .child(button(1, "Cancel", move |_, _, _| control.cancel()));
                                 (
                                     if is_paused {
@@ -3210,6 +3294,19 @@ impl Render for Operations {
                                             ))
                                         })
                                     })
+                                    .when(
+                                        admin::Again::of(card.operation, errors).is_some()
+                                            && admin::available(),
+                                        |d| {
+                                            d.child(button(
+                                                10,
+                                                "Try as Administrator",
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.card_as_admin(id, cx)
+                                                }),
+                                            ))
+                                        },
+                                    )
                                     .when_some(
                                         first.filter(|err| {
                                             !err.conflict

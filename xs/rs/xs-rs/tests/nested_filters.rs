@@ -53,7 +53,8 @@ fn write(path: &Path, content: &str) {
 
 #[test]
 fn a_leading_slash_means_the_filter_files_own_directory() {
-    let source = [("d/.rules", "- /top\n- /e/deep\n"), ("d/top", ""), ("d/e/top", ""), ("d/e/deep", ""), ("top", ""), ("dd/top", "")];
+    let source =
+        [("d/.rules", "- /top\n- /e/deep\n"), ("d/top", ""), ("d/e/top", ""), ("d/e/deep", ""), ("top", ""), ("dd/top", "")];
     for way in ["local", "push", "pull"] {
         for (source_name, under) in [("source/", ""), ("source", "source/")] {
             let trees = Trees::new(&source, &["none"]);
@@ -68,7 +69,19 @@ fn a_leading_slash_means_the_filter_files_own_directory() {
 #[test]
 fn delete_keeps_what_a_filter_file_further_up_protects() {
     let source = [(".rules", "- keep\n- /a/only\n"), ("a/b/file", ""), ("a/b/.rules", "- mine\n")];
-    let dest = [".rules", "keep", "a/keep", "a/only", "a/b/keep", "a/b/mine", "a/b/only", "a/mine", "gone/keep", "gone/extra", "a/extra"];
+    let dest = [
+        ".rules",
+        "keep",
+        "a/keep",
+        "a/only",
+        "a/b/keep",
+        "a/b/mine",
+        "a/b/only",
+        "a/mine",
+        "gone/keep",
+        "gone/extra",
+        "a/extra",
+    ];
     for way in ["local", "push", "pull"] {
         let trees = Trees::new(&source, &dest);
         // The destination's own filter files decide, as in rsync.

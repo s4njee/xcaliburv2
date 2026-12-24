@@ -14,7 +14,10 @@ use xs_wire::Encoder;
 
 use crate::list::Part;
 use crate::watch::Watched;
-use crate::{beneath, list, read_frame, Code, CHANGES, Error, Request, Result, CHUNK, DATA, END, ENTRIES, ERROR, MAX_READ, MAX_REQUEST, NOT_ALLOWED, OPENED, ROOT, UNREADABLE};
+use crate::{
+    beneath, list, read_frame, Code, Error, Request, Result, CHANGES, CHUNK, DATA, END, ENTRIES, ERROR, MAX_READ, MAX_REQUEST,
+    NOT_ALLOWED, OPENED, ROOT, UNREADABLE,
+};
 
 /// Requests that one connection may have at work. More wait their turn.
 const AT_ONCE: usize = 64;
@@ -288,7 +291,9 @@ impl Session {
     async fn answer(&self, to: &mut SendStream, from: &mut RecvStream) -> std::result::Result<(), Ended> {
         let asked = match tokio::time::timeout(TO_ASK, read_frame(from, MAX_REQUEST)).await {
             Ok(Ok(Some((kind, payload)))) => Request::read(kind, &payload)?,
-            Ok(Err(error)) if error.kind() == std::io::ErrorKind::InvalidData => return Err(Error::new(Code::BadRequest, error.to_string()).into()),
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(Error::new(Code::BadRequest, error.to_string()).into())
+            }
             _ => return Err(Ended::Gone),
         };
         match asked {
@@ -344,7 +349,8 @@ impl Session {
                 let mut done = 0;
                 while done < length {
                     let (file, want) = (file.clone(), CHUNK.min((length - done) as usize));
-                    let data = blocking(move || read_at(&file, offset + done, want)).await?.map_err(|why| beneath::error(&why))?;
+                    let data =
+                        blocking(move || read_at(&file, offset + done, want)).await?.map_err(|why| beneath::error(&why))?;
                     if !data.is_empty() {
                         send(to, DATA, &data).await?;
                     }
@@ -360,7 +366,10 @@ impl Session {
             Request::Pair { .. } => return Err(Error::new(Code::BadRequest, "the server already knows this device").into()),
             Request::Watch { root, mut cursor } => {
                 self.root(&root)?;
-                let watched = self.watched.get(&root).ok_or_else(|| Error::new(Code::NotWatched, format!("the server does not watch {root}")))?;
+                let watched = self
+                    .watched
+                    .get(&root)
+                    .ok_or_else(|| Error::new(Code::NotWatched, format!("the server does not watch {root}")))?;
                 loop {
                     let changes = tokio::select! {
                         changes = watched.next(cursor) => changes,
@@ -400,9 +409,13 @@ mod tests {
     #[test]
     fn a_config_that_says_too_little_is_refused() {
         let id = "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6";
-        let good = format!("[roots]\ntv = {{ path = \"/tv\", kind = \"shows\" }}\n[clients]\n{id} = {{ name = \"tablet\", roots = [\"tv\"] }}");
+        let good = format!(
+            "[roots]\ntv = {{ path = \"/tv\", kind = \"shows\" }}\n[clients]\n{id} = {{ name = \"tablet\", roots = [\"tv\"] }}"
+        );
         assert_eq!(Config::parse(&good).unwrap().offers(), (vec!["tv"], vec!["tablet"]));
-        for (from, to) in [("\"/tv\"", "\"tv\""), ("[\"tv\"]", "[\"films\"]"), (id, "tablet"), ("kind", "knd"), ("tv = ", "\"a/b\" = ")] {
+        for (from, to) in
+            [("\"/tv\"", "\"tv\""), ("[\"tv\"]", "[\"films\"]"), (id, "tablet"), ("kind", "knd"), ("tv = ", "\"a/b\" = ")]
+        {
             assert!(Config::parse(&good.replace(from, to)).is_err(), "{to}");
         }
     }

@@ -6,14 +6,14 @@
 //! ranges in parallel and the receiver writes them in parallel; a single file
 //! stays serial unless the caller asked for `-jN` with N > 1, as the C++ does.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
+use std::ops::Range;
 use std::os::raw::{c_int, c_void};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::ops::Range;
-use std::collections::VecDeque;
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -68,14 +68,8 @@ fn read_at(file: &File, offset: u64, want: usize) -> io::Result<Vec<u8>> {
     buffer.resize(want, 0);
     let mut done = 0usize;
     while done < want {
-        let count = unsafe {
-            pread(
-                file.as_raw_fd(),
-                buffer[done..].as_mut_ptr().cast(),
-                want - done,
-                (offset + done as u64) as i64,
-            )
-        };
+        let count =
+            unsafe { pread(file.as_raw_fd(), buffer[done..].as_mut_ptr().cast(), want - done, (offset + done as u64) as i64) };
         if count < 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() == Some(EINTR) {
@@ -177,9 +171,7 @@ pub struct WriteDone {
 fn write_all_at(fd: c_int, bytes: &[u8], offset: i64) -> io::Result<()> {
     let mut done = 0usize;
     while done < bytes.len() {
-        let count = unsafe {
-            pwrite(fd, bytes[done..].as_ptr().cast(), bytes.len() - done, offset + done as i64)
-        };
+        let count = unsafe { pwrite(fd, bytes[done..].as_ptr().cast(), bytes.len() - done, offset + done as i64) };
         if count < 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() == Some(EINTR) {
@@ -274,7 +266,8 @@ impl WritePool {
                     };
                     let bytes = &job.records[job.bytes.clone()];
                     let writing = crate::transfer::Writing::start();
-                    let result = job.layout.write(job.fd, bytes, job.offset as u64, |run, at| write_all_at(job.fd, run, at as i64));
+                    let result =
+                        job.layout.write(job.fd, bytes, job.offset as u64, |run, at| write_all_at(job.fd, run, at as i64));
                     drop(writing);
                     let done = WriteDone { key: job.key, start: job.offset, end: job.end, result };
                     if !sync || done.result.is_err() {
@@ -299,7 +292,12 @@ impl WritePool {
     /// Queue one range write. Waits while that writer already has `QUEUED_WRITES` queued,
     /// which holds back the DATA frames behind it, and so the sender.
     pub(crate) fn submit(
-        &mut self, fd: c_int, records: Arc<ReceivedData>, bytes: Range<usize>, range: Range<i64>, key: (u32, u32, u32),
+        &mut self,
+        fd: c_int,
+        records: Arc<ReceivedData>,
+        bytes: Range<usize>,
+        range: Range<i64>,
+        key: (u32, u32, u32),
         layout: crate::sparse::Layout,
     ) {
         let index = self.next % self.jobs.len();

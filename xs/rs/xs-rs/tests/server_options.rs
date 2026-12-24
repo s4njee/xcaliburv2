@@ -44,10 +44,15 @@ fn a_cpp_client_can_set_file_size_limits_and_omit_directory_times() {
     fs::File::open(source.join("kept")).unwrap().set_modified(mtime).unwrap();
     let output = Command::new(cpp)
         .args(["-aO", "--delete", "--min-size=2", "--max-size=5"])
-        .arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", xs_rs().display()))
-        .env("XSYNC_CONFIG", "").env("XSYNC_FALLBACK", "0")
-        .arg(format!("{}/", source.display())).arg(format!("fake:{}/", dest.display()))
-        .output().unwrap();
+        .arg("-e")
+        .arg(fakessh())
+        .arg(format!("--rsync-path={}", xs_rs().display()))
+        .env("XSYNC_CONFIG", "")
+        .env("XSYNC_FALLBACK", "0")
+        .arg(format!("{}/", source.display()))
+        .arg(format!("fake:{}/", dest.display()))
+        .output()
+        .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(fs::read(dest.join("kept")).unwrap(), b"abcd");
     assert_eq!(fs::read(dest.join("big")).unwrap(), b"old");

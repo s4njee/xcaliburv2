@@ -114,6 +114,16 @@ enum Place {
 }
 
 impl TrashEntry {
+    /// The freedesktop Trash folder it is in, which holds `files` and `info`. None in the
+    /// system's Trash on a Mac.
+    pub fn trash_folder(&self) -> Option<&Path> {
+        match &self.place {
+            Place::Folder { directory, .. } => Some(&directory.base),
+            #[cfg(target_os = "macos")]
+            Place::System => None,
+        }
+    }
+
     /// The folder the item is in, and the marker to remove once it has left.
     fn open(&self) -> anyhow::Result<(Dir, Option<(Dir, &OsStr)>)> {
         match &self.place {

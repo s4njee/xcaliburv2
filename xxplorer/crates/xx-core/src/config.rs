@@ -33,6 +33,7 @@
 //! [privacy]
 //! record_recent = true # count the folders visited, and on a Mac tell the system which files were
 //!                    # opened here (S36)
+//! recent_by_activity = false # Plasma: recent items without those of other activities (B25)
 //!
 //! [search]
 //! index = "auto"     # auto (Spotlight or Baloo where it indexes the folder, plocate for
@@ -56,6 +57,7 @@
 //! default_list_icon_size = 16  # the list and column views' icons, 16 to 96 px
 //! default_columns = ["modified", "size", "kind"] # the list view's columns after Name
 //! icon_label_lines = 1         # lines an icon's name may wrap to, 1 to 4 (S18)
+//! icon_spacing = "normal"      # between the icon view's icons: normal, close or wide (MAC-A14)
 //! expandable_folders = false   # arrows that open folders in place in the list view (S17)
 //! match_contents = false       # folders with no view of their own that are mostly pictures,
 //!                              # music or videos open in that type's view (V21)
@@ -63,6 +65,7 @@
 //! [general]                    # settings backlog S10
 //! startup = "session"          # session (reopen the last windows), home, or a folder's path
 //! startup_split = false        # begin new windows in split view
+//! menu_bar_item = false        # on a Mac: jobs, free space and recent folders in the menu bar (MAC-H10)
 //! new_window_size = "last"     # last (that of the window used last) or default (S13)
 //! title_full_path = false      # the window's title is the folder's whole path (S11)
 //! location_editable = false    # the location bar is always a field, not breadcrumbs (S11)
@@ -527,6 +530,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("general", "startup"),
             ("general", "startup_split"),
+            ("general", "menu_bar_item"),
             ("general", "external_open"),
             ("general", "tab_bar"),
             ("general", "terminal_app"),
@@ -534,6 +538,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("general", "split_close"),
             ("toolbar", "buttons"),
             ("privacy", "record_recent"),
+            ("privacy", "recent_by_activity"),
             ("general", "new_window_size"),
             ("general", "title_full_path"),
             ("general", "location_editable"),
@@ -565,6 +570,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("view", "default_list_icon_size"),
             ("view", "default_columns"),
             ("view", "icon_label_lines"),
+            ("view", "icon_spacing"),
             ("view", "expandable_folders"),
             ("view", "match_contents"),
             ("files", "natural_sort"),
@@ -936,6 +942,10 @@ token_enum!(
     }
 );
 token_enum!(
+    /// How far apart the icon view's icons are (`[view] icon_spacing`, MAC-A14).
+    IconSpacing { Normal = "normal", Close = "close", Wide = "wide" }
+);
+token_enum!(
     /// Middle-clicking a folder (`[general] middle_click`, S12).
     MiddleClick {
         BackgroundTab = "background-tab",
@@ -1134,6 +1144,8 @@ token_enum!(
 pub struct GeneralPrefs {
     pub startup: Startup,
     pub startup_split: bool,
+    /// An item in the Mac's menu bar with jobs, free space and recent folders (MAC-H10).
+    pub menu_bar_item: bool,
     pub natural_sort: bool,
     pub case_sensitive: bool,
     /// Folders first for folders without view settings of their own.
@@ -1156,6 +1168,8 @@ pub struct GeneralPrefs {
     pub clock: Clock,
     /// Count the folders visited, and tell the system which files were opened (S36).
     pub record_recent: bool,
+    /// Recent items follow Plasma's current activity (B25).
+    pub recent_by_activity: bool,
     pub location_editable: bool,
     /// The search backend (`[search] index`).
     /// The header's own buttons, in order (UI-24).
@@ -1234,6 +1248,7 @@ pub struct GeneralPrefs {
     pub default_columns: Vec<crate::view::Column>,
     /// How many lines an icon's name may wrap to, 1 to 4 (S18).
     pub icon_label_lines: u8,
+    pub icon_spacing: IconSpacing,
     /// Arrows in the list view that open a folder in place (S17, PLAN-TREE).
     pub expandable_folders: bool,
     /// Folders with no view of their own that are mostly pictures, music or videos open in
@@ -1256,6 +1271,7 @@ impl Default for GeneralPrefs {
         Self {
             startup: Startup::Session,
             startup_split: false,
+            menu_bar_item: false,
             natural_sort: true,
             case_sensitive: false,
             folders_first: true,
@@ -1271,6 +1287,7 @@ impl Default for GeneralPrefs {
             date_format: DatePattern::Locale,
             clock: Clock::Locale,
             record_recent: true,
+            recent_by_activity: false,
             location_editable: false,
             toolbar: Tool::DEFAULT.to_vec(),
             search_index: SearchIndex::Auto,
@@ -1320,6 +1337,7 @@ impl Default for GeneralPrefs {
             default_list_zoom: crate::view::NewFolderView::default().list_zoom,
             default_columns: crate::view::NewFolderView::default().columns,
             icon_label_lines: 1,
+            icon_spacing: IconSpacing::Normal,
             expandable_folders: false,
             match_contents: false,
             preview_fields: PreviewField::ALL.to_vec(),
@@ -1343,9 +1361,10 @@ impl GeneralPrefs {
     }
 
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 40] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 42] {
         [
             ("general", "startup_split", &mut self.startup_split),
+            ("general", "menu_bar_item", &mut self.menu_bar_item),
             ("files", "natural_sort", &mut self.natural_sort),
             ("files", "case_sensitive", &mut self.case_sensitive),
             ("files", "folders_first", &mut self.folders_first),
@@ -1387,13 +1406,18 @@ impl GeneralPrefs {
             ("search", "content", &mut self.search_contents),
             ("search", "archives", &mut self.search_archives),
             ("privacy", "record_recent", &mut self.record_recent),
+            (
+                "privacy",
+                "recent_by_activity",
+                &mut self.recent_by_activity,
+            ),
             ("general", "title_full_path", &mut self.title_full_path),
             ("general", "location_editable", &mut self.location_editable),
         ]
     }
 
     /// The keys with a word for a value: table, key, the value now.
-    fn words(&self) -> [(&'static str, &'static str, String); 24] {
+    fn words(&self) -> [(&'static str, &'static str, String); 25] {
         [
             ("general", "startup", self.startup.token()),
             ("behaviour", "typing", self.typing.token().into()),
@@ -1442,6 +1466,7 @@ impl GeneralPrefs {
             ("general", "middle_click", self.middle_click.token().into()),
             ("general", "split_close", self.split_close.token().into()),
             ("statusbar", "mode", self.status_bar.token().into()),
+            ("view", "icon_spacing", self.icon_spacing.token().into()),
             (
                 "view",
                 "default_mode",
@@ -1479,6 +1504,7 @@ impl GeneralPrefs {
             "middle_click" => set(&mut self.middle_click, MiddleClick::from_token(text)),
             "split_close" => set(&mut self.split_close, SplitClose::from_token(text)),
             "mode" => set(&mut self.status_bar, StatusBar::from_token(text)),
+            "icon_spacing" => set(&mut self.icon_spacing, IconSpacing::from_token(text)),
             "default_mode" if text == "last" => {
                 self.default_mode = None;
                 true
@@ -2959,6 +2985,7 @@ fn word_list(key: &str) -> String {
         "tab_bar" => TabBar::ALL.iter().map(|v| v.token()).collect(),
         "middle_click" => MiddleClick::ALL.iter().map(|v| v.token()).collect(),
         "split_close" => SplitClose::ALL.iter().map(|v| v.token()).collect(),
+        "icon_spacing" => IconSpacing::ALL.iter().map(|v| v.token()).collect(),
         "mode" => StatusBar::ALL.iter().map(|v| v.token()).collect(),
         "default_mode" => std::iter::once("last")
             .chain(crate::view::ViewMode::ALL.iter().map(|v| v.token()))
@@ -3859,6 +3886,26 @@ mod tests {
     }
 
     #[test]
+    fn icon_spacing_parses_saves_and_names_its_words() {
+        assert_eq!(Config::default().general.icon_spacing, IconSpacing::Normal);
+        let (_, problem) = Config::parse("[view]\nicon_spacing = \"far\"\n");
+        assert_eq!(
+            problem.unwrap().0,
+            "config.toml: view.icon_spacing must be \"normal\", \"close\" or \"wide\""
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let wide = GeneralPrefs {
+            icon_spacing: IconSpacing::Wide,
+            ..GeneralPrefs::default()
+        };
+        Config::save_general(&file, &GeneralPrefs::default(), &wide).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("[view]\nicon_spacing = \"wide\""), "{text}");
+        assert_eq!(Config::parse(&text).0.general, wide);
+    }
+
+    #[test]
     fn folder_size_parses_saves_and_names_its_words() {
         assert_eq!(Config::default().general.folder_size, FolderSize::Items);
         let (config, problem) = Config::parse("[files]\nfolder_size = \"size\"\n");
@@ -4177,13 +4224,14 @@ mod tests {
     fn date_and_privacy_settings_round_trip() {
         let (config, problem) = Config::parse(
             "[view]\ndate_format = \"%d/%m/%Y\"\nclock = \"12-hour\"\n\
-             [privacy]\nrecord_recent = false\n",
+             [privacy]\nrecord_recent = false\nrecent_by_activity = true\n",
         );
         assert_eq!(problem, None);
         let g = &config.general;
         assert_eq!(g.date_format, DatePattern::Custom("%d/%m/%Y".into()));
         assert_eq!(g.clock, Clock::Twelve);
         assert!(!g.record_recent);
+        assert!(g.recent_by_activity);
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.toml");

@@ -79,8 +79,10 @@ line, tested option by option against the real thing.
 | Progress | none, or `pv` on the byte stream | **current file and a total bar** with rate, time left and live compression ratio |
 | Errors | one line of text | **the error and each of its causes**, crimson on a terminal, plain in logs |
 | Existing files on extract | replaced by default (GNU tar) | **kept by default**; `--overwrite` to replace |
-| Extraction safety | varies by tool | **confined to the destination**: unsafe paths and link targets are refused, and destination symlinks are not followed outside the root |
+| Extraction safety | varies by tool | **confined to the destination**: unsafe paths and link targets are refused and named, and destination symlinks are not followed outside the root ([how](docs/security.md)) |
 | Failed or cancelled create | `tar -cf` leaves a partial archive behind | **published only when complete**, through a same-directory temp file; an existing archive survives |
+| Failed or cancelled extract | leaves what was written | **undone**, replaced files included; `--keep-partial` keeps it |
+| Damaged archive | stops at the damage | **the rest is recovered** with `--salvage`, and what is lost is named |
 | Pipes | tar only | tar family reads stdin and writes stdout; ZIP, 7z and RAR can be **written** to stdout |
 
 ## Quick start
@@ -238,6 +240,17 @@ It prefers the `.manifest` beside the archive and falls back to an embedded tar.
 A failed check leaves the existing file in place. Use `--no-verify` to skip these checks.
 [Verification during extraction](docs/manifest.md#verifying-during-extraction)
 
+`xc extract --salvage` takes what it can from a damaged archive. It goes on past the damage, writes
+only members that are whole as far as the archive can tell, and names what is lost, with exit
+status 5. Without `-C` the files go to a new folder. ZIP, 7z, `.tar.zst` files over 16 MiB and
+archives with a manifest have a checksum for each file or part, so nothing wrong comes back from them.
+Other archives do not, and xc says so.
+[What each format gives back](docs/errors.md#damaged-archives)
+
+An extraction that fails or is stopped is undone: the destination is as it was before, replaced
+files included. `--keep-partial` keeps what was extracted. Replaced files
+take up space until the extraction is complete. [How that works](docs/security.md#how-it-is-enforced)
+
 `xc extract` stops archive bombs by default. The files may be at most 1,000 times the archive's
 size once past 1 GiB, and no more than the destination has free; the archive may hold at most
 1,000,000 members, 256 levels deep. Declared sizes are counted before anything is written, so a
@@ -248,15 +261,42 @@ it: `--max-ratio`, `--max-entries`, `--max-depth`, `--max-size` (0 turns one off
 `--no-limits` for archives you trust. `xc info` shows the limits and the first one an archive
 would pass.
 
-Pass archive member names after the archive to extract files or subtrees. Repeat `--glob` to
-combine path patterns, and use `--re-root` to drop the parent of each named selection.
-Selections from stdin are buffered so the extractor can resolve names and hard-link targets.
+Pass archive member names after the archive to extract, list or test files or subtrees. Repeat
+`--glob` to combine path patterns, leave members out with `--exclude`, and use `-i` to ignore case.
+An exclusion without a `/` matches at any depth, and one that starts with `/` only at the top.
+`xc extract --re-root` drops the parent of each named selection. Selections from stdin are buffered
+so the extractor can resolve names and hard-link targets.
 
 When both stdin and stderr are terminals, conflicts prompt for overwrite, skip, rename, or quit.
 Press `a` to overwrite all later conflicts of the same kind, `n` to skip them, or `d` for a
 bounded text diff. In scripts, conflicts fail unless you choose a policy with `--overwrite`,
 `--skip-existing`, `--keep-newer`, `--rename`, or `--backup`. `--no-input` disables prompting even
 on a terminal. `--skip-identical` works with any policy and leaves matching files untouched.
+
+### Leaving files out
+
+`xc create` archives everything it is given unless you say otherwise:
+
+```bash
+xc create src.tar.zst project/ --exclude target --exclude '*.tmp'
+xc create src.tar.zst project/ --gitignore --exclude-vcs
+```
+
+`--gitignore` reads the `.gitignore` files in the inputs, and those above them up to the top of the
+repository. It does not read `.git/info/exclude` or your personal git settings; `--git` archives
+exactly the files that git tracks. A `.xcignore` file has the same form and counts without an
+option, unless you pass `--no-xcignore`. It has the last word over `.gitignore`. An input that you
+name goes in whatever these files say, and a file of rules that cannot be read stops the command.
+xc says how many files and folders it left out, and `-vv` names them.
+
+### Trying it first
+
+`xc create --dry-run` lists what would go into the archive and asks for no password. `xc extract
+--dry-run` lists what would be written, replaced, skipped or refused, and where, by the conflict
+policy you give. It ends with the exit status that the extraction would have, so a script can use
+it as a check. Neither writes anything. A dry run reads the names and sizes in the archive and
+applies the limits; it does not check the contents against a manifest. It needs an archive file,
+not a pipe, and cannot be combined with `--skip-identical`.
 
 ### Raw streams
 
@@ -511,9 +551,9 @@ pseudo-terminal:
 | Repetitive and random files, tar.zst | 256 MiB | 2509 → 2493 MiB/s | 11.0 MiB | 3.4 ms |
 | 4096 small files, tar.zst | 16 MiB | 15.4 → 15.4 MiB/s | 12.6 MiB | 3.2 ms |
 
-The live display costs at most about 1.6% of wall time. Seekable tar.zst compresses its frames in
-parallel; gzip, bzip2 and xz still run on one thread, and trees of many small files are bound by
-per-file overhead. Both are on the [roadmap](#roadmap).
+The live display costs at most about 1.6% of wall time. Every tar compression runs on all
+processors ([how much that gives](docs/performance.md#compression-on-several-threads)). Trees of many
+small files are bound by per-file overhead, which is on the [roadmap](#roadmap).
 
 ## Tech stack
 
@@ -584,6 +624,7 @@ bench/            progress and streaming benchmarks
 - **[Format matrix](docs/formats.md)** and **[container backends](docs/container-backends.md)**
 - **[Shared archive interface](docs/archive-engine.md)**, **[jobs](docs/jobs.md)**, **[progress events](docs/events.md)**, **[errors](docs/errors.md)** and the **[worker protocol](docs/worker.md)**
 - **[Architecture decisions](docs/adr/README.md)** for the embeddable engine and the GUI
+- **[Extracting safely](docs/security.md)**: what is refused, and what is not protected
 - **[Browsing archives](docs/browsing.md)** without extracting them
 - **[Embedding xc-core](docs/integration.md)** and its **[API stability policy](docs/api-stability.md)**
 - **[Installation](docs/install.md)**

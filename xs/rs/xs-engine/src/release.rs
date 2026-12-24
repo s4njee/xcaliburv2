@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use aws_lc_rs::signature::{ED25519, ML_DSA_65, UnparsedPublicKey, VerificationAlgorithm};
+use aws_lc_rs::signature::{UnparsedPublicKey, VerificationAlgorithm, ED25519, ML_DSA_65};
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -83,9 +83,7 @@ pub(crate) fn version_components(version: &str) -> Option<[u64; 3]> {
 impl Mirror {
     pub(crate) fn configured(insecure: bool) -> io::Result<Option<Self>> {
         std::env::var_os("XSYNC_RELEASE_URL")
-            .map(|value| {
-                Self::new(value.to_str().ok_or_else(|| invalid("XSYNC_RELEASE_URL is not UTF-8"))?, insecure)
-            })
+            .map(|value| Self::new(value.to_str().ok_or_else(|| invalid("XSYNC_RELEASE_URL is not UTF-8"))?, insecure))
             .transpose()
     }
 
@@ -123,11 +121,26 @@ impl Mirror {
         let target = directory.join(name);
         let url = self.base.join(name).map_err(|_| invalid("invalid release asset URL"))?;
         let mut curl = Command::new("curl");
-        curl.args(["--disable", "-fsSL", "--globoff", "--retry", "2", "--proto", self.protocols, "--proto-redir", self.redirects]);
+        curl.args([
+            "--disable",
+            "-fsSL",
+            "--globoff",
+            "--retry",
+            "2",
+            "--proto",
+            self.protocols,
+            "--proto-redir",
+            self.redirects,
+        ]);
         if let Some(limit) = limit {
             curl.arg("--max-filesize").arg(limit.to_string());
         }
-        let status = curl.arg("-o").arg(&target).arg("--").arg(url.as_str()).status()
+        let status = curl
+            .arg("-o")
+            .arg(&target)
+            .arg("--")
+            .arg(url.as_str())
+            .status()
             .map_err(|error| io::Error::other(format!("cannot run curl: {error}")))?;
         if !status.success() {
             return Err(io::Error::other(format!("could not download release asset {name}")));
@@ -154,15 +167,20 @@ impl Mirror {
     }
 
     fn signed_with(&self, keys: Keys<'_>, verbose: bool) -> io::Result<SignedRelease<'_>> {
-        let directory = tempfile::Builder::new().prefix("xs-install-").permissions(std::fs::Permissions::from_mode(0o700)).tempdir()?;
+        let directory =
+            tempfile::Builder::new().prefix("xs-install-").permissions(std::fs::Permissions::from_mode(0o700)).tempdir()?;
         let path = directory.path();
         let manifest = self.read_metadata(path, MANIFEST, MANIFEST_LIMIT)?;
         let ed = self.read_metadata(path, ED_SIGNATURE, ED_SIGNATURE_SIZE).map_err(|error| invalid(error.to_string()))?;
         let ml = self.read_metadata(path, ML_SIGNATURE, ML_SIGNATURE_SIZE).map_err(|error| invalid(error.to_string()))?;
         keys.verify(&manifest, &ed, &ml, verbose)?;
         let manifest = String::from_utf8(manifest).map_err(|_| invalid("release SHA256SUMS is not UTF-8"))?;
-        let version = manifest.lines().next().and_then(|line| line.strip_prefix("# xs-rs release "))
-            .filter(|version| version_components(version).is_some()).ok_or_else(|| invalid("release SHA256SUMS has no valid xs version"))?
+        let version = manifest
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("# xs-rs release "))
+            .filter(|version| version_components(version).is_some())
+            .ok_or_else(|| invalid("release SHA256SUMS has no valid xs version"))?
             .to_owned();
         Ok(SignedRelease { mirror: self, directory, manifest, version })
     }
@@ -198,7 +216,10 @@ impl SignedRelease<'_> {
 }
 
 fn expected_digest<'a>(manifest: &'a str, asset: &str) -> io::Result<&'a str> {
-    let mut matches = manifest.lines().skip(1).filter_map(|line| line.split_once(char::is_whitespace))
+    let mut matches = manifest
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(char::is_whitespace))
         .filter(|(_, name)| name.trim_start().trim_start_matches('*') == asset);
     match (matches.next(), matches.next()) {
         (Some((hash, _)), None) if hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) => Ok(hash),
@@ -209,7 +230,7 @@ fn expected_digest<'a>(manifest: &'a str, asset: &str) -> io::Result<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, PqdsaKeyPair, ML_DSA_65_SIGNING};
 
     #[test]
     fn mirror_schemes_own_the_redirect_policy() {

@@ -287,7 +287,8 @@ fn a_lost_connection_still_ends_with_done() {
         // killing that pid cuts the connection as a killed ssh does.
         let rsh = lab.path("rsh");
         let pid_file = lab.path("rsh.pid");
-        fs::write(&rsh, format!("#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n", pid_file.display(), fakessh().display())).unwrap();
+        fs::write(&rsh, format!("#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n", pid_file.display(), fakessh().display()))
+            .unwrap();
         fs::set_permissions(&rsh, fs::Permissions::from_mode(0o755)).unwrap();
         let child = lab.start(push, &["--bwlimit=2000"], Some(&rsh), None, None);
         lab.wait_for_progress(push);

@@ -477,6 +477,8 @@ struct GeneralControls {
     new_list_size: Entity<Select>,
     /// Lines an icon's name may wrap to (S18).
     icon_lines: Entity<Select>,
+    /// How far apart the icons are (MAC-A14).
+    icon_spacing: Entity<Select>,
     /// Folders mostly of pictures, music or videos open in that type's view (V21).
     match_contents: Entity<Switch>,
     /// Their columns (S17): the header menu's, then its media ones.
@@ -497,6 +499,7 @@ struct GeneralControls {
     date_format: Entity<Select>,
     clock: Entity<Select>,
     record_recent: Entity<Switch>,
+    recent_by_activity: Entity<Switch>,
     search_in: Entity<Select>,
     search_contents: Entity<Switch>,
     search_archives: Entity<Switch>,
@@ -508,6 +511,7 @@ struct GeneralControls {
     empty_drives: Entity<Switch>,
     cloud_section: Entity<Switch>,
     airdrop: Entity<Switch>,
+    menu_bar_item: Entity<Switch>,
     search_for: Entity<Switch>,
     flash_verify: Entity<Switch>,
     flash_eject: Entity<Switch>,
@@ -674,6 +678,12 @@ impl GeneralControls {
                 level_token(prefs.icon_label_lines),
                 cx,
             ),
+            icon_spacing: select(
+                "Icon spacing",
+                &[("close", "Close"), ("normal", "Normal"), ("wide", "Wide")],
+                prefs.icon_spacing.token(),
+                cx,
+            ),
             new_list_size: select(
                 "List and columns",
                 &[
@@ -786,6 +796,8 @@ impl GeneralControls {
                 Switch::controlled("Match pictures, music and videos", prefs.match_contents)
             }),
             airdrop: cx.new(|_| Switch::controlled("Show AirDrop", prefs.airdrop)),
+            menu_bar_item: cx
+                .new(|_| Switch::controlled("Show in the menu bar", prefs.menu_bar_item)),
             search_for: cx.new(|_| Switch::controlled("Show Search for", prefs.search_for)),
             flash_verify: cx
                 .new(|_| Switch::controlled("Verify after writing", prefs.flash_verify)),
@@ -855,6 +867,9 @@ impl GeneralControls {
                 field
             }),
             search_exclude_apply: Rc::default(),
+            recent_by_activity: cx.new(|_| {
+                Switch::controlled("Only from the current activity", prefs.recent_by_activity)
+            }),
             record_recent: cx
                 .new(|_| Switch::controlled("Remember what I open", prefs.record_recent)),
             usage_bars: cx
@@ -1015,6 +1030,7 @@ impl GeneralControls {
             switch(&self.match_contents, cx, |p, on| p.match_contents = on),
             switch(&self.cloud_section, cx, |p, on| p.cloud_section = on),
             switch(&self.airdrop, cx, |p, on| p.airdrop = on),
+            switch(&self.menu_bar_item, cx, |p, on| p.menu_bar_item = on),
             switch(&self.search_for, cx, |p, on| p.search_for = on),
             switch(&self.flash_verify, cx, |p, on| p.flash_verify = on),
             switch(&self.flash_eject, cx, |p, on| p.flash_eject = on),
@@ -1032,6 +1048,9 @@ impl GeneralControls {
             }),
             switch(&self.zfs_datasets, cx, |p, on| p.zfs_datasets = on),
             switch(&self.record_recent, cx, |p, on| p.record_recent = on),
+            switch(&self.recent_by_activity, cx, |p, on| {
+                p.recent_by_activity = on
+            }),
             switch(&self.search_contents, cx, |p, on| p.search_contents = on),
             switch(&self.search_archives, cx, |p, on| p.search_archives = on),
             select(&self.search_in, cx, |p, v| {
@@ -1134,6 +1153,12 @@ impl GeneralControls {
             }),
             select(&self.icon_lines, cx, |p, v| {
                 word(&mut p.icon_label_lines, v.parse().ok())
+            }),
+            select(&self.icon_spacing, cx, |p, v| {
+                word(
+                    &mut p.icon_spacing,
+                    xx_core::config::IconSpacing::from_token(v),
+                )
             }),
             select(&self.new_list_size, cx, |p, v| {
                 word(&mut p.default_list_zoom, v.parse().ok())
@@ -1304,6 +1329,7 @@ impl GeneralControls {
             (&self.new_icon_size, level_token(prefs.default_icon_zoom)),
             (&self.new_list_size, level_token(prefs.default_list_zoom)),
             (&self.icon_lines, level_token(prefs.icon_label_lines)),
+            (&self.icon_spacing, prefs.icon_spacing.token()),
             (&self.rename_select, prefs.rename_select.token()),
             (&self.drop, prefs.drop.token()),
             (&self.spring_loading, prefs.spring_loading.token()),
@@ -1335,6 +1361,7 @@ impl GeneralControls {
             (&self.match_contents, prefs.match_contents),
             (&self.cloud_section, prefs.cloud_section),
             (&self.airdrop, prefs.airdrop),
+            (&self.menu_bar_item, prefs.menu_bar_item),
             (&self.search_for, prefs.search_for),
             (&self.flash_verify, prefs.flash_verify),
             (&self.flash_eject, prefs.flash_eject),
@@ -1347,6 +1374,7 @@ impl GeneralControls {
             (&self.zfs_datasets, prefs.zfs_datasets),
             (&self.usage_bars, prefs.usage_bars),
             (&self.record_recent, prefs.record_recent),
+            (&self.recent_by_activity, prefs.recent_by_activity),
             (&self.search_contents, prefs.search_contents),
             (&self.search_archives, prefs.search_archives),
             (&self.title_full_path, prefs.title_full_path),
@@ -2035,6 +2063,11 @@ const KEYWORDS: &[(&str, &str)] = &[
         "write iso image usb stick sd card verify eject checksum sha256 disk imager burn",
     ),
     ("Tab bar", "tabs"),
+    #[cfg(target_os = "macos")]
+    (
+        "Menu bar",
+        "status item icon jobs progress free space recent folders",
+    ),
     (
         "Terminal application",
         "console shell konsole terminal command line",
@@ -2079,6 +2112,7 @@ const KEYWORDS: &[(&str, &str)] = &[
         "Icon names",
         "icon label name lines wrap long names truncate",
     ),
+    ("Icon spacing", "icon grid gap distance close wide apart"),
     (
         "New folders",
         "default view mode new folder icons list columns gallery zoom icon size folder type \
@@ -2131,6 +2165,14 @@ const KEYWORDS: &[(&str, &str)] = &[
         "diagnostics bug log warnings crash version save",
     ),
     ("Reset", "defaults restore factory backup"),
+    (
+        pick("Trash limits", ""),
+        "ktrashrc days old size percent delete automatically",
+    ),
+    (
+        pick("Default file manager", ""),
+        "open folders other apps show in folder mimeapps",
+    ),
     (pick("Dolphin", ""), "import kde dolphinrc migrate settings"),
 ];
 
@@ -2320,6 +2362,11 @@ pub struct SettingsPane {
     dolphin: Option<Result<xx_desktop::dolphin::Report, String>>,
     #[cfg(target_os = "linux")]
     importing: bool,
+    /// Dolphin's Trash limits as they were when the pane opened (S9).
+    #[cfg(target_os = "linux")]
+    trash_limits: Vec<String>,
+    #[cfg(target_os = "linux")]
+    default_app: Entity<crate::default_app::DefaultApp>,
     _subs: Vec<Subscription>,
 }
 
@@ -2836,6 +2883,10 @@ impl SettingsPane {
             dolphin: None,
             #[cfg(target_os = "linux")]
             importing: false,
+            #[cfg(target_os = "linux")]
+            trash_limits: crate::trash_limits::lines(),
+            #[cfg(target_os = "linux")]
+            default_app: cx.new(crate::default_app::DefaultApp::new),
             _subs: subs,
         }
     }
@@ -3804,6 +3855,21 @@ impl SettingsPane {
                 "Tab bar",
                 row("settings-tab-bar", g.tab_bar.clone().into_any_element()),
             ))
+            .when(cfg!(target_os = "macos"), |form| {
+                form.row(
+                    Row::new(
+                        "Menu bar",
+                        row(
+                            "settings-menu-bar-item",
+                            g.menu_bar_item.clone().into_any_element(),
+                        ),
+                    )
+                    .description(
+                        "A folder at the right of the menu bar, with the jobs, free space and \
+                         recent folders.",
+                    ),
+                )
+            })
             .row(
                 Row::new(
                     "Terminal application",
@@ -3949,6 +4015,30 @@ impl SettingsPane {
                 )
                 .description("Each dialog's \u{201c}Don't ask again\u{201d} turns its switch off. Undo works either way."),
             )
+            .when(cfg!(target_os = "linux"), |form| {
+                #[cfg(target_os = "linux")]
+                let lines = self.trash_limits.clone();
+                #[cfg(not(target_os = "linux"))]
+                let lines = Vec::<String>::new();
+                let none = lines.is_empty();
+                form.row(
+                    Row::new(
+                        pick("Trash limits", ""),
+                        div()
+                            .debug_selector(|| "settings-trash-limits".into())
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .whitespace_normal()
+                            .when(none, |d| d.child("None"))
+                            .children(lines),
+                    )
+                    .description(pick(
+                        "Set in Dolphin, under Configure \u{25b8} Trash. xxplorer follows them: it deletes items past a limit for good when it starts and after you trash something. It never makes room by deleting something trashed in the last day.",
+                        "",
+                    )),
+                )
+            })
     }
 
     fn render_previews(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4238,6 +4328,13 @@ impl SettingsPane {
                         .debug_selector(|| "settings-record-recent".into())
                         .child(self.general.record_recent.clone()),
                 )
+                .when(crate::plasma::is_session(), |rows| {
+                    rows.child(
+                        div()
+                            .debug_selector(|| "settings-recent-by-activity".into())
+                            .child(self.general.recent_by_activity.clone()),
+                    )
+                })
                 .child(
                     div().flex().child(
                         Button::new(pick("Forget them…", "Forget Them…"))
@@ -4253,7 +4350,7 @@ impl SettingsPane {
             "The folders you visit, for the command palette and Frequent folders. Recent files come from other apps, which keep their own lists.",
             "The folders you visit, and the files you open from here, which the Mac lists as recent. Other apps keep their own lists.",
         ))
-        .also("privacy history clear")
+        .also("privacy history clear plasma activities")
     }
 
     fn forget_recent(window: &mut Window, cx: &mut Context<Self>) {
@@ -4411,6 +4508,15 @@ impl SettingsPane {
                         .child(self.general.icon_lines.clone()),
                 )
                 .description("In the icon view. The selected item shows its whole name."),
+            )
+            .row(
+                Row::new(
+                    "Icon spacing",
+                    div()
+                        .debug_selector(|| "settings-icon-spacing".into())
+                        .child(self.general.icon_spacing.clone()),
+                )
+                .description("Between the icons in the icon view."),
             )
             .row(
                 Row::new(
@@ -5424,6 +5530,13 @@ impl SettingsPane {
             )
             .when(cfg!(target_os = "linux"), |form| {
                 #[cfg(target_os = "linux")]
+                let control = self.default_app.clone();
+                #[cfg(not(target_os = "linux"))]
+                let control = div();
+                form.row(Row::new(pick("Default file manager", ""), control))
+            })
+            .when(cfg!(target_os = "linux"), |form| {
+                #[cfg(target_os = "linux")]
                 let control = self.render_dolphin(p, cx);
                 #[cfg(not(target_os = "linux"))]
                 let control = div().into_any_element();
@@ -6019,7 +6132,8 @@ mod tests {
             found(&search_words(""), &["anything"]),
             "no words, every row"
         );
-        for (label, _) in KEYWORDS {
+        // Rows only Linux has are nameless on a Mac.
+        for (label, _) in KEYWORDS.iter().filter(|(label, _)| !label.is_empty()) {
             assert!(
                 KEYWORDS.iter().filter(|(l, _)| l == label).count() == 1,
                 "{label} is listed once"

@@ -128,7 +128,9 @@ impl Place {
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(file),
-                Err(fs::TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => std::thread::sleep(Duration::from_millis(100)),
+                Err(fs::TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
                 Err(fs::TryLockError::WouldBlock) => return Err(format!("another backup is using {}", self.root.display())),
                 Err(fs::TryLockError::Error(error)) => return Err(said(&path, &error)),
             }
@@ -351,7 +353,8 @@ fn versions(dest: &OsStr, path: &OsStr) -> Result<()> {
         let same = match (&previous, &now) {
             (Some(a), Some(b)) => {
                 (a.dev(), a.ino()) == (b.dev(), b.ino())
-                    || a.file_type() == b.file_type() && (a.is_dir() || (a.len(), a.mtime(), a.mtime_nsec()) == (b.len(), b.mtime(), b.mtime_nsec()))
+                    || a.file_type() == b.file_type()
+                        && (a.is_dir() || (a.len(), a.mtime(), a.mtime_nsec()) == (b.len(), b.mtime(), b.mtime_nsec()))
             }
             (None, None) => true,
             _ => false,

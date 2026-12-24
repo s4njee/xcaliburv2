@@ -608,13 +608,14 @@ pub(crate) fn visit_selected(
 /// `native::visit` describes.
 pub(crate) fn visit_past_damage(
     path: &Path,
+    file: Option<File>,
     progress: &Progress,
     include: impl FnMut(&Entry) -> bool,
     visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
     visit_impl(
         path,
-        None,
+        file,
         progress
             .is_active()
             .then_some((progress, Phase::Reading, None)),

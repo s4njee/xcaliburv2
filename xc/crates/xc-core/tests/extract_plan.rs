@@ -112,6 +112,7 @@ fn reports_conflict_kinds_and_selected_destinations() {
                     MemberSelector::Path("src/b.txt".into()),
                 ],
                 re_root: true,
+                matching: Default::default(),
             }))
             .unwrap();
         let preview = plan.preview();
