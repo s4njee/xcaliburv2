@@ -326,8 +326,8 @@ fn listen(said: impl Read, child: &Mutex<Child>, shared: &Mutex<Shared>, changed
 pub fn main(path: &Path) -> i32 {
     #[cfg(target_os = "linux")]
     return gstreamer::main(path);
-    // The Mac's own Quick Look plays there.
-    #[cfg(target_os = "macos")]
+    // The Mac's own Quick Look plays there. Windows has no player yet.
+    #[cfg(not(target_os = "linux"))]
     {
         let _ = path;
         EXIT_NO_PLAYER
