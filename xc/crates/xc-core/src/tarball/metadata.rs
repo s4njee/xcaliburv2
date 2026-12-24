@@ -696,8 +696,19 @@ pub(super) fn pax_time(time: FileTime) -> Vec<u8> {
 }
 
 pub fn archive_owner(header: &Header, pax: &Pax, numeric: bool) -> Result<(u32, u32)> {
-    let uid = u32::try_from(header.uid()?).context("archive UID is out of range")?;
-    let gid = u32::try_from(header.gid()?).context("archive GID is out of range")?;
+    let user = pax.get(b"uname").or_else(|| header.username_bytes());
+    let group = pax.get(b"gname").or_else(|| header.groupname_bytes());
+    local_owner((header.uid()?, user), (header.gid()?, group), numeric)
+}
+
+/// The user and group on this system for these numbers and names in an archive.
+pub(crate) fn local_owner(
+    (uid, user): (u64, Option<&[u8]>),
+    (gid, group): (u64, Option<&[u8]>),
+    numeric: bool,
+) -> Result<(u32, u32)> {
+    let uid = u32::try_from(uid).context("archive UID is out of range")?;
+    let gid = u32::try_from(gid).context("archive GID is out of range")?;
     let id = |name: Option<&[u8]>, fallback, kind| {
         if numeric {
             fallback
@@ -708,16 +719,8 @@ pub fn archive_owner(header: &Header, pax: &Pax, numeric: bool) -> Result<(u32, 
         }
     };
     Ok((
-        id(
-            pax.get(b"uname").or_else(|| header.username_bytes()),
-            uid,
-            NameKind::User,
-        ),
-        id(
-            pax.get(b"gname").or_else(|| header.groupname_bytes()),
-            gid,
-            NameKind::Group,
-        ),
+        id(user, uid, NameKind::User),
+        id(group, gid, NameKind::Group),
     ))
 }
 

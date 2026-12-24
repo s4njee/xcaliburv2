@@ -29,7 +29,7 @@ const MAX_EXTENTS: usize = 1_000_000;
 pub struct Pax(Vec<(Vec<u8>, Vec<u8>)>);
 
 impl Pax {
-    pub(super) fn from_fields(fields: super::metadata::Fields) -> Self {
+    pub(crate) fn from_fields(fields: super::metadata::Fields) -> Self {
         Self(fields)
     }
 

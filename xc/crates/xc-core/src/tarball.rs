@@ -1,6 +1,6 @@
 pub mod input;
 pub(crate) mod member;
-mod metadata;
+pub(crate) mod metadata;
 mod pax_options;
 pub(crate) mod reader;
 mod sample;

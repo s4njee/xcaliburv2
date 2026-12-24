@@ -12,13 +12,13 @@ pub type Comparison = (Vec<u8>, Vec<u8>);
 
 /// Preserve the archive member when a comparison needs to consume it.
 /// Everything that doesn't need a comparison uses the original reader.
-pub(super) struct Replay<'a> {
+pub(crate) struct Replay<'a> {
     original: &'a mut dyn EntryContent,
     staged: Option<File>,
 }
 
 impl<'a> Replay<'a> {
-    pub(super) fn new(original: &'a mut dyn EntryContent) -> Self {
+    pub(crate) fn new(original: &'a mut dyn EntryContent) -> Self {
         Self {
             original,
             staged: None,

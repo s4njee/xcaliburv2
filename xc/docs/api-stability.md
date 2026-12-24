@@ -20,6 +20,7 @@ supported:
 | `diagnostics` | `Warning` and `scope` |
 | `envelope::{Seal, Sealer, Unsealer, Recipient, Identity}` | Files inside age: write them, and read them from the start or at any offset |
 | `stream::frame` | Compressing in independent frames, and reading from the middle |
+| `restore` | Putting members back one at a time |
 | `stream::meta` | Everything a tar can say about a member, read from a file or an archive |
 | `stream::tar` | Writing a tar member by member, and reading single members |
 | `stream::part` | An archive in parts, and files that are larger than a part |

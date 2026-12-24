@@ -58,6 +58,7 @@ pub mod questions;
 #[doc(hidden)]
 pub mod reproducible;
 pub mod resources;
+pub mod restore;
 #[doc(hidden)]
 pub mod sandbox;
 pub mod stream;

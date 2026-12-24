@@ -80,7 +80,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-mod conflicts;
+pub(crate) mod conflicts;
 mod create;
 mod integrity;
 mod limits;
@@ -188,7 +188,7 @@ impl LeftOut {
         );
     }
 
-    fn limitations(self) -> Vec<Limitation> {
+    pub(crate) fn limitations(self) -> Vec<Limitation> {
         [
             (Attribute::Owner, self.owner),
             (Attribute::SpecialPermissions, self.special_permissions),
@@ -1949,7 +1949,7 @@ fn same_folder(there: &cap_std::fs::Metadata, entry: &entry::Entry) -> bool {
 }
 
 /// Where an entry goes, after conflicts are settled.
-enum Placement {
+pub(crate) enum Placement {
     Write,
     /// Change the entry path or its hardlink target. Count only explicit renames.
     Rewrite {
@@ -1971,7 +1971,7 @@ struct Remembered {
 
 /// Settles conflicts during one extraction: by policy, by a remembered
 /// answer, or by asking.
-struct Resolver<'a> {
+pub(crate) struct Resolver<'a> {
     policy: OnConflict,
     asker: Option<&'a Asker>,
     remembered: Vec<Remembered>,
@@ -1986,11 +1986,11 @@ struct Resolver<'a> {
     /// restored, because files that go into it change its time.
     folder_matches: bool,
     /// Whether what the last entry replaces gets a backup name.
-    back_up: bool,
+    pub(crate) back_up: bool,
 }
 
 impl<'a> Resolver<'a> {
-    fn new(
+    pub(crate) fn new(
         policy: OnConflict,
         asker: Option<&'a Asker>,
         rules: names::NameRules,
@@ -2010,7 +2010,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn record_directory(&mut self, path: &Path, strip: usize) {
+    pub(crate) fn record_directory(&mut self, path: &Path, strip: usize) {
         if (self.rules.fold_case || self.rules.normalize)
             && let Ok(Some(path)) = entry::stripped(path, strip)
         {
@@ -2020,7 +2020,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn renamed(&self, path: PathBuf) -> PathBuf {
+    pub(crate) fn renamed(&self, path: PathBuf) -> PathBuf {
         for (from, to) in self.renames.iter().rev() {
             if let Some(rest) = self.rules.remainder(&path, from) {
                 return if rest.as_os_str().is_empty() {
@@ -2034,7 +2034,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// Decide where `entry` goes in `root`.
-    fn place(
+    pub(crate) fn place(
         &mut self,
         extractor: &mut Extractor,
         strip: usize,
