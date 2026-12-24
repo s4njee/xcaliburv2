@@ -13,33 +13,13 @@ use std::path::{Path, PathBuf};
 /// with K, M or G).
 pub const DEFAULT_MAX: u64 = 16 << 20;
 
-pub fn max() -> u64 {
+/// `configured`: xq.toml's `[log] max`, which the variable goes before.
+pub fn max(configured: Option<&str>) -> u64 {
     x_config::var_string("xq", "log_max", &[])
-        .and_then(|text| parse_size(&text))
+        .and_then(|text| crate::spec::size(&text))
+        .or_else(|| crate::spec::size(configured?))
         .unwrap_or(DEFAULT_MAX)
         .max(2)
-}
-
-fn parse_size(text: &str) -> Option<u64> {
-    let text = text.trim();
-    let (digits, unit) = match text.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
-        Some((at, _)) => text.split_at(at),
-        None => (text, ""),
-    };
-    let n: u64 = digits.parse().ok()?;
-    let shift = match unit
-        .trim()
-        .to_ascii_uppercase()
-        .trim_end_matches("IB")
-        .trim_end_matches('B')
-    {
-        "" => 0,
-        "K" => 10,
-        "M" => 20,
-        "G" => 30,
-        _ => return None,
-    };
-    n.checked_mul(1 << shift)
 }
 
 pub fn older(path: &Path) -> PathBuf {
@@ -142,6 +122,28 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
+/// What is kept, as [`read`] gives it, and what is written from there on.
+pub fn read_and_follow(path: &Path) -> io::Result<(Vec<u8>, Follow)> {
+    let mut tries = 0;
+    loop {
+        let mut follow = Follow::new(path);
+        let mut out = Vec::new();
+        if dropped(path).exists() {
+            out.extend_from_slice(b"[xq: earlier output was not kept]\n");
+        }
+        if let Ok(mut older) = File::open(older(path)) {
+            older.read_to_end(&mut out)?;
+        }
+        tries += 1;
+        // Rotated in between: the older part may be the one that is open here.
+        if follow.rotated() && tries < 100 {
+            continue;
+        }
+        out.extend(follow.more()?);
+        return Ok((out, follow));
+    }
+}
+
 /// The last `n` lines of `bytes`.
 pub fn tail(bytes: &[u8], n: usize) -> &[u8] {
     let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
@@ -174,8 +176,8 @@ pub struct Follow {
 }
 
 impl Follow {
-    /// Starts at the current end of the log.
-    pub fn from_end(path: &Path) -> Follow {
+    /// Starts at the beginning of the log's current part.
+    fn new(path: &Path) -> Follow {
         let mut follow = Follow {
             path: path.to_path_buf(),
             file: None,
@@ -183,10 +185,14 @@ impl Follow {
             at: 0,
         };
         follow.reopen();
-        if let Some(file) = &follow.file {
-            follow.at = file.metadata().map(|m| m.len()).unwrap_or(0);
-        }
         follow
+    }
+
+    /// Whether the log has begun another part since the last look.
+    fn rotated(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let now = fs::metadata(&self.path).map(|m| m.ino()).unwrap_or(0);
+        now != self.ino && now != 0
     }
 
     fn reopen(&mut self) {
@@ -202,15 +208,17 @@ impl Follow {
 
     /// What was written since the last call.
     pub fn more(&mut self) -> io::Result<Vec<u8>> {
-        use std::os::unix::fs::MetadataExt;
         let mut out = Vec::new();
         if let Some(file) = &mut self.file {
             file.seek(SeekFrom::Start(self.at))?;
             self.at += file.read_to_end(&mut out)? as u64;
         }
         // Rotated: the rest of the old file was read above, through its open handle.
-        let now = fs::metadata(&self.path).map(|m| m.ino()).unwrap_or(0);
-        if now != self.ino && now != 0 {
+        if self.rotated() {
+            // It may have grown between the two.
+            if let Some(file) = &mut self.file {
+                file.read_to_end(&mut out)?;
+            }
             self.reopen();
             if let Some(file) = &mut self.file {
                 self.at = file.read_to_end(&mut out)? as u64;
@@ -263,7 +271,8 @@ mod tests {
         let path = dir.path().join("1.log");
         let mut log = LogWriter::open(&path, 20).unwrap();
         log.write(b"before\n").unwrap();
-        let mut follow = Follow::from_end(&path);
+        let (kept, mut follow) = read_and_follow(&path).unwrap();
+        assert_eq!(kept, b"before\n");
         log.write(b"one\n").unwrap();
         assert_eq!(follow.more().unwrap(), b"one\n");
         log.write(b"two and more\n").unwrap();
@@ -272,14 +281,32 @@ mod tests {
     }
 
     #[test]
-    fn tails_and_sizes() {
-        assert_eq!(tail(b"a\nb\nc\n", 2), b"b\nc\n");
-        assert_eq!(tail(b"a\nb\nc", 2), b"b\nc");
-        assert_eq!(tail(b"a\nb\n", 5), b"a\nb\n");
-        assert_eq!(tail(b"a\nb\n", 0), b"");
-        assert_eq!(parse_size("4M"), Some(4 << 20));
-        assert_eq!(parse_size("512 KiB"), Some(512 << 10));
-        assert_eq!(parse_size("100"), Some(100));
-        assert_eq!(parse_size("3X"), None);
+    fn what_is_written_while_following_starts_comes_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1.log");
+        let writer = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                // Rotates once, so that all of it is kept.
+                let mut log = LogWriter::open(&path, 120_000).unwrap();
+                for n in 0..20_000 {
+                    log.write(format!("{n}\n").as_bytes()).unwrap();
+                }
+            })
+        };
+        while !writer.is_finished() {
+            let (mut text, mut follow) = read_and_follow(&path).unwrap();
+            text.extend(follow.more().unwrap());
+            let text = String::from_utf8(text).unwrap();
+            // Whole lines only: the first and the last may be cut.
+            let lines: Vec<&str> = text.split('\n').collect();
+            let numbers: Vec<u32> = lines[..lines.len() - 1]
+                .iter()
+                .skip(2)
+                .map(|line| line.parse().unwrap())
+                .collect();
+            assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1), "{numbers:?}");
+        }
+        writer.join().unwrap();
     }
 }

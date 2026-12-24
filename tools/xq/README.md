@@ -205,6 +205,68 @@ A failed or timed-out attempt with retries left goes back in the queue, after it
 its hooks or notifications: those wait for the job's last end. Each attempt's end is kept, and
 `xq show` lists them.
 
+### Share the machine
+
+```sh
+xq --cores 4 x265 …                # four whole cores that no other --cores job has
+xq --cpus 0-7,16 ./bench.sh        # exactly these logical CPUs
+xq --nice 10 --ionice idle ./index.sh
+xq --mem 8G --cpu 400% ./build.sh  # ended when it uses more memory; at most four CPUs' worth
+xq --needs cores=4,mem=8G ./sim    # waits until that much is free, and keeps it while it runs
+xq --gpus 1 ./train.sh             # one GPU of its own (CUDA_VISIBLE_DEVICES)
+```
+
+| Option | Linux with cgroups | Elsewhere |
+|---|---|---|
+| `--cpus`, `--cores` | pinned; cores that share an L3 cache are kept together | counted, not pinned (macOS) |
+| `--nice` | yes | yes |
+| `--ionice` | yes | macOS: `idle` only |
+| `--sched batch`, `idle` | yes | noted in the log as not possible on macOS |
+| `--mem` | the kernel ends the job at the limit | xq looks four times a second, so a fast job can go over for a moment |
+| `--cpu`, `--io-weight`, `--pids-max` | yes | the job runs, and its log says the option had no effect |
+
+A job over its `--mem` is `failed (out of memory)`. A job that needs more than any machine it may
+use has is refused when it is added (exit 3). On an SSH host, the limits go through `systemd-run`,
+`taskset`, `chrt`, `ionice` and `nice` there; what a host has for jobs is `cores`, `mem` and
+`gpus` in its `[host.xq]` table in hosts.toml.
+
+xq finds this machine's cores and memory by itself. GPUs, and cores to leave alone, are in
+xq.toml, with what each group's jobs get unless they say otherwise:
+
+```toml
+[machine]
+gpus = 2
+reserve = 2          # cores that --cores and --needs never take
+
+[groups.encode]
+slots = 2
+priority = -5
+timeout = "6h"
+nice = 10
+cores_per_job = 4    # or: cpus, ionice, sched, mem, cpu, io_weight, pids_max
+
+[log]
+max = "64M"          # output kept for each job
+```
+
+`xq config check` says what is wrong with the file. The daemon reads it again after an edit;
+`xq reload` makes it do so at once, and reads hosts.toml again too.
+
+### What jobs cost
+
+`xq show` gives each attempt's CPU time, peak memory, and bytes read from and written to disks.
+`xq stats` sums them:
+
+```
+$ xq stats --by group --since 7d
+RUNS  WALL     CPU       PEAK MEM  READ     WRITTEN  GROUP
+12    9:41:03  61:20:11  3.1 GiB   210 GiB  44 GiB   encode
+208   1:12:40  0:31:09   1.2 GiB   9.0 GiB  2.1 GiB  default
+```
+
+`--by command` and `--by day` sum them that way, and `--json` is for scripts. macOS does not give
+the bytes read and written, and a removed job's cost goes with it.
+
 ### Hooks and notifications
 
 ```sh
@@ -279,16 +341,21 @@ overrides. A host runs as many jobs at once as its `slots` in hosts.toml (defaul
 A job waits if every eligible host is full. `kill`, `pause`, `resume` and timeouts
 reach the process group on the worker.
 
-### Start it with the session (systemd)
+### Start it with the session (systemd, launchd)
 
 You never need to start the daemon: the first `xq` command starts it if nothing answers. To have
-systemd own it instead (socket activation: it starts on first use and after every reboot):
+systemd, or launchd on macOS, own it instead (socket activation: it starts on first use and after
+every reboot):
 
 ```sh
-xq service install       # writes ~/.config/systemd/user/xq.{socket,service}, enables the socket
-xq service install -n    # only print the units
+xq service install       # Linux: ~/.config/systemd/user/xq.{socket,service}, socket enabled
+                         # macOS: ~/Library/LaunchAgents/org.xcalibur.xq.plist, loaded
+xq service install -n    # only print them
 xq service uninstall
 ```
+
+A launchd agent starts with few variables of its own. `install` writes `PATH`, `XCAL_HOSTS`,
+`XCAL_SSH`, `XCAL_XQ_*` and the `XDG_*` folders into it as they are set at that moment.
 
 `xq shutdown` stops the daemon. It refuses while jobs are running unless you add `--force`.
 
@@ -339,7 +406,7 @@ references (`talk`, `last`, `3-7`, `@encode`) go to the daemon as written; the d
 them. `xq log -f` reads the log file directly and asks the daemon only whether the job has ended.
 
 **The daemon** (`src/daemon.rs`) is the only writer of the queue. It listens on its own socket,
-or on the one systemd passes (`LISTEN_FDS`). It reads each client's uid (`SO_PEERCRED`, or
+or on the one systemd (`LISTEN_FDS`) or launchd (`launch_activate_socket`) passes. It reads each client's uid (`SO_PEERCRED`, or
 `getpeereid` on macOS) and refuses other users, even if the socket's folder were open to them.
 Every change goes through one lock: the ledger and the table of running processes change
 together.
@@ -372,12 +439,23 @@ queued job waits.
 **A job's process.** The daemon forks the command with the saved folder and environment (plus
 `[env] exclude` variables from its own), with stdin from `/dev/null` and stdout and stderr on one
 pipe. It runs in a new session, so `kill`, `pause` and timeouts signal the whole process group: a
-shell script's children stop too. On Linux it also gets `PR_SET_PDEATHSIG`, so it is told to stop
-if the daemon dies, and is never left running unseen. A log thread copies the pipe into the log.
+shell script's children stop too. It is told to stop if the daemon dies, and is never left running
+unseen: on Linux through `PR_SET_PDEATHSIG`; on macOS, which has nothing like it, through a second
+small `xq daemon` process (`src/process.rs`) that knows the running jobs and reads a pipe from the
+daemon. When the pipe closes, it sends SIGTERM, and SIGKILL 10 seconds later. A log thread copies the pipe into the log.
 A waiter thread records the exit: `succeeded` for 0, `killed` if `xq kill` asked, `timed_out`
 after a timeout, otherwise `failed` with the code or signal. Then a retry, if one is left and the
 rules allow; otherwise the job has ended, and its `finished` event, hooks and notifications
 (`src/notify.rs`) go out on a thread of their own.
+
+**Limits and accounting** (`src/cgroup.rs`, `src/machine.rs`, `src/process.rs`). On Linux each job
+gets a cgroup (version 2) of its own: below `xq.service` when systemd runs the daemon
+(`Delegate=yes`), otherwise below a scope that the daemon asks the user's systemd for when it starts.
+Stopping a job then signals every process in it, so one that left the job's process group cannot
+stay behind. Where there is no user systemd, and on macOS, a job is its process group, and the
+numbers come from `wait4`. Before the command runs, the child sets its CPUs, scheduling policy,
+I/O priority and niceness. The scheduler adds up what running jobs reserved, and gives a job's
+cores and GPUs to one job at a time.
 
 **States**
 
@@ -402,8 +480,8 @@ by inode, so it reads on across a rotation without losing or repeating bytes. Li
 itself adds, such as `[xq: blocked: job 2 did not succeed]`, go into the same log.
 
 **Recovery** (XQ-6). On start the daemon looks for jobs the ledger says are running or paused. If
-the old process is still alive, it is killed: the pid is checked against its start time in
-`/proc`, so a new process that reused the pid is never touched. The job then becomes
+the old process is still alive, it is killed: the pid is checked against its start time (from
+`/proc`, or `proc_pidinfo` on macOS), so a new process that reused the pid is never touched. The job then becomes
 `interrupted` (with its hooks and notifications), or `queued` again with `--retry-interrupted`.
 `xq shutdown --force` and `systemctl --user stop xq` lead to the same result.
 
@@ -439,7 +517,7 @@ again.
 Exit codes follow the suite (x-term): 0 ok; 1 some of the named jobs could not be changed, or
 some jobs waited for did not succeed; 2 usage; 3 refused (`shutdown` with jobs running, a name in
 use, moving a job that is not queued); 66 no such job; 69 the daemon could not be reached or
-started; 76 a garbled reply; 78 a broken xq.toml. Waiting for one job exits as it did (see
+started; 76 a garbled reply; 78 a broken xq.toml, or a socket path too long to work. Waiting for one job exits as it did (see
 [Wait for it](#wait-for-it)).
 
 `xq` is also in the multicall binary (docs/portable.md): `xcalibur xq ...` or a link named `xq`.
@@ -474,5 +552,3 @@ command line (`scripts/gen-docs.sh`).
   protocol in place of a plain ssh command.
 - **Remote recovery.** After a daemon crash, a remote job's process on its host is not found
   again. A graceful shutdown stops it.
-- **macOS.** It builds, but recovery's pid check and `PR_SET_PDEATHSIG` are Linux only, and the
-  tests read `/proc`. On macOS a job is not told to stop when the daemon dies.

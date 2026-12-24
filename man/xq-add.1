@@ -8,7 +8,7 @@ xq\-add \- Queue a command
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq add\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-\-queue\-host\fR] [\fB\-n\fR|\fB\-\-name\fR] [\fB\-l\fR|\fB\-\-label\fR] [\fB\-p\fR|\fB\-\-priority\fR] [\fB\-\-after\fR] [\fB\-\-after\-any\fR] [\fB\-\-at\fR] [\fB\-\-now\fR] [\fB\-\-on\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-timeout\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-\-retry\fR] [\fB\-\-retry\-delay\fR] [\fB\-\-backoff\fR] [\fB\-\-retry\-on\fR] [\fB\-\-retry\-interrupted\fR] [\fB\-\-on\-success\fR] [\fB\-\-on\-failure\fR] [\fB\-\-on\-finish\fR] [\fB\-\-notify\fR] [\fB\-w\fR|\fB\-\-wait\fR] [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-e\fR|\fB\-\-env\fR] [\fB\-s\fR|\fB\-\-shell\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fICOMMAND\fR> 
+\fBxq add\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-\-queue\-host\fR] [\fB\-n\fR|\fB\-\-name\fR] [\fB\-l\fR|\fB\-\-label\fR] [\fB\-p\fR|\fB\-\-priority\fR] [\fB\-\-after\fR] [\fB\-\-after\-any\fR] [\fB\-\-at\fR] [\fB\-\-now\fR] [\fB\-\-on\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-timeout\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-\-retry\fR] [\fB\-\-retry\-delay\fR] [\fB\-\-backoff\fR] [\fB\-\-retry\-on\fR] [\fB\-\-retry\-interrupted\fR] [\fB\-\-on\-success\fR] [\fB\-\-on\-failure\fR] [\fB\-\-on\-finish\fR] [\fB\-\-notify\fR] [\fB\-w\fR|\fB\-\-wait\fR] [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-e\fR|\fB\-\-env\fR] [\fB\-s\fR|\fB\-\-shell\fR] [\fB\-\-cpus\fR] [\fB\-\-cores\fR] [\fB\-\-nice\fR] [\fB\-\-ionice\fR] [\fB\-\-sched\fR] [\fB\-\-mem\fR] [\fB\-\-cpu\fR] [\fB\-\-io\-weight\fR] [\fB\-\-pids\-max\fR] [\fB\-\-needs\fR] [\fB\-\-gpus\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fICOMMAND\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -100,6 +100,40 @@ Run the command as one line of /bin/sh (pipes, redirections)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
+.SH RESOURCES
+.TP
+\fB\-\-cpus\fR \fI<LIST>\fR
+Keep it to these logical CPUs: 0\-7,16
+.TP
+\fB\-\-cores\fR \fI<N>\fR
+Give it N whole physical cores that no other job with \-\-cores has
+.TP
+\fB\-\-nice\fR \fI<N>\fR
+Give way to other programs: 1 to 19 (below 0 needs the right to it)
+.TP
+\fB\-\-ionice\fR \fI<CLASS>\fR
+Disk priority: idle, best\-effort or best\-effort:0 to :7
+.TP
+\fB\-\-sched\fR \fI<POLICY>\fR
+CPU scheduling: batch or idle
+.TP
+\fB\-\-mem\fR \fI<SIZE>\fR
+End it when it uses more memory than this: 8G
+.TP
+\fB\-\-cpu\fR \fI<PERCENT>\fR
+Most CPU time, in percent of one CPU: 400% is four CPUs\*(Aq worth
+.TP
+\fB\-\-io\-weight\fR \fI<N>\fR
+Its share of the disks against others\*(Aq: 1 to 10000 (default 100)
+.TP
+\fB\-\-pids\-max\fR \fI<N>\fR
+Most processes at once
+.TP
+\fB\-\-needs\fR \fI<LIST>\fR
+Start only when this much is free, and keep it while it runs: cores=4,mem=8G,gpu=1
+.TP
+\fB\-\-gpus\fR \fI<N>\fR
+Give it N GPUs of its own (CUDA_VISIBLE_DEVICES, ROCR_VISIBLE_DEVICES)
 .TP
 <\fICOMMAND\fR>
 The command and its arguments
