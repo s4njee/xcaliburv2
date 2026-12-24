@@ -594,7 +594,7 @@ Aim: finding works with and without the Windows index.
 | WIN-Q04 | Places file, Known Folder defaults, optional Quick Access import (spike). | polish-b12 equivalent. | P1 | M | partial: the places file is in xxplorer's own folder, and the default places follow folders that were moved. Importing Quick Access is left | [Windows E10](../docs/legacy/xxplorer/backlog-windows.md#e10-search-tags-places-recents) · Needs WIN-C02 |
 | WIN-Q05 | Recent from the Windows Recent `.lnk` folder, with no network resolution. Honour privacy settings. | m7-recent equivalent. Recent turned off in Windows means empty. | P2 | M | done: files and folders from Windows' Recent folder, empty when it is turned off there. Files on other computers are listed without asking those, and folders there are left out | [Windows E10](../docs/legacy/xxplorer/backlog-windows.md#e10-search-tags-places-recents) · Needs WIN-P01 |
 | WIN-Q06 | Saved searches, frecency, palette, pinned files, My Computer (drives and mapped shares), Gallery (Pictures and Camera Roll). | my-computer and gallery equivalents. | P1 | M | open | [Windows E10](../docs/legacy/xxplorer/backlog-windows.md#e10-search-tags-places-recents) · Needs WIN-C02, WIN-H01 |
-| WIN-Q07 | Folders tree roots: This PC, drives, Home. | folders-tree equivalent. | P1 | S | open | [Windows E10](../docs/legacy/xxplorer/backlog-windows.md#e10-search-tags-places-recents) · Needs WIN-H01 |
+| WIN-Q07 | Folders tree roots: This PC, drives, Home. | folders-tree equivalent. | P1 | S | done: Home, then every drive and mapped share, as they come and go | [Windows E10](../docs/legacy/xxplorer/backlog-windows.md#e10-search-tags-places-recents) · Needs WIN-H01 |
 
 ### Windows: devices
 

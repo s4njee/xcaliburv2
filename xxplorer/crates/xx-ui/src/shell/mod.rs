@@ -7251,6 +7251,7 @@ mod tests {
             );
             cx.set_global(Views(xx_core::ViewStore::default()));
             crate::sidebar_mode::set(xx_core::folder_tree::SidebarMode::Folders, cx);
+            cx.set_global(crate::volumes::first());
         });
         let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(home.join("Docs"), cx));
         visual.update(|_, cx| shell.update(cx, |s, _| s.set_folder_home(home.clone())));
@@ -7334,6 +7335,7 @@ mod tests {
             cx.set_global(Views(xx_core::ViewStore::default()));
             cx.bind_keys(key_bindings());
             crate::sidebar_mode::set(xx_core::folder_tree::SidebarMode::Folders, cx);
+            cx.set_global(crate::volumes::first());
         });
         let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(home.join("Docs"), cx));
         visual.update(|_, cx| shell.update(cx, |s, _| s.set_folder_home(home.clone())));

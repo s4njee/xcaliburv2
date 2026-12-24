@@ -89,19 +89,13 @@ pub fn time_machine() -> (Vec<xx_sys::timemachine::Backup>, String) {
     TIME_MACHINE.lock().map(|t| t.clone()).unwrap_or_default()
 }
 
-pub fn init(cx: &mut App) {
-    // Read before the first volume list arrives, which draws the sidebar again.
-    #[cfg(target_os = "macos")]
-    std::thread::spawn(|| {
-        if let Some(name) = xx_sys::drives::computer_name() {
-            let _ = COMPUTER_NAME.set(name);
-        }
-    });
+/// The system's own disk, for before the disks have been looked at.
+pub(crate) fn first() -> Volumes {
     #[cfg(unix)]
     let root = String::from("/");
     #[cfg(windows)]
     let root = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()) + r"\";
-    cx.set_global(Volumes {
+    Volumes {
         list: vec![Volume {
             id: root.clone(),
             label: "Root".into(),
@@ -123,7 +117,18 @@ pub fn init(cx: &mut App) {
             pool: None,
         }],
         more: Vec::new(),
+    }
+}
+
+pub fn init(cx: &mut App) {
+    // Read before the first volume list arrives, which draws the sidebar again.
+    #[cfg(target_os = "macos")]
+    std::thread::spawn(|| {
+        if let Some(name) = xx_sys::drives::computer_name() {
+            let _ = COMPUTER_NAME.set(name);
+        }
     });
+    cx.set_global(first());
     let (tx, rx) = async_channel::unbounded::<((Vec<Volume>, Vec<Volume>), Vec<CloudPlace>)>();
     let spawned = std::thread::Builder::new()
         .name("xxplorer-volumes".into())
