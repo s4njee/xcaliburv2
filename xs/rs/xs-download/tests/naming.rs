@@ -1,7 +1,6 @@
 //! Where a file goes when the server names it in `Content-Disposition`, against a loopback server.
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use xs_download::{Client, Download, Error, Request, Settings};
 
@@ -50,7 +49,7 @@ fn download(url: &str, dir: &Path, rename: bool) -> (Download, Result<u64, Error
 
 /// The names in `dir`, stage folders included.
 fn names(dir: &Path) -> Vec<Vec<u8>> {
-    let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().as_bytes().to_vec()).collect();
+    let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().as_encoded_bytes().to_vec()).collect();
     names.sort();
     names
 }

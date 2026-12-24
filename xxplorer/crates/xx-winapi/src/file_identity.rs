@@ -155,6 +155,11 @@ impl From<io::Error> for RecheckError {
 #[derive(Debug)]
 pub struct MetadataHandle(pub(crate) File);
 
+/// Where an open file is now.
+pub fn path_of(file: &std::fs::File) -> io::Result<PathBuf> {
+    MetadataHandle(file.try_clone()?).final_path(VOLUME_NAME_DOS | FILE_NAME_NORMALIZED)
+}
+
 impl MetadataHandle {
     pub(crate) fn allocation(&self) -> io::Result<i64> {
         // SAFETY: StandardInfo is the output layout for FileStandardInfo.

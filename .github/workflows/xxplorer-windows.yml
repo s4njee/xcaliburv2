@@ -9,11 +9,13 @@ on:
     branches: [main, claude/xxplorer-windows-4]
     paths:
       - 'xxplorer/crates/**'
+      - 'xs/rs/xs-download/**'
       - 'rust-toolchain.toml'
       - '.github/workflows/xxplorer-windows.yml'
   pull_request:
     paths:
       - 'xxplorer/crates/**'
+      - 'xs/rs/xs-download/**'
       - 'rust-toolchain.toml'
       - '.github/workflows/xxplorer-windows.yml'
   workflow_dispatch:
@@ -33,7 +35,7 @@ env:
   PACKAGES: >-
     -p xx-winapi -p xx-core -p xx-watch -p xx-image -p xx-ops -p xx-gallery -p xx-sys -p xx-du
     -p xx-preview -p xx-search -p xx-meta -p xx-thumb -p xx-desktop
-    -p xx-term -p xx-convert -p xxplorer-windows
+    -p xx-term -p xx-convert -p xs-download -p xxplorer-windows
 
 jobs:
   test:

@@ -1984,6 +1984,8 @@ mod tests {
         );
     }
 
+    // Its paths are not Windows'.
+    #[cfg(unix)]
     #[test]
     fn zfs_is_one_pkexec_with_the_name_and_device_as_arguments() {
         let s = machine();

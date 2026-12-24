@@ -351,6 +351,8 @@ pub fn serve(
 mod tests {
     use super::*;
 
+    // Its paths are not Windows'.
+    #[cfg(unix)]
     #[test]
     fn uris_and_paths() {
         let p = to_paths(&[

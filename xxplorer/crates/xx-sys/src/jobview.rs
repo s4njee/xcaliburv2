@@ -419,7 +419,8 @@ impl Router {
     }
 }
 
-#[cfg(test)]
+// Their paths are not Windows'.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

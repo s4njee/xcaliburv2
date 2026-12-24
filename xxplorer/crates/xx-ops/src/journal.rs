@@ -18,7 +18,8 @@ use crate::Transfer;
 use crate::Trash;
 use crate::control::Reservation;
 use crate::coordinate::{self, Access};
-use crate::locked::{self, Locked};
+use crate::locked;
+use crate::report::Locked;
 use crate::report::{
     Conflict, EntryDetails, JobError, JobOutcome, JobProgress, MergeRequest, NoSpace,
     OverwritePermit, PendingJob,
@@ -28,6 +29,7 @@ use crate::tree::{
     component,
 };
 use crate::undo::{EntryRef, LastOperation, OperationKind, StampAliases};
+use xx_core::names::split_extension;
 use xx_core::names::{self, Rules};
 
 const VERSION: u8 = 1;
@@ -2127,36 +2129,6 @@ fn apply(
         Record::Plan { .. } => bail!("Unexpected plan after first journal record"),
     }
     Ok(())
-}
-
-/// "a.tar.gz" → ("a", "tar.gz"): known double extensions stay together, so a kept copy is
-/// "a (2).tar.gz" rather than "a.tar (2).gz". Dotfiles keep their name as the stem.
-pub(crate) fn split_extension(name: &OsStr) -> (&OsStr, Option<&OsStr>) {
-    let bytes = name.as_bytes();
-    let lower = bytes.to_ascii_lowercase();
-    for compound in [
-        &b".tar.gz"[..],
-        b".tar.xz",
-        b".tar.zst",
-        b".tar.bz2",
-        b".tar.lz",
-        b".tar.lzma",
-    ] {
-        if lower.len() > compound.len() && lower.ends_with(compound) {
-            let cut = bytes.len() - compound.len();
-            return (
-                OsStr::from_bytes(&bytes[..cut]),
-                Some(OsStr::from_bytes(&bytes[cut + 1..])),
-            );
-        }
-    }
-    match bytes.iter().rposition(|&b| b == b'.') {
-        Some(0) | None => (name, None),
-        Some(i) => (
-            OsStr::from_bytes(&bytes[..i]),
-            Some(OsStr::from_bytes(&bytes[i + 1..])),
-        ),
-    }
 }
 
 fn default_states(plan: &Plan) -> Vec<ItemState> {

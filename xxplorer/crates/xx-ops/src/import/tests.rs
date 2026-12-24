@@ -260,6 +260,8 @@ fn a_cancelled_import_notes_nothing_and_leaves_no_partial_file() {
     assert!(card.card.join("DCIM/100CANON/IMG_0001.JPG").exists());
 }
 
+// Windows has no mode that keeps an owner from reading.
+#[cfg(unix)]
 #[test]
 fn a_file_that_cant_be_read_is_reported_and_tried_again_next_time() {
     use std::os::unix::fs::PermissionsExt;

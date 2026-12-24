@@ -443,6 +443,8 @@ mod tests {
         }
     }
 
+    // Its paths are not Windows'.
+    #[cfg(unix)]
     #[test]
     fn new_images_are_written_aside_then_named() {
         let request = Create {

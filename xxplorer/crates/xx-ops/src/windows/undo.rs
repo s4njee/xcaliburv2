@@ -16,8 +16,9 @@ use xx_winapi::directory::trash::Recycled;
 use xx_winapi::errors::FileFailure;
 
 use super::rename::{Proof, decode, encode};
+use super::shell::refusal;
 use super::transfer::{Job, look};
-use super::trash::{PreparedTrash, Trash, TrashEntry};
+use super::trash::{PreparedTrash, Receipt, Trash};
 use super::{Dir, PinnedDir};
 use crate::report::{LastOperation, OperationKind};
 
@@ -83,7 +84,7 @@ impl Inverse {
         })
     }
 
-    fn trashed(entry: &TrashEntry) -> io::Result<Self> {
+    fn trashed(entry: &Receipt) -> io::Result<Self> {
         let original = &entry.original;
         Ok(Self::Trashed {
             parent: original.parent.clone(),
@@ -119,7 +120,7 @@ impl Inverse {
                     name.display()
                 );
                 // Whatever was put in it since goes along, and can be taken out again.
-                trash.put(parent.prepare_trash(&name)?)?;
+                trash.recycle(parent.prepare_trash(&name)?)?;
             }
             Self::Trashed {
                 parent,
@@ -130,7 +131,7 @@ impl Inverse {
                 recycled,
                 waiting,
             } => {
-                let mut entry = TrashEntry {
+                let mut entry = Receipt {
                     original: PreparedTrash {
                         parent: parent.clone(),
                         display_folder: decode(folder)?.into(),
@@ -142,7 +143,7 @@ impl Inverse {
                     restored_stage: waiting.clone(),
                     restored: false,
                 };
-                let result = trash.restore(&mut entry);
+                let result = trash.undo_recycle(&mut entry);
                 *waiting = entry.restored_stage;
                 result.with_context(|| format!("Restoring {}", entry.original.name.display()))?;
             }
@@ -330,13 +331,27 @@ impl UndoHistory {
 
     /// Move items to the Recycle Bin as one step. Nothing is ever deleted instead.
     pub fn trash(&self, trash: &Trash, paths: &[PathBuf]) -> (usize, Vec<anyhow::Error>) {
+        self.trash_until(trash, paths, &mut |_| true)
+    }
+
+    /// [`trash`](Self::trash), asking `go_on` before each item, with how many are done with.
+    pub(crate) fn trash_until(
+        &self,
+        trash: &Trash,
+        paths: &[PathBuf],
+        go_on: &mut dyn FnMut(usize) -> bool,
+    ) -> (usize, Vec<anyhow::Error>) {
         let mut inverses = Vec::new();
         let mut errors = Vec::new();
-        for path in paths {
+        for (done, path) in paths.iter().enumerate() {
+            if !go_on(done) {
+                break;
+            }
             let result = (|| {
                 let parent = path.parent().context("A whole drive can't be recycled")?;
                 let name = path.file_name().context("Missing source filename")?;
-                let entry = trash.put(Dir::open_absolute(parent)?.prepare_trash(name)?)?;
+                let item = Dir::open_absolute(parent)?.prepare_trash(name)?;
+                let entry = (trash.recycle(item)).map_err(|failure| refusal(failure, path))?;
                 Inverse::trashed(&entry)
                     .context("Moved to the Recycle Bin, but recording Undo failed")
             })();

@@ -23,17 +23,22 @@ impl BinItem {
                     && self.original_folder.as_deref().is_some_and(local_drive))
     }
 
+    /// Where Windows keeps it, if it says.
+    pub fn stored(&self) -> Option<&std::path::Path> {
+        self.recycled.as_ref().map(Recycled::path)
+    }
+
     pub fn can_empty(&self) -> bool {
         self.recycled.is_some()
     }
 
-    pub fn matches_undo(&self, entry: &TrashEntry) -> bool {
+    pub fn matches_undo(&self, entry: &Receipt) -> bool {
         self.recycled.as_ref() == Some(&entry.recycled)
     }
 
     /// Prepare before mutating anything. The recorded app origin, when available,
     /// takes priority over the physical handoff directory seen by the Shell.
-    pub fn prepare_restore(&self) -> io::Result<TrashEntry> {
+    pub fn prepare_restore(&self) -> io::Result<Receipt> {
         if !self.can_restore() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -56,7 +61,7 @@ impl BinItem {
                 }
             }
         };
-        Ok(TrashEntry {
+        Ok(Receipt {
             original,
             recycled,
             restored_stage: None,
@@ -132,13 +137,13 @@ impl EmptyOutcome {
         self.removed.len()
     }
 
-    pub fn removed_undo(&self, entry: &TrashEntry) -> bool {
+    pub fn removed_undo(&self, entry: &Receipt) -> bool {
         self.removed.contains(&entry.recycled)
     }
 }
 
 impl Trash {
-    pub fn list_bin(&self, session_undo: &[TrashEntry]) -> io::Result<Vec<BinItem>> {
+    pub fn list_bin(&self, session_undo: &[Receipt]) -> io::Result<Vec<BinItem>> {
         Ok(read_bin()?
             .into_iter()
             .map(|row| {

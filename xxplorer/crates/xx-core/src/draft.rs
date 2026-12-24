@@ -712,7 +712,7 @@ fn retarget(entry: &mut Entry, drafted: PathBuf) {
 
 /// Which item is at `path`, not following a link: its disk and its number there.
 #[cfg(unix)]
-fn identity(path: &Path) -> io::Result<(u64, u64)> {
+pub fn identity(path: &Path) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     std::fs::symlink_metadata(path).map(|meta| (meta.dev(), meta.ino()))
 }
@@ -720,7 +720,7 @@ fn identity(path: &Path) -> io::Result<(u64, u64)> {
 /// Which item is at `path`, not following a link: its disk and its number there. ReFS has
 /// numbers twice as long: their halves are put together.
 #[cfg(windows)]
-fn identity(path: &Path) -> io::Result<(u64, u64)> {
+pub fn identity(path: &Path) -> io::Result<(u64, u64)> {
     use xx_winapi::file_identity::FileId;
     let stamp = crate::windows_identity::open_entry(path)?.stamp()?;
     Ok(match stamp.file_id {

@@ -30,7 +30,7 @@ fn a_normal_local_file_is_recycled_and_not_offered_for_permanent_delete() -> io:
     let DeleteRoute::Recycled(mut entry) = dir.route_delete(name)? else {
         panic!("A small ordinary local file should recycle instead of offering permanent deletion");
     };
-    xx_ops::Trash.restore(&mut entry)?;
+    xx_ops::Trash.undo_recycle(&mut entry)?;
     assert_eq!(fs::read(&path)?, b"small disposable item");
     Ok(())
 }

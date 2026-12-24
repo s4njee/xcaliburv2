@@ -140,18 +140,21 @@ impl Shell {
         }
     }
 
-    /// The line that takes the shell to `folder`.
+    /// The line that takes the shell to `folder`. Esc first: what was typed before a Ctrl+C can
+    /// still reach the prompt after it.
     pub(crate) fn change_folder(&self, folder: &Path) -> Option<String> {
         use std::path::{Component, Prefix};
+        // The key itself, down and up. A plain ESC and the letter after it would be Alt and it.
+        const ESCAPE: &str = "\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_";
         let quoted = self.quoted(folder)?;
         if !self.is(&["cmd"]) {
-            return Some(format!(" Set-Location -LiteralPath {quoted}\r"));
+            return Some(format!("{ESCAPE} Set-Location -LiteralPath {quoted}\r"));
         }
         // It can't be in a folder that has no drive letter.
         let Some(Component::Prefix(prefix)) = folder.components().next() else {
             return None;
         };
-        matches!(prefix.kind(), Prefix::Disk(_)).then(|| format!("cd /d {quoted}\r"))
+        matches!(prefix.kind(), Prefix::Disk(_)).then(|| format!("{ESCAPE}cd /d {quoted}\r"))
     }
 
     /// `path` as one word of a command.

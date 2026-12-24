@@ -2,22 +2,25 @@
 use super::{Browser, Location};
 use gpui::{AppContext, Context, Window};
 use std::{ffi::OsString, path::PathBuf};
-use xx_ops::{Trash, TrashEntry, windows::trash::delete_route::DeleteRoute};
+use xx_ops::{
+    Trash,
+    windows::trash::{Receipt, delete_route::DeleteRoute},
+};
 
 pub(super) struct UndoBatch {
     folder: PathBuf,
-    entries: Vec<TrashEntry>,
+    entries: Vec<Receipt>,
 }
 
 impl Browser {
-    pub(super) fn bin_origins(&self) -> Vec<TrashEntry> {
+    pub(super) fn bin_origins(&self) -> Vec<Receipt> {
         self.recycle_undo
             .iter()
             .flat_map(|batch| batch.entries.iter().cloned())
             .collect()
     }
 
-    pub(super) fn forget_bin_undo(&mut self, mut removed: impl FnMut(&TrashEntry) -> bool) {
+    pub(super) fn forget_bin_undo(&mut self, mut removed: impl FnMut(&Receipt) -> bool) {
         for batch in &mut self.recycle_undo {
             batch.entries.retain(|entry| !removed(entry));
         }
@@ -133,7 +136,7 @@ impl Browser {
             let mut detail = None;
             let mut failure = None;
             while let Some(entry) = batch.entries.last_mut() {
-                match Trash.restore(entry) {
+                match Trash.undo_recycle(entry) {
                     Ok(restored) => {
                         count += 1;
                         last_name = Some(entry.name().to_owned());

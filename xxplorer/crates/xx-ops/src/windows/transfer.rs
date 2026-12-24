@@ -303,7 +303,7 @@ impl Job {
         Self::create_named(job_dir, items, target, operation, false, report)
     }
 
-    fn create_named(
+    pub(super) fn create_named(
         job_dir: &Path,
         sources: Vec<(PathBuf, Option<OsString>)>,
         target: &Path,
@@ -1453,7 +1453,7 @@ impl Job {
                 there.display()
             );
             if self.plan.operation == Transfer::Copy {
-                trash.put(target.prepare_trash(&to)?)?;
+                trash.recycle(target.prepare_trash(&to)?)?;
             } else if self.copies(&item) {
                 let jobs = self.path.parent().context("Not a job")?;
                 let mut back = Self::create_named(

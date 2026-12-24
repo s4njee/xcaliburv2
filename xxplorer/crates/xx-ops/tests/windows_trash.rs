@@ -38,14 +38,14 @@ fn recycle_and_undo_recovers_the_original_name_identity_data_and_creation_time()
     fs::write(path.join("Example.Txt:xx-test"), b"alternate stream")?;
     let before = dir.inspect_rename(name)?.stamp;
     let mut undo = Trash
-        .put(dir.prepare_trash(name)?)
+        .recycle(dir.prepare_trash(name)?)
         .map_err(io::Error::other)?;
     assert!(
         fs::read_dir(path)?.next().is_none(),
         "recycle leaves no staging directory"
     );
     assert_eq!(undo.name(), name);
-    let restored = Trash.restore(&mut undo)?;
+    let restored = Trash.undo_recycle(&mut undo)?;
     assert!(
         restored.metadata_error.is_none() && restored.cleanup_error.is_none(),
         "{restored:?}"
@@ -64,7 +64,7 @@ fn recycle_and_undo_recovers_the_original_name_identity_data_and_creation_time()
     );
     assert_eq!(fs::read_dir(path)?.count(), 1);
     assert_eq!(
-        Trash.restore(&mut undo).unwrap_err().kind(),
+        Trash.undo_recycle(&mut undo).unwrap_err().kind(),
         io::ErrorKind::NotFound
     );
     Ok(())
@@ -77,17 +77,17 @@ fn a_collision_does_not_overwrite_and_can_be_resolved_before_retry() -> io::Resu
     let dir = Dir::open_absolute(path)?;
     item(path, "original.txt")?;
     let mut undo = Trash
-        .put(dir.prepare_trash("original.txt".as_ref())?)
+        .recycle(dir.prepare_trash("original.txt".as_ref())?)
         .map_err(io::Error::other)?;
     fs::write(path.join("ORIGINAL.txt"), b"foreign bytes")?;
     assert_eq!(
-        Trash.restore(&mut undo).unwrap_err().kind(),
+        Trash.undo_recycle(&mut undo).unwrap_err().kind(),
         io::ErrorKind::AlreadyExists
     );
     assert_eq!(fs::read(path.join("ORIGINAL.txt"))?, b"foreign bytes");
     assert_eq!(fs::read_dir(path)?.count(), 1);
     fs::rename(path.join("ORIGINAL.txt"), path.join("kept.txt"))?;
-    let restored = Trash.restore(&mut undo)?;
+    let restored = Trash.undo_recycle(&mut undo)?;
     assert!(
         restored.metadata_error.is_none() && restored.cleanup_error.is_none(),
         "{restored:?}"
@@ -106,7 +106,7 @@ fn stale_source_and_unsupported_name_fail_before_the_shell_gets_the_item() -> io
     let observed = dir.prepare_trash("named.txt".as_ref())?;
     fs::rename(path.join("named.txt"), path.join("old.txt"))?;
     fs::write(path.join("named.txt"), b"new data")?;
-    let error = Trash.put(observed).unwrap_err();
+    let error = Trash.recycle(observed).unwrap_err();
     assert!(!error.check_recycle_bin);
     assert!(error.staged.is_none());
     assert_eq!(fs::read(path.join("named.txt"))?, b"new data");
@@ -129,10 +129,10 @@ fn recycle_and_restore_a_native_folder_tree() -> io::Result<()> {
     item(&folder.join("child"), "nested.txt")?;
     let before = dir.inspect_rename(name)?.stamp.file_id;
     let mut undo = Trash
-        .put(dir.prepare_trash(name)?)
+        .recycle(dir.prepare_trash(name)?)
         .map_err(io::Error::other)?;
     assert!(fs::read_dir(path)?.next().is_none());
-    let outcome = Trash.restore(&mut undo)?;
+    let outcome = Trash.undo_recycle(&mut undo)?;
     assert!(
         outcome.metadata_error.is_none() && outcome.cleanup_error.is_none(),
         "{outcome:?}"
@@ -158,7 +158,7 @@ fn disk_usage_recycle_preserves_a_replacement_and_can_undo_the_verified_item() -
     fs::rename(&path, &original)?;
     fs::write(&path, b"foreign replacement")?;
 
-    let failure = Trash.put(prepared).unwrap_err();
+    let failure = Trash.recycle(prepared).unwrap_err();
     assert!(!failure.check_recycle_bin && failure.staged.is_none());
     assert!(Dir::prepare_disk_usage_trash(&path, scan.observed()).is_err());
     assert_eq!(fs::read(&path)?, b"foreign replacement");
@@ -166,10 +166,10 @@ fn disk_usage_recycle_preserves_a_replacement_and_can_undo_the_verified_item() -
 
     let current = Dir::prepare_disk_usage_path(&path)?;
     let mut recovery = Trash
-        .put(Dir::prepare_disk_usage_trash(&path, current.observed())?)
+        .recycle(Dir::prepare_disk_usage_trash(&path, current.observed())?)
         .map_err(io::Error::other)?;
     assert!(!path.exists());
-    Trash.restore(&mut recovery)?;
+    Trash.undo_recycle(&mut recovery)?;
     assert_eq!(fs::read(path)?, b"foreign replacement");
     assert_eq!(fs::read(original)?, b"original payload");
     Ok(())
@@ -207,7 +207,7 @@ fn cleanup_batch_keeps_a_later_replacement_and_returns_completed_undo() -> io::R
         b"original payload"
     );
     assert_eq!(fs::read(saved.join("bytecode.pyc"))?, b"original payload");
-    Trash.restore(&mut entries[0])?;
+    Trash.undo_recycle(&mut entries[0])?;
     assert_eq!(
         fs::read(paths[0].join("bytecode.pyc"))?,
         b"original payload"
@@ -252,9 +252,9 @@ fn a_folder_is_recycled_whatever_is_in_it() -> io::Result<()> {
         fs::create_dir(&folder)?;
         fill(&folder)?;
         let count = fs::read_dir(&folder)?.count();
-        match Trash.put(dir.prepare_trash(OsStr::new("Folder"))?) {
+        match Trash.recycle(dir.prepare_trash(OsStr::new("Folder"))?) {
             Ok(mut entry) => {
-                Trash.restore(&mut entry)?;
+                Trash.undo_recycle(&mut entry)?;
                 assert_eq!(fs::read_dir(&folder)?.count(), count, "{what}");
             }
             Err(error) => refused.push(format!("{what}: {error}")),

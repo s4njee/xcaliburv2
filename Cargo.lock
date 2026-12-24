@@ -15174,6 +15174,7 @@ dependencies = [
  "tempfile",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
  "xxhash-rust",
 ]
 

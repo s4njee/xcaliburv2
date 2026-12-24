@@ -16,11 +16,8 @@ mod attributes;
 mod control;
 #[cfg(unix)]
 mod coordinate;
-#[cfg(unix)]
 pub mod downloads;
-#[cfg(unix)]
 pub mod draft;
-#[cfg(unix)]
 pub mod import;
 #[cfg(unix)]
 mod journal;
@@ -38,7 +35,6 @@ mod publish;
 mod quirks;
 #[cfg(unix)]
 mod redo;
-#[cfg(unix)]
 mod remove;
 mod report;
 #[cfg(unix)]
@@ -46,7 +42,6 @@ mod report;
 mod share_tests;
 #[cfg(unix)]
 mod trash;
-#[cfg(unix)]
 mod trash_limits;
 #[cfg(unix)]
 mod tree;
@@ -57,6 +52,11 @@ mod undo;
 fn test_tempdir() -> tempfile::TempDir {
     // Trash opens each component without following links. macOS normally puts TMPDIR under /var.
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+}
+
+#[cfg(all(test, windows))]
+fn test_tempdir() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
 }
 
 #[cfg(windows)]
@@ -77,7 +77,7 @@ pub use control::JobControl;
 #[cfg(unix)]
 pub use journal::{Job, UnlockPermit, pending_jobs};
 #[cfg(unix)]
-pub use locked::{Locked, locked_items};
+pub use locked::locked_items;
 #[cfg(target_os = "macos")]
 pub use mutations::repair_alias;
 #[cfg(unix)]
@@ -91,15 +91,13 @@ pub use native::rules::{
 };
 #[cfg(unix)]
 pub use publish::{finish_publications, publish_complete, publish_noreplace};
-#[cfg(unix)]
 pub use remove::{RemoveProgress, Removed, erase_items, trash_items};
 pub use report::{
-    Conflict, EntryDetails, JobError, JobOutcome, JobProgress, LastOperation, MergeRequest,
-    NoSpace, OperationKind, OverwritePermit, PendingJob,
+    Conflict, EntryDetails, JobError, JobOutcome, JobProgress, LastOperation, Locked, MergeRequest,
+    NoSpace, NoTrash, OperationKind, OverwritePermit, PendingJob, TrashHidden,
 };
 #[cfg(unix)]
-pub use trash::{NoTrash, Trash, TrashEntry, TrashHidden, without_trash};
-#[cfg(unix)]
+pub use trash::{Trash, TrashEntry, without_trash};
 pub use trash_limits::{Expired, TrashLimits, WhenFull, expire_trash};
 #[cfg(unix)]
 pub use tree::without_companions;
@@ -110,8 +108,17 @@ pub use undo::{AclReport, ConversionUndo, EditBatch, TrashSnapshot, UndoHistory}
 pub use windows::archive;
 #[cfg(windows)]
 pub use windows::{
+    permissions::{
+        AdminItem, AdminName, AdminReport, AdminRequest, AttributeChange, AttributeFailure,
+        AttributeJob, AttributeOutcome, AttributeReport, EntryAttributes, PendingAttributeJob,
+        admin_available, pending_attribute_jobs, run_as_admin,
+    },
+    shell::{
+        EditBatch, ErasePlan, TrashEntry, TrashSnapshot, locked_items, without_companions,
+        without_trash,
+    },
     transfer::{Job, UnlockPermit, pending_jobs},
-    trash::{Trash, TrashEntry},
+    trash::Trash,
     undo::{ConversionUndo, UndoHistory},
 };
 

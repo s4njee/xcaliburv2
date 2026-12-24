@@ -13,7 +13,7 @@ use mkit::{
 use std::{cmp::Ordering, collections::BTreeSet, io, ops::Range};
 use xx_core::windows_path::display_folder;
 use xx_ops::{
-    Trash, TrashEntry,
+    Receipt, Trash,
     windows::trash::bin::{BinItem, EmptyPlan},
 };
 
@@ -68,7 +68,7 @@ pub(super) struct BinView {
     browser: WeakEntity<Browser>,
     focus: FocusHandle,
     rows: Vec<DisplayRow>,
-    pending: Vec<(BinItem, TrashEntry)>,
+    pending: Vec<(BinItem, Receipt)>,
     selection: BTreeSet<usize>,
     anchor: Option<usize>,
     sorting: (Column, bool),
@@ -112,7 +112,7 @@ impl BinView {
         self.reload_from(session, cx);
     }
 
-    fn reload_from(&mut self, session: Vec<TrashEntry>, cx: &mut Context<Self>) {
+    fn reload_from(&mut self, session: Vec<Receipt>, cx: &mut Context<Self>) {
         self.loading = true;
         self.error = None;
         let work = cx.background_spawn(async move { Trash.list_bin(&session) });
@@ -300,7 +300,7 @@ impl BinView {
                     None => item.prepare_restore(),
                 };
                 match record {
-                    Ok(mut record) => match Trash.restore(&mut record) {
+                    Ok(mut record) => match Trash.undo_recycle(&mut record) {
                         Ok(outcome) => {
                             metadata = metadata
                                 .or(outcome.metadata_error)

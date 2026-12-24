@@ -11,39 +11,6 @@ use std::path::{Path, PathBuf};
 
 use crate::tree::{Dir, Stamp};
 
-/// Something is locked and the user hasn't agreed to unlock it. Nothing was changed.
-#[derive(Clone, Debug)]
-pub struct Locked {
-    pub path: PathBuf,
-    /// How many locked items there are, when they are inside a folder.
-    pub inside: usize,
-}
-
-impl std::fmt::Display for Locked {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let name = name(&self.path);
-        match self.inside {
-            0 => write!(f, "“{name}” is locked"),
-            1 => write!(f, "“{name}” contains a locked item"),
-            count => write!(f, "“{name}” contains {count} locked items"),
-        }
-    }
-}
-
-impl std::error::Error for Locked {}
-
-impl Locked {
-    pub(crate) fn item(path: PathBuf) -> Self {
-        Self { path, inside: 0 }
-    }
-}
-
-fn name(path: &Path) -> std::borrow::Cow<'_, str> {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-}
-
 /// Which of `paths` are locked themselves. A folder that only contains locked items can be
 /// moved like any other.
 pub fn locked_items(paths: &[PathBuf]) -> Vec<PathBuf> {
@@ -152,7 +119,7 @@ pub(crate) fn refuse_folder(dir: &Dir, path: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
         !crate::native::blocks_changes(&dir.metadata()?),
         "The folder “{}” is locked. To change what's in it, first unlock it in Finder's Get Info",
-        name(path)
+        crate::report::name(path)
     );
     Ok(())
 }

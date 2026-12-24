@@ -9,6 +9,26 @@ pub fn safe_name(bytes: &[u8]) -> bool {
         && !bytes.contains(&b'/')
         && !bytes.contains(&b'\\')
         && !bytes.contains(&0)
+        && (!cfg!(windows) || windows_name(bytes))
+}
+
+/// Windows refuses more: these characters (a colon would name a stream of another file), an end it
+/// drops, and the names of devices.
+fn windows_name(bytes: &[u8]) -> bool {
+    let Ok(name) = std::str::from_utf8(bytes) else { return false };
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || port.is_some_and(|n| matches!(n, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+    !device && !name.ends_with(['.', ' ']) && !name.chars().any(|c| c < ' ' || "<>:\"|?*".contains(c))
+}
+
+/// A name that passed [`safe_name`], as the system writes it.
+pub fn os_name(bytes: Vec<u8>) -> std::ffi::OsString {
+    #[cfg(unix)]
+    return std::os::unix::ffi::OsStringExt::from_vec(bytes);
+    #[cfg(windows)]
+    String::from_utf8_lossy(&bytes).into_owned().into()
 }
 
 /// Whether a name chosen by the far end (a URL's last segment or a server's
@@ -160,6 +180,18 @@ mod tests {
         assert_eq!(name("attachment; filename*=UTF-8''bad%G1.txt; filename=plain.txt").as_deref(), Some("plain.txt"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn names_that_windows_gives_another_meaning_are_passed_over() {
+        for bad in ["a.txt:stream", "NUL", "con.txt", "COM1", "lpt¹.log", "end.", "end ", "what?.txt", "a|b"] {
+            assert!(!safe_name(bad.as_bytes()), "{bad}");
+        }
+        for good in ["report.pdf", "COM10", "console.log", "né.txt", ".config"] {
+            assert!(safe_name(good.as_bytes()), "{good}");
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn names_keep_their_bytes() {
         assert_eq!(disposition_name(b"attachment; filename=\"\xff\xfe.bin\""), Some(b"\xff\xfe.bin".to_vec()));

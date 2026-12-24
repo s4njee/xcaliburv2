@@ -2,7 +2,7 @@
 //! the outcome.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -193,4 +193,65 @@ pub struct LastOperation {
     pub count: usize,
     /// One of its items, by the name it had before.
     pub name: OsString,
+}
+
+/// The disk `.0` is on has no Trash: a read-only disk, most network shares, or on Linux a disk
+/// where the user can't make one. The only way to
+/// remove something there is to delete it. Nothing was changed.
+#[derive(Clone, Debug)]
+pub struct NoTrash(pub PathBuf);
+
+impl std::fmt::Display for NoTrash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.0.file_name().unwrap_or(self.0.as_os_str());
+        write!(f, "There is no Trash for “{}”", name.to_string_lossy())
+    }
+}
+
+impl std::error::Error for NoTrash {}
+
+/// macOS hides the Trash from apps without Full Disk Access.
+#[derive(Clone, Debug)]
+pub struct TrashHidden;
+
+impl std::fmt::Display for TrashHidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("macOS shows the Trash only to apps with Full Disk Access")
+    }
+}
+
+impl std::error::Error for TrashHidden {}
+
+/// Something is locked and the user hasn't agreed to unlock it. Nothing was changed.
+#[derive(Clone, Debug)]
+pub struct Locked {
+    pub path: PathBuf,
+    /// How many locked items there are, when they are inside a folder.
+    pub inside: usize,
+}
+
+impl std::fmt::Display for Locked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = name(&self.path);
+        match self.inside {
+            0 => write!(f, "“{name}” is locked"),
+            1 => write!(f, "“{name}” contains a locked item"),
+            count => write!(f, "“{name}” contains {count} locked items"),
+        }
+    }
+}
+
+impl std::error::Error for Locked {}
+
+#[cfg(unix)]
+impl Locked {
+    pub(crate) fn item(path: PathBuf) -> Self {
+        Self { path, inside: 0 }
+    }
+}
+
+pub(crate) fn name(path: &Path) -> std::borrow::Cow<'_, str> {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
 }
