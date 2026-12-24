@@ -15889,6 +15889,7 @@ dependencies = [
  "async-channel",
  "gpui-pre",
  "gpui-pre-platform",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
  "url",
