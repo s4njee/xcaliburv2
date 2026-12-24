@@ -4,7 +4,9 @@
 use std::io;
 use std::path::Path;
 
+#[cfg(unix)]
 use rustix::fs::XattrFlags;
+#[cfg(unix)]
 use rustix::io::Errno;
 
 const COMMENT: &str = "user.xdg.comment";
@@ -49,6 +51,21 @@ pub fn stars(rating: u8) -> String {
     }
 }
 
+/// Where Windows would keep them isn't decided (WIN-DEC4).
+#[cfg(windows)]
+fn get(_: &Path, _: &str) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(windows)]
+fn set(_: &Path, _: &str, _: &str) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "comments and ratings aren't available on Windows yet",
+    ))
+}
+
+#[cfg(unix)]
 fn get(path: &Path, name: &str) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; 1024];
     loop {
@@ -64,6 +81,7 @@ fn get(path: &Path, name: &str) -> Option<Vec<u8>> {
     }
 }
 
+#[cfg(unix)]
 fn set(path: &Path, name: &str, value: &str) -> io::Result<()> {
     crate::shares::refuse_writes(path)?;
     let done = if value.is_empty() {
@@ -86,7 +104,7 @@ fn set(path: &Path, name: &str, value: &str) -> io::Result<()> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

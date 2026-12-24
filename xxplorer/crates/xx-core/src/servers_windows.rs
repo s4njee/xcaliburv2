@@ -84,6 +84,25 @@ impl RecentServers {
         &self.entries
     }
 
+    /// Newest first.
+    pub fn addresses(&self) -> Vec<&str> {
+        self.entries.iter().map(RememberedServer::address).collect()
+    }
+
+    /// As [`Self::record`], without the folder. False for an address that can't be kept.
+    pub fn record_address(&mut self, address: &str) -> bool {
+        RememberedServer::new(address.trim(), None)
+            .map(|server| self.record(server))
+            .is_ok()
+    }
+
+    /// Read `file`, which is [`super::default_file`]; one that can't be read is empty, and
+    /// [`Self::save`] leaves it alone.
+    pub fn load(file: PathBuf) -> Self {
+        let entries = read(&file).unwrap_or_default();
+        Self { file, entries }
+    }
+
     pub fn record(&mut self, server: RememberedServer) {
         self.entries.retain(|known| known.address != server.address);
         self.entries.insert(0, server);

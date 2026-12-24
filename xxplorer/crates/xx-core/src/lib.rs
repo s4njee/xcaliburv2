@@ -4,9 +4,7 @@
 #[macro_use]
 mod setting_tokens;
 
-#[cfg(unix)]
 pub mod access;
-#[cfg(unix)]
 pub mod alias;
 pub mod cloud;
 pub mod config;
@@ -17,12 +15,10 @@ pub mod destinations;
 pub mod diagnostics;
 pub mod dirs;
 pub mod disk_usage_prefs;
-#[cfg(unix)]
 pub mod draft;
 pub mod entry;
 pub mod facet;
 pub mod folder_size;
-#[cfg(unix)]
 pub mod folder_tree;
 pub mod frecency;
 pub mod fs;
@@ -31,7 +27,6 @@ pub mod group;
 pub mod hidden;
 pub mod history;
 pub mod image_text;
-#[cfg(unix)]
 pub mod info;
 pub mod keymap;
 pub mod libraries;
@@ -43,7 +38,6 @@ pub mod logs;
 pub mod media;
 pub mod name_pattern;
 pub mod names;
-#[cfg(unix)]
 pub mod notes;
 mod numbers;
 pub mod pairs;
@@ -57,7 +51,6 @@ pub mod searches;
 pub mod servers;
 pub mod session;
 pub mod shares;
-#[cfg(unix)]
 pub mod smart_folder;
 pub mod sort;
 pub mod tags;

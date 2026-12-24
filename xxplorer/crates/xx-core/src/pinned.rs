@@ -66,6 +66,16 @@ impl Pinned {
         Self::open_in(&crate::dirs::windows::roaming_app_dir()?)
     }
 
+    /// Read `file`, which is [`default_file`]; one that can't be read is empty, and
+    /// [`Self::save`] leaves it alone.
+    #[cfg(windows)]
+    pub fn load(file: PathBuf) -> Self {
+        Self::open_windows(file.clone()).unwrap_or_else(|_| Self {
+            file,
+            ..Self::default()
+        })
+    }
+
     #[cfg(windows)]
     fn open_windows(file: PathBuf) -> io::Result<Self> {
         let Some(doc) = windows_state::read_toml(&file)? else {
@@ -196,9 +206,14 @@ fn windows_array<'doc>(doc: &'doc DocumentMut, key: &str) -> io::Result<Vec<&'do
 }
 
 /// The default file: `$XDG_DATA_HOME/xxplorer/pinned.toml`.
-#[cfg(unix)]
 pub fn default_file() -> PathBuf {
-    crate::paths::data_home().join("xxplorer/pinned.toml")
+    crate::paths::data_home()
+        .join("xxplorer")
+        .join(if cfg!(windows) {
+            "pinned.windows-v1.toml"
+        } else {
+            "pinned.toml"
+        })
 }
 
 #[cfg(all(test, unix))]
