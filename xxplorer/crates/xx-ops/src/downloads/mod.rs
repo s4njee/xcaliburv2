@@ -6,6 +6,7 @@
 //! is whole.
 //!
 //! Every call returns at once: folders and servers are only touched on the downloads' own threads.
+mod deliver;
 mod origin;
 mod store;
 
@@ -88,6 +89,9 @@ pub struct DownloadOptions {
     pub recheck: Duration,
     /// The free bytes where a folder is.
     pub free_space: fn(&Path) -> io::Result<u64>,
+    /// Whether a path's folder can hold its partial file. Where it can't, the file comes down to
+    /// this computer first and is copied once it is whole (DL-04.4).
+    pub can_stage: fn(&Path) -> io::Result<bool>,
 }
 
 impl Default for DownloadOptions {
@@ -103,6 +107,7 @@ impl Default for DownloadOptions {
             timeout: Duration::from_secs(30),
             recheck: Duration::from_secs(5),
             free_space: |folder| xx_core::fs::free_space(folder).map(|(free, _)| free),
+            can_stage: xs_download::can_stage,
         }
     }
 }
@@ -152,11 +157,15 @@ pub enum DownloadState {
     /// Asking the server about the file.
     Connecting,
     Downloading,
+    /// It is whole, and on its way from this computer to its folder.
+    Copying,
     Paused,
     /// It needs `needed` bytes more and there are `free`. It starts by itself when it fits.
     NoSpace {
         needed: u64,
         free: u64,
+        /// It is this computer that is full, not the folder: the file comes here first.
+        here: bool,
     },
     Done,
     /// Why, as a sentence to show.
@@ -189,7 +198,10 @@ impl DownloadRow {
     pub fn is_active(&self) -> bool {
         matches!(
             self.state,
-            DownloadState::Waiting | DownloadState::Connecting | DownloadState::Downloading
+            DownloadState::Waiting
+                | DownloadState::Connecting
+                | DownloadState::Downloading
+                | DownloadState::Copying
         )
     }
 }
@@ -208,7 +220,7 @@ enum State {
     Waiting,
     Running,
     Paused,
-    NoSpace { needed: u64, free: u64 },
+    NoSpace { needed: u64, free: u64, here: bool },
     Done,
     Failed,
 }
@@ -217,6 +229,7 @@ struct Run {
     download: Arc<Download>,
     /// Told to stop, but its thread hasn't ended. It no longer counts as running.
     stopping: bool,
+    copying: bool,
 }
 
 impl Row {
@@ -252,7 +265,9 @@ impl Row {
                 State::Waiting => DownloadState::Waiting,
                 State::Running => DownloadState::Connecting,
                 State::Paused => DownloadState::Paused,
-                State::NoSpace { needed, free } => DownloadState::NoSpace { needed, free },
+                State::NoSpace { needed, free, here } => {
+                    DownloadState::NoSpace { needed, free, here }
+                }
                 State::Done => DownloadState::Done,
                 State::Failed => DownloadState::Failed(record.message.clone()),
             },
@@ -269,7 +284,11 @@ impl Row {
                 row.total = now.total;
                 row.ranges = now.server.ranges;
                 if self.state == State::Running {
-                    row.state = DownloadState::Downloading;
+                    row.state = if run.copying {
+                        DownloadState::Copying
+                    } else {
+                        DownloadState::Downloading
+                    };
                     row.streams = now.streams;
                 }
             }
@@ -315,6 +334,8 @@ struct Shared {
     /// A run ended, or the queue is closing.
     changed: Condvar,
     generation: AtomicU64,
+    /// Holds the partial files whose own folders can't, each in a folder named by its id.
+    parts: PathBuf,
 }
 
 /// The queue. Clones are the same queue. Call [`close`](Self::close) before the program ends.
@@ -385,6 +406,7 @@ impl DownloadQueue {
             }),
             changed: Condvar::new(),
             generation: AtomicU64::new(0),
+            parts: database.with_file_name("download-parts"),
         }));
         if !partial.is_empty() || !removed.is_empty() {
             // A share that doesn't answer must not hold up the start.
@@ -695,6 +717,7 @@ impl Shared {
                     row.run = Some(Run {
                         download,
                         stopping: false,
+                        copying: false,
                     });
                     room -= 1;
                 }
@@ -752,6 +775,10 @@ impl Shared {
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
 
+        if result.is_ok() {
+            // Its partial file is gone. An empty folder left here would do no harm.
+            let _ = self.tidy(id);
+        }
         let mut inner = self.lock();
         let Some(row) = inner.row(id) else { return };
         // A run that ended before its pieces were laid out has nothing to say about them.
@@ -787,7 +814,9 @@ impl Shared {
                 // A pause that came just before a failure stays a pause.
                 if row.state == State::Running {
                     match no_space {
-                        Some((needed, free)) => row.state = State::NoSpace { needed, free },
+                        Some((needed, free, here)) => {
+                            row.state = State::NoSpace { needed, free, here };
+                        }
                         None => row.fail(sentence(&error, download.request())),
                     }
                 }
@@ -807,7 +836,11 @@ impl Shared {
             let Some(row) = inner.row(id) else { return };
             row.record.placed.then(|| row.path())
         };
-        let gone = path.is_none_or(|path| xs_download::discard(&path).is_ok());
+        let gone = path.is_none_or(|path| {
+            let apart = self.is_apart(id);
+            xs_download::discard(&self.stage(id, &path)).is_ok()
+                && (!apart || deliver::clean(&path, id.number()).is_ok() && self.tidy(id).is_ok())
+        });
         let mut inner = self.lock();
         // Kept, hidden, when the partial file couldn't be deleted (its drive may be out): the
         // next start tries again.
@@ -817,12 +850,39 @@ impl Shared {
         self.touch();
     }
 
+    /// Where the partial file of a download is, if it isn't beside its place.
+    fn parts_of(&self, id: DownloadId) -> PathBuf {
+        self.parts.join(id.0.to_string())
+    }
+
+    fn is_apart(&self, id: DownloadId) -> bool {
+        self.parts_of(id).is_dir()
+    }
+
+    /// The path whose partial file is the one for `path`.
+    fn stage(&self, id: DownloadId, path: &Path) -> PathBuf {
+        if self.is_apart(id) {
+            // Not its name, which can still change.
+            self.parts_of(id).join("file")
+        } else {
+            path.to_path_buf()
+        }
+    }
+
+    /// Takes away the folder of a partial file that is gone.
+    fn tidy(&self, id: DownloadId) -> io::Result<()> {
+        match std::fs::remove_dir(self.parts_of(id)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// Reads how much an earlier run saved.
     fn find_partial(&self, id: DownloadId) {
         let Some(path) = self.lock().row(id).map(|row| row.path()) else {
             return;
         };
-        let Some(saved) = xs_download::saved(&path) else {
+        let Some(saved) = xs_download::saved(&self.stage(id, &path)) else {
             return;
         };
         if let Some(row) = self.lock().row(id)
@@ -849,8 +909,13 @@ impl Shared {
                     .rows
                     .iter()
                     .filter_map(|row| match row.state {
-                        State::NoSpace { needed, .. } => {
-                            Some((row.record.id, row.record.folder.clone(), needed))
+                        State::NoSpace { needed, here, .. } => {
+                            let folder = if here {
+                                self.parts.clone()
+                            } else {
+                                row.record.folder.clone()
+                            };
+                            Some((row.record.id, folder, needed))
                         }
                         _ => None,
                     })
@@ -893,8 +958,9 @@ impl Row {
 struct Placing<'a> {
     shared: &'a Arc<Shared>,
     id: DownloadId,
-    /// What it needs and what is free, when it doesn't fit.
-    no_space: Mutex<Option<(u64, u64)>>,
+    /// What it needs and what is free, when it doesn't fit, and whether that is on this computer
+    /// and not in its folder.
+    no_space: Mutex<Option<(u64, u64, bool)>>,
 }
 
 impl Placing<'_> {
@@ -948,49 +1014,75 @@ impl Place for Placing<'_> {
             .placed;
         // A partial file keeps its name, even if another file has taken it since: that is settled
         // when this one is whole. Without one, a taken name is given up.
-        let saved = placed.then(|| xs_download::saved(offer.path)).flatten();
+        let saved = placed
+            .then(|| xs_download::saved(&self.shared.stage(self.id, offer.path)))
+            .flatten();
         let name = if saved.is_some() {
             wanted.to_owned()
         } else {
             self.claim(folder, wanted, 0)?
         };
-        let free_space = {
+        let (free_space, can_stage) = {
             let mut inner = self.shared.lock();
             if let Some(row) = inner.row(self.id) {
                 row.record.total = offer.total;
             }
             let _ = inner.save(self.id);
-            inner.options.free_space
+            (inner.options.free_space, inner.options.can_stage)
         };
-        // A volume that can't say how much is free is not a reason to refuse.
-        if let Some(total) = offer.total
-            && let Ok(free) = free_space(folder)
+        let path = folder.join(name);
+        if saved.is_none()
+            && !self.shared.is_apart(self.id)
+            && !can_stage(&path).map_err(Error::Local)?
         {
-            let mut needed = total.saturating_sub(saved.unwrap_or(0));
-            let volume = rustix::fs::stat(folder).map(|stat| stat.st_dev).ok();
-            let others: Vec<_> = self
-                .shared
-                .lock()
-                .rows
-                .iter()
+            private_folder(&self.shared.parts).map_err(Error::Local)?;
+            private_folder(&self.shared.parts_of(self.id)).map_err(Error::Local)?;
+        }
+        // A volume that can't say how much is free is not a reason to refuse.
+        if let Some(total) = offer.total {
+            let left = total.saturating_sub(saved.unwrap_or(0));
+            let others: Vec<_> = (self.shared.lock().rows.iter())
                 .filter(|row| row.record.id != self.id && row.state == State::Running)
                 .filter_map(|row| {
-                    let left = row.record.total?.saturating_sub(row.received());
-                    Some((row.record.folder.clone(), left))
+                    let total = row.record.total?;
+                    let left = total.saturating_sub(row.received());
+                    Some((row.record.id, row.record.folder.clone(), total, left))
                 })
                 .collect();
-            for (other, left) in others {
-                if rustix::fs::stat(&other).map(|stat| stat.st_dev).ok() == volume {
-                    needed = needed.saturating_add(left);
+            // What each download still writes, and where.
+            let mut writes = Vec::new();
+            for (id, folder, total, left) in others {
+                if self.shared.is_apart(id) {
+                    writes.push((self.shared.parts.clone(), left));
+                    writes.push((folder, total));
+                } else {
+                    writes.push((folder, left));
                 }
             }
-            if !fits(needed, free) {
-                *self.no_space.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some((needed, free));
-                return Err(Error::Cancelled);
+            let targets = if self.shared.is_apart(self.id) {
+                vec![(&*self.shared.parts, left, true), (folder, total, false)]
+            } else {
+                vec![(folder, left, false)]
+            };
+            let volume = |folder: &Path| rustix::fs::stat(folder).map(|stat| stat.st_dev).ok();
+            for (folder, mut needed, here) in targets {
+                let Ok(free) = free_space(folder) else {
+                    continue;
+                };
+                let on = volume(folder);
+                for (other, left) in &writes {
+                    if volume(other) == on {
+                        needed = needed.saturating_add(*left);
+                    }
+                }
+                if !fits(needed, free) {
+                    *self.no_space.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some((needed, free, here));
+                    return Err(Error::Cancelled);
+                }
             }
         }
-        Ok(folder.join(name))
+        Ok(path)
     }
 
     fn taken(&self, path: &Path) -> Result<PathBuf, Error> {
@@ -1001,6 +1093,35 @@ impl Place for Placing<'_> {
         // The partial file stays under the name it was begun with. If the program ends right
         // here, the row names a file that isn't there, and the next run starts it again.
         Ok(folder.join(self.claim(folder, name, 1)?))
+    }
+
+    fn stage(&self, path: &Path) -> PathBuf {
+        self.shared.stage(self.id, path)
+    }
+
+    fn publish(&self, staged: &Path, path: &Path) -> Result<PathBuf, Error> {
+        if !self.shared.is_apart(self.id) {
+            return deliver::rename(staged, path).map_err(Error::Local);
+        }
+        let run = |set: &dyn Fn(&mut Run)| {
+            let mut inner = self.shared.lock();
+            let run = inner.row(self.id).and_then(|row| row.run.as_mut());
+            run.is_some_and(|run| {
+                set(run);
+                !run.stopping
+            })
+        };
+        run(&|run| run.copying = true);
+        self.shared.touch();
+        let stop = || !run(&|_| {});
+        let complete = |file: &std::fs::File| self.complete(file);
+        deliver::copy(staged, path, self.id.number(), &complete, &stop).map_err(|e| {
+            if stop() {
+                Error::Cancelled
+            } else {
+                Error::Local(e)
+            }
+        })
     }
 
     fn complete(&self, file: &std::fs::File) {
@@ -1021,6 +1142,15 @@ fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |time| time.as_secs() as i64)
+}
+
+/// Makes `folder` if it isn't there, for this user alone.
+fn private_folder(folder: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(folder)
 }
 
 /// Whether `needed` bytes go into `free` with 1% to spare.

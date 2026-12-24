@@ -95,6 +95,7 @@ fn parse(key: &str) -> Option<(NSEventModifierFlags, u16, String, String)> {
         "pageup" => named(116, '\u{f72c}'),
         "pagedown" => named(121, '\u{f72d}'),
         "f3" => named(99, '\u{f706}'),
+        "f4" => named(118, '\u{f707}'),
         "f10" => named(109, '\u{f70d}'),
         _ => {
             const ROWS: [(&str, &str, &[u16]); 4] = [

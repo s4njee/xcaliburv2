@@ -1,0 +1,38 @@
+.TH XXIMG 1 "2026-12-23" "xxplorer" "User Commands"
+.SH NAME
+xximg \- Disk Imager, writes a disk image to a USB drive
+.SH SYNOPSIS
+.B xximg
+[\fIIMAGE\fR]
+.br
+.B xximg \-\-list\-targets
+[\fIIMAGE\fR]
+.SH DESCRIPTION
+Opens xxplorer's Flash view as an app of its own, with \fIIMAGE\fR (an ISO, or a raw disk image,
+which may be compressed) chosen if one is given. On Linux a second launch opens its window in the
+running app.
+.PP
+Everything on the drive is lost, so nothing is written before the window has named the drive and
+you have confirmed. There is no option that writes without it.
+.SH OPTIONS
+.TP
+.B \-\-list\-targets
+Print every disk with its size, its name, and whether it can be written to or why it isn't
+offered, separated by tabs. With \fIIMAGE\fR, a drive too small for it is refused too. Only reads.
+.SH FILES
+.TP
+.I ~/.config/xxplorer/config.toml
+The \fB[imager]\fR settings, shared with xxplorer.
+.SH ENVIRONMENT
+.TP
+.B XXPLORER_IMAGER
+Set to 1 to turn writing on under Linux, where it is off until it has been tried on real desktops.
+.TP
+.B XXPLORER_LOG
+Log filter, e.g. \fBxx_ui=info\fR.
+.TP
+.B XXIMG_MULTI_INSTANCE
+Set to run a separate instance instead of handing the image to a running one.
+.SH SEE ALSO
+.BR xxplorer (1),
+.BR xxdu (1)

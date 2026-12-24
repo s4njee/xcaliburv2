@@ -27,6 +27,8 @@ const FILES: &[(&str, &[u8])] = icons!(
     "check",
     "circle-check",
     "clock",
+    "star",
+    "star-filled",
     "close",
     "cloud",
     "cloud-alert",

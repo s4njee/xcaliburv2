@@ -96,6 +96,7 @@ pub struct Front {
     pub typing: bool,
     pub sidebar: bool,
     pub folders: bool,
+    pub terminal: bool,
     pub split: bool,
     pub tabs: usize,
     /// The window has closed tabs to reopen.
@@ -144,6 +145,7 @@ pub fn undo_name(last: &LastOperation) -> String {
         OperationKind::Trash => "Move to Trash",
         OperationKind::Convert => "Convert",
         OperationKind::Edit => "Change Details",
+        OperationKind::Permissions => "Change Permissions",
         OperationKind::Compress => "Compress",
         OperationKind::Extract => "Extract",
     };
@@ -247,6 +249,7 @@ pub fn menus(state: &State) -> Vec<Menu> {
         item("Make Alias", MakeAlias, some_here),
         item("Show Original", ShowOriginal, link),
         item("Quick Look", ToggleQuickLook, some),
+        item("Slideshow", Slideshow, files.is_some()),
         command("Share…", "share-files", some_here),
         MenuItem::separator(),
     ];
@@ -372,6 +375,15 @@ pub fn menus(state: &State) -> Vec<Menu> {
                 "Hide Sidebar",
             ),
             ToggleSidebar,
+            window,
+        ),
+        item(
+            on(
+                front.is_some_and(|front| front.terminal),
+                "Show Terminal",
+                "Hide Terminal",
+            ),
+            ToggleTerminal,
             window,
         ),
         item("Folder Tree in Sidebar", ToggleFolders, window)
@@ -807,6 +819,7 @@ mod tests {
                 typing: false,
                 sidebar: true,
                 folders: false,
+                terminal: false,
                 split: true,
                 tabs: 2,
                 closed_tabs: true,
@@ -899,6 +912,8 @@ mod tests {
         let keyboard_only = [
             // Enter or Space on an item, and the pointer's own menu.
             "ShowItemMenu",
+            // A click in the terminal or the files.
+            "FocusTerminal",
         ];
         let missing: Vec<_> = crate::about::sections()
             .filter(|(name, section)| {

@@ -453,7 +453,23 @@ impl Shell {
     }
 
     pub(super) fn remove_volume_now(&mut self, v: Volume, cx: &mut Context<Self>) {
-        super::network::leave_volumes(going_with(&v, cx), cx);
+        let mounts = going_with(&v, cx);
+        super::network::leave_volumes(mounts.clone(), cx);
+        // A terminal's shell in it would keep it busy.
+        let shells = crate::terminal_panel::leave(&mounts, cx);
+        if shells.is_empty() {
+            self.remove_left_volume(v, cx);
+            return;
+        }
+        let left = cx.background_spawn(async move { shells.wait() });
+        cx.spawn(async move |this, cx| {
+            left.await;
+            let _ = this.update(cx, |this, cx| this.remove_left_volume(v, cx));
+        })
+        .detach();
+    }
+
+    fn remove_left_volume(&mut self, v: Volume, cx: &mut Context<Self>) {
         if v.pool.is_some() {
             self.eject_pool(v, cx);
             return;
@@ -545,10 +561,9 @@ impl Shell {
 }
 
 impl Shell {
-    /// Open a disk image as Finder does (MAC-D2): attach it, then show what it mounted. A
+    /// Open a disk image as Finder does (MAC-D2), or for Mount on Linux (V9): attach it, then show what it mounted. A
     /// password is asked for in the system's dialog, or here where that can't show. The image
-    /// is listed under Locations from then on, with Eject.
-    #[cfg(target_os = "macos")]
+    /// is listed under Locations (Devices on Linux) from then on, with Eject.
     pub(super) fn open_disk_image(
         &mut self,
         image: PathBuf,
@@ -563,6 +578,11 @@ impl Shell {
             .unwrap_or_default();
         self.status_notice(format!("Opening “{name}”…"), cx);
         let path = image.clone();
+        #[cfg(target_os = "linux")]
+        let _ = password;
+        #[cfg(target_os = "linux")]
+        let task = cx.background_spawn(async move { xx_sys::images::attach(&path) });
+        #[cfg(target_os = "macos")]
         let task = cx.background_spawn(async move {
             match password {
                 Some(password) => xx_sys::images::attach_with_password(&path, &password),
@@ -600,8 +620,19 @@ impl Shell {
                     cx.notify();
                 }
                 Err(AttachError::NeedsPassword) => {
-                    this.notice = None;
-                    this.prompt_image_password(image, window, cx);
+                    #[cfg(target_os = "macos")]
+                    {
+                        this.notice = None;
+                        this.prompt_image_password(image, window, cx);
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        let _ = (&image, &window);
+                        this.status_notice(
+                            format!("“{name}” is encrypted; click it under Devices to unlock it"),
+                            cx,
+                        );
+                    }
                 }
                 Err(AttachError::Failed(why)) => {
                     this.status_notice(format!("Couldn't open “{name}”: {why}"), cx)

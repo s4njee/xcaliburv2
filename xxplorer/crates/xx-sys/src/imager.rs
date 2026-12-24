@@ -142,6 +142,38 @@ pub fn drives_for(
     )
 }
 
+/// [`list`] for the disks as they are now, and for an image file if one is named.
+pub fn list_targets(image: Option<&std::path::Path>) -> Result<Vec<String>, String> {
+    let image = image
+        .map(|path| xx_image::inspect(path).map_err(|e| format!("{}: {e}", path.display())))
+        .transpose()?;
+    Ok(list(&read_snapshot()?, image.as_ref()))
+}
+
+/// Every whole disk, whether an image may go to it and if not why: a line each
+/// (`xximg --list-targets`). Only reads.
+fn list(snapshot: &Snapshot, image: Option<&xx_image::Image>) -> Vec<String> {
+    let (targets, refused) = drives_for(snapshot, image);
+    let line = |device: &std::path::Path, verdict: String| {
+        let block = snapshot.blocks.iter().find(|b| b.device == device);
+        let drive = block
+            .and_then(|b| b.drive.as_ref())
+            .and_then(|object| snapshot.drives.iter().find(|d| &d.object == object));
+        let name = drive.map_or(String::new(), |d| format!("{} {}", d.vendor, d.model));
+        // Drives pad their names, and a hostile one could hold anything.
+        let name: String = name.chars().filter(|c| !c.is_control()).collect();
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let size = xx_core::format_size(block.map_or(0, |b| b.size));
+        let name = if name.is_empty() { "Unnamed" } else { &name };
+        format!("{}\t{size}\t{name}\t{verdict}", device.display())
+    };
+    let good = (targets.iter()).map(|t| line(&t.block.device, "can be written to".into()));
+    let bad = (refused.iter()).map(|(device, why)| line(device, format!("not offered: {why}")));
+    let mut lines: Vec<_> = good.chain(bad).collect();
+    lines.sort();
+    lines
+}
+
 /// One image to write to one drive, as the user confirmed them.
 pub struct Job {
     pub image: xx_image::Image,
@@ -214,4 +246,49 @@ pub fn flash(
     drop(disk);
     rescan(&target);
     result.map_err(Failed::Write)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_disk_is_listed_with_the_reason_it_is_not_offered() {
+        let drive = |name: &str, model: &str, bus: &str| Drive {
+            object: name.into(),
+            vendor: "Acme  ".into(),
+            model: model.into(),
+            serial: name.into(),
+            size: 32_000_000_000,
+            removable: bus == "usb",
+            bus: bus.into(),
+            ..Default::default()
+        };
+        let block = |name: &str| Block {
+            object: name.into(),
+            device: format!("/dev/{name}").into(),
+            drive: Some(name.into()),
+            size: 32_000_000_000,
+            ..Default::default()
+        };
+        let snapshot = Snapshot {
+            drives: vec![
+                drive("sda", "Disk", "sata"),
+                // A name from the stick itself: it can't add a line or a column.
+                drive("sdb", "Ultra\n\t\u{1b}[2K Fit", "usb"),
+            ],
+            blocks: vec![block("sdb"), block("sda")],
+        };
+        let lines = list(&snapshot, None);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].starts_with("/dev/sda\t") && lines[0].contains("\tAcme Disk\tnot offered: "),
+            "{lines:?}"
+        );
+        let size = xx_core::format_size(32_000_000_000);
+        assert_eq!(
+            lines[1],
+            format!("/dev/sdb\t{size}\tAcme Ultra[2K Fit\tcan be written to")
+        );
+    }
 }

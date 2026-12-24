@@ -37,6 +37,7 @@ impl Empty {
             Empty::NoResults => "Nothing found".into(),
             Empty::NoRecent(Recents::Files) => "No recent files yet".into(),
             Empty::NoRecent(Recents::Locations) => "No recent locations yet".into(),
+            Empty::NoRecent(Recents::Library) => "This library is empty".into(),
             Empty::Trash => "Trash is empty".into(),
             Empty::Folder { .. } => "This folder is empty".into(),
         }

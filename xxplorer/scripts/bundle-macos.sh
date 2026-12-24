@@ -35,7 +35,7 @@ app="$destination/XXplorer.app"
 XX_BUNDLED_LIBARCHIVE=1 \
     cargo build --locked -p xxplorer -p xx-convert --bins --target-dir "$target" ${cargo_args[@]+"${cargo_args[@]}"}
 # xx-imageio converts images with ImageIO when libvips is missing (MAC-Z5).
-programs=(xxplorer xxdu xxplorer-thumbnailer xx-imageio)
+programs=(xxplorer xxdu xximg xxplorer-thumbnailer xx-imageio)
 # The app has to run on a Mac without Homebrew: no library from it may be linked.
 for program in "${programs[@]}"; do
     if otool -L "$target/$profile/$program" | grep -E '/(opt/homebrew|usr/local|opt/local)/'; then
@@ -113,7 +113,7 @@ plutil -lint "$contents/Info.plist"
 # signature is another app each time. No timestamp, so that no server is asked.
 sign_bundle() {
     local program
-    for program in xxdu xxplorer-thumbnailer xx-imageio; do
+    for program in xxdu xximg xxplorer-thumbnailer xx-imageio; do
         codesign --force --timestamp=none --sign "$1" "$contents/MacOS/$program" || return 1
     done
     codesign --force --timestamp=none --sign "$1" "$bundle"

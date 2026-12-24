@@ -9,6 +9,7 @@
 mod drives;
 mod meter;
 mod run;
+pub mod standalone;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -118,6 +119,10 @@ pub(crate) struct FlashView {
     writing: Option<Listed>,
     /// Ejecting from the result page: what came of it.
     ejected: Option<Result<(), String>>,
+    /// The page last drawn: whether it asked, and its stage.
+    drawn: (bool, std::mem::Discriminant<Stage>),
+    /// In a window of its own (`xximg`), with no tab to close and no card.
+    standalone: bool,
     /// The disks, in tests.
     fixed: Option<Snapshot>,
     _subs: Vec<Subscription>,
@@ -130,7 +135,11 @@ impl FlashView {
 
     fn with_disks(start: Start, fixed: Option<Snapshot>, cx: &mut Context<Self>) -> Self {
         let prefs = crate::settings::general(cx);
-        let typed = cx.new(|cx| TextField::new(cx).with_label("SHA-256 from the download page"));
+        let typed = cx.new(|cx| {
+            TextField::new(cx)
+                .with_label("SHA-256 from the download page")
+                .with_placeholder("SHA-256, to check the image")
+        });
         let verify = cx.new(|_| Checkbox::new("Verify after writing", prefs.flash_verify));
         let eject = cx.new(|_| Checkbox::new("Eject when done", prefs.flash_eject));
         let subs = vec![
@@ -159,6 +168,8 @@ impl FlashView {
             stage: Stage::Pick,
             writing: None,
             ejected: None,
+            drawn: (false, std::mem::discriminant(&Stage::Pick)),
+            standalone: false,
             fixed,
             _subs: subs,
         };
@@ -691,6 +702,30 @@ impl FlashView {
         .detach();
     }
 
+    /// A question or a page takes the buttons of the last one with it, and with them the keys:
+    /// give those to what is there now, unless they are somewhere else in the window.
+    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = (self.confirm.is_some(), std::mem::discriminant(&self.stage));
+        if std::mem::replace(&mut self.drawn, now) == now {
+            return;
+        }
+        // Still as in the last frame.
+        let ours = (window.focused(cx)).is_none_or(|focus| self.focus.contains(&focus, window));
+        if !ours {
+            return;
+        }
+        let this = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let Ok(focus) = this.read_with(cx, |this, cx| match &this.confirm {
+                Some((dialog, _)) => dialog.read(cx).focus_handle(cx),
+                None => this.focus.clone(),
+            }) else {
+                return;
+            };
+            window.focus(&focus, cx);
+        });
+    }
+
     // --- outside ---------------------------------------------------------------------------
 
     fn state(&self) -> (&'static str, u64) {
@@ -871,11 +906,13 @@ impl FlashView {
             )),
             Kind::PlainIso => chips.child(
                 div()
+                    .min_w_0()
                     .text_color(p.warning)
                     .child("This ISO isn't made for USB sticks. It may not boot."),
             ),
             Kind::Unknown | Kind::Windows => chips.child(
                 div()
+                    .min_w_0()
                     .text_color(p.warning)
                     .child("This doesn't look like a disk image. It may not boot."),
             ),
@@ -1116,8 +1153,12 @@ impl FlashView {
                 d.child(bar("Verify", check.0, check.1))
             })
             .child(small(
-                "Don't unplug the drive. You can close this tab: the write goes on, and its card \
-                 at the bottom of the window brings you back.",
+                if self.standalone {
+                    "Don't unplug the drive or close this window until it is done."
+                } else {
+                    "Don't unplug the drive. You can close this tab: the write goes on, and its \
+                     card at the bottom of the window brings you back."
+                },
                 p,
             ))
             .child(
@@ -1443,7 +1484,8 @@ impl Drop for FlashView {
 }
 
 impl Render for FlashView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_focus(window, cx);
         let p = palette(cx);
         let body = match &self.stage {
             Stage::Pick => self.render_pick(p, cx),
@@ -1519,7 +1561,7 @@ mod tests {
     }
 
     /// The internal disk, a stick with a volume called Photos, and one of 1 MB.
-    fn disks() -> Snapshot {
+    pub(super) fn disks() -> Snapshot {
         let mut system = block("disk0", "Internal", 500 * GB);
         system.mount_points = vec!["/".into()];
         let mut photos = block("disk4s1", "Ultra", 28 * GB);
@@ -1541,7 +1583,7 @@ mod tests {
         }
     }
 
-    fn image(folder: &Path) -> PathBuf {
+    pub(super) fn image(folder: &Path) -> PathBuf {
         let path = folder.join("test.img");
         std::fs::write(&path, vec![7u8; 2_000_000]).unwrap();
         path
@@ -1606,6 +1648,12 @@ mod tests {
             button.origin + gpui::point(gpui::px(12.), gpui::px(12.)),
             gpui::Modifiers::default(),
         );
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let dialog = view.read(cx).confirm.as_ref().unwrap().0.clone();
+            let focus = dialog.read(cx).focus_handle(cx);
+            assert!(focus.is_focused(window), "the keys go to the question");
+        });
         view.update(cx, |view, cx| {
             assert!(view.confirm.is_some());
             assert_eq!(view.state().0, "confirm");
@@ -1619,6 +1667,11 @@ mod tests {
             assert!(view.confirm.is_none() && view.drive.is_none());
             view.start(cx);
             assert!(matches!(view.stage, Stage::Pick));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(view.read(cx).confirm.is_none());
+            assert!(view.read(cx).focus.is_focused(window), "and come back");
         });
     }
 

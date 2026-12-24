@@ -40,6 +40,10 @@ pub struct Song {
 pub enum Change {
     Song(SongChange),
     Taken(DateTime),
+    /// Turn a JPEG a quarter, by the mark that says which way is up.
+    Turn {
+        right: bool,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -64,6 +68,14 @@ impl Change {
             _ => true,
         }
     }
+}
+
+/// Whether [`Change::Turn`] is for a file of this name.
+pub fn turns(path: &Path) -> bool {
+    let extension = path.extension().unwrap_or_default();
+    ["jpg", "jpeg", "jpe"]
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known))
 }
 
 /// What can be changed in `path`. `None` for files that have no such details, or that can't be
@@ -94,27 +106,54 @@ pub fn apply(file: &mut File, change: &Change) -> anyhow::Result<()> {
         Change::Song(change) => change_song(file, change),
         Change::Taken(date) => {
             ensure!(
-                file.metadata()?.len() <= PHOTO_LIMIT,
-                "The photo is too large"
-            );
-            ensure!(
                 (1..=9999).contains(&date.year()),
                 "The year must be 1 to 9999"
             );
-            let mut photo = Vec::new();
-            file.rewind()?;
-            file.read_to_end(&mut photo)?;
-            let photo = taken::set(&photo, &date.strftime("%Y:%m:%d %H:%M:%S").to_string())?;
-            file.rewind()?;
-            file.set_len(0)?;
-            file.write_all(&photo)?;
+            let date_text = date.strftime("%Y:%m:%d %H:%M:%S").to_string();
+            rewrite(file, |photo| taken::set(photo, &date_text))?;
             ensure!(
                 date_taken(file) == Some(*date),
                 "The photo's date couldn't be changed"
             );
             Ok(())
         }
+        Change::Turn { right } => {
+            let now = taken::turned(orientation(file).unwrap_or(1), *right);
+            rewrite(file, |photo| taken::turn(photo, now as u16))?;
+            ensure!(
+                orientation(file) == Some(now),
+                "The photo couldn't be turned"
+            );
+            Ok(())
+        }
     }
+}
+
+fn rewrite(
+    file: &mut File,
+    change: impl FnOnce(&[u8]) -> anyhow::Result<Vec<u8>>,
+) -> anyhow::Result<()> {
+    ensure!(
+        file.metadata()?.len() <= PHOTO_LIMIT,
+        "The photo is too large"
+    );
+    let mut photo = Vec::new();
+    file.rewind()?;
+    file.read_to_end(&mut photo)?;
+    let photo = change(&photo)?;
+    file.rewind()?;
+    file.set_len(0)?;
+    file.write_all(&photo)?;
+    Ok(())
+}
+
+fn orientation(file: &mut File) -> Option<u32> {
+    file.rewind().ok()?;
+    let exif = exif::Reader::new()
+        .read_from_container(&mut std::io::BufReader::new(file))
+        .ok()?;
+    let field = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)?;
+    field.value.get_uint(0)
 }
 
 fn date_taken(file: &mut File) -> Option<DateTime> {

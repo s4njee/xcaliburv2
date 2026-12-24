@@ -38,11 +38,20 @@ pub(super) fn line(row: &DownloadRow, speed: Option<u64>) -> String {
         DownloadState::Connecting => "Connecting…".into(),
         DownloadState::Paused if row.done == 0 => "Paused".into(),
         DownloadState::Paused => format!("Paused · {}", progress(row.done, row.total)),
-        DownloadState::NoSpace { needed, free } => format!(
-            "Waiting for space · needs {}, {} free",
+        DownloadState::NoSpace { needed, free, here } => format!(
+            "Waiting for space{} · needs {}, {} free",
+            if *here { " on this computer" } else { "" },
             format_size(*needed),
             format_size(*free)
         ),
+        DownloadState::Copying => {
+            let folder = row.folder.file_name().unwrap_or(row.folder.as_os_str());
+            format!(
+                "{} · Copying to “{}”…",
+                format_size(row.done),
+                folder.to_string_lossy()
+            )
+        }
         DownloadState::Done => format!("{} · Done", format_size(row.done)),
         DownloadState::Failed(why) => why.clone(),
         DownloadState::Downloading => {
@@ -155,6 +164,16 @@ mod tests {
         assert_eq!(line(&paused, None), "Paused");
         let failed = row(1, DownloadState::Failed("No.".into()), 5, None);
         assert_eq!(line(&failed, None), "No.");
+        let mut copying = row(1, DownloadState::Copying, 5_000_000, Some(5_000_000));
+        copying.folder = "/mnt/films".into();
+        assert!(line(&copying, None).ends_with(" · Copying to “films”…"));
+        let state = DownloadState::NoSpace {
+            needed: 2,
+            free: 1,
+            here: true,
+        };
+        let full = line(&row(1, state, 0, None), None);
+        assert!(full.starts_with("Waiting for space on this computer · needs "));
     }
 
     #[test]

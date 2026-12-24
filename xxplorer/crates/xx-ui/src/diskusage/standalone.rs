@@ -5,16 +5,10 @@
 
 use std::path::PathBuf;
 
-use crate::scale::px;
-use gpui::{
-    App, AppContext, Bounds, Context, Entity, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Render, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
-    WindowDecorations, WindowOptions, div, prelude::*, size,
-};
+use gpui::{App, AppContext, Context, Entity, IntoElement, Render, Subscription, Window, size};
 
 use super::{DiskUsageEvent, DiskUsageView, Overrides};
-use crate::theme::palette;
-use crate::widgets::{tip, window_control};
+use crate::app_window::show;
 
 pub const APP_ID: &str = "dev.xxplorer.DiskUsage";
 
@@ -33,25 +27,8 @@ pub struct DiskUsageWindow {
 
 /// Open a Disk Usage window.
 pub fn open_window(source: Source, overrides: Overrides, cx: &mut App) -> anyhow::Result<()> {
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(gpui::px(1280.), gpui::px(800.)),
-            cx,
-        ))),
-        window_min_size: Some(size(px(640.), px(400.))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Disk Usage".into()),
-            ..Default::default()
-        }),
-        window_decorations: Some(if cfg!(target_os = "macos") {
-            WindowDecorations::Server
-        } else {
-            WindowDecorations::Client
-        }),
-        app_id: Some(APP_ID.into()),
-        ..Default::default()
-    };
+    let opens = size(gpui::px(1280.), gpui::px(800.));
+    let options = crate::app_window::options(APP_ID, "Disk Usage", opens, cx);
     cx.open_window(options, move |window, cx| {
         crate::theme::system_appearance(window.appearance(), cx);
         let (root, imported) = match source {
@@ -96,90 +73,17 @@ pub fn open_window(source: Source, overrides: Overrides, cx: &mut App) -> anyhow
     Ok(())
 }
 
-/// Ask the default file manager to show items or their properties.
-fn show(paths: Vec<PathBuf>, properties: bool, cx: &mut App) {
-    cx.background_spawn(async move {
-        if let Err(e) = xx_sys::dbus::file_manager_show(&paths, properties) {
-            tracing::warn!("asking the file manager to show {paths:?}: {e:#}");
-        }
-    })
-    .detach();
-}
-
 impl Render for DiskUsageWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let maximized = window.is_maximized();
-        // A slim header: the drag area and the window's buttons (the view has its own toolbar).
-        let header = div()
-            .id("du-window-header")
-            .h(px(36.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .pl(px(14.))
-            .pr(px(8.))
-            .bg(p.toolbar_fill())
-            .border_b_1()
-            .border_color(p.chrome_edge)
-            .on_mouse_down(MouseButton::Left, |e: &MouseDownEvent, window, _| {
-                if e.click_count == 2 {
-                    window.zoom_window();
-                } else {
-                    window.start_window_move();
-                }
-            })
-            .on_mouse_down(MouseButton::Right, |e: &MouseDownEvent, window, _| {
-                window.show_window_menu(e.position)
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(13.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(self.title.clone()),
-            )
-            .child(tip(
-                "Minimize",
-                window_control("minimize", "minimize", p)
-                    .aria_label("Minimize")
-                    .on_click(|_, window, _| window.minimize_window()),
-            ))
-            .child(tip(
-                if maximized { "Restore" } else { "Maximize" },
-                window_control(
-                    if maximized { "restore" } else { "maximize" },
-                    "maximize",
-                    p,
-                )
-                .aria_label(if maximized { "Restore" } else { "Maximize" })
-                .on_click(|_, window, _| window.zoom_window()),
-            ))
-            .child(tip(
-                "Close window",
-                window_control("close", "close", p)
-                    .aria_label("Close")
-                    .on_click(|_, window, _| window.remove_window()),
-            ));
-        let content = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(p.background)
-            .text_color(p.text)
-            .font_family(p.font)
-            .text_size(px(p.text_size.0))
-            .line_height(px(p.text_size.1))
-            .when(!cfg!(target_os = "macos"), |root| root.child(header))
-            .child(div().flex_1().min_h_0().child(self.view.clone()))
-            .children(crate::operations::view(cx))
-            .into_any_element();
-        crate::csd::decorate(content, crate::theme::frame(p.chrome_edge), window, cx)
+        let cards = crate::operations::view(cx).map(IntoElement::into_any_element);
+        crate::app_window::frame(
+            self.title.clone(),
+            self.view.clone(),
+            cards,
+            |window, _| window.remove_window(),
+            window,
+            cx,
+        )
     }
 }
 

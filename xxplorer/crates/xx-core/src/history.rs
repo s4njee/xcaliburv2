@@ -16,6 +16,8 @@ pub struct PaneView {
 pub struct Visit {
     pub path: PathBuf,
     pub view: PaneView,
+    /// The library that was shown from there (V18).
+    pub library: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -103,6 +105,7 @@ mod tests {
                 selection: selected.iter().map(PathBuf::from).collect(),
                 scroll,
             },
+            library: None,
         }
     }
 

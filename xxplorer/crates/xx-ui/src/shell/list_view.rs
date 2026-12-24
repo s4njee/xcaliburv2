@@ -221,7 +221,11 @@ impl Shell {
     ) -> gpui::Stateful<gpui::Div> {
         let sort = self.settings.sort;
         let active = key == sort.key;
-        let label = key.label();
+        let label = match key {
+            // The folder an item is in, not its whole path (V18).
+            SortKey::Column(Column::Path) if self.library_name().is_some() => "Location",
+            _ => key.label(),
+        };
         let facets = match key {
             SortKey::Column(c) if c.has_facets() => Some(c),
             _ => None,
@@ -726,6 +730,10 @@ impl Shell {
             // In search results, Path is the folder the item is in, from where the search
             // started ("docs/2026", "." for the folder itself).
             let text = match (*c, self.is_searching()) {
+                (Column::Path, true) if self.library_name().is_some() => {
+                    let folder = e.path.parent().unwrap_or(&e.path);
+                    super::computer::tilde(folder).replace(['\n', '\r'], " ")
+                }
                 (Column::Path, true) => e
                     .path
                     .parent()

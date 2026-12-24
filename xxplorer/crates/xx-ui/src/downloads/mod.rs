@@ -79,7 +79,7 @@ pub(crate) struct Downloads {
 /// Opens the list kept from last time, off the UI thread.
 pub(crate) fn init(cx: &mut App) {
     // A second instance beside the first would run the same list twice.
-    if std::env::var_os("XXPLORER_MULTI_INSTANCE").is_some() {
+    if crate::beside_xxplorer() {
         install(Err("Downloads are off in this extra instance.".into()), cx);
         return;
     }
