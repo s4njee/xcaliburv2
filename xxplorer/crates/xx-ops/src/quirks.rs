@@ -25,6 +25,8 @@ pub(crate) const CRASH_BEFORE_TIGHTEN: u32 = 1 << 22;
 /// One-shot: fail before an edited copy takes the place of its file, or right after.
 pub(crate) const CRASH_BEFORE_SWAP: u32 = 1 << 23;
 pub(crate) const CRASH_AFTER_SWAP: u32 = 1 << 24;
+/// One-shot: fail after the first item of a change to access lists (V20).
+pub(crate) const CRASH_DURING_ACCESS: u32 = 1 << 25;
 /// No access lists, flags, settable creation dates or extended attributes (macOS writing to
 /// FAT, NFS and some SMB servers).
 #[cfg(target_os = "macos")]

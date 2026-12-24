@@ -29,6 +29,8 @@ use xx_core::info::{Checksums, DirSize};
 use xx_core::{Entry, format_size};
 use xx_ops::EntryAttributes;
 
+#[cfg(target_os = "linux")]
+mod access;
 mod details;
 #[cfg(target_os = "macos")]
 mod get_info;
@@ -165,6 +167,9 @@ pub(crate) struct PropertiesView {
     get_info: Option<get_info::GetInfo>,
     #[cfg(target_os = "linux")]
     notes: Entity<notes::NotesPanel>,
+    /// Once read.
+    #[cfg(target_os = "linux")]
+    access: Option<access::AccessTab>,
     _subs: Vec<Subscription>,
 }
 
@@ -251,10 +256,14 @@ impl PropertiesView {
             get_info: None,
             #[cfg(target_os = "linux")]
             notes,
+            #[cfg(target_os = "linux")]
+            access: None,
             _subs: subscribers,
         };
         #[cfg(target_os = "macos")]
         view.load_get_info(cx);
+        #[cfg(target_os = "linux")]
+        view.load_access(cx);
         if view.paths.len() > 1 {
             view.load_selection(cx);
         } else {
@@ -900,6 +909,8 @@ impl PropertiesView {
                         this.update_owner_fields(attributes, cx);
                         #[cfg(target_os = "macos")]
                         this.sync_levels(cx);
+                        #[cfg(target_os = "linux")]
+                        this.load_access(cx);
                         this.notice = Some(notice);
                     }
                     Err(e) => this.notice = Some(format!("Couldn't update attributes · {e}")),
@@ -1406,7 +1417,10 @@ impl PropertiesView {
             None => (None, true),
         };
         body = body.children(levels);
-        for (i, who) in ["Owner", "Group", "Others"]
+        let own_group = self.masked_group(e.is_dir);
+        let group = if own_group.is_some() { "Mask" } else { "Group" };
+        body = body.children(own_group.map(|rights| row("Group may", rights, false, p)));
+        for (i, who) in ["Owner", group, "Others"]
             .iter()
             .enumerate()
             .filter(|_| each)
@@ -1561,9 +1575,28 @@ impl PropertiesView {
         None
     }
 
-    #[cfg(target_os = "linux")]
-    fn access_list(&self, _: &Info, _: Palette, _: &Context<Self>) -> gpui::Div {
-        div()
+    /// An access list is part of what makes an item "changed since this was opened", and of
+    /// its mode.
+    fn refresh_attributes(&mut self, cx: &mut Context<Self>) {
+        if let (Some(info), Ok(meta)) = (self.info.as_mut(), std::fs::symlink_metadata(&self.path))
+        {
+            info.attributes = EntryAttributes::from(&meta);
+            info.entry.mode = info.attributes.mode;
+            // What was ticked and not applied yet stays if the mode did.
+            if self.mode != info.attributes.mode {
+                self.mode = info.attributes.mode;
+                for (field, (_, bit)) in self.perms.iter().zip(PERM_BITS) {
+                    field.update(cx, |field, cx| field.set_checked(self.mode & bit != 0, cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// What the mode's group bits don't say (V20). Never on a Mac.
+    #[cfg(target_os = "macos")]
+    fn masked_group(&self, _: bool) -> Option<String> {
+        None
     }
 }
 

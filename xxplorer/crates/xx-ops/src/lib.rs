@@ -1,5 +1,6 @@
 //! Headless file operations for xxplorer.
 
+mod acl;
 pub mod archive;
 mod attributes;
 mod control;
@@ -29,6 +30,7 @@ fn test_tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }
 
+pub use acl::{Acl, AclChange, AclEntry, AclLevel, AclLists, AclWho, acl_lists};
 pub use attributes::{
     AttributeFailure, AttributeJob, AttributeOutcome, PendingAttributeJob, pending_attribute_jobs,
 };
@@ -53,7 +55,7 @@ pub use remove::{RemoveProgress, Removed, erase_items, trash_items};
 pub use trash::{NoTrash, Trash, TrashEntry, TrashHidden, without_trash};
 pub use tree::without_companions;
 pub use undo::{
-    ConversionUndo, EditBatch, LastOperation, OperationKind, TrashSnapshot, UndoHistory,
+    AclReport, ConversionUndo, EditBatch, LastOperation, OperationKind, TrashSnapshot, UndoHistory,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

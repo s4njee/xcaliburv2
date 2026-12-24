@@ -145,6 +145,7 @@ pub fn undo_name(last: &LastOperation) -> String {
         OperationKind::Trash => "Move to Trash",
         OperationKind::Convert => "Convert",
         OperationKind::Edit => "Change Details",
+        OperationKind::Permissions => "Change Permissions",
         OperationKind::Compress => "Compress",
         OperationKind::Extract => "Extract",
     };
