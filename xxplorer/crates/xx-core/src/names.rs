@@ -158,6 +158,21 @@ pub fn on_disk(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
+/// The last part of `path` as its folder has it, if that isn't how `path` spells it. The folders
+/// above are left as they are.
+#[cfg(target_os = "macos")]
+pub fn respelled(path: &Path) -> Option<PathBuf> {
+    let given = path.file_name()?;
+    let name = stored_name(path)?;
+    // See `on_disk` about hard links.
+    (name != given && FOLDED.same(&name, given)).then(|| path.with_file_name(name))
+}
+
+#[cfg(target_os = "linux")]
+pub fn respelled(_: &Path) -> Option<PathBuf> {
+    None
+}
+
 /// The name the item at `path` has in its folder.
 #[cfg(target_os = "macos")]
 fn stored_name(path: &Path) -> Option<std::ffi::OsString> {

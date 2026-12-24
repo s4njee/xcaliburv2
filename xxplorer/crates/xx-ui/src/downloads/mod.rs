@@ -4,30 +4,50 @@
 //! The queue does its work on its own threads. This reads it a few times a second while anything
 //! runs, and not at all otherwise.
 
+pub(crate) mod headers;
 mod notice;
 mod panel;
 mod text;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Global, Hsla, InteractiveElement, IntoElement,
-    ParentElement, PathBuilder, Pixels, Role, StatefulInteractiveElement, Styled, Window, WindowId,
-    canvas, div, point,
+    App, AppContext, Bounds, Context, Entity, Global, Hsla, InteractiveElement, ParentElement,
+    PathBuilder, Pixels, Role, StatefulInteractiveElement, Styled, Window, WindowId, canvas, div,
+    point,
 };
 use xx_core::config::{ClearFinished, DownloadPrefs};
 use xx_ops::downloads::{
-    DownloadId, DownloadOptions, DownloadQueue, DownloadRow, DownloadState, NewDownload,
+    Check, DownloadId, DownloadOptions, DownloadQueue, DownloadRow, DownloadState, NewDownload,
 };
 
 use crate::scale::px;
 use crate::theme::Palette;
 
 pub(crate) use panel::{DownloadPanel, PanelEvent, key_bindings};
+
+/// What the field's menu sets for the links added next (DL-03.7).
+#[derive(Clone, Debug, Default)]
+struct Batch {
+    streams: Option<usize>,
+    paused: bool,
+    name: Option<OsString>,
+    check: Option<Check>,
+}
+
+/// The web links in `text`, if it holds nothing else.
+pub(crate) fn only_links(text: &str) -> Option<Vec<String>> {
+    let whole = |word: &str| {
+        xx_ops::downloads::is_url(OsStr::new(word)) && xx_ops::downloads::parse_url(word).is_ok()
+    };
+    let words: Vec<_> = text.split_whitespace().map(str::to_owned).collect();
+    (!words.is_empty() && words.iter().all(|word| whole(word))).then_some(words)
+}
 
 /// How often the list is read while something runs.
 const TICK: Duration = Duration::from_millis(200);
@@ -43,6 +63,8 @@ pub(crate) struct Downloads {
     queue: Option<DownloadQueue>,
     /// Why there is no queue.
     problem: Option<String>,
+    /// While the list is being opened: what to add to it then.
+    early: Option<Vec<NewDownload>>,
     rows: Vec<DownloadRow>,
     speeds: HashMap<DownloadId, Speed>,
     /// Something finished or failed since a panel was last open.
@@ -62,6 +84,7 @@ pub(crate) fn init(cx: &mut App) {
         return;
     }
     let downloads = install(Err("The download list is still opening.".into()), cx);
+    downloads.update(cx, |this, _| this.early = Some(Vec::new()));
     let database = crate::session::database_path();
     let prefs = crate::settings::downloads(cx);
     let task = cx.background_spawn(async move {
@@ -102,6 +125,8 @@ fn options(prefs: &DownloadPrefs) -> DownloadOptions {
         streams: prefs.streams as usize,
         at_once: prefs.at_once as usize,
         per_server: prefs.per_server as usize,
+        speed_limit: (prefs.speed_limit > 0).then(|| u64::from(prefs.speed_limit) * 1000),
+        sign_in: Some(headers::sign_in()),
         ..DownloadOptions::default()
     }
 }
@@ -138,6 +163,7 @@ fn install(queue: Result<DownloadQueue, String>, cx: &mut App) -> Entity<Downloa
         let mut this = Downloads {
             queue: None,
             problem: None,
+            early: None,
             rows: Vec::new(),
             speeds: HashMap::new(),
             news: false,
@@ -215,10 +241,16 @@ impl Speed {
 
 impl Downloads {
     fn opened(&mut self, queue: Result<DownloadQueue, String>, cx: &mut Context<Self>) {
+        let early = self.early.take().unwrap_or_default();
         match queue {
             Ok(queue) => {
-                self.queue = Some(queue);
                 self.problem = None;
+                if !early.is_empty()
+                    && let Err(error) = queue.add(early)
+                {
+                    self.problem = Some(format!("{error:#}"));
+                }
+                self.queue = Some(queue);
             }
             Err(problem) => self.problem = Some(problem),
         }
@@ -341,6 +373,7 @@ impl Downloads {
         &mut self,
         links: Vec<url::Url>,
         folder: &Path,
+        batch: Batch,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let new = links
@@ -348,10 +381,16 @@ impl Downloads {
             .map(|url| NewDownload {
                 url,
                 folder: folder.to_path_buf(),
-                name: None,
-                paused: false,
+                name: batch.name.clone(),
+                paused: batch.paused,
+                streams: batch.streams,
+                check: batch.check.clone(),
             })
             .collect();
+        if let Some(early) = &mut self.early {
+            early.extend(new);
+            return Ok(());
+        }
         self.with(cx, |queue| queue.add(new)).map(|_| ())
     }
 
@@ -381,7 +420,7 @@ pub(crate) fn button(
     p: Palette,
     window: &Window,
     cx: &App,
-) -> Option<impl IntoElement> {
+) -> Option<mkit::tooltip::Tooltip> {
     let downloads = view(cx)?;
     let downloads = downloads.read(cx);
     let badge = downloads.badge();

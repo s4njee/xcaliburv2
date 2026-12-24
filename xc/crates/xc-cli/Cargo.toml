@@ -18,6 +18,8 @@ path = "src/bin/xct.rs"
 [features]
 default = ["libarchive", "rar-create", "tape"]
 libarchive = ["xc-core/libarchive", "xct/libarchive"]
+vendored-libarchive = ["libarchive", "xc-core/vendored-libarchive", "xct/vendored-libarchive"]
+system-libarchive = ["libarchive", "xc-core/system-libarchive", "xct/system-libarchive"]
 rar-create = ["xc-core/rar-create", "xct/rar-create"]
 experimental-bzip3 = ["xc-core/experimental-bzip3", "xct/experimental-bzip3"]
 tape = ["xct/tape"]
@@ -27,7 +29,7 @@ x-config.workspace = true
 xc-core.workspace = true
 x-term.workspace = true
 xct.workspace = true
-age.workspace = true
+age = { workspace = true, features = ["armor"] }
 aws-lc-rs.workspace = true
 base64.workspace = true
 clap = { workspace = true, features = ["derive"] }
@@ -54,6 +56,7 @@ ureq = { workspace = true, features = ["rustls"] }
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 toml = { workspace = true, features = ["parse", "serde", "std"] }
 zeroize.workspace = true
+zxcvbn.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 async-io.workspace = true

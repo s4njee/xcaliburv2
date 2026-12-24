@@ -63,6 +63,8 @@ pub struct Stats {
     pub acknowledged: AtomicBool,
     pub deleting: AtomicBool,
     pub deleted: AtomicU64,
+    /// What the receiver said of its disk ([`space`]).
+    pub space: Mutex<Option<Space>>,
 }
 
 impl Stats {
@@ -90,6 +92,7 @@ impl Stats {
             acknowledged: AtomicBool::new(false),
             deleting: AtomicBool::new(false),
             deleted: AtomicU64::new(0),
+            space: Mutex::new(None),
         }
     }
 }
@@ -138,6 +141,28 @@ pub fn seen_entry(entry: &EntryMeta) {
 pub fn planned(bytes: u64) {
     stats().planned_files.fetch_add(1, Relaxed);
     stats().planned_bytes.fetch_add(bytes, Relaxed);
+}
+
+/// The bytes free where the receiver writes, and how many more than now the copy would take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Space {
+    pub free: u64,
+    pub needs: u64,
+}
+
+/// The receiver has counted its disk's room: kept for `done`, and said once if it is too little.
+pub fn space(now: Space) {
+    let before = stats().space.lock().unwrap().replace(now);
+    let short = |space: &Space| space.needs > space.free;
+    if short(&now) && !before.is_some_and(|before| short(&before)) && !json() {
+        let line = format!(
+            "xs: warning: this may not fit: it needs {} or more, and the destination has {} free",
+            fmt_size(now.needs),
+            fmt_size(now.free)
+        );
+        crate::logfile::line(&line);
+        stderr_line(&line);
+    }
 }
 
 /// The receiver's created counts, from DONE or its own.
@@ -1253,6 +1278,9 @@ fn totals_line(
         ("dry_run", dry_run.into()),
     ]);
     if complete.is_some() {
+        if let Some(space) = *stats().space.lock().unwrap() {
+            fields.extend([("bytes_needed", space.needs.into()), ("bytes_free", space.free.into())]);
+        }
         if let Some([(_, source), (_, destination)]) = crate::transport::relay_hops() {
             let source = crate::transport::json_info(source.as_ref());
             let destination = crate::transport::json_info(destination.as_ref());
@@ -1370,6 +1398,7 @@ pub fn eprint_code(code: i32, line: &str) {
 
 /// As [`eprint_code`], naming the file, side and errno in the `error` event (XDO-02).
 pub fn eprint_detail(code: i32, line: &str, detail: &crate::errors::Detail) {
+    crate::hints::note(line, detail);
     eprint_full(Some(code), line, Some(detail));
 }
 
@@ -1478,7 +1507,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn json_string(value: &[u8]) -> String {
+pub(crate) fn json_string(value: &[u8]) -> String {
     let mut out = String::from("\"");
     for chunk in value.utf8_chunks() {
         for c in chunk.valid().chars() {
@@ -1580,9 +1609,17 @@ pub fn summary(stats: bool, verbose: i64, dry_run: bool, human: bool) -> String 
             fmt_size(xfer_bytes),
             fmt_num(load(&s.deleted))
         ));
+        if let Some(Space { free, needs }) = *s.space.lock().unwrap() {
+            let short = if needs > free { TOO_LITTLE } else { "" };
+            out.push_str(&format!("{ROOM}{} more, and {} is free{short}\n", fmt_size(needs), fmt_size(free)));
+        }
     }
     out
 }
+
+/// The dry run's line on the destination's disk, and its end when the copy would not fit.
+pub(crate) const ROOM: &str = "the destination needs ";
+pub(crate) const TOO_LITTLE: &str = ": too little";
 
 #[cfg(test)]
 mod tests {

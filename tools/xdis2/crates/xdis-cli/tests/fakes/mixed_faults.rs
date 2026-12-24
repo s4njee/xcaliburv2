@@ -1,6 +1,7 @@
-use super::{DaemonProcess, EPISODE, FleetFixture, await_child};
+use super::{DaemonProcess, EPISODE, FleetFixture, PATIENCE, await_child};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -57,6 +58,33 @@ fn encodes(fleet: &FleetFixture) -> BTreeMap<(i64, u32), usize> {
     counts
 }
 
+/// The arguments of a process, without `/proc`.
+#[cfg(not(target_os = "linux"))]
+fn arguments(pid: i64) -> Option<Vec<String>> {
+    let out = Command::new("ps")
+        .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let line = String::from_utf8(out.stdout).ok()?;
+    out.status
+        .success()
+        .then(|| line.split_whitespace().map(String::from).collect())
+}
+
+/// Checked just before the signal: there is no pidfd to hold on to the process with.
+#[cfg(not(target_os = "linux"))]
+fn kill_checked(pid: i64, marker: &Path, mode: &str) -> bool {
+    let marker = marker.to_str().unwrap();
+    arguments(pid).is_some_and(|args| {
+        args.iter().any(|arg| arg == marker) && args.iter().any(|arg| arg == mode)
+    }) && Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[cfg(target_os = "linux")]
 fn kill_checked(pid: i64, marker: &Path, mode: &str) -> bool {
     // Tie the signal to that process, and verify its arguments belong to this test's scratch.
     Command::new("python3")
@@ -90,12 +118,20 @@ fn agent_pid(pids: &Path, host: &str) -> Option<i64> {
         .parse()
         .ok()?;
     // A coordinator restart leaves the prior session's PID file until the new SSH exec.
-    let argv = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
     let scratch = pids.parent()?.join(host);
-    let mut args = argv.split(|&byte| byte == 0);
-    (args.clone().any(|arg| arg == b"agent")
-        && args.any(|arg| arg == scratch.as_os_str().as_bytes()))
-    .then_some(pid)
+    #[cfg(target_os = "linux")]
+    let ours = {
+        let argv = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let mut args = argv.split(|&byte| byte == 0);
+        args.clone().any(|arg| arg == b"agent")
+            && args.any(|arg| arg == scratch.as_os_str().as_bytes())
+    };
+    #[cfg(not(target_os = "linux"))]
+    let ours = {
+        let args = arguments(pid)?;
+        args.iter().any(|arg| arg == "agent") && args.iter().any(|arg| Path::new(arg) == scratch)
+    };
+    ours.then_some(pid)
 }
 
 fn exercise(seed: u64) {
@@ -346,8 +382,16 @@ fn exercise(seed: u64) {
         }
     }
 
-    let deadline = Instant::now() + Duration::from_secs(120);
+    // How long all of it takes depends on the machine; standing still is what is wrong.
+    let (mut done, mut deadline) = (0, Instant::now() + PATIENCE);
     loop {
+        let now_done = tasks()
+            .iter()
+            .filter(|t| t.state == TaskState::Verified)
+            .count();
+        if now_done > done {
+            (done, deadline) = (now_done, Instant::now() + PATIENCE);
+        }
         let jobs = queue_jobs(&xq_socket).unwrap_or_default();
         assert!(
             !jobs

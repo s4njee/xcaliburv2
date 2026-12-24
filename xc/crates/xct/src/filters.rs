@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use xc_core::archive::Format;
 use xc_core::codec::{self, Filter};
 
+/// Unlike GNU tar, which says that nothing "does not look like a tar archive" (backlog XS-7).
+pub(super) const NO_INPUT: &str = "no input: the archive is empty";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Compression {
     Native(Filter),
@@ -617,10 +620,7 @@ fn with_fifo_reader<T>(
     }
 
     let buffered = input.fill_buf()?;
-    ensure!(
-        !buffered.is_empty(),
-        "This does not look like a tar archive"
-    );
+    ensure!(!buffered.is_empty(), NO_INPUT);
     let mut saved = Vec::new();
     let (codec, magic) = if buffered.len() < 8 {
         // The signature can span writes. Read only enough for the probe
@@ -720,7 +720,7 @@ fn open_reader<T>(
         }
         let mut prefix = Vec::with_capacity(8);
         (&mut input).take(8).read_to_end(&mut prefix)?;
-        ensure!(!prefix.is_empty(), "This does not look like a tar archive");
+        ensure!(!prefix.is_empty(), NO_INPUT);
         let (codec, magic) = explicit.cloned().map_or_else(
             || initial.unwrap_or_else(|| Compression::probe(&prefix, None)),
             |codec| (codec, false),
@@ -776,7 +776,7 @@ fn open_reader<T>(
             if file.metadata()?.is_file() {
                 let mut file = BufReader::new(file);
                 let prefix = file.fill_buf()?;
-                ensure!(!prefix.is_empty(), "This does not look like a tar archive");
+                ensure!(!prefix.is_empty(), NO_INPUT);
                 let detected = Compression::detect(prefix);
                 if explicit.is_none() && !detected.is_none() {
                     bail!("Archive is compressed. Use {} option", detected.read_flag());
@@ -785,7 +785,7 @@ fn open_reader<T>(
             }
         }
         let (prefix, input) = xc_core::probe(xc_core::open_input(archive)?)?;
-        ensure!(!prefix.is_empty(), "This does not look like a tar archive");
+        ensure!(!prefix.is_empty(), NO_INPUT);
         let detected = Compression::detect(&prefix);
         let configured = match explicit {
             Some(Compression::Native(filter)) => *filter,
@@ -803,7 +803,7 @@ fn open_reader<T>(
             (explicit.clone(), false)
         } else {
             let prefix = input.fill_buf()?;
-            ensure!(!prefix.is_empty(), "This does not look like a tar archive");
+            ensure!(!prefix.is_empty(), NO_INPUT);
             Compression::probe(prefix, (prefix.len() >= 512).then_some(archive))
         };
         if finish && filter.is_none() {
@@ -859,7 +859,7 @@ fn open_reader<T>(
         BufReader::with_capacity(options.record_size, file)
     };
     let prefix = file.fill_buf()?;
-    ensure!(!prefix.is_empty(), "This does not look like a tar archive");
+    ensure!(!prefix.is_empty(), NO_INPUT);
     let (detected, magic) = if let Some(configured) = explicit {
         (configured.clone(), false)
     } else {

@@ -6,6 +6,7 @@ path dependency, directly or not) on a crate in a project that changed. A change
 workspace-wide file checks everything. Prints a JSON list of matrix entries.
 
 Usage: changed-projects.py BASE_SHA [HEAD_SHA]   (an empty or all-zero BASE checks everything)
+CI_PROJECTS, a comma-separated list, overrides the range (a manual run of the workflow).
 """
 import json
 import os
@@ -43,9 +44,7 @@ PROJECTS = {
     "tools/xsum": {"run": "-p xsum --bin xsum", "deny": True, "fmt": True, "apt": "base"},
     "tools/xt": {"run": "-p xt --bin xt", "deny": True, "fmt": True, "apt": "base"},
     "tools/xtop": {"run": "-p xtop", "deny": False, "fmt": True, "apt": "base"},
-    # xv is left out until its Streetlight API (probe, client_fingerprint) is on Streetlight's
-    # master: it builds only against a local checkout today (xcalibur plan.md, MONO-12).
-    # "tools/xv": {"run": "-p xv --bin xv", "deny": True, "fmt": True, "apt": "base"},
+    "tools/xv": {"run": "-p xv --bin xv", "deny": True, "fmt": True, "apt": "xv"},
     "apps/xxbackup": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
     "apps/xview": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
     "xxplorer": {"run": None, "deny": False, "fmt": True, "apt": "gui"},
@@ -98,13 +97,16 @@ def path_deps(manifest_dir, t, ws_deps):
 
 
 def main():
+    chosen = {p.strip() for p in os.environ.get("CI_PROJECTS", "").split(",") if p.strip()}
+    if chosen - set(PROJECTS):
+        sys.exit(f"unknown projects: {', '.join(sorted(chosen - set(PROJECTS)))}")
     base = sys.argv[1] if len(sys.argv) > 1 else ""
     head = sys.argv[2] if len(sys.argv) > 2 else "HEAD"
     ws, mem = members()
     project_of = {m: project_for(m) for m in mem}
-    everything = not base or set(base) == {"0"}
+    everything = not chosen and (not base or set(base) == {"0"})
     changed = set()
-    if not everything:
+    if not everything and not chosen:
         diff = subprocess.run(["git", "diff", "--name-only", base, head], cwd=ROOT,
                               capture_output=True, text=True)
         if diff.returncode != 0:
@@ -132,6 +134,8 @@ def main():
             if p in PROJECTS and p not in changed and ds & changed:
                 changed.add(p)
                 grew = True
+    if chosen:
+        changed = chosen
     matrix = []
     for p in sorted(changed):
         crates = sorted(t["package"]["name"] for m, t in mem.items()

@@ -165,6 +165,58 @@ fn cancel_and_abort_stop_tasks_promptly() {
     assert!(t.elapsed() < Duration::from_secs(3));
 }
 
+/// The worker runs test encodes before it answers `hello`. A session that ends meanwhile must stop
+/// them: xdis exits at once on a third Ctrl-C, and nothing else would.
+#[test]
+fn a_session_that_ends_during_startup_stops_the_test_encodes() {
+    for how in ["eof", "abort", "sigterm"] {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("scratch");
+        let mut w = Worker::start(dir.path(), &["--scratch", scratch.to_str().unwrap()]);
+        let pid_file = dir.path().join("encoder.pid");
+        // `Worker::start` wrote a quick encoder; no `hello` has been sent, so none has run yet.
+        std::fs::write(
+            dir.path().join("avifenc"),
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho $$ > '{0}.new'; mv '{0}.new' '{0}'\nexec sleep 30\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        w.send(json!({"v": 1, "type": "hello", "proto": 1, "run_id": "r1", "session_id": "s1"}));
+        let until = Instant::now() + Duration::from_secs(20);
+        while !pid_file.exists() {
+            assert!(Instant::now() < until, "{how}: no test encode started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let encoder = nix::unistd::Pid::from_raw(pid);
+        assert!(nix::sys::signal::kill(encoder, None).is_ok(), "{how}");
+        match how {
+            "eof" => w.stdin = None,
+            "abort" => w.send(json!({"v": 1, "type": "abort"})),
+            _ => nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(w.child.id() as i32),
+                nix::sys::signal::Signal::SIGTERM,
+            )
+            .unwrap(),
+        }
+        assert!(
+            w.wait_exit(Duration::from_secs(3)),
+            "{how}: the worker outlived its session"
+        );
+        assert!(
+            nix::sys::signal::kill(encoder, None).is_err(),
+            "{how}: the encoder outlived the worker"
+        );
+        assert!(!scratch.join("r1/s1").exists(), "{how}: scratch left behind");
+    }
+}
+
 #[test]
 fn one_worker_per_run_per_host_and_old_scratch_is_cleared() {
     let dir = tempfile::tempdir().unwrap();

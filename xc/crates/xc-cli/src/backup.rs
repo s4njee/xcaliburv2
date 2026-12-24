@@ -51,9 +51,8 @@ pub(crate) struct Options {
     /// Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS.
     #[arg(long)]
     pub reproducible: bool,
-    /// Prepend this relative path to member names.
-    #[arg(long, value_name = "PATH")]
-    pub prefix: Option<PathBuf>,
+    #[command(flatten)]
+    pub names: crate::release::Names,
     /// Archive tracked working-tree files, ignoring untracked files.
     #[arg(long)]
     pub git: bool,
@@ -67,10 +66,12 @@ pub(crate) struct Options {
     #[command(flatten)]
     pub password: crate::passwd::Input,
     #[command(flatten)]
+    pub weak: crate::strength::Weak,
+    #[command(flatten)]
     pub age: crate::age_args::Seal,
     /// Who the archive is encrypted to, once the keys are read.
     #[arg(skip)]
-    pub sealing: Option<xc_core::envelope::Seal>,
+    pub sealing: Option<crate::age_args::Sealed>,
 }
 
 pub(crate) fn suffixed(path: &Path, suffix: &str) -> PathBuf {
@@ -349,8 +350,9 @@ pub(crate) fn inspect_build(path: &Path, expected_digest: &str) -> xc_core::Resu
 pub(crate) fn checksum_file(
     archive: &Path,
     digest: &str,
+    source: Option<&fs::Metadata>,
 ) -> xc_core::Result<tempfile::NamedTempFile> {
-    let mut sidecar = tempfile::NamedTempFile::new_in(xc_core::parent_of(archive))?;
+    let mut sidecar = xc_core::stage_output(&checksum_path(archive), source)?;
     write_checksum(&mut sidecar, archive, digest)?;
     sidecar.as_file().sync_all()?;
     Ok(sidecar)
@@ -362,11 +364,12 @@ fn write_checksum(output: &mut dyn Write, path: &Path, digest: &str) -> io::Resu
 }
 
 fn stage_release_sums(
+    path: &Path,
     archive: &Path,
     digest: &str,
     sidecars: [(&Path, &tempfile::NamedTempFile); 3],
 ) -> xc_core::Result<tempfile::NamedTempFile> {
-    let mut sums = tempfile::NamedTempFile::new_in(xc_core::parent_of(archive))?;
+    let mut sums = xc_core::stage_output(path, None)?;
     write_checksum(sums.as_file_mut(), archive, digest)?;
     for (path, file) in sidecars {
         write_checksum(sums.as_file_mut(), path, &sha256(&mut file.reopen()?)?)?;
@@ -381,7 +384,9 @@ pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> R
     let sealed = inner.is_some() || matches!(options.encrypt, Some(crate::passwd::Encryption::Age));
     if !sealed && options.age.given() {
         return Err(diagnostics::Diagnostic::with_hint(
-            Error::invalid_request("-r, -R and --work-factor are for age-encrypted archives"),
+            Error::invalid_request(
+                "-r, -R, --armor, --classic-ok and --work-factor are for age-encrypted archives",
+            ),
             "Name the archive NAME.tar.zst.age, or add --encrypt age.",
         ));
     }
@@ -423,7 +428,7 @@ pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> R
     }
     let password = std::mem::take(&mut options.password);
     let destination = request.archive.clone();
-    password.create(&destination, options.encrypt, || {
+    password.create(&destination, options.encrypt, options.weak.weak_ok, || {
         create_inner(request, options, mode)
     })
 }
@@ -466,30 +471,44 @@ fn seal_request(request: &mut Create, options: &mut Options, inner: Option<&Path
             "Name it NAME.tar.zst.age, or encrypt a ZIP with --encrypt aes.",
         ));
     }
-    options.sealing = Some(options.age.sealing(&options.password, &request.archive)?);
+    options.sealing = Some(options.age.sealing(
+        &options.password,
+        options.weak.weak_ok,
+        &request.archive,
+        &request.sources,
+    )?);
     Ok(())
 }
 
 /// Write the archive through `encode` into `output`, inside age when `sealing` says so.
 fn sealed_write(
-    sealing: Option<&xc_core::envelope::Seal>,
+    sealing: Option<&crate::age_args::Sealed>,
     output: &mut dyn Write,
     encode: &mut dyn FnMut(&mut dyn Write) -> xc_core::Result<()>,
 ) -> xc_core::Result<()> {
     let Some(seal) = sealing else {
         return encode(output);
     };
-    let mut sealed = seal.wrap(output)?;
-    encode(&mut sealed)?;
-    sealed.finish()?;
+    if seal.armor {
+        let mut sealed = seal.to.wrap(xc_core::envelope::armor(output)?)?;
+        encode(&mut sealed)?;
+        sealed.finish()?.finish()?;
+    } else {
+        let mut sealed = seal.to.wrap(output)?;
+        encode(&mut sealed)?;
+        sealed.finish()?;
+    }
     Ok(())
 }
 
 fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()> {
     request.archive = expand_name(&request.archive)?;
     if options.git {
-        request.sources = crate::release::tracked(&request.sources)?;
+        request.sources =
+            crate::release::tracked(&request.sources, options.names.directory.as_deref())?;
     }
+    let roots = crate::release::roots(&request.sources, &options.names)?;
+    request.sources = roots.iter().map(|(disk, _)| disk.clone()).collect();
     if options.split_size.is_some()
         && request.format.is_none()
         && Format::from_path(&request.archive).is_none()
@@ -519,7 +538,7 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
     );
     let splitting = options.split_size.is_some();
     let before = fs::symlink_metadata(&request.archive).ok();
-    let output = run_create(&request, options, format, &progress);
+    let output = run_create(&request, roots, options, format, &progress);
     let creation = output.map_err(|error| {
         if !error.is_cancelled() {
             return diagnostics::job_error(&Request::Create(request.clone()), error);
@@ -585,6 +604,7 @@ struct Creation {
 
 fn run_create(
     request: &Create,
+    roots: Vec<(PathBuf, PathBuf)>,
     options: Options,
     format: Format,
     display: &progress::Display,
@@ -683,7 +703,6 @@ fn run_create(
         .chain(manifest_path.as_deref())
         .chain(extra_paths)
         .collect();
-    let roots = crate::release::roots(&request.sources, options.prefix.as_deref())?;
     use std::os::fd::AsFd;
     let mut sources = collect(
         roots,
@@ -729,6 +748,7 @@ fn run_create(
         },
     )?;
     crate::warnings::check()?;
+    crate::release::check_collisions(&sources)?;
     if let Some(epoch) = epoch {
         crate::release::normalize(&mut sources, epoch);
     }
@@ -757,18 +777,19 @@ fn run_create(
     }
     let Some(output) = &output else {
         let mut writer = crate::stdout::stdout();
-        if let Some(seal) = &options.sealing {
-            let mut sealed = seal.wrap(&mut writer)?;
-            crate::release::write(
-                format,
-                &mut progress.writer(&mut sealed),
-                request.level,
-                &sources,
-                progress,
-                epoch,
-                None,
-            )?;
-            sealed.finish()?;
+        if options.sealing.is_some() {
+            sealed_write(options.sealing.as_ref(), &mut writer, &mut |output| {
+                crate::release::write(
+                    format,
+                    &mut progress.writer(output),
+                    request.level,
+                    &sources,
+                    progress,
+                    epoch,
+                    None,
+                )
+                .map(|_| ())
+            })?;
             writer.flush()?;
             progress.finish();
             return Ok(Creation::default());
@@ -815,13 +836,12 @@ fn run_create(
         progress.finish();
         return Ok(Creation::default());
     };
-    let mut stage =
-        tempfile::NamedTempFile::new_in(xc_core::parent_of(output)).with_context(|| {
-            format!(
-                "creating temporary output for {}",
-                request.archive.display()
-            )
-        })?;
+    let mut stage = xc_core::stage_output(output, None).with_context(|| {
+        format!(
+            "creating temporary output for {}",
+            request.archive.display()
+        )
+    })?;
     let mut manifest = None;
     let mut staged_archive_hash = None;
     let mut encode = |output: &mut dyn Write| -> xc_core::Result<()> {
@@ -945,7 +965,7 @@ fn run_create(
     };
     let checksum = sidecar
         .as_ref()
-        .map(|_| checksum_file(output, digest.as_deref().expect("computed digest")))
+        .map(|_| checksum_file(output, digest.as_deref().expect("computed digest"), None))
         .transpose()?;
     if options.verify || options.checksum || options.manifest {
         stage.as_file().sync_all()?;
@@ -967,8 +987,9 @@ fn run_create(
             &options.password,
             options.sign_also,
         )?;
-        let sums = if sums_path.is_some() {
+        let sums = if let Some(sums_path) = &sums_path {
             Some(stage_release_sums(
+                sums_path,
                 output,
                 digest.as_deref().expect("computed digest"),
                 [
@@ -1070,7 +1091,7 @@ fn stage_manifest(
     let header = manifest_header(format, level, epoch, archive, outboard);
     let mut records = records.into_inner().map_err(|error| error.into_error())?;
     records.rewind()?;
-    let mut manifest = tempfile::NamedTempFile::new_in(xc_core::parent_of(path))?;
+    let mut manifest = xc_core::stage_output(path, None)?;
     manifest::write_header(manifest.as_file_mut(), &header)?;
     xc_core::copy(&mut records, manifest.as_file_mut())?;
     manifest.as_file().sync_all()?;

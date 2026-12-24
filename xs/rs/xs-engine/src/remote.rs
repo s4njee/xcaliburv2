@@ -46,7 +46,39 @@ pub fn shell_string(cli: &Cli) -> OsString {
 
 /// The remote shell's words.
 pub fn shell_words(cli: &Cli) -> Vec<OsString> {
-    cli::split_words(&shell_string(cli))
+    let mut words = cli::split_words(&shell_string(cli));
+    if is_ssh(&words) {
+        if cli.ip_version != 0 {
+            words.push(format!("-{}", char::from(cli.ip_version)).into());
+        }
+        words.extend(ssh_options(cli));
+    }
+    words
+}
+
+pub fn is_ssh(words: &[OsString]) -> bool {
+    words.first().is_some_and(|word| std::path::Path::new(word).file_name() == Some(OsStr::new("ssh")))
+}
+
+/// ssh's words for `--port` and `--contimeout`.
+fn ssh_options(cli: &Cli) -> Vec<OsString> {
+    let port = cli.ssh_port.map(|port| format!("-p{port}").into());
+    let wait = cli.ssh_wait.map(|wait| format!("-oConnectTimeout={wait}").into());
+    port.into_iter().chain(wait).collect()
+}
+
+/// `-e`'s value for rsync, which has `--port` and `--contimeout` for its daemon only.
+pub fn rsync_shell(cli: &Cli) -> Option<OsString> {
+    let options = ssh_options(cli);
+    let mut shell = shell_string(cli);
+    if options.is_empty() || !is_ssh(&cli::split_words(&shell)) {
+        return None;
+    }
+    for option in options {
+        shell.push(" ");
+        shell.push(option);
+    }
+    Some(shell)
 }
 
 /// The remote shell's words, then the host.
@@ -128,7 +160,9 @@ fn require_pq(command: &mut Command, program: &OsStr) -> io::Result<()> {
 /// links it to `xs`), then the program `$XSYNC_REMOTE_PATH` names (the local environment's,
 /// else the remote's), then `xs` the same two ways, which may also be the retired C++ one. Nothing found exits 127, which the client reports or falls back
 /// on. It runs under `sh -c`, so the remote login shell's syntax does not matter.
-pub fn lookup_command(override_path: Option<&OsStr>) -> Vec<u8> {
+///
+/// With `sudo` (`--remote-sudo`), what is found is run as root, if sudo lets it without a password.
+pub fn lookup_command(override_path: Option<&OsStr>, sudo: bool) -> Vec<u8> {
     let mut script = Vec::new();
     script.extend_from_slice(
         b"if command -v xs-rs >/dev/null 2>&1; then exec xs-rs \"$@\"; fi; \
@@ -148,10 +182,31 @@ pub fn lookup_command(override_path: Option<&OsStr>) -> Vec<u8> {
           if command -v xs >/dev/null 2>&1; then exec xs \"$@\"; fi; \
           if [ -x \"$HOME/.local/bin/xs\" ]; then exec \"$HOME/.local/bin/xs\" \"$@\"; fi; exit 127",
     );
+    in_shell(&script, sudo)
+}
+
+/// `script`, which ends in `exec PROGRAM "$@"`, for the remote login shell.
+fn in_shell(script: &[u8], sudo: bool) -> Vec<u8> {
+    let script = if sudo { [AS_ROOT.as_bytes(), &with_sudo(script)].concat() } else { script.to_vec() };
     let mut command = b"sh -c ".to_vec();
     command.extend_from_slice(&shell_quote(&script));
     command.extend_from_slice(b" xs");
     command
+}
+
+/// Runs a program as root, or says what sudo would need for it.
+const AS_ROOT: &str = r#"as_root() { program=$(command -v "$1"); shift; \
+if sudo -n -- "$program" --version >/dev/null 2>&1; then exec sudo -n -- "$program" "$@"; fi; \
+echo "xs: --remote-sudo: sudo on this host does not run $program without a password. To let it, run 'sudo visudo' there and add this line, which lets $(id -un) change any file as root:" >&2; \
+echo "    $(id -un) ALL=(root) NOPASSWD: $program" >&2; exit 1; }; "#;
+
+fn with_sudo(script: &[u8]) -> Vec<u8> {
+    String::from_utf8_lossy(script).replace("exec ", "as_root ").into_bytes()
+}
+
+/// `--rsync-path=PROGRAM` with `--remote-sudo`.
+pub fn sudo_command(program: &OsStr) -> Vec<u8> {
+    in_shell(&[b"exec ", program.as_bytes(), b" \"$@\""].concat(), true)
 }
 
 /// A release asset's name for a remote `uname -s` / `uname -m`.

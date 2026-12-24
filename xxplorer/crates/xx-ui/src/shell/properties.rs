@@ -1,6 +1,6 @@
 //! Properties dialog (plan §5 "Metadata", §9 M6; tabs and parallel totals 2026-12-03, plan
 //! §11): a General tab with the size, dates and default application, a Permissions tab with
-//! ownership, a Checksums tab for files, and a Drive tab for a volume's mount point (drive
+//! ownership, a Checksums tab for files, a Details tab for songs and photos, and a Drive tab for a volume's mount point (drive
 //! health, scrub and TRIM; research.md "Drive tools"). Several selected items get one
 //! combined total.
 //! Every filesystem read and write runs off the UI thread.
@@ -29,8 +29,10 @@ use xx_core::info::{Checksums, DirSize};
 use xx_core::{Entry, format_size};
 use xx_ops::EntryAttributes;
 
+mod details;
 #[cfg(target_os = "macos")]
 mod get_info;
+mod look;
 
 use super::Shell;
 use crate::theme::{Palette, palette};
@@ -49,6 +51,7 @@ enum SizeState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     General,
+    Details,
     Permissions,
     Checksums,
     Drive,
@@ -58,6 +61,7 @@ impl Tab {
     fn token(self) -> &'static str {
         match self {
             Tab::General => "general",
+            Tab::Details => "details",
             Tab::Permissions => "permissions",
             Tab::Checksums => "checksums",
             Tab::Drive => "drive",
@@ -67,6 +71,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Tab::General => "General",
+            Tab::Details => "Details",
             Tab::Permissions => "Permissions",
             Tab::Checksums => "Checksums",
             Tab::Drive => "Drive",
@@ -102,6 +107,8 @@ struct Info {
     created: Option<SystemTime>,
     accessed: Option<SystemTime>,
     link_target: Option<PathBuf>,
+    /// For a folder that can be given an icon or a colour (V8).
+    look: Option<look::LookState>,
     cloud: Option<xx_core::cloud::CloudStatus>,
     sharing: Option<xx_sys::cloud::Sharing>,
     versions: Vec<xx_core::versions::Version>,
@@ -143,6 +150,8 @@ pub(crate) struct PropertiesView {
     is_file: Option<bool>,
     /// Drive tools when the item is a volume's mount point.
     drive: Option<xx_sys::drive_tools::Tools>,
+    /// For songs and photos (V10).
+    details: Option<details::DetailsTab>,
     /// A scrub or trim being started (its pkexec prompt may be up).
     drive_busy: bool,
     /// The last drive action's outcome, and whether it failed.
@@ -228,6 +237,7 @@ impl PropertiesView {
             notice: None,
             is_file: None,
             drive: None,
+            details: None,
             drive_busy: false,
             drive_note: None,
             preferred: None,
@@ -351,6 +361,7 @@ impl PropertiesView {
             this.update(cx, |this, cx| {
                 this.selection = Some(selection);
                 this.count(this.paths.clone(), cx);
+                this.load_details(cx);
                 cx.notify();
             })
             .ok();
@@ -361,7 +372,13 @@ impl PropertiesView {
     /// The tabs this item has: Checksums only for regular files, Drive only for a volume's
     /// mount point. Keeps the current tab when it still exists.
     fn make_tabs(&mut self, cx: &mut Context<Self>) {
-        let mut tabs = vec![Tab::General, Tab::Permissions];
+        let mut tabs = vec![Tab::General];
+        if self.details.is_some() {
+            tabs.push(Tab::Details);
+        }
+        if self.paths.len() == 1 {
+            tabs.push(Tab::Permissions);
+        }
         if self.is_file == Some(true) {
             tabs.push(Tab::Checksums);
         }
@@ -436,6 +453,7 @@ impl PropertiesView {
                 created: meta.created().ok(),
                 accessed: meta.accessed().ok(),
                 link_target,
+                look: look::state(&path, &entry),
                 cloud: xx_sys::cloud::status(&path),
                 sharing: xx_sys::cloud::sharing(&path),
                 versions: if entry.is_symlink {
@@ -483,6 +501,9 @@ impl PropertiesView {
         }
         self.is_file = Some(info.entry.is_regular_file() && !info.entry.is_symlink);
         self.make_tabs(cx);
+        if self.is_file == Some(true) {
+            self.load_details(cx);
+        }
         if info.entry.is_dir && !info.entry.is_symlink {
             self.count(vec![info.entry.path.clone()], cx);
         } else {
@@ -1249,7 +1270,9 @@ impl PropertiesView {
         for (label, text) in info.sharing.iter().flat_map(|sharing| sharing.rows()) {
             body = body.child(row(label, text, false, p));
         }
-        body = body.children(self.get_info_panel(p, cx));
+        body = body
+            .children(self.look_panel(info, p, cx))
+            .children(self.get_info_panel(p, cx));
         if let Some(select) = &self.apps {
             let differs = self.chosen_app.is_some() && self.chosen_app != self.default_app;
             body = body.child(section("Open with", p)).child(
@@ -1848,10 +1871,15 @@ impl Render for PropertiesView {
         };
         let body = if let Some(selection) = &self.selection {
             body.child(title(format!("{} items", self.paths.len())))
-                .child(self.summary(selection, p, cx))
+                .when_some(self.tabs.clone(), |d, tabs| d.child(tabs))
+                .child(match self.tab {
+                    Tab::Details => self.details_panel(p, cx),
+                    _ => self.summary(selection, p, cx),
+                })
         } else if let Some(info) = &self.info {
             let panel = match self.tab {
                 Tab::General => self.general(info, p, cx),
+                Tab::Details => self.details_panel(p, cx),
                 Tab::Permissions => self.permissions(info, p, cx),
                 Tab::Checksums => self.checksums(info, p, cx),
                 Tab::Drive => self.drive_panel(p, cx),
@@ -2171,6 +2199,47 @@ mod tests {
         });
         visual.update(|_, cx| assert_eq!(view.read(cx).tab, Tab::Checksums));
         assert_eq!(done_size(&view, visual).bytes, 50);
+    }
+
+    #[gpui::test]
+    fn a_folder_gets_a_colour_and_loses_it(cx: &mut gpui::TestAppContext) {
+        use xx_desktop::folder_look::{COLOURS, FolderLook};
+        let d = tempfile::tempdir().unwrap();
+        let sub = d.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(d.path().join("c.txt"), "x").unwrap();
+        let (shell, visual) = open(cx, d.path());
+        let show = |path: &Path, visual: &mut gpui::VisualTestContext| {
+            let path = path.to_path_buf();
+            visual
+                .update(|window, cx| shell.update(cx, |s, cx| s.show_properties(path, window, cx)));
+            visual.run_until_parked();
+            view_of(&shell, visual)
+        };
+        let view = show(&sub, visual);
+        let look = |visual: &mut gpui::VisualTestContext| {
+            view.read_with(visual, |v, _| {
+                v.info.as_ref().unwrap().look.clone().unwrap()
+            })
+        };
+        assert!(!look(visual).own);
+        let red = FolderLook::Colour(COLOURS[0]);
+        view.update(visual, |v, cx| v.set_look(Some(red.clone()), cx));
+        visual.run_until_parked();
+        assert!(look(visual).own);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(xx_desktop::folder_look::read(&sub), Some(red));
+        #[cfg(target_os = "macos")]
+        assert!(xx_sys::icons::has_own(&sub));
+        view.update(visual, |v, cx| v.set_look(None, cx));
+        visual.run_until_parked();
+        assert!(!look(visual).own);
+        assert_eq!(std::fs::read_dir(&sub).unwrap().count(), 0);
+        // Not for a file.
+        let view = show(&d.path().join("c.txt"), visual);
+        view.read_with(visual, |v, _| {
+            assert!(v.info.as_ref().unwrap().look.is_none())
+        });
     }
 
     #[gpui::test]

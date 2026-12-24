@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::naming::channels_label;
 use crate::probe::{Probe, SideData, Stream};
 use crate::rate::Rate;
-use crate::settings::{AudioMode, Deinterlace, Schedule, Settings, SubtitleMode, TrackNames};
+use crate::settings::{
+    AudioMode, Deinterlace, Schedule, Settings, SubtitleMode, SubtitleStyle, TrackNames,
+};
 
 /// Subtitle codecs that are already text: copied, never OCRed.
 pub const TEXT_SUBTITLES: &[&str] = &["subrip", "ass", "ssa", "webvtt", "mov_text", "text"];
@@ -70,8 +72,85 @@ pub struct SubTrack {
     /// The published title of an OCRed track. `None`: the source's, marked as OCR.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// It is made into ASS with a look of its own, or its pictures are moved for a crop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<SubLook>,
+    /// Lines that the user has put right. They are added when the track is about to be read, and
+    /// are never part of a job.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corrections: Vec<Correction>,
     #[serde(flatten)]
     pub action: SubAction,
+}
+
+/// The right text of one subtitle, by its time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Correction {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    /// Nothing: there is no such line.
+    pub text: String,
+}
+
+/// What the new track keeps of the one that it is made from, which FFmpeg would lose.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubLook {
+    pub language: Option<String>,
+    /// Like `dispositions`, with every flag.
+    pub flags: String,
+}
+
+impl SubTrack {
+    /// It is copied as pictures, whose places are pixels of the whole picture.
+    pub fn is_pgs(&self) -> bool {
+        self.action == SubAction::Copy && self.codec == "hdmv_pgs_subtitle"
+    }
+
+    /// It is made into ASS.
+    pub fn is_styled(&self) -> bool {
+        self.look.is_some() && !self.is_pgs()
+    }
+}
+
+/// The part of the picture that is encoded, in the source's pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Crop {
+    pub width: u32,
+    pub height: u32,
+    pub left: u32,
+    pub top: u32,
+}
+
+impl Decision {
+    /// The size of the part of the source that is encoded.
+    pub fn part(&self) -> (u32, u32) {
+        match &self.crop {
+            Some(crop) => (crop.width, crop.height),
+            None => (self.width, self.height),
+        }
+    }
+
+    /// What people call it: `1080` for a film of 1920 by 800 too.
+    pub fn shown_height(&self, height: Option<u16>) -> u32 {
+        height.map_or(self.height, |height| self.height.min(height.into()))
+    }
+
+    /// The size of the made picture. `height` is `video.height`, which counts for the whole
+    /// picture of the source.
+    pub fn picture(&self, height: Option<u16>) -> (u32, u32) {
+        let (width, part) = self.part();
+        match height.map(u32::from) {
+            Some(height) if height < self.height => {
+                let even = |n: u32| {
+                    let twice = u64::from(self.height) * 2;
+                    let half = (u64::from(n) * u64::from(height) + twice / 2) / twice;
+                    u32::try_from(half * 2).unwrap_or(n).max(2)
+                };
+                (even(width), even(part))
+            }
+            _ => (width, part),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,8 +167,14 @@ pub struct Decision {
     pub rate: Rate,
     pub frames: u64,
     pub pix_fmt: String,
+    /// The source's, before a crop.
     pub width: u32,
     pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Crop>,
+    /// The text of the profile's own script (G21.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
     pub color_args: Vec<String>,
     /// A PQ or HLG source: what the encoder is told and every result is checked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -346,6 +431,26 @@ fn known(value: &Option<String>) -> Option<&str> {
         .filter(|v| !matches!(*v, "unknown" | "unspecified" | "reserved" | ""))
 }
 
+/// Whether Roboto has the letters of a language, by its ISO 639 code: it has Latin, Greek and
+/// Cyrillic ones.
+fn roboto_writes(language: Option<&str>) -> bool {
+    const OTHERS: &[&str] = &[
+        "am", "amh", "ar", "ara", "arm", "hye", "hy", "bn", "ben", "bur", "mya", "my", "chi",
+        "zho", "zh", "fa", "fas", "per", "geo", "kat", "ka", "gu", "guj", "he", "heb", "hi", "hin",
+        "ja", "jpn", "km", "khm", "kn", "kan", "ko", "kor", "lo", "lao", "mal", "ml", "mar", "mr",
+        "nep", "ne", "pa", "pan", "sin", "si", "ta", "tam", "te", "tel", "th", "tha", "tib", "bod",
+        "bo", "ur", "urd", "yid", "yi",
+    ];
+    language.is_none_or(|code| {
+        let code = code
+            .split('-')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        !OTHERS.contains(&code.as_str())
+    })
+}
+
 /// `packets` is the video stream's packet count from `ffprobe -count_packets`.
 pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decision, Refusal> {
     let videos: Vec<&Stream> = probe
@@ -496,12 +601,21 @@ pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decisi
                         }
                         _ => None,
                     };
+                    let is_text = matches!(action, SubAction::Ocr { .. }) || text(s);
+                    let look = (settings.subtitles.style == SubtitleStyle::Roboto
+                        && is_text
+                        && codec != "ass"
+                        && codec != "ssa"
+                        && roboto_writes(s.language()))
+                    .then(|| sub_look(s));
                     Ok(SubTrack {
                         ordinal,
                         codec,
                         title: s.title().map(str::to_string),
                         dispositions,
                         label,
+                        look,
+                        corrections: Vec::new(),
                         action,
                     })
                 })
@@ -533,6 +647,8 @@ pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decisi
         pix_fmt,
         width: video.width.unwrap_or(0),
         height: video.height.unwrap_or(0),
+        crop: None,
+        script: None,
         color_args,
         hdr,
         dropped,
@@ -540,6 +656,20 @@ pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decisi
         subtitles,
         chunks,
     })
+}
+
+/// What a track that is made anew takes over from the source's.
+pub fn sub_look(stream: &Stream) -> SubLook {
+    SubLook {
+        language: stream.language().map(str::to_owned),
+        flags: stream
+            .disposition
+            .iter()
+            .filter(|(_, on)| **on != 0)
+            .map(|(flag, _)| flag.as_str())
+            .collect::<Vec<_>>()
+            .join("+"),
+    }
 }
 
 /// The HDR the output keeps, and the dynamic metadata it drops. The frame source (BestSource
@@ -589,7 +719,7 @@ fn hdr(probe: &Probe, video: &Stream) -> Result<(Option<Hdr>, Vec<String>), Refu
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::settings::Subtitles;
 
@@ -938,5 +1068,16 @@ mod tests {
         assert_eq!(d.audio.len(), 2);
         assert!(d.audio.iter().all(|a| a.action == AudioAction::Copy));
         assert!(!d.needs_ocr());
+    }
+
+    #[test]
+    fn only_languages_that_roboto_can_write_get_its_look() {
+        for code in ["eng", "rus", "gre", "vie", "pt-BR"] {
+            assert!(roboto_writes(Some(code)), "{code}");
+        }
+        for code in ["jpn", "ara", "zh-Hans", "THA"] {
+            assert!(!roboto_writes(Some(code)), "{code}");
+        }
+        assert!(roboto_writes(None));
     }
 }

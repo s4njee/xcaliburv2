@@ -1,0 +1,56 @@
+name: xc Linux release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'xc/**'
+      - 'crates/common/**'
+      - 'man/xc*.1'
+      - 'completions/**'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+      - 'scripts/fetch.sh'
+      - '.github/workflows/xc-static-linux.yml'
+  pull_request:
+    paths:
+      - 'xc/**'
+      - 'crates/common/**'
+      - 'man/xc*.1'
+      - 'completions/**'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+      - 'scripts/fetch.sh'
+      - '.github/workflows/xc-static-linux.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build and documentation tools
+        run: sudo apt-get update && sudo apt-get install -y cmake pkgconf groff
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xc-native
+          key: xc-native-ubuntu-24.04-${{ hashFiles('xc/scripts/static-sources.tsv', 'xc/scripts/build-static-deps.sh') }}
+      - name: Build the release bundle
+        id: bundle
+        env:
+          XC_STATIC_PREFIX: ${{ runner.temp }}/xc-native
+        run: |
+          bundle=$(xc/scripts/package-linux.sh "$RUNNER_TEMP/xc-package")
+          echo "path=$bundle" >> "$GITHUB_OUTPUT"
+      - name: Verify installed binaries and manuals
+        run: xc/scripts/smoke-linux-package.sh "${{ steps.bundle.outputs.path }}"
+      - name: Exercise the release without development packages
+        env:
+          BUNDLE: ${{ steps.bundle.outputs.path }}
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/xc-package:/artifacts:ro" ubuntu:24.04 \
+            /src/xc/scripts/smoke-linux-package.sh "/artifacts/$(basename "$BUNDLE")" --runtime-only

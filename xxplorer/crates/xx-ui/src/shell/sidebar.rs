@@ -96,6 +96,8 @@ pub(super) enum SidebarItem {
     /// iCloud Drive or another provider's folder (MAC-C4).
     Cloud(PathBuf),
     CloudSection,
+    /// One of the "Search for" group (V13), or its heading.
+    SearchFor(Option<xx_core::searches::SavedSearch>),
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     AirDrop,
     /// A computer nearby, found through Bonjour (MAC-N2, MAC-N6).
@@ -270,7 +272,9 @@ impl Shell {
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 cx.stop_propagation();
                 crate::spring::mark_dropped(cx);
-                this.airdrop(paths.0.iter().cloned().collect(), cx);
+                if xx_sys::link_dnd::from_paths(paths.paths()).is_none() {
+                    this.airdrop(paths.0.iter().cloned().collect(), cx);
+                }
             }));
         Some(row)
     }
@@ -490,6 +494,44 @@ impl Shell {
                 sidebar_row(id, icon, label, active, false, p)
                     .on_click(cx.listener(move |this, _, _, cx| this.show_recent(kind, cx))),
             );
+        }
+        // The kinds of file people look for most, anywhere in Home (V13).
+        if prefs.search_for {
+            let menu = |item: SidebarItem| {
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_sidebar_menu(item.clone(), e.position, window, cx);
+                })
+            };
+            let label = div()
+                .id("search-for-section")
+                .child(section_label("Search for", true, p))
+                .on_mouse_down(MouseButton::Right, menu(SidebarItem::SearchFor(None)));
+            nav = nav.child(label);
+            let home = xx_desktop::xdg::home();
+            for (i, (icon, search)) in
+                (xx_core::searches::search_for(&home).into_iter()).enumerate()
+            {
+                let active = self
+                    .searching
+                    .as_ref()
+                    .is_some_and(|run| run.text == search.query && self.location == search.folder);
+                let item = SidebarItem::SearchFor(Some(search.clone()));
+                nav = nav.child(
+                    sidebar_row(
+                        ("search-for", i),
+                        icon,
+                        search.name.clone(),
+                        active,
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_saved_search(&search, cx);
+                    }))
+                    .on_mouse_down(MouseButton::Right, menu(item)),
+                );
+            }
         }
         // Saved searches (M7, plan §6.8), after Places like Dolphin's "Search For": click
         // reruns one in its folder.
@@ -776,9 +818,16 @@ impl Shell {
         let spring_path = path.clone();
         let drop_path = path.clone().filter(|_| place.target != PlaceTarget::Trash);
         let menu_place = place.clone();
-        let row = sidebar_row(
-            ("place", i),
+        let picture = crate::folder_looks::glyph(
+            path.as_deref(),
             place_icon(&place.icon),
+            crate::theme::sidebar_icons().0,
+            crate::widgets::sidebar_icon_color(active, path.is_none(), p),
+            cx,
+        );
+        let row = sidebar_row_with(
+            ("place", i),
+            picture,
             crate::places::label(place),
             active,
             path.is_none(),
@@ -834,7 +883,9 @@ impl Shell {
                     cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
                         cx.stop_propagation();
                         crate::spring::mark_dropped(cx);
-                        if xx_sys::ark_dnd::is_ark_marker(paths.paths()) {
+                        if xx_sys::ark_dnd::is_ark_marker(paths.paths())
+                            || xx_sys::link_dnd::from_paths(paths.paths()).is_some()
+                        {
                             return;
                         }
                         this.trash_items(paths.0.iter().cloned().collect(), window, cx);
@@ -1097,6 +1148,11 @@ impl Shell {
                 {
                     bottom.push(MenuItem::new("sb-format", "Format…").icon("icons/drive.svg"));
                 }
+                if self.attached && super::flash::takes_images(volume) {
+                    bottom.push(
+                        MenuItem::new("sb-flash", "Flash Image…").icon("icons/usb-stick.svg"),
+                    );
+                }
                 // The Mac gives a hidden drive's name to the next one that is plugged in.
                 if cfg!(target_os = "linux")
                     && let Some(udi) = &volume.block
@@ -1140,6 +1196,13 @@ impl Shell {
                 top.push(MenuItem::new("sb-run-search", "Run").icon("icons/search.svg"));
                 bottom.push(MenuItem::new("sb-remove-search", "Remove").icon("icons/close.svg"));
                 None
+            }
+            SidebarItem::SearchFor(search) => {
+                if search.is_some() {
+                    top.push(MenuItem::new("sb-run-search", "Run").icon("icons/search.svg"));
+                }
+                bottom.push(MenuItem::new("sb-hide-search-for", "Hide Section"));
+                return group_items([top, bottom]);
             }
             SidebarItem::CloudSection => {
                 bottom.push(MenuItem::new("sb-hide-cloud", "Hide Section"));
@@ -1207,6 +1270,17 @@ impl Shell {
             ("sb-show-tag", SidebarItem::Tag(tag)) => self.show_tag(&tag, cx),
             ("sb-forget-tag", SidebarItem::Tag(tag)) => crate::tags::forget(&tag, cx),
             ("sb-run-search", SidebarItem::Search(search)) => self.run_saved_search(&search, cx),
+            ("sb-run-search", SidebarItem::SearchFor(Some(search))) => {
+                self.run_saved_search(&search, cx)
+            }
+            ("sb-hide-search-for", _) => {
+                let mut prefs = crate::settings::general(cx);
+                prefs.search_for = false;
+                crate::settings::set_general(prefs, cx).detach();
+                cx.refresh_windows();
+                let text = "Settings → View shows Search for again";
+                self.status_notice(text.into(), cx);
+            }
             ("sb-remove-search", SidebarItem::Search(search)) => {
                 if let Err(error) = crate::searches::remove(&search.name, cx) {
                     self.status_notice(format!("Couldn't remove the search · {error}"), cx);
@@ -1332,6 +1406,7 @@ impl Shell {
             ("sb-rename", SidebarItem::Volume(volume)) => {
                 self.prompt_rename_drive(&volume, window, cx)
             }
+            ("sb-flash", SidebarItem::Volume(volume)) => self.flash_volume(&volume, None, cx),
             ("sb-format", SidebarItem::Volume(volume)) => {
                 self.prompt_format(volume.block, window, cx)
             }
@@ -1402,10 +1477,10 @@ impl Shell {
         }
         // A search of `/` on a Mac is one of This Mac (MAC-X2).
         let folder = if crate::words::MAC && search.folder == Path::new("/") {
-            self.search_scope = super::search::SearchScope::Mac;
+            self.search_scope = Some(super::search::SearchScope::Mac);
             xx_desktop::xdg::home()
         } else {
-            self.search_scope = super::search::SearchScope::Folder;
+            self.search_scope = Some(super::search::SearchScope::Folder);
             search.folder.clone()
         };
         if self.location != folder {
@@ -1490,5 +1565,38 @@ mod tests {
         places.hidden_groups.insert(Group::RemovableDevices);
         assert!(!volume_visibility(&stick, &places, false).shown);
         assert!(volume_visibility(&stick, &places, true).hidden);
+    }
+
+    /// V13: each search is one the search field takes, and hiding the group is remembered.
+    #[gpui::test]
+    fn search_for_runs_ordinary_searches_and_hides(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            crate::settings::install(Default::default(), cx);
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+        });
+        let path = dir.path().to_path_buf();
+        let searches = xx_core::searches::search_for(&path);
+        for (_, search) in &searches {
+            xx_search::query::Query::parse(&search.query, &jiff::Zoned::now()).unwrap();
+        }
+        let first = searches[0].1.clone();
+        let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(path.clone(), cx));
+        visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let item = SidebarItem::SearchFor(Some(first.clone()));
+                shell.run_sidebar_item("sb-run-search", item, window, cx);
+                assert_eq!(shell.location, path);
+                assert!((shell.searching.as_ref()).is_some_and(|run| run.text == first.query));
+                assert!(crate::settings::general(cx).search_for);
+                let item = SidebarItem::SearchFor(None);
+                shell.run_sidebar_item("sb-hide-search-for", item, window, cx);
+                assert!(!crate::settings::general(cx).search_for);
+            });
+        });
     }
 }

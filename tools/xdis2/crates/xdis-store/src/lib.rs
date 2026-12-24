@@ -11,14 +11,28 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use xdis_core::{FailureClass, JobState, QueuePolicy, Spec, TaskKind, TaskState};
+use xdis_core::{Correction, FailureClass, JobState, QueuePolicy, Spec, TaskKind, TaskState};
 
+mod backup;
+mod departures;
 mod fleet;
+mod moves;
 mod notifications;
 mod queues;
+mod report;
 mod schema;
-pub use fleet::{CapabilityFailures, ForgottenHost, HostRow, SourceRow};
-pub use queues::{EncodedJob, LegacyPublication, SubmissionBuilder};
+mod watched;
+pub use backup::{Backups, Copy, Receipt, age, when};
+pub use departures::Departure;
+pub use fleet::{
+    CapabilityFailures, ForgottenHost, HostEdit, HostRow, HostSetting, PieceRow, SourceRow,
+};
+pub use moves::{Arrival, Kept, Moved};
+pub use notifications::HostSpeed;
+pub use queues::{EncodedJob, LegacyPublication, NewFile, SubmissionBuilder};
+pub use report::{Encoded, FailedTask, HostChange, Oversize, TaskTimes, Usage, Used};
+pub use watched::{Seen, Watched};
+pub use xdis_ledger::format_utc_ms;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -121,6 +135,16 @@ pub struct Intent {
     pub xxh3: String,
 }
 
+/// The published file that a job takes the place of (G22.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Replaced {
+    pub job: i64,
+    pub size: u64,
+    pub xxh3: String,
+    /// The folder that the old file goes to. `None`: the trash.
+    pub keep: Option<PathBuf>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Added {
     New(i64),
@@ -138,6 +162,7 @@ impl Added {
 
 pub struct Store {
     conn: Connection,
+    backups: Option<Backups>,
 }
 
 const JOB_COLUMNS: &str =
@@ -274,19 +299,91 @@ fn finish_task(raw: RawTask) -> Result<TaskRow> {
     })
 }
 
+fn self_replaces(tx: &Transaction<'_>, job: i64) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT replaces IS NOT NULL FROM jobs WHERE id = ?1",
+        [job],
+        |r| r.get(0),
+    )?)
+}
+
+/// The identity of a job that makes a part of `old`'s file again. It becomes `old`'s own when the
+/// new file has the name.
+pub fn redo_identity(identity: &str, old: i64) -> String {
+    format!("redo/{old}/{identity}")
+}
+
 impl Store {
-    /// Opens (creating and migrating) the ledger at `path`.
+    /// Opens (creating and migrating) the ledger at `path`, with its copies beside it.
     pub fn open(path: &Path) -> Result<Store> {
+        Self::open_with(Backups::new(path, None), path)
+    }
+
+    /// Like [`Store::open`], with the copies where `backups` says.
+    pub fn open_with(backups: Backups, path: &Path) -> Result<Store> {
+        let store = Self::open_moved(backups, path)?;
+        store.require_here()?;
+        Ok(store)
+    }
+
+    /// Also a ledger that has moved to another machine: only for that move itself.
+    pub fn open_moved(backups: Backups, path: &Path) -> Result<Store> {
+        backups.before_migration()?;
         Ok(Store {
             conn: xdis_ledger::open_database(path, schema::MIGRATIONS)?,
+            backups: Some(backups),
         })
+    }
+
+    /// Keeps the right text of a line of the source's track, in place of an earlier one.
+    pub fn correct(&mut self, spec: &Spec, track: u32, right: &Correction) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO corrections (source, track, start_ms, end_ms, text)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                spec.reading_key(),
+                track,
+                right.start_ms,
+                right.end_ms,
+                right.text
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn corrections(&self, spec: &Spec, track: u32) -> Result<Vec<Correction>> {
+        let mut statement = self.conn.prepare(
+            "SELECT start_ms, end_ms, text FROM corrections
+             WHERE source = ?1 AND track = ?2 ORDER BY start_ms",
+        )?;
+        let rows = statement.query_map(params![spec.reading_key(), track], |r| {
+            Ok(Correction {
+                start_ms: r.get(0)?,
+                end_ms: r.get(1)?,
+                text: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Where the ledger is, unless it was opened only to read.
+    pub fn place(&self) -> Option<&Path> {
+        self.backups.as_ref().map(Backups::ledger)
+    }
+
+    /// Where the copies go from now on.
+    pub fn set_backups(&mut self, backups: Backups) {
+        self.backups = Some(backups);
     }
 
     /// The ledger of a running coordinator, for a reader that must not create or migrate it.
     pub fn open_read_only(path: &Path) -> Result<Store> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(std::time::Duration::from_secs(1))?;
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            backups: None,
+        })
     }
 
     /// `~/.local/state/xcalibur/xdis2/fleet.db`, or `$XCAL_XDIS2_DB`.
@@ -371,7 +468,7 @@ impl Store {
         video_key: &str,
     ) -> Result<Added> {
         let tx = self.write()?;
-        let added = Self::insert_job(&tx, title, spec, identity, video_key)?;
+        let added = Self::insert_job(&tx, title, spec, identity, video_key, None)?;
         tx.commit()?;
         Ok(added)
     }
@@ -382,6 +479,7 @@ impl Store {
         spec: &Spec,
         identity: &str,
         video_key: &str,
+        replace: Option<&Replaced>,
     ) -> Result<Added> {
         if let Some(id) = tx
             .query_row(
@@ -393,11 +491,17 @@ impl Store {
         {
             return Ok(Added::Existing(id));
         }
-        Self::reserve_output(tx, &spec.output)?;
+        match replace {
+            None => Self::reserve_output(tx, &spec.output)?,
+            Some(old) => Self::reserve_replacement(tx, old.job, &spec.output)?,
+        }
         let json = serde_json::to_string(spec).map_err(|e| Error::Corrupt(e.to_string()))?;
         tx.execute(
-            "INSERT INTO jobs (title, identity, video_key, spec, source, output, state, added_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'added', ?7)",
+            "INSERT INTO jobs (id, title, identity, video_key, spec, source, output, state, added_ms,
+                               replaces, old_to)
+             VALUES (MAX(COALESCE((SELECT MAX(id) FROM jobs), 0),
+                         COALESCE((SELECT last FROM job_numbers), 0)) + 1,
+                     ?1, ?2, ?3, ?4, ?5, ?6, 'added', ?7, ?8, ?9)",
             params![
                 title,
                 identity,
@@ -405,10 +509,95 @@ impl Store {
                 json,
                 bytes(&spec.source),
                 bytes(&spec.output),
-                now_ms()
+                now_ms(),
+                replace.map(|old| old.job),
+                replace.and_then(|old| old.keep.as_deref()).map(bytes),
             ],
         )?;
         Ok(Added::New(tx.last_insert_rowid()))
+    }
+
+    /// The old job must still be the published one, and no other may be on its way to replace it.
+    fn reserve_replacement(tx: &Transaction<'_>, old: i64, output: &Path) -> Result<()> {
+        let (published, other): (bool, Option<i64>) = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE id = ?1 AND output = ?2
+                            AND state = 'published' AND published_xxh3 IS NOT NULL),
+                (SELECT id FROM jobs WHERE replaces = ?1 AND state != 'withdrawn')",
+            params![old, bytes(output)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if let Some(other) = other {
+            return Err(Error::Conflict(format!(
+                "job {other} already replaces {}",
+                output.display()
+            )));
+        }
+        if !published {
+            return Err(Error::Conflict(format!(
+                "job {old} no longer has {}",
+                output.display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// The unfinished job that is to replace the file of `job`.
+    pub fn replacement(&self, job: i64) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM jobs WHERE replaces = ?1 AND state != 'withdrawn'",
+                [job],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The file that `job` is to take the place of.
+    pub fn replaced(&self, job: i64) -> Result<Option<Replaced>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT o.id, o.published_size, o.published_xxh3, j.old_to
+                 FROM jobs j JOIN jobs o ON o.id = j.replaces
+                 WHERE j.id = ?1 AND o.state = 'published'",
+                [job],
+                |r| {
+                    Ok(Replaced {
+                        job: r.get(0)?,
+                        size: r.get::<_, i64>(1)? as u64,
+                        xxh3: r.get(2)?,
+                        keep: r.get::<_, Option<Vec<u8>>>(3)?.map(path),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// `job` has the name now, and the job that it replaced only its history.
+    fn settle_replacement(tx: &Transaction<'_>, job: i64, at_ms: i64) -> Result<()> {
+        let old: Option<i64> =
+            tx.query_row("SELECT replaces FROM jobs WHERE id = ?1", [job], |r| {
+                r.get(0)
+            })?;
+        let Some(old) = old else {
+            return Ok(());
+        };
+        tx.execute(
+            "UPDATE jobs SET state = 'withdrawn', error = ?2 WHERE id = ?1",
+            params![old, format!("replaced by job {job}")],
+        )?;
+        // One that only redid a part is now what the old one was.
+        tx.execute(
+            "UPDATE jobs SET replaces = NULL, identity = CASE
+                 WHEN identity = 'redo/' || ?2 || '/' || (SELECT identity FROM jobs WHERE id = ?2)
+                 THEN (SELECT identity FROM jobs WHERE id = ?2) ELSE identity END
+             WHERE id = ?1",
+            params![job, old],
+        )?;
+        let body = serde_json::json!({"state": "withdrawn", "replaced_by": job});
+        Self::write_events(tx, at_ms, [("job", Some(old), &body)])?;
+        Ok(())
     }
 
     fn reserve_output(tx: &Transaction<'_>, output: &Path) -> Result<()> {
@@ -451,6 +640,12 @@ impl Store {
             [id],
             |r| r.get::<_, bool>(0),
         )?;
+        if self_replaces(&tx, id)? {
+            return Err(Error::Conflict(format!(
+                "job {id} replaces {} and keeps its name",
+                job.spec.output.display()
+            )));
+        }
         if busy
             || matches!(
                 job.state,
@@ -737,6 +932,7 @@ impl Store {
             "UPDATE tasks SET state = ?2, attempts = ?3, failure_class = ?4, error = ?5, ended_ms = ?6 WHERE id = ?1",
             params![id, to.as_str(), attempts, class.as_str(), error, now_ms()],
         )?;
+        Self::keep_failure(&tx, id, class, error)?;
         tx.execute("DELETE FROM artifacts WHERE task = ?1", [id])?;
         tx.commit()?;
         Ok(to)
@@ -823,6 +1019,7 @@ impl Store {
 
     /// The last step: the job is published with this receipt, and its intent is closed.
     pub fn finish_publish(&mut self, job: i64) -> Result<()> {
+        let backups = self.backups.clone();
         let tx = self.write()?;
         let (target, size, xxh3): (Vec<u8>, i64, String) = tx
             .query_row(
@@ -843,6 +1040,7 @@ impl Store {
             });
         }
         let at_ms = now_ms();
+        Self::settle_replacement(&tx, job, at_ms)?;
         tx.execute(
             "UPDATE jobs SET state = 'published', published_size = ?2, published_xxh3 = ?3, ended_ms = ?4, error = NULL WHERE id = ?1",
             params![job, size, xxh3, at_ms],
@@ -856,6 +1054,13 @@ impl Store {
             "state": "published", "path": xdis_core::path_serde::PathBytes(&path(target)),
         });
         Self::write_events(&tx, at_ms, [("job", Some(job), &body)])?;
+        let receipt = Self::receipt_of(&tx, job, size as u64, &xxh3, at_ms)?;
+        if let Some(backups) = &backups
+            && let Err(error) = backups.record(&receipt)
+        {
+            // The file is published all the same.
+            eprintln!("xdis2: job {job}: its receipt was not written: {error}");
+        }
         tx.commit()?;
         Ok(())
     }

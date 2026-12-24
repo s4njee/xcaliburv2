@@ -1,5 +1,6 @@
 //! Thin libarchive adapter for ZIP, 7z, and RAR. Disk extraction stays in Rust.
 use crate::browse::Source;
+use crate::browse::exact_names::{self, ExactNames};
 use crate::entry::{Entry, Kind, Source as InputSource};
 use crate::error::{Context, Result, fail, require};
 use crate::progress::Progress;
@@ -40,7 +41,6 @@ type ReadCb = unsafe extern "C" fn(*mut Archive, *mut c_void, *mut *const c_void
 type SkipCb = unsafe extern "C" fn(*mut Archive, *mut c_void, i64) -> i64;
 type SeekCb = unsafe extern "C" fn(*mut Archive, *mut c_void, i64, c_int) -> i64;
 
-#[link(name = "archive")]
 unsafe extern "C" {
     fn archive_error_string(a: *mut Archive) -> *const c_char;
     fn archive_errno(a: *mut Archive) -> c_int;
@@ -52,6 +52,15 @@ unsafe extern "C" {
     fn archive_read_support_format_all(a: *mut Archive) -> c_int;
     fn archive_read_support_filter_all(a: *mut Archive) -> c_int;
     fn archive_read_support_format_zip(a: *mut Archive) -> c_int;
+    #[cfg(target_os = "macos")]
+    fn archive_read_set_format_option(
+        a: *mut Archive,
+        module: *const c_char,
+        key: *const c_char,
+        value: *const c_char,
+    ) -> c_int;
+    #[cfg(target_os = "macos")]
+    fn archive_entry_mac_metadata(entry: *mut ArchiveEntry, size: *mut usize) -> *const c_void;
     fn archive_read_support_format_7zip(a: *mut Archive) -> c_int;
     fn archive_read_support_format_rar(a: *mut Archive) -> c_int;
     fn archive_read_support_format_rar5(a: *mut Archive) -> c_int;
@@ -99,9 +108,7 @@ unsafe extern "C" {
     fn archive_entry_mtime(e: *mut ArchiveEntry) -> time_t;
     fn archive_entry_mtime_nsec(e: *mut ArchiveEntry) -> c_long;
     fn archive_entry_set_pathname(e: *mut ArchiveEntry, path: *const c_char);
-    fn archive_entry_set_pathname_utf8(e: *mut ArchiveEntry, path: *const c_char);
     fn archive_entry_set_symlink(e: *mut ArchiveEntry, path: *const c_char);
-    fn archive_entry_set_symlink_utf8(e: *mut ArchiveEntry, path: *const c_char);
     fn archive_entry_set_filetype(e: *mut ArchiveEntry, kind: c_uint);
     fn archive_entry_set_perm(e: *mut ArchiveEntry, mode: mode_t);
     fn archive_entry_set_size(e: *mut ArchiveEntry, size: i64);
@@ -338,17 +345,61 @@ impl Read for SourceData<'_, '_> {
     }
 }
 
-struct EntryData<'a>(&'a mut Reader);
+struct EntryData<'a> {
+    reader: &'a mut Reader,
+    #[cfg(target_os = "macos")]
+    mac_metadata: Option<Vec<u8>>,
+}
+
 impl Read for EntryData<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let handle = self.reader.0;
         // SAFETY: The reader is borrowed for this entry and buf is writable for its stated size.
-        let n = unsafe { archive_read_data(self.0.0.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+        let n = unsafe { archive_read_data(handle.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
         if n < 0 {
-            Err(read_failure(self.0.0))
+            Err(read_failure(handle))
         } else {
             Ok(n as usize)
         }
     }
+}
+
+impl crate::entry::EntryContent for EntryData<'_> {
+    #[cfg(target_os = "macos")]
+    fn take_macos_metadata(&mut self) -> Option<Vec<u8>> {
+        self.mac_metadata.take()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn zip_metadata(reader: NonNull<Archive>, restore: bool) -> Result<()> {
+    let value = if restore { c"1".as_ptr() } else { ptr::null() };
+    // SAFETY: the ZIP reader is configured and has not opened its input.
+    let code = unsafe {
+        archive_read_set_format_option(reader.as_ptr(), c"zip".as_ptr(), c"mac-ext".as_ptr(), value)
+    };
+    read_status(reader, code)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn read_mac_metadata(entry: NonNull<ArchiveEntry>) -> Result<Option<Vec<u8>>> {
+    let mut size = 0;
+    // SAFETY: The entry is current and the output length is writable.
+    let data = unsafe { archive_entry_mac_metadata(entry.as_ptr(), &mut size) };
+    if data.is_null() || size == 0 {
+        return Ok(None);
+    }
+    crate::limits::check(
+        size as u64,
+        crate::macos_metadata::MAXIMUM_BYTES,
+        "AppleDouble metadata bytes",
+    )?;
+    // SAFETY: libarchive provides a readable buffer of this length until the
+    // current header is released. Its length is bounded above.
+    Ok(Some(
+        unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) }.to_vec(),
+    ))
 }
 
 /// One entry's metadata, as libarchive reports it, for the archive index.
@@ -498,6 +549,10 @@ fn open_source(
                 status(a, archive_read_support_format_rar5(a.as_ptr()))?;
             }
         }
+        #[cfg(target_os = "macos")]
+        if format == Format::Zip {
+            zip_metadata(a, false)?;
+        }
         if let Some(password) = crate::archive_secret::current() {
             read_status(
                 a,
@@ -535,6 +590,7 @@ pub(crate) fn scan(
     let mut reader = open_source(source, format, false)?;
     let a = reader.reader.0;
     let mut format_name = None;
+    let mut exact = ExactNames::default();
     loop {
         crate::check_interrupt()?;
         let mut raw = ptr::null_mut();
@@ -553,6 +609,10 @@ pub(crate) fn scan(
             let name = bytes(archive_entry_pathname_utf8(raw))
                 .or_else(|| bytes(archive_entry_pathname(raw)))
                 .ok_or_else(|| Error::corrupt("missing archive member name"))?;
+            let stored = (format == Format::SevenZip)
+                .then(|| exact.name(name, || exact_names::seven_zip_names(source)))
+                .flatten();
+            let name = stored.as_deref().map_or(name, str::as_bytes);
             let kind = if let Some(target) =
                 path(archive_entry_hardlink_utf8(raw)).or_else(|| path(archive_entry_hardlink(raw)))
             {
@@ -561,11 +621,19 @@ pub(crate) fn scan(
                 match archive_entry_filetype(raw) {
                     libc::S_IFREG => Kind::File,
                     libc::S_IFDIR => Kind::Directory,
-                    libc::S_IFLNK => Kind::Symlink(
-                        path(archive_entry_symlink_utf8(raw))
+                    libc::S_IFLNK => {
+                        let target = path(archive_entry_symlink_utf8(raw))
                             .or_else(|| path(archive_entry_symlink(raw)))
-                            .unwrap_or_default(),
-                    ),
+                            .unwrap_or_default();
+                        let stored = (format == Format::SevenZip)
+                            .then(|| {
+                                exact.link(target.as_os_str().as_bytes(), || {
+                                    exact_names::seven_zip_links(source)
+                                })
+                            })
+                            .flatten();
+                        Kind::Symlink(stored.map_or(target, PathBuf::from))
+                    }
                     _ => Kind::Unsupported,
                 }
             };
@@ -663,11 +731,15 @@ pub(crate) fn read_entry(
     }
 }
 
+/// With `past_damage`, `visit` reads each member to its end and keeps count of the damaged ones
+/// itself; damage met again in what it left unread does not end the visit.
 pub fn visit(
     file: File,
     format: Format,
     stored_names: bool,
-    mut visit: impl FnMut(&Entry, &mut dyn Read) -> Result<()>,
+    past_damage: bool,
+    mut include: impl FnMut(&Entry) -> bool,
+    mut visit: impl FnMut(&Entry, &mut dyn crate::entry::EntryContent) -> Result<()>,
 ) -> Result<Option<String>> {
     let _locale = Utf8Locale::select()?;
     // ZIP names not marked UTF-8 arrive as bytes in an unknown code page:
@@ -689,6 +761,7 @@ pub fn visit(
             None => path(utf8).or_else(|| path(raw)),
         }
     };
+    let mut exact = ExactNames::default();
     // SAFETY: The handle is checked for null, then uniquely owned by the wrapper.
     let mut reader =
         Reader(NonNull::new(unsafe { archive_read_new() }).context("allocating archive reader")?);
@@ -707,6 +780,10 @@ pub fn visit(
                 status(a, archive_read_support_format_rar5(a.as_ptr()))?;
             }
         }
+        #[cfg(target_os = "macos")]
+        if format == Format::Zip {
+            zip_metadata(a, crate::macos_metadata::enabled())?;
+        }
         if let Some(password) = crate::archive_secret::current() {
             read_status(
                 a,
@@ -722,7 +799,7 @@ pub fn visit(
         crate::check_interrupt()?;
         let mut raw = ptr::null_mut();
         // SAFETY: libarchive owns this entry pointer. Copy entry fields before reading the next entry.
-        let entry = unsafe {
+        let (entry, encrypted) = unsafe {
             let result = archive_read_next_header(a.as_ptr(), &mut raw);
             if result == 1 {
                 break;
@@ -733,15 +810,15 @@ pub fn visit(
                 archive_entry_pathname(raw),
             )
             .ok_or_else(|| Error::corrupt("missing archive member name"))?;
+            let name = exact
+                .name(name.as_os_str().as_bytes(), || match format {
+                    Format::Zip => exact_names::zip_names(&file),
+                    Format::SevenZip => exact_names::seven_zip_file_names(&file),
+                    _ => None,
+                })
+                .map_or(name, PathBuf::from);
             if name.as_os_str().is_empty() {
                 return Err(Error::corrupt("empty archive member name"));
-            }
-            if archive_entry_is_encrypted(raw) != 0 && crate::archive_secret::current().is_none() {
-                return Err(Error::new(
-                    ErrorKind::PasswordRequired,
-                    "cannot read an encrypted archive member without a password",
-                )
-                .at_member(&name));
             }
             let kind = if let Some(target) = named(
                 archive_entry_hardlink_utf8(raw),
@@ -752,34 +829,75 @@ pub fn visit(
                 match archive_entry_filetype(raw) {
                     libc::S_IFREG => Kind::File,
                     libc::S_IFDIR => Kind::Directory,
-                    libc::S_IFLNK => Kind::Symlink(
-                        named(archive_entry_symlink_utf8(raw), archive_entry_symlink(raw))
-                            .ok_or_else(|| Error::corrupt("missing symlink target"))?,
-                    ),
+                    libc::S_IFLNK => {
+                        let target =
+                            named(archive_entry_symlink_utf8(raw), archive_entry_symlink(raw))
+                                .ok_or_else(|| Error::corrupt("missing symlink target"))?;
+                        Kind::Symlink(
+                            exact
+                                .link(target.as_os_str().as_bytes(), || match format {
+                                    Format::Zip => exact_names::zip_links(&file),
+                                    Format::SevenZip => exact_names::seven_zip_file_links(&file),
+                                    _ => None,
+                                })
+                                .map_or(target, PathBuf::from),
+                        )
+                    }
                     _ => Kind::Unsupported,
                 }
             };
-            Entry {
-                path: name,
-                kind,
-                size: archive_entry_size(raw)
-                    .try_into()
-                    .map_err(|_| Error::corrupt("negative entry size"))?,
-                mode: archive_entry_perm(raw) as _,
-                mtime: (archive_entry_mtime_is_set(raw) != 0).then(|| {
-                    FileTime::from_unix_time(
-                        archive_entry_mtime(raw) as _,
-                        archive_entry_mtime_nsec(raw) as u32,
-                    )
-                }),
-            }
+            (
+                Entry {
+                    path: name,
+                    kind,
+                    size: archive_entry_size(raw)
+                        .try_into()
+                        .map_err(|_| Error::corrupt("negative entry size"))?,
+                    mode: archive_entry_perm(raw) as _,
+                    mtime: (archive_entry_mtime_is_set(raw) != 0).then(|| {
+                        FileTime::from_unix_time(
+                            archive_entry_mtime(raw) as _,
+                            archive_entry_mtime_nsec(raw) as u32,
+                        )
+                    }),
+                },
+                archive_entry_is_encrypted(raw) != 0,
+            )
         };
-        let mut data = EntryData(&mut reader);
+        if !include(&entry) {
+            // Reading the next header skips payload for this member.
+            continue;
+        }
+        if encrypted && format == Format::Rar {
+            return Err(crate::archive_secret::unsupported_rar().at_member(&entry.path));
+        }
+        if encrypted && crate::archive_secret::current().is_none() {
+            return Err(Error::new(
+                ErrorKind::PasswordRequired,
+                "cannot read an encrypted archive member without a password",
+            )
+            .at_member(&entry.path));
+        }
+        #[cfg(target_os = "macos")]
+        let mac_metadata = if format == Format::Zip && crate::macos_metadata::enabled() {
+            let raw = NonNull::new(raw).expect("successful header has an entry");
+            read_mac_metadata(raw)?
+        } else {
+            None
+        };
+        let mut data = EntryData {
+            reader: &mut reader,
+            #[cfg(target_os = "macos")]
+            mac_metadata,
+        };
         visit(&entry, &mut data)
             .with_context(|| format!("archive member {}", entry.path.display()))?;
         if matches!(entry.kind, Kind::File) {
-            crate::copy(&mut data, &mut io::sink())
-                .with_context(|| format!("reading archive member {}", entry.path.display()))?;
+            let rest = crate::copy(&mut data, &mut io::sink())
+                .with_context(|| format!("reading archive member {}", entry.path.display()));
+            if !past_damage {
+                rest?;
+            }
         }
     }
     // SAFETY: This live handle still owns the detected format name and the file descriptor is valid.
@@ -849,6 +967,19 @@ pub fn create(
     sources: &[InputSource],
     progress: &Progress,
 ) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let appledouble = format == Format::Zip && crate::macos_metadata::enabled();
+    #[cfg(target_os = "macos")]
+    let mut metadata_file = appledouble.then(tempfile::tempfile).transpose()?;
+    #[cfg(target_os = "macos")]
+    let source_names: std::collections::HashSet<_> = if appledouble {
+        sources
+            .iter()
+            .map(|source| source.entry.path.as_path())
+            .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
     create_members(output, format, level, progress, |emit| {
         for source in sources {
             crate::check_interrupt()?;
@@ -856,6 +987,21 @@ pub fn create(
             if matches!(source.entry.kind, Kind::File) {
                 let mut file = source.open()?;
                 emit(&source.entry, owner, &mut file)?;
+                #[cfg(target_os = "macos")]
+                if let Some(output) = &mut metadata_file
+                    && let Some(name) = crate::macos_metadata::sidecar_name(&source.entry.path)
+                    && !source_names.contains(name.as_path())
+                {
+                    let size = crate::macos_metadata::pack(&file, output)?;
+                    let sidecar = Entry {
+                        path: name,
+                        kind: Kind::File,
+                        size,
+                        mode: 0o644,
+                        mtime: source.entry.mtime,
+                    };
+                    emit(&sidecar, None, output)?;
+                }
                 source.check_file(&file)?;
             } else {
                 emit(&source.entry, owner, &mut io::empty())?;
@@ -990,21 +1136,15 @@ fn write_archive(
         let name = CString::new(member.as_os_str().as_bytes())?;
         // SAFETY: Setters copy strings, and e is not retained after writing the header.
         unsafe {
-            if name.to_str().is_ok() {
-                archive_entry_set_pathname_utf8(e, name.as_ptr());
-            } else {
-                archive_entry_set_pathname(e, name.as_ptr());
-            }
+            // libarchive composes or decomposes names given as UTF-8. The locale is UTF-8, so it
+            // takes the same bytes unchanged as a native name.
+            archive_entry_set_pathname(e, name.as_ptr());
             let kind = match &entry.kind {
                 Kind::File => libc::S_IFREG,
                 Kind::Directory => libc::S_IFDIR,
                 Kind::Symlink(target) => {
                     let target = CString::new(target.as_os_str().as_bytes())?;
-                    if target.to_str().is_ok() {
-                        archive_entry_set_symlink_utf8(e, target.as_ptr());
-                    } else {
-                        archive_entry_set_symlink(e, target.as_ptr());
-                    }
+                    archive_entry_set_symlink(e, target.as_ptr());
                     libc::S_IFLNK
                 }
                 _ => fail!(

@@ -101,6 +101,74 @@ fn rust_client_chown_override_reaches_the_cpp_server() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// Every id but the caller's own is unknown in a user namespace, so its root cannot give a file
+/// away: a stand-in for a server that refuses to.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_owner_that_cannot_be_set_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    if !Command::new("unshare").args(["-r", "true"]).status().is_ok_and(|status| status.success()) {
+        eprintln!("skipped: unshare -r (a user namespace) is not available here");
+        return;
+    }
+    let root = temp_root("refused");
+    let (source, dest) = (root.join("source"), root.join("dest"));
+    fs::create_dir_all(source.join("sub")).unwrap();
+    fs::write(source.join("file"), b"plain\n").unwrap();
+    fs::write(source.join("sub/tool"), b"set-id\n").unwrap();
+    std::os::unix::fs::symlink("file", source.join("link")).unwrap();
+    fs::set_permissions(source.join("sub/tool"), fs::Permissions::from_mode(0o4755)).unwrap();
+    // A new copy, then one whose contents are already there.
+    for _ in 0..2 {
+        let output = run({
+            let mut command = Command::new("unshare");
+            command.env("XSYNC_CONFIG", "").arg("-r").arg(xs_rs()).args(["-a", "--chown=1234:1234"]);
+            command.arg(format!("{}/", source.display())).arg(&dest);
+            command
+        });
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(23), "{errors}");
+        for name in ["file", "sub/tool", "link", "sub"] {
+            let line = format!("xs: chown \"{}\" failed: ", dest.join(name).display());
+            assert!(errors.contains(&line), "no {line:?} in {errors}");
+        }
+        assert_eq!(fs::read(dest.join("sub/tool")).unwrap(), b"set-id\n");
+        assert_eq!(fs::metadata(dest.join("sub/tool")).unwrap().mode() & 0o7777, 0o755, "set-id under the wrong owner");
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A file marked immutable keeps its group whatever its owner asks.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_group_that_cannot_be_set_is_reported() {
+    let groups = Command::new("id").arg("-G").output().unwrap();
+    let root = temp_root("refused");
+    let current = fs::metadata(&root).unwrap().gid();
+    let other = String::from_utf8(groups.stdout).unwrap().split_whitespace().map(|id| id.parse::<u32>().unwrap()).find(|&id| id != current);
+    let Some(other) = other else { return };
+    let (source, dest) = (root.join("source"), root.join("dest"));
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("file"), b"text\n").unwrap();
+    let copy = |group: u32| {
+        let mut command = Command::new(xs_rs());
+        command.env("XSYNC_CONFIG", "").args(["-a", &format!("--chown=:{group}")]).arg(format!("{}/", source.display())).arg(&dest);
+        run(command)
+    };
+    assert_eq!(copy(current).status.code(), Some(0));
+    let flag = |flag: &str| assert!(Command::new("chflags").arg(flag).arg(dest.join("file")).status().unwrap().success());
+    flag("uchg");
+    let output = copy(other);
+    flag("nouchg");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(23), "{errors}");
+    let line = format!("xs: chgrp \"{}\" failed: Operation not permitted (1)\n", dest.join("file").display());
+    assert_eq!(errors.matches(&line).count(), 1, "{errors}");
+    assert_eq!(copy(other).status.code(), Some(0));
+    assert_eq!(fs::metadata(dest.join("file")).unwrap().gid(), other);
+    let _ = fs::remove_dir_all(root);
+}
+
 struct Server {
     child: Child,
     input: ChildStdin,

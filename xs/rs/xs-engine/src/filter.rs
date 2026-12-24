@@ -17,6 +17,8 @@ enum Kind {
     PathLit,
     /// A slash and no wildcard, unanchored: the path ends with it, at a component boundary.
     PathLitTail,
+    /// A line of a `.gitignore` (`Rule::parts`).
+    Git,
     /// A slash or `**` with wildcards: `wildmatch` against the path, from `where_`.
     PathWild,
 }
@@ -38,6 +40,10 @@ struct Rule {
     sides: u8,
     prefix: u8,
     modifiers: Vec<u8>,
+    /// The directory whose merge file has this rule, if the pattern is anchored there.
+    dir: Vec<u8>,
+    /// Git: the pattern's components, or one, which any name can match.
+    parts: Vec<Vec<u8>>,
     merged: Option<Box<FilterList>>,
     merge: bool,
     cvs: bool,
@@ -223,6 +229,11 @@ fn dowild(p: &[u8], t: &[u8]) -> Wild {
 
 /// `wildmatch` with filter.cpp's `where`: n > 0 matches the last n path components (none
 /// when there are fewer), n < 0 also retries after every '/', 0 matches at the start only.
+/// Whether `pat` matches all of `name`, as rsync's wildmatch.
+pub(crate) fn name_matches(pat: &[u8], name: &[u8]) -> bool {
+    wildmatch(pat, name, 0)
+}
+
 fn wildmatch(pat: &[u8], text: &[u8], mut where_: i32) -> bool {
     let mut t = text;
     if where_ > 0 {
@@ -256,9 +267,19 @@ fn wildmatch(pat: &[u8], text: &[u8], mut where_: i32) -> bool {
 /// Whether `path` (or, for an xattr rule, a name) is matched by `rule`'s pattern, ignoring
 /// `dir_only` and negation.
 fn rule_matches(rule: &Rule, path: &[u8], is_dir: bool) -> bool {
+    let path = match path.strip_prefix(&rule.dir[..]) {
+        Some(inside) if !rule.dir.is_empty() => match inside.strip_prefix(b"/") {
+            Some(inside) => inside,
+            None => return false,
+        },
+        Some(path) => path,
+        None => return false,
+    };
     let base = path.iter().rposition(|&c| c == b'/').map_or(path, |at| &path[at + 1..]);
     let pat = &rule.pat[..];
     match rule.kind {
+        Kind::Git if !rule.lead_slash => dowild(pat, base) == Wild::True,
+        Kind::Git => git_path_matches(&rule.parts, &path.split(|&byte| byte == b'/').collect::<Vec<_>>()),
         Kind::NameLit => base == pat,
         Kind::NameWild => wildmatch(pat, base, 0),
         Kind::PathLit => path == pat,
@@ -279,6 +300,17 @@ fn rule_matches(rule: &Rule, path: &[u8], is_dir: bool) -> bool {
                 wildmatch(pat, path, rule.where_)
             }
         }
+    }
+}
+
+/// Whether a `.gitignore` pattern matches a path, component by component: `**` stands for any
+/// number of folders, or at the end for everything inside.
+fn git_path_matches(pattern: &[Vec<u8>], path: &[&[u8]]) -> bool {
+    match pattern {
+        [] => path.is_empty(),
+        [last] if last == b"**" => !path.is_empty(),
+        [first, rest @ ..] if first == b"**" => (0..path.len()).any(|at| git_path_matches(rest, &path[at..])),
+        [first, rest @ ..] => path.first().is_some_and(|name| dowild(first, name) == Wild::True) && git_path_matches(rest, &path[1..]),
     }
 }
 
@@ -407,7 +439,8 @@ impl FilterList {
                 if m == 0 || m == b' ' || m == b'_' {
                     break;
                 }
-                if !b"!/sprxCenw+-".contains(&m) {
+                // `:g .gitignore` is xs's own (`--gitignore`).
+                if !b"!/sprxCenw+-".contains(&m) && !(m == b'g' && ch == b':') {
                     return fail(if b"/Cenprswx".contains(&m) {
                         "unsupported modifier in filter rule"
                     } else {
@@ -482,6 +515,8 @@ impl FilterList {
             sides,
             prefix,
             modifiers: modifiers.to_vec(),
+            dir: Vec::new(),
+            parts: Vec::new(),
             merged: None,
             merge: false,
             cvs: false,
@@ -631,7 +666,10 @@ impl FilterList {
             }
             if r.merge {
                 if let Some(result) = r.merged.as_ref().and_then(|merged| merged.decide_on(path, is_dir, receiver, delete_excluded, deleting_directory)) {
-                    return Some(result);
+                    // A `!` line takes back what a .gitignore said, not what other rules say.
+                    if !(result && r.modifiers.contains(&b'g')) {
+                        return Some(result);
+                    }
                 }
                 continue;
             }
@@ -647,7 +685,9 @@ impl FilterList {
         None
     }
 
-    pub fn in_directory(&self, physical: &Path, receiver: bool) -> FilterList {
+    /// The rules inside the directory `rel` of the transfer, at `physical`: those of its merge
+    /// files come before the ones `self`, its parent's, already has.
+    pub fn in_directory(&self, physical: &Path, rel: &[u8], receiver: bool) -> FilterList {
         let mut result = self.clone();
         for rule in &mut result.rules {
             if !rule.merge || (rule.sides != 0 && rule.sides & if receiver { 2 } else { 1 } == 0) {
@@ -658,16 +698,22 @@ impl FilterList {
             let name = String::from_utf8_lossy(&rule.text);
             let file = physical.join(name.trim_start_matches('/'));
             let mut local = FilterList { rules: Vec::new(), from0: self.from0 };
-            if let Ok(content) = fs::read(file) {
+            let content = fs::read(file).ok();
+            if let Some(content) = content.as_ref().filter(|_| rule.modifiers.contains(&b'g')) {
+                local.load_gitignore(content, rel);
+            } else if let Some(content) = content {
                 let no_prefix = rule.modifiers.iter().any(|m| matches!(m, b'+' | b'-' | b'C'));
                 local.load_merge(&content, rule, no_prefix);
+                for rule in local.rules.iter_mut().filter(|rule| rule.text.starts_with(b"/") && !rule.merge) {
+                    rule.dir = rel.to_vec();
+                }
             }
             if let Some(inherited) = &rule.merged {
                 if !rule.modifiers.iter().any(|m| matches!(m, b'n' | b'C')) {
                     local.rules.extend(inherited.rules.iter().cloned());
                 }
             }
-            rule.merged = Some(Box::new(local.in_directory(physical, receiver)));
+            rule.merged = Some(Box::new(local.in_directory(physical, rel, receiver)));
         }
         result
     }
@@ -693,6 +739,52 @@ impl FilterList {
             list.load_merge(value.as_bytes(), &defaults, true);
         }
         list
+    }
+
+    /// `--gitignore`: each directory's `.gitignore`.
+    pub fn add_gitignore(&mut self) {
+        let mut rule = self.base_rule(b".gitignore", b':', false, false, 0, b"g");
+        rule.merge = true;
+        self.rules.push(rule);
+    }
+
+    pub fn has_gitignore(&self) -> bool {
+        self.rules.iter().any(|rule| rule.merge && rule.modifiers.contains(&b'g'))
+    }
+
+    /// The lines of the `.gitignore` in the directory `rel`, as git reads them. In git the last
+    /// that matches counts, here the first.
+    fn load_gitignore(&mut self, content: &[u8], rel: &[u8]) {
+        let content = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content);
+        for line in content.split(|&byte| byte == b'\n') {
+            let mut line = line.strip_suffix(b"\r").unwrap_or(line);
+            if line.starts_with(b"#") {
+                continue;
+            }
+            while let Some(shorter) = line.strip_suffix(b" ") {
+                if shorter.iter().rev().take_while(|&&byte| byte == b'\\').count() % 2 == 1 {
+                    break;
+                }
+                line = shorter;
+            }
+            let (pattern, include) = line.strip_prefix(b"!").map_or((line, false), |rest| (rest, true));
+            let (pattern, dir_only) = pattern.strip_suffix(b"/").map_or((pattern, false), |rest| (rest, true));
+            if pattern.is_empty() {
+                continue;
+            }
+            let mut rule = self.base_rule(line, if include { b'+' } else { b'-' }, include, false, 0, b"");
+            rule.kind = Kind::Git;
+            rule.dir = rel.to_vec();
+            rule.dir_only = dir_only;
+            rule.lead_slash = pattern.contains(&b'/');
+            rule.pat = pattern.to_vec();
+            if rule.lead_slash {
+                rule.parts = pattern.strip_prefix(b"/").unwrap_or(pattern).split(|&byte| byte == b'/').map(<[u8]>::to_vec).collect();
+                rule.parts.dedup_by(|b, a| a == b"**" && b == b"**");
+            }
+            self.rules.push(rule);
+        }
+        self.rules.reverse();
     }
 
     /// Rules from a merge file's `content`: one per line, or with `C` (a `.cvsignore`) or

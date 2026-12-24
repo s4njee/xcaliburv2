@@ -115,6 +115,46 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("DiskUsageReveal", Some((DiskUsage, "Show in its folder"))),
     ("DiskUsageUndo", Some((DiskUsage, "Undo"))),
     ("DiskUsageMenu", Some((DiskUsage, "Item menu"))),
+    ("DiskUsageSortSize", Some((DiskUsage, "Sort by size"))),
+    ("DiskUsageSortName", Some((DiskUsage, "Sort by name"))),
+    ("DiskUsageSortItems", Some((DiskUsage, "Sort by items"))),
+    (
+        "DiskUsageSortModified",
+        Some((DiskUsage, "Sort by date modified")),
+    ),
+    (
+        "DiskUsageRescanItem",
+        Some((DiskUsage, "Rescan the selected folder")),
+    ),
+    (
+        "DiskUsageToggleHidden",
+        Some((DiskUsage, "Hidden items in the list")),
+    ),
+    ("DiskUsageDetails", Some((DiskUsage, "Properties"))),
+    (
+        "DiskUsageCycleShare",
+        Some((DiskUsage, "Bar, percentage or both")),
+    ),
+    ("DiskUsageTileLeft", Some((DiskUsage, "Move on the map"))),
+    ("DiskUsageTileRight", Some((DiskUsage, "Move on the map"))),
+    ("DiskUsageTileUp", Some((DiskUsage, "Move on the map"))),
+    ("DiskUsageTileDown", Some((DiskUsage, "Move on the map"))),
+    (
+        "DiskUsageTypeNext",
+        Some((DiskUsage, "Move between file types")),
+    ),
+    (
+        "DiskUsageTypePrevious",
+        Some((DiskUsage, "Move between file types")),
+    ),
+    (
+        "DiskUsageTypeOnly",
+        Some((DiskUsage, "Show only this file type")),
+    ),
+    (
+        "DiskUsageTypeExpand",
+        Some((DiskUsage, "List the type’s extensions")),
+    ),
     ("SelectNext", Some((Selection, "Move between items"))),
     ("SelectPrevious", Some((Selection, "Move between items"))),
     ("SelectLeft", Some((Selection, "Move between items"))),
@@ -133,6 +173,10 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("ExtendPageDown", Some((Selection, "Extend the selection"))),
     ("SelectAll", Some((Selection, "Select all"))),
     ("InvertSelection", Some((Selection, "Invert the selection"))),
+    (
+        "SelectMatching",
+        Some((Selection, "Select names that match")),
+    ),
     (
         "ClearSelection",
         Some((Selection, "Clear the selection, then the filter")),
@@ -208,6 +252,12 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("PreviousTab", Some((Tabs, "Previous tab"))),
     ("MoveTabLeft", Some((Tabs, "Move the tab left"))),
     ("MoveTabRight", Some((Tabs, "Move the tab right"))),
+    ("DuplicateTab", Some((Tabs, "Duplicate tab"))),
+    (
+        "MoveTabToNewWindow",
+        Some((Tabs, "Move the tab to a new window")),
+    ),
+    ("MergeAllWindows", Some((Tabs, "Merge all windows"))),
     ("NewWindow", Some((Tabs, "New window"))),
     ("Quit", Some((Tabs, "Quit"))),
     ("ToggleSplit", Some((Tabs, "Split view"))),
@@ -228,6 +278,7 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("ConfirmLocation", None),
     ("CancelLocation", None),
     ("CompleteLocation", None),
+    ("CompleteSearch", None),
     ("FocusNext", None),
     ("FocusPrevious", None),
     ("TabLeft", None),

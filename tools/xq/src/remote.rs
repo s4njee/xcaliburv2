@@ -20,6 +20,7 @@ use x_hosts::Host;
 use x_hosts::ssh::{Ssh, sh_quote};
 
 use crate::ledger::Job;
+use crate::spec::Limits;
 
 /// The variables `xq add -e` set: kept in the job's environment under this prefix, so a remote job
 /// knows which ones to pass.
@@ -64,11 +65,12 @@ pub fn slots(host: &Host) -> u32 {
 
 /// The host to start a job on now: the one with the most free slots (the fewest running, on a
 /// tie; then file order), or `None` when every one is full. This machine, when `on` names it,
-/// is never full here: the job's group limits it.
+/// is never full here: the job's group limits it. `fits`: whether a host has what the job needs.
 pub fn pick(
     on: &str,
     hosts: &[Host],
     running: &HashMap<String, u32>,
+    fits: impl Fn(&Host) -> bool,
 ) -> Result<Option<Host>, String> {
     let chosen = candidates(hosts, on)?;
     if let Some(local) = chosen.iter().find(|h| h.is_local()) {
@@ -80,13 +82,55 @@ pub fn pick(
             let busy = running.get(&h.name).copied().unwrap_or(0);
             (h, slots(h).saturating_sub(busy), busy)
         })
-        .filter(|(_, free, _)| *free > 0)
+        .filter(|(host, free, _)| *free > 0 && fits(host))
         .min_by_key(|(_, free, busy)| (std::cmp::Reverse(*free), *busy));
     Ok(best.map(|(h, _, _)| h.clone()))
 }
 
+/// The programs that start the command under its limits there. A host without one of them fails the
+/// job, and the log says which. Cores are counted for the host, but not picked.
+fn wrappers(limits: &Limits) -> String {
+    let mut out = String::new();
+    let scope: Vec<String> = [
+        limits.mem_bytes().map(|n| format!("MemoryMax={n}")),
+        limits.mem_bytes().map(|_| "MemorySwapMax=0".into()),
+        limits.cpu_percent().map(|n| format!("CPUQuota={n}%")),
+        limits.io_weight.map(|n| format!("IOWeight={n}")),
+        limits.pids_max.map(|n| format!("TasksMax={n}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !scope.is_empty() {
+        out += "systemd-run --user --scope --quiet --collect ";
+        for property in scope {
+            out += &format!("-p {property} ");
+        }
+        out += "-- ";
+    }
+    if let Some(cpus) = &limits.cpus {
+        out += &format!("taskset -c {} ", sh_quote(cpus));
+    }
+    if let Some(sched) = &limits.sched {
+        out += &format!(
+            "chrt --{} 0 ",
+            if sched == "idle" { "idle" } else { "batch" }
+        );
+    }
+    if let Some((class, level)) = limits.io_class() {
+        out += &format!("ionice -c {class} ");
+        if class == 2 {
+            out += &format!("-n {level} ");
+        }
+    }
+    if let Some(nice) = limits.nice {
+        out += &format!("nice -n {nice} ");
+    }
+    out
+}
+
 /// The shell script the host runs.
-pub fn script(job: &Job) -> String {
+pub fn script(job: &Job, limits: &Limits) -> String {
     // ssh carries the command as text: bytes that are not UTF-8 become U+FFFD.
     let word = |b: &[u8]| sh_quote(&String::from_utf8_lossy(b));
     let command = if job.shell {
@@ -112,8 +156,9 @@ pub fn script(job: &Job) -> String {
         }
     }
     let inner = format!(
-        "echo \"xq-pid $$\"; cd {} || exit 127; {exports}exec {command}",
-        word(&job.cwd)
+        "echo \"xq-pid $$\"; cd {} || exit 127; {exports}exec {}{command}",
+        word(&job.cwd),
+        wrappers(limits)
     );
     format!(
         "if setsid -w true >/dev/null 2>&1; then exec setsid -w /bin/sh -c {q}; else exec /bin/sh -c {q}; fi",
@@ -121,7 +166,12 @@ pub fn script(job: &Job) -> String {
     )
 }
 
-pub fn command(job: &Job, host: &Host, config_dir: &Path) -> Result<Command, String> {
+pub fn command(
+    job: &Job,
+    host: &Host,
+    limits: &Limits,
+    config_dir: &Path,
+) -> Result<Command, String> {
     if host.transport == x_hosts::Transport::Xsh {
         return Err(format!(
             "{}: select this xsh queue with --queue-host",
@@ -129,7 +179,7 @@ pub fn command(job: &Job, host: &Host, config_dir: &Path) -> Result<Command, Str
         ));
     }
     let ssh = Ssh::for_host(config_dir, host).map_err(|e| format!("{}: {e}", host.name))?;
-    Ok(ssh.command(&script(job)))
+    Ok(ssh.command(&script(job, limits)))
 }
 
 /// The start of a remote job's output.
@@ -190,26 +240,41 @@ mod tests {
         let hosts = hosts();
         let mut running = HashMap::new();
         assert_eq!(
-            pick("any", &hosts, &running).unwrap().unwrap().name,
+            pick("any", &hosts, &running, |_| true)
+                .unwrap()
+                .unwrap()
+                .name,
             "apollo"
         );
         running.insert("apollo".to_string(), 1);
         // apollo 1 free, zeus 1 free: zeus is less busy.
-        assert_eq!(pick("any", &hosts, &running).unwrap().unwrap().name, "zeus");
+        assert_eq!(
+            pick("any", &hosts, &running, |_| true)
+                .unwrap()
+                .unwrap()
+                .name,
+            "zeus"
+        );
         running.insert("zeus".to_string(), 1);
         assert_eq!(
-            pick("any", &hosts, &running).unwrap().unwrap().name,
+            pick("any", &hosts, &running, |_| true)
+                .unwrap()
+                .unwrap()
+                .name,
             "apollo"
         );
         running.insert("apollo".to_string(), 2);
-        assert!(pick("any", &hosts, &running).unwrap().is_none());
-        assert!(pick("zeus", &hosts, &running).unwrap().is_none());
+        assert!(pick("any", &hosts, &running, |_| true).unwrap().is_none());
+        assert!(pick("zeus", &hosts, &running, |_| true).unwrap().is_none());
         assert_eq!(
-            pick("@gpu,here", &hosts, &running).unwrap().unwrap().name,
+            pick("@gpu,here", &hosts, &running, |_| true)
+                .unwrap()
+                .unwrap()
+                .name,
             "here"
         );
-        assert!(pick("mars", &hosts, &running).is_err());
-        assert!(pick("any", &[], &running).is_err());
+        assert!(pick("mars", &hosts, &running, |_| true).is_err());
+        assert!(pick("any", &[], &running, |_| true).is_err());
     }
 
     #[test]
@@ -228,7 +293,7 @@ mod tests {
             on: Some("apollo".into()),
             ..Job::default()
         };
-        let script = script(&job);
+        let script = script(&job, &Limits::default());
         let out = Command::new("/bin/sh")
             .arg("-c")
             .arg(&script)
@@ -264,6 +329,10 @@ mod tests {
             b"-c".to_vec(),
             b"echo \"it's here $MODE\"".to_vec(),
         ];
-        script(&job)
+        let limits = Limits {
+            nice: Some(1),
+            ..Limits::default()
+        };
+        script(&job, &limits)
     }
 }

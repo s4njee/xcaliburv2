@@ -21,7 +21,7 @@ Inspect or adjust the live fleet
 The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
 .TP
 \fB\-\-json\fR
-
+Print JSON: the fleet, or the settings before and after a change
 .TP
 \fB\-\-db\fR \fI<FILE>\fR
 The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]
@@ -38,14 +38,36 @@ Print help
 xdis2\-fleet\-slots(1)
 Change each named host\*(Aqs chunk slot target, as HOST=N
 .TP
+xdis2\-fleet\-set(1)
+Change settings of one or more hosts, or of `all`: HOST... SETTING=VALUE.... Every value is
+checked for every host before anything changes.
+.TP
+xdis2\-fleet\-pause(1)
+Freeze every task on the hosts at once. They keep their memory and their place, and `resume` continues them at the same frame
+.TP
 xdis2\-fleet\-drain(1)
-Stop assigning work to this host as its current tasks finish
+Stop assigning work to the hosts as their current tasks finish
 .TP
 xdis2\-fleet\-resume(1)
-Let this host accept new tasks again
+End a pause or drain: the hosts continue and take new tasks again
+.TP
+xdis2\-fleet\-reload(1)
+Read hosts.toml and xdis2.toml again. The coordinator also does so by itself a moment after they change
+.TP
+xdis2\-fleet\-add(1)
+Bring a new machine from "ssh works" to its first chunk: check it, copy the program and the runtime, encode two seconds there, and then add it to hosts.toml
+.TP
+xdis2\-fleet\-upgrade(1)
+Copy this xdis2, and the runtime if it changed, to the machines, one after another. Chunks that run carry on under the old program
+.TP
+xdis2\-fleet\-remove(1)
+Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and then what xdis2 made there is deleted
+.TP
+xdis2\-fleet\-tune(1)
+Try several numbers of slots during a real encode, and say which is fastest. Nothing is changed for good without \-\-apply
 .TP
 xdis2\-fleet\-reset(1)
-Drop live changes of slots and the memory floor: the values in hosts.toml count again
+Drop the live changes made with `set` and `slots`: the values in hosts.toml count again
 .TP
 xdis2\-fleet\-help(1)
 Print this message or the help of the given subcommand(s)

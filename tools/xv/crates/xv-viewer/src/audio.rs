@@ -229,6 +229,18 @@ pub fn output_devices() -> Vec<String> {
     names
 }
 
+/// The device after the one named `current`. `None` is the default device, which comes first.
+pub(crate) fn next_output(current: Option<&str>, devices: &[String]) -> Option<String> {
+    let at = current.and_then(|current| {
+        let current = current.to_lowercase();
+        devices
+            .iter()
+            .skip(1)
+            .position(|name| name.to_lowercase().contains(&current))
+    });
+    devices.get(at.map_or(1, |at| at + 2)).cloned()
+}
+
 /// The output device whose name contains `wanted` (any case), else the default one.
 fn pick(wanted: Option<&str>) -> Result<cpal::Device> {
     let host = cpal::default_host();
@@ -421,6 +433,25 @@ impl AudioOut {
     /// The playout delay now, in ms.
     pub fn delay_ms(&self) -> usize {
         self.playout.target_ms
+    }
+
+    /// Plays on another device from now on; `None` is the default one.
+    pub(crate) fn set_device(&mut self, wanted: Option<String>) {
+        if self.wanted == wanted {
+            return;
+        }
+        self.wanted = wanted;
+        match pick(self.wanted.as_deref()) {
+            Ok(device) => self.device = device,
+            Err(error) => return tracing::warn!("audio output: {error:#}"),
+        }
+        self.queue.lock().unwrap().clear();
+        self.fixed = true;
+        if let Err(error) = self.build() {
+            tracing::warn!("audio output: {error:#}");
+            // Another try comes with the usual rebuild.
+            self.broken.store(true, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn set_minimum(&mut self, buffer_ms: u16) {
@@ -624,6 +655,17 @@ impl AudioOut {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outputs_are_taken_in_turn_and_come_back_to_the_default() {
+        let devices = ["Speakers (default)", "Headset", "TV"].map(String::from);
+        let next = |current| next_output(current, &devices);
+        assert_eq!(next(None).as_deref(), Some("Headset"));
+        assert_eq!(next(Some("head")).as_deref(), Some("TV"));
+        assert_eq!(next(Some("TV")), None);
+        assert_eq!(next(Some("unplugged")).as_deref(), Some("Headset"));
+        assert_eq!(next_output(None, &devices[..1]), None);
+    }
 
     #[test]
     fn routes_known_speakers_and_downmixes_to_stereo() {

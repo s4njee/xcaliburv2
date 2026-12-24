@@ -545,7 +545,7 @@ Status 2026-12-09: XV-801, XV-802 and XV-804 are done in `xv-viewer`:
 - FFmpeg decode: VA-API with the picture copied back as NV12, or software I420 with slice threads.
   The Pi 5 has no H.264 hardware decoder and uses software.
 - One BT.709 limited-range shader, fitted to the window with black bars.
-- Ctrl+Alt+Shift: Q quit, F fullscreen, V view only, M mute, S stats.
+- Ctrl+Alt+Shift: Q quit, F fullscreen, V view only, M mute, S connection overlay, T type the clipboard.
 - `--stats-json FILE` writes client-core's stats every 5 s and on exit.
 - Hidden flags: `--duration`, `--stats-every`, `--software-decode`, and `--headless` (used by the
   e2e tests).
@@ -572,7 +572,7 @@ using Streetlight's display list and scoped input epochs so no input lands on st
 display disappears the viewer falls back to the primary and says so in the terminal.
 
 **XV-804 — As a viewer, I can see how the stream is doing.**
-Acceptance: Ctrl+Alt+Shift+S (or `--stats` every N seconds) prints fps, bitrate, RTT, capture →
+Acceptance: `--stats` every N seconds prints fps, bitrate, RTT, capture →
 received latency, decode time, lost/recovered frames from client-core `Stats`. `--stats-json FILE`
 writes them for tests.
 

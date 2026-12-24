@@ -16,6 +16,7 @@ pub(crate) fn spec(output: &str) -> Spec {
         },
         output: PathBuf::from(output),
         source_sample: None,
+        reuse: None,
         settings: Settings::default(),
         decision: Decision {
             video_index: 0,
@@ -27,6 +28,8 @@ pub(crate) fn spec(output: &str) -> Spec {
             pix_fmt: "yuv420p".into(),
             width: 64,
             height: 48,
+            crop: None,
+            script: None,
             color_args: vec![],
             hdr: None,
             dropped: Vec::new(),
@@ -87,7 +90,11 @@ fn an_outage_notifies_once_after_five_minutes_across_restarts() {
             .is_none()
     );
     assert_eq!(s.events(0, 10).unwrap()[0].body, notice);
-    s.host_online("windows").unwrap();
+    assert_eq!(
+        s.host_online("windows").unwrap().unwrap()["kind"],
+        "host-online"
+    );
+    assert!(s.host_online("windows").unwrap().is_none());
     assert!(
         s.host_offline("windows", 800_000, 800_000, None)
             .unwrap()
@@ -441,6 +448,77 @@ fn forgetting_a_new_job_removes_its_title() {
     assert_eq!(n, 0);
 }
 
+/// G13.4: a leaving mux host keeps only the jobs that have something there, and starts from
+/// hosts.toml when it comes back.
+#[test]
+fn a_leaving_host_keeps_the_muxes_it_has_results_for() {
+    let (_d, mut s) = store();
+    for name in ["here", "south", "north"] {
+        s.ensure_host(&HostRow {
+            name: name.into(),
+            slots: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let t = s.add_title("T", "q", None).unwrap();
+    let mut jobs = Vec::new();
+    for name in ["x", "y", "z"] {
+        let job = s
+            .add_job(t, &spec(&format!("/o/{name}.mkv")), name, name)
+            .unwrap()
+            .id();
+        s.ensure_tasks(job, &[encode(0), encode(1)]).unwrap();
+        s.choose_mux_host(job, "south", "here").unwrap();
+        s.set_job_state(job, JobState::Open, None).unwrap();
+        jobs.push(job);
+    }
+    let first = s.tasks(jobs[0]).unwrap()[0].id;
+    let epoch = s.lease(first, "north").unwrap();
+    s.started(first, epoch).unwrap();
+    let artifact = Artifact {
+        host: "south".into(),
+        path: "/scratch/1.mkv".into(),
+        size: 1,
+        xxh3: "ab".into(),
+    };
+    s.return_verified(first, epoch, Some(&artifact)).unwrap();
+    // The first job has a result there, the second has one on its way.
+    let waiting = s
+        .move_muxes("south", "north", "here", &[jobs[1]].into())
+        .unwrap();
+    assert_eq!(waiting, jobs[..2]);
+    assert_eq!(s.mux_host(jobs[2]).unwrap().as_deref(), Some("north"));
+    assert_eq!(s.mux_host(jobs[0]).unwrap().as_deref(), Some("south"));
+    let waiting = s
+        .move_muxes("south", "north", "here", &Default::default())
+        .unwrap();
+    assert_eq!(waiting, jobs[..1]);
+
+    let mut departure = Departure {
+        host: "south".into(),
+        entry: "[[host]]".into(),
+        handed_back: false,
+    };
+    s.record_departure(&departure).unwrap();
+    departure.handed_back = true;
+    s.record_departure(&departure).unwrap();
+    assert_eq!(s.departures().unwrap(), [departure]);
+    s.change_hosts(&[HostEdit {
+        host: "south".into(),
+        setting: HostSetting::Slots,
+        value: Some("4".into()),
+        until_ms: Some(now_ms() + 60_000),
+    }])
+    .unwrap();
+    s.reset_departed("south").unwrap();
+    s.forget_departure("south").unwrap();
+    let row = |s: &Store| s.hosts().unwrap().into_iter().find(|h| h.name == "south");
+    let south = row(&s).unwrap();
+    assert_eq!((south.slots, south.normal_slots), (1, None));
+    assert!(south.timers.is_empty() && s.departures().unwrap().is_empty());
+}
+
 #[test]
 fn a_host_that_left_the_fleet_gives_back_its_work() {
     let (_d, mut s) = store();
@@ -576,24 +654,100 @@ fn hosts_toml_gives_the_normal_values_and_a_live_change_stays_on_top() {
         ..Default::default()
     };
     let west = |s: &Store| s.hosts().unwrap().remove(0);
+    let edit = |host: &str, setting, value: Option<&str>| HostEdit {
+        host: host.into(),
+        setting,
+        value: value.map(Into::into),
+        until_ms: None,
+    };
+    let reset = |host: &str| HostSetting::IN_FILE.map(|setting| edit(host, setting, None));
+    let slots = |n: &str| [edit("west", HostSetting::Slots, Some(n))];
     s.ensure_host(&file(4, 100)).unwrap();
     assert_eq!((west(&s).slots, west(&s).normal_slots), (4, None));
     // An edit of hosts.toml counts at the next start.
     s.ensure_host(&file(3, 200)).unwrap();
     assert_eq!((west(&s).slots, west(&s).min_free_mib), (3, 200));
-    s.set_host_slots("west", 1).unwrap();
+    s.change_hosts(&slots("1")).unwrap();
     assert_eq!((west(&s).slots, west(&s).normal_slots), (1, Some(3)));
     // A live change stays while the file changes underneath it.
     s.ensure_host(&file(5, 200)).unwrap();
     assert_eq!((west(&s).slots, west(&s).normal_slots), (1, Some(5)));
-    s.reset_host("west").unwrap();
+    s.change_hosts(&reset("west")).unwrap();
     assert_eq!((west(&s).slots, west(&s).normal_slots), (5, None));
     // Going back to the file's value by hand ends the live change too.
-    s.set_host_slots("west", 2).unwrap();
-    s.set_host_slots("west", 5).unwrap();
+    s.change_hosts(&slots("2")).unwrap();
+    s.change_hosts(&slots("5")).unwrap();
     s.ensure_host(&file(6, 200)).unwrap();
     assert_eq!((west(&s).slots, west(&s).normal_slots), (6, None));
-    assert!(s.reset_host("east").is_err());
+    assert!(s.change_hosts(&reset("east")).is_err());
+    // Staging (G27.3): a live change stays across starts, and reset ends it.
+    assert_eq!(west(&s).pieces, None);
+    s.change_hosts(&[edit("west", HostSetting::Staging, Some("whole"))])
+        .unwrap();
+    s.ensure_host(&file(6, 200)).unwrap();
+    assert_eq!(west(&s).pieces, Some(false));
+    s.change_hosts(&reset("west")).unwrap();
+    assert_eq!(west(&s).pieces, None);
+    // All of a request or none of it.
+    let wrong = [
+        edit("west", HostSetting::Slots, Some("1")),
+        edit("east", HostSetting::Staging, Some("pieces")),
+    ];
+    assert!(s.change_hosts(&wrong).is_err());
+    assert!(s.change_hosts(&slots("33")).is_err());
+    assert_eq!(west(&s).slots, 6);
+}
+
+#[test]
+fn a_change_for_a_while_goes_back_to_the_value_before_it() {
+    let (_d, mut s) = store();
+    s.ensure_host(&HostRow {
+        name: "west".into(),
+        slots: 4,
+        min_free_mib: 100,
+        ..Default::default()
+    })
+    .unwrap();
+    let west = |s: &Store| s.hosts().unwrap().remove(0);
+    let edit = |setting, value: &str, until_ms| HostEdit {
+        host: "west".into(),
+        setting,
+        value: Some(value.into()),
+        until_ms,
+    };
+    s.change_hosts(&[
+        edit(HostSetting::Slots, "3", None),
+        edit(HostSetting::Cores, "-2", Some(500)),
+        edit(HostSetting::Paused, "7", Some(900)),
+    ])
+    .unwrap();
+    s.change_hosts(&[edit(HostSetting::Slots, "2", Some(500))])
+        .unwrap();
+    // The second one still goes back to 3.
+    s.change_hosts(&[edit(HostSetting::Slots, "1", Some(600))])
+        .unwrap();
+    let now = west(&s);
+    assert_eq!((now.slots, now.normal_slots), (1, Some(4)));
+    assert_eq!((now.cores.as_deref(), now.paused_ms), (Some("-2"), Some(7)));
+    assert_eq!(
+        now.timers.into_iter().collect::<Vec<_>>(),
+        [
+            ("cores".to_owned(), 500),
+            ("paused".to_owned(), 900),
+            ("slots".to_owned(), 600)
+        ]
+    );
+    assert!(s.expired_timers(499).unwrap().is_empty());
+    let ended = s.expired_timers(600).unwrap();
+    s.change_hosts(&ended).unwrap();
+    let now = west(&s);
+    assert_eq!((now.slots, now.cores, now.paused_ms), (3, None, Some(7)));
+    assert_eq!(now.timers.len(), 1);
+    // A change that stays ends the timer.
+    s.change_hosts(&[edit(HostSetting::Paused, "8", None)])
+        .unwrap();
+    assert!(s.expired_timers(i64::MAX).unwrap().is_empty());
+    assert_eq!(west(&s).paused_ms, Some(8));
 }
 
 #[test]
@@ -633,4 +787,204 @@ fn a_ledger_from_before_keeps_its_numbers_as_live_changes() {
     })
     .unwrap();
     assert_eq!(s.hosts().unwrap()[0].slots, 6);
+}
+
+#[test]
+fn a_concern_is_told_once_and_once_when_it_is_over() {
+    let (dir, mut s) = store();
+    let told = |s: &mut Store, message| s.concern("disk-1", None, message).unwrap();
+    assert!(told(&mut s, None).is_none());
+    assert_eq!(told(&mut s, Some("full")).unwrap()["kind"], "attention");
+    assert!(told(&mut s, Some("fuller")).is_none());
+    drop(s);
+    let mut s = Store::open(&dir.path().join("fleet.db")).unwrap();
+    assert!(told(&mut s, Some("fuller")).is_none());
+    let over = told(&mut s, None).unwrap();
+    assert_eq!(
+        (&over["kind"], &over["message"]),
+        (&"attention-over".into(), &"over: fuller".into())
+    );
+    assert!(told(&mut s, None).is_none());
+    assert_eq!(s.events(0, 10).unwrap().len(), 2);
+}
+
+#[test]
+fn a_report_has_what_was_added_up_and_what_failed() {
+    let (_dir, mut s) = store();
+    let t = s.add_title("T", "q", None).unwrap();
+    let job = s.add_job(t, &spec("/o/x.mkv"), "i", "v").unwrap().id();
+    s.ensure_tasks(job, &[encode(0)]).unwrap();
+    let copied = |job, ms, amount| Usage {
+        job,
+        host: "north".into(),
+        what: Used::In,
+        ms,
+        amount,
+    };
+    s.add_usage(&[copied(job, 5, 100), copied(job, 7, 200), copied(999, 1, 1)])
+        .unwrap();
+    assert_eq!(s.usage(job).unwrap(), [copied(job, 12, 300)]);
+    assert!(s.usage(999).unwrap().is_empty());
+
+    let task = s.tasks(job).unwrap()[0].id;
+    let epoch = s.lease(task, "north").unwrap();
+    s.started(task, epoch).unwrap();
+    s.failed(task, epoch, FailureClass::Transient, "went away")
+        .unwrap();
+    let failures = s.failures(job).unwrap();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].host.as_deref(), Some("north"));
+    assert_eq!(failures[0].message, "went away");
+
+    for value in ["8.0", "8.0", "8.1"] {
+        s.host_uses("north", "FFmpeg", value).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let changes = s.host_changes().unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[1].before.as_deref(), Some("8.0"));
+}
+
+#[test]
+fn speeds_come_from_like_chunks_and_enough_copies() {
+    let (_dir, mut s) = store();
+    let t = s.add_title("T", "q", None).unwrap();
+    let first = s.add_job(t, &spec("/o/1.mkv"), "1", "v").unwrap().id();
+    let second = s.add_job(t, &spec("/o/2.mkv"), "2", "v").unwrap().id();
+    let mut small = spec("/o/3.mkv");
+    small.decision.height += 100;
+    let third = s.add_job(t, &small, "3", "v").unwrap().id();
+    s.ensure_tasks(first, &[encode(0)]).unwrap();
+    let task = s.tasks(first).unwrap()[0].id;
+    let epoch = s.lease(task, "north").unwrap();
+    s.started(task, epoch).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    s.returned(task, epoch, None).unwrap();
+    s.verified(task, epoch).unwrap();
+    let speed = s.chunk_speed("north", first).unwrap().unwrap();
+    assert!(speed > 0.0 && speed <= 2500.0, "{speed}");
+    assert_eq!(s.chunk_speed("north", second).unwrap(), Some(speed));
+    assert_eq!(s.chunk_speed("north", third).unwrap(), None);
+    assert_eq!(s.chunk_speed("south", first).unwrap(), None);
+
+    let copied = |job, ms, amount| Usage {
+        job,
+        host: "north".into(),
+        what: Used::In,
+        ms,
+        amount,
+    };
+    s.add_usage(&[copied(first, 1, 1000)]).unwrap();
+    assert_eq!(s.copy_rate("north").unwrap(), None);
+    s.add_usage(&[copied(second, 2000, 100 << 20)]).unwrap();
+    assert_eq!(s.copy_rate("north").unwrap(), Some((50 << 20) as f64));
+}
+
+#[test]
+fn an_episode_much_larger_than_the_others_is_found() {
+    let (_dir, mut s) = store();
+    let t = s.add_title("T", "q", None).unwrap();
+    let add = |s: &mut Store, n: usize, sizes: [u64; 2]| {
+        let output = format!("/o/{n}.mkv");
+        let job = s.add_job(t, &spec(&output), &output, &output).unwrap().id();
+        s.ensure_tasks(job, &[encode(0), encode(1)]).unwrap();
+        for (task, size) in s.tasks(job).unwrap().iter().zip(sizes) {
+            let epoch = s.lease(task.id, "freya").unwrap();
+            s.started(task.id, epoch).unwrap();
+            let chunk = Artifact {
+                host: "freya".into(),
+                path: "/s/chunk.mkv".into(),
+                size,
+                xxh3: "ab".into(),
+            };
+            s.return_verified(task.id, epoch, Some(&chunk)).unwrap();
+        }
+        job
+    };
+    let first = add(&mut s, 1, [100, 100]);
+    let big = add(&mut s, 2, [110, 500]);
+    assert_eq!(s.oversize(big).unwrap(), None, "one other says little");
+    add(&mut s, 3, [90, 120]);
+    let over = s.oversize(big).unwrap().unwrap();
+    assert!((2.8..3.1).contains(&over.times), "{over:?}");
+    assert_eq!(over.chunks.len(), 1);
+    assert_eq!(over.chunks[0].0, 1);
+    assert_eq!(s.oversize(first).unwrap(), None);
+}
+
+#[test]
+fn a_moved_ledger_fits_its_new_machine_and_the_old_one_is_closed() {
+    let (dir, mut s) = store();
+    let backups = Backups::new(&dir.path().join("fleet.db"), None);
+    for name in ["old", "new", "west"] {
+        s.ensure_host(&HostRow {
+            name: name.into(),
+            slots: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let title = s.add_title("T", "q", None).unwrap();
+    let mine = spec("/o/x.mkv");
+    let (identity, key) = (mine.identity("s"), mine.video_key("s"));
+    let job = s.add_job(title, &mine, &identity, &key).unwrap().id();
+    s.ensure_tasks(job, &[encode(0), encode(1), encode(2)])
+        .unwrap();
+    s.choose_mux_host(job, "old", "old").unwrap();
+    let ids: Vec<_> = s.tasks(job).unwrap().iter().map(|task| task.id).collect();
+    for &id in &ids[..2] {
+        let epoch = s.lease(id, "west").unwrap();
+        s.started(id, epoch).unwrap();
+        let artifact = Artifact {
+            host: "old".into(),
+            path: format!("/old/{id}.mkv").into(),
+            size: 1,
+            xxh3: "ab".into(),
+        };
+        s.return_verified(id, epoch, Some(&artifact)).unwrap();
+    }
+    let running = s.lease(ids[2], "west").unwrap();
+    s.started(ids[2], running).unwrap();
+
+    // Only the first result came along.
+    let mut there = mine.source_id;
+    there.dev += 1;
+    let again = s
+        .arrive(&Arrival {
+            token: "t",
+            from: "old",
+            here: "new",
+            sources: &std::collections::BTreeMap::from([(job, there)]),
+            results: &std::collections::BTreeMap::from([(ids[0], "/new/0.mkv".into())]),
+            salt: "s",
+        })
+        .unwrap();
+    assert_eq!(again, 1);
+    let row = s.job(job).unwrap();
+    assert_eq!(row.spec.source_id, there);
+    assert_eq!(row.identity, row.spec.identity("s"));
+    assert_ne!(row.identity, identity);
+    assert_eq!(s.mux_host(job).unwrap().as_deref(), Some("new"));
+    let artifact = s.artifact(ids[0]).unwrap().unwrap();
+    assert_eq!(
+        (artifact.host.as_str(), artifact.path),
+        ("new", "/new/0.mkv".into())
+    );
+    let states = s.tasks(job).unwrap();
+    let states: Vec<_> = states.iter().map(|task| task.state).collect();
+    // The chunk that runs elsewhere keeps its lease.
+    assert_eq!(
+        states,
+        [TaskState::Verified, TaskState::Planned, TaskState::Running]
+    );
+    assert_eq!(s.task(ids[2]).unwrap().epoch, running);
+    assert!(!s.moved().unwrap().unwrap().away);
+
+    s.leave("west", "u", "[]").unwrap();
+    drop(s);
+    let path = dir.path().join("fleet.db");
+    let error = Store::open(&path).err().unwrap().to_string();
+    assert!(error.contains("moved to west"), "{error}");
+    Store::open_moved(backups, &path).unwrap().stay().unwrap();
+    Store::open(&path).unwrap();
 }

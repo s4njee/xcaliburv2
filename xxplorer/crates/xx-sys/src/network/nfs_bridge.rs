@@ -777,16 +777,18 @@ pub(crate) fn secret() -> std::io::Result<[u8; 16]> {
 }
 
 #[cfg(target_os = "macos")]
-pub use mount::Mount;
+pub use mount::{Mount, sweep};
 #[cfg(target_os = "macos")]
 pub(crate) use mount::{bridged, mount};
 
 #[cfg(target_os = "macos")]
 mod mount {
     use std::io;
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::Mutex;
+    use std::time::Duration;
 
     use anyhow::{Context, bail};
     use nessie_nfsserve::tcp::{NFSTcp, NFSTcpListener};
@@ -811,9 +813,17 @@ mod mount {
     pub struct Mount {
         directory: Option<tempfile::TempDir>,
         runtime: Option<tokio::runtime::Runtime>,
+        /// Kept as long as the mount: dropped after it is gone.
+        _held: Option<Box<dyn std::any::Any + Send>>,
     }
 
     impl Mount {
+        /// Keeps `value` until the mount goes.
+        pub(crate) fn hold(mut self, value: Box<dyn std::any::Any + Send>) -> Self {
+            self._held = Some(value);
+            self
+        }
+
         pub fn path(&self) -> &Path {
             self.directory
                 .as_ref()
@@ -878,14 +888,34 @@ mod mount {
             .is_some_and(|name| name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit()))
     }
 
-    /// Mounts left in `mount_root` by an xxplorer that quit without unmounting (a crash): their
-    /// server is gone, so every call on them would wait out the timeout. Unmount them.
-    fn sweep(mount_root: &Path) {
+    /// The port in the name of a mount's folder, `host-<port>-…`.
+    pub(super) fn port(folder: &Path) -> Option<u16> {
+        let name = folder.file_name()?.to_str()?.strip_prefix("host-")?;
+        name.split_once('-')?.0.parse().ok()
+    }
+
+    /// Whether the xxplorer that serves the mount in `folder` still runs.
+    fn served(folder: &Path) -> bool {
+        port(folder).is_some_and(|port| {
+            let server = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            TcpStream::connect_timeout(&server, Duration::from_secs(1)).is_ok()
+        })
+    }
+
+    /// Mounts left in `mount_root` by an xxplorer that ended without unmounting (a crash): their
+    /// server is gone, so every call on them would wait out the timeout. Unmount them, and leave
+    /// those of another xxplorer that still runs.
+    pub fn sweep(mount_root: &Path) {
+        // As the mount table has it (/var is a link to /private/var).
+        let Ok(mount_root) = std::fs::canonicalize(mount_root) else {
+            return;
+        };
         let mounted = MOUNTED.lock().unwrap().clone();
         for mount in xx_core::fs::system_mounts().unwrap_or_default() {
-            if mount.path.parent() == Some(mount_root)
+            if mount.path.parent() == Some(&*mount_root)
                 && is_bridge_source(&mount.source)
                 && !mounted.iter().any(|(path, _)| *path == mount.path)
+                && !served(&mount.path)
                 && unmount(&mount.path).is_ok()
             {
                 let _ = std::fs::remove_dir(&mount.path);
@@ -905,9 +935,6 @@ mod mount {
         // As the mount table has it (/var is a link to /private/var).
         let mount_root = std::fs::canonicalize(mount_root)?;
         sweep(&mount_root);
-        let directory = tempfile::Builder::new()
-            .prefix("host-")
-            .tempdir_in(&mount_root)?;
         let read_only = export.remote.read_only();
         let name = super::secret()?
             .iter()
@@ -919,14 +946,19 @@ mod mount {
             Ok::<_, io::Error>(listener)
         })?;
         let port = listener.get_listen_port();
+        // The port tells another xxplorer whether this one still serves the mount.
+        let directory = tempfile::Builder::new()
+            .prefix(&format!("host-{port}-"))
+            .tempdir_in(&mount_root)?;
         runtime.spawn(async move {
             if let Err(error) = listener.handle_forever().await {
                 tracing::warn!("the loopback NFS server stopped: {error}");
             }
         });
+        // xs copies files there behind this mount's back: a name it lacked may exist now.
         let mut options = format!(
             "vers=3,tcp,port={port},mountport={port},nolocks,locallocks,nobrowse,nodev,nosuid,\
-             soft,intr,timeo=10,retrans=3"
+             soft,intr,timeo=10,retrans=3,nonegnamecache"
         );
         if read_only {
             options.push_str(",rdonly");
@@ -951,11 +983,24 @@ mod mount {
         Ok(Mount {
             directory: Some(directory),
             runtime: Some(runtime),
+            _held: None,
         })
     }
 
     #[cfg(test)]
     mod tests {
+        use std::path::Path;
+
+        #[test]
+        fn a_folder_names_its_servers_port() {
+            let port = |name: &str| super::port(&Path::new("/tmp/sftp").join(name));
+            assert_eq!(port("host-51234-aB3xYz"), Some(51234));
+            // As earlier versions named them, and others.
+            assert_eq!(port("host-aB3xYz"), None);
+            assert_eq!(port("host-99999-aB3xYz"), None);
+            assert_eq!(port("51234-aB3xYz"), None);
+        }
+
         #[test]
         fn only_bridge_exports_are_swept() {
             assert!(super::is_bridge_source(

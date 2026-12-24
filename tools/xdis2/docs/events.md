@@ -25,14 +25,21 @@ milliseconds and a `kind` with its payload.
 |---|---|
 | `queue` | `queue` contains the effective policy, xq slots and pause state, counts, titles, remaining frames and an optional ETA in seconds. Optional `totals` carries encoded and total frames over every job that was not withdrawn, and the source bytes used against the bytes written. `estimated` is true while unfinished jobs are in the byte counts. |
 | `queue_removed` | `name` identifies the queue to remove. |
-| `job` | `job` contains its identity, queue order, xq state, frames, measured fps, optional ETA, task states and per-host source preparation. Tasks and live transfers include progress where available. A shared transfer reports the whole batch. |
+| `job` | `job` contains its identity, queue order, xq state, frames, measured fps, optional ETA, task states and per-host source preparation. `view.oversize` is there when the job comes out much larger than its title's others, and says how many times. Tasks and live transfers include progress where available. A shared transfer reports the whole batch. |
 | `job_removed` | The numeric `job` leaves the active projection. |
 | `progress` | Update the job in `progress.id` with current frames, fps, ETA, transfer counters and the progress values of changed tasks. |
-| `host` | `host` contains capabilities, limits, slots and the latest telemetry. `min_free_mib` is the configured memory floor used with the agent's `mem_available_mib`. Optional `xsh` carries the coordinator's paired-peer reachability and path. |
+| `host` | `host` contains capabilities, limits, slots and the latest telemetry. `min_free_mib` is the configured memory floor used with the agent's `mem_available_mib`. `cores` and `yield` are the choice of cores and the priority in force, `cpu` is the limit of the processor in percent, if there is one, `share` says what holds tasks to it (`by`, and `why` it is not a control group), `held` is there while heat or power lowers it, and `bandwidth` is the limit of copies, if there is one. For each live change, `normal_…` has the value in `hosts.toml`, and `timers` says when (Unix milliseconds) a setting goes back to its earlier value. `paused` has the start of a pause, the chunks that wait, the memory they are expected to hold and when they are given back. `settling_seconds` is the time until no more chunks run than there are slots, and `idle` lists why slots are free. `leaving` is there while a machine leaves the fleet, with the `chunks` that still run and the `episodes` collected there. Optional `xsh` carries the coordinator's paired-peer reachability and path. |
+| `host_removed` | The machine `name` has left the fleet. |
+| `notes` | `notes` replaces the list of things that need the owner's eye, such as a mistake in `hosts.toml`. |
 | `stats` | Replace the telemetry for the named `host` with `stats`, including any custom sensor readings. |
 | `xq` | The `available` Boolean reports whether the coordinator can read xq. |
 | `published_today` | `totals` replaces the snapshot's local-day publication totals. |
-| `notice` | A ledger event with `category`, optional numeric `job` and `body`. Categories include job, task, host, transfer, source cache, notification and log entries. These describe what happened without changing the projection. |
+| `notice` | A ledger event with `category`, optional numeric `job` and `body`. Categories include job, task, host, setting, transfer, source cache, notification and log entries. These describe what happened without changing the projection. |
+
+A `setting` notice records one changed setting of a machine. Its `body` has `host`, `setting`,
+the `old` and `new` values, `until_ms` if the change is for a while, a `message` in words, and
+`source`: `command`, `monitor`, `file` (an edit of `hosts.toml`), `timer` (the time was over) or
+`agent` (the machine could not do it).
 
 A client can send `Subscribe {since}` after the version handshake. The live snapshot always
 comes first. If the cursor is retained, `replay_after` echoes it and the coordinator
@@ -77,6 +84,11 @@ have is `—`. When room runs out, the CPUs change in this order:
 Memory, network, disk and the other lines give way to the CPU bars before that happens. Where panels
 do not fit at all, each machine has two or three lines instead.
 
+`Enter` on a machine in the fleet pane opens its settings. `←` and `→` change a value, and leaving
+the line applies it. `+` and `−` change the slots, `Space` pauses, `d` drains and `z` takes back your
+last change. `a` adds a machine of `hosts.toml` and shows the steps, and `x` removes the selected one
+after a question. With `--kiosk` every key that changes something is off.
+
 ## Remote display and sensors
 
 The monitor resolves `--on` from `hosts.toml`. The named machine runs `xdis2 events --json`
@@ -120,7 +132,8 @@ Readings in watts (`"unit":"W"`) are on the panel's `power` line, beside the pro
 where the agent may read it (on most systems only root can). A graphics card's draw is on its
 `gpu` line.
 
-The coordinator reads `[[sensor]]` entries when it starts. A monitor on the coordinator's own
+A sensor whose unit is `W` counts as the power of the whole machine in `xdis2 report`, so a meter at the
+wall gives the energy that a title took. The coordinator reads `[[sensor]]` entries when it starts. A monitor on the coordinator's own
 machine also runs that machine's sensors itself while the stream has none from it, so a new entry
 shows the next time the monitor is opened. It does the same for the card's power and the queue
 totals when the coordinator or agent is too old to send them.
@@ -131,11 +144,24 @@ The coordinator records a `notification` notice when a host has been offline for
 than five minutes or a managed xq queue goes from busy to empty. Queued, running and
 paused jobs keep the queue busy, including jobs submitted directly to xq. The ledger
 remembers the outage and the busy queues across coordinator restarts. A host that
-reconnects can raise a new notice after a subsequent outage. Queue completion requires
+reconnects raises a `host-online` notice if its outage was told, and can raise a new notice
+after a subsequent outage. Queue completion requires
 a successful snapshot from xq with group activity, available in the matching xq build.
 
+An `attention` notice says that something needs you, and `attention-over` that it no longer
+does. There is one of each for a cause, and the ledger remembers it over a restart. `subject`
+names the cause:
+
+| `subject` | Cause |
+|---|---|
+| `publishing` | A finished file does not fit on its disk. It waits, and everything else goes on. |
+| `disk-…` | An output disk has less space than the queued episodes will need, judged by the sizes of published files. |
+| `slow-HOST` | For ten minutes a machine encoded at less than 40% of its usual speed in the same episode. Not for one that is paused or has `yield` on. |
+| `failures` | Every machine that takes work failed in the same way within an hour. |
+| `backup` | The ledger was not copied, or not to the folder you named. |
+
 The monitor and event stream show these notices. To also send them through xq's
-notification targets, add `host-offline` or `queue-finished` to `[notify] when` in the
+notification targets, add `host-offline`, `queue-finished` or `attention` to `[notify] when` in the
 coordinator's `xq.toml`. An optional `@HOST` or `@QUEUE` selects a particular subject.
 For example, the following sends job notices for `docs`, outages on `windows`, and
 completion of the `docs` queue.
@@ -143,7 +169,7 @@ completion of the `docs` queue.
 ```toml
 [notify]
 to = ["desktop"]
-when = ["failed@docs", "succeeded@docs", "host-offline@windows", "queue-finished@docs"]
+when = ["failed@docs", "succeeded@docs", "host-offline@windows", "queue-finished@docs", "attention"]
 ```
 
 The coordinator records notices before handing them to its background delivery worker.

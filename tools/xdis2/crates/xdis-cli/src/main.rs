@@ -3,19 +3,35 @@
 //! intent.
 
 mod agent;
+mod bench;
 mod cli;
+mod compare;
+mod coordinator;
 mod doctor;
+mod doubts;
 mod events;
 mod fleet;
+mod ledger;
 mod legacy;
+mod machines;
 mod migrate;
 mod monitor;
+mod names;
+mod piece;
 mod queue;
+mod readers;
+mod redo;
+mod report;
 mod run;
 mod runtime;
 mod service;
+mod setup;
 mod show;
+mod space;
 mod title;
+mod tune;
+mod verify;
+mod watch;
 
 fn main() {
     // An installed agent can also serve an xs-engine transfer under the same SSH account.

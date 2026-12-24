@@ -1,0 +1,140 @@
+name: xc macOS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'xc/**'
+      - 'crates/common/**'
+      - 'man/xc*.1'
+      - 'completions/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'scripts/fetch.sh'
+      - '.github/workflows/xc-macos.yml'
+  pull_request:
+    paths:
+      - 'xc/**'
+      - 'crates/common/**'
+      - 'man/xc*.1'
+      - 'completions/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'scripts/fetch.sh'
+      - '.github/workflows/xc-macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xc-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  TERM: xterm-256color
+
+jobs:
+  xc:
+    name: xc (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install libraries and interoperability tools
+        run: |
+          gnu=(coreutils findutils gnu-sed)
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            # Homebrew no longer has prebuilt packages for Intel Macs, and compiling them
+            # takes hours. Keep the versions the runner comes with. Without coreutils,
+            # which would bring in another OpenSSL, the tests use the sha256sum of macOS.
+            export HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+            gnu=(findutils gnu-sed)
+          fi
+          brew install pkgconf "${gnu[@]}" xz zstd lz4 7zip openssl@3
+          for package in "${gnu[@]}"; do
+            echo "$(brew --prefix "$package")/libexec/gnubin" >> "$GITHUB_PATH"
+          done
+      # Use the same upstream libarchive release as the Linux XC tests.
+      - name: Cache libarchive
+        id: libarchive
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xc-libarchive
+          key: xc-libarchive-3.8.11-2-${{ matrix.runner }}-${{ runner.arch }}
+      - name: Build libarchive
+        if: steps.libarchive.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2 libarchive.tar.xz \
+            https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
+          tar -xf libarchive.tar.xz
+          cd libarchive-3.8.11
+          export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix xz)/lib/pkgconfig:$(brew --prefix zstd)/lib/pkgconfig:$(brew --prefix lz4)/lib/pkgconfig"
+          # configure looks for these headers itself, not through pkg-config.
+          for package in xz zstd lz4; do
+            CPPFLAGS="${CPPFLAGS:-} -I$(brew --prefix "$package")/include"
+            LDFLAGS="${LDFLAGS:-} -L$(brew --prefix "$package")/lib"
+          done
+          export CPPFLAGS LDFLAGS
+          ./configure --prefix="$RUNNER_TEMP/xc-libarchive" --disable-static
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          version=$("$RUNNER_TEMP/xc-libarchive/bin/bsdtar" --version)
+          for library in liblzma libzstd liblz4; do
+            [[ "$version" == *"$library"* ]] || { echo "libarchive lacks $library: $version"; exit 1; }
+          done
+      - name: Select libarchive
+        run: |
+          archive="$RUNNER_TEMP/xc-libarchive"
+          echo "RUSTFLAGS=-Lnative=$archive/lib -Clink-arg=-Wl,-rpath,$archive/lib" >> "$GITHUB_ENV"
+          echo "$archive/bin" >> "$GITHUB_PATH"
+          "$archive/bin/bsdtar" --version
+      - name: Build the GNU tar interoperability reference
+        working-directory: ${{ runner.temp }}
+        run: |
+          # ftp.gnu.org is slow or down at times.
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16 gnutar.tar.xz \
+            https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz \
+            https://mirrors.kernel.org/gnu/tar/tar-1.35.tar.xz \
+            https://mirrors.ocf.berkeley.edu/gnu/tar/tar-1.35.tar.xz
+          tar -xf gnutar.tar.xz
+          cd tar-1.35
+          # tar 1.35 finds that macOS needs -liconv but leaves it out when linking.
+          ./configure --prefix="$RUNNER_TEMP/xc-gnu-tar" --disable-nls --without-selinux LIBS=-liconv
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          echo "$RUNNER_TEMP/xc-gnu-tar/bin" >> "$GITHUB_PATH"
+      - name: Build XC
+        run: cargo build --locked --target ${{ matrix.target }} -p xc-core -p xc-cli -p xct --all-targets
+      - name: Test XC and archive interoperability
+        run: env -u CI -u GITHUB_ACTIONS cargo test --locked --no-fail-fast --target ${{ matrix.target }} -p xc-core -p xc-cli -p xct
+      - name: Cache pinned static libraries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xc-static
+          key: xc-static-${{ matrix.runner }}-${{ hashFiles('xc/scripts/static-sources.tsv', 'xc/scripts/build-static-deps.sh') }}
+      - name: Build and inspect a release with static archive libraries
+        env:
+          RUSTFLAGS: ''
+          XC_STATIC_PREFIX: ${{ runner.temp }}/xc-static
+          LIBLZMA_STATIC: '1'
+        run: |
+          xc/scripts/build-static-deps.sh "$XC_STATIC_PREFIX"
+          export PKG_CONFIG_PATH="$XC_STATIC_PREFIX/lib/pkgconfig"
+          cargo build --locked --release --target ${{ matrix.target }} -p xc-cli --features vendored-libarchive --bins
+          xc/scripts/check-release-linking.sh "target/${{ matrix.target }}/release/xc" "target/${{ matrix.target }}/release/xct"

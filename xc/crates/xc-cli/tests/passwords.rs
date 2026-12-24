@@ -35,6 +35,7 @@ fn aes_round_trip_reads_file_and_descriptor_and_tags_a_wrong_password() {
             "inside",
             "--encrypt",
             "aes",
+            "--weak-ok",
             "--password-file",
             "pass",
             "--verify",
@@ -118,6 +119,7 @@ fn weak_zip_crypto_is_labeled() {
             "file",
             "--encrypt",
             "zipcrypto",
+            "--weak-ok",
             "--password-file",
             "pass",
         ],
@@ -127,4 +129,52 @@ fn weak_zip_crypto_is_labeled() {
         root,
         &["test", "legacy.zip", "--password-file", "pass"],
     ));
+}
+
+#[test]
+fn names_that_are_not_encrypted_list_without_a_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("pass"), PASSWORD).unwrap();
+    fs::write(root.join("one"), "payload").unwrap();
+    fs::write(root.join("two"), "payload").unwrap();
+    ok(run(
+        root,
+        &[
+            "create",
+            "sealed.zip",
+            "one",
+            "two",
+            "--encrypt",
+            "aes",
+            "--weak-ok",
+            "--password-file",
+            "pass",
+        ],
+    ));
+    for args in [
+        &["list", "sealed.zip"][..],
+        &["list", "sealed.zip", "--password-file", "pass"],
+    ] {
+        assert_eq!(ok(run(root, args)).stdout, b"one\ntwo\n", "{args:?}");
+    }
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../xc-core/tests/fixtures");
+    let headers = fixtures.join("locked-headers.7z");
+    let headers = headers.to_str().unwrap();
+    fs::write(root.join("fixture"), "fixture password").unwrap();
+    for extra in [&[][..], &["-l"], &["--json"]] {
+        let mut args = vec!["list", headers, "--password-file", "fixture"];
+        args.extend(extra);
+        let listed = ok(run(root, &args));
+        assert!(
+            String::from_utf8_lossy(&listed.stdout).contains("inside"),
+            "{args:?}: {listed:?}"
+        );
+        args[3] = "pass";
+        let refused = run(root, &args);
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("wrong_password"),
+            "{args:?}: {refused:?}"
+        );
+    }
 }

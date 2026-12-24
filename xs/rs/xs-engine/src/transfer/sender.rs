@@ -22,6 +22,7 @@ use crate::compression::CompressionLink;
 use crate::delta::{DeltaSignature, DELTA_THRESHOLD};
 use crate::ffi;
 use crate::idmap;
+use crate::memory::Sizes;
 use crate::output::Output;
 use crate::protocol::{self, bad, decode_err, feature, frame_type, msg_kind, rec, Attrs, Options, T_DIR, T_REG};
 use crate::scan::{self, SourceEntry};
@@ -73,20 +74,8 @@ const BLOCK_SLACK: usize = 64 << 10;
 const CHUNK_HEAD_MAX: usize = 128;
 /// A chunk that shares its block with other records covers a multiple of this much.
 const CHUNK_STEP: usize = 128 << 10;
-/// What the data streams' queues hold together. Each has a writer of its own, and a queue
-/// only has to cover the time its reader takes to come back with more.
-const DATA_QUEUES: usize = 24 << 20;
-/// But each at least this much: two full blocks.
+/// Each data stream's queue holds at least this much: two full blocks.
 const DATA_QUEUE_MIN: usize = 2 * (protocol::BLOCK_TARGET + BLOCK_SLACK);
-/// Leave work available for a new lane during the trial. On a slower link a
-/// full 48 MiB queue can keep the first lane busy for the rest of the file.
-const ADAPTIVE_QUEUE_BYTES: usize = 8 << 20;
-/// The walk lists no further while the listings sent and not yet finished hold this many
-/// entries. A listing is finished once its NEED has come back and every file it asked for
-/// has been read, which is when both ends free it: without a bound the walk runs a whole
-/// tree ahead of a slow link or disk, and both ends hold every listing at once. With
-/// nothing listed, one listing goes out whatever its size.
-const WALK_WINDOW: usize = 32 << 10;
 
 struct SentDir {
     dest_entries: Vec<SourceEntry>,
@@ -132,8 +121,9 @@ struct WorkState {
     walks: Vec<QueuedWalk>,
     walking: usize,
     tasks: VecDeque<ReadTask>,
-    /// Entries in the listings sent and not yet finished (`WALK_WINDOW`).
+    /// Entries in the listings sent and not yet finished (`Sizes::walk_window`).
     listed: usize,
+    walk_window: usize,
     /// The peer needs the complete listing before it can prune and start sending NEEDs.
     prune_empty: bool,
     /// Tasks a worker has taken and not finished.
@@ -177,7 +167,7 @@ impl WorkState {
 
     /// Whether the walk may send another listing.
     fn walk_open(&self) -> bool {
-        self.prune_empty || self.listed < WALK_WINDOW
+        self.prune_empty || self.listed < self.walk_window
     }
 
     /// DATA_END is due once the walk is over, every listing has had its NEED, and every read is done.
@@ -209,6 +199,8 @@ struct Sending<'a> {
     dirs: Mutex<Vec<Option<Arc<SentDir>>>>,
     /// `--remove-source-files`: listings kept past their NEED, for the receiver's REMOVEs.
     removable: Mutex<HashMap<u32, Arc<SentDir>>>,
+    /// The second pass of `xs mv`.
+    moving: Option<super::moving::Sources>,
     prune_budget: Option<Arc<DirectoryBudget>>,
     work: Mutex<WorkState>,
     work_changed: Condvar,
@@ -281,7 +273,7 @@ struct ChildWalks {
 
 /// Entries in each DIR frame of a directory listed in parts (`feature::DIR_PARTS`). A
 /// larger directory is read and sent a part at a time, each part a listing with its own
-/// NEED, so `WALK_WINDOW` bounds it as it bounds any other and both ends free each part
+/// NEED, so `Sizes::walk_window` bounds it as it bounds any other and both ends free each part
 /// once its files are sent (OPT-M10). Without parts, one listing goes out whatever its size.
 const PART_ENTRIES: usize = 8 << 10;
 
@@ -509,7 +501,7 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
         (None, None) if also.is_empty() => {
             let (own, opened) = match read {
                 Some(read) => (filters, Ok(read)),
-                None => (Arc::new(filters.in_directory(&path, false)), scan::DirRuns::open(&path, &rel, opts)),
+                None => (Arc::new(filters.in_directory(&path, &rel, false)), scan::DirRuns::open(&path, &rel, opts)),
             };
             match opened {
                 Ok(mut dir) => {
@@ -526,7 +518,7 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
             }
         }
         (None, None) => {
-            let own = Arc::new(filters.in_directory(&path, false));
+            let own = Arc::new(filters.in_directory(&path, &rel, false));
             let mut entries = Vec::new();
             for dir in std::iter::once(&path).chain(&also) {
                 match scan::scan_dir_filtered(dir, opts, &own, &rel) {
@@ -961,6 +953,27 @@ fn send_large(
     } else {
         ResumePrefix::default()
     };
+    if !prefix.is_empty() {
+        opts.resumed(rel, prefix.size);
+    }
+    // OPT-B1: a local copy's receiver takes the file from where it is. It is opened here first,
+    // so that one that cannot be read is reported as any other.
+    if s.opts.extended & xs_wire::consts::extended::LOCAL_COPY != 0 && prefix.is_empty() {
+        let path = std::path::absolute(&entry.path)?;
+        if let Err(error) = crate::scan::open_source(&entry.path) {
+            crate::errors::open_failed(&entry.path, Some(rel), &error);
+            record(fail_record(id, idx), block);
+            return flush_data(s, block, compress);
+        }
+        encode_into(block, |e| {
+            e.var(id as u64).var(idx as u64).byte(rec::LOCAL);
+            e.var(planned).str(path.as_os_str().as_bytes());
+            put_record_attrs(s, e, &entry.meta.attrs)
+        })?;
+        crate::progress::sent(planned);
+        // At once: the receiver can start on it while the next file is looked at.
+        return flush_data(s, block, compress);
+    }
     if s.delta && eligible && prefix.is_empty() && planned > DELTA_THRESHOLD as u64 {
         flush_data(s, block, compress)?;
         if let Some(signature) = request_signature(s, id, idx)? {
@@ -1432,15 +1445,16 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
 ) -> io::Result<i32> {
     crate::context::with(|ctx| ctx.open_noatime.store(opts.open_noatime, std::sync::atomic::Ordering::Relaxed));
     let link = Arc::new(CompressionLink::new());
-    let output = FrameOut::new(output, Some(link.clone()), control.clone());
+    let sizes = Sizes::of(opts.memory);
+    let output = FrameOut::with_budget(output, Some(link.clone()), control.clone(), sizes.outbox);
     output.route_diagnostics();
     output.route_records(opts);
     // Data streams have independent writer activity and one shared rate limit.
     // Keep-alives belong to the control stream.
     let queue_bytes = if data_out.limit.is_some() {
-        ADAPTIVE_QUEUE_BYTES
+        sizes.adaptive_queue.max(DATA_QUEUE_MIN)
     } else {
-        (DATA_QUEUES / data_out.writers.len().max(1)).max(DATA_QUEUE_MIN)
+        (sizes.data_queues / data_out.writers.len().max(1)).max(DATA_QUEUE_MIN)
     };
     let data_outs: Vec<FrameOut<DataOut>> = if features & (feature::DATA_STREAMS | feature::DIRECT_TCP) != 0 {
         data_out.writers.into_iter().map(|file| {
@@ -1508,7 +1522,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     let root_filters = if root.selection.is_some() {
         crate::filter::FilterList::default()
     } else {
-        opts.filters.in_directory(&root.base, false)
+        opts.filters.in_directory(&root.base, b"", false)
     };
     let attrs = root.attrs.clone().unwrap_or_default();
     // Named sources (no trailing slash) do not own the rest of the destination.
@@ -1524,12 +1538,12 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         compress: opts.compress || (opts.auto_compress && features & feature::ZSTD != 0),
         link: &link,
         suffixes: crate::compression::suffixes(&opts.skip_compress),
-        resume: (opts.partial || opts.append != 0) && features & feature::RESUME != 0,
+        resume: opts.resumes() && features & feature::RESUME != 0,
         delta: features & feature::DELTA != 0,
         streams: SharedStreams(Mutex::new(xattr::Streams::new())),
         dirs: Mutex::new(Vec::new()),
         prune_budget: prune_empty.then(Arc::default),
-        work: Mutex::new(WorkState { prune_empty, ..WorkState::default() }),
+        work: Mutex::new(WorkState { prune_empty, walk_window: sizes.walk_window, ..WorkState::default() }),
         work_changed: Condvar::new(),
         replies: Mutex::new(HashMap::new()),
         failed: Mutex::new(false),
@@ -1542,6 +1556,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         data_limit: data_out.limit,
         data_outs: Mutex::new(data_outs),
         removable: Mutex::new(HashMap::new()),
+        moving: opts.verify.as_ref().map(super::moving::Sources::new),
     };
     let jobs = crate::parallel::sender_jobs(opts.jobs);
     s.work.lock().unwrap().workers = jobs;
@@ -1590,6 +1605,8 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
 /// `--remove-source-files`: remove the sources of entries the receiver has in place. Only
 /// entries of this side's own listings, never a directory, and, as rsync's, not a file that
 /// changed since it was listed.
+/// For `xs mv` folders too, once everything in them has gone (`remove_folders`), and nothing
+/// from a folder that is the destination by another name.
 fn remove_sources(s: &Sending, payload: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let mut d = Decoder::new(payload);
@@ -1597,13 +1614,22 @@ fn remove_sources(s: &Sending, payload: &[u8]) -> io::Result<()> {
     let listings = s.removable.lock().unwrap();
     for _ in 0..count {
         let (id, index) = (d.var().map_err(decode_err)?, d.var().map_err(decode_err)?);
-        let entry = u32::try_from(id)
+        let (rel, entry) = u32::try_from(id)
             .ok()
             .and_then(|id| listings.get(&id))
-            .and_then(|dir| dir.dest_entries.get(usize::try_from(index).ok()?))
+            .and_then(|dir| Some((&dir.rel, dir.dest_entries.get(usize::try_from(index).ok()?)?)))
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "protocol error: bad REMOVE entry"))?;
         let meta = &entry.meta;
-        if meta.kind == T_DIR {
+        if let Some(sources) = &s.moving {
+            let depth = 1 + rel.split(|&byte| byte == b'/').filter(|name| !name.is_empty()).count();
+            if sources.is_destination(&entry.path, depth) {
+                continue;
+            }
+            if meta.kind == T_DIR {
+                sources.folder_done(&entry.path);
+                continue;
+            }
+        } else if meta.kind == T_DIR {
             return bad("protocol error: REMOVE names a directory");
         }
         let Ok(now) = std::fs::symlink_metadata(&entry.path) else { continue };
@@ -1613,7 +1639,11 @@ fn remove_sources(s: &Sending, payload: &[u8]) -> io::Result<()> {
                     && now.mtime() == meta.attrs.mtime
                     && now.mtime_nsec() == i64::from(meta.attrs.mtime_ns)));
         if !unchanged {
-            crate::progress::eprint(&format!("xs: Skipping sender remove for changed file: {}", entry.path.display()));
+            if s.moving.is_some() {
+                crate::errors::report(crate::errors::PARTIAL, &format!("{} changed since it was copied, so it stays", entry.path.display()));
+            } else {
+                crate::progress::eprint(&format!("xs: Skipping sender remove for changed file: {}", entry.path.display()));
+            }
             continue;
         }
         if let Err(error) = std::fs::remove_file(&entry.path) {
@@ -1687,6 +1717,10 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
                 }
             }),
             frame_type::DONE => {
+                // Before this side's own code is asked for.
+                if let Some(sources) = &s.moving {
+                    sources.remove_folders();
+                }
                 // code, then files, directories, links and specials created, then deleted.
                 let mut d = Decoder::new(&frame.payload);
                 d.var().map_err(decode_err).map(|code| {

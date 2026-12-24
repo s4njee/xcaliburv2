@@ -23,12 +23,96 @@ _xs() {
 
     case "${cmd}" in
         xs)
-            opts="-a -n -j -z -e -s -x -k -c -d -o -i --archive --dry-run --safe-links --inplace --jobs --compress --no-auto-compress --direct --rsh --rsync-path --progress --install --upgrade --force --insecure-mirror --receiver-sandbox --no-fallback --require-same-version --require-version --require-pq --lanes --write-devices --force-device --no-verify --server --browse --download --split --max-connection-per-server --max-concurrent-downloads --min-split-size --continue --allow-overwrite --dir --out --input-file --checksum --max-tries --retry-wait --timeout --connect-timeout --header --user-agent --referer"
+            opts="-a -n -B -y -4 -6 -M -j -z -e -s -x -k -c -d -o -i --archive --dry-run --safe-links --inplace --no-clone --plan --apply --explain --explain-cmd --no-mkpath --gitignore --no-git-dir --skip --only --block-size --fuzzy --detect-renames --checksum-choice --ipv4 --ipv6 --port --contimeout --newer-than --older-than --snapshot-dest --then --then-if-changed --notify --allow-sleep --remote-sudo --usermap --groupmap --fake-super --remote-option --eject --no-defaults --confirm --reconnect --memory --no-atomic --trash --jobs --compress --no-auto-compress --direct --rsh --rsync-path --progress --install --upgrade --force --insecure-mirror --receiver-sandbox --no-fallback --require-same-version --require-version --require-pq --lanes --write-devices --force-device --no-verify --server --browse --download --split --max-connection-per-server --max-concurrent-downloads --min-split-size --continue --allow-overwrite --dir --out --input-file --checksum --max-tries --retry-wait --timeout --connect-timeout --header --user-agent --referer"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --plan)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --apply)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --explain)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --skip)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --only)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --block-size)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -B)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --checksum-choice)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --port)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --contimeout)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --newer-than)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --older-than)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --snapshot-dest)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --then)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --then-if-changed)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --usermap)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --groupmap)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --remote-option)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -M)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --reconnect)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --memory)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --jobs)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -163,8 +247,38 @@ _xs() {
     esac
 }
 
+# HOST:PATH: what is there, asked over ssh (xs --complete-path). Everything else is _xs's.
+_xs_or_remote() {
+    # Bash splits words at a colon, so the word is taken from the line itself.
+    local line="${COMP_LINE:0:COMP_POINT}" word head name
+    word="${line##*[[:space:]]}"
+    head="${line%"$word"}"
+    while [[ "$head" == *\\[[:space:]] ]]; do
+        name="${head%\\[[:space:]]}"
+        name="${name##*[[:space:]]}"
+        word="${head:$((${#head} - ${#name} - 2))}$word"
+        head="${line%"$word"}"
+    done
+    if [[ "$word" != [A-Za-z0-9_]*:* || "$word" == *://* || "${word%%:*}" == */* || "$word" == *[\'\"\$\`]* ]]; then
+        _xs "$@"
+        return
+    fi
+    word="${word//\\/}"
+    # What bash puts back is only what comes after the last colon.
+    local before=""
+    [[ "$COMP_WORDBREAKS" == *:* ]] && before="${word%"${word##*:}"}"
+    COMPREPLY=()
+    while IFS= read -r name; do
+        COMPREPLY+=("$(printf '%q' "${name#"$before"}")")
+    done < <(command xs --complete-path "$word" 2>/dev/null)
+    if [[ ${#COMPREPLY[@]} -eq 1 && "${COMPREPLY[0]}" == */ ]] && type compopt >/dev/null 2>&1; then
+        compopt -o nospace
+    fi
+    return 0
+}
+
 if [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -ge 4 || "${BASH_VERSINFO[0]}" -gt 4 ]]; then
-    complete -F _xs -o nosort -o bashdefault -o default xs
+    complete -F _xs_or_remote -o nosort -o bashdefault -o default xs
 else
-    complete -F _xs -o bashdefault -o default xs
+    complete -F _xs_or_remote -o bashdefault -o default xs
 fi

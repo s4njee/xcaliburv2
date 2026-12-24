@@ -770,6 +770,15 @@ impl Job {
             redo.resumed();
         }
         let mut completed = 0;
+        // Folders this Undo made again, also in an earlier run that was interrupted.
+        let mut remade: Vec<PinnedDir> = Vec::new();
+        for state in &self.states {
+            if let Some(pending) = &state.undo_move
+                && let Ok(inverse) = Job::open(&history.join(component(&pending.0)?))
+            {
+                remade.push(inverse.plan.target);
+            }
+        }
         for index in (0..self.states.len()).rev() {
             let state = &self.states[index];
             if !state.can_undo() {
@@ -787,12 +796,20 @@ impl Job {
                     Job::open(&history.join(component(&pending.0)?))?
                 } else {
                     entry.require_current()?;
+                    let home = match remade.iter().find(|dir| dir.path.0 == item.source.path.0) {
+                        Some(dir) => dir.clone(),
+                        None => {
+                            let dir = item.source.remade(history)?;
+                            remade.push(dir.clone());
+                            dir
+                        }
+                    };
                     let reverse = Job::start_plan(
                         history,
                         Plan {
                             version: VERSION,
                             operation: Transfer::Move,
-                            target: item.source.clone(),
+                            target: home,
                             items: vec![Item {
                                 source: entry.parent.clone(),
                                 name: entry.name.clone(),
@@ -827,7 +844,7 @@ impl Job {
                 let back = inverse.states[0].published;
                 if let Some(stamp) = back {
                     redo.moved_back(
-                        EntryRef::new(item.source.clone(), inverse.target_name(0)?, stamp),
+                        EntryRef::new(inverse.plan.target.clone(), inverse.target_name(0)?, stamp),
                         &self.plan.target,
                         component(&entry.name.0)?,
                         item.counts,
@@ -1296,6 +1313,12 @@ impl Job {
         Ok(())
     }
 
+    /// Where item `index` comes from.
+    pub fn item_source(&self, index: usize) -> Option<PathBuf> {
+        let item = self.plan.items.get(index)?;
+        Some(item.source.path.0.join(&item.name.0))
+    }
+
     pub fn skip(&mut self, index: usize) -> anyhow::Result<()> {
         self.can_rename_or_skip(index)?;
         let target = self.plan.target.open()?;
@@ -1370,12 +1393,15 @@ impl Job {
             ensure!(
                 !target
                     .stamp(self.target_name(index)?)?
-                    .is_some_and(|present| ready.matches_after_rename(present)),
+                    .is_some_and(|present| ready.matches_loosened(present)),
                 "Item is already published",
             );
             if let Some(stage) = self.reopen_stage(index, &target, false)? {
                 ensure!(
-                    stage.stamp(OsStr::new(ITEM))? == Some(ready),
+                    stage.stamp(OsStr::new(ITEM))?.is_some_and(|staged| {
+                        staged == ready
+                            || ready.is_read_only_folder() && ready.matches_loosened(staged)
+                    }),
                     "Files retained for recovery after an interrupted publish"
                 );
             }
@@ -1474,7 +1500,7 @@ impl Job {
                 })?;
                 self.current_source(index, source, name)?;
                 self.lift_source(index, source, name)?;
-                source.rename(name, target, to)?;
+                self.publish_new(index, source, name, target, to)?;
                 if !target
                     .stamp(to)?
                     .is_some_and(|stamp| item.original.matches_after_rename(stamp))
@@ -1499,12 +1525,18 @@ impl Job {
             }
         } else {
             // Refuse before copying rather than leave two copies. An access rule inside a
-            // folder goes with it.
-            #[cfg(target_os = "macos")]
+            // folder goes with it. A read-only folder can't leave where it is either.
+            let stays = || -> io::Result<bool> {
+                #[cfg(target_os = "macos")]
+                if !crate::native::can_move(source, name)? {
+                    return Ok(true);
+                }
+                Ok(item.original.is_read_only_folder() && !rustix::process::geteuid().is_root())
+            };
             if self.plan.operation == Transfer::Move
                 && self.states[index].ready.is_none()
                 && self.current_source(index, source, name).is_ok()
-                && !crate::native::can_move(source, name)?
+                && stays()?
             {
                 return Err(
                     anyhow::Error::from(io::Error::from(io::ErrorKind::PermissionDenied))
@@ -1577,8 +1609,9 @@ impl Job {
         if let Some(ready) = self.states[index].ready {
             if target
                 .stamp(to)?
-                .is_some_and(|present| ready.matches_after_rename(present))
+                .is_some_and(|present| ready.matches_loosened(present))
             {
+                target.tighten(to, ready)?;
                 if let Some(stage) = self.reopen_stage(index, target, false)? {
                     self.check_replaced(index, &stage)?;
                     stage.sync()?;
@@ -1590,7 +1623,9 @@ impl Job {
                 .reopen_stage(index, target, false)?
                 .context("Copied item is missing")?;
             ensure!(
-                stage.stamp(temp_name)? == Some(ready),
+                stage.stamp(temp_name)?.is_some_and(|staged| {
+                    staged == ready || ready.is_read_only_folder() && ready.matches_loosened(staged)
+                }),
                 "Staged copy changed"
             );
             self.publish_ready(index, &stage, target, to, report)?;
@@ -1678,6 +1713,10 @@ impl Job {
         to: &OsStr,
         report: &mut impl FnMut(JobProgress) -> io::Result<()>,
     ) -> anyhow::Result<()> {
+        let ready = self.states[index]
+            .ready
+            .context("Copied item is not ready")?;
+        stage.loosen(OsStr::new(ITEM), ready)?;
         if let Some(expected) = self.states[index].overwrite {
             let _claim = coordinate::claim(
                 &self.plan.target.path.0.join(to),
@@ -1686,8 +1725,12 @@ impl Job {
             )?;
             self.publish_over(index, expected, stage, target, to)?;
         } else {
-            self.publish_new(index, stage, target, to)?;
+            self.publish_new(index, stage, OsStr::new(ITEM), target, to)?;
         }
+        if ready.is_read_only_folder() && crate::quirks::take(crate::quirks::CRASH_BEFORE_TIGHTEN) {
+            return Err(crate::quirks::crashed().into());
+        }
+        target.tighten(to, ready)?;
         #[cfg(target_os = "macos")]
         if self.no_companions && !crate::native::stores_attributes(target) {
             target.drop_mark(to)?;
@@ -1697,26 +1740,26 @@ impl Job {
         Ok(())
     }
 
-    /// Move the staged item to `to` without replacing anything. Where the filesystem refuses
+    /// Move `from` (a staged item, or the source of a move) to `to` without replacing anything. Where the filesystem refuses
     /// `RENAME_NOREPLACE` the name is claimed first; the claim is journaled so a resumed job
     /// renames over its own claim instead of reporting a conflict with it.
     fn publish_new(
         &mut self,
         index: usize,
-        stage: &Dir,
+        parent: &Dir,
+        from: &OsStr,
         target: &Dir,
         to: &OsStr,
     ) -> anyhow::Result<()> {
-        let temp = OsStr::new(ITEM);
         if let Some((name, claim)) = self.states[index].claim.clone()
             && name.0.as_os_str() == to
             && target.is_claim(to, claim)?
         {
-            stage.replace_claim(temp, target, to, claim)?;
+            parent.replace_claim(from, target, to, claim)?;
             return Ok(());
         }
         let name = Bytes(to.into());
-        stage.rename_claiming(temp, target, to, &mut |stamp| {
+        parent.rename_claiming(from, target, to, &mut |stamp| {
             self.record(Record::Claim {
                 index,
                 name: name.clone(),
@@ -1728,8 +1771,8 @@ impl Job {
     }
 
     /// Replace `to`, which must still be `expected`. With `RENAME_EXCHANGE` the two swap in one
-    /// step. Shares have no exchange (EINVAL), so there the old item first moves into the
-    /// stage as [`DISPLACED`], then the new one publishes as if `to` were free. A resumed job
+    /// step. Shares (EINVAL) and a Mac's exFAT and HFS+ disks (ENOTSUP) have no exchange, so
+    /// there the old item first moves into the stage as [`DISPLACED`], then the new one publishes as if `to` were free. A resumed job
     /// finds the old item in the stage and carries on from there.
     fn publish_over(
         &mut self,
@@ -1759,7 +1802,7 @@ impl Job {
             {
                 target.unlink(to)?;
             }
-            return self.publish_new(index, stage, target, to);
+            return self.publish_new(index, stage, OsStr::new(ITEM), target, to);
         }
         let unlock = self.states[index].unlock_target;
         let Some(present) = target.stamp(to)?.filter(|now| {
@@ -1795,7 +1838,11 @@ impl Job {
                 }
                 return Ok(());
             }
-            Err(err) if err.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error()) => {}
+            Err(err)
+                if err
+                    .raw_os_error()
+                    .map(rustix::io::Errno::from_raw_os_error)
+                    .is_some_and(tree::rename_flags_unsupported) => {}
             Err(err) => return Err(err.into()),
         }
         target.rename(to, stage, displaced)?;
@@ -1813,7 +1860,7 @@ impl Job {
         if crate::quirks::take(crate::quirks::CRASH_AFTER_DISPLACE) {
             return Err(crate::quirks::crashed().into());
         }
-        if let Err(err) = self.publish_new(index, stage, target, to) {
+        if let Err(err) = self.publish_new(index, stage, OsStr::new(ITEM), target, to) {
             let interrupted = err
                 .chain()
                 .find_map(|cause| cause.downcast_ref::<io::Error>())
@@ -1917,6 +1964,14 @@ impl Job {
             stage
         } else {
             let stage = self.open_stage(index, source, true)?;
+            // A claim a crash left here needs no note, as nothing else writes to this folder.
+            // It is empty, and the source still has its name.
+            if let Some(claim) = stage.stamp(held)?
+                && !item.original.matches_after_rename(claim)
+                && self.current_source(index, source, name).is_ok()
+            {
+                stage.release_claim(held, claim);
+            }
             if stage.stamp(held)?.is_none() {
                 self.current_source(index, source, name)?;
                 tree::verify(source, name, target, to, &mut check)

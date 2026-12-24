@@ -4,6 +4,8 @@
 //! this module only draws and handles input.
 
 mod actions;
+mod current;
+mod keys;
 pub mod model;
 pub mod standalone;
 
@@ -25,10 +27,10 @@ use gpui::{
 };
 use mkit::button::{Button, Size as ButtonSize, Variant};
 use xx_core::{format_count, format_count_short, format_size};
-use xx_du::{Progress, ScanOptions, SizeMode, Tree};
+use xx_du::{Class, Progress, ScanOptions, SizeMode, Tree};
 
 use crate::theme::palette;
-use model::{ListTab, Request, Scheme, Snapshot, Update};
+use model::{ListTab, Request, Scheme, Snapshot, SortBy, Update};
 use xx_du::treemap::MapPalette;
 
 /// The map's palette and shading for the theme the file views paint with: dark-chrome's map
@@ -78,21 +80,49 @@ fn hsla(rgb_bytes: [u8; 3]) -> Hsla {
         .into()
 }
 
-/// A zoom in under way (§5.6): the old image, scaled so the tile zoomed into grows to fill the
-/// map, until the time is up.
-struct ZoomAnim {
+/// A change of the map under way (§5.6): an image that is painted until the time is up.
+struct MapAnim {
     image: Arc<RenderImage>,
-    from: xx_du::treemap::Rect,
+    change: Change,
     start: std::time::Instant,
     ms: f32,
 }
 
-impl ZoomAnim {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    /// The old map, scaled so the tile zoomed into grows to fill the map.
+    In(xx_du::treemap::Rect),
+    /// The new map, scaled so the folder zoomed out of shrinks from the whole map to its tile.
+    Out(xx_du::treemap::Rect),
+    /// The old map, fading away over the new one, which came from the scan.
+    Fade,
+}
+
+impl MapAnim {
+    fn new(image: Arc<RenderImage>, change: Change, ms: f32) -> Self {
+        Self {
+            image,
+            change,
+            start: std::time::Instant::now(),
+            ms,
+        }
+    }
+
     /// 0–1, eased out.
     fn progress(&self) -> f32 {
         let t = (self.start.elapsed().as_secs_f32() * 1000. / self.ms.max(1.)).min(1.);
         1. - (1. - t) * (1. - t)
     }
+}
+
+/// Where an image of a `w` by `h` map goes so that its `tile` fills `part` of the way from its
+/// own place (0) to the whole map (1): x, y, width, height.
+fn zoomed(tile: xx_du::treemap::Rect, part: f64, w: f64, h: f64) -> (f64, f64, f64, f64) {
+    let lerp = |a: f64, b: f64| a + (b - a) * part;
+    let kx = lerp(tile.w, w) / tile.w.max(1.);
+    let ky = lerp(tile.h, h) / tile.h.max(1.);
+    let (x, y) = (lerp(tile.x, 0.), lerp(tile.y, 0.));
+    (x - tile.x * kx, y - tile.y * ky, w * kx, h * ky)
 }
 
 actions!(
@@ -118,7 +148,7 @@ pub const KEY_CONTEXT: &str = "DiskUsage";
 /// ncdu's keys (§6.1), in the view's own key context.
 pub fn key_bindings() -> Vec<KeyBinding> {
     let c = Some(KEY_CONTEXT);
-    vec![
+    let mut keys = vec![
         KeyBinding::new("down", DiskUsageNext, c),
         KeyBinding::new("j", DiskUsageNext, c),
         KeyBinding::new("up", DiskUsagePrevious, c),
@@ -139,7 +169,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-alt-r", DiskUsageReveal, c),
         KeyBinding::new("shift-f10", DiskUsageMenu, c),
         KeyBinding::new("menu", DiskUsageMenu, c),
-    ]
+    ];
+    keys.extend(keys::bindings());
+    keys
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,7 +270,9 @@ pub struct DiskUsageView {
     last_wheel: Option<std::time::Instant>,
     /// When the scan started, until the first map is in (§11's 100 ms budget, logged).
     started: Option<std::time::Instant>,
-    anim: Option<ZoomAnim>,
+    anim: Option<MapAnim>,
+    /// The folder zoomed out of, until the map with it in arrives.
+    zoomed_out_of: Option<PathBuf>,
     /// Paths skipped by "Skip in this session's scans" (globs), and `--exclude`s.
     session_excludes: Vec<String>,
     overrides: Overrides,
@@ -254,6 +288,8 @@ pub struct DiskUsageView {
     last_trashed: Vec<PathBuf>,
     /// A folder found changed since the scan (an action was refused): offered for a rescan.
     stale: Option<PathBuf>,
+    /// The folder on show, watched, and whether it is no longer what the scan saw (§3.6).
+    current: current::Current,
     /// Free space on the scanned drive, re-read after each change.
     free: Option<u64>,
     /// On a Mac's APFS volume (MAC-D8): what the disk says is used, and where the space the
@@ -262,7 +298,14 @@ pub struct DiskUsageView {
     /// The share the folder is on: asked about before a scan, scanned gently, its scan kept by
     /// address (N19).
     share: Option<OnShare>,
+    /// From the last session: it doesn't scan until asked to.
+    ask_first: bool,
     focus: FocusHandle,
+    map_focus: FocusHandle,
+    legend_focus: FocusHandle,
+    /// The legend row the keyboard is on.
+    legend_at: Option<Class>,
+    share_shown: keys::Share,
     list_scroll: UniformListScrollHandle,
     _updates: Task<()>,
 }
@@ -286,12 +329,28 @@ impl DiskUsageView {
         Self::with(root, Overrides::default(), None, cx)
     }
 
+    /// A tab from the last session (§9.1): the scan kept of `root`, or a question. It never
+    /// scans by itself.
+    pub fn restored(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        Self::build(root, Overrides::default(), None, true, cx)
+    }
+
     /// A view of `root` with command-line `overrides`, scanning it, or showing `imported` (an
     /// ncdu export) without scanning.
     pub fn with(
         root: PathBuf,
         overrides: Overrides,
         imported: Option<Tree>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(root, overrides, imported, false, cx)
+    }
+
+    fn build(
+        root: PathBuf,
+        overrides: Overrides,
+        imported: Option<Tree>,
+        ask_first: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let root = match &imported {
@@ -335,6 +394,7 @@ impl DiskUsageView {
             last_wheel: None,
             started: None,
             anim: None,
+            zoomed_out_of: None,
             session_excludes: overrides.exclude.clone(),
             overrides,
             menu: None,
@@ -342,10 +402,16 @@ impl DiskUsageView {
             notice: None,
             last_trashed: Vec::new(),
             stale: None,
+            current: current::Current::default(),
             free: None,
             disk_note: None,
             share: None,
+            ask_first,
             focus: cx.focus_handle(),
+            map_focus: cx.focus_handle().tab_stop(true),
+            legend_focus: cx.focus_handle().tab_stop(true),
+            legend_at: None,
+            share_shown: keys::Share::default(),
             list_scroll: UniformListScrollHandle::new(),
             _updates: Task::ready(()),
         };
@@ -398,7 +464,7 @@ impl DiskUsageView {
     /// Scan, or on a share ask first: reading all of it over the network is slow and loads
     /// the server (N19).
     fn scan_or_ask(&mut self, cx: &mut Context<Self>) {
-        if self.share.is_none() {
+        if self.share.is_none() && !self.ask_first {
             self.start_scan(cx);
             return;
         }
@@ -518,6 +584,7 @@ impl DiskUsageView {
                 self.tree = Some(tree);
                 self.free = actions::free_space(&self.root);
                 self.notice = None;
+                self.watch_shown(cx);
                 self.rebuild(cx);
             }
         }
@@ -525,10 +592,52 @@ impl DiskUsageView {
         cx.notify();
     }
 
+    /// Start `anim`, letting the image of one still under way go.
+    fn animate(&mut self, anim: MapAnim) {
+        self.end_anim();
+        self.anim = Some(anim);
+    }
+
+    fn end_anim(&mut self) {
+        if let Some(old) = self.anim.take()
+            && !(self.snapshot.as_ref())
+                .and_then(|s| s.image.as_ref())
+                .is_some_and(|shown| Arc::ptr_eq(shown, &old.image))
+        {
+            self.retired.push(old.image);
+        }
+    }
+
+    /// How the map changes from the one shown to `snap` (§5.6).
+    fn change_to(&mut self, snap: &Snapshot, cx: &Context<Self>) -> Option<MapAnim> {
+        let new = snap.image.as_ref()?;
+        if let Some(folder) = self.zoomed_out_of.clone()
+            && folder.starts_with(&snap.zoom)
+            && folder != snap.zoom
+        {
+            self.zoomed_out_of = None;
+            let tile = snap.tile_for(&folder).filter(|tile| *tile > 0)?;
+            let ms = crate::plasma::animation_ms(150., cx);
+            let change = Change::Out(snap.tiles[tile].rect);
+            return (ms > 0.).then(|| MapAnim::new(new.clone(), change, ms));
+        }
+        // Only what the scan adds fades: anything else was asked for and shows at once.
+        let shown = self.snapshot.as_ref()?;
+        let old = shown.image.as_ref()?;
+        if self.tree.is_some() || self.anim.is_some() || shown.request != snap.request {
+            return None;
+        }
+        let ms = crate::plasma::animation_ms(120., cx);
+        (ms > 0.).then(|| MapAnim::new(old.clone(), Change::Fade, ms))
+    }
+
     fn set_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
+        if let Some(anim) = self.change_to(&snap, cx) {
+            self.animate(anim);
+        }
         if let Some(old) = self.snapshot.take()
             && let Some(img) = old.image
-            // The zoom animation still paints it; it's let go when the animation ends.
+            // The animation still paints it; it's let go when the animation ends.
             && !self
                 .anim
                 .as_ref()
@@ -610,11 +719,18 @@ impl DiskUsageView {
         if !path.starts_with(&self.root) {
             return;
         }
+        let shown = self.zoom();
+        self.zoomed_out_of = (shown != path && shown.starts_with(&path)).then_some(shown);
         self.want(|r| r.zoom = path, cx);
+        self.watch_shown(cx);
     }
 
     fn zoom_in(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.forward.clear();
+        self.grow_into(path, cx);
+    }
+
+    fn grow_into(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         // Animate from the folder's tile to the whole map (§5.6), unless Plasma's animation
         // speed is "Instant" (reduced motion).
         let ms = crate::plasma::animation_ms(150., cx);
@@ -623,17 +739,8 @@ impl DiskUsageView {
             && let (Some(image), Some(i)) = (s.image.clone(), s.tile_for(&path))
             && i > 0
         {
-            if let Some(old) = self.anim.take()
-                && !s.image.as_ref().is_some_and(|c| Arc::ptr_eq(c, &old.image))
-            {
-                self.retired.push(old.image);
-            }
-            self.anim = Some(ZoomAnim {
-                image,
-                from: s.tiles[i].rect,
-                start: std::time::Instant::now(),
-                ms,
-            });
+            let tile = s.tiles[i].rect;
+            self.animate(MapAnim::new(image, Change::In(tile), ms));
         }
         self.zoom_to(path, cx);
     }
@@ -661,7 +768,7 @@ impl DiskUsageView {
 
     fn zoom_forward(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.forward.pop() {
-            self.zoom_to(path, cx);
+            self.grow_into(path, cx);
         }
     }
 
@@ -960,17 +1067,9 @@ impl DiskUsageView {
         let want = self.request.lock().unwrap().size;
         let scale = window.scale_factor();
         let origin = self.map_origin.clone();
-        // The zoom animation, once over, lets its image go.
+        // The animation, once over, lets its image go.
         if self.anim.as_ref().is_some_and(|a| a.progress() >= 1.) {
-            let a = self.anim.take().unwrap();
-            if !self
-                .snapshot
-                .as_ref()
-                .and_then(|s| s.image.as_ref())
-                .is_some_and(|c| Arc::ptr_eq(c, &a.image))
-            {
-                self.retired.push(a.image);
-            }
+            self.end_anim();
         }
         // A theme change re-colours the map.
         let style = map_style(cx);
@@ -987,8 +1086,18 @@ impl DiskUsageView {
         let anim = self
             .anim
             .as_ref()
-            .map(|a| (a.image.clone(), a.from, a.progress()));
-        let animating = anim.is_some();
+            .map(|a| (a.image.clone(), a.change, a.progress()));
+        // GPUI paints an image with the opacity of the element it is painted in.
+        let fading = match &anim {
+            Some((old, Change::Fade, t)) => Some((old.clone(), 1. - t)),
+            _ => None,
+        };
+        let zooming = anim.and_then(|(image, change, t)| match change {
+            Change::In(tile) => Some((image, tile, t)),
+            Change::Out(tile) => Some((image, tile, 1. - t)),
+            Change::Fade => None,
+        });
+        let animating = zooming.is_some();
         let retired = std::mem::take(&mut self.retired);
         let rect_of = |s: &Snapshot, i: usize| s.tiles.get(i).map(|t| t.rect);
         let hover = self
@@ -1018,29 +1127,12 @@ impl DiskUsageView {
                 for old in retired {
                     let _ = window.drop_image(old);
                 }
-                if let Some((img, from, t)) = anim {
-                    // Scale the old map so the zoomed tile grows from its place to the whole
-                    // map: tile rect R(t) = lerp(from, full, t); the image follows it.
-                    let (w, h) = (
-                        f64::from(f32::from(bounds.size.width)),
-                        f64::from(f32::from(bounds.size.height)),
-                    );
-                    let t = f64::from(t);
-                    let lerp = |a: f64, b: f64| a + (b - a) * t;
-                    let (rx, ry, rw, rh) = (
-                        lerp(from.x, 0.),
-                        lerp(from.y, 0.),
-                        lerp(from.w, w),
-                        lerp(from.h, h),
-                    );
-                    let (kx, ky) = (rw / from.w.max(1.), rh / from.h.max(1.));
+                if let Some((img, tile, part)) = zooming {
+                    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                    let (x, y, w, h) = zoomed(tile, f64::from(part), f64::from(w), f64::from(h));
                     let image_bounds = Bounds::new(
-                        bounds.origin
-                            + point(
-                                gpui::px((rx - from.x * kx) as f32),
-                                gpui::px((ry - from.y * ky) as f32),
-                            ),
-                        size(gpui::px((w * kx) as f32), gpui::px((h * ky) as f32)),
+                        bounds.origin + point(gpui::px(x as f32), gpui::px(y as f32)),
+                        size(gpui::px(w as f32), gpui::px(h as f32)),
                     );
                     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                         let _ = window.paint_image(
@@ -1081,6 +1173,20 @@ impl DiskUsageView {
             },
         )
         .size_full();
+        let fade = fading.map(|(old, opacity)| {
+            let old = canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let _ = window.paint_image(bounds, bounds, Corners::default(), old, 0, false);
+                    window.request_animation_frame();
+                },
+            );
+            div()
+                .absolute()
+                .inset_0()
+                .opacity(opacity)
+                .child(old.size_full())
+        });
         let tooltip = if animating {
             None
         } else {
@@ -1123,8 +1229,8 @@ impl DiskUsageView {
                 })
                 .collect()
         };
-        div()
-            .id("du-map")
+        let map_box = self.map_keys(div().id("du-map"), cx);
+        map_box
             .role(Role::Image)
             .aria_label(accessible)
             .relative()
@@ -1155,7 +1261,7 @@ impl DiskUsageView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|v, e: &MouseDownEvent, window, cx| {
-                    window.focus(&v.focus, cx);
+                    window.focus(&v.map_focus, cx);
                     let Some((i, path, is_dir)) = v.tile_at(e.position) else {
                         return;
                     };
@@ -1207,7 +1313,13 @@ impl DiskUsageView {
                 }
             }))
             .child(map)
+            .children(fade)
             .children(headers)
+            // Over the picture, which would hide a shadow.
+            .when(
+                self.map_focus.is_focused(window) && window.last_input_was_keyboard(),
+                |d| d.child(div().absolute().inset_0().border_2().border_color(p.focus)),
+            )
             .children(tooltip)
             .when(self.snapshot.is_none(), |d| {
                 d.child(
@@ -1294,10 +1406,11 @@ impl DiskUsageView {
         let Some(s) = &self.snapshot else {
             return "Treemap, scanning".into();
         };
-        let top: Vec<String> = s
-            .rows
-            .iter()
-            .filter(|r| r.depth == 0)
+        // The largest, whatever the list is sorted by.
+        let mut top: Vec<_> = s.rows.iter().filter(|r| r.depth == 0).collect();
+        top.sort_by_key(|r| std::cmp::Reverse(r.size));
+        let top: Vec<String> = top
+            .into_iter()
             .take(3)
             .map(|r| format!("{} {}", r.name.to_string_lossy(), format_size(r.size)))
             .collect();
@@ -1309,7 +1422,17 @@ impl DiskUsageView {
         let count = self.snapshot.as_ref().map_or(0, |s| s.rows.len());
         let selected = self.selected.clone();
         let map_palette = self.request.lock().unwrap().palette;
-        let tab = self.request.lock().unwrap().list;
+        let (tab, sort) = {
+            let r = self.request.lock().unwrap();
+            (r.list, r.sort)
+        };
+        // Sorted by what the list doesn't show otherwise: shown in place of the share.
+        let extra = match sort.by {
+            SortBy::Items if tab == ListTab::Folders => Some(("Items", SortBy::Items)),
+            SortBy::Modified if tab == ListTab::Folders => Some(("Modified", SortBy::Modified)),
+            _ => None,
+        };
+        let share = self.share_shown;
         let clean_total: u64 = self
             .snapshot
             .as_ref()
@@ -1326,7 +1449,23 @@ impl DiskUsageView {
             .text_color(p.text_muted)
             .border_b_1()
             .border_color(p.border)
-            .when(tab != ListTab::Clean, |d| {
+            .when(tab == ListTab::Folders, |d| {
+                d.child(self.heading("Name", SortBy::Name, sort, cx).flex_1())
+                    .child(
+                        self.heading("Size", SortBy::Size, sort, cx)
+                            .w(px(72.))
+                            .text_right(),
+                    )
+                    .map(|d| match extra {
+                        Some((label, by)) => {
+                            d.child(self.heading(label, by, sort, cx).w(px(96.)).text_right())
+                        }
+                        None => d
+                            .child(div().w(px(48.)))
+                            .child(div().w(px(40.)).text_right().child("%")),
+                    })
+            })
+            .when(tab == ListTab::Largest, |d| {
                 d.child(div().flex_1().child("Name"))
                     .child(div().w(px(72.)).text_right().child("Size"))
                     .child(div().w(px(48.)))
@@ -1439,27 +1578,46 @@ impl DiskUsageView {
                                     ),
                                 )
                             })
-                            .when(r.cleanup.is_none(), |d| {
+                            .when_some(extra.filter(|_| r.cleanup.is_none()), |d, (_, by)| {
+                                d.child(
+                                    div()
+                                        .w(px(96.))
+                                        .whitespace_nowrap()
+                                        .text_right()
+                                        .text_color(p.text_muted)
+                                        .child(match by {
+                                            SortBy::Modified => {
+                                                r.modified.map(ago).unwrap_or_default()
+                                            }
+                                            _ if r.is_dir => format_count(r.items),
+                                            _ => String::new(),
+                                        }),
+                                )
+                            })
+                            .when(r.cleanup.is_none() && extra.is_none(), |d| {
                                 d.child(
                                     div()
                                         .w(px(48.))
                                         .h(px(6.))
                                         .rounded(p.corner(3.))
-                                        .bg(p.muted)
-                                        .child(
+                                        .when(share != keys::Share::Percent, |d| d.bg(p.muted))
+                                        .children((share != keys::Share::Percent).then(|| {
                                             div()
                                                 .h_full()
                                                 .rounded(p.corner(3.))
                                                 .bg(colour)
-                                                .w(px(48. * r.of_parent.clamp(0., 1.))),
-                                        ),
+                                                .w(px(48. * r.of_parent.clamp(0., 1.)))
+                                        })),
                                 )
                                 .child(
                                     div()
                                         .w(px(40.))
                                         .text_right()
                                         .text_color(p.text_muted)
-                                        .child(format!("{:.0} %", r.of_parent * 100.)),
+                                        .children(
+                                            (share != keys::Share::Bar)
+                                                .then(|| format!("{:.0} %", r.of_parent * 100.)),
+                                        ),
                                 )
                             })
                             .on_mouse_down(
@@ -1548,7 +1706,12 @@ impl DiskUsageView {
 
     /// The legend (§6.2): a class per row with its share; hover highlights it on the map, a
     /// click keeps only it lit (click again to clear), ▸ lists its top extensions.
-    fn render_legend(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_legend(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        self.leave_legend(window, cx);
         let p = palette(cx);
         let (map_palette, filter, open) = {
             let r = self.request.lock().unwrap();
@@ -1604,10 +1767,14 @@ impl DiskUsageView {
                         .child(format!("Newest {new}")),
                 )
         });
-        let mut list = div()
-            .id("du-legend")
+        let at = self.legend_at;
+        let spoken = at.map_or("File types".to_owned(), |class| {
+            format!("File types, {}", class.label())
+        });
+        let mut list = self
+            .legend_keys(div().id("du-legend"), p, cx)
             .role(Role::ListBox)
-            .aria_label("File types")
+            .aria_label(spoken)
             .flex_none()
             .max_h(px(260.))
             .overflow_y_scroll()
@@ -1634,23 +1801,13 @@ impl DiskUsageView {
                     .cursor_pointer()
                     .rounded(px(p.row_radius))
                     .when(on, |d| d.bg(p.muted).shadow(p.bar()))
+                    .when(!on && at == Some(class), |d| d.bg(p.row_hover))
                     .when(!on, |d| d.hover(|s| s.bg(p.row_hover)))
                     .on_hover(cx.listener(move |v, hovered: &bool, _, cx| {
                         let h = hovered.then_some(class);
                         v.want(|r| r.highlight = h, cx);
                     }))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.want(
-                            |r| {
-                                r.filter = if r.filter == Some(class) {
-                                    None
-                                } else {
-                                    Some(class)
-                                }
-                            },
-                            cx,
-                        );
-                    }))
+                    .on_click(cx.listener(move |v, _, _, cx| v.filter_type(class, cx)))
                     .child(
                         div()
                             .id(("du-legend-open", i))
@@ -1659,16 +1816,7 @@ impl DiskUsageView {
                             .child(if expanded { "▾" } else { "▸" })
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 cx.stop_propagation();
-                                v.want(
-                                    |r| {
-                                        r.legend_open = if r.legend_open == Some(class) {
-                                            None
-                                        } else {
-                                            Some(class)
-                                        }
-                                    },
-                                    cx,
-                                );
+                                v.expand_type(class, cx);
                             })),
                     )
                     .child(
@@ -1682,6 +1830,8 @@ impl DiskUsageView {
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .child(class.label()),
                     )
                     .child(div().w(px(72.)).text_right().child(format_size(row.size)))
@@ -1805,7 +1955,23 @@ impl DiskUsageView {
                     .unwrap_or_else(|| self.root.display().to_string());
                 (place, s.protocol.clone())
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| (self.root.display().to_string(), "not scanned yet".into()));
+        let (title, about) = if self.share.is_some() {
+            (
+                "This folder is on a network share",
+                format!(
+                    "Scanning reads every folder over the network. It can take a long \
+                     time, and slows the server for everyone using it, so xxplorer reads \
+                     with {SHARE_THREADS} threads at most. The result is kept, so the \
+                     folder opens at once next time."
+                ),
+            )
+        } else {
+            (
+                "This tab is from your last session",
+                "No scan of this folder was kept, so its map has to be made again.".to_owned(),
+            )
+        };
         let this = cx.weak_entity();
         div()
             .id("du-ask-first")
@@ -1826,7 +1992,7 @@ impl DiskUsageView {
                         div()
                             .text_size(px(15.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("This folder is on a network share"),
+                            .child(title),
                     )
                     .child(
                         div()
@@ -1834,12 +2000,7 @@ impl DiskUsageView {
                             .text_color(p.text_muted)
                             .child(format!("{address} · {protocol}")),
                     )
-                    .child(div().text_size(px(13.)).child(format!(
-                        "Scanning reads every folder over the network. It can take a long \
-                         time, and slows the server for everyone using it, so xxplorer reads \
-                         with {SHARE_THREADS} threads at most. The result is kept, so the \
-                         folder opens at once next time."
-                    )))
+                    .child(div().text_size(px(13.)).child(about))
                     .child(
                         Button::new("Scan")
                             .id(40)
@@ -1880,7 +2041,10 @@ impl DiskUsageView {
                     format_size(total)
                 )
             }
-            ScanState::AskFirst => "Not scanned yet · on a network share".to_owned(),
+            ScanState::AskFirst if self.share.is_some() => {
+                "Not scanned yet · on a network share".to_owned()
+            }
+            ScanState::AskFirst => "Not scanned yet".to_owned(),
             ScanState::Cached(at) => {
                 format!(
                     "{} items · {} · scanned {}",
@@ -1929,6 +2093,21 @@ impl DiskUsageView {
             .when(g.errors > 0, |d| {
                 d.child(format!("{} unreadable", g.errors))
             })
+            .when(self.current.changed, |d| {
+                let zoom = self.zoom();
+                d.child(
+                    div()
+                        .id("du-folder-changed")
+                        .flex_none()
+                        .cursor_pointer()
+                        .text_color(p.text)
+                        .hover(|s| s.underline())
+                        .child("This folder changed since the scan · Rescan it")
+                        .on_click(
+                            cx.listener(move |v, _, _, cx| v.rescan_folder(zoom.clone(), cx)),
+                        ),
+                )
+            })
             .children(free)
             .when_some(self.disk_note.clone(), |d, (used, text)| {
                 d.child(
@@ -1974,8 +2153,7 @@ fn display_name(path: &Path) -> String {
 impl Render for DiskUsageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        div()
-            .id("disk-usage")
+        self.list_keys(div().id("disk-usage"), cx)
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|v, _: &DiskUsageNext, _, cx| v.step(1, cx)))
@@ -2040,7 +2218,7 @@ impl Render for DiskUsageView {
                                 .border_l_1()
                                 .border_color(palette(cx).border)
                                 .child(self.render_list(cx))
-                                .child(self.render_legend(cx)),
+                                .child(self.render_legend(window, cx)),
                         ),
                 )
             })
@@ -2095,6 +2273,22 @@ mod tests {
         assert_eq!(at(5 * 7 * 86_400 + 5), "5 weeks ago");
         assert_eq!(at(200 * 86_400), "6 months ago");
         assert_eq!(at(3 * 365 * 86_400 + 5), "3 years ago");
+    }
+
+    #[test]
+    fn a_zoomed_tile_goes_from_its_place_to_the_whole_map() {
+        let tile = xx_du::treemap::Rect {
+            x: 50.,
+            y: 20.,
+            w: 25.,
+            h: 40.,
+        };
+        assert_eq!(super::zoomed(tile, 0., 100., 80.), (0., 0., 100., 80.));
+        // Then the tile's corner is the map's, and it is as large.
+        assert_eq!(
+            super::zoomed(tile, 1., 100., 80.),
+            (-200., -40., 400., 160.)
+        );
     }
 
     #[test]

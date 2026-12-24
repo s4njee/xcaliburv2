@@ -362,6 +362,14 @@ impl Error {
         Self::new(ErrorKind::InvalidRequest, message)
     }
 
+    /// An `InvalidRequest` error for a member the archive does not have. A frontend can tell it
+    /// from a wrong option with `is::<NoSuchMember>()`.
+    #[doc(hidden)]
+    pub fn no_such_member(message: impl Into<String>) -> Self {
+        Self::from(anyhow::Error::new(NoSuchMember(message.into())))
+            .with_kind(ErrorKind::InvalidRequest)
+    }
+
     /// An `UnsupportedFormat` error.
     pub fn unsupported_format(message: impl fmt::Display + Send + Sync + 'static) -> Self {
         Self::new(ErrorKind::UnsupportedFormat, message)
@@ -636,6 +644,19 @@ impl From<io::Error> for Error {
         anyhow::Error::new(error).into()
     }
 }
+
+/// The archive has no member that was asked for.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct NoSuchMember(String);
+
+impl fmt::Display for NoSuchMember {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoSuchMember {}
 
 // The other error types that engine code applies `?` to. Their kind comes
 // from the chain, as for any `anyhow::Error`.

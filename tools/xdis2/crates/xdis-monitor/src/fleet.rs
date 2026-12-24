@@ -16,7 +16,7 @@ use xdis_core::{TaskKind, TaskState};
 use xdis_wire::{HostView, SensorReading};
 
 use super::model::cpu_busy;
-use super::render::{Pane, Screen, bytes, clean, marker, rate};
+use super::render::{Pane, Screen, bytes, clean, duration, marker, rate};
 
 /// The narrowest machine panel: two columns of numbered meters.
 const PANEL: u16 = 34;
@@ -46,6 +46,17 @@ struct Panel {
     tail: Vec<Line<'static>>,
     /// Shown while there is room, in this order.
     optional: Vec<Line<'static>>,
+}
+
+/// Why it has stepped back or slots are free, unless the title or the problem's line says it.
+fn why_idle(host: &HostView) -> Option<&str> {
+    let idle = || {
+        host.idle.iter().map(String::as_str).find(|reason| {
+            host.blocked.as_deref() != Some(reason)
+                && !matches!(*reason, "offline" | "paused" | "drained")
+        })
+    };
+    host.busy.as_deref().or_else(idle)
 }
 
 impl Screen<'_> {
@@ -161,17 +172,35 @@ impl Screen<'_> {
     }
 
     fn host_summary(&self, host: &HostView, selected: bool) -> String {
-        let mode = if !host.online {
-            if host.xsh.is_some() {
+        let leaving = host
+            .leaving
+            .as_ref()
+            .map(|leaving| format!(" {}", leaving.words()));
+        let mode = if let Some(leaving) = &leaving {
+            leaving
+        } else if !host.online {
+            if host.optional {
+                " away"
+            } else if host.xsh.is_some() {
                 " agent offline"
             } else {
                 " offline"
             }
+        } else if host.paused.is_some() {
+            " paused"
         } else if host.draining || host.slots == 0 {
             " drained"
         } else {
             ""
         };
+        // The nearest end of a change for a while.
+        let left = host.timers.values().min().map_or_else(String::new, |&at| {
+            let left = (at - self.model.at_ms).max(0) as u64 / 1000;
+            format!(" for {}", duration(left))
+        });
+        let settling = host
+            .settling_seconds
+            .map_or_else(String::new, |s| format!(" in {}", duration(s)));
         let fps: f64 = self
             .model
             .state
@@ -197,7 +226,7 @@ impl Screen<'_> {
             .filter(|machine| !machine.is_empty() && *machine != host.name)
             .map_or_else(String::new, |machine| format!(" ({})", clean(machine)));
         format!(
-            "{} {}{machine}  {}/{}{mode}{rate}",
+            "{} {}{machine}  {}/{}{settling}{mode}{left}{rate}",
             marker(selected),
             clean(&host.name),
             host.running,
@@ -227,7 +256,12 @@ impl Screen<'_> {
             format!(
                 "{summary}{xsh}  CPU {}  free {memory}  {}",
                 cpu_busy(&host.stats).map_or("—".into(), |n| format!("{n}%")),
-                clean(host.blocked.as_deref().unwrap_or_default())
+                clean(
+                    host.blocked
+                        .as_deref()
+                        .or(why_idle(host))
+                        .unwrap_or_default()
+                )
             ),
             self.style(if low {
                 Role::Warning
@@ -264,6 +298,12 @@ impl Screen<'_> {
         let mut optional = Vec::new();
         if let Some(problem) = &host.blocked {
             head.push(Line::styled(format!(" {}", clean(problem)), warning));
+        }
+        if let Some(reason) = why_idle(host) {
+            head.push(Line::styled(format!(" {}", clean(reason)), style));
+        }
+        if let Some(next) = &host.next {
+            optional.push(Line::styled(format!(" {}", clean(&next.text)), style));
         }
         if let Some(peer) = &host.xsh {
             let path = peer.path.as_deref().map(clean).unwrap_or_default();

@@ -41,6 +41,9 @@ pub mod envelope;
 pub mod error;
 mod interned;
 pub mod job;
+mod limits;
+mod locked;
+mod macos_metadata;
 #[doc(hidden)]
 pub mod manifest;
 #[doc(hidden)]
@@ -64,7 +67,7 @@ use crate::error::{Context, fail};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::os::fd::BorrowedFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 // A GUI moves these between threads and shares them with its UI thread, so
 // losing `Send` or `Sync` must fail the build (backlog API-2).
@@ -164,10 +167,50 @@ impl Sink<'_> {
     }
 }
 
+/// A temporary file that becomes `dest`, with the permissions `dest` should end up with.
+///
+/// It takes the permissions of the file it replaces. A new file gets the ones the umask allows,
+/// starting from those of `source` when it holds the same data as one file, so that compressing
+/// a private file does not publish it. The owner can always read and write it.
+#[doc(hidden)]
+pub fn stage_output(
+    dest: &Path,
+    source: Option<&fs::Metadata>,
+) -> io::Result<tempfile::NamedTempFile> {
+    let replaced = fs::symlink_metadata(dest)
+        .ok()
+        .filter(fs::Metadata::is_file);
+    if let Some(replaced) = replaced {
+        let staged = tempfile::NamedTempFile::new_in(parent_of(dest))?;
+        let mode = replaced.mode() & 0o777 | 0o600;
+        staged
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(mode))?;
+        return Ok(staged);
+    }
+    let mode = source
+        .filter(|source| source.is_file())
+        .map_or(0o666, |source| source.mode() & 0o666 | 0o600);
+    // The kernel applies the umask to the mode a file is created with.
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(mode))
+        .tempfile_in(parent_of(dest))
+}
+
 #[doc(hidden)]
 pub fn write_output(
     sink: Sink<'_>,
     overwrite: bool,
+    source: Option<&fs::Metadata>,
+    write: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<()> {
+    write_output_checked(sink, |_| Ok(overwrite), source, write)
+}
+
+pub(crate) fn write_output_checked(
+    sink: Sink<'_>,
+    mut approve: impl FnMut(&Path) -> Result<bool>,
+    source: Option<&fs::Metadata>,
     write: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<()> {
     let dest = match sink {
@@ -179,15 +222,17 @@ pub fn write_output(
         }
         Sink::File(dest) => dest,
     };
-    if !overwrite && fs::symlink_metadata(dest).is_ok() {
+    if !approve(dest)? && fs::symlink_metadata(dest).is_ok() {
         fail!(ErrorKind::Conflict, "{} already exists", dest.display());
     }
-    let mut tmp = tempfile::NamedTempFile::new_in(parent_of(dest))
+    let mut tmp = stage_output(dest, source)
         .with_context(|| format!("creating temporary output for {}", dest.display()))?;
     write(tmp.as_file_mut())?;
     tmp.as_file_mut().flush()?;
     check_interrupt()?;
-    let persisted = if overwrite {
+    let replace = approve(dest)?;
+    check_interrupt()?;
+    let persisted = if replace {
         tmp.persist(dest)
     } else {
         tmp.persist_noclobber(dest)
@@ -250,7 +295,7 @@ mod tests {
     fn named_archive_publication_does_not_clobber_a_late_destination() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let destination = directory.path().join("archive");
-        let result = write_output(Sink::File(&destination), false, |output| {
+        let result = write_output(Sink::File(&destination), false, None, |output| {
             output.write_all(b"unpublished archive")?;
             assert!(!destination.exists());
             fs::write(&destination, b"late file")?;

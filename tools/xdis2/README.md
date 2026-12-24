@@ -80,7 +80,7 @@ flowchart LR
    every piece aims for the same quality, so the joins do not show.
 5. **Check** the format, the frame rate and the exact number of frames of every piece.
 6. **Join** them with the audio, subtitles and chapters, check the result, and put it in your output folder. An existing
-   file is never replaced, and your sources are never changed.
+   file is replaced only when you ask for it (`--replace`), and your sources are never changed.
 
 While one episode encodes, the next ones are already being copied, and take over any free slot.
 
@@ -103,7 +103,8 @@ cargo build --release --locked -p xdis-cli -p xq
 install -m755 target/release/xdis2 target/release/xq ~/.local/bin/
 ```
 
-List your machines in `~/.config/xcalibur/hosts.toml`. The one without an `ssh` line is the coordinator:
+With the runtime in place, `xdis2 setup` asks a few questions and writes the settings for you. By hand, list your
+machines in `~/.config/xcalibur/hosts.toml`. The one without an `ssh` line is the coordinator:
 
 ```toml
 [[host]]
@@ -127,16 +128,14 @@ agent = "~/.local/bin/xdis2"
 xs = "~/.local/bin/xdis2"
 ```
 
-Copy the program and the runtime to each worker, then let xdis2 test everything. `doctor` encodes two seconds of video
-on each machine:
+`fleet add` writes a worker's entry for you, once `ssh workstation1` logs in without a password. It copies the program
+and the runtime, encodes two seconds of video there, and changes `hosts.toml` only if all of that worked:
 
 ```bash
-ssh workstation1 'install -D -m755 /dev/stdin ~/.local/bin/xdis2' < target/release/xdis2
+xdis2 fleet add workstation1
 ```
 
-```bash
-xdis2 runtime push workstation1
-```
+Check every machine at any time:
 
 ```bash
 xdis2 doctor
@@ -164,9 +163,26 @@ xdis2 monitor
 
 | You want to | Command |
 |---|---|
-| Have a machine to yourself, and give it back | `xdis2 fleet drain workstation1`, `xdis2 fleet resume workstation1` |
+| Have the whole machine this second, and continue later | `xdis2 fleet pause workstation1 --for 2h`, `xdis2 fleet resume workstation1` |
+| Leave room on a slow network | `xdis2 fleet set workstation1 bandwidth=50M` |
+| Keep working on a machine that encodes | `xdis2 fleet set workstation1 yield=on cores=-2` |
+| Have a machine to yourself once its pieces are done, and give it back | `xdis2 fleet drain workstation1`, `xdis2 fleet resume workstation1` |
 | Encode fewer or more pieces at once | `xdis2 fleet slots workstation1=2` |
-| Go back to the slots in `hosts.toml` | `xdis2 fleet reset workstation1` |
+| Send a machine whole sources, not pieces | `xdis2 fleet set workstation1 staging=whole` |
+| Go back to the settings in `hosts.toml` | `xdis2 fleet reset workstation1` |
+| Choose a quality and film grain by eye | `xdis2 compare FILE --crf 16,20,24,28 --film-grain 0,8` (`--save tv` keeps the choice in a profile) |
+| Hear how large a season will be, before it starts | `xdis2 plan --estimate …` |
+| Aim for a quality, and let xdis2 find the CRF | `xdis2 add … --vmaf 94` (`--max-size 2G` limits each file) |
+| See subtitle lines that may be read wrongly, with their pictures | `xdis2 job doubts JOB --html > doubts.html` |
+| Put a subtitle line right | `xdis2 job correct JOB 0:12:03.5 "First row" "Second row"`, then `xdis2 redo subtitles JOB` |
+| Read picture subtitles of finished files again | `xdis2 redo subtitles TITLE` (nothing is encoded) |
+| Check that finished files are unchanged | `xdis2 verify` (`--decode` also plays them) |
+| Encode a finished season again with other settings | `xdis2 add … --replace` (`--keep-old DIR` instead of the trash) |
+| See what a title took, on which machines | `xdis2 report TITLE` (`--price 0.32`, `--html`, `--json`) |
+| See whether a machine has become slower | `xdis2 report --speed` |
+| Copy the ledger, or go back to a copy | `xdis2 ledger backup`, `xdis2 ledger restore` |
+| Copy a new build of xdis2 to every worker | `xdis2 fleet upgrade` (`--rollback` goes back) |
+| Take a machine out of the fleet and delete what xdis2 made there | `xdis2 fleet remove workstation1` |
 | Pause a queue and continue it | `xdis2 queue pause tv`, `xdis2 queue resume tv` |
 | Encode an episode sooner | `xdis2 job move 7 --before 4` |
 | Stop an episode, and go on later | `xdis2 job stop 3`, `xdis2 job retry 3` |
@@ -205,6 +221,8 @@ audio = { tracks = [0] }
 |---|---|
 | **Video** | AV1 at constant quality, 8 or 10 bit, with any SVT-AV1 option, film grain included |
 | **Interlaced sources** | QTGMC, at the full field rate |
+| **Black bars** | Cropped with `crop = "auto"`, when they are the same all through the file. Copied Blu-ray subtitles move with the picture |
+| **Smaller or cleaner** | `height = 1080` scales a 4K source down, and `denoise = "light"` calms old film |
 | **HDR** | HDR10 and HLG kept in 10 bits, with their mastering display and light levels |
 | **Audio** | Opus, or copied. All tracks or the ones you choose |
 | **Subtitles** | Copied, or Blu-ray pictures read as text |
@@ -215,7 +233,7 @@ audio = { tracks = [0] }
 - **Variable frame rates.** Such files are refused.
 - **Dolby Vision and HDR10+.** HDR10 and HLG are kept, with their mastering data. A Dolby Vision file is encoded as its
   HDR10 (or HLG) base layer, and its dynamic metadata is dropped; `xdis2 plan` says so. Profile 5 is refused.
-- **Cropping, resizing, denoising and burned-in subtitles.**
+- **Resizing, denoising and burned-in subtitles.**
 - **Any codec but AV1, or any encoder on a graphics card.**
 - **Workers on macOS or Windows itself.** Linux under WSL2 works. All machines need the same type of CPU.
 - **A target file size.** Quality is constant, and the size follows from it.

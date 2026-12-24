@@ -12,9 +12,9 @@ use xs_wire::{Decoder, Encoder};
 
 use crate::xattr::{lgetxattr, lremovexattr, lsetxattr};
 use crate::ffi;
-use crate::protocol::{self, feature, Options, T_BLK, T_DIR, T_LNK, T_REG};
+use crate::protocol::{self, Options, T_BLK, T_DIR, T_LNK, T_REG};
 
-pub const NATIVE_ACL: u64 = feature::ACL_POSIX;
+pub use xs_wire::config::NATIVE_ACL;
 pub const MAX_RECORDS: usize = 8191;
 pub const MAX_BYTES: usize = 65536;
 pub const UNDEFINED: u32 = u32::MAX;
@@ -186,6 +186,10 @@ fn name_of(group: bool, id: u32, numeric: bool) -> Vec<u8> {
 }
 
 fn id_of(group: bool, id: u32, name: &[u8], opts: &Options) -> u32 {
+    let rules = if group { &opts.ownership.group_rules } else { &opts.ownership.user_rules };
+    if let Some(id) = crate::idmap::mapped(rules, id, name) {
+        return id;
+    }
     if group && opts.ownership.group_set {
         return opts.ownership.gid_for(id);
     }

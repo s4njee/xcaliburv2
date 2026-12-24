@@ -8,6 +8,7 @@ publish = false
 description = "xdis2: probe, plan and the argv, checks and publishing of each video task"
 
 [dependencies]
+tempfile.workspace = true
 sha2.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -16,7 +17,6 @@ xdis-core = { path = "../xdis-core" }
 xxhash-rust = { workspace = true, features = ["xxh3"] }
 
 [dev-dependencies]
-tempfile.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"

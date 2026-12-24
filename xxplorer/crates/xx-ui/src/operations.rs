@@ -1,14 +1,17 @@
 //! Window-independent operation progress and recovery. Worker threads own file I/O.
 
+mod after;
 mod cloud_fetch;
+mod compare;
 mod conversion_notice;
 mod conversion_queue;
 mod conversion_sleep;
+mod remove;
 mod speed;
 mod system;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -22,6 +25,7 @@ use mkit::button::{Button, Size, Variant};
 use mkit::checkbox::Checkbox;
 use mkit::dialog::{Dialog, OpenChanged};
 use mkit::progress::Progress;
+pub(crate) use remove::{RemoveRequest, enqueue_remove};
 use xx_core::format_size;
 use xx_core::fs::format_modified;
 use xx_ops::archive::{self, Action as ArchiveAction, ArchiveJob, PendingArchive};
@@ -31,6 +35,9 @@ use xx_ops::{
 };
 use xx_sys::jobview::{self, JobState, Outcome, Report, Request, Tracker};
 use xx_sys::notifications::Notice;
+
+use after::{After, way_name};
+pub(crate) use after::{Existing, Into};
 
 use crate::theme::{Palette, palette};
 use crate::widgets::{icon, tip};
@@ -42,6 +49,25 @@ impl Global for JobUi {}
 
 pub(crate) fn job_directory() -> PathBuf {
     xx_desktop::xdg::state_home().join("xxplorer/jobs")
+}
+
+/// Jobs that keep their journals in `dir`, for tests.
+#[cfg(test)]
+pub(crate) fn init_in(dir: PathBuf, cx: &mut App) {
+    let operations = cx.new(|_| Operations {
+        dir,
+        jobs: BTreeMap::new(),
+        next_id: 0,
+        undoable: None,
+        templates: Vec::new(),
+        conflict: None,
+        conversions: conversion_queue::Scheduler::default(),
+        system: system::System::default(),
+        expanded: BTreeSet::new(),
+        expand_new: false,
+        reopen: BTreeMap::new(),
+    });
+    cx.set_global(JobUi(operations));
 }
 
 pub(crate) fn init(cx: &mut App) {
@@ -201,7 +227,7 @@ pub(crate) fn rename(directory: PathBuf, mappings: Vec<(PathBuf, OsString)>, cx:
                 sources: Vec::new(),
                 journal: None,
                 state: running(control.clone()),
-                cleanup: None,
+                cleanup: After::default(),
                 merged: 0,
                 dialog: false,
             });
@@ -238,7 +264,7 @@ pub(crate) fn enqueue_archive(action: ArchiveAction, output: PathBuf, cx: &mut A
                     ArchiveAction::Extract { source, .. } => vec![source.clone()],
                 },
                 journal: None,
-                cleanup: None,
+                cleanup: After::default(),
                 merged: 0,
                 dialog: false,
                 state: running(control.clone()),
@@ -248,6 +274,7 @@ pub(crate) fn enqueue_archive(action: ArchiveAction, output: PathBuf, cx: &mut A
                 Work::Archive {
                     action,
                     output,
+                    into: None,
                     options: archive::ReadOptions::default(),
                     trash_after: false,
                     events: None,
@@ -266,6 +293,8 @@ pub(crate) struct ExtractRequest {
     /// The requested output path: the folder name next to the archive, usually.
     pub output: PathBuf,
     pub placement: archive::Placement,
+    /// Put the contents straight into the folder `output` is in, with the files there.
+    pub into: Option<Into>,
     pub options: archive::ReadOptions,
     pub trash_after: bool,
     /// Receives every event, for the Extract dialog.
@@ -303,13 +332,20 @@ pub(crate) fn enqueue_extract(
         };
         let id = ui.insert(Card {
             operation: CardOperation::Archive(action.completed()),
-            destination: request.output.clone(),
+            destination: match request.into {
+                Some(_) => request
+                    .output
+                    .parent()
+                    .unwrap_or(&request.output)
+                    .to_owned(),
+                None => request.output.clone(),
+            },
             sources: match &action {
                 ArchiveAction::Extract { source, .. } => vec![source.clone()],
                 ArchiveAction::Compress { sources, .. } => sources.clone(),
             },
             journal: None,
-            cleanup: None,
+            cleanup: After::default(),
             merged: 0,
             dialog: request.events.is_some(),
             state: running(control.clone()),
@@ -319,6 +355,7 @@ pub(crate) fn enqueue_extract(
             Work::Archive {
                 action,
                 output: request.output,
+                into: request.into,
                 options: request.options,
                 trash_after: request.trash_after,
                 events: request.events,
@@ -347,7 +384,7 @@ pub(crate) fn enqueue_attributes(
                 destination: root.clone(),
                 sources: Vec::new(),
                 journal: None,
-                cleanup: None,
+                cleanup: After::default(),
                 merged: 0,
                 dialog: false,
                 state: running(control.clone()),
@@ -380,7 +417,7 @@ pub(crate) fn enqueue_cloud(action: CloudAction, paths: Vec<PathBuf>, cx: &mut A
                 destination: folder,
                 sources: paths.clone(),
                 journal: None,
-                cleanup: None,
+                cleanup: After::default(),
                 merged: 0,
                 dialog: false,
                 state: running(control.clone()),
@@ -401,7 +438,7 @@ pub(crate) fn enqueue_disk_image(request: xx_sys::images::Create, cx: &mut App) 
                 destination: request.output.clone(),
                 sources: vec![request.folder.clone()],
                 journal: None,
-                cleanup: None,
+                cleanup: After::default(),
                 merged: 0,
                 dialog: false,
                 state: running(control.clone()),
@@ -409,6 +446,42 @@ pub(crate) fn enqueue_disk_image(request: xx_sys::images::Create, cx: &mut App) 
             ui.spawn(id, Work::DiskImage(Box::new(request)), control, cx);
         });
     }
+}
+
+/// An image to write to a drive (IMG-I3), as the user confirmed it.
+pub(crate) struct FlashRequest {
+    pub job: xx_sys::imager::Job,
+    /// The drive's name, for the card.
+    pub name: String,
+    /// Its whole-disk device: what the card counts as the job's destination, so a second write
+    /// or a format of the same drive can be refused.
+    pub device: PathBuf,
+    /// The same as the system's disk service names it, for ejecting.
+    pub object: String,
+    /// Eject the drive once it is written.
+    pub eject: bool,
+    /// Progress and the result, for the Flash view.
+    pub events: async_channel::Sender<crate::imager::Event>,
+}
+
+/// Write an image to a drive, as a job with its own card. Its id and control, for the view.
+pub(crate) fn enqueue_flash(request: FlashRequest, cx: &mut App) -> Option<(usize, JobControl)> {
+    let ui = view(cx)?;
+    Some(ui.update(cx, |ui, cx| {
+        let control = JobControl::default();
+        let id = ui.insert(Card {
+            operation: CardOperation::Flash,
+            destination: request.device.clone(),
+            sources: vec![request.job.image.path.clone()],
+            journal: None,
+            cleanup: After::default(),
+            merged: 0,
+            dialog: false,
+            state: running(control.clone()),
+        });
+        ui.spawn(id, Work::Flash(Box::new(request)), control.clone(), cx);
+        (id, control)
+    }))
 }
 
 pub(crate) fn templates(cx: &App) -> Vec<PathBuf> {
@@ -461,8 +534,8 @@ struct Card {
     sources: Vec<PathBuf>,
     journal: Option<PathBuf>,
     state: State,
-    /// A merged move's incoming folder: removed once the job leaves it empty.
-    cleanup: Option<PathBuf>,
+    /// What it does once it has finished.
+    cleanup: After,
     /// Folder conflicts resolved by merging; the job counts them as skipped.
     merged: usize,
     /// The Extract dialog shows this job: when it stops without output (cancelled there, or
@@ -487,6 +560,12 @@ pub(crate) enum CardOperation {
     /// A disk image made from a folder (MAC-D7).
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     DiskImage,
+    /// An image written to a drive (IMG-I3).
+    Flash,
+    /// Items moved to the Trash, or deleted for good (DU-JOBS).
+    Remove {
+        trash: bool,
+    },
     /// A rename (a same-folder move job). A clean finish removes its card at once, as Dolphin
     /// shows nothing for one; conflicts and errors keep it.
     Rename,
@@ -636,7 +715,7 @@ enum Work {
         destination: PathBuf,
         operation: Transfer,
         duplicate: bool,
-        cleanup: Option<PathBuf>,
+        cleanup: After,
     },
     Rename {
         directory: PathBuf,
@@ -645,11 +724,12 @@ enum Work {
     Existing {
         journal: PathBuf,
         resolution: Resolution,
-        cleanup: Option<PathBuf>,
+        cleanup: After,
     },
     Archive {
         action: ArchiveAction,
         output: PathBuf,
+        into: Option<Into>,
         /// Password and zip charset (in memory only).
         options: archive::ReadOptions,
         /// Move the source archive to the Trash once the output is published.
@@ -668,6 +748,9 @@ enum Work {
     },
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     DiskImage(Box<xx_sys::images::Create>),
+    Flash(Box<FlashRequest>),
+    /// And where to send what it did.
+    Remove(Box<RemoveRequest>, async_channel::Sender<xx_ops::Removed>),
     Attributes {
         root: PathBuf,
         expected: xx_ops::EntryAttributes,
@@ -677,11 +760,9 @@ enum Work {
         journal: PathBuf,
         resolution: Resolution,
     },
-    /// A copy onto or off an xs mount, as an xs transfer.
-    #[cfg(target_os = "linux")]
+    /// A copy onto or off an xs mount, or the SFTP mount of a server with xs, as an xs transfer.
     Xs(xx_sys::network::xs::copy::Plan),
     /// A transfer that can't run, and why: the card says so.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Refused(String),
 }
 
@@ -707,7 +788,8 @@ enum ConflictChoice {
 
 enum Message {
     Opened(PathBuf),
-    Merge(MergeRequest),
+    /// A folder's contents to put into another, and what the job they come from does after.
+    Merge(MergeRequest, After),
     Progress(JobProgress),
     /// Where a transfer's walk is (V22), as running totals: the worker counts every entry,
     /// while only some of its progress events are passed on.
@@ -725,7 +807,9 @@ enum Message {
     /// How far a disk image is, in percent (MAC-D7).
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     ImageProgress(f32),
-    #[cfg(target_os = "linux")]
+    /// The card's text, and how far the job is where that is known: writing a drive, removing
+    /// items. The last text stays on the finished card.
+    Status(String, Option<f32>),
     XsProgress(xx_sys::network::xs::copy::Progress),
     Converted(Vec<PathBuf>),
     Finished(anyhow::Result<Option<JobOutcome>>),
@@ -765,6 +849,18 @@ struct ConflictPrompt {
 }
 
 impl Operations {
+    /// What the cards say, for tests.
+    #[cfg(test)]
+    pub(crate) fn cards(&self) -> Vec<String> {
+        (self.jobs.values())
+            .map(|card| match &card.state {
+                State::Running { status, .. } | State::Recoverable { status, .. } => status.clone(),
+                State::Complete(status) => status.clone(),
+                State::ConversionQueued => String::new(),
+            })
+            .collect()
+    }
+
     fn insert(&mut self, card: Card) -> usize {
         let id = self.next_id;
         self.next_id += 1;
@@ -797,7 +893,7 @@ impl Operations {
             destination: job.destination,
             sources: Vec::new(),
             journal: Some(job.journal),
-            cleanup: None,
+            cleanup: After::default(),
             merged: 0,
             dialog: false,
             state: State::Recoverable {
@@ -823,7 +919,7 @@ impl Operations {
             destination: job.root,
             sources: Vec::new(),
             journal: Some(job.journal),
-            cleanup: None,
+            cleanup: After::default(),
             merged: 0,
             dialog: false,
             state: State::Recoverable {
@@ -849,7 +945,7 @@ impl Operations {
             destination: job.output,
             sources: Vec::new(),
             journal: Some(job.journal),
-            cleanup: None,
+            cleanup: After::default(),
             merged: 0,
             dialog: false,
             state: State::Recoverable {
@@ -867,7 +963,14 @@ impl Operations {
         duplicate: bool,
         cx: &mut Context<Self>,
     ) {
-        self.start_with_cleanup(paths, destination, operation, duplicate, None, cx);
+        self.start_with_cleanup(
+            paths,
+            destination,
+            operation,
+            duplicate,
+            After::default(),
+            cx,
+        );
     }
 
     fn start_with_cleanup(
@@ -876,7 +979,7 @@ impl Operations {
         destination: PathBuf,
         operation: Transfer,
         duplicate: bool,
-        cleanup: Option<PathBuf>,
+        cleanup: After,
         cx: &mut Context<Self>,
     ) {
         let control = JobControl::default();
@@ -909,9 +1012,13 @@ impl Operations {
             self.spawn(id, Work::Refused(why), control, cx);
             return;
         }
-        // Onto or off an xs mount: an xs transfer, or why not.
-        #[cfg(target_os = "linux")]
-        if let Some(plan) = xx_sys::network::xs::copy::plan(&paths, &destination) {
+        // Onto or off an xs mount: an xs transfer, or why not. SFTP folders take plain copies
+        // this way and leave the rest to the job engine.
+        use xx_sys::network::xs::copy;
+        let plain = operation == Transfer::Copy && !duplicate;
+        let plan = copy::plan(&paths, &destination)
+            .filter(|plan| plain || !plan.as_ref().is_ok_and(copy::Plan::sftp_can));
+        if let Some(plan) = plan {
             let work = match plan {
                 Ok(_) if duplicate => Work::Refused("xs folders are read-only for now".into()),
                 Ok(plan) if operation == Transfer::Copy => Work::Xs(plan),
@@ -940,12 +1047,13 @@ impl Operations {
 
     /// A merged folder conflict continues as its own job: the incoming folder's contents into
     /// the existing folder, with their own conflicts, progress and undo.
-    fn start_merge(&mut self, request: MergeRequest, cx: &mut Context<Self>) {
+    fn start_merge(&mut self, request: MergeRequest, mut after: After, cx: &mut Context<Self>) {
+        if let Some(folder) = request.emptied_source {
+            after.emptied.insert(0, folder);
+        }
         if request.sources.is_empty() {
-            if let Some(folder) = &request.emptied_source {
-                // Nothing inside: only the empty incoming folder is left to remove.
-                let _ = std::fs::remove_dir(folder);
-            }
+            // Nothing inside: only the empty incoming folder is left to remove.
+            after.finish(&[], &self.dir);
             return;
         }
         self.start_with_cleanup(
@@ -953,7 +1061,7 @@ impl Operations {
             request.destination,
             request.operation,
             false,
-            request.emptied_source,
+            after,
             cx,
         );
     }
@@ -971,7 +1079,11 @@ impl Operations {
         let control = JobControl::default();
         card.state = running(control.clone());
         let work = match card.operation {
-            CardOperation::Convert | CardOperation::Cloud(_) | CardOperation::DiskImage => return,
+            CardOperation::Convert
+            | CardOperation::Cloud(_)
+            | CardOperation::DiskImage
+            | CardOperation::Remove { .. }
+            | CardOperation::Flash => return,
             CardOperation::Attributes => Work::ExistingAttributes {
                 journal,
                 resolution,
@@ -987,6 +1099,25 @@ impl Operations {
             },
         };
         self.spawn(id, work, control, cx);
+    }
+
+    /// V14: every conflict of a job in one list.
+    fn show_compare(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Card {
+            state: State::Recoverable { errors, .. },
+            ..
+        }) = self.jobs.get(&id)
+        else {
+            return;
+        };
+        let operations = cx.weak_entity();
+        let compare = cx.new(|cx| compare::Compare::new(operations, id, errors, cx));
+        let dialog = cx.new(|cx| {
+            let mut dialog = Dialog::with_content("Compare conflicts", move || compare.clone());
+            dialog.set_open(true, cx);
+            dialog
+        });
+        self.open_question(dialog, window, cx);
     }
 
     fn show_conflict(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1079,9 +1210,11 @@ impl Operations {
             )
         });
         let close = cx.weak_entity();
+        let compares = indexes.len() >= compare::FROM;
         let dialog = cx.new(move |cx| {
             let mut dialog = Dialog::with_content("File conflict", move || {
                 let close = close.clone();
+                let compare = close.clone();
                 let keep_both = keep_both.clone();
                 let skip = skip.clone();
                 div()
@@ -1129,6 +1262,20 @@ impl Operations {
                             .flex_wrap()
                             .justify_end()
                             .gap(px(8.))
+                            .when(compares, |d| {
+                                d.child(
+                                    Button::new("Compare…")
+                                        .id(6)
+                                        .size(Size::Small)
+                                        .variant(Variant::Outline)
+                                        .on_activate(move |window, cx| {
+                                            let _ = compare.update(cx, |this, cx| {
+                                                this.close_conflict(window, cx);
+                                                this.show_compare(id, window, cx);
+                                            });
+                                        }),
+                                )
+                            })
                             .child(
                                 Button::new("Cancel")
                                     .id(0)
@@ -1368,6 +1515,12 @@ impl Operations {
         let root = self.dir.clone();
         let companions = crate::settings::general(cx).companion_files;
         let (tx, rx) = async_channel::unbounded();
+        // GPUI's test scheduler refuses other threads: the job runs here.
+        if cfg!(test) {
+            let result = run(work, &root, companions, &control, &tx);
+            self.message(id, Message::Finished(result), cx);
+            return;
+        }
         let thread = std::thread::Builder::new()
             .name("xxplorer-operation".into())
             .spawn(move || {
@@ -1423,6 +1576,8 @@ impl Operations {
         // A transfer that finished cleanly: its card offers Undo and goes away by itself.
         let mut finished_cleanly = false;
         let mut leaves = false;
+        let mut goes = false;
+        let mut trashed = false;
         #[cfg(target_os = "macos")]
         let mut mac_notice = None;
         let Some(card) = self.jobs.get_mut(&id) else {
@@ -1431,7 +1586,6 @@ impl Operations {
         let conversion_done = matches!(card.operation, CardOperation::Convert)
             && matches!(message, Message::Finished(_));
         // A copy onto an xs folder wrote on the far side: panes showing it list it again.
-        #[cfg(target_os = "linux")]
         let remote_folder = (matches!(card.operation, CardOperation::Transfer(_))
             && matches!(message, Message::Finished(_))
             && xx_sys::network::xs::remote_of(&card.destination).is_some())
@@ -1443,9 +1597,9 @@ impl Operations {
                     *converted = outputs;
                 }
             }
-            Message::Merge(request) => {
+            Message::Merge(request, after) => {
                 card.merged += 1;
-                self.start_merge(request, cx);
+                self.start_merge(request, after, cx);
                 return;
             }
             Message::Progress(progress) => {
@@ -1584,7 +1738,6 @@ impl Operations {
                     archive::Progress::Publishing => "Publishing archive output".into(),
                 };
             }
-            #[cfg(target_os = "linux")]
             Message::XsProgress(now) => {
                 let State::Running {
                     status, progress, ..
@@ -1617,6 +1770,16 @@ impl Operations {
                 };
                 progress.convert_fraction = Some(percent / 100.);
                 *status = format!("Making disk image · {percent:.0}%");
+            }
+            Message::Status(text, fraction) => {
+                let State::Running {
+                    status, progress, ..
+                } = &mut card.state
+                else {
+                    return;
+                };
+                progress.convert_fraction = fraction;
+                *status = text;
             }
             Message::ConvertProgress(event) => {
                 let State::Running {
@@ -1695,6 +1858,10 @@ impl Operations {
                 };
             }
             Message::Finished(result) => {
+                let last = match &card.state {
+                    State::Running { status, .. } => status.clone(),
+                    _ => String::new(),
+                };
                 let (tracker, cancelled, outputs) = match &mut card.state {
                     State::Running {
                         tracker,
@@ -1721,6 +1888,8 @@ impl Operations {
                     && matches!(&result, Ok(Some(r)) if r.errors.is_empty() && r.completed > 0);
                 // A cloud command leaves nothing to undo, only a card that can go.
                 leaves = matches!(card.operation, CardOperation::Cloud(_)) && result.is_ok();
+                goes = matches!(card.operation, CardOperation::Remove { .. }) && result.is_ok();
+                trashed = matches!(card.operation, CardOperation::Remove { trash: true });
                 if matches!(card.operation, CardOperation::Rename)
                     && let Ok(Some(report)) = &result
                     && report.errors.is_empty()
@@ -1735,6 +1904,7 @@ impl Operations {
                     // No card; the pane that asked says so, with Undo (UI-32).
                     let folder = card.destination.clone();
                     self.jobs.remove(&id);
+                    self.system.sync(&self.jobs);
                     crate::shell::rename_finished(folder, cx);
                     cx.notify();
                     return;
@@ -1747,11 +1917,23 @@ impl Operations {
                         });
                     }
                     self.jobs.remove(&id);
+                    self.system.sync(&self.jobs);
+                    if trashed {
+                        crate::shell::trash_changed(cx);
+                    }
                     cx.notify();
                     return;
                 }
                 card.state = match result {
                     Ok(None) => State::Complete("Partial files discarded".into()),
+                    Ok(Some(_))
+                        if matches!(
+                            card.operation,
+                            CardOperation::Flash | CardOperation::Remove { .. }
+                        ) =>
+                    {
+                        State::Complete(last)
+                    }
                     Ok(Some(_)) if matches!(card.operation, CardOperation::DiskImage) => {
                         let name = card.destination.file_name().unwrap_or_default();
                         State::Complete(format!("Made “{}”", name.to_string_lossy()))
@@ -1784,7 +1966,9 @@ impl Operations {
                                     CardOperation::Convert => "Converted",
                                     CardOperation::Archive(_)
                                     | CardOperation::Cloud(_)
-                                    | CardOperation::DiskImage => unreachable!(),
+                                    | CardOperation::DiskImage
+                                    | CardOperation::Remove { .. }
+                                    | CardOperation::Flash => unreachable!(),
                                 },
                                 if count == 1 { "item" } else { "items" },
                             )
@@ -1900,10 +2084,15 @@ impl Operations {
         cx.notify();
         self.report(id);
         self.ask_about_lock(id, cx);
+        if goes {
+            self.jobs.remove(&id);
+        }
+        if trashed {
+            crate::shell::trash_changed(cx);
+        }
         if conversion_done {
             self.conversion_finished(id, cx);
         }
-        #[cfg(target_os = "linux")]
         if let Some(folder) = remote_folder {
             crate::shell::remote_folder_changed(folder, cx);
         }
@@ -1945,7 +2134,7 @@ impl Operations {
                 sources: Vec::new(),
                 journal: Some(undo.journal),
                 state: State::Complete(String::new()),
-                cleanup: None,
+                cleanup: After::default(),
                 merged: 0,
                 dialog: false,
             })
@@ -2095,12 +2284,17 @@ fn written_items(card: &Card) -> Vec<PathBuf> {
                 .filter_map(|source| Some(card.destination.join(source.file_name()?)))
                 .collect()
         }
+        CardOperation::Flash => Vec::new(),
         _ => vec![card.destination.clone()],
     }
 }
 
 fn finished_notice(card: &Card, outcome: &Outcome) -> Notice {
-    let place = card.destination.display().to_string();
+    // A drive's device name says nothing; the card's own text names the drive.
+    let place = match card.operation {
+        CardOperation::Flash => String::new(),
+        _ => card.destination.display().to_string(),
+    };
     match (outcome, &card.state) {
         (Outcome::Failed(status), _) => Notice::new(
             format!("{} needs attention", card.operation.running()),
@@ -2127,6 +2321,9 @@ impl CardOperation {
             Self::Attributes => "Changing permissions",
             Self::Rename => "Renaming",
             Self::DiskImage => "Making disk image",
+            Self::Flash => "Writing to a drive",
+            Self::Remove { trash: true } => "Moving to the Trash",
+            Self::Remove { trash: false } => "Deleting",
         }
     }
 }
@@ -2144,6 +2341,8 @@ fn running(control: JobControl) -> State {
 
 struct ArchiveRun<'a> {
     options: &'a archive::ReadOptions,
+    /// Whether the contents go straight into the folder, and a single file's name there.
+    into: Option<(Into, &'a OsStr)>,
     events: Option<&'a async_channel::Sender<archive::Progress>>,
     log: Option<&'a std::path::Path>,
     /// The archive to move to the Trash after a successful extraction.
@@ -2207,6 +2406,32 @@ fn run_archive(
                 let _ = events.send_blocking(note);
             }
             return Err(e);
+        }
+        if let Some((into, name)) = extra.into {
+            let (note, placed) = match after::into_place(&mut job, name) {
+                Ok(request) => {
+                    let place = request.destination.display().to_string();
+                    let after = After {
+                        extracted: Some(into.existing),
+                        ..After::default()
+                    };
+                    let _ = tx.try_send(Message::Merge(request, after));
+                    (format!("putting the contents into {place}"), Ok(()))
+                }
+                Err(e) => (
+                    format!(
+                        "error: the contents stay in {}: {e:#}",
+                        job.output_path().display()
+                    ),
+                    Err(e),
+                ),
+            };
+            let note = archive::Progress::Note(note);
+            log.write(&note);
+            if let Some(events) = extra.events {
+                let _ = events.send_blocking(note);
+            }
+            placed?;
         }
         if let Some(source) = extra.trash_after {
             let trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
@@ -2278,24 +2503,41 @@ fn run(
     if !matches!(work, Work::Convert { .. }) {
         cloud_fetch::first(&online, control, tx)?;
     }
+    let work = match work {
+        Work::Xs(plan) => match copy_with_xs(&plan, control, tx) {
+            Ok(outcome) => return Ok(outcome),
+            Err(error) if plan.leave_to_sftp() => {
+                tracing::info!("{error:#}; copying over SFTP");
+                Work::New {
+                    paths: plan.paths,
+                    destination: plan.folder,
+                    operation: Transfer::Copy,
+                    duplicate: false,
+                    cleanup: After::default(),
+                }
+            }
+            Err(error) => return Err(error),
+        },
+        work => work,
+    };
     let (mut job, resolution, cleanup) = match work {
         Work::Cloud { action, paths } => {
             return cloud_fetch::run(action, &paths, control, tx);
         }
-        #[cfg(target_os = "linux")]
-        Work::Xs(plan) => {
-            use xx_sys::network::xs::copy;
-            let program =
-                copy::program().ok_or_else(|| anyhow::anyhow!("xs isn't installed here"))?;
-            let copied = copy::run(&plan, &program, &|| control.is_cancelled(), &mut |now| {
-                let _ = tx.try_send(Message::XsProgress(now));
-            })?;
-            return Ok(copied.map(|_| JobOutcome {
-                completed: plan.names.len(),
-                ..JobOutcome::default()
-            }));
-        }
+        Work::Xs(_) => unreachable!("run above"),
         Work::Refused(why) => anyhow::bail!(why),
+        Work::Remove(request, done) => return remove::run(*request, done, root, control, tx),
+        Work::Flash(request) => {
+            return crate::imager::run(*request, control, |text, fraction| {
+                let _ = tx.try_send(Message::Status(text, fraction));
+            })
+            .map(|()| {
+                Some(JobOutcome {
+                    completed: 1,
+                    ..JobOutcome::default()
+                })
+            });
+        }
         Work::DiskImage(request) => {
             #[cfg(target_os = "macos")]
             {
@@ -2418,7 +2660,7 @@ fn run(
         } => (
             Job::rename(root, &directory, &mappings, &mut report)?,
             Resolution::Retry,
-            None,
+            After::default(),
         ),
         Work::Existing {
             journal,
@@ -2428,6 +2670,7 @@ fn run(
         Work::Archive {
             action,
             output,
+            into,
             options,
             trash_after,
             events,
@@ -2438,12 +2681,20 @@ fn run(
                 _ => None,
             };
             return run_archive(
-                ArchiveJob::create(root, &action, &output)?,
+                ArchiveJob::create(
+                    root,
+                    &action,
+                    &match (into, output.file_name()) {
+                        (Some(_), Some(name)) => output.with_file_name(way_name(name)),
+                        _ => output.clone(),
+                    },
+                )?,
                 false,
                 control,
                 tx,
                 ArchiveRun {
                     options: &options,
+                    into: into.zip(output.file_name()),
                     events: events.as_ref(),
                     log: log.as_deref(),
                     trash_after,
@@ -2458,6 +2709,7 @@ fn run(
                 tx,
                 ArchiveRun {
                     options: &archive::ReadOptions::default(),
+                    into: None,
                     events: None,
                     log: None,
                     trash_after: None,
@@ -2486,7 +2738,7 @@ fn run(
         }
     };
     job.leave_no_companions(!companions);
-    let mut merges = Vec::new();
+    let (mut merges, mut skipped) = (Vec::new(), Vec::new());
     let _ = tx.try_send(Message::Opened(job.path().to_owned()));
     match resolution {
         Resolution::Retry => {}
@@ -2496,25 +2748,7 @@ fn run(
             }
         }
         Resolution::Conflicts(choices) => {
-            for choice in choices {
-                match choice {
-                    ConflictChoice::KeepBoth(index) => {
-                        job.keep_both(index)?;
-                    }
-                    ConflictChoice::Skip(index) => job.skip(index)?,
-                    ConflictChoice::Overwrite(permit) => job.overwrite(permit)?,
-                    ConflictChoice::Unlock(permit) => job.unlock(permit)?,
-                    ConflictChoice::Merge(index) => merges.push(job.merge(index)?),
-                    ConflictChoice::ReplacePackage(old) => {
-                        let trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
-                        let (_, errors) =
-                            xx_ops::UndoHistory::new(job_directory()).trash(&trash, &[old]);
-                        if let Some(error) = errors.into_iter().next() {
-                            return Err(error.context("The old one can't go to the Trash"));
-                        }
-                    }
-                }
-            }
+            after::resolve(&mut job, root, choices, &mut merges, &mut skipped)?;
         }
         Resolution::Discard => {
             job.discard()?;
@@ -2522,17 +2756,30 @@ fn run(
         }
     }
     report(JobProgress::Queued)?;
-    let outcome = job.run(report)?;
+    let outcome = after::run_answering(&mut job, root, &cleanup, &mut merges, &mut skipped, report);
     for request in merges {
-        let _ = tx.try_send(Message::Merge(request));
+        let _ = tx.try_send(Message::Merge(request, cleanup.clone()));
     }
-    if outcome.errors.is_empty()
-        && let Some(folder) = cleanup
-    {
-        // Only succeeds if the merged move really left the incoming folder empty.
-        let _ = std::fs::remove_dir(folder);
-    }
+    let outcome = outcome?;
+    cleanup.finish(&skipped, root);
     Ok(Some(outcome))
+}
+
+/// A copy as an xs transfer. `None`: it was cancelled.
+fn copy_with_xs(
+    plan: &xx_sys::network::xs::copy::Plan,
+    control: &JobControl,
+    tx: &async_channel::Sender<Message>,
+) -> anyhow::Result<Option<JobOutcome>> {
+    use xx_sys::network::xs::copy;
+    let program = copy::program().ok_or_else(|| anyhow::anyhow!("xs isn't installed here"))?;
+    let copied = copy::run(plan, &program, &|| control.is_cancelled(), &mut |now| {
+        let _ = tx.try_send(Message::XsProgress(now));
+    })?;
+    Ok(copied.map(|_| JobOutcome {
+        completed: plan.names.len(),
+        ..JobOutcome::default()
+    }))
 }
 
 /// Whether `path` is an app that is open, which nobody should swap for another.
@@ -3143,13 +3390,15 @@ impl Render for Operations {
                                     .whitespace_nowrap()
                                     .child(status.clone());
                                 // EXT-JOBS: an extraction's card opens its dialog again.
+                                let show = match card.operation {
+                                    CardOperation::Flash => "Show the Flash tab",
+                                    _ => "Show the Extract dialog",
+                                };
                                 match self.reopen.get(&id).cloned() {
                                     Some(reopen) => tip(
-                                        "Show the Extract dialog",
+                                        show,
                                         text.role(Role::Button)
-                                            .aria_label(format!(
-                                                "{status}. Show the Extract dialog"
-                                            ))
+                                            .aria_label(format!("{status}. {show}"))
                                             .cursor_pointer()
                                             .hover(|s| s.text_color(p.text).underline())
                                             .on_click(move |_, window, cx| reopen(window, cx)),
@@ -3209,20 +3458,7 @@ mod tests {
                 gpui::WindowAppearance::Dark,
                 cx,
             );
-            let operations = cx.new(|_| Operations {
-                dir: jobs.clone(),
-                jobs: BTreeMap::new(),
-                next_id: 0,
-                undoable: None,
-                templates: Vec::new(),
-                conflict: None,
-                conversions: conversion_queue::Scheduler::default(),
-                system: system::System::default(),
-                expanded: BTreeSet::new(),
-                expand_new: false,
-                reopen: BTreeMap::new(),
-            });
-            cx.set_global(JobUi(operations));
+            init_in(jobs.clone(), cx);
         });
         let (_, visual) = cx.add_window_view(|_, _| Host);
         let ui = visual.update(|_, cx| view(cx).unwrap());
@@ -3234,7 +3470,7 @@ mod tests {
                     sources: Vec::new(),
                     journal: Some(journal.clone()),
                     state: running(JobControl::default()),
-                    cleanup: None,
+                    cleanup: After::default(),
                     merged: 0,
                     dialog: false,
                 });
@@ -3258,7 +3494,7 @@ mod tests {
         let work = Work::Existing {
             journal,
             resolution: Resolution::Conflicts(vec![ConflictChoice::Unlock(permit)]),
-            cleanup: None,
+            cleanup: After::default(),
         };
         let outcome = run(work, &jobs, true, &JobControl::default(), &tx)
             .unwrap()

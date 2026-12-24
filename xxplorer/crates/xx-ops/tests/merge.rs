@@ -137,3 +137,104 @@ fn files_cannot_be_merged() {
     job.skip(outcome.errors[0].index).unwrap();
     assert_eq!(fs::read_to_string(f.dst.join("x.txt")).unwrap(), "2");
 }
+
+/// V14: each conflict of one job answered its own way, with the job stopped after its first
+/// replacement and picked up from its journal.
+#[test]
+fn mixed_answers_survive_an_interruption() {
+    let f = fixture();
+    for name in ["both", "keep", "new", "take"] {
+        fs::write(f.src.join(name), "incoming").unwrap();
+        if name != "new" {
+            fs::write(f.dst.join(name), "existing").unwrap();
+        }
+    }
+    let sources = ["both", "keep", "new", "photos", "take"].map(|name| f.src.join(name));
+    let mut job = Job::create(&f.jobs, &sources, &f.dst, Transfer::Move, quiet).unwrap();
+    let outcome = job.run(quiet).unwrap();
+    assert_eq!((outcome.completed, outcome.errors.len()), (1, 4));
+    let mut merged = None;
+    for error in &outcome.errors {
+        match error.source.file_name().unwrap().to_str().unwrap() {
+            "both" => drop(job.keep_both(error.index).unwrap()),
+            "keep" => job.skip(error.index).unwrap(),
+            "photos" => merged = Some(job.merge(error.index).unwrap()),
+            _ => {
+                let details = error.conflict_details.unwrap();
+                job.overwrite(details.overwrite.unwrap()).unwrap();
+            }
+        }
+    }
+    job.run(|event| match event {
+        JobProgress::Published { .. } => Err(io::ErrorKind::Interrupted.into()),
+        _ => Ok(()),
+    })
+    .unwrap_err();
+    let journal = job.path().to_owned();
+    drop(job);
+    let outcome = Job::open(&journal).unwrap().run(quiet).unwrap();
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(outcome.skipped, 2, "the one kept and the merged folder");
+
+    let read = |name: &str| fs::read_to_string(f.dst.join(name)).unwrap();
+    assert_eq!(
+        ["both", "both (2)", "keep", "new", "take"].map(read),
+        ["existing", "incoming", "existing", "incoming", "incoming"]
+    );
+    // What wasn't taken is still where it was, the folder to merge included.
+    let left: Vec<_> = tree(&f.src)
+        .into_iter()
+        .filter(|n| !n.contains('/'))
+        .collect();
+    assert_eq!(left, ["keep=incoming"]);
+    assert_eq!(merged.unwrap().sources.len(), 3);
+    assert!(f.src.join("photos/a.jpg").exists());
+}
+
+/// The emptied folder of a merged move is removed; Undo makes it again, also after an earlier
+/// Undo stopped right after making it, and never puts anything into another folder there.
+#[test]
+fn undo_puts_moved_items_back_into_a_folder_made_again() {
+    for there in ["nothing", "an empty folder", "someone's folder"] {
+        let f = fixture();
+        let photos = f.src.join("photos");
+        let sources = ["a.jpg", "2026"].map(|name| photos.join(name));
+        fs::remove_file(photos.join("same.jpg")).unwrap();
+        let into = f.dst.join("photos");
+        let mut job = Job::create(&f.jobs, &sources, &into, Transfer::Move, quiet).unwrap();
+        assert!(job.run(quiet).unwrap().errors.is_empty());
+        assert_eq!(job.item_source(0).as_deref(), Some(sources[0].as_path()));
+        drop(job);
+        // Made while the old folder is still there: Linux gives a new folder the number of one
+        // that has just gone, which would make it the same folder to Undo.
+        let someones = f._root.path().join("someone's");
+        fs::create_dir_all(someones.join("photos")).unwrap();
+        fs::remove_dir(&photos).unwrap();
+        fs::remove_dir(&f.src).unwrap();
+        let history = xx_ops::UndoHistory::new(f.jobs.clone());
+        let trash = xx_ops::Trash::new(&f._root.path().join("data"));
+        match there {
+            "an empty folder" => fs::create_dir_all(&photos).unwrap(),
+            "someone's folder" => {
+                fs::rename(&someones, &f.src).unwrap();
+                fs::write(photos.join("mine"), "mine").unwrap();
+                assert!(history.undo(&trash).is_err());
+                assert_eq!(tree(&f.src), ["photos/", "photos/mine=mine"]);
+                assert!(into.join("a.jpg").exists() && into.join("2026/b.jpg").exists());
+                continue;
+            }
+            _ => {}
+        }
+        assert_eq!(history.undo(&trash).unwrap(), Some(2), "{there}");
+        assert_eq!(
+            tree(&f.src),
+            [
+                "photos/",
+                "photos/2026/",
+                "photos/2026/b.jpg=b",
+                "photos/a.jpg=new a"
+            ]
+        );
+        assert_eq!(history.undo(&trash).unwrap(), None);
+    }
+}

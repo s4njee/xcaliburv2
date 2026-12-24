@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"xcindex\0";
 /// Raised when the layout or interpretation of indexed records changes.
-const VERSION: u32 = 4;
+const VERSION: u32 = 7;
 /// Records are stored in this machine's byte order.
 const ORDER: u32 = 0x0102_0304;
 
@@ -72,7 +72,8 @@ impl IndexCache {
         identity: &Identity,
     ) -> Option<(Format, Store, Facts)> {
         let mut file = fs::File::open(self.file_for(archive)).ok()?;
-        read(&mut file, archive, identity).ok().flatten()
+        let size = file.metadata().ok()?.len();
+        read(&mut file, size, archive, identity).ok().flatten()
     }
 
     /// Keep the index of `archive`. A failure only means the next open
@@ -232,6 +233,7 @@ fn get_bytes(input: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
 
 fn read(
     input: &mut impl Read,
+    file_size: u64,
     archive: &Path,
     identity: &Identity,
 ) -> io::Result<Option<(Format, Store, Facts)>> {
@@ -278,11 +280,12 @@ fn read(
         creator: text(get_bytes(input)?),
         format_name: text(get_bytes(input)?),
     };
+    // The records are allocated at once, so a damaged count must not ask for more than the file has.
     let count = get_u64(input)?;
     let size = std::mem::size_of::<Record>() as u64;
     if count
         .checked_mul(size)
-        .is_none_or(|bytes| bytes > MAX_BYTES)
+        .is_none_or(|bytes| bytes > file_size)
     {
         return Err(io::ErrorKind::InvalidData.into());
     }

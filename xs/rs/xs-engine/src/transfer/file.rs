@@ -9,10 +9,11 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::acls;
+use crate::errors::{perms_set, times_set};
 use crate::ffi;
 use crate::idmap;
 use crate::protocol::{Attrs, EntryMeta, HardlinkKey, Options};
@@ -24,6 +25,13 @@ pub(super) const WRITE_FAILED: &str = "write failed on ";
 pub(super) fn write_error(path: &Path, error: io::Error) -> io::Error {
     let text = format!("{WRITE_FAILED}\"{}\": {}", path.display(), crate::errors::describe(&error));
     crate::errors::FileError::wrap(path, &error, text)
+}
+
+/// Whether the destination would not have one file written, which says nothing of the next.
+/// A full disk or a lost one does, and ends the transfer.
+pub(super) fn refused(error: &io::Error) -> bool {
+    let errno = crate::errors::FileError::of(error).map_or(error.raw_os_error(), |file| file.errno);
+    matches!(errno, Some(libc::EACCES | libc::EPERM))
 }
 
 /// What the receiver keeps of a destination entry: from a bulk listing on macOS
@@ -142,6 +150,23 @@ impl Stat {
     }
 }
 
+impl Stat {
+    /// An entry as this end has it: with `--fake-super`, what is kept in its attribute.
+    pub(super) fn of(opts: &Options, path: &Path, metadata: &fs::Metadata) -> Self {
+        Stat::from(metadata).seen(opts, path)
+    }
+
+    pub(super) fn seen(mut self, opts: &Options, path: &Path) -> Self {
+        if let Some(kept) = crate::fake_super::read(opts, path, self.is_file() || self.is_dir()) {
+            if kept.mode & S_IFMT != self.mode & S_IFMT {
+                self.size = 0;
+            }
+            (self.mode, self.uid, self.gid) = (kept.mode, kept.uid, kept.gid);
+        }
+        self
+    }
+}
+
 impl From<&fs::Metadata> for Stat {
     fn from(metadata: &fs::Metadata) -> Self {
         Self {
@@ -169,8 +194,14 @@ pub(super) struct InFile {
     pub(super) device: bool,
     /// `--inplace`: a regular file at the final name. Failed transfers leave the inode in place.
     pub(super) inplace: bool,
+    /// `--no-atomic`: a new file already under its final name, which is removed if it fails.
+    pub(super) direct: bool,
     /// With --partial: the verified prefix a signal may keep (`kept_prefix`).
     pub(super) kept: Option<Arc<AtomicI64>>,
+    /// Less than this is not worth keeping.
+    pub(super) least_kept: i64,
+    /// What the next run needs if this one is killed.
+    pub(super) notes: super::restart::Notes,
     pub(super) file: File,
     pub(super) final_path: PathBuf,
     pub(super) ranges: Vec<(i64, i64)>,
@@ -192,6 +223,8 @@ pub(super) struct InFile {
     pub(super) chunks: BTreeMap<i64, i64>,
     /// This attempt carries LITERAL/COPY records and a DELTA_END digest.
     pub(super) delta: bool,
+    /// The file started as a clone of the basis, so a block that stays where it was is there.
+    pub(super) cloned: bool,
     pub(super) delta_sum: [u64; 2],
     /// A basis block or temp write failed; the attempt drains but never publishes.
     pub(super) ok: bool,
@@ -200,11 +233,35 @@ pub(super) struct InFile {
 }
 
 impl InFile {
+    /// The transfer of this file stopped: how much of its start to keep, if it is worth it.
+    pub(super) fn worth_keeping(&self, opts: &Options) -> Option<i64> {
+        self.kept.as_ref()?;
+        Some(kept_prefix(&self.ranges, self.prefix, self.total.unwrap_or(0))).filter(|&length| length >= opts.least_kept())
+    }
+
     /// Drop a failed attempt's temporary output.
-    pub(super) fn discard(&self) {
-        if self.is_temporary() {
+    pub(super) fn discard(&mut self) {
+        let _alone = settling();
+        // Under its final name, a later attempt's file may have taken its place.
+        let ours = !self.direct
+            || match (self.file.metadata(), fs::symlink_metadata(&self.temp)) {
+                (Ok(open), Ok(named)) => (open.dev(), open.ino()) == (named.dev(), named.ino()),
+                _ => false,
+            };
+        if self.is_temporary() && ours {
             let _ = fs::remove_file(&self.temp);
         }
+        self.notes.end();
+    }
+
+    /// Keep the first `length` bytes where the next run finds them.
+    pub(super) fn keep(&mut self, length: i64, opts: &Options) -> bool {
+        let keep_at = partial_path(opts, &self.final_path);
+        let _alone = settling();
+        let kept = self.file.set_len(length as u64).is_ok()
+            && keep_partial(&self.temp, keep_at.as_deref().unwrap_or(&self.final_path));
+        self.notes.end();
+        kept
     }
 
     pub(super) fn is_temporary(&self) -> bool {
@@ -220,10 +277,13 @@ impl InFile {
         }
     }
 
-    /// After a range is written: what a signal may keep under --partial.
-    pub(super) fn note_kept(&self) {
+    /// After a range is written: what a signal may keep under --partial, and the next run
+    /// after a crash.
+    pub(super) fn note_kept(&mut self) {
         if let Some(kept) = &self.kept {
-            kept.store(kept_prefix(&self.ranges, self.prefix, self.total.unwrap_or(0)), Ordering::Relaxed);
+            let length = kept_prefix(&self.ranges, self.prefix, self.total.unwrap_or(0));
+            kept.store(if length < self.least_kept { 0 } else { length }, Ordering::Relaxed);
+            self.notes.update(length, &self.temp, &self.file, &self.final_path);
         }
     }
 }
@@ -255,20 +315,6 @@ pub(super) fn covered_from(ranges: &[(i64, i64)], prefix: i64, total: i64) -> bo
         }
     }
     position >= total
-}
-
-/// The bytes to keep from a partly transferred file: the contiguous run from zero.
-pub(super) fn contiguous(ranges: &[(i64, i64)], total: i64) -> i64 {
-    let mut position = 0i64;
-    for &(start, end) in ranges {
-        if start > position {
-            break;
-        }
-        if end > position {
-            position = end;
-        }
-    }
-    position.min(total)
 }
 
 /// The permissions a received regular file ends with (`fs.cpp`, rsync's `dest_mode`): the
@@ -316,6 +362,8 @@ struct OpenTemp {
     final_path: PathBuf,
     /// With --partial: the prefix worth keeping (less than 1: none).
     keep: Option<Arc<AtomicI64>>,
+    /// Its note for the next run (restart.rs), if it has one.
+    note: Option<PathBuf>,
 }
 
 static OPEN_TEMPS: Mutex<Vec<(u64, OpenTemp)>> = Mutex::new(Vec::new());
@@ -326,12 +374,61 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 pub(super) struct TempGuard(u64);
 
 impl TempGuard {
-    pub(super) fn new(temp: &Path, final_path: &Path, keep: Option<Arc<AtomicI64>>) -> Self {
+    pub(super) fn new(temp: &Path, final_path: &Path) -> Self {
+        Self::kept(temp, final_path, None, None)
+    }
+
+    pub(super) fn kept(temp: &Path, final_path: &Path, keep: Option<Arc<AtomicI64>>, note: Option<PathBuf>) -> Self {
         let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let entry = OpenTemp { temp: temp.to_path_buf(), final_path: final_path.to_path_buf(), keep };
+        let entry = OpenTemp { temp: temp.to_path_buf(), final_path: final_path.to_path_buf(), keep, note };
         OPEN_TEMPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((id, entry));
         Self(id)
     }
+}
+
+static STOPPED: AtomicBool = AtomicBool::new(false);
+static WRITING: AtomicUsize = AtomicUsize::new(0);
+
+/// A write to a temporary file, for as long as this exists. Once the process is stopping
+/// there are none: one that came after the file was cut to its verified start would lengthen
+/// it again, with a hole in between, and the next run could not use it.
+pub(crate) struct Writing(());
+
+impl Writing {
+    pub(crate) fn start() -> Self {
+        WRITING.fetch_add(1, Ordering::SeqCst);
+        if STOPPED.load(Ordering::SeqCst) {
+            WRITING.fetch_sub(1, Ordering::SeqCst);
+            loop {
+                std::thread::park();
+            }
+        }
+        Self(())
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        WRITING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Let no write start, and wait for those that have, but not long for a disk that hangs: the
+/// next run checks what it finds.
+fn stop_writing() {
+    STOPPED.store(true, Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    while WRITING.load(Ordering::SeqCst) > 0 && started.elapsed() < std::time::Duration::from_secs(2) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Held while a temporary file of a stopped transfer is kept or removed. A stopped client can
+/// close the connection just as the same signal reaches this end: one of the two then
+/// settles the file, or each would undo what the other did. After [`abandon_temps`] this
+/// waits for the process to end.
+pub(super) fn settling() -> impl Drop {
+    OPEN_TEMPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl Drop for TempGuard {
@@ -347,16 +444,21 @@ impl Drop for TempGuard {
 /// truncate it to its verified prefix and put that in place, as `cleanup_open_outputs`
 /// does. The registry stays locked, so nothing is published after this.
 pub(crate) fn abandon_temps() {
+    stop_writing();
     let temps = OPEN_TEMPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     for (_, open) in temps.iter() {
         let keep = open.keep.as_ref().map_or(0, |keep| keep.load(Ordering::Relaxed));
         if keep > 0 {
             let trimmed = OpenOptions::new().write(true).open(&open.temp).and_then(|file| file.set_len(keep as u64));
-            if trimmed.is_ok() && keep_partial(&open.temp, &open.final_path) {
-                continue;
+            if !(trimmed.is_ok() && keep_partial(&open.temp, &open.final_path)) {
+                let _ = fs::remove_file(&open.temp);
             }
+        } else {
+            let _ = fs::remove_file(&open.temp);
         }
-        let _ = fs::remove_file(&open.temp);
+        if let Some(note) = &open.note {
+            let _ = fs::remove_file(note);
+        }
     }
     std::mem::forget(temps);
     // --delay-updates: what was waiting goes, and the destination keeps what it had.
@@ -400,6 +502,13 @@ fn temp_name(name: &[u8], attempt: u64) -> Vec<u8> {
         value /= 62;
     }
     tmp
+}
+
+/// Whether `temp` is a name `temp_name` gives a file `name`.
+pub(super) fn is_temp_of(temp: &[u8], name: &[u8]) -> bool {
+    let base = temp_name(name, 0);
+    let random = base.len() - 6;
+    temp.len() == base.len() && temp[..random] == base[..random] && temp[random..].iter().all(u8::is_ascii_alphanumeric)
 }
 
 /// Destination directories held open at once, and how many may be: half the open-file
@@ -497,6 +606,15 @@ pub(super) fn create_temp(dir: &Path, name: &[u8]) -> io::Result<(PathBuf, File)
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "cannot create a temporary file"))
 }
 
+/// `--no-atomic`: a new file under its own name; `None` when something is there already.
+pub(super) fn create_direct(path: &Path) -> io::Result<Option<File>> {
+    match OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn remove_any(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
@@ -538,7 +656,7 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
         if opts.fsync {
             infile.file.sync_all()?;
         }
-        device_attrs(&infile.file, &infile.attrs.clone().unwrap_or_default(), opts);
+        device_attrs(&infile.file, &infile.final_path, &infile.attrs.clone().unwrap_or_default(), opts);
         return Ok(true);
     }
     if infile.inplace {
@@ -555,10 +673,16 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
         infile.file.sync_all()?;
     }
     let attrs = infile.attrs.clone().unwrap_or_default();
-    set_temp_attrs(&infile.file, &infile.temp, &attrs, opts);
+    set_temp_attrs(&infile.file, &infile.temp, &infile.final_path, &attrs, opts);
+    if infile.direct {
+        return Ok(true);
+    }
     match publish(&infile.temp, &infile.final_path, &attrs, opts) {
         Ok(()) => {
-            drop_partial(opts, &infile.final_path);
+            infile.notes.end();
+            if opts.keeps(total) {
+                drop_partial(opts, &infile.final_path);
+            }
             Ok(true)
         }
         Err(error) => {
@@ -569,12 +693,12 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
 }
 
 /// A finished temporary file's owner, mode (`attrs.mode` is already `file_mode`'s answer),
-/// times, xattrs and ACLs.
-fn set_temp_attrs(file: &File, temp: &Path, attrs: &Attrs, opts: &Options) {
-    idmap::chown_file(file, opts, attrs);
-    let _ = file.set_permissions(fs::Permissions::from_mode(attrs.mode & 0o7777));
+/// times, xattrs and ACLs. It is to become `final_path`, which an error names.
+pub(super) fn set_temp_attrs(file: &File, temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) {
+    let mode = idmap::chown_file(file, final_path, opts, attrs);
+    perms_set(final_path, file.set_permissions(fs::Permissions::from_mode(mode)));
     if let Some((atime, mtime)) = file_times(opts, attrs) {
-        let _ = ffi::set_times(temp, atime, mtime, false);
+        times_set(final_path, ffi::set_times(temp, atime, mtime, false));
     }
     if opts.xattrs != 0 {
         let _ = xattr::apply(&attrs.xattrs, temp, crate::protocol::T_REG, &opts.filters, opts);
@@ -610,6 +734,9 @@ pub(super) fn backup(opts: &Options, path: &Path, copy: bool) -> io::Result<bool
     if metadata.is_dir() {
         return Ok(false);
     }
+    if let Some(trash) = &opts.trash {
+        return trash.keep(path).map(|()| true);
+    }
     let kept = backup_path(opts, path);
     if opts.backup_dir.is_some() {
         if let Some(parent) = kept.parent() {
@@ -640,6 +767,17 @@ pub(super) fn backup(opts: &Options, path: &Path, copy: bool) -> io::Result<bool
     Ok(true)
 }
 
+/// `--trash`: `path`, where nothing is, is about to be made by this run.
+pub(super) fn note_added(opts: &Options, path: &Path, folder: bool) -> io::Result<()> {
+    opts.trash.as_ref().map_or(Ok(()), |trash| trash.added(path, folder))
+}
+
+/// `--trash`: keep what a rename over `path` replaces. (`-b` has never kept what a hard link
+/// replaces, as rsync does not.)
+pub(super) fn keep_replaced(opts: &Options, path: &Path) -> io::Result<()> {
+    if opts.trash.is_some() { backup(opts, path, false).map(|_| ()) } else { Ok(()) }
+}
+
 /// Remove a non-directory, or with `-b` keep it ([`backup`]).
 pub(super) fn remove_or_keep(opts: &Options, path: &Path) -> io::Result<()> {
     if backup(opts, path, false)? {
@@ -653,12 +791,12 @@ pub(super) fn copy_from(source: &Path, target: &Path, attrs: &Attrs, opts: &Opti
     let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = target.file_name().map_or(&b""[..], |name| name.as_bytes());
     let (temp, mut file) = create_temp(opts.temp_dir.as_deref().unwrap_or(dir), name)?;
-    let _guard = TempGuard::new(&temp, target, None);
+    let _guard = TempGuard::new(&temp, target);
     let result = File::open(source).and_then(|mut from| io::copy(&mut from, &mut file)).and_then(|_| {
         if opts.fsync {
             file.sync_all()?;
         }
-        set_temp_attrs(&file, &temp, attrs, opts);
+        set_temp_attrs(&file, &temp, target, attrs, opts);
         drop(file);
         publish(&temp, target, attrs, opts)
     });
@@ -689,7 +827,9 @@ pub(super) fn publish(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Opti
 /// Rename `temp` over `final_path`; from a `-T` directory on another filesystem, copy it
 /// beside the destination first and rename that, as rsync's `robust_rename` does.
 fn place(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) -> io::Result<()> {
-    backup(opts, final_path, false)?;
+    if !backup(opts, final_path, false)? {
+        note_added(opts, final_path, false)?;
+    }
     match fs::rename(temp, final_path) {
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
             let dir = final_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -699,7 +839,7 @@ fn place(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) -> io::R
                 if opts.fsync {
                     file.sync_all()?;
                 }
-                set_temp_attrs(&file, &copy, attrs, opts);
+                set_temp_attrs(&file, &copy, final_path, attrs, opts);
                 fs::rename(&copy, final_path)
             });
             match result {
@@ -741,7 +881,7 @@ pub(super) fn discard_delayed() {
 /// Where `--partial-dir` keeps `final_path` when its transfer stops: in the directory beside
 /// it, or in an absolute one.
 pub(super) fn partial_path(opts: &Options, final_path: &Path) -> Option<PathBuf> {
-    let dir = Path::new(OsStr::from_bytes(opts.partial_dir.as_deref()?));
+    let dir = Path::new(OsStr::from_bytes(opts.kept_in()?));
     let name = final_path.file_name()?;
     Some(if dir.is_absolute() { dir.join(name) } else { final_path.parent().unwrap_or(Path::new("")).join(dir).join(name) })
 }
@@ -758,16 +898,40 @@ pub(super) fn keep_partial(temp: &Path, keep_at: &Path) -> bool {
     }
 }
 
+/// Go on in the very file an earlier run kept, under a temporary name of `name`'s in `dir`, so
+/// that the disk never holds its start twice. `None` where it cannot be moved there, or has
+/// another name or owner: its bytes are copied then.
+pub(super) fn adopt_partial(kept: &Path, dir: &Path, name: &[u8], opts: &Options) -> Option<(PathBuf, File)> {
+    let file = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(kept).ok()?;
+    let found = file.metadata().ok()?;
+    // SAFETY: geteuid has no preconditions.
+    if !found.is_file() || found.nlink() != 1 || found.uid() != unsafe { libc::geteuid() } {
+        return None;
+    }
+    // Made first: the name is then this run's own to replace.
+    let (temp, _) = create_temp(dir, name).ok()?;
+    if fs::rename(kept, &temp).is_err() {
+        let _ = fs::remove_file(&temp);
+        return None;
+    }
+    remove_partial_dir(opts, kept);
+    Some((temp, file))
+}
+
 /// A file is in place: what `--partial-dir` kept of it goes, and its directory too once
 /// empty, as rsync's `handle_partial_dir` does.
 pub(super) fn drop_partial(opts: &Options, final_path: &Path) {
     let Some(partial) = partial_path(opts, final_path) else { return };
-    if fs::remove_file(&partial).is_ok()
-        && !Path::new(OsStr::from_bytes(opts.partial_dir.as_deref().unwrap_or_default())).is_absolute()
-    {
-        if let Some(dir) = partial.parent() {
-            let _ = fs::remove_dir(dir);
-        }
+    if fs::remove_file(&partial).is_ok() {
+        remove_partial_dir(opts, &partial);
+    }
+}
+
+/// `kept` has left its directory, which goes too once empty, but not one given by its full path.
+fn remove_partial_dir(opts: &Options, kept: &Path) {
+    let given = Path::new(OsStr::from_bytes(opts.kept_in().unwrap_or_default())).is_absolute();
+    if let Some(dir) = kept.parent().filter(|_| !given) {
+        let _ = fs::remove_dir(dir);
     }
 }
 
@@ -796,14 +960,11 @@ fn finish_inplace(file: &File, path: &Path, length: u64, attrs: &Attrs, opts: &O
     }
     file.set_len(length)?;
     let (uid, gid) = idmap::targets(opts, attrs);
-    let uid = uid.filter(|&id| id != open.uid());
-    let gid = gid.filter(|&id| id != open.gid());
-    if uid.is_some() || gid.is_some() {
-        let _ = ffi::fchown_fd(file.as_raw_fd(), uid, gid);
-    }
-    let mode = attrs.mode & 0o7777;
+    let uid = uid.filter(|&id| opts.fake_super || id != open.uid());
+    let gid = gid.filter(|&id| opts.fake_super || id != open.gid());
+    let mode = idmap::chown_open(file, path, (uid, gid), attrs.mode, opts);
     if open.mode() & 0o7777 != mode || mode & 0o6000 != 0 {
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        perms_set(path, file.set_permissions(fs::Permissions::from_mode(mode)));
     }
     if opts.xattrs != 0 {
         let _ = xattr::apply(&attrs.xattrs, path, crate::protocol::T_REG, &opts.filters, opts);
@@ -812,7 +973,7 @@ fn finish_inplace(file: &File, path: &Path, length: u64, attrs: &Attrs, opts: &O
         let _ = acls::apply(&attrs.acls, path, crate::protocol::T_REG, attrs.mode, opts);
     }
     if let Some((atime, mtime)) = file_times(opts, attrs) {
-        let _ = ffi::set_file_times(file, atime, mtime);
+        times_set(path, ffi::set_file_times(file, atime, mtime));
     }
     if opts.fsync {
         file.sync_all()?;
@@ -846,7 +1007,7 @@ pub(super) fn write_whole(
         if opts.fsync {
             file.sync_all()?;
         }
-        device_attrs(&file, attrs, opts);
+        device_attrs(&file, final_path, attrs, opts);
         return Ok(());
     }
     if let Some(before) = before.filter(|before| opts.inplace && before.is_file()) {
@@ -870,11 +1031,12 @@ pub(super) fn write_whole(
     // `attrs.mode` is already `file_mode`'s answer, with or without -p.
     let created = (attrs.mode & 0o7777) | 0o600;
     if before.is_none() && direct_create(opts) {
+        note_added(opts, final_path, false)?;
         match ffi::create_at(fd, name, created) {
             Ok(file) => {
                 // A signal removes the half-written file, as it would a temporary one.
-                let _guard = TempGuard::new(final_path, final_path, None);
-                let result = fill(dir, name, file, created, attrs, bytes, opts);
+                let _guard = TempGuard::new(final_path, final_path);
+                let result = fill(dir, name, final_path, file, created, attrs, bytes, opts);
                 if result.is_err() {
                     let _ = ffi::unlink_at(fd, name);
                 }
@@ -905,8 +1067,8 @@ pub(super) fn write_whole(
     let Some((temp, file)) = made else {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "cannot create a temporary file"));
     };
-    let _guard = TempGuard::new(&dir.path.join(OsString::from_vec(temp.clone())), &dir.path.join(OsStr::from_bytes(name)), None);
-    let result = fill(dir, &temp, file, created, attrs, bytes, opts).and_then(|()| ffi::rename_at(fd, &temp, name));
+    let _guard = TempGuard::new(&dir.path.join(OsString::from_vec(temp.clone())), &dir.path.join(OsStr::from_bytes(name)));
+    let result = fill(dir, &temp, final_path, file, created, attrs, bytes, opts).and_then(|()| ffi::rename_at(fd, &temp, name));
     if result.is_err() {
         let _ = ffi::unlink_at(fd, &temp);
     }
@@ -915,17 +1077,17 @@ pub(super) fn write_whole(
 
 /// A just-created file `written` in `dir`: its contents, then owner, mode, times (last, so a
 /// file cut short never carries the source's), xattrs and ACLs. Closes it.
-fn fill(dir: &DestDir, written: &[u8], file: File, created: u32, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn fill(dir: &DestDir, written: &[u8], final_path: &Path, file: File, created: u32, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
     write_contents(&file, bytes, opts)?;
-    let uid = (opts.owner && ffi::is_root() && attrs.uid != ffi::effective_uid()).then_some(attrs.uid);
-    let gid = (opts.group && ffi::can_set_gid(attrs.gid) && Some(attrs.gid) != dir.new_gid).then_some(attrs.gid);
-    if uid.is_some() || gid.is_some() {
-        let _ = ffi::fchown_fd(file.as_raw_fd(), uid, gid);
-    }
+    let (uid, gid) = idmap::targets(opts, attrs);
+    let uid = uid.filter(|&id| opts.fake_super || id != ffi::effective_uid());
+    let gid = gid.filter(|&id| opts.fake_super || Some(id) != dir.new_gid);
+    let wanted = attrs.mode & 0o7777;
+    let mode = idmap::chown_open(&file, final_path, (uid, gid), attrs.mode, opts);
     // Set-id and sticky bits are always set explicitly: create may drop them, and so does fchown.
-    let mode = attrs.mode & 0o7777;
-    if mode & 0o7000 != 0 || created & 0o777 & !ffi::current_umask() != mode {
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
+    if (wanted & 0o7000 != 0 && !opts.fake_super) || created & 0o777 & !ffi::current_umask() != mode {
+        perms_set(final_path, file.set_permissions(fs::Permissions::from_mode(mode)));
     }
     if opts.xattrs != 0 || opts.acls {
         let path = dir.path.join(OsStr::from_bytes(written));
@@ -937,20 +1099,20 @@ fn fill(dir: &DestDir, written: &[u8], file: File, created: u32, attrs: &Attrs, 
         }
     }
     if let Some((atime, mtime)) = file_times(opts, attrs) {
-        let _ = ffi::set_file_times(&file, atime, mtime);
+        times_set(final_path, ffi::set_file_times(&file, atime, mtime));
     }
     Ok(())
 }
 
 fn write_whole_by_path(path_dir: &Path, name: &[u8], final_path: &Path, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
     let (temp, file) = create_temp(opts.temp_dir.as_deref().unwrap_or(path_dir), name)?;
-    let _guard = TempGuard::new(&temp, final_path, None);
+    let _guard = TempGuard::new(&temp, final_path);
     let result = (|| {
         write_contents(&file, bytes, opts)?;
-        idmap::chown_file(&file, opts, attrs);
-        file.set_permissions(fs::Permissions::from_mode(attrs.mode & 0o7777))?;
+        let mode = idmap::chown_file(&file, final_path, opts, attrs);
+        perms_set(final_path, file.set_permissions(fs::Permissions::from_mode(mode)));
         if let Some((atime, mtime)) = file_times(opts, attrs) {
-            let _ = ffi::set_times(&temp, atime, mtime, false);
+            times_set(final_path, ffi::set_times(&temp, atime, mtime, false));
         }
         if opts.xattrs != 0 {
             let _ = xattr::apply(&attrs.xattrs, &temp, crate::protocol::T_REG, &opts.filters, opts);
@@ -969,13 +1131,13 @@ fn write_whole_by_path(path_dir: &Path, name: &[u8], final_path: &Path, attrs: &
 
 /// A device written into gets what rsync gives any file it updates, as far as it may:
 /// owner and group, the source's mode with `-p` only, and times.
-fn device_attrs(file: &File, attrs: &Attrs, opts: &Options) {
-    idmap::chown_file(file, opts, attrs);
+fn device_attrs(file: &File, path: &Path, attrs: &Attrs, opts: &Options) {
+    let mode = idmap::chown_file(file, path, opts, attrs);
     if opts.perms {
-        let _ = file.set_permissions(fs::Permissions::from_mode(attrs.mode & 0o7777));
+        perms_set(path, file.set_permissions(fs::Permissions::from_mode(mode)));
     }
     if let Some((atime, mtime)) = file_times(opts, attrs) {
-        let _ = ffi::set_file_times(file, atime, mtime);
+        times_set(path, ffi::set_file_times(file, atime, mtime));
     }
 }
 

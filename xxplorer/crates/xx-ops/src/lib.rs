@@ -1,6 +1,10 @@
 //! Headless file operations for xxplorer.
 
+#[cfg(feature = "archives")]
 pub mod archive;
+#[cfg(not(feature = "archives"))]
+#[path = "no_archives.rs"]
+mod archive;
 mod attributes;
 mod control;
 mod coordinate;
@@ -16,6 +20,7 @@ mod native;
 mod publish;
 mod quirks;
 mod redo;
+mod remove;
 #[cfg(test)]
 mod share_tests;
 mod trash;
@@ -48,9 +53,12 @@ pub use native::rules::{
     AccessLevel, AccessRule, RuleChange, RuleReport, access_rules, change_rules, set_locked,
 };
 pub use publish::{finish_publications, publish_complete, publish_noreplace};
+pub use remove::{RemoveProgress, Removed, erase_items, trash_items};
 pub use trash::{NoTrash, Trash, TrashEntry, TrashHidden, without_trash};
 pub use tree::without_companions;
-pub use undo::{ConversionUndo, LastOperation, OperationKind, TrashSnapshot, UndoHistory};
+pub use undo::{
+    ConversionUndo, EditBatch, LastOperation, OperationKind, TrashSnapshot, UndoHistory,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Transfer {

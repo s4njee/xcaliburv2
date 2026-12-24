@@ -115,6 +115,8 @@ pub mod record {
     pub const LITERAL: u8 = 16;
     pub const DELTA_END: u8 = 32;
     pub const COPY: u8 = 64;
+    /// xs only, with `extended::LOCAL_COPY`: a source on the receiver's own machine, by path.
+    pub const LOCAL: u8 = 128;
 }
 
 /// `F_MSG` kinds: plain output, an error, or a fatal error after which the sender exits.
@@ -125,6 +127,11 @@ pub mod msg_kind {
     /// xs only, with `extended::ERROR_RECORDS`: one failure, with the side, the file and
     /// its errno (`ErrorRecord`), for the client's `error` event. Not printed by the server.
     pub const RECORD: u8 = 3;
+    /// xs only, with `extended::FREE_SPACE`: the code is the bytes free where the receiver
+    /// writes, the text, in decimal, how many more than now the copy so far would take.
+    pub const SPACE: u8 = 4;
+    /// xs only, with `extended::FIT_DISK`: the receiver's removable disk has everything.
+    pub const SYNCED: u8 = 5;
 }
 
 /// Feature bits (`PF_*`). The negotiated set is what both sides advertise.
@@ -255,6 +262,56 @@ pub mod extended {
     /// A receiving far end puts each written file's XXH3-128 in its OUTPUT events
     /// (XDO-05.1). Asked for by a `--progress=json` client.
     pub const FILE_DIGESTS: u64 = 1 << 1;
+    /// The receiver copies large files itself from the paths the sender names (OPT-B1). Only a
+    /// local copy's own peer offers or accepts it.
+    pub const LOCAL_COPY: u64 = 1 << 2;
+    /// `--no-atomic`: a receiving far end writes a new file under its own name.
+    pub const DIRECT_NEW: u64 = 1 << 3;
+    /// `--memory`: the client's word is followed by the bytes the far end may use, a var
+    /// (HW-H9.1).
+    pub const MEMORY: u64 = 1 << 4;
+    /// The receiver keeps the start of a large file whose copy stops, without being asked
+    /// (UX-U30), so NEED offers resume prefixes as with `--partial`.
+    pub const KEEP_LARGE: u64 = 1 << 5;
+    /// A device's number is sent as its major times 2^32 plus its minor, not as the sending
+    /// system's 32-bit `dev_t` (P2-5).
+    pub const DEVICE_NUMBERS: u64 = 1 << 6;
+    /// The receiver sends `msg_kind::SPACE` once it asks for more than its disk has free, and at
+    /// the end of a dry run (UX-U23).
+    pub const FREE_SPACE: u64 = 1 << 7;
+    /// The receiver makes the destination's missing parents, and says which (UX-U3).
+    pub const MAKE_PARENTS: u64 = 1 << 8;
+    /// The receiver leaves out what a FAT or exFAT disk cannot keep, and says when a
+    /// removable disk has everything (UX-U14, UX-U15).
+    pub const FIT_DISK: u64 = 1 << 9;
+    /// The filter rule `:g .gitignore`: each directory's file, read as git reads it (UX-U35).
+    pub const GITIGNORE: u64 = 1 << 10;
+    /// `--newer-than` and `--older-than` (UX-U38). The client's word is followed by the first
+    /// mtime the receiver takes and the first after it that it does not, two svars.
+    pub const AGE: u64 = 1 << 11;
+    /// `--block-size` (P2-7). The client's word is followed by the size, a var, after `AGE`'s.
+    pub const BLOCK_SIZE: u64 = 1 << 12;
+    /// `--fuzzy` (P2-10): a push's receiver compares a new file with one of a similar name.
+    pub const FUZZY: u64 = 1 << 13;
+    /// `--usermap` and `--groupmap` (P2-1). The client's word is followed by both, as strings,
+    /// after `BLOCK_SIZE`'s.
+    pub const ID_MAPS: u64 = 1 << 14;
+    /// `--super`: a push's receiver tries what only root may do, root or not.
+    pub const SUPER: u64 = 1 << 15;
+    /// `--trash`: the receiver moves what it replaces or deletes into the destination's trash
+    /// folder. The client's word is followed by which run this is, a str (UX-U7).
+    pub const TRASH: u64 = 1 << 16;
+    /// The second pass of `xs mv`: the receiver writes no data, but compares and syncs what it
+    /// has, and only then says which sources, folders included, may go (UX-U8). Followed by
+    /// which run this is, as TRASH is.
+    pub const VERIFY: u64 = 1 << 17;
+    /// `--no-super`: a push's receiver does not use what only root may do.
+    pub const NO_SUPER: u64 = 1 << 18;
+    /// `--fake-super` for the other end (`-M--fake-super`), whichever way the copy goes.
+    pub const FAKE_SUPER: u64 = 1 << 19;
+    /// `--detect-renames` (UX-U9): a push's receiver compares a new file with one of the same
+    /// size and time anywhere in the destination.
+    pub const RENAMES: u64 = 1 << 20;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

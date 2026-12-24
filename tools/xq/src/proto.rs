@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ledger::{Attempt, Group, Job, NewJob, State};
+use crate::ledger::{Attempt, Cost, Group, Job, NewJob, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -88,6 +88,12 @@ pub enum Request {
     Parallel {
         group: String,
         slots: u32,
+    },
+    /// Reads xq.toml and hosts.toml again, and says what is wrong with them.
+    Reload,
+    /// What the attempts that ended since `since_ms` cost.
+    Costs {
+        since_ms: i64,
     },
     RemoveGroup {
         group: String,
@@ -171,6 +177,9 @@ pub enum Response {
     Ids {
         ids: Vec<i64>,
     },
+    Costs {
+        costs: Vec<Cost>,
+    },
     LogStart {
         id: i64,
         path: PathBuf,
@@ -220,6 +229,7 @@ pub fn job_event(job: &Job, event: &str) -> serde_json::Value {
         "attempt": job.attempts,
         "exit_code": job.exit_code,
         "signal": job.signal,
+        "reason": job.reason,
         "started_ms": job.started_ms,
         "finished_ms": job.finished_ms,
         "host": job.host,

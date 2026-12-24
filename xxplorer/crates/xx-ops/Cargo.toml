@@ -6,24 +6,31 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
+
+[features]
+default = ["archives"]
+# Reading and making archives, which needs libarchive on Linux.
+archives = ["dep:bzip2", "dep:flate2", "dep:lzma-rust2", "dep:tar", "dep:xx-archive", "dep:zip", "dep:zstd"]
+
 [dependencies]
 xs-download.workspace = true
 rusqlite.workspace = true
 url.workspace = true
-xx-archive.workspace = true
+xx-archive = { workspace = true, optional = true }
 xx-core.workspace = true
 anyhow.workspace = true
+blake3.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 tempfile.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 jiff.workspace = true
-bzip2.workspace = true
-flate2.workspace = true
-lzma-rust2 = { workspace = true, features = ["encoder", "std", "xz"] }
-tar.workspace = true
-zip = { workspace = true, features = ["bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "xz", "zstd"] }
-zstd.workspace = true
+bzip2 = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+lzma-rust2 = { workspace = true, optional = true, features = ["encoder", "std", "xz"] }
+tar = { workspace = true, optional = true }
+zip = { workspace = true, optional = true, features = ["bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "xz", "zstd"] }
+zstd = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2.workspace = true
@@ -37,6 +44,7 @@ objc2-foundation = { workspace = true, features = ["std", "block2", "NSError", "
 objc2-foundation = { workspace = true, features = ["NSFilePresenter", "NSFileVersion", "NSOperation"] }
 
 [dev-dependencies]
+rustix = { workspace = true, features = ["net"] }
 # A server whose certificate nobody trusts.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std"] }

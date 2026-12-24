@@ -25,6 +25,9 @@ _xq() {
             xq,clean)
                 cmd="xq__subcmd__clean"
                 ;;
+            xq,config)
+                cmd="xq__subcmd__config"
+                ;;
             xq,daemon)
                 cmd="xq__subcmd__daemon"
                 ;;
@@ -52,6 +55,9 @@ _xq() {
             xq,priority)
                 cmd="xq__subcmd__priority"
                 ;;
+            xq,reload)
+                cmd="xq__subcmd__reload"
+                ;;
             xq,remove)
                 cmd="xq__subcmd__remove"
                 ;;
@@ -70,8 +76,17 @@ _xq() {
             xq,shutdown)
                 cmd="xq__subcmd__shutdown"
                 ;;
+            xq,stats)
+                cmd="xq__subcmd__stats"
+                ;;
             xq,wait)
                 cmd="xq__subcmd__wait"
+                ;;
+            xq__subcmd__config,check)
+                cmd="xq__subcmd__config__subcmd__check"
+                ;;
+            xq__subcmd__config,path)
+                cmd="xq__subcmd__config__subcmd__path"
                 ;;
             xq__subcmd__service,install)
                 cmd="xq__subcmd__service__subcmd__install"
@@ -86,7 +101,7 @@ _xq() {
 
     case "${cmd}" in
         xq)
-            opts="-j -a -W -q -v -h -V --queue-host --parallel --json --all --state --since --format --watch --quiet --verbose --color --help --version add list show log pause resume kill restart remove clean wait first move bump priority events daemon shutdown service"
+            opts="-j -a -W -q -v -h -V --queue-host --parallel --json --all --state --since --format --watch --quiet --verbose --color --help --version add list show log pause resume kill restart stats config reload remove clean wait first move bump priority events daemon shutdown service"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -136,7 +151,7 @@ _xq() {
             return 0
             ;;
         xq__subcmd__add)
-            opts="-g -n -l -p -w -f -e -s -q -v -h --group --name --label --priority --after --after-any --at --now --on --timeout --retry --retry-delay --backoff --retry-on --retry-interrupted --on-success --on-failure --on-finish --notify --wait --follow --env --shell --queue-host --quiet --verbose --color --help"
+            opts="-g -n -l -p -w -f -e -s -q -v -h --group --name --label --priority --after --after-any --at --now --on --timeout --retry --retry-delay --backoff --retry-on --retry-interrupted --on-success --on-failure --on-finish --notify --wait --follow --env --shell --cpus --cores --nice --ionice --sched --mem --cpu --io-weight --pids-max --needs --gpus --queue-host --quiet --verbose --color --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -226,6 +241,50 @@ _xq() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --cpus)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --cores)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --nice)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --ionice)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --sched)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --mem)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --cpu)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --io-weight)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --pids-max)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --needs)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --gpus)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --queue-host)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -266,6 +325,72 @@ _xq() {
         xq__subcmd__clean)
             opts="-q -v -h --all --queue-host --quiet --verbose --color --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --queue-host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xq__subcmd__config)
+            opts="-q -v -h --queue-host --quiet --verbose --color --help check path"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --queue-host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xq__subcmd__config__subcmd__check)
+            opts="-q -v -h --queue-host --quiet --verbose --color --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --queue-host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xq__subcmd__config__subcmd__path)
+            opts="-q -v -h --queue-host --quiet --verbose --color --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -547,6 +672,28 @@ _xq() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        xq__subcmd__reload)
+            opts="-q -v -h --queue-host --quiet --verbose --color --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --queue-host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         xq__subcmd__remove)
             opts="-q -v -h --queue-host --quiet --verbose --color --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
@@ -716,6 +863,36 @@ _xq() {
                 return 0
             fi
             case "${prev}" in
+                --queue-host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xq__subcmd__stats)
+            opts="-q -v -h --by --since --json --queue-host --quiet --verbose --color --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --by)
+                    COMPREPLY=($(compgen -W "group command day" -- "${cur}"))
+                    return 0
+                    ;;
+                --since)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --queue-host)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0

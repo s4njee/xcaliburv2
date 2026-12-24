@@ -535,13 +535,24 @@ impl Decoder {
     }
 }
 
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        unsafe {
+            ff::av_frame_free(&mut self.frame);
+            ff::av_frame_free(&mut self.sw);
+            ff::av_packet_free(&mut self.pkt);
+            ff::avcodec_free_context(&mut self.ctx);
+        }
+    }
+}
+
 fn planar_10_to_p010(mut y: Vec<u8>, u: Vec<u8>, v: Vec<u8>) -> Vec<Vec<u8>> {
     let to_p010 = |bytes: &[u8]| (u16::from_le_bytes([bytes[0], bytes[1]]) << 6).to_le_bytes();
-    for value in y.chunks_exact_mut(2) {
-        value.copy_from_slice(&to_p010(value));
+    for value in y.as_chunks_mut::<2>().0 {
+        *value = to_p010(value);
     }
     let mut uv = Vec::with_capacity(u.len() + v.len());
-    for (u, v) in u.chunks_exact(2).zip(v.chunks_exact(2)) {
+    for (u, v) in u.as_chunks::<2>().0.iter().zip(v.as_chunks::<2>().0) {
         uv.extend_from_slice(&to_p010(u));
         uv.extend_from_slice(&to_p010(v));
     }
@@ -577,23 +588,23 @@ mod tests {
             (frame.width, frame.height, frame.layout),
             (878, 64, Layout::P010)
         );
-        for (x, word) in frame.planes[0][..878 * 2].chunks_exact(2).enumerate() {
+        for (x, word) in frame.planes[0][..878 * 2]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .enumerate()
+        {
             assert_eq!(
                 u16::from_le_bytes([word[0], word[1]]),
                 (64 + x.min(876) as u16) << 6
             );
         }
-        assert!(frame.planes[1].chunks_exact(2).all(|word| word == [0, 128]));
-    }
-}
-
-impl Drop for Decoder {
-    fn drop(&mut self) {
-        unsafe {
-            ff::av_frame_free(&mut self.frame);
-            ff::av_frame_free(&mut self.sw);
-            ff::av_packet_free(&mut self.pkt);
-            ff::avcodec_free_context(&mut self.ctx);
-        }
+        assert!(
+            frame.planes[1]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|word| *word == [0, 128])
+        );
     }
 }

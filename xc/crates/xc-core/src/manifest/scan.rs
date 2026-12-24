@@ -142,7 +142,7 @@ fn scan_stream(
 
 fn detect(prefix: &[u8]) -> Result<Option<Format>> {
     if prefix.is_empty() {
-        return Err(Error::new(ErrorKind::NotAnArchive, "empty archive input"));
+        return Err(crate::archive::empty_input());
     }
     let format = Format::detect(prefix);
     Ok(
@@ -412,31 +412,38 @@ pub(super) fn visit_native_members(
         };
         let mut ordinal = 0;
         let mut hashing = MemberHashing::new(crate::resources::manifest_hash_threads());
-        crate::native::visit(file, container, true, |entry, input| {
-            let member = scan_member(entry, input, options, &mut hashing);
-            let Ok(mut member) = member else {
-                ordinal += 1;
-                return visit(entry, member);
-            };
-            if let Some(stored) = zip_index
-                .as_ref()
-                .and_then(|index| index.entry(crate::browse::EntryId(ordinal)))
-            {
-                use std::os::unix::ffi::OsStrExt;
-                let path = entry.path.as_os_str().as_bytes();
-                let path = if member.kind == Kind::Directory {
-                    path.strip_suffix(b"/").unwrap_or(path)
-                } else {
-                    path
+        crate::native::visit(
+            file,
+            container,
+            true,
+            false,
+            |_| true,
+            |entry, mut input| {
+                let member = scan_member(entry, &mut input, options, &mut hashing);
+                let Ok(mut member) = member else {
+                    ordinal += 1;
+                    return visit(entry, member);
                 };
-                if stored.raw_name == path {
-                    member.uid = stored.uid.map(u64::from);
-                    member.gid = stored.gid.map(u64::from);
+                if let Some(stored) = zip_index
+                    .as_ref()
+                    .and_then(|index| index.entry(crate::browse::EntryId(ordinal)))
+                {
+                    use std::os::unix::ffi::OsStrExt;
+                    let path = entry.path.as_os_str().as_bytes();
+                    let path = if member.kind == Kind::Directory {
+                        path.strip_suffix(b"/").unwrap_or(path)
+                    } else {
+                        path
+                    };
+                    if stored.raw_name == path {
+                        member.uid = stored.uid.map(u64::from);
+                        member.gid = stored.gid.map(u64::from);
+                    }
                 }
-            }
-            ordinal += 1;
-            visit(entry, Ok(member))
-        })
+                ordinal += 1;
+                visit(entry, Ok(member))
+            },
+        )
     }
     #[cfg(not(feature = "libarchive"))]
     {

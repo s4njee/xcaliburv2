@@ -76,7 +76,7 @@ was encoding are done again.
 | Audio and subtitle tabs | `audio` and `subtitles` in a profile or recipe |
 | Simultaneous encodes | **Slots**: how many pieces one machine encodes at once |
 
-Some things HandBrake does are missing: **cropping, resizing, denoising, burned-in subtitles, Dolby
+Some things HandBrake does are missing: **resizing, denoising, burned-in subtitles, Dolby
 Vision, and any codec other than AV1**. Files with a variable frame rate are refused. HDR10 and HLG
 are kept as they are; a Dolby Vision file becomes its HDR10 base layer, and `xdis2 plan` says what
 is dropped.
@@ -89,7 +89,7 @@ You need:
 - SSH from the coordinator to each worker with a key. `ssh workstation1 true` must work without
   asking for a password.
 - VapourSynth (`vspipe`) on every machine. Tesseract on the coordinator, if you want picture
-  subtitles turned into text.
+  subtitles turned into text. `xdis2 plan` says which languages have no model yet, and how to get it.
 - Free disk space on every machine for about four full source files. Use an SSD.
 
 ### 1. Build the programs
@@ -108,15 +108,25 @@ install -m755 target/release/xdis2 target/release/xq ~/.local/bin/
 until they finish, then restart its background service so that it uses the new version. Restarting it
 stops running jobs.
 
-Then copy `xdis2` to each worker. Change `workstation1` to the name you use with `ssh`:
+Every machine must run the same build. `xdis2 fleet add`, below, copies it to a new worker. Each time you
+rebuild xdis2, install it here again, restart the coordinator, and copy it to the workers:
 
 ```bash
-ssh workstation1 'install -D -m755 /dev/stdin ~/.local/bin/xdis2' < target/release/xdis2
+xdis2 fleet upgrade
 ```
 
-Every machine must run the same build. Each time you rebuild xdis2, copy it to the workers again.
+Pieces that run carry on under the old program. If the new one gives trouble, `xdis2 fleet upgrade --rollback`
+brings the old one back.
 
 ### 2. List your machines
+
+`xdis2 setup` does this step and steps 4 and 5 with a few questions, once you have the encoding tools of step 3. It
+writes `hosts.toml` and `xdis2.toml`, checks this machine, and adds the workers you name. What is set already stays.
+The rest of this section is for doing it by hand:
+
+```bash
+xdis2 setup
+```
 
 Create `~/.config/xcalibur/hosts.toml`. The machine without an `ssh` line is the coordinator.
 
@@ -140,14 +150,29 @@ min_free_mib = 4500
 scratch = "~/.cache"             # a folder on a fast disk
 agent = "~/.local/bin/xdis2"     # the program you copied in step 1
 xs = "~/.local/bin/xdis2"        # the same program also receives the files
+# optional = true                # a machine that is often off: nobody is told when it goes offline
 ```
 
-Add another `[[host]]` block, with its own `[host.xdis]`, for each extra worker.
+You need to write only the first block yourself. After step 3, one command does the rest for each worker that
+`ssh` reaches without a password:
+
+```bash
+xdis2 fleet add workstation1
+```
+
+It looks at the machine, proposes slots, memory and a scratch folder (set your own with `--slots`, `--min-free` and
+`--scratch`), copies the program and the runtime, and encodes two seconds of video. Only then does it add the block to
+`hosts.toml`. If a step fails, it says what to fix; run the command again afterwards.
 
 **How many slots?** Start with one for every 6 to 8 CPU threads, so 4 for a 24- or 32-thread CPU.
 Allow about 1.6 GB of memory for each slot, or 3.5 GB when deinterlacing. You can change the number
 while encodes run with `xdis2 fleet slots`; that change stays on top of this file until `xdis2 fleet reset`.
-An edit of `slots` or `min_free_mib` here counts when the coordinator next starts.
+
+`xdis2 fleet tune workstation1` measures it: during a real encode it tries one slot fewer, the present number and one
+more, each for three minutes in which nothing is copied, and shows the speed, free memory and temperature. It
+recommends the fewest slots within 5 % of the fastest, and puts the number back unless you add `--apply`. The machine
+needs enough chunks of one title left.
+An edit of this file counts a moment after you save it.
 
 ### 3. Install the encoding tools
 
@@ -158,14 +183,10 @@ one folder, called the **runtime**.
 > tools that must already be in `~/.local/share/xdis-war` on the coordinator, and nothing downloads
 > them for you. If you do not have that folder, stop here.
 
-Build the runtime, then send it to each worker:
+Build the runtime. `fleet add` sends it to each new worker, and `fleet upgrade` sends a changed one:
 
 ```bash
 xdis2 runtime build
-```
-
-```bash
-xdis2 runtime push workstation1
 ```
 
 ### 4. Choose your settings
@@ -175,6 +196,7 @@ Create `~/.config/xcalibur/xdis2.toml`:
 ```toml
 [fleet]
 coordinator_scratch = "/fast-disk/xdis2"   # working space on the coordinator
+# backup = "/other-disk/xdis2"             # daily copies of the ledger, instead of beside it
 
 [queue.tv]
 open = 3            # episodes in progress: one being joined, one encoding, one filling free slots
@@ -194,7 +216,12 @@ All audio and subtitle tracks are kept unless you choose some. `tracks = [0]` ke
 | `audio.mode` | `opus`, `copy` (keep the original), `none` |
 | `subtitles.mode` | `copy`, `tesseract` (turn Blu-ray picture subtitles into text), `none` |
 | `subtitles.prefer_text` | `true` keeps only the text subtitles when the source has any. Needs `mode = "tesseract"`. |
+| `subtitles.style` | `plain` (SRT, the default) or `roboto`: white Roboto with a black outline, as ASS with the font in the file. Tracks in languages that Roboto has no letters for, such as Japanese or Arabic, stay SRT. |
 | `video.deinterlace` | `auto`, `qtgmc`, `none` |
+| `video.crop` | `none` (the default) or `auto`: black bars go when they are the same all through the file. `plan` says why bars stay. |
+| `video.height` | `1080` makes a larger picture that high, and leaves a smaller one alone. It counts for the whole picture: a wide film without its bars becomes 1920x800. |
+| `video.denoise` | `none` (the default) or `light`, for old film. Grain goes with the noise. |
+| `video.script` | A VapourSynth script of your own, such as `"~/xdis2/clean.vpy"`. It gets the source as `clip` and changes that variable: `clip = vs.core.std.Median(clip)`. It must keep the size, the rate and the number of frames. `plan` checks this, and the text goes with the job. Its plugins must be in the runtime of every machine. |
 | `video.pixel_format` | `"yuv420p10le"` for 10-bit output, `"yuv420p"` for 8-bit. If you leave it out, the output matches the source, or is 10-bit after deinterlacing. |
 | `video.svt_av1_params` | Extra encoder options, like HandBrake's Advanced Options box: `"tune=0:film-grain=10"` |
 | `track_names` | `"clean"` gives audio tracks names such as "English 5.1". `"source"` keeps the original names. This one goes on its own line, beside `video` and `audio`. |
@@ -258,10 +285,10 @@ xdis2 monitor
 
 This shows the queues, the encodes that are running now beside the log, and every CPU core, the
 graphics card and the power of each machine. Press `?` for the keys and `q` to leave. Leaving does
-not stop the encodes. For the waiting, finished and failed encodes, use `xdis2 queue`.
+not stop the encodes. `xdis2 monitor --on main` shows and controls the same from another computer. For the waiting, finished and failed encodes, use `xdis2 queue`.
 
 Finished episodes appear in the output folder one at a time. xdis2 never changes your source files
-and never replaces a file that is already in the output folder.
+and replaces a file that is already in the output folder only when you say `--replace` and it made that file itself.
 
 **Try one episode first.** Give `plan` and `add` a single file instead of a folder, then compare the
 result with the source before you start a whole season.
@@ -301,14 +328,148 @@ output_name = "{title}.S{season:02}E{episode:02}.{height}p.AV1.mkv"
 
 This works when the source names contain the season and episode, such as `My.Show.S01E01.mkv`.
 
+Files of a disc often have names such as `title_t03.mkv`. `names` proposes an episode for each one, from the season's
+list on [TVmaze](https://www.tvmaze.com), the order of the files and their lengths. It sends TVmaze the name of the show
+and nothing else:
+
+```bash
+xdis2 names --show "My Show" --season 2 -p tv -o /media/encodes/tv /media/rips/disc1 /media/rips/disc2
+```
+
+Check the list, because episodes of the same length can only be told apart by their order. After your `y` it writes a
+recipe with the names, which you can correct before you add it. When the discs start later in the season, say so with
+`--from 5`.
+
+## Settings by the clock
+
+A machine can have other settings at some hours. Put this under its `[host.xdis]` table in `hosts.toml`:
+
+```toml
+[[host.xdis.schedule]]
+days = "mon-fri"      # or "sat,sun", or "daily", which is the default
+from = "09:00"
+to = "18:00"
+slots = 2
+yield = true
+```
+
+- It can set `slots`, `min_free_mib`, `cores`, `cpu`, `yield` and `bandwidth`. Outside its hours the other values count.
+- The times are those of the machine's own time zone. If a machine does not say which one it has, the coordinator's
+  counts; `time_zone = "Europe/Berlin"` in `[host.xdis]` names it.
+- When `to` is earlier than `from`, it holds over midnight, and `days` are those on which it starts.
+- Where two entries overlap, the later one counts. A change by hand (`xdis2 fleet set`) counts more than both, until
+  `xdis2 fleet reset`.
+- Fewer slots let running chunks finish. `slots = 0` starts no new ones.
+
+`xdis2 fleet` shows what is next, such as `from 18:00: slots 6`.
+
+## Step back while you use a machine
+
+A Linux machine can make room when you work or play on it:
+
+```toml
+[host.xdis.busy]
+cores = 4                 # and/or slots, cpu, yield, min_free_mib, bandwidth, or pause = true
+others = 25               # when other programs use this much of the processor, in percent (25 without this line)
+programs = ["blender"]    # or when one of these runs; Steam games and gamescope always count
+quiet = "10m"             # back to normal after this time without them
+```
+
+- `cores` and `pause` work at once. Fewer `slots` let running chunks finish first.
+- Paused chunks keep their memory, about 3.5 GiB for each at most. If a game needs it, use fewer slots instead.
+- Encodes are not counted as other programs, and short peaks don't matter.
+- `xdis2 fleet` and the monitor say why a machine has stepped back. `xdis2 fleet resume workstation1` makes it go on
+  anyway, until it has been quiet for a while.
+- In WSL only Linux programs are seen, not those of Windows.
+
+## Keep a machine cool
+
+In the machine's entry in `hosts.toml`:
+
+```toml
+[host.xdis]
+max_temp = 85      # °C
+max_watts = 300    # what the machine may draw
+```
+
+xdis2 gives the machine less of its processor while it is over, and more again slowly. For all machines together, put
+`max_watts = 900` under `[fleet]` in `xdis2.toml`: the power goes where it makes the most frames. `xdis2 fleet` says
+when a machine has no sensor for a limit. This works best with the control group that `cpu=50%` uses (see below).
+
+## More or fewer encoder threads on a machine
+
+`lp = 5` in a machine's `[host.xdis]` entry replaces the profile's `video.lp` there, from 1 to 6, for chunks that start
+from then on. The made file is the same with every number. `xdis2 fleet tune` can tell what it did for the speed.
+
+## Copy sources between workers
+
+Machines that get whole sources (`staging = "whole"`, or a film that cannot be cut into pieces) can take them from each
+other, so that this machine sends each one once. Name the ssh address of a worker as the others see it:
+
+```toml
+[host.xdis]
+peer = "me@192.168.1.5"
+```
+
+The other workers must be able to log in there without a question: try `ssh me@192.168.1.5 true` on each of them once.
+When that does not work, the source comes from this machine as before.
+
+## Queue new files by themselves
+
+Name the folder in `xdis2.toml`, and where its files go:
+
+```toml
+[[watch]]
+folder = "/mnt/raid6/incoming"
+output = "/mnt/raid6/encoded"
+queue = "tv"
+profile = "tv"          # optional, as name = "My Show" is
+```
+
+`recipe = "~/recipes/show.toml"` instead of `folder` and `output` watches the recipe's own input.
+
+```bash
+xdis2 watch
+```
+
+It looks once a minute, and queues a file that has not changed for two minutes. A file that cannot be encoded is
+reported once, and again when the file or the settings change. The output must be outside the watched folder.
+`xdis2 watch --once` looks one time, and `xdis2 service install` keeps it running when a folder is named.
+
+## Move the coordinator to another machine
+
+When another machine should lead the fleet, for example because this one is switched off at night:
+
+```sh
+xdis2 coordinator move workstation1 --check
+xdis2 coordinator move workstation1
+```
+
+The first command only says whether it can. The other machine needs its own `hosts.toml`, where it has no `ssh` and this
+machine has one, its own `xdis2.toml`, and the library and the output folders under the same paths. The second hands over
+the ledger, the checked chunks and the queue. Chunks that run carry on. After it, use `xdis2` on the other machine.
+
+With systemd, turn the socket off here with `systemctl --user disable --now xdis2.socket`, and run
+`xdis2 service install` there.
+
+If the connection breaks in the middle, run the same command again. `xdis2 coordinator keep` takes the ledger back if
+the other machine does not have it yet.
+
 ## While it runs
 
 | You want to | Command |
 |---|---|
+| Have a workstation's whole processor at once | `xdis2 fleet pause workstation1 --for 2h` |
+| Half the heat, on any cores | `xdis2 fleet set workstation1 cpu=50%`. `xdis2 fleet` says how: by a control group, for which `loginctl enable-linger` must be on there, or by fewer cores |
+| Keep two cores for yourself, and let your programs go first | `xdis2 fleet set workstation1 cores=-2 yield=on` |
+| Keep more memory free | `xdis2 fleet set workstation1 min-free=6G` |
+| Have fewer slots in working hours | a [schedule](#settings-by-the-clock) in `hosts.toml` |
 | Use a workstation for something else | `xdis2 fleet drain workstation1` |
 | Give it back | `xdis2 fleet resume workstation1` |
 | Use fewer or more slots | `xdis2 fleet slots workstation1=2` |
+| Find out whether another slot helps | `xdis2 fleet tune workstation1` |
 | Go back to the slots in `hosts.toml` | `xdis2 fleet reset workstation1` |
+| Take a workstation out of the fleet for good | `xdis2 fleet remove workstation1`, or `x` in the monitor |
 | Pause or continue a queue | `xdis2 queue pause tv`, `xdis2 queue resume tv` |
 | Find job numbers | `xdis2 job list` |
 | Stop one episode | `xdis2 job stop 3` |
@@ -317,6 +478,11 @@ This works when the source names contain the season and episode, such as `My.Sho
 | Encode an episode sooner | `xdis2 job move 7 --before 4` |
 
 `drain` lets the machine finish the pieces it has started. It gets no new ones until you resume it.
+`remove` does the same, then deletes what xdis2 made on the machine and takes it out of `hosts.toml`;
+add `--now` to stop its pieces, or `--keep-files` to delete nothing.
+
+Edit `hosts.toml` or `xdis2.toml` at any time: the coordinator reads them again a moment later. If
+there is a mistake in them, nothing changes and `xdis2 fleet` says what is wrong.
 
 ## If something is wrong
 
@@ -329,7 +495,10 @@ This works when the source names contain the season and episode, such as `My.Sho
 - **The CPU is not fully used.** Add a slot and watch free memory: `xdis2 fleet slots main=5`.
 - **The working disk is filling up.** Source copies stay on each machine until free space drops below
   4 GB, and then unused ones are deleted. To delete them sooner, set a higher limit in that machine's
-  `[host.xdis]`, for example `min_scratch_free_mib = 100000` for about 100 GB.
+  `[host.xdis]`, for example `min_scratch_free_mib = 100000` for about 100 GB. Machines without
+  `library` get only the part of each source they encode, a chunk at a time, and delete it when
+  the chunk is done; QTGMC jobs still send whole sources. `staging = "whole"` there sends whole
+  sources instead, or `xdis2 fleet set workstation1 staging=whole` while it runs.
 - **`plan` refuses a file.** The reason is on the next line. `add` queues nothing until every file in
   the list is accepted, so leave that file out or fix it.
 - **`already exists without a matching publication receipt`.** The output folder has a file with that

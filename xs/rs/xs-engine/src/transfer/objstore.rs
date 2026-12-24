@@ -186,6 +186,11 @@ fn encode_index(entries: &BTreeMap<String, Meta>) -> Vec<u8> {
     out
 }
 
+#[cfg(fuzzing)]
+pub(super) fn fuzz_decode_index(bytes: &[u8]) {
+    let _ = decode_index(bytes);
+}
+
 fn decode_index(bytes: &[u8]) -> Option<BTreeMap<String, Meta>> {
     let rest = bytes.strip_prefix(INDEX_MAGIC)?;
     let mut d = Decoder::new(rest);
@@ -1043,7 +1048,7 @@ impl UpReader<'_, '_> {
                     }
                 }
                 T_REG => {
-                    if opts.skips_file_size(entry.size)
+                    if opts.skips_file(entry.size, entry.attrs.mtime)
                         || (existing.is_some() && opts.ignore_existing) || (existing.is_none() && opts.existing) {
                         continue;
                     }

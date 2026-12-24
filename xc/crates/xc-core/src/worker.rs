@@ -32,6 +32,11 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod password;
+
+pub use password::SealedPassword;
+use password::{Handshake, Key};
+
 use crate::error::Context;
 use crate::job::{Control, Engine, JobControl, JobHandle, JobId, JobResult, NO_STDOUT, Request};
 use crate::progress::{self, Event, Observer};
@@ -79,6 +84,13 @@ pub enum ToWorker {
         /// The answer.
         answer: Answer,
     },
+    /// Answer a password question over the negotiated secret channel.
+    PasswordAnswer {
+        /// The question the encrypted answer belongs to.
+        question: QuestionId,
+        /// The answer encrypted with this worker's session key.
+        sealed: SealedPassword,
+    },
     /// Cancel the job.
     Cancel,
 }
@@ -118,6 +130,14 @@ pub enum FromWorker {
         /// The result.
         result: JobResult,
     },
+}
+
+#[derive(Serialize, Deserialize)]
+struct Greeting<M> {
+    #[serde(flatten)]
+    message: M,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    password_public_key: Option<[u8; 32]>,
 }
 
 /// Read one line of at most [`MAX_FRAME`] bytes. None at the end of input.
@@ -164,8 +184,9 @@ pub fn serve(
     output: impl Write + Send + 'static,
 ) -> Result<()> {
     let output: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(output)));
+    let replies = Arc::clone(&output);
     let send = move |message: &FromWorker| -> Result<()> {
-        let mut output = output.lock().unwrap_or_else(|p| p.into_inner());
+        let mut output = replies.lock().unwrap_or_else(|p| p.into_inner());
         write_frame(&mut *output, message)
     };
     let refuse = |error: Error| -> Error {
@@ -179,7 +200,13 @@ pub fn serve(
             .ok_or_else(|| Error::invalid_request(format!("the client closed before {what}")))?;
         parse(&line)
     };
-    match expect(&mut input, "hello").map_err(refuse)? {
+    let greeting = (|| {
+        let line = read_frame(&mut input)?
+            .ok_or_else(|| Error::invalid_request("the client closed before hello"))?;
+        parse::<Greeting<ToWorker>>(&line)
+    })()
+    .map_err(refuse)?;
+    match greeting.message {
         ToWorker::Hello { protocol: PROTOCOL } => {}
         ToWorker::Hello { protocol } => {
             return Err(refuse(Error::invalid_request(format!(
@@ -192,10 +219,27 @@ pub fn serve(
             )));
         }
     }
-    send(&FromWorker::Hello {
-        protocol: PROTOCOL,
-        version: env!("CARGO_PKG_VERSION").into(),
-    })?;
+    let (password_public_key, password_key) = if let Some(peer) = greeting.password_public_key {
+        crate::locked::no_core_dumps();
+        let local = Handshake::new().map_err(refuse)?;
+        let public = local.public;
+        (Some(public), Some(local.agree(peer).map_err(refuse)?))
+    } else {
+        (None, None)
+    };
+    {
+        let mut output = output.lock().unwrap_or_else(|p| p.into_inner());
+        write_frame(
+            &mut *output,
+            &Greeting {
+                message: FromWorker::Hello {
+                    protocol: PROTOCOL,
+                    version: env!("CARGO_PKG_VERSION").into(),
+                },
+                password_public_key,
+            },
+        )?;
+    }
     let ToWorker::Start {
         request,
         question_timeout_ms,
@@ -208,7 +252,7 @@ pub fn serve(
     let options = questions::Options {
         timeout: question_timeout_ms.map(Duration::from_millis),
     };
-    let handle = match Engine::new().start_with(request, options) {
+    let handle = match Engine::new().start_checked(request, options, None, password_key.is_some()) {
         Ok(handle) => handle,
         Err(error) => {
             return send(&FromWorker::Result {
@@ -233,19 +277,31 @@ pub fn serve(
                         return;
                     }
                 };
-                match message {
-                    Ok(ToWorker::Answer { question, answer }) => {
-                        if let Err(error) = control.answer(question, answer) {
-                            let _ = replies(&FromWorker::AnswerRefused {
-                                question,
-                                error: ErrorReport::from(&error),
-                            });
-                        }
+                let (question, answer) = match message {
+                    Ok(ToWorker::Answer { question, answer }) => (question, Ok(answer)),
+                    Ok(ToWorker::PasswordAnswer { question, sealed }) => (
+                        question,
+                        password_key
+                            .as_ref()
+                            .ok_or_else(|| {
+                                Error::invalid_request("no worker password key was negotiated")
+                            })
+                            .and_then(|key| key.open(question, sealed))
+                            .map(|password| Answer::Password { password }),
+                    ),
+                    Ok(ToWorker::Cancel) => {
+                        control.cancel();
+                        continue;
                     }
-                    Ok(ToWorker::Cancel) => control.cancel(),
                     // Ignore what does not belong here; a client that
                     // sends nonsense can still cancel.
-                    Ok(_) | Err(_) => {}
+                    Ok(_) | Err(_) => continue,
+                };
+                if let Err(error) = answer.and_then(|answer| control.answer(question, answer)) {
+                    let _ = replies(&FromWorker::AnswerRefused {
+                        question,
+                        error: ErrorReport::from(&error),
+                    });
                 }
             }
         })
@@ -329,6 +385,15 @@ impl Worker {
     /// Start `request` in a new worker process. Like [`Engine::start`], an
     /// invalid request fails here and starts nothing.
     pub fn start_with(&self, request: Request, options: questions::Options) -> Result<JobHandle> {
+        self.start_request(request, options, true)
+    }
+
+    fn start_request(
+        &self,
+        request: Request,
+        options: questions::Options,
+        ask_password: bool,
+    ) -> Result<JobHandle> {
         request.validate()?;
         if request.writes_stdout() {
             return Err(Error::invalid_request(NO_STDOUT));
@@ -380,6 +445,7 @@ impl Worker {
         let remote = Arc::new(Remote {
             stdin: Mutex::new(Some(stdin)),
             waiting: Mutex::new(None),
+            password_key: Mutex::new(None),
             closed: AtomicBool::new(false),
             cancelled: Mutex::new(None),
         });
@@ -391,6 +457,7 @@ impl Worker {
             stdout: Some(stdout),
             observer: Arc::new(sender),
             idle_timeout: self.idle_timeout,
+            ask_password,
         };
         let start = ToWorker::Start {
             request,
@@ -415,7 +482,7 @@ impl Worker {
         let started = if request.asks_questions() {
             Err(Error::invalid_request(crate::job::NO_ANSWERS))
         } else {
-            self.start(request)
+            self.start_request(request, questions::Options::default(), false)
         };
         match started {
             Ok(job) => job.wait(),
@@ -429,6 +496,7 @@ struct Remote {
     stdin: Mutex<Option<ChildStdin>>,
     /// The question the worker is waiting on, as the client saw it.
     waiting: Mutex<Option<(QuestionId, QuestionKind)>>,
+    password_key: Mutex<Option<Key>>,
     /// Nobody can answer questions any more.
     closed: AtomicBool,
     /// When the caller cancelled.
@@ -436,7 +504,7 @@ struct Remote {
 }
 
 impl Remote {
-    fn send(&self, message: &ToWorker) -> Result<()> {
+    fn send(&self, message: &impl Serialize) -> Result<()> {
         let mut stdin = self.stdin.lock().unwrap_or_else(|p| p.into_inner());
         let Some(stdin) = stdin.as_mut() else {
             return Err(Error::new(ErrorKind::Other, "the worker has ended"));
@@ -479,12 +547,29 @@ impl Control for RemoteControl {
                 )));
             }
         }
+        let message = match answer {
+            Answer::Password { password } => {
+                let key = self
+                    .0
+                    .password_key
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let key = key.as_ref().ok_or_else(|| {
+                    Error::invalid_request("no worker password key was negotiated")
+                })?;
+                ToWorker::PasswordAnswer {
+                    question: id,
+                    sealed: key.seal(id, password)?,
+                }
+            }
+            answer => ToWorker::Answer {
+                question: id,
+                answer,
+            },
+        };
+        self.0.send(&message)?;
         *waiting = None;
-        drop(waiting);
-        self.0.send(&ToWorker::Answer {
-            question: id,
-            answer,
-        })
+        Ok(())
     }
 
     fn close(&self) {
@@ -502,6 +587,7 @@ struct Session {
     stdout: Option<std::process::ChildStdout>,
     observer: Arc<dyn Observer>,
     idle_timeout: Option<Duration>,
+    ask_password: bool,
 }
 
 impl Session {
@@ -545,6 +631,11 @@ impl Session {
                 .ok()
         };
         let result = self.converse(stdout, start, &last_heard);
+        self.remote
+            .password_key
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
         done.store(true, Ordering::SeqCst);
         // Stop the worker if it is still there, and collect it.
         *self.remote.stdin.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -598,12 +689,13 @@ impl Session {
         last_heard: &Mutex<Instant>,
     ) -> Result<Option<JobResult>> {
         let mut input = BufReader::new(stdout);
+        let mut handshake = self.ask_password.then(Handshake::new).transpose()?;
+        let hello = Greeting {
+            message: ToWorker::Hello { protocol: PROTOCOL },
+            password_public_key: handshake.as_ref().map(|key| key.public),
+        };
         // A worker that dies at once only shows as a broken pipe here.
-        if self
-            .remote
-            .send(&ToWorker::Hello { protocol: PROTOCOL })
-            .is_err()
-        {
+        if self.remote.send(&hello).is_err() {
             return Ok(None);
         }
         let mut greeted = false;
@@ -612,7 +704,8 @@ impl Session {
                 return Ok(None);
             };
             *last_heard.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
-            match parse::<FromWorker>(&line)? {
+            let greeting = parse::<Greeting<FromWorker>>(&line)?;
+            match greeting.message {
                 FromWorker::Hello { protocol, version } if !greeted => {
                     if protocol != PROTOCOL {
                         return Err(Error::new(
@@ -624,6 +717,23 @@ impl Session {
                                  this client speaks {PROTOCOL}"
                             ),
                         ));
+                    }
+                    if let Some(peer) = greeting.password_public_key {
+                        let key = handshake
+                            .take()
+                            .ok_or_else(|| {
+                                Error::invalid_request(
+                                    "the worker sent an unsolicited password key",
+                                )
+                            })?
+                            .agree(peer)?;
+                        *self
+                            .remote
+                            .password_key
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner()) = Some(key);
+                    } else {
+                        handshake.take();
                     }
                     greeted = true;
                     if self.remote.send(&start).is_err() {

@@ -74,6 +74,9 @@ pub struct ViewArgs {
     /// Override presentation sync for this session.
     #[arg(long, value_name = "on|off|vrr")]
     pub vsync: Option<xv_viewer::render::Vsync>,
+    /// How the picture fits the window: fit, fill (cuts the edges) or actual (pixel for pixel).
+    #[arg(long, value_name = "fit|fill|actual")]
+    pub scaling: Option<xv_viewer::render::Scaling>,
     /// Request a fixed stream frame rate.
     #[arg(long, value_name = "FPS", value_parser = clap::value_parser!(u32).range(1..=240))]
     pub fps: Option<u32>,
@@ -98,6 +101,9 @@ pub struct ViewArgs {
     /// Send no keyboard or mouse input.
     #[arg(long)]
     pub view_only: bool,
+    /// Use an invitation from `xv server invite`: asks for its PIN.
+    #[arg(long)]
+    pub invited: bool,
     /// Start fullscreen (Ctrl+Alt+Shift+F toggles).
     #[arg(long)]
     pub fullscreen: bool,
@@ -107,6 +113,12 @@ pub struct ViewArgs {
     /// Do not request audio.
     #[arg(long)]
     pub no_audio: bool,
+    /// Let the server hear this computer's default microphone, if it allows it.
+    #[arg(long, conflicts_with = "view_only")]
+    pub mic: bool,
+    /// Send a tone instead of the microphone (for tests).
+    #[arg(long, hide = true, requires = "mic")]
+    pub mic_tone: bool,
     /// Never sync the local clipboard with this host.
     #[arg(long)]
     pub no_clipboard: bool,
@@ -117,6 +129,9 @@ pub struct ViewArgs {
     /// enp4s0), instead of the fastest route to a saved host.
     #[arg(long, value_name = "ADDR|IFACE")]
     pub via: Option<String>,
+    /// Keep the last 30 seconds in memory; Ctrl+Alt+Shift+I saves them as an MP4 file.
+    #[arg(long, conflicts_with_all = ["headless", "kms"])]
+    pub instant_replay: bool,
     /// Write stream statistics as JSON to FILE, every 5 seconds and on exit.
     #[arg(long, value_name = "FILE")]
     pub stats_json: Option<std::path::PathBuf>,
@@ -138,6 +153,41 @@ pub struct ViewArgs {
     /// Give up on pairing after this many seconds (default 60; for tests).
     #[arg(long, hide = true, value_name = "SECONDS")]
     pub pair_timeout: Option<u64>,
+}
+
+/// What `xv shot` and `xv record` take from a host.
+#[derive(Debug, Default, clap::Args)]
+pub struct SourceArgs {
+    /// Display to capture: a number from the server's list, or "all".
+    #[arg(long, value_name = "N|all")]
+    pub display: Option<String>,
+    /// Maximum width and height, in pixels.
+    #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = parse_size)]
+    pub size: Option<(u32, u32)>,
+    /// Request auto, av1, hevc or h264 (the default).
+    #[arg(long, value_name = "CODEC", default_value = "h264")]
+    pub codec: String,
+    /// Connect only through this address or local interface.
+    #[arg(long, value_name = "ADDR|IFACE")]
+    pub via: Option<String>,
+    /// Give up on pairing after this many seconds (default 60; for tests).
+    #[arg(long, hide = true, value_name = "SECONDS")]
+    pub pair_timeout: Option<u64>,
+}
+
+fn parse_duration(text: &str) -> Result<std::time::Duration, &'static str> {
+    const WHY: &str = "expected a time such as 30s, 5m or 1h";
+    let (number, unit) = match text.char_indices().last() {
+        Some((at, 's')) => (&text[..at], 1.0),
+        Some((at, 'm')) => (&text[..at], 60.0),
+        Some((at, 'h')) => (&text[..at], 3600.0),
+        _ => (text, 1.0),
+    };
+    let seconds = number.parse::<f64>().map_err(|_| WHY)? * unit;
+    if !(1.0..=86_400.0).contains(&seconds) {
+        return Err("expected between 1s and 24h");
+    }
+    Ok(std::time::Duration::from_secs_f64(seconds))
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -193,6 +243,71 @@ pub enum Command {
         /// Defaults to your Downloads directory.
         directory: Option<PathBuf>,
     },
+    /// Save a picture of a host's screen as a PNG file.
+    #[command(
+        after_help = "Examples:\n  xv shot desk screen.png\n  xv shot desk left.png --display 1"
+    )]
+    Shot {
+        host: String,
+        /// The file to write. A file that is there already is never replaced.
+        #[arg(value_name = "FILE.png")]
+        file: PathBuf,
+        #[command(flatten)]
+        source: SourceArgs,
+    },
+    /// Record a host's screen and sound into an MP4 or MKV file, as they arrive.
+    #[command(
+        after_help = "Examples:\n  xv record desk demo.mp4 --for 30s\n  xv record desk demo.mkv --no-audio    until Ctrl+C"
+    )]
+    Record {
+        host: String,
+        /// The file to write. A file that is there already is never replaced.
+        #[arg(value_name = "FILE.mp4")]
+        file: PathBuf,
+        /// Stop after this long, for example 30s, 5m or 1h. The default is until Ctrl+C.
+        #[arg(long = "for", value_name = "TIME", value_parser = parse_duration)]
+        length: Option<std::time::Duration>,
+        /// Leave the sound out.
+        #[arg(long)]
+        no_audio: bool,
+        #[command(flatten)]
+        source: SourceArgs,
+    },
+    /// Copy files or folders into a host's shared folder, which is its Downloads unless set.
+    #[command(
+        after_help = "Examples:\n  xv cp notes.txt desk:              into the shared folder\n  xv cp notes.txt desk:old.txt       under another name\n  xv cp a.txt b.txt desk:work/       into a folder there\n\nA file that is there already is never replaced. The device needs the files\npermission: on the server, `xv server allow DEVICE files`."
+    )]
+    Cp {
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<std::ffi::OsString>,
+        /// Where to: a host, a colon and a path in its shared folder.
+        #[arg(required = true, value_name = "HOST:PATH")]
+        to: String,
+    },
+    /// List a host's shared folder.
+    #[command(after_help = "Examples:\n  xv ls desk:\n  xv ls desk:~/Downloads/work --json")]
+    Ls {
+        #[arg(value_name = "HOST:PATH")]
+        from: String,
+        /// One JSON object per entry.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Copy a file or folder from a host's shared folder to this computer.
+    #[command(after_help = "Examples:\n  xv get desk:report.pdf\n  xv get desk:work ~/Desktop")]
+    Get {
+        #[arg(value_name = "HOST:PATH")]
+        from: String,
+        /// The folder to save it in.
+        #[arg(default_value = ".")]
+        directory: PathBuf,
+    },
+    /// Open a web address in a host's browser. Needs `xv server allow DEVICE open` there.
+    Open {
+        host: String,
+        #[arg(value_name = "URL")]
+        url: String,
+    },
     /// List the launchable apps announced by a server.
     Apps {
         host: String,
@@ -245,6 +360,31 @@ pub enum Command {
         wait: f64,
         /// One JSON object per line.
         #[arg(long)]
+        json: bool,
+    },
+    /// How the last session went: frame times, worst stalls, codec, bitrate and path.
+    #[command(
+        after_help = "Examples:\n  xv last              the most recent session\n  xv last desk         the most recent one with \"desk\"\n  xv last --list       every session on record (the last 20 per host)"
+    )]
+    Last {
+        /// Only sessions with this saved host, name or address.
+        host: Option<String>,
+        /// One line per session instead of one full report.
+        #[arg(long)]
+        list: bool,
+        /// JSON: the session, or with --list one object per line.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write down what went wrong, with the current or latest session's report attached.
+    #[command(
+        after_help = "Examples:\n  xv note \"typing lagged for a few seconds\"\n  xv note              show the notes\n  xv note --json       the notes with their session reports"
+    )]
+    Note {
+        /// The note. Leave it out to show the notes.
+        text: Vec<String>,
+        /// Show the notes as one JSON object per line.
+        #[arg(long, conflicts_with = "text")]
         json: bool,
     },
     /// Saved hosts: list, rename, change address, forget.
@@ -339,6 +479,21 @@ pub enum ServerAction {
     },
     /// Refuse the waiting pairing request.
     Refuse,
+    /// Make a one-time PIN that lets one guest watch for a while without pairing.
+    #[command(
+        after_help = "Examples:\n  xv server invite --for 30m\n  xv server invite --cancel\n\nThe guest runs `xv HOST --invited` and types the PIN. A guest can only watch."
+    )]
+    Invite {
+        /// How long the guest may stay, from now, for example 30m or 1h.
+        #[arg(long = "for", value_name = "TIME", value_parser = parse_duration, default_value = "1h")]
+        length: std::time::Duration,
+        /// Guests can only watch, so this is always so.
+        #[arg(long)]
+        view_only: bool,
+        /// Withdraw the invitation, and end its guest's session.
+        #[arg(long, conflicts_with_all = ["length", "view_only"])]
+        cancel: bool,
+    },
     /// The running server: ports, viewer, waiting requests.
     Status {
         #[arg(long)]
@@ -349,7 +504,7 @@ pub enum ServerAction {
         #[arg(long)]
         json: bool,
     },
-    /// Let a device do more: view, control, gamepad, audio, clipboard, files, chat, apps, wake, curtain or all.
+    /// Let a device do more: view, control, gamepad, audio, clipboard, files, open, chat, apps, wake, curtain, microphone or all.
     Allow {
         /// Device id (from `devices`), fingerprint prefix or name.
         device: String,
@@ -364,6 +519,14 @@ pub enum ServerAction {
     },
     /// Forget a device and end its session; it must pair again.
     Revoke { device: String },
+    /// Who connected in the last 90 days, from where, for how long and what they did.
+    Log {
+        /// Only this device: its name or fingerprint.
+        device: Option<String>,
+        /// One JSON object per session.
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage file offers for the current viewer session.
     Files {
         #[command(subcommand)]

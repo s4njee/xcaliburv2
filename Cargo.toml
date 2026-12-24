@@ -35,6 +35,7 @@ members = [
     "xs/benchmarks/crypto-primitives",
     "xs/proto/xsv5-noop",
     "xs/rs",
+    "xs/rs/xs-access",
     "xs/rs/xs-blast",
     "xs/rs/xs-browse",
     "xs/rs/xs-download",
@@ -181,6 +182,7 @@ default-members = [
     "apps/xxtract/crates/xxtract",
 ]
 exclude = [
+    "xc/vendor/sevenz-rust2",
     "xs/rs/vendor", "xxplorer/vendor", "crates/common/x-link/vendor",
     "xs/third_party",
     "xxbackup/third_party",
@@ -194,6 +196,7 @@ exclude = [
 [workspace.dependencies]
 aes = { version = "0.8" }
 age = { version = "=0.13.0", default-features = false }
+age-core = { version = "=0.13.0" }
 anyhow = { version = "1.0.105" }
 ashpd = { version = "0.13", default-features = false }
 async-channel = { version = "2" }
@@ -307,13 +310,13 @@ sha3 = { version = "0.12" }
 shake = { version = "0.1" }
 shlex = { version = "2" }
 signal-hook = { version = "0.4.5", default-features = false }
-slh-dsa = { version = "0.2" }
+slh-dsa = { version = "=0.2.0" }
 socket2 = { version = "=0.6.5" }
 ssh2-config = { version = "0.9" }
-streetlight-client-core = { git = "https://github.com/s4njee/streetlight.git", rev = "92b4f3558f3efef875a379efe3b171695874780a" }
-streetlight-host = { git = "https://github.com/s4njee/streetlight.git", rev = "92b4f3558f3efef875a379efe3b171695874780a" }
-streetlight-host-core = { git = "https://github.com/s4njee/streetlight.git", rev = "92b4f3558f3efef875a379efe3b171695874780a", features = ["desktop"] }
-streetlight-proto = { git = "https://github.com/s4njee/streetlight.git", rev = "92b4f3558f3efef875a379efe3b171695874780a", features = ["net"] }
+streetlight-client-core = { git = "https://github.com/s4njee/streetlight.git", rev = "957b4a4453eee5b4a6316e4d45473dc3bb546940" }
+streetlight-host = { git = "https://github.com/s4njee/streetlight.git", rev = "957b4a4453eee5b4a6316e4d45473dc3bb546940" }
+streetlight-host-core = { git = "https://github.com/s4njee/streetlight.git", rev = "957b4a4453eee5b4a6316e4d45473dc3bb546940", features = ["desktop"] }
+streetlight-proto = { git = "https://github.com/s4njee/streetlight.git", rev = "957b4a4453eee5b4a6316e4d45473dc3bb546940", features = ["net"] }
 strsim = { version = "0.11" }
 syntect = { version = "5", default-features = false }
 sysinfo = { version = "0.37.2", default-features = false }
@@ -369,6 +372,7 @@ xx-archive = { path = "xxplorer/crates/xx-archive" }
 xx-convert = { path = "xxplorer/crates/xx-convert" }
 xx-core = { path = "xxplorer/crates/xx-core" }
 xx-desktop = { path = "xxplorer/crates/xx-desktop" }
+xx-image = { path = "xxplorer/crates/xx-image" }
 xx-du = { path = "xxplorer/crates/xx-du" }
 xx-gallery = { path = "xxplorer/crates/xx-gallery" }
 xx-meta = { path = "xxplorer/crates/xx-meta" }
@@ -386,6 +390,7 @@ zbus = { version = "5.19.0", default-features = false }
 zeroize = { version = "1.9" }
 zip = { version = "9.9.0", default-features = false }
 zstd = { version = "0.13", default-features = false }
+zxcvbn = { version = "3.1.2", default-features = false }
 
 # xs-helper's experiment with Apple's batched UDP path (xs/rs/vendor/netwatch-0.20.2/src/udp.rs).
 [patch.crates-io]

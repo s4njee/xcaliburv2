@@ -10,7 +10,7 @@ Ships with **`xct`**, a Rust port of the GNU tar command line.
 
 [![CI](https://github.com/s4njee/xcompress/actions/workflows/ci.yml/badge.svg)](https://github.com/s4njee/xcompress/actions/workflows/ci.yml)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20edition-b7410e?logo=rust&logoColor=white)](Cargo.toml)
-[![MSRV 1.85](https://img.shields.io/badge/MSRV-1.85-b7410e?logo=rust&logoColor=white)](Cargo.toml)
+[![MSRV 1.100](https://img.shields.io/badge/MSRV-1.100-b7410e?logo=rust&logoColor=white)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-555?logo=linux&logoColor=white)](docs/install.md)
 [![Version](https://img.shields.io/badge/version-0.1.0-DC143C)](Cargo.toml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](../LICENSE-MIT)
@@ -101,7 +101,7 @@ xc create backup.tar.zst project/ && xc list backup.tar.zst
 
 ### Build from source
 
-You need Rust 1.85 or newer, a C toolchain, `pkg-config`, and the libarchive development headers.
+You need Rust 1.100 or newer, a C toolchain, `pkg-config`, and the libarchive development headers.
 ZIP, 7z and RAR also need an installed UTF-8 locale at runtime.
 
 ```bash
@@ -145,7 +145,9 @@ verifying and installing it, and the runtime libraries it needs.
 | Raw `.gz` `.bz2` `.xz` `.zst` | ✅ `xc compress` | ✅ `xc decompress` | both |
 | `.tar.bz3`, raw `.bz3` | 🧪 experimental build | 🧪 experimental build | both |
 
-Encrypted, split and self-extracting archives are not supported yet; see the [roadmap](#roadmap).
+ZIP and 7z archives with a password open, and xc can write an encrypted ZIP or put a whole tar inside
+[age](docs/encryption.md). Encrypted RAR, split and self-extracting archives are not supported yet; see the
+[roadmap](#roadmap).
 Formats differ in what metadata they can hold. The [format matrix](docs/formats.md) and
 [container notes](docs/container-backends.md) have the details.
 
@@ -190,12 +192,12 @@ so verification recognizes the signer automatically.
 [Signing and key setup](docs/manifest.md#signing-a-manifest)
 
 Name an archive `backup.tar.zst.age` to encrypt the whole of it with
-[age](https://age-encryption.org/v1), names and sizes included. Give `-r`
-with a post-quantum `age1pq1…` key from `age-keygen`, or nothing for a passphrase.
-Read it with `--identity KEY` or the passphrase, or without xc through
-`age -d -i KEY backup.tar.zst.age | tar -x --zstd`. Encryption is a preview
-until it has had an outside review: see [Encryption](docs/encryption.md) for
-what it protects and what it does not.
+[age](https://age-encryption.org/v1), names and sizes included. `xc key new laptop` makes a
+post-quantum key, `-r laptop` encrypts to it, and xc then opens the archive by itself. `-r` also
+takes other people's keys, which `xc key add-recipient` saves under a name. Without a recipient, xc
+asks for a passphrase. Any archive opens without xc through
+`age -d -i KEY backup.tar.zst.age | tar -x --zstd`. Encryption is a preview until it has had an
+outside review: see [Encryption](docs/encryption.md) for what it protects.
 
 Add `--hash blake3 --outboard` to record range proofs for members larger than
 64 MiB. Use `xc cat backup.tar.zst project/video.mp4 --range 0-4095 --verify`
@@ -272,7 +274,17 @@ output before removing its input. Prefer `-o` for one explicit output, and use `
 to force all of them to be inputs when a pair might look like the old `INPUT OUTPUT` form.
 
 Use `xc c`, `xc x`, `xc l` or `xc ls`, and `xc i` as short forms. `xc test` (or `xc t`)
-checks an archive without extracting it. For traditional tar flag bundles such as `-xzf`, use `xct`.
+checks an archive without extracting it. Add a member, subtree, or `--glob`
+to verify a selection, as in `xc test backup.tar.zst project/report.txt`.
+For traditional tar flag bundles such as `-xzf`, use `xct`.
+
+`xc create` stores a relative input under its own path, and an absolute one under its last
+component, so `/srv/data/p` becomes `p/`. `--absolute-names` keeps the whole path, `-C DIR` finds the
+inputs in another directory, and `--as SRC=DST` stores one under a name you choose:
+
+```sh
+xc create app.tar.zst -C build --as out=app-1.2 LICENSE
+```
 
 See [Backing up with xc](docs/backups.md) for dated archives, verification, scheduling, and restore drills.
 See [Reproducible release archives](docs/release-archives.md) for tracked files and release prefixes,
@@ -310,7 +322,8 @@ commands such as `xc list` and `xc cat` wait until after the data before showing
 and `-vv` to explain decisions such as skips and renames, independently of the progress mode.
 `--warnings-file FILE` writes every warning to a new file. With `--strict`, warnings fail the
 command. For create, the existing named archive is preserved when a warning prevents publication.
-An interrupt exits with status 130 and reports what was left in place when known. A second interrupt
+[Exit statuses](docs/errors.md#exit-status) tell a missing file, a damaged archive and a conflict
+apart. An interrupt exits with status 130 and reports what was left in place when known. A second interrupt
 exits immediately without waiting for cleanup. Already written stdout bytes cannot be recalled.
 
 `--color=always` and `--color=never` override the environment. In `auto`, `CLICOLOR_FORCE` forces
@@ -506,7 +519,7 @@ per-file overhead. Both are on the [roadmap](#roadmap).
 
 | Layer | Technology | Used for |
 |---|---|---|
-| Language | **Rust** (2024 edition, MSRV 1.85) | both binaries and the shared engine |
+| Language | **Rust** (2024 edition, MSRV 1.100) | both binaries and the shared engine |
 | Tar | [`tar`](https://crates.io/crates/tar) plus xc's own GNU, PAX, sparse and volume record code | reading and writing every tar dialect |
 | Compression | [`flate2`](https://crates.io/crates/flate2), [`bzip2`](https://crates.io/crates/bzip2), [`xz2`](https://crates.io/crates/xz2) (liblzma), [`zstd`](https://crates.io/crates/zstd) | gzip, bzip2, xz and Zstandard filters |
 | Other containers | [**libarchive**](https://libarchive.org/) through a thin FFI adapter | ZIP/ZIP64, 7z, RAR4 and RAR5 |

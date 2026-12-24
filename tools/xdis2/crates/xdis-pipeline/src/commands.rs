@@ -6,7 +6,8 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
-use xdis_core::{AudioAction, Chunk, Spec, SubAction};
+use xdis_core::settings::Denoise;
+use xdis_core::{AudioAction, Chunk, Spec, SubAction, SubTrack};
 
 use crate::layout::Layout;
 use crate::tools::ResolvedTools;
@@ -19,6 +20,10 @@ pub struct Ctx<'a> {
     pub tools: &'a ResolvedTools,
     pub layout: &'a Layout,
     pub job: i64,
+    /// BestSource's index of `source`, when it is not the shared source's: a piece's (G27).
+    pub index: Option<&'a Path>,
+    /// This machine's `lp`, instead of the job's.
+    pub lp: Option<u8>,
 }
 
 impl Ctx<'_> {
@@ -47,7 +52,9 @@ fn vspipe(ctx: &Ctx) -> Command {
     c.arg("--arg").arg(arg("source", ctx.source));
     c.arg("--arg").arg(arg(
         "index_path",
-        ctx.layout.index_prefix(&ctx.source_key()),
+        ctx.index
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| ctx.layout.index_prefix(&ctx.source_key())),
     ));
     c.arg("--arg").arg(format!("track={}", d.video_index));
     c.arg("--arg").arg(format!(
@@ -75,6 +82,114 @@ pub fn index(ctx: &Ctx) -> Command {
     c
 }
 
+/// Decoded frames `first` to `last` as Y4M on stdout, to be hashed (G27).
+pub fn frames(ctx: &Ctx, first: u64, last: u64) -> Command {
+    let mut c = vspipe(ctx);
+    c.args(["--start", &first.to_string(), "--end", &last.to_string()]);
+    c.args(["-c", "y4m"]).arg(ctx.layout.frames_vpy()).arg("-");
+    c
+}
+
+/// The frames as the encoder gets them, all of them, with the profile's script.
+pub fn picture(ctx: &Ctx) -> Command {
+    let d = &ctx.spec.decision;
+    let mut c = vspipe(ctx);
+    c.args(["--start", "0", "--end", &(d.frames - 1).to_string()]);
+    c.args(["-c", "y4m"])
+        .arg(ctx.layout.picture_vpy(d))
+        .arg("-");
+    c
+}
+
+/// The video's keyframes in the intervals, in seconds: `pts_time,flags` lines. Packets only,
+/// with no decoding; FFprobe seeks to each interval.
+pub fn keyframes(tools: &ResolvedTools, source: &Path, intervals: &[(f64, f64)]) -> Command {
+    let read: Vec<String> = intervals
+        .iter()
+        .map(|(a, b)| format!("{a:.6}%{b:.6}"))
+        .collect();
+    let mut c = Command::new(&tools.ffprobe);
+    c.args(["-v", "error", "-select_streams", "v:0"]);
+    c.args(["-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"]);
+    c.args(["-read_intervals", &read.join(",")]).arg(source);
+    c
+}
+
+/// Seconds past a cut's keyframe that `-ss` is given: more than FFmpeg's 3/23 s.
+pub const CUT_PAST: f64 = 0.2;
+
+/// A chunk's piece: the video stream copied from the keyframe at `cut.from` to just before the
+/// one at `cut.to` (G27), with `more` options for the output. Nothing else of the source: no audio, subtitles, chapters or tags.
+pub fn cut(
+    tools: &ResolvedTools,
+    source: &Path,
+    cut: &xdis_core::piece::Cut,
+    more: &[&str],
+    out: &Path,
+) -> Command {
+    let mut c = Command::new(&tools.ffmpeg);
+    c.args(["-nostdin", "-hide_banner", "-v", "error", "-nostats", "-y"]);
+    // FFmpeg seeks 3/23 s before `-ss` in a stream with B-frames, which from a keyframe's own
+    // time lands on the keyframe before it: a GOP more than planned. A stream copy keeps the
+    // packets between the keyframe and `-ss`, and `-t` counts from `-ss`.
+    let at = if cut.from > 0.0 {
+        cut.from + CUT_PAST
+    } else {
+        0.0
+    };
+    if at > 0.0 {
+        c.args(["-ss", &format!("{at:.6}")]);
+    }
+    c.arg("-i").arg(source);
+    if let Some(to) = cut.to {
+        c.args(["-t", &format!("{:.6}", to - at)]);
+    }
+    c.args([
+        "-map",
+        "0:v:0",
+        "-c",
+        "copy",
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+    ]);
+    c.args(more).args(["-f", "matroska"]).arg(out);
+    c
+}
+
+/// What is done to the picture before the encoder. The frame source passes the whole picture as it
+/// is, so that these settings do not change what the frame source is. Each frame is filtered by
+/// itself, so chunks join without a seam.
+pub fn picture_filters(spec: &Spec) -> Vec<String> {
+    let d = &spec.decision;
+    let mut filters = Vec::new();
+    if let Some(crop) = &d.crop {
+        filters.push(format!(
+            "crop={}:{}:{}:{}",
+            crop.width, crop.height, crop.left, crop.top
+        ));
+    }
+    let light = spec.settings.video.denoise == Denoise::Light;
+    let (width, height) = spec.picture();
+    let scale = (width, height) != d.part();
+    if (light || scale) && d.pix_fmt == "yuv420p10le" {
+        // An 8-bit source keeps what the filters make between its steps.
+        filters.push("format=yuv420p10le".into());
+    }
+    if light {
+        filters.push("fftdnoiz=sigma=2:prev=0:next=0".into());
+    }
+    if scale {
+        filters.push(format!(
+            "scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int"
+        ));
+        // The even size is a pixel off the source's shape, which must not make the pixels oblong.
+        filters.push(r"setsar=if(lt(abs(sar-1)\,0.01)\,1\,sar)".into());
+    }
+    filters
+}
+
 /// The frame source and the encoder of one chunk: `vspipe … | ffmpeg …`. FFmpeg's `-progress`
 /// goes to its stdout.
 pub fn encode(ctx: &Ctx, chunk: &Chunk, part: &Path) -> (Command, Command) {
@@ -86,7 +201,7 @@ pub fn encode(ctx: &Ctx, chunk: &Chunk, part: &Path) -> (Command, Command) {
         &(chunk.start + chunk.count - 1).to_string(),
     ]);
     src.args(["-r", "8", "-c", "y4m"])
-        .arg(ctx.layout.frames_vpy())
+        .arg(ctx.layout.picture_vpy(&ctx.spec.decision))
         .arg("-");
 
     let d = &ctx.spec.decision;
@@ -122,10 +237,14 @@ pub fn encode(ctx: &Ctx, chunk: &Chunk, part: &Path) -> (Command, Command) {
         "-an",
         "-sn",
     ]);
+    let mut filters = picture_filters(ctx.spec);
     if d.hdr.is_some() {
         // A Y4M frame has a range and a matrix, and no primaries or transfer: the output options
         // below lose to the frames' "unknown", so the frames are tagged.
-        ff.args(["-vf", &setparams(&d.color_args)]);
+        filters.push(setparams(&d.color_args));
+    }
+    if !filters.is_empty() {
+        ff.args(["-vf", &filters.join(",")]);
     }
     ff.args([
         "-c:v",
@@ -135,11 +254,12 @@ pub fn encode(ctx: &Ctx, chunk: &Chunk, part: &Path) -> (Command, Command) {
         "-preset",
         &v.preset.to_string(),
     ]);
+    let lp = ctx.lp.unwrap_or(v.lp);
     ff.args([
         "-svtav1-params",
         &match &v.svt_av1_params {
-            Some(more) => format!("lp={}:{more}", v.lp),
-            None => format!("lp={}", v.lp),
+            Some(more) => format!("lp={lp}:{more}"),
+            None => format!("lp={lp}"),
         },
     ]);
     ff.args(["-pix_fmt", &d.pix_fmt]);
@@ -259,6 +379,11 @@ fn colour_bsf(color_args: &[String]) -> Option<String> {
 /// Whether the job has an audio task: Opus tracks are encoded ahead of the mux. Copied tracks
 /// come straight from the source at the mux.
 pub fn has_audio_task(spec: &Spec) -> bool {
+    let reused = spec.reuse.as_ref().is_some_and(|reuse| reuse.audio);
+    !reused && has_opus(spec)
+}
+
+fn has_opus(spec: &Spec) -> bool {
     spec.decision
         .audio
         .iter()
@@ -360,13 +485,20 @@ fn settings_tag(spec: &Spec, svt: Option<&str>) -> String {
         "svt_av1_params": v.svt_av1_params,
         "ffmpeg_version": spec.ffmpeg_version,
     });
+    if v.denoise == Denoise::Light {
+        tag["denoise"] = "light".into();
+    }
+    if spec.picture() != spec.decision.part() {
+        let (width, height) = spec.picture();
+        tag["scaled_to"] = format!("{width}x{height}").into();
+    }
     if let Some(hdr) = &spec.decision.hdr {
         tag["hdr"] = hdr.name().into();
         if !spec.decision.dropped.is_empty() {
             tag["hdr_dropped"] = spec.decision.dropped.clone().into();
         }
     }
-    if has_audio_task(spec) {
+    if has_opus(spec) {
         tag["audio_codec"] = "Opus".into();
         tag["audio_stereo_target_kbps"] = a.stereo_kbps.into();
         tag["audio_surround_target_kbps"] = a.surround_kbps.into();
@@ -427,14 +559,64 @@ pub fn concat_list_named(spec: &Spec, names: impl IntoIterator<Item = String>) -
     s
 }
 
+/// A text subtitle track as plain ASS: from its own file, or by its number in the source.
+pub fn plain_ass(ctx: &Ctx, text: Option<&Path>, track: u32, out: &Path) -> Command {
+    let mut c = Command::new(&ctx.tools.ffmpeg);
+    c.args([
+        "-nostdin",
+        "-hide_banner",
+        "-v",
+        "error",
+        "-xerror",
+        "-y",
+        "-i",
+    ]);
+    c.arg(text.unwrap_or(ctx.source));
+    let map = match text {
+        Some(_) => "0:s:0".into(),
+        None => format!("0:s:{track}"),
+    };
+    c.args(["-map", &map, "-c:s", "ass", "-f", "ass"]).arg(out);
+    c
+}
+
+/// Subtitle track `track` of a finished file as SubRip text.
+pub fn text_of(tools: &ResolvedTools, file: &Path, track: usize, out: &Path) -> Command {
+    let mut c = Command::new(&tools.ffmpeg);
+    c.args(["-nostdin", "-hide_banner", "-v", "error", "-xerror", "-y"]);
+    c.arg("-i").arg(file);
+    c.args(["-map", &format!("0:s:{track}"), "-c:s", "srt", "-f", "srt"])
+        .arg(out);
+    c
+}
+
+/// Hashes of the packets of the picture and, with `audio`, the sound, to compare a joined file
+/// with the one that they came from.
+pub fn stream_hashes(tools: &ResolvedTools, spec: &Spec, file: &Path, audio: bool) -> Command {
+    let mut c = Command::new(&tools.ffmpeg);
+    c.args(["-nostdin", "-hide_banner", "-v", "error", "-xerror", "-i"]);
+    c.arg(file).args(["-map", "0:v:0"]);
+    if audio {
+        c.args(["-map", "0:a"]);
+    }
+    c.args(["-c", "copy"]);
+    if let Some(bsf) = colour_bsf(&spec.decision.color_args) {
+        c.args(["-bsf:v:0", &bsf]);
+    }
+    c.args(["-f", "streamhash", "-hash", "md5", "-"]);
+    c
+}
+
 /// Joins the chunks, the audio, the subtitles, the chapters and the metadata into one file.
-/// `subs` holds the OCRed text of each OCR track, by track.
+/// `subs` holds the text of each track that is not copied, by track, and `attached` says how many
+/// attachments the source has. A job that reuses a published file has that in place of `concat`.
 pub fn mux(
     ctx: &Ctx,
     concat: &Path,
     audio: Option<&Path>,
     subs: &BTreeMap<u32, &Path>,
     svt: Option<&str>,
+    attached: usize,
     part: &Path,
 ) -> Command {
     let d = &ctx.spec.decision;
@@ -450,7 +632,10 @@ pub fn mux(
         "-progress",
         "pipe:1",
     ]);
-    c.args(["-f", "concat", "-safe", "1", "-i"]).arg(concat);
+    match &ctx.spec.reuse {
+        Some(reuse) => c.arg("-i").arg(&reuse.file),
+        None => c.args(["-f", "concat", "-safe", "1", "-i"]).arg(concat),
+    };
     c.arg("-i").arg(ctx.source);
     let mut next = 2;
     let audio_input = audio.map(|a| {
@@ -466,10 +651,13 @@ pub fn mux(
             next += 1;
         }
     }
+    let reused_audio =
+        ctx.spec.reuse.as_ref().is_some_and(|reuse| reuse.audio) && has_opus(ctx.spec);
     c.args(["-map", "0:v:0"]);
     for (i, a) in d.audio.iter().enumerate() {
         let from = match audio_input {
             Some(n) => format!("{n}:a:{i}"),
+            None if reused_audio => format!("0:a:{i}"),
             None => format!("1:a:{}", a.ordinal),
         };
         c.args(["-map", &from]);
@@ -499,7 +687,8 @@ pub fn mux(
             let title = t.label.clone().unwrap_or_else(|| {
                 format!("{} (Tesseract OCR)", t.title.as_deref().unwrap_or(language))
             });
-            c.args([format!("-c:s:{i}"), "srt".into()]);
+            let format = if t.look.is_some() { "ass" } else { "srt" };
+            c.args([format!("-c:s:{i}"), format.into()]);
             c.args([format!("-metadata:s:s:{i}"), format!("language={language}")]);
             c.args([format!("-metadata:s:s:{i}"), format!("title={title}")]);
             let flags = if t.dispositions.is_empty() {
@@ -508,10 +697,37 @@ pub fn mux(
                 &t.dispositions
             };
             c.args([format!("-disposition:s:{i}"), flags.to_string()]);
+        } else if let Some(look) = &t.look {
+            let format = if t.is_pgs() { "copy" } else { "ass" };
+            c.args([format!("-c:s:{i}"), format.into()]);
+            let language = look.language.as_deref().unwrap_or("und");
+            c.args([format!("-metadata:s:s:{i}"), format!("language={language}")]);
+            if let Some(title) = &t.title {
+                c.args([format!("-metadata:s:s:{i}"), format!("title={title}")]);
+            }
+            let flags = if look.flags.is_empty() {
+                "0"
+            } else {
+                &look.flags
+            };
+            c.args([format!("-disposition:s:{i}"), flags.to_string()]);
+        }
+    }
+    if d.subtitles.iter().any(SubTrack::is_styled) {
+        for (n, (name, _)) in crate::ass::FONTS.iter().enumerate() {
+            let n = attached + n;
+            c.arg("-attach").arg(ctx.layout.font(name));
+            c.args([
+                format!("-metadata:s:t:{n}"),
+                format!("mimetype={}", crate::ass::FONT_TYPE),
+                format!("-metadata:s:t:{n}"),
+                format!("filename={name}"),
+            ]);
         }
     }
     label_audio(&mut c, ctx.spec);
-    if ctx.spec.settings.video.settings_tag {
+    // A published picture has the tag of its own encoder.
+    if ctx.spec.settings.video.settings_tag && !reused_audio {
         c.args([
             "-metadata:s:v:0".into(),
             format!("XDIS_ENCODE_SETTINGS={}", settings_tag(ctx.spec, svt)),
@@ -526,9 +742,10 @@ pub fn mux(
 mod tests {
     use std::path::PathBuf;
 
-    use xdis_core::{AudioTrack, Decision, Rate, Settings, SourceId, SubTrack};
+    use xdis_core::{AudioTrack, Decision, Rate, Settings, SourceId};
 
     use super::*;
+    use xdis_core::{Reuse, SubLook};
 
     fn spec() -> Spec {
         Spec {
@@ -542,6 +759,7 @@ mod tests {
             },
             output: "/out/E05.av1.mkv".into(),
             source_sample: None,
+            reuse: None,
             settings: Settings::default(),
             decision: Decision {
                 video_index: 0,
@@ -553,6 +771,8 @@ mod tests {
                 pix_fmt: "yuv420p10le".into(),
                 width: 1920,
                 height: 1080,
+                crop: None,
+                script: None,
                 color_args: vec!["-color_range".into(), "tv".into()],
                 hdr: None,
                 dropped: Vec::new(),
@@ -573,6 +793,8 @@ mod tests {
                         title: Some("SDH".into()),
                         dispositions: "hearing_impaired".into(),
                         label: None,
+                        look: None,
+                        corrections: Vec::new(),
                         action: SubAction::Ocr {
                             language: "eng".into(),
                         },
@@ -583,6 +805,8 @@ mod tests {
                         title: None,
                         dispositions: String::new(),
                         label: None,
+                        look: None,
+                        corrections: Vec::new(),
                         action: SubAction::Copy,
                     },
                 ],
@@ -624,6 +848,8 @@ mod tests {
             tools: &tools,
             layout: &layout,
             job: 7,
+            index: None,
+            lp: None,
         };
         let chunk = &spec.decision.chunks[1];
         let (src, ff) = encode(
@@ -653,6 +879,32 @@ mod tests {
     /// The words of the House M.D. runner's `worker.py` (2026-12): its SVT-AV1 settings follow
     /// `lp`, and the keyframe interval is the encoder's.
     #[test]
+    fn the_picture_is_cropped_cleaned_and_scaled() {
+        let mut spec = spec();
+        let key = spec.video_key("");
+        (spec.decision.width, spec.decision.height) = (3840, 2160);
+        assert_eq!(picture_filters(&spec), Vec::<String>::new());
+        spec.settings.video.height = Some(2160);
+        assert_eq!(spec.video_key(""), key);
+        spec.settings.video.height = Some(1080);
+        spec.settings.video.denoise = Denoise::Light;
+        spec.decision.pix_fmt = "yuv420p10le".into();
+        spec.decision.crop = Some(xdis_core::Crop {
+            width: 3840,
+            height: 1606,
+            left: 0,
+            top: 276,
+        });
+        assert_eq!(
+            picture_filters(&spec).join(","),
+            "crop=3840:1606:0:276,format=yuv420p10le,fftdnoiz=sigma=2:prev=0:next=0,\
+             scale=1920:804:flags=lanczos+accurate_rnd+full_chroma_int,\
+             setsar=if(lt(abs(sar-1)\\,0.01)\\,1\\,sar)"
+        );
+        assert_ne!(spec.video_key(""), key);
+    }
+
+    #[test]
     fn the_house_encode_is_its_runners() {
         let mut spec = spec();
         spec.decision.qtgmc = false;
@@ -677,6 +929,8 @@ mod tests {
             tools: &tools,
             layout: &layout,
             job: 7,
+            index: None,
+            lp: None,
         };
         let (src, ff) = encode(&ctx, &spec.decision.chunks[0], Path::new("/p.mkv"));
         let src = argv(&src).join(" ");
@@ -700,6 +954,7 @@ mod tests {
             Some(Path::new("/a.mka")),
             &BTreeMap::from([(0u32, Path::new("/0.srt"))]),
             Some("v3.1.2"),
+            0,
             Path::new("/m.mkv"),
         ))
         .join(" ");
@@ -745,6 +1000,8 @@ mod tests {
             tools: &tools,
             layout: &layout,
             job: 7,
+            index: None,
+            lp: None,
         };
         let (_, ff) = encode(&ctx, &spec.decision.chunks[0], Path::new("/p.mkv"));
         assert_eq!(
@@ -763,6 +1020,7 @@ mod tests {
             None,
             &BTreeMap::new(),
             None,
+            0,
             Path::new("/m.mkv"),
         ))
         .join(" ");
@@ -798,6 +1056,8 @@ mod tests {
             tools: &tools,
             layout: &layout,
             job: 7,
+            index: None,
+            lp: None,
         };
         let a = argv(&audio(&ctx, Path::new("/a.mka"))).join(" ");
         assert!(a.contains("-map 0:a:0 -c:a:0 libopus -b:a:0 512k -vbr:a:0 on -compression_level:a:0 10 -mapping_family:a:0 1 -filter:a:0 aresample=out_chlayout=5.1"), "{a}");
@@ -809,6 +1069,7 @@ mod tests {
             Some(Path::new("/a.mka")),
             &subs,
             None,
+            0,
             Path::new("/m.mkv"),
         ))
         .join(" ");
@@ -820,6 +1081,52 @@ mod tests {
         );
         assert!(m.contains("-c:s:0 srt -metadata:s:s:0 language=eng -metadata:s:s:0 title=SDH (Tesseract OCR) -disposition:s:0 hearing_impaired"), "{m}");
         assert!(!m.contains("-c:s:1 srt"));
+    }
+
+    /// The picture and the sound of the published file, and styled text with its fonts after the
+    /// source's own attachments.
+    #[test]
+    fn a_new_look_joins_the_published_file() {
+        let mut spec = spec();
+        spec.reuse = Some(Reuse {
+            file: "/out/old.mkv".into(),
+            audio: true,
+            same_text: false,
+        });
+        spec.decision.subtitles[1].look = Some(SubLook {
+            language: Some("fre".into()),
+            flags: "forced".into(),
+        });
+        let (tools, layout) = (tools(), Layout::new(Path::new("/s")));
+        let ctx = Ctx {
+            spec: &spec,
+            source: &spec.source,
+            tools: &tools,
+            layout: &layout,
+            job: 7,
+            index: None,
+            lp: None,
+        };
+        assert!(!has_audio_task(&spec));
+        let subs = BTreeMap::from([(0u32, Path::new("/0.srt")), (1, Path::new("/1.ass"))]);
+        let concat = Path::new("/unused");
+        let m = argv(&mux(
+            &ctx,
+            concat,
+            None,
+            &subs,
+            None,
+            2,
+            Path::new("/m.mkv"),
+        ))
+        .join(" ");
+        assert!(m.contains("-i /out/old.mkv -i /lib/E05.mkv -i /0.srt -i /1.ass -map 0:v:0 -map 0:a:0 -map 2:s:0 -map 3:s:0 -map 1:t?"), "{m}");
+        assert!(
+            m.contains("-c:s:1 ass -metadata:s:s:1 language=fre -disposition:s:1 forced"),
+            "{m}"
+        );
+        assert!(m.contains("-metadata:s:t:2 mimetype=application/x-truetype-font -metadata:s:t:2 filename=Roboto-Medium.ttf"), "{m}");
+        assert!(!m.contains("/unused") && m.ends_with("/m.mkv"), "{m}");
     }
 
     #[test]

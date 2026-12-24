@@ -154,7 +154,7 @@ impl Screen<'_> {
             let help = if self.replay {
                 "q quit   Tab pane   ↑↓ select   ←→ host   ? help"
             } else {
-                "q quit   Tab pane   ↑↓ select   ←→ host   +/− slots   d drain   p pause   K stop   l log   ? help"
+                "q quit   Tab pane   ↑↓ select   ←→ host   +/− slots   Enter edit   d drain   a add   x remove   p pause   K stop   l log   ? help"
             };
             let line = if self.status.is_empty() {
                 help
@@ -168,6 +168,10 @@ impl Screen<'_> {
         }
         if let Some((title, content)) = self.overlay {
             let width = area.width.saturating_sub(8).min(120);
+            let content: Vec<_> = content
+                .iter()
+                .flat_map(|line| wrap(&clean(line), usize::from(width) - 2))
+                .collect();
             let height = ((content.len() as u16).min(area.height.saturating_sub(7)) + 2).max(3);
             let rect = Rect::new(
                 area.x + (area.width - width) / 2,
@@ -181,7 +185,7 @@ impl Screen<'_> {
                 .rev()
                 .take(height.saturating_sub(2) as usize)
                 .rev()
-                .map(|line| Line::from(clean(line)))
+                .map(|line| Line::from(line.as_str()))
                 .collect();
             frame.render_widget(
                 Paragraph::new(rows).block(self.block(clean(title), true)),
@@ -227,6 +231,9 @@ impl Screen<'_> {
             "  ·  REPLAY".into()
         } else if !state.xq_available {
             "  ·  xq offline".into()
+        } else if let Some(note) = state.notes.first() {
+            // The whole text is in the log and in `xdis2 fleet`.
+            format!("  ·  {}", self.fit(note, usize::from(rect.width) / 3))
         } else {
             String::new()
         };
@@ -395,6 +402,10 @@ impl Screen<'_> {
         if let Some(episode) = episode(job) {
             head.push_str(&format!("  {}", clean(&episode)));
         }
+        // Before the title, which is cut where there is no room.
+        if let Some(times) = job.view.oversize {
+            head.push_str(&format!("  LARGE {times:.1}x"));
+        }
         let head = format!("{head}  {}", job.view.title);
         let room = width.saturating_sub(state.len() + 2);
         Line::from(vec![
@@ -522,12 +533,17 @@ impl Screen<'_> {
             }
         }
         for transfer in &job.transfers {
+            let percent = transfer.bytes.saturating_mul(100) / transfer.total_bytes.max(1);
             let kind = match transfer.direction {
                 TransferDirection::Stage => "staging",
                 TransferDirection::Return => "returning",
+                TransferDirection::Piece => {
+                    let chunk = transfer.chunk.unwrap_or_default();
+                    labels.push(format!("piece {chunk} → {} {percent}%", transfer.host));
+                    continue;
+                }
             };
             let batch = if transfer.batch { " batch" } else { "" };
-            let percent = transfer.bytes.saturating_mul(100) / transfer.total_bytes.max(1);
             labels.push(format!("{} {kind}{batch} {percent}%", transfer.host));
         }
         for (host, source) in &job.sources {
@@ -672,6 +688,29 @@ pub(super) fn rate(value: u64) -> String {
     format!("{}/s", bytes(value))
 }
 
+/// An amount of memory given in MiB.
+/// The line in rows of at most `width` characters, broken at spaces where there are some.
+fn wrap(line: &str, width: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut rest: Vec<char> = line.chars().collect();
+    while rest.len() > width {
+        let space = rest[..=width].iter().rposition(|c| *c == ' ');
+        let at = space.filter(|at| *at > width / 2).unwrap_or(width);
+        let next = rest.split_off(at);
+        rows.push(std::mem::replace(&mut rest, next).into_iter().collect());
+        if rest[0] == ' ' {
+            rest.remove(0);
+        }
+    }
+    rows.push(rest.into_iter().collect());
+    rows
+}
+
+pub fn gib(mib: u64) -> String {
+    let text = format!("{:.1}", mib as f64 / 1024.0);
+    format!("{} GiB", text.strip_suffix(".0").unwrap_or(&text))
+}
+
 pub fn duration(seconds: u64) -> String {
     if seconds < 60 {
         format!("{seconds}s")
@@ -681,5 +720,17 @@ pub fn duration(seconds: u64) -> String {
         format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60)
     } else {
         format!("{}d {}h", seconds / 86_400, seconds / 3600 % 24)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn long_lines_are_broken_at_spaces() {
+        let wrap = super::wrap;
+        assert_eq!(wrap("", 10), [""]);
+        assert_eq!(wrap("0123456789", 10), ["0123456789"]);
+        assert_eq!(wrap("one two three", 9), ["one two", "three"]);
+        assert_eq!(wrap("0123456789ab", 10), ["0123456789", "ab"]);
     }
 }

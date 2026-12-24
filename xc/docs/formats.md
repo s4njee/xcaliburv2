@@ -30,8 +30,8 @@ have individual checksums, but the file format has no footer or block
 count, so it cannot detect truncation exactly at a block boundary.
 
 The ZIP and 7z methods listed above are the tested baseline, not a
-promise about every codec available in a system libarchive. Encrypted,
-split and self-extracting containers are unsupported. The RAR writer
+promise about every codec available in a system libarchive. Split and
+self-extracting containers are unsupported. The RAR writer
 does not accept symlinks. See [container details](container-backends.md)
 for the differences in metadata, staging, and progress.
 
@@ -58,8 +58,10 @@ A GUI asks `Format::support()` for what this build and machine can do, or
 | RAR (libarchive, rar-create) | With RARLAB `rar` | Yes | 0–5 (3) | rar5 | no | a seekable file | any stream, staged | mode, modified time |
 <!-- capabilities:end -->
 
-No format can be edited (CRT-4), encrypted (ENC-1, ENC-2) or split into
-volumes (FMT-1) by a job yet.
+A job reads encrypted ZIP and 7z archives and writes encrypted ZIP. Encrypted
+RAR and writing encrypted 7z (ENC-2) are not supported. Any tar can be
+encrypted as a whole with age; see [encryption](encryption.md). No format can
+be edited (CRT-4) or split into volumes (FMT-1) by a job yet.
 
 ## `xct`
 

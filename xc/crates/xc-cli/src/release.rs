@@ -1,9 +1,12 @@
 //! Release archive input selection and normalized tar metadata.
+use clap::builder::TypedValueParser as _;
 use filetime::FileTime;
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
-use std::os::unix::ffi::OsStringExt;
-use std::path::{Path, PathBuf};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use xc_core::archive::Format;
 use xc_core::codec::ZstdSeekIndex;
@@ -14,8 +17,10 @@ use xc_core::tarball::{
 };
 use xc_core::{Error, Result};
 
-pub(crate) fn tracked(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+pub(crate) fn tracked(paths: &[PathBuf], directory: Option<&Path>) -> Result<Vec<PathBuf>> {
+    let directory = directory.unwrap_or(Path::new("."));
     let output = Command::new("git")
+        .current_dir(directory)
         .args([
             "--literal-pathspecs",
             "ls-files",
@@ -49,7 +54,7 @@ pub(crate) fn tracked(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
         .filter(|name| !name.is_empty())
     {
         let path = PathBuf::from(OsString::from_vec(raw.to_vec()));
-        match path.symlink_metadata() {
+        match directory.join(&path).symlink_metadata() {
             Ok(meta) if !meta.is_dir() => files.push(path),
             Ok(_) => {} // A gitlink does not make its checkout tracked by the enclosing repo.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -59,28 +64,166 @@ pub(crate) fn tracked(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-pub(crate) fn roots(paths: &[PathBuf], prefix: Option<&Path>) -> Result<Vec<(PathBuf, PathBuf)>> {
-    let mut roots = tarball::source_roots(paths.iter().cloned())?;
-    if let Some(prefix) = prefix {
+/// How `xc create` finds its inputs and names them in the archive (SEL-3).
+#[derive(clap::Args, Default)]
+pub(crate) struct Names {
+    /// Resolve the inputs from this directory. The archive's own path is not affected.
+    #[arg(short = 'C', long, value_name = "DIR")]
+    pub directory: Option<PathBuf>,
+    /// Add SRC under the name DST. Repeat for more inputs. The last = separates the two.
+    #[arg(long = "as", value_name = "SRC=DST", value_parser = clap::builder::OsStringValueParser::new().try_map(renamed), conflicts_with = "git")]
+    pub stored_as: Vec<Renamed>,
+    /// Store absolute inputs under their whole path, without the leading /.
+    #[arg(long)]
+    pub absolute_names: bool,
+    /// Prepend this relative path to member names.
+    #[arg(long, value_name = "PATH")]
+    pub prefix: Option<PathBuf>,
+}
+
+/// One `--as SRC=DST`.
+#[derive(Clone)]
+pub(crate) struct Renamed {
+    source: PathBuf,
+    member: PathBuf,
+    /// DST is the archive's root or ends in /, so SRC has to be a directory.
+    directory: bool,
+}
+
+fn renamed(text: OsString) -> std::result::Result<Renamed, String> {
+    let bytes = text.as_bytes();
+    let split = bytes
+        .iter()
+        .rposition(|&byte| byte == b'=')
+        .ok_or("use SRC=DST, such as build/out=project-1.2")?;
+    let (source, member) = (&bytes[..split], &bytes[split + 1..]);
+    if source.is_empty() || member.is_empty() {
+        return Err("SRC and DST cannot be empty".into());
+    }
+    let clean = entry::stripped(Path::new(OsStr::from_bytes(member)), 0)
+        .map_err(|_| "DST must be a relative path without ..")?
+        .expect("nothing stripped by a zero count");
+    Ok(Renamed {
+        source: PathBuf::from(OsStr::from_bytes(source)),
+        directory: member.ends_with(b"/") || clean.as_os_str().is_empty(),
+        member: or_dot(clean),
+    })
+}
+
+fn or_dot(member: PathBuf) -> PathBuf {
+    if member.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        member
+    }
+}
+
+/// The name an input is stored under. An absolute one is named by its last component, as if its
+/// parent were the current directory; a relative one keeps its path.
+fn member_name(path: &Path, absolute_names: bool) -> Result<PathBuf> {
+    if path.is_absolute()
+        && !absolute_names
+        && let Some(name) = path.file_name()
+    {
+        return Ok(name.into());
+    }
+    if path.components().any(|part| part == Component::ParentDir) {
+        return Err(Error::invalid_request(format!(
+            "cannot store {} under a name with ..; name it with --as SRC=DST, or use -C DIR",
+            path.display()
+        )));
+    }
+    entry::member_name(path)
+}
+
+/// Pair each input's path on disk with its name in the archive.
+pub(crate) fn roots(paths: &[PathBuf], names: &Names) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let on_disk = |path: &Path| match &names.directory {
+        Some(directory) => directory.join(path),
+        None => path.to_owned(),
+    };
+    let mut roots = Vec::with_capacity(paths.len() + names.stored_as.len());
+    for path in paths {
+        // An input that --as also names is renamed, not stored twice.
+        if !names
+            .stored_as
+            .iter()
+            .any(|renamed| renamed.source == *path)
+        {
+            roots.push((on_disk(path), member_name(path, names.absolute_names)?));
+        }
+    }
+    for renamed in &names.stored_as {
+        let disk = on_disk(&renamed.source);
+        if renamed.directory && std::fs::symlink_metadata(&disk).is_ok_and(|meta| !meta.is_dir()) {
+            return Err(Error::invalid_request(format!(
+                "--as names a directory for {}, which is not one; give the file's whole new name",
+                disk.display()
+            )));
+        }
+        roots.push((disk, renamed.member.clone()));
+    }
+    if let Some(prefix) = &names.prefix {
         let prefix = entry::stripped(prefix, 0)?.expect("nothing stripped by a zero count");
-        for (disk, member) in &mut roots {
-            // Absolute source paths are relative to their parent in a release.
-            if disk.is_absolute()
-                && let Some(name) = disk.file_name()
-            {
-                *member = PathBuf::from(name);
-            }
-            *member = if member == Path::new(".") {
+        for (_, member) in &mut roots {
+            *member = or_dot(if member == Path::new(".") {
                 prefix.clone()
             } else {
                 prefix.join(&*member)
-            };
-            if member.as_os_str().is_empty() {
-                *member = PathBuf::from(".");
-            }
+            });
+        }
+    }
+    let mut seen = HashMap::with_capacity(roots.len());
+    for (disk, member) in &roots {
+        if let Some(first) = seen.insert(clean(member), disk)
+            && !same_input(first, disk)
+        {
+            return Err(collision(first, disk, member));
         }
     }
     Ok(roots)
+}
+
+/// Refuse inputs whose files would take each other's place when the archive is extracted.
+pub(crate) fn check_collisions(sources: &[Source]) -> Result<()> {
+    let mut seen = HashMap::with_capacity(sources.len());
+    for source in sources {
+        let Some(first) = seen.insert(clean(&source.entry.path), source) else {
+            continue;
+        };
+        let same = |a: &Source, b: &Source| {
+            (a.metadata.dev(), a.metadata.ino()) == (b.metadata.dev(), b.metadata.ino())
+        };
+        let directories = first.metadata.is_dir() && source.metadata.is_dir();
+        if !directories && !same(first, source) {
+            return Err(collision(&first.disk, &source.disk, &source.entry.path));
+        }
+    }
+    Ok(())
+}
+
+/// `member` without `.` components, so that `./a` and `a` are one name.
+fn clean(member: &Path) -> PathBuf {
+    member
+        .components()
+        .filter(|part| *part != Component::CurDir)
+        .collect()
+}
+
+fn same_input(a: &Path, b: &Path) -> bool {
+    a == b
+        || std::fs::canonicalize(a)
+            .and_then(|a| Ok(a == std::fs::canonicalize(b)?))
+            .unwrap_or(false)
+}
+
+fn collision(first: &Path, second: &Path, member: &Path) -> Error {
+    Error::invalid_request(format!(
+        "{} and {} would both be stored as {}; rename one with --as SRC=DST",
+        first.display(),
+        second.display(),
+        member.display()
+    ))
 }
 
 pub(crate) fn timestamp() -> Result<FileTime> {

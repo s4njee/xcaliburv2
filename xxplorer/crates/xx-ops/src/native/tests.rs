@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt, symlink};
@@ -58,7 +58,7 @@ struct Kept {
     flags: u32,
     /// The item's own rules.
     rules: Vec<Rule>,
-    attributes: String,
+    attributes: BTreeMap<String, String>,
 }
 
 fn kept(root: &Path) -> BTreeMap<PathBuf, Kept> {
@@ -78,12 +78,7 @@ fn kept(root: &Path) -> BTreeMap<PathBuf, Kept> {
                 modified: (meta.mtime(), meta.mtime_nsec()),
                 flags: meta.st_flags() & KEPT,
                 rules: rules(&file, false),
-                attributes: String::from_utf8(attributes.stdout)
-                    .unwrap()
-                    .split("com.apple.provenance")
-                    .next()
-                    .unwrap()
-                    .to_owned(),
+                attributes: attributes_in(&String::from_utf8(attributes.stdout).unwrap()),
             },
         );
         if meta.is_dir() {
@@ -94,6 +89,26 @@ fn kept(root: &Path) -> BTreeMap<PathBuf, Kept> {
     }
     let mut all = BTreeMap::new();
     visit(root, root, &mut all);
+    all
+}
+
+/// Each attribute `xattr -lx` printed with its bytes, but not the one macOS adds by itself.
+fn attributes_in(listing: &str) -> BTreeMap<String, String> {
+    let mut all = BTreeMap::new();
+    let mut name = String::new();
+    for line in listing.lines() {
+        // Rows of bytes start with their offset: 00000010  6B 65 …
+        let offset = line.split(' ').next().unwrap_or_default();
+        if offset.len() == 8 && offset.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            all.entry(name.clone())
+                .or_insert_with(String::new)
+                .push_str(line);
+        } else if let Some(header) = line.strip_suffix(':') {
+            name = header.to_owned();
+            all.insert(name.clone(), String::new());
+        }
+    }
+    all.remove("com.apple.provenance");
     all
 }
 
@@ -732,6 +747,203 @@ fn a_move_to_another_volume_keeps_everything_and_removes_the_source() {
     f.assert_no_stage();
 }
 
+/// What of `source` a copy at `copy` doesn't have. Formats keep dates to the second at best.
+fn losses(source: &Path, copy: &Path) -> BTreeSet<(PathBuf, String)> {
+    let near = |a: (i64, i64), b: (i64, i64)| (a.0 - b.0).abs() <= 1;
+    let copied = kept(copy);
+    let mut lost = BTreeSet::new();
+    for (path, item) in kept(source) {
+        let mut lose = |what: &str| lost.insert((path.clone(), what.to_owned()));
+        let Some(new) = copied.get(&path) else {
+            lose("item");
+            continue;
+        };
+        let from = source.join(&path);
+        if from.is_symlink() {
+            if fs::read_link(&from).ok() != fs::read_link(copy.join(&path)).ok() {
+                lose("target");
+            }
+        } else if from.is_file() && fs::read(&from).unwrap() != fs::read(copy.join(&path)).unwrap()
+        {
+            lose("data");
+        }
+        if item.mode != new.mode {
+            lose("mode");
+        }
+        if !near(item.created, new.created) {
+            lose("created");
+        }
+        if !near(item.modified, new.modified) {
+            lose("modified");
+        }
+        if item.flags != new.flags {
+            lose("flags");
+        }
+        if item.rules != new.rules {
+            lose("rules");
+        }
+        for (name, value) in &item.attributes {
+            if new.attributes.get(name) != Some(value) {
+                lose(name);
+            }
+        }
+    }
+    lost
+}
+
+/// XXPLORER-N2 on the real thing, where renaming can't refuse to replace and nothing has links.
+#[test]
+fn an_interrupted_move_on_exfat_resumes() {
+    let mut f = Fixture::new();
+    let volume = Volume::new(&f, "ExFAT");
+    f.src = volume.0.join("from");
+    f.dst = volume.0.join("to");
+    fs::create_dir(&f.src).unwrap();
+    fs::create_dir(&f.dst).unwrap();
+    fs::write(f.src.join("file"), "text").unwrap();
+    fs::write(f.src.join("empty"), "").unwrap();
+    fs::create_dir(f.src.join("folder")).unwrap();
+    fs::write(f.src.join("folder/inner"), "inner").unwrap();
+    for name in ["file", "empty", "folder"] {
+        let mut job = f.job(&f.src.join(name), Transfer::Move);
+        with(CRASH_AFTER_CLAIM, || job.run(quiet).unwrap_err());
+        assert!(f.src.join(name).exists());
+        assert!(f.dst.join(name).exists(), "the claim");
+        drop(job);
+        clean(&f.resume());
+        assert!(!f.src.join(name).exists());
+    }
+    assert_eq!(fs::read(f.dst.join("file")).unwrap(), b"text");
+    assert_eq!(fs::read(f.dst.join("empty")).unwrap(), b"");
+    assert_eq!(fs::read(f.dst.join("folder/inner")).unwrap(), b"inner");
+}
+
+/// MAC-T2: every kind of metadata, after each operation and on each format, against `cp -Rp`.
+#[test]
+fn no_operation_loses_metadata_that_cp_keeps() {
+    for format in ["APFS", "Case-sensitive APFS", "HFS+", "ExFAT"] {
+        let mut f = Fixture::new();
+        let volume = Volume::new(&f, format);
+        let tree = f.tree();
+        let rich = tree.join("rich");
+        fs::write(&rich, "rich").unwrap();
+        fs::write(rich.join("..namedfork/rsrc"), "a resource fork").unwrap();
+        let info = "54455854747478740000".to_owned() + &"0".repeat(44);
+        let large = "5A".repeat(20_000);
+        for (name, hex) in [
+            ("com.apple.FinderInfo", info.as_str()),
+            ("com.apple.metadata:_kMDItemUserTags", "62706C697374"),
+            ("user.large", &large),
+        ] {
+            tool("xattr", &["-wx", name, hex], &rich);
+        }
+        let quarantine = "0083;5f000000;Safari;";
+        tool("xattr", &["-w", "com.apple.quarantine", quarantine], &rich);
+        tool(
+            "xattr",
+            &["-s", "-w", "user.note", "link"],
+            &tree.join("hidden"),
+        );
+        tool("chmod", &["+a", "user:_www allow read"], &rich);
+        fs::write(tree.join("program"), "#!/bin/sh").unwrap();
+        fs::set_permissions(tree.join("program"), fs::Permissions::from_mode(0o751)).unwrap();
+        fs::write(tree.join("empty"), "").unwrap();
+        age(&rich);
+        age(&tree);
+        let exfat = format == "ExFAT";
+        if exfat {
+            for name in ["link", "denied"] {
+                unseal(&open(&tree.join(name))).unwrap();
+                fs::remove_file(tree.join(name)).unwrap(); // exFAT has no links
+            }
+        }
+        let place = |name: &str| {
+            let folder = volume.0.join(name);
+            fs::create_dir(&folder).unwrap();
+            folder
+        };
+
+        // cp may complain about what the format can't hold. What it did copy counts.
+        let reference = place("cp").join("tree");
+        let _ = Command::new("cp")
+            .arg("-Rp")
+            .args([&tree, &reference])
+            .output()
+            .unwrap();
+        let allowed = losses(&tree, &reference);
+        let check = |what: &str, copy: &Path| {
+            let lost = losses(&tree, copy);
+            let more: Vec<_> = lost.difference(&allowed).collect();
+            assert!(more.is_empty(), "{format}, {what}: {more:?}");
+            if !exfat {
+                assert!(lost.is_empty(), "{format}, {what}: {lost:?}");
+            }
+        };
+        let report = |outcome: &JobOutcome| {
+            assert!(outcome.errors.is_empty(), "{format}: {:?}", outcome.errors);
+            if exfat {
+                assert!(outcome.permissions_dropped);
+                assert!(outcome.metadata_dropped.contains(&"access lists"));
+            } else {
+                clean(outcome);
+            }
+        };
+
+        f.dst = place("copy");
+        report(&f.job(&tree, Transfer::Copy).run(quiet).unwrap());
+        check("copy", &f.dst.join("tree"));
+
+        f.dst = place("resumed");
+        let mut job = f.job(&tree, Transfer::Copy);
+        job.run(|progress| match progress {
+            JobProgress::Ready { .. } => Err(crashed()),
+            _ => Ok(()),
+        })
+        .unwrap_err();
+        drop(job);
+        report(&f.resume());
+        check("resumed copy", &f.dst.join("tree"));
+
+        // From the volume to itself: nothing more is lost.
+        let there = f.dst.join("tree");
+        f.dst = place("within");
+        let outcome = f.job(&there, Transfer::Copy).run(quiet).unwrap();
+        assert!(outcome.errors.is_empty(), "{format}: {:?}", outcome.errors);
+        check("copy within the volume", &f.dst.join("tree"));
+
+        f.dst = place("replaced");
+        let old = f.dst.join(rich.file_name().unwrap());
+        fs::write(&old, "old").unwrap();
+        let mut job = f.job(&rich, Transfer::Copy);
+        overwrite(&mut job);
+        report(&job.run(quiet).unwrap());
+        drop(job);
+        let lost = losses(&rich, &old);
+        let named = Path::new(rich.file_name().unwrap());
+        assert!(
+            lost.iter()
+                .all(|(_, what)| allowed.contains(&(named.to_owned(), what.clone()))),
+            "{format}, replacing: {lost:?}"
+        );
+
+        f.dst = place("moved");
+        let before = kept(&tree);
+        report(&f.job(&tree, Transfer::Move).run(quiet).unwrap());
+        assert!(!tree.exists());
+        f.assert_no_stage();
+        if exfat {
+            continue;
+        }
+        let trash = Trash::new(&f.root.path().join("data"));
+        assert_eq!(UndoHistory::new(&f.jobs).undo(&trash).unwrap(), Some(1));
+        if format != "HFS+" {
+            assert_eq!(kept(&tree), before, "{format}, move and undo");
+        }
+        check("the other copies still match after undo", &there);
+        f.assert_no_stage();
+    }
+}
+
 #[test]
 fn a_locked_item_is_not_half_moved() {
     let mut f = Fixture::new();
@@ -1277,7 +1489,8 @@ fn an_interrupted_move_to_the_system_trash_is_found_again() {
             let file = f.src.join("file.txt");
             // Take the name, so that macOS picks one the journal didn't expect.
             fs::write(&file, "other").unwrap();
-            trash.put(&file).unwrap();
+            let put = trash.put(&file);
+            put.unwrap_or_else(|e| panic!("{format} {contents:?}: {e:#}"));
             fs::write(&file, contents).unwrap();
             let history = UndoHistory::new(&f.jobs);
             let snapshot = crate::TrashSnapshot::file(&file).unwrap();
@@ -1296,6 +1509,25 @@ fn an_interrupted_move_to_the_system_trash_is_found_again() {
             assert_eq!(trash.entries().unwrap().len(), 1);
         }
     }
+}
+
+#[test]
+fn a_refused_move_to_the_system_trash_says_what_changed() {
+    let _turn = TRASH.lock().unwrap_or_else(|err| err.into_inner());
+    let (f, _volume, trash) = on_volume("APFS");
+    let file = f.src.join("file");
+    fs::write(&file, "x").unwrap();
+    let source = crate::tree::PinnedDir::resolve(&f.src).unwrap();
+    let name = OsStr::new("file");
+    let stamp = source.open().unwrap().stamp(name).unwrap().unwrap();
+    let refused = trash.put_checked(&source, name, stamp, |_, _, _| {
+        fs::write(&file, "longer")?;
+        Ok(())
+    });
+    let error = format!("{:#}", refused.err().unwrap());
+    assert!(error.contains("Trash: different size"), "{error}");
+    assert_eq!(fs::read(&file).unwrap(), b"longer");
+    assert!(trash.entries().unwrap().is_empty());
 }
 
 #[test]

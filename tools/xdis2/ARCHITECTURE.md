@@ -329,8 +329,10 @@ this moment, there must not be half a file, or a finished one that nobody rememb
 After a crash at any point, the next start reads the record from step 3 and either finishes the job or undoes it.
 One of the tests sets up what a crash would leave after each step, and checks that the next start puts it right.
 
-xdis2 never writes to a source and never replaces a file. If you want a new version of an episode, move the old one
-away first.
+xdis2 never writes to a source, and it never deletes a file that is in the output folder. If you want a new version of
+an episode that xdis2 published, add it again with `--replace`: the new file takes the name when it is done and checked,
+and the old one goes to the trash or to the folder of `--keep-old`. A file that xdis2 did not publish, or that changed
+since, stays.
 
 ## The same tools everywhere
 

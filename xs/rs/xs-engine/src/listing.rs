@@ -105,7 +105,7 @@ pub fn walk(sources: &[OsString], opts: &Options, emit: &mut dyn FnMut(Event) ->
         let source = root.base.join(".");
         emit(Event::Item(item(opts, b".".to_vec(), T_DIR, attrs, attrs.size, Vec::new(), &source)))?;
     }
-    let root_filters = if selection.is_some() { FilterList::default() } else { opts.filters.in_directory(&root.base, false) };
+    let root_filters = if selection.is_some() { FilterList::default() } else { opts.filters.in_directory(&root.base, b"", false) };
     let root_dev = root.attrs.as_ref().map_or(0, |attrs| attrs.hdev);
     let mut stack = vec![Frame {
         entries: prepare(opts, root.entries, b"", &root_filters, selection.is_some(), root_dev),
@@ -117,6 +117,9 @@ pub fn walk(sources: &[OsString], opts: &Options, emit: &mut dyn FnMut(Event) ->
     while let Some(frame) = stack.last_mut() {
         if !frame.files_done {
             for entry in frame.entries.iter().filter(|entry| entry.meta.kind != T_DIR) {
+                if entry.meta.kind == T_REG && opts.skips_age(entry.meta.attrs.mtime) {
+                    continue;
+                }
                 let meta = &entry.meta;
                 let path = scan::join_rel(&frame.rel, &meta.name);
                 emit(Event::Item(item(opts, path, meta.kind, &meta.attrs, meta.size, meta.link.clone(), &entry.path)))?;
@@ -144,7 +147,7 @@ pub fn walk(sources: &[OsString], opts: &Options, emit: &mut dyn FnMut(Event) ->
                 (selection.dirs.get(&rel).map(|dir| dir.entries.clone()).unwrap_or_default(), Arc::new(FilterList::default()))
             }
             None => {
-                let own = Arc::new(frame.filters.in_directory(&entry.path, false));
+                let own = Arc::new(frame.filters.in_directory(&entry.path, &rel, false));
                 let mut listed = Vec::new();
                 for dir in std::iter::once(&entry.path).chain(&entry.also) {
                     match scan::scan_dir_filtered(dir, opts, &own, &rel) {
@@ -357,7 +360,7 @@ pub fn path_valid(path: &[u8]) -> bool {
     })
 }
 
-fn decode(payload: &[u8], features: u64) -> Option<Item> {
+pub(crate) fn decode(payload: &[u8], features: u64) -> Option<Item> {
     let mut d = Decoder::new(payload);
     let path = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES).ok()?;
     let kind = d.byte().ok()?;

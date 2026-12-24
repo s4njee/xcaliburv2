@@ -50,11 +50,10 @@ pub(crate) fn serve(env: &Env, args: AgentArgs) -> Result<i32> {
     } else {
         scratch
     })?;
-    let host = args.host.unwrap_or_else(|| {
-        std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .map(|name| name.trim().to_owned())
-            .unwrap_or_else(|_| "local".into())
-    });
+    let host = args
+        .host
+        .or_else(xdis_agent::host_name)
+        .unwrap_or_else(|| "local".into());
     let executable = std::env::current_exe()?;
     let tools = match args.runtime_dir {
         Some(path) => {
@@ -102,6 +101,16 @@ pub(crate) fn serve(env: &Env, args: AgentArgs) -> Result<i32> {
         batch_push: true,
         sensors: true,
         remote_mux: true,
+        peer_copies: true,
+        pieces: true,
+        live_limits: true,
+        cpu_share: xdis_agent::quota::possible(),
+        cleans: true,
+        time_zone: x_time::now().time_zone().iana_name().map(str::to_owned),
+        core_kinds: x_hosts::cpus::allowed()
+            .ok()
+            .and_then(|allowed| x_hosts::cpus::fast_cpus(&allowed))
+            .is_some(),
     };
     service::serve(
         &agent,
@@ -132,7 +141,7 @@ pub(crate) fn worker(env: &Env, args: WorkerArgs) -> Result<i32> {
     let tools = ResolvedTools::with_runtime(&env.config.tools, args.runtime_dir);
     let agent = Agent::new(&args.host, tools, Layout::new(&args.scratch))?;
     service::worker(
-        &agent,
+        agent,
         Lease {
             job: args.job,
             task: args.task,

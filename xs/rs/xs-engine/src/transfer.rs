@@ -43,6 +43,7 @@ pub(crate) fn connection_closed(side: &str) -> i32 {
         CONNECTION_CLOSED,
         &format!("xs: connection unexpectedly closed ({received} bytes received so far) [{side}]"),
     );
+    crate::hints::connection_lost();
     CONNECTION_CLOSED
 }
 
@@ -56,6 +57,16 @@ fn msg_code(frame: &Frame) -> io::Result<Option<i32>> {
             crate::progress::eprint_code(message.code as i32, &format!("xs: {}", message.text));
         }
         return Ok(Some(message.code as i32));
+    }
+    if message.kind == msg_kind::SPACE {
+        if let Ok(needs) = message.text.parse() {
+            crate::progress::space(crate::progress::Space { free: message.code, needs });
+        }
+        return Ok(None);
+    }
+    if message.kind == msg_kind::SYNCED {
+        crate::context::with(|context| context.synced.store(true, std::sync::atomic::Ordering::Relaxed));
+        return Ok(None);
     }
     if message.kind == msg_kind::ERROR && !message.text.is_empty() {
         crate::progress::eprint(&format!("xs: {}", message.text));
@@ -84,13 +95,19 @@ pub(crate) fn record_deleted(deleted: u64) {
 mod event;
 mod file;
 mod hardlink;
+mod local;
+mod moving;
+pub(crate) use local::suits as suits_local_copy;
 pub mod objstore;
 pub(crate) mod outbox;
 mod receiver;
+mod restart;
 /// rsync's lexical test for a symlink leaving the transfer: the receiver's `--safe-links`, the
 /// sender's `--copy-unsafe-links`.
 pub(crate) use receiver::dir::{unsafe_link, MUNGE_PREFIX};
 mod sender;
+#[cfg(fuzzing)]
+pub(crate) mod fuzz;
 #[cfg(test)]
 mod lane_tests;
 
@@ -98,4 +115,4 @@ pub use receiver::{run_receiver, DataIn};
 pub(crate) use receiver::ReceivedData;
 pub use sender::{run_sender, DataLaneLimit, DataOut};
 pub(crate) use sender::DataOutputs;
-pub(crate) use file::abandon_temps;
+pub(crate) use file::{abandon_temps, Writing};

@@ -3,7 +3,8 @@
 //!
 //! The worker never outlives its session (E3.2): EOF on stdin, a broken stdout, `abort`, SIGTERM,
 //! SIGHUP or SIGINT each cancel every task (killing its process group), delete this session's
-//! scratch, and exit within 3 s.
+//! scratch, and exit within 3 s. That holds from the start, while the worker is still running its
+//! tools for the fingerprint.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, TryLockError};
@@ -182,13 +183,19 @@ fn load1() -> f64 {
 pub fn main(args: WorkerArgs) -> anyhow::Result<u8> {
     let out = Out(Arc::new(Mutex::new(BufWriter::new(io::stdout()))));
     let (tx, rx) = mpsc::channel::<Input>();
+    // Set as soon as the session is over. The tools that a fingerprint runs watch it, because this
+    // thread cannot read `rx` while it collects the first one.
+    let stopping = CancelToken::new();
     {
-        let tx = tx.clone();
+        let (tx, stopping) = (tx.clone(), stopping.clone());
         thread::spawn(move || {
             for line in io::stdin().lock().lines() {
                 match line {
                     Ok(line) if line.trim().is_empty() => {}
                     Ok(line) => {
+                        if matches!(decode::<ToWorker>(&line), Ok(ToWorker::Abort)) {
+                            stopping.cancel();
+                        }
                         if tx.send(Input::Line(line)).is_err() {
                             return;
                         }
@@ -196,14 +203,16 @@ pub fn main(args: WorkerArgs) -> anyhow::Result<u8> {
                     Err(_) => break,
                 }
             }
+            stopping.cancel();
             let _ = tx.send(Input::Eof);
         });
     }
     let mut signals = Signals::new([SIGTERM, SIGHUP, SIGINT]).context("install signal handlers")?;
     {
-        let tx = tx.clone();
+        let (tx, stopping) = (tx.clone(), stopping.clone());
         thread::spawn(move || {
             for sig in signals.forever() {
+                stopping.cancel();
                 let _ = tx.send(Input::Signal(sig));
             }
         });
@@ -241,29 +250,46 @@ pub fn main(args: WorkerArgs) -> anyhow::Result<u8> {
         None => std::env::temp_dir().join(format!("xdis-calibration-{}", std::process::id())),
     };
     let profile = crate::fingerprint::Profile::for_job(&args.job, &args.tools);
-    let fingerprint = crate::fingerprint::collect(&profile, args.xs_rs.as_deref(), &work);
-    {
+    let fingerprint = crate::fingerprint::collect(&profile, args.xs_rs.as_deref(), &work, &stopping);
+    if stopping.is_cancelled() {
+        if let Some(s) = &scratch {
+            let _ = fs::remove_dir_all(&s.session_dir);
+        }
+        let _ = out.send(&FromWorker::Bye {
+            reason: "stopped while starting".into(),
+        });
+        return Ok(0);
+    }
+    // Dropping `end_rechecks` ends the thread's wait for its next check.
+    let (end_rechecks, recheck_wait) = mpsc::channel::<()>();
+    let rechecks = {
         // E8.5: recheck the cheap part now and then, and the whole fingerprint when that changed.
         let (profile, xs_rs, tx) = (profile.clone(), args.xs_rs.clone(), tx.clone());
+        let stopping = stopping.clone();
         let mut last_id = fingerprint.id.clone();
-        let mut last_state = crate::fingerprint::cheap_state(&profile, xs_rs.as_deref());
+        let mut last_state = crate::fingerprint::cheap_state(&profile, xs_rs.as_deref(), &stopping);
         let interval = fingerprint_interval();
         thread::spawn(move || loop {
-            thread::sleep(interval);
-            let state = crate::fingerprint::cheap_state(&profile, xs_rs.as_deref());
+            if recheck_wait.recv_timeout(interval) != Err(RecvTimeoutError::Timeout) {
+                return;
+            }
+            let state = crate::fingerprint::cheap_state(&profile, xs_rs.as_deref(), &stopping);
             if state == last_state {
                 continue;
             }
             last_state = state;
-            let fp = crate::fingerprint::collect(&profile, xs_rs.as_deref(), &work);
+            let fp = crate::fingerprint::collect(&profile, xs_rs.as_deref(), &work, &stopping);
+            if stopping.is_cancelled() {
+                return;
+            }
             if fp.id != last_id {
                 last_id = fp.id.clone();
                 if tx.send(Input::Fingerprint(fp.to_json())).is_err() {
                     return;
                 }
             }
-        });
-    }
+        })
+    };
     out.send(&FromWorker::HelloAck {
         proto: PROTOCOL_VERSION,
         xdis_version: env!("CARGO_PKG_VERSION").into(),
@@ -484,6 +510,8 @@ pub fn main(args: WorkerArgs) -> anyhow::Result<u8> {
     };
 
     // Stop: cancel everything, give the tasks a moment to kill their process groups, clean up.
+    stopping.cancel();
+    drop(end_rechecks);
     for (_, cancel) in running.values() {
         cancel.cancel();
     }
@@ -496,6 +524,9 @@ pub fn main(args: WorkerArgs) -> anyhow::Result<u8> {
             Ok(_) => {}
             Err(_) => break,
         }
+    }
+    while !rechecks.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
     }
     if let Some(s) = &scratch {
         let _ = fs::remove_dir_all(&s.session_dir);

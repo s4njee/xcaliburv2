@@ -6,7 +6,7 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt,
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
-use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+use nix::sys::socket::getsockopt;
 use nix::unistd::geteuid;
 
 pub fn default_path() -> PathBuf {
@@ -20,6 +20,17 @@ pub fn default_path() -> PathBuf {
             .join(format!("xcalibur-{}", geteuid()))
             .join("xdis2.sock")
     }
+}
+
+#[cfg(target_os = "linux")]
+fn peer_user(stream: &UnixStream) -> nix::Result<u32> {
+    use nix::sys::socket::sockopt::PeerCredentials;
+    Ok(getsockopt(stream, PeerCredentials)?.uid())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peer_user(stream: &UnixStream) -> nix::Result<u32> {
+    Ok(nix::unistd::getpeereid(stream)?.0.as_raw())
 }
 
 pub struct Listener {
@@ -117,8 +128,7 @@ impl Listener {
         loop {
             match self.inner.accept() {
                 Ok((stream, _))
-                    if getsockopt(&stream, PeerCredentials)
-                        .is_ok_and(|peer| peer.uid() == geteuid().as_raw()) =>
+                    if peer_user(&stream).is_ok_and(|user| user == geteuid().as_raw()) =>
                 {
                     stream.set_nonblocking(false)?;
                     return Ok(Some(stream));

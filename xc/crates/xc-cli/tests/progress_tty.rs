@@ -29,7 +29,7 @@ fn pty_size(columns: u16, rows: u16) -> (File, File) {
             &mut master,
             &mut slave,
             std::ptr::null_mut(),
-            std::ptr::null(),
+            std::ptr::null_mut(),
             &size,
         )
     };
@@ -54,7 +54,7 @@ fn attach_terminal(child: &mut Command, master: &File, slave: &File) {
     // remains open in the parent while spawn runs its pre_exec hook.
     unsafe {
         child.pre_exec(move || {
-            if libc::setsid() == -1 || libc::ioctl(fd, libc::TIOCSCTTY, 0) == -1 {
+            if libc::setsid() == -1 || libc::ioctl(fd, libc::TIOCSCTTY as _, 0) == -1 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
@@ -210,7 +210,7 @@ fn xc_requires_both_terminals_or_fails_without_prompting() {
             thread::sleep(Duration::from_millis(10));
         }
         let output = child.wait_with_output().unwrap();
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(6));
         let stderr = if error_tty {
             read_terminal(master, Vec::new())
         } else {
@@ -241,7 +241,7 @@ fn xc_terminal_errors_show_the_code_and_then_the_hint() {
         "× ./loose.txt is UTF-8 text, not an archive\r\n\r\n",
         "hint: Give xc a tar, ZIP, 7z, or RAR archive. For a raw compressed stream, use xc decompress INPUT.\r\n",
     ).as_bytes());
-    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert_eq!(child.wait().unwrap().code(), Some(4));
 }
 
 #[test]
@@ -706,6 +706,7 @@ fn encrypted_zip_prompt_does_not_echo_its_password() {
             "file",
             "--encrypt",
             "aes",
+            "--weak-ok",
             "--password-file",
             "pass",
         ])

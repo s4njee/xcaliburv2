@@ -15,6 +15,27 @@ _xs() {
 
     local context curcontext="$curcontext" state line
     _arguments "${_arguments_options[@]}" : \
+'*--plan=[save what the copy would do in FILE, and change nothing else]:FILE:_default' \
+'*--apply=[do what the plan in FILE says, unless either side changed since]:FILE:_default' \
+'*--explain=[say whether the copy would send this file, and why, and change nothing]:PATH:_default' \
+'*--skip=[leave out a named set\: junk, caches, build or your own; \`list\` shows them]:SET,...:_default' \
+'*--only=[copy only these paths inside the source, in their places]:PATH,...:_default' \
+'*-B+[compare changed files in blocks of SIZE, 1K to 256K]:SIZE:_default' \
+'*--block-size=[compare changed files in blocks of SIZE, 1K to 256K]:SIZE:_default' \
+'*--checksum-choice=[xxh128, xxh3 or auto, which all mean what xs uses]:NAME:_default' \
+'*--port=[the port of the remote ssh server]:PORT:_default' \
+'*--contimeout=[give up connecting over ssh after this long]:SECONDS:_default' \
+'*--newer-than=[copy only files changed since WHEN\: an age such as 7d, or a date]:WHEN:_default' \
+'*--older-than=[copy only files last changed before WHEN]:WHEN:_default' \
+'*--snapshot-dest=[after a copy without errors, take a snapshot of the ZFS dataset that received it, called NAME and the time]::NAME:_default' \
+'*--then=[after a copy without errors, run COMMAND on the computer that received it]:COMMAND:_default' \
+'*--then-if-changed=[as --then, if the copy changed files]:COMMAND:_default' \
+'*--usermap=[give files of some owners to others]:FROM:TO,...:_default' \
+'*--groupmap=[give files of some groups to others]:FROM:TO,...:_default' \
+'*-M+[give --fake-super or --super to the other end only]:OPTION:_default' \
+'*--remote-option=[give --fake-super or --super to the other end only]:OPTION:_default' \
+'*--reconnect=[when the connection of a remote copy is lost, connect again and go on, giving up after N failures in a row (default 12)]::N:_default' \
+'*--memory=[keep each end'\''s buffers within SIZE, at least 32M (default\: up to 128M, less when memory is short)]:SIZE:_default' \
 '*-j+[worker threads or connections per download (default 4)]:N:_default' \
 '*--jobs=[worker threads or connections per download (default 4)]:N:_default' \
 '*-e+[remote shell (or \$XSYNC_RSH, \$RSYNC_RSH)]:COMMAND:_default' \
@@ -52,6 +73,27 @@ _xs() {
 '--dry-run[show what would change and write nothing]' \
 '--safe-links[skip symlinks whose targets leave the transfer root]' \
 '--inplace[update existing regular files in place, preserving hardlinks]' \
+'--no-clone[write a local copy'\''s bytes anew, instead of sharing large files'\'' storage where the filesystem can clone them]' \
+'--explain-cmd[say in words what the command would do, and do nothing]' \
+'--no-mkpath[stop if the destination'\''s parent folder is missing, rather than create it and say so]' \
+'--gitignore[leave out what the source'\''s .gitignore files name, in each folder as git does]' \
+'--no-git-dir[leave out .git too]' \
+'-y[compare a new file with one of a similar name in its folder]' \
+'--fuzzy[compare a new file with one of a similar name in its folder]' \
+'--detect-renames[do not send large files (over 1M) again that were only moved in the source]' \
+'-4[connect over IPv4 only (ssh)]' \
+'--ipv4[connect over IPv4 only (ssh)]' \
+'-6[connect over IPv6 only (ssh)]' \
+'--ipv6[connect over IPv6 only (ssh)]' \
+'--notify[say on the desktop when the run has ended, or run COMMAND]' \
+'--allow-sleep[let this computer sleep during a long copy]' \
+'--remote-sudo[run the other end as root, where sudo needs no password for it]' \
+'--fake-super[keep owners, set-id bits and devices in an attribute of each file]' \
+'--eject[unmount the destination'\''s removable disk after a copy without errors]' \
+'--no-defaults[ignore ~/.config/xsync/config and \$XSYNC_OPTS, whose options go before the command line'\''s]' \
+'--confirm[say how much would be copied and how much room there is, and ask before starting]' \
+'--no-atomic[write a large new file under its own name, not under a temporary one until it is whole]' \
+'--trash[move files that are replaced or deleted into DST/.xs-trash, from where xs undo or xs trash puts them back]' \
 '-z[zstd frames]' \
 '--compress[zstd frames]' \
 '--no-auto-compress[pushing without -z, never compress (by default a pushing client compresses while the link is slower than compression)]' \
@@ -71,7 +113,7 @@ _xs() {
 '-c[resume HTTP(S) downloads from verified partial data (default on)]' \
 '--continue[resume HTTP(S) downloads from verified partial data (default on)]' \
 '--allow-overwrite[allow HTTP(S) downloads to replace an existing regular file]' \
-'*::operands:_files' \
+'*::operands:_xs_paths' \
 && ret=0
 }
 
@@ -79,6 +121,29 @@ _xs() {
 _xs_commands() {
     local commands; commands=()
     _describe -t commands 'xs commands' commands "$@"
+}
+
+# HOST:PATH: what is there, asked over ssh (xs --complete-path). Everything else is a file here.
+(( $+functions[_xs_paths] )) ||
+_xs_paths() {
+    local word=${(Q)PREFIX}
+    if [[ $word != [A-Za-z0-9_]*:* || $word == *://* || ${word%%:*} == */* ]]; then
+        _files
+        return
+    fi
+    local -a all folders files
+    all=(${(f)"$(command xs --complete-path $word 2>/dev/null)"})
+    folders=(${(M)all:#*/})
+    files=(${all:#*/})
+    local ret=1
+    # Only the last part of each is shown.
+    local -a shown
+    shown=(${${folders%/}##*[:/]})
+    shown=(${^shown}/)
+    (( $#folders )) && compadd -S '' -d shown -- $folders && ret=0
+    shown=(${files##*[:/]})
+    (( $#files )) && compadd -d shown -- $files && ret=0
+    return ret
 }
 
 if [ "$funcstack[1]" = "_xs" ]; then

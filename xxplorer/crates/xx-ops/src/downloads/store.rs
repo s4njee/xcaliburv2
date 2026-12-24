@@ -44,12 +44,17 @@ pub(super) struct Record {
     /// The name was checked and is this download's own; its partial file is stored under it.
     pub placed: bool,
     pub streams: usize,
+    /// What the file is checked against: `ALGORITHM:HEX`, or [`BESIDE`].
+    pub checksum: Option<String>,
     pub total: Option<u64>,
     pub saved: Saved,
     pub message: String,
     /// When it finished, in seconds since 1970.
     pub finished: Option<i64>,
 }
+
+/// A record's checksum is in a file next to the link's.
+pub(super) const BESIDE: &str = "beside";
 
 pub(super) struct Store {
     conn: Connection,
@@ -91,11 +96,15 @@ impl Store {
              );",
         )?;
         // Added after the first lists were written.
-        let dated = conn
-            .prepare("SELECT 1 FROM pragma_table_info('session_download') WHERE name = 'finished'")?
-            .exists([])?;
-        if !dated {
-            conn.execute_batch("ALTER TABLE session_download ADD COLUMN finished INTEGER")?;
+        for (column, kind) in [("finished", "INTEGER"), ("checksum", "TEXT")] {
+            let there = conn
+                .prepare("SELECT 1 FROM pragma_table_info('session_download') WHERE name = ?")?
+                .exists([column])?;
+            if !there {
+                conn.execute_batch(&format!(
+                    "ALTER TABLE session_download ADD COLUMN {column} {kind}"
+                ))?;
+            }
         }
         Ok(Self {
             conn,
@@ -106,7 +115,7 @@ impl Store {
     pub fn load(&self) -> rusqlite::Result<Vec<Record>> {
         let mut query = self.conn.prepare(
             "SELECT id, url, folder, name, named, placed, streams, total, saved, message,
-                    finished
+                    finished, checksum
              FROM session_download ORDER BY position, id",
         )?;
         let rows = query.query_map([], |row| {
@@ -124,6 +133,7 @@ impl Store {
                 saved: Saved::from_i64(row.get(8)?),
                 message: row.get(9)?,
                 finished: row.get(10)?,
+                checksum: row.get(11)?,
             })
         })?;
         rows.collect()
@@ -135,9 +145,10 @@ impl Store {
         for record in records {
             tx.execute(
                 "INSERT INTO session_download
-                     (position, url, folder, name, named, placed, streams, total, saved, message)
+                     (position, url, folder, name, named, placed, streams, total, saved, message,
+                      checksum)
                  VALUES ((SELECT coalesce(max(position), 0) + 1 FROM session_download),
-                         ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
                     record.url,
                     record.folder.as_os_str().as_bytes(),
@@ -148,6 +159,7 @@ impl Store {
                     record.total.map(|n| n as i64),
                     record.saved as i64,
                     record.message,
+                    record.checksum,
                 ],
             )?;
             record.id = DownloadId(tx.last_insert_rowid());

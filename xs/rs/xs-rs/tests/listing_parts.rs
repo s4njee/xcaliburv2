@@ -165,9 +165,11 @@ fn copy(how: &str, source: &Path, dest: &Path, extra: &[&str]) -> String {
     copy_with(how, xs_rs(), source, dest, extra, Some(PART))
 }
 
-/// Itemized lines in order, less the one that names the destination itself.
+/// Itemized lines in order, less the one that names the destination itself, and what a dry run
+/// says is free on its disk, which other programs change.
 fn sorted_lines(text: &str) -> Vec<&str> {
-    let mut lines: Vec<&str> = text.lines().filter(|line| !line.starts_with("created directory ")).collect();
+    let lines = text.lines().filter(|line| !line.starts_with("created directory "));
+    let mut lines: Vec<&str> = lines.map(|line| line.split(" more, and ").next().unwrap_or(line)).collect();
     lines.sort();
     lines
 }
@@ -194,11 +196,13 @@ fn a_listing_in_parts_copies_updates_and_finishes_as_one_listing() {
         fs::write(source.join("big/d05/s1"), b"changed too\n").unwrap();
         close(&source);
         let changed = copy(how, &source, &dest, &["-H", "-i"]);
-        let sent: Vec<&str> = sorted_lines(&changed)
+        let mut sent: Vec<&str> = sorted_lines(&changed)
             .into_iter()
             .filter(|line| line.starts_with(">f") || line.starts_with("<f"))
             .map(|line| &line[12..])
             .collect();
+        // By name: whether an update also changes a file's time depends on the clock's second.
+        sent.sort();
         assert_eq!(sent, ["big/d05/s1", "big/f34"], "{how}: {changed}");
         assert_eq!(tree(&dest), tree(&source), "{how}: an update");
         unlock(&source);

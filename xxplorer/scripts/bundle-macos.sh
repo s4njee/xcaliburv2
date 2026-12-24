@@ -2,6 +2,10 @@
 # Build a locally runnable XXplorer.app. Run from any directory on a Mac. To install it into
 # ~/Applications, replacing the one there, use install-macos.sh. --universal makes one app for
 # Apple silicon and Intel; it needs both Rust targets (rustup target add).
+#
+# It is signed with the "Apple Development" identity in the keychain, if there is one, whose name
+# (an email address) anyone can read in the app. To give a build to others, set
+# XX_SIGN_IDENTITY to another identity, or to - for none.
 set -euo pipefail
 
 if [[ $(uname -s) != Darwin ]]; then
@@ -127,10 +131,32 @@ done
 iconutil -c icns "$staging/XXplorer.iconset" -o "$contents/Resources/XXplorer.icns"
 cp "$root/xxplorer/assets/macos/xxplorer.sdef" "$contents/Resources/"
 plutil -lint "$contents/Info.plist"
-for program in xxdu xxplorer-thumbnailer xx-imageio; do
-    codesign --force --sign - "$contents/MacOS/$program"
-done
-codesign --force --sign - "$bundle"
+
+# Sign with this Mac's development identity if it has one (MAC-P1). macOS remembers what the user
+# allowed by the signature: with a certificate that is the same after a rebuild, but an ad hoc
+# signature is another app each time. No timestamp, so that no server is asked.
+sign_bundle() {
+    local program
+    for program in xxdu xxplorer-thumbnailer xx-imageio; do
+        codesign --force --timestamp=none --sign "$1" "$contents/MacOS/$program" || return 1
+    done
+    codesign --force --timestamp=none --sign "$1" "$bundle"
+}
+identity="${XX_SIGN_IDENTITY:-}"
+if [[ -n "$identity" ]]; then
+    # Asked for by name: anything else would be a surprise.
+    sign_bundle "$identity"
+else
+    identity="$(security find-identity -v -p codesigning |
+        sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Apple Development: .*/\1/p' | head -n 1)"
+    if [[ -z "$identity" ]]; then
+        echo "No development identity: signed ad hoc, so macOS asks for permissions again after each build." >&2
+        sign_bundle -
+    elif ! sign_bundle "$identity"; then
+        echo "Signing with the development identity failed: signed ad hoc, so macOS asks for permissions again." >&2
+        sign_bundle -
+    fi
+fi
 codesign --verify --deep --strict "$bundle"
 # A bundle from an earlier run is replaced; it leaves with the staging folder (MAC-P7).
 if [[ -e "$app" ]]; then

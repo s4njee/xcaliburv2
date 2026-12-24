@@ -69,8 +69,8 @@ use crate::error::Context;
 use crate::progress::{self, Phase, Progress};
 use crate::progress::{Event, Observer};
 use crate::questions::{
-    self, Answer, Asker, Conflict, ConflictKind, FileKind, FileState, Mailbox, OnConflict,
-    QuestionId, QuestionKind, Resolution, Scope, Snapshot,
+    self, Answer, Asker, Conflict, ConflictKind, FileKind, Mailbox, OnConflict, QuestionId,
+    QuestionKind, Resolution, Scope, Snapshot,
 };
 use crate::{Error, ErrorKind, ErrorReport, Result, Sink, tarball};
 use serde::{Deserialize, Serialize};
@@ -79,13 +79,22 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 mod conflicts;
+mod create;
 mod integrity;
 mod limits;
+mod names;
+mod preflight;
 pub(crate) mod selection;
+pub use crate::questions::OnConflict as ConflictPolicy;
 #[doc(hidden)]
 pub use conflicts::Comparison;
+pub use create::{CreateEncoding, CreateMapped, OverwritePolicy, SourceMapping};
 pub use limits::{
     DECODER_MEMORY, Limits, RATIO_FLOOR, Totals as LimitTotals, free_bytes, name as limit_name,
+};
+pub use preflight::{
+    DestinationChoice, ExtractPlan, ExtractPreview, ExtractPublication, MetadataOmission,
+    PlannedAction, PlannedEntry,
 };
 #[doc(hidden)]
 pub use selection::Selected;
@@ -147,8 +156,12 @@ pub enum Request {
     ExtractSelected(ExtractSelected),
     /// Create an archive.
     Create(Create),
+    /// Create an archive from sources with explicit member names.
+    CreateMapped(CreateMapped),
     /// Check an archive's integrity.
     Test(Test),
+    /// Check selected members of an archive.
+    TestSelected(TestSelected),
     /// Change an archive's members (not implemented yet).
     Edit(Edit),
     /// Rewrite an archive in another format.
@@ -228,6 +241,15 @@ pub struct Create {
 pub struct Test {
     /// The archive to read.
     pub archive: PathBuf,
+}
+
+/// Verify the payloads of an explicit member selection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestSelected {
+    /// The archive to read. Tar supports standard input at `-`.
+    pub archive: PathBuf,
+    /// Members to verify. IDs refer to positions in archive order.
+    pub selection: Vec<MemberSelector>,
 }
 
 /// Add members to an archive or remove them. Not implemented yet (backlog
@@ -375,7 +397,7 @@ pub enum Outcome {
         /// The format written.
         format: Format,
     },
-    /// The archive was read in full and every checksum matched.
+    /// The requested archive members were read and their checksums matched.
     Tested {
         /// Members checked.
         entries: u64,
@@ -410,6 +432,7 @@ impl Request {
                 }
                 archive_format(create.format, &create.archive)?.check_create(create.level)
             }
+            Self::CreateMapped(create) => create.validate(),
             Self::Convert(convert) => {
                 archive_format(convert.format, &convert.output)?.check_create(convert.level)
             }
@@ -419,6 +442,7 @@ impl Request {
                 filter.check_level(compress.level)
             }
             Self::ExtractSelected(request) => request.validate(),
+            Self::TestSelected(request) => selection::selectors(&[], &request.selection).map(drop),
             Self::Edit(_) => Err(Error::unsupported_format(
                 "editing archives is not implemented yet",
             )),
@@ -438,6 +462,7 @@ impl Request {
         match self {
             Self::Extract(extract) => extract.conflicts == OnConflict::Ask,
             Self::ExtractSelected(request) => request.extract.conflicts == OnConflict::Ask,
+            Self::CreateMapped(create) => create.asks_questions(),
             _ => false,
         }
     }
@@ -449,6 +474,7 @@ impl Request {
         match self {
             Self::List(list) => list.print_names,
             Self::Create(create) => dash(&create.archive),
+            Self::CreateMapped(create) => dash(&create.archive),
             Self::Convert(convert) => dash(&convert.output),
             Self::Compress(compress) => dash(&compress.output),
             Self::Decompress(decompress) => dash(&decompress.output),
@@ -456,6 +482,7 @@ impl Request {
             | Self::Extract(_)
             | Self::ExtractSelected(_)
             | Self::Test(_)
+            | Self::TestSelected(_)
             | Self::Edit(_) => false,
         }
     }
@@ -524,6 +551,32 @@ pub fn run(
         return Err(partial_error(&ledger.failed));
     }
     Ok(outcome)
+}
+
+/// The damage an integrity test found.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Damage {
+    /// One report for each damaged member, in the order they were read.
+    pub members: Vec<EntryReport>,
+    /// The archive could not be read to its end, so some members were not checked.
+    pub incomplete: bool,
+}
+
+/// Run an integrity test and report every damaged member. The error is the first one's.
+#[doc(hidden)]
+pub fn run_test(
+    request: &Request,
+    stdout: Option<&mut Stdout<'_>>,
+    progress: &Progress,
+) -> (Result<Outcome>, Damage) {
+    let mut ledger = Ledger::default();
+    let outcome = run_recording(request, stdout, progress, None, &mut ledger);
+    let damage = Damage {
+        members: ledger.failed,
+        incomplete: ledger.stopped,
+    };
+    (outcome, damage)
 }
 
 /// Extract from the same open file that a caller already inspected. The
@@ -599,6 +652,7 @@ pub fn stage_selection(
         None,
         true,
         &mut Ledger::default(),
+        None,
     )
 }
 
@@ -622,6 +676,7 @@ pub fn extract_selected_frontend(
         Some(options),
         false,
         &mut ledger,
+        None,
     )?;
     if ledger.failed.is_empty() {
         Ok(ledger.summary(entries))
@@ -630,6 +685,7 @@ pub fn extract_selected_frontend(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn restore_selection(
     request: &Extract,
     selected: &Selected,
@@ -638,6 +694,7 @@ fn restore_selection(
     mut frontend: Option<ExtractOptions<'_>>,
     bounded: bool,
     ledger: &mut Ledger,
+    publication: Option<ExtractPublication>,
 ) -> Result<u64> {
     let skip_mac_metadata = frontend
         .as_ref()
@@ -649,11 +706,13 @@ fn restore_selection(
         // The indexed visitor sees original names before they are re-rooted.
         options.skip_mac_metadata = false;
     }
+    selected.authenticate(skip_mac_metadata)?;
     let selection = Selection {
         conflicts: request.conflicts,
         keep_going: request.keep_going,
         report_restored: true,
         limits: request.limits,
+        publication,
         ..Selection::default()
     };
     restore_entries(
@@ -837,6 +896,8 @@ struct Ledger {
     written: Vec<PathBuf>,
     skipped: Vec<EntryReport>,
     failed: Vec<EntryReport>,
+    /// A test ended before it reached every member.
+    stopped: bool,
     unchanged: usize,
     renamed: usize,
     backed_up: usize,
@@ -886,7 +947,7 @@ fn run_recording(
                 (true, Some(stdout)) => Some(stdout),
                 (true, None) => return Err(Error::invalid_request(NO_STDOUT)),
             };
-            read_members(&list.archive, progress, |entry, _| {
+            read_headers(&list.archive, progress, |entry| {
                 if let Some(stdout) = names.as_deref_mut() {
                     entry::write_name(
                         &mut *stdout.writer,
@@ -929,14 +990,17 @@ fn run_recording(
                 None,
                 false,
                 ledger,
+                None,
             )?;
             Ok(Outcome::Extracted { entries })
         }
         Request::Test(test) => {
-            let entries = read_members(&test.archive, progress, |_, data| {
-                io::copy(data, &mut io::sink())?;
-                Ok(())
-            })?;
+            let entries = test_members(&test.archive, &[], progress, ledger)?;
+            Ok(Outcome::Tested { entries })
+        }
+        Request::TestSelected(test) => {
+            let selectors = selection::selectors(&[], &test.selection)?;
+            let entries = test_members(&test.archive, &selectors, progress, ledger)?;
             Ok(Outcome::Tested { entries })
         }
         Request::Create(create) => {
@@ -952,6 +1016,7 @@ fn run_recording(
             ledger.wrote(&create.archive);
             Ok(Outcome::Created { format })
         }
+        Request::CreateMapped(create) => create.run(&mut stdout, progress, asker, ledger),
         Request::Convert(convert) => {
             let format = archive_format(convert.format, &convert.output)?;
             // Stage the members on disk, then create from them (CRT-5 will
@@ -1012,24 +1077,245 @@ fn run_recording(
     }
 }
 
-/// Visit every member, reporting one entry per member. Returns the number of
-/// members.
-fn read_members(
+/// Check that every member, or the selected ones, decodes in full. A damaged member goes into
+/// `ledger.failed` and the check goes on; the error is the first one's.
+fn test_members(
+    archive: &Path,
+    selectors: &[selection::Selector],
+    progress: &Progress,
+    ledger: &mut Ledger,
+) -> Result<u64> {
+    let mut position = 0;
+    let mut checked = 0;
+    let mut first_error = None;
+    let mut matched = vec![false; selectors.len()];
+    // The members the reader reached, in case it stops at a damaged one. Paths can repeat.
+    let mut reached = std::collections::HashMap::<PathBuf, u32>::new();
+    let indexed_zip = selectors
+        .iter()
+        .any(|selector| matches!(selector, selection::Selector::Id(_)))
+        && zip_file(archive).map_err(|error| error.in_archive(archive))?;
+    let resumable = !indexed_zip && zip_file(archive).unwrap_or(false);
+    let mut include = |entry: &entry::Entry| {
+        if selectors.is_empty() {
+            return true;
+        }
+        let id = crate::browse::EntryId(position);
+        position += 1;
+        let normalized = entry::stripped(&entry.path, 0).ok().flatten();
+        let path = normalized.as_deref().unwrap_or(&entry.path);
+        let mut include = false;
+        for (selector, matched) in selectors.iter().zip(&mut matched) {
+            if selector.matches(id, path) {
+                *matched = true;
+                include = true;
+            }
+        }
+        include
+    };
+    let failed = &mut ledger.failed;
+    let mut check = |entry: &entry::Entry, data: &mut dyn Read| {
+        progress.file(&entry.path, Some(entry.size));
+        let read = (|| -> Result<()> {
+            let count = crate::copy(data, &mut io::sink())?;
+            if matches!(entry.kind, Kind::File) && count != entry.size {
+                return Err(Error::corrupt("member did not decode to its declared size"));
+            }
+            Ok(())
+        })();
+        let Err(error) = read else {
+            checked += 1;
+            progress.file_done();
+            return Ok(());
+        };
+        let error = error
+            .context(format!("archive member {}", entry.path.display()))
+            .in_archive(archive)
+            .at_member(&entry.path);
+        if error.is_cancelled() {
+            progress.file_skipped();
+            return Err(error);
+        }
+        progress.file_failed();
+        failed.push(EntryReport {
+            path: entry.path.clone(),
+            reason: ErrorReport::from(&error),
+        });
+        // Only damage is particular to a member. A wrong password or a failing disk is not.
+        if !matches!(
+            error.kind(),
+            crate::ErrorKind::Corrupt { .. } | crate::ErrorKind::Truncated
+        ) {
+            return Err(error);
+        }
+        first_error.get_or_insert(error);
+        Ok(())
+    };
+    let mut result = visit_test_source(
+        archive,
+        progress,
+        indexed_zip,
+        |entry| {
+            if resumable {
+                *reached.entry(entry.path.clone()).or_default() += 1;
+            }
+            include(entry)
+        },
+        |entry, mut data| check(entry, &mut data),
+    );
+    // libarchive gives up on the whole ZIP when a member's compressed data is damaged. Each of
+    // the others can still be read on its own.
+    if resumable
+        && !reached.is_empty()
+        && result.as_ref().is_err_and(|error| {
+            matches!(
+                error.kind(),
+                crate::ErrorKind::Corrupt { .. } | crate::ErrorKind::Truncated
+            )
+        })
+        && let Ok(index) = crate::browse::ArchiveIndex::open(archive)
+    {
+        result = visit_index(
+            &index,
+            |entry| match reached.get_mut(&entry.path) {
+                Some(count) if *count > 0 => {
+                    *count -= 1;
+                    false
+                }
+                _ => include(entry),
+            },
+            |entry, mut data| check(entry, &mut data),
+        );
+    }
+    if let Err(error) = result {
+        // A stream that breaks inside a member fails again when the visit goes on.
+        let error = first_error
+            .filter(|_| {
+                matches!(
+                    error.kind(),
+                    crate::ErrorKind::Corrupt { .. } | crate::ErrorKind::Truncated
+                )
+            })
+            .unwrap_or_else(|| error.in_archive(archive));
+        if let Some(member) = error.member()
+            && !error.is_cancelled()
+            && ledger.failed.is_empty()
+        {
+            progress.file(member, None);
+            progress.file_failed();
+            ledger.failed.push(EntryReport {
+                path: member.to_owned(),
+                reason: ErrorReport::from(&error),
+            });
+        }
+        ledger.stopped = true;
+        return Err(error);
+    }
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    if let Some(position) = matched.iter().position(|matched| !matched) {
+        return Err(Error::no_such_member(format!(
+            "member selector {} matched nothing",
+            position + 1
+        ))
+        .in_archive(archive));
+    }
+    progress.finish();
+    Ok(checked)
+}
+
+fn zip_file(path: &Path) -> Result<bool> {
+    use std::os::unix::fs::FileExt;
+    if path == Path::new("-") || !fs::metadata(path)?.is_file() {
+        return Ok(false);
+    }
+    let mut signature = [0; 8];
+    let file = File::open(path)?;
+    let count = file.read_at(&mut signature, 0)?;
+    Ok(Format::detect(&signature[..count]) == Format::Zip)
+}
+
+fn visit_test_source(
+    path: &Path,
+    progress: &Progress,
+    indexed_zip: bool,
+    include: impl FnMut(&entry::Entry) -> bool,
+    visit: impl FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()>,
+) -> Result<()> {
+    if !indexed_zip {
+        return archive::visit_past_damage(path, progress, include, visit);
+    }
+
+    // ZIP entry IDs identify central-directory positions. Local headers
+    // need not occur in that same order.
+    progress.phase(Phase::Scanning);
+    let index = crate::browse::ArchiveIndex::open(path)?;
+    progress.begin(None, Phase::Reading);
+    visit_index(&index, include, visit)
+}
+
+/// Visit members one at a time through an index, each read on its own.
+fn visit_index(
+    index: &crate::browse::ArchiveIndex,
+    mut include: impl FnMut(&entry::Entry) -> bool,
+    mut visit: impl FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()>,
+) -> Result<()> {
+    for info in index.entries() {
+        crate::check_interrupt()?;
+        let entry = index.extraction_entry(&info);
+        if !include(&entry) {
+            continue;
+        }
+        if !matches!(entry.kind, Kind::File) {
+            let mut data: &mut dyn Read = &mut io::empty();
+            visit(&entry, &mut data)?;
+            continue;
+        }
+        match index.read(info.id) {
+            Ok(mut reader) => {
+                let mut data: &mut dyn Read = &mut reader;
+                visit(&entry, &mut data)?;
+            }
+            Err(error) => {
+                let mut failed = archive::FailedRead(Some(error));
+                let mut data: &mut dyn Read = &mut failed;
+                visit(&entry, &mut data)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Visit every member's header, reporting one entry per member. Contents are skipped: the names
+/// in a ZIP are readable without its password.
+fn read_headers(
     archive: &Path,
     progress: &Progress,
-    mut visitor: impl FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()>,
-) -> Result<u64> {
-    let mut entries = 0;
-    archive::visit_with_progress(archive, None, progress, Phase::Reading, |entry, data| {
-        // The byte counter here tracks archive input, not individual payloads.
-        progress.file(&entry.path, None);
-        visitor(entry, data)?;
-        progress.file_done();
-        entries += 1;
-        Ok(())
-    })?;
+    mut visitor: impl FnMut(&entry::Entry) -> Result<()>,
+) -> Result<()> {
+    let failed = std::cell::RefCell::new(None);
+    let header = |entry: &entry::Entry| {
+        if failed.borrow().is_none() {
+            // The byte counter here tracks archive input, not individual payloads.
+            progress.file(&entry.path, None);
+            match visitor(entry) {
+                Ok(()) => progress.file_done(),
+                Err(error) => *failed.borrow_mut() = Some(error),
+            }
+        }
+        // Asking for a member after a failure is what stops the visit.
+        failed.borrow().is_some()
+    };
+    let result = archive::visit_selected(archive, progress, header, |_, _| {
+        Err(Error::invalid_request("the listing stopped"))
+    });
+    if let Some(error) = failed.take() {
+        return Err(error);
+    }
+    result?;
     progress.finish();
-    Ok(entries)
+    Ok(())
 }
 
 /// Which members to extract, and how.
@@ -1041,6 +1327,8 @@ struct Selection<'a> {
     keep_going: bool,
     report_restored: bool,
     limits: Limits,
+    skip_root_marker: bool,
+    publication: Option<ExtractPublication>,
 }
 
 impl<'a> From<&'a Extract> for Selection<'a> {
@@ -1052,6 +1340,8 @@ impl<'a> From<&'a Extract> for Selection<'a> {
             keep_going: request.keep_going,
             report_restored: false,
             limits: request.limits,
+            skip_root_marker: false,
+            publication: None,
         }
     }
 }
@@ -1104,11 +1394,23 @@ fn extract_into(
     frontend: Option<ExtractOptions<'_>>,
     ledger: &mut Ledger,
 ) -> Result<u64> {
+    let opened = match file {
+        Some(file) => Some(file),
+        None if archive == Path::new("-") => None,
+        None => {
+            Some(File::open(archive).with_context(|| format!("opening {}", archive.display()))?)
+        }
+    };
+    if let Some(file) = opened.as_ref()
+        && file.metadata()?.is_file()
+    {
+        authenticate_archive(archive, file, &selection)?;
+    }
     let size_hint = frontend.as_ref().and_then(|options| options.size_hint);
     let verify_manifest = frontend
         .as_ref()
         .is_some_and(|options| options.verify_manifest);
-    let archive_bytes = archive_size(archive, file.as_ref()).or(size_hint);
+    let archive_bytes = archive_size(archive, opened.as_ref()).or(size_hint);
     restore_entries(
         destination,
         selection,
@@ -1119,11 +1421,11 @@ fn extract_into(
         ledger,
         |visit| {
             if verify_manifest {
-                return integrity::read_archive(archive, file, progress, size_hint, visit);
+                return integrity::read_archive(archive, opened, progress, size_hint, visit);
             }
             archive::visit_with_progress_hint(
                 archive,
-                file,
+                opened,
                 progress,
                 Phase::Extracting,
                 size_hint,
@@ -1131,6 +1433,31 @@ fn extract_into(
             )
         },
     )
+}
+
+fn authenticate_archive(archive: &Path, file: &File, selection: &Selection<'_>) -> Result<()> {
+    use crate::browse::{ArchiveIndex, OpenOptions};
+    use std::os::unix::fs::FileExt;
+
+    let mut prefix = [0u8; 8];
+    let len = file.read_at(&mut prefix, 0)?;
+    let prefix = &prefix[..len];
+    if !matches!(
+        Format::detect(prefix),
+        Format::Zip | Format::SevenZip | Format::Rar
+    ) && !prefix.starts_with(b"MZ")
+        && !prefix.starts_with(b"\x7fELF")
+    {
+        return Ok(());
+    }
+    let index = ArchiveIndex::open_file(archive, file.try_clone()?, &OpenOptions::new())?;
+    for info in index.entries().filter(|info| info.encrypted) {
+        let entry = index.extraction_entry(&info);
+        if matches!(entry.kind, Kind::File) && selection.includes(&entry.path) {
+            index.authenticate(info.id)?;
+        }
+    }
+    Ok(())
 }
 
 type RestoreVisitor<'a> = dyn FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()> + 'a;
@@ -1147,13 +1474,18 @@ fn restore_entries(
     read: impl FnOnce(&mut RestoreVisitor<'_>) -> Result<()>,
 ) -> Result<u64> {
     let mut frontend = frontend;
-    fs::create_dir_all(destination)?;
-    let mut budget = limits::Budget::new(selection.limits, archive_bytes, destination);
     // `Fail` lets the extractor refuse existing files with its own message.
     // Every other policy replaces at the extractor, after the resolver has
     // decided which entries to write and where.
     let fail = selection.conflicts == OnConflict::Fail;
-    let mut extractor = Extractor::new(destination, !fail, false, selection.strip)?;
+    let mut extractor = if selection.publication.is_some() {
+        Extractor::transactional(destination, !fail, selection.strip)?
+    } else {
+        fs::create_dir_all(destination)?;
+        Extractor::new(destination, !fail, false, selection.strip)?
+    };
+    // After the destination exists, so that its free space can be read.
+    let mut budget = limits::Budget::new(selection.limits, archive_bytes, destination);
     if selection.conflicts == OnConflict::Backup {
         extractor.keep_backups();
     }
@@ -1165,9 +1497,27 @@ fn restore_entries(
             selection.conflicts,
             OnConflict::Fail | OnConflict::Replace | OnConflict::Backup
         ))
-    .then(|| Resolver::new(selection.conflicts, asker));
+    .then(|| {
+        Resolver::new(
+            selection.conflicts,
+            asker,
+            names::NameRules::for_directory(destination),
+            if frontend.is_some() || selection.publication.is_some() {
+                2
+            } else {
+                1
+            },
+        )
+    });
+    let per_file = selection.publication == Some(ExtractPublication::PerFile);
     let mut entries = 0;
-    read(&mut |entry, data| {
+    let result = read(&mut |entry, data| {
+        if selection.skip_root_marker
+            && matches!(entry.kind, Kind::Directory)
+            && matches!(entry::stripped(&entry.path, 0), Ok(Some(path)) if path.as_os_str().is_empty())
+        {
+            return Ok(());
+        }
         let skip = if !selection.includes(&entry.path) {
             Some("excluded by member selection")
         } else if frontend
@@ -1266,6 +1616,14 @@ fn restore_entries(
         };
         match extractor.restore_entry(entry, &mut data, Restore::default()) {
             Ok(outcome) => {
+                if let Some(resolver) = &mut resolver
+                    && matches!(entry.kind, Kind::Directory)
+                {
+                    resolver.record_directory(&entry.path, selection.strip);
+                }
+                if per_file {
+                    extractor.commit_member()?;
+                }
                 entries += 1;
                 if matches!(entry.kind, Kind::File) {
                     ledger.restored_bytes = ledger.restored_bytes.saturating_add(entry.size);
@@ -1275,6 +1633,9 @@ fn restore_entries(
                 progress.file_done();
             }
             Err(error) if selection.keep_going && !ends_the_job(&error) => {
+                if per_file {
+                    extractor.rollback_member()?;
+                }
                 let error = error.at_member(&entry.path);
                 ledger.failed.push(EntryReport {
                     path: entry.path.clone(),
@@ -1285,7 +1646,19 @@ fn restore_entries(
             Err(error) => return Err(error.at_member(&entry.path)),
         }
         Ok(())
-    })?;
+    });
+    if let Err(error) = result {
+        extractor
+            .rollback()
+            .with_context(|| format!("rolling back extraction after {error}"))?;
+        return Err(error);
+    }
+    if selection.publication == Some(ExtractPublication::Transactional) && !ledger.failed.is_empty()
+    {
+        extractor.rollback()?;
+        ledger.restored_bytes = 0;
+        return Ok(0);
+    }
     if extractor.has_deferred_work() {
         progress.phase(Phase::FinishingExtraction);
     }
@@ -1328,22 +1701,43 @@ struct Resolver<'a> {
     /// a renamed directory follows it.
     renames: Vec<(PathBuf, PathBuf)>,
     skipped_dirs: Vec<PathBuf>,
+    rules: names::NameRules,
+    directory_spellings: std::collections::HashMap<PathBuf, PathBuf>,
+    keep_both_first: u64,
 }
 
 impl<'a> Resolver<'a> {
-    fn new(policy: OnConflict, asker: Option<&'a Asker>) -> Self {
+    fn new(
+        policy: OnConflict,
+        asker: Option<&'a Asker>,
+        rules: names::NameRules,
+        keep_both_first: u64,
+    ) -> Self {
         Self {
             policy,
             asker,
             remembered: Vec::new(),
             renames: Vec::new(),
             skipped_dirs: Vec::new(),
+            rules,
+            directory_spellings: std::collections::HashMap::new(),
+            keep_both_first,
+        }
+    }
+
+    fn record_directory(&mut self, path: &Path, strip: usize) {
+        if (self.rules.fold_case || self.rules.normalize)
+            && let Ok(Some(path)) = entry::stripped(path, strip)
+        {
+            self.directory_spellings
+                .entry(self.rules.key(&path).into_owned())
+                .or_insert(path);
         }
     }
 
     fn renamed(&self, path: PathBuf) -> PathBuf {
         for (from, to) in self.renames.iter().rev() {
-            if let Ok(rest) = path.strip_prefix(from) {
+            if let Some(rest) = self.rules.remainder(&path, from) {
                 return if rest.as_os_str().is_empty() {
                     to.clone()
                 } else {
@@ -1375,27 +1769,24 @@ impl<'a> Resolver<'a> {
         if self
             .skipped_dirs
             .iter()
-            .any(|directory| path.starts_with(directory))
+            .any(|directory| self.rules.remainder(&path, directory).is_some())
         {
             return Ok(Placement::Skip(kept(&path)));
         }
-        let incoming = FileState {
-            kind: match entry.kind {
-                Kind::File | Kind::Hardlink(_) => FileKind::File,
-                Kind::Directory => FileKind::Directory,
-                Kind::Symlink(_) => FileKind::Symlink,
-                Kind::Unsupported => FileKind::Other,
-            },
-            size: entry.size,
-            modified: entry.mtime.map(Into::into),
-        };
+        let incoming = conflicts::file_state(entry);
         loop {
             crate::check_interrupt()?;
             let Some(existing) = Snapshot::from_metadata(root.symlink_metadata(&path), &path)?
             else {
                 break;
             };
-            if existing.state.kind == FileKind::Directory && incoming.kind == FileKind::Directory {
+            if existing.state.kind == FileKind::Directory
+                && incoming.kind == FileKind::Directory
+                && self
+                    .directory_spellings
+                    .get(self.rules.key(&path).as_ref())
+                    .is_none_or(|prior| *prior == path)
+            {
                 break;
             }
             let conflict = Conflict {
@@ -1403,14 +1794,10 @@ impl<'a> Resolver<'a> {
                 existing: existing.state,
                 incoming,
                 keep_both_name: if matches!(self.policy, OnConflict::KeepBoth | OnConflict::Ask) {
-                    questions::keep_both_name(
-                        &path,
-                        if frontend.is_some() { 2 } else { 1 },
-                        |candidate| {
-                            Snapshot::from_metadata(root.symlink_metadata(candidate), candidate)
-                                .map(|snap| snap.is_some())
-                        },
-                    )?
+                    questions::keep_both_name(&path, self.keep_both_first, |candidate| {
+                        Snapshot::from_metadata(root.symlink_metadata(candidate), candidate)
+                            .map(|snap| snap.is_some())
+                    })?
                 } else {
                     path.clone()
                 },
@@ -1543,10 +1930,9 @@ impl<'a> Resolver<'a> {
                 let kind = conflict.kind();
                 if let Some(remembered) = self.remembered.iter().rev().find(|remembered| {
                     remembered.kind == kind
-                        && remembered
-                            .directory
-                            .as_deref()
-                            .is_none_or(|remembered| remembered == directory)
+                        && remembered.directory.as_deref().is_none_or(|remembered| {
+                            self.rules.key(remembered) == self.rules.key(directory)
+                        })
                 }) {
                     return Ok(Some(remembered.resolution.clone()));
                 }
@@ -1627,6 +2013,7 @@ fn compress_stream(
     crate::write_output(
         sink(stdout, &request.output)?,
         request.overwrite,
+        original.as_ref(),
         |writer| {
             filter.encode(
                 progress.writer(writer),
@@ -1673,9 +2060,8 @@ fn decompress_stream(
         None if request.input != Path::new("-") => fs::metadata(&request.input).ok(),
         None => None,
     };
-    let total = metadata
-        .filter(fs::Metadata::is_file)
-        .map(|meta| meta.len());
+    let metadata = metadata.filter(fs::Metadata::is_file);
+    let total = metadata.as_ref().map(fs::Metadata::len);
     progress.begin(total, Phase::Decompressing);
     progress.file(
         if request.input == Path::new("-") {
@@ -1702,6 +2088,7 @@ fn decompress_stream(
     crate::write_output(
         sink(stdout, &request.output)?,
         request.overwrite,
+        metadata.as_ref(),
         |writer| {
             let mut writer = limits::Capped::new(progress.writer(writer), allowance, ask);
             crate::copy(&mut reader, &mut writer)?;
@@ -1722,6 +2109,7 @@ pub struct JobId(pub u64);
 pub struct Engine {
     next_id: AtomicU64,
     temp: crate::browse::TempArea,
+    appledouble: bool,
 }
 
 impl Engine {
@@ -1736,7 +2124,29 @@ impl Engine {
         Self {
             next_id: AtomicU64::new(0),
             temp,
+            appledouble: false,
         }
+    }
+
+    /// On macOS, store and restore extended metadata and ACLs as AppleDouble
+    /// in whole ZIP archive jobs. This setting requires the libarchive backend.
+    pub fn with_appledouble_metadata(mut self, enabled: bool) -> Self {
+        self.appledouble = enabled;
+        self
+    }
+
+    fn appledouble_for(&self, request: &Request) -> Result<bool> {
+        if !self.appledouble {
+            return Ok(false);
+        }
+        let enabled = matches!(request, Request::Create(_) | Request::CreateMapped(_))
+            || matches!(request, Request::Extract(extract) if extract.members.is_empty());
+        if enabled && !cfg!(all(target_os = "macos", feature = "libarchive")) {
+            return Err(Error::unsupported_format(
+                "AppleDouble metadata needs macOS and libarchive",
+            ));
+        }
+        Ok(enabled)
     }
 
     /// Where this engine's temporary copies of members go, for
@@ -1756,16 +2166,113 @@ impl Engine {
     /// [`start`](Self::start), with `options` for the questions the job
     /// asks.
     pub fn start_with(&self, request: Request, options: questions::Options) -> Result<JobHandle> {
+        self.start_checked(request, options, None, true)
+    }
+
+    /// Start a job with a password that stays in memory and is excluded from
+    /// the request, its events, and the result. The caller can still answer
+    /// conflict questions through the returned handle.
+    pub fn start_with_password(
+        &self,
+        request: Request,
+        password: questions::Secret,
+        options: questions::Options,
+    ) -> Result<JobHandle> {
+        let password = password.into_archive_password()?;
+        self.start_checked(request, options, Some(password), false)
+    }
+
+    pub(crate) fn start_checked(
+        &self,
+        request: Request,
+        options: questions::Options,
+        password: Option<Arc<crate::archive_secret::Secret>>,
+        ask_password: bool,
+    ) -> Result<JobHandle> {
         request.validate()?;
         if request.writes_stdout() {
             return Err(Error::invalid_request(NO_STDOUT));
         }
+        self.start_job(request, options, None, password, ask_password)
+    }
+
+    /// Inspect an extraction request without creating or modifying its destination.
+    /// The archive must be a local, regular file.
+    pub fn plan(&self, request: Request) -> Result<ExtractPlan> {
+        self.plan_with(request, false, ExtractPublication::Transactional)
+    }
+
+    /// Prepare an extraction from an encrypted archive with a password held
+    /// by the plan until it is started or dropped.
+    pub fn plan_with_password(
+        &self,
+        request: Request,
+        password: questions::Secret,
+    ) -> Result<ExtractPlan> {
+        let password = password.into_archive_password()?;
+        crate::archive_secret::with(Some(password), None, || self.plan(request))
+    }
+
+    /// Plan "Extract here" using the request's destination as the containing
+    /// directory. A single archive directory is kept as-is. Otherwise,
+    /// the plan names an unused wrapper directory after the archive.
+    pub fn plan_here(&self, request: Request) -> Result<ExtractPlan> {
+        self.plan_with(request, true, ExtractPublication::Transactional)
+    }
+
+    /// Plan extraction with an explicit publication mode. When `here` is
+    /// true, select the destination using [`Self::plan_here`].
+    pub fn plan_with(
+        &self,
+        request: Request,
+        here: bool,
+        publication: ExtractPublication,
+    ) -> Result<ExtractPlan> {
+        let appledouble = self.appledouble_for(&request)?;
+        crate::macos_metadata::scope(appledouble, || {
+            ExtractPlan::prepare(request, here, publication)
+        })
+    }
+
+    /// Start the exact archive and destination inspected by `plan`.
+    ///
+    /// If a relevant destination path changed, the job returns
+    /// [`ErrorKind::Conflict`] before extracting. Make a fresh plan and ask
+    /// the user to review it again. With [`OnConflict::Ask`], the usual
+    /// per-entry questions are still delivered while restoring.
+    pub fn start_planned(&self, plan: ExtractPlan) -> Result<JobHandle> {
+        self.start_planned_with(plan, questions::Options::default())
+    }
+
+    /// [`start_planned`](Self::start_planned) with options for its questions.
+    pub fn start_planned_with(
+        &self,
+        plan: ExtractPlan,
+        options: questions::Options,
+    ) -> Result<JobHandle> {
+        let password = plan.password();
+        self.start_job(plan.request().clone(), options, Some(plan), password, false)
+    }
+
+    fn start_job(
+        &self,
+        request: Request,
+        options: questions::Options,
+        plan: Option<ExtractPlan>,
+        password: Option<Arc<crate::archive_secret::Secret>>,
+        ask_password: bool,
+    ) -> Result<JobHandle> {
         let id = JobId(self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
         let token = CancelToken::new();
         let (sender, events) = progress::channel();
         let job_token = token.clone();
         let mailbox = Arc::new(Mailbox::default());
         let job_mailbox = mailbox.clone();
+        let appledouble = if let Some(plan) = &plan {
+            plan.appledouble()
+        } else {
+            self.appledouble_for(&request)?
+        };
         let thread = thread::Builder::new()
             .name(format!("xc-job-{}", id.0))
             .spawn(move || {
@@ -1773,13 +2280,27 @@ impl Engine {
                 let recorder = Arc::new(Recorder::new(Arc::new(sender)));
                 let progress = Progress::new(recorder.clone());
                 let warnings = progress.clone();
-                let asker = Asker::new(job_mailbox, recorder.clone(), options);
+                let asker = Arc::new(Asker::new(job_mailbox, recorder.clone(), options));
                 let mut ledger = Ledger::default();
                 let outcome = diagnostics::scope(
                     move |warning: &diagnostics::Warning| warnings.warn(warning.clone()),
                     || {
                         cancel::scope(&job_token, || {
-                            run_recording(&request, None, &progress, Some(&asker), &mut ledger)
+                            crate::archive_secret::with(password, None, || {
+                                let password_asker = ask_password.then(|| Arc::clone(&asker));
+                                crate::archive_secret::with_questions(password_asker, || {
+                                    crate::macos_metadata::scope(appledouble, || match plan {
+                                        Some(plan) => plan.execute(&progress, &asker, &mut ledger),
+                                        None => run_recording(
+                                            &request,
+                                            None,
+                                            &progress,
+                                            Some(&asker),
+                                            &mut ledger,
+                                        ),
+                                    })
+                                })
+                            })
                         })
                     },
                 );
@@ -1794,6 +2315,17 @@ impl Engine {
         ))
     }
 
+    /// Run a job with an in-memory password and no interactive questions.
+    pub fn run_with_password(&self, request: Request, password: questions::Secret) -> JobResult {
+        if request.asks_questions() {
+            return JobResult::failure(&Error::invalid_request(NO_ANSWERS));
+        }
+        match self.start_with_password(request, password, questions::Options::default()) {
+            Ok(job) => job.wait(),
+            Err(error) => JobResult::failure(&error),
+        }
+    }
+
     /// Start `request` and wait for its result: the blocking form of
     /// [`start`](Self::start). A request that cannot start is a failed
     /// result, and so is one that asks questions, which nobody could
@@ -1802,7 +2334,7 @@ impl Engine {
         let started = if request.asks_questions() {
             Err(Error::invalid_request(NO_ANSWERS))
         } else {
-            self.start(request.clone())
+            self.start_checked(request.clone(), questions::Options::default(), None, false)
         };
         match started {
             Ok(job) => job.wait(),
@@ -2016,7 +2548,7 @@ pub struct JobResult {
     /// Entries the job left out by choice, such as an existing file kept
     /// in answer to a question.
     pub skipped: Vec<EntryReport>,
-    /// Entries that failed while the job went on (`keep_going`).
+    /// Member failures reported by a test or by extraction with `keep_going`.
     pub failed: Vec<EntryReport>,
     /// Every warning the job reported, in order.
     pub warnings: Vec<Warning>,

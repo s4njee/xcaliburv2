@@ -17,6 +17,12 @@ const BZIP3_MAGIC: &[u8; 5] = b"BZ3v1";
 pub(crate) const BZIP3_MAX_BLOCK_MIB: u32 = 32;
 const BZIP3_DISABLED: &str = "bzip3 is experimental. Rebuild with --features experimental-bzip3";
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ArchiveCompression {
+    pub dictionary_bytes: Option<u32>,
+    pub threads: Option<usize>,
+}
+
 /// A byte-stream compression filter around a tar archive.
 ///
 /// What each takes in this build is [`Filter::levels`] and
@@ -53,7 +59,7 @@ impl fmt::Display for FromSource {
 impl std::error::Error for FromSource {}
 
 /// The compressed input of a decoder.
-struct Source<R>(R);
+pub(crate) struct Source<R>(pub R);
 
 impl<R: Read> Read for Source<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -64,7 +70,7 @@ impl<R: Read> Read for Source<R> {
 }
 
 /// A decoder's output, with its errors sorted into input and data errors.
-struct Decoded<D>(D);
+pub(crate) struct Decoded<D>(pub D);
 
 impl<D: Read> Read for Decoded<D> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -242,6 +248,42 @@ impl Filter {
         let (mut output, index) = writer.finish()?;
         output.flush()?;
         Ok(Some(index))
+    }
+
+    pub(crate) fn encode_archive_with<W: Write>(
+        self,
+        output: W,
+        level: Option<u32>,
+        overrides: ArchiveCompression,
+        payload: impl FnOnce(&mut dyn Write) -> Result<()>,
+        finalizing: impl FnOnce(),
+    ) -> Result<()> {
+        if let Some(bytes) = overrides.dictionary_bytes {
+            let mut options = xz2::stream::LzmaOptions::new_preset(level.unwrap_or(6))?;
+            options.dict_size(bytes);
+            let mut filters = xz2::stream::Filters::new();
+            filters.lzma2(&options);
+            let stream =
+                xz2::stream::Stream::new_stream_encoder(&filters, xz2::stream::Check::Crc64)?;
+            let mut writer = xz2::write::XzEncoder::new_stream(output, stream);
+            payload(&mut writer)?;
+            finalizing();
+            writer.finish()?.flush()?;
+            return Ok(());
+        }
+        let plan = overrides.threads.map(|threads| {
+            let machine = crate::resources::detect();
+            crate::resources::plan(
+                level.unwrap_or(3),
+                crate::resources::Resources {
+                    threads: Some(threads.min(machine.processors).max(1)),
+                    ..crate::resources::get()
+                },
+                machine,
+            )
+        });
+        self.encode_archive_with_plan(output, level, plan, payload, finalizing)?;
+        Ok(())
     }
 
     /// Whether `level` is valid for this codec ([`Filter::levels`]). Does

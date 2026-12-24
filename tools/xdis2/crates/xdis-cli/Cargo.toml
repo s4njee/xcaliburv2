@@ -18,9 +18,11 @@ serde_json.workspace = true
 sha2.workspace = true
 signal-hook = { workspace = true, features = ["default"] }
 tempfile.workspace = true
+toml_edit.workspace = true
 x-config.workspace = true
 x-hosts.workspace = true
 x-term.workspace = true
+x-time.workspace = true
 xdis-agent = { path = "../xdis-agent" }
 xdis-core = { path = "../xdis-core" }
 xdis-fleet = { path = "../xdis-fleet" }
@@ -30,6 +32,7 @@ xdis-sched = { path = "../xdis-sched" }
 xdis-store = { path = "../xdis-store" }
 xdis-wire = { path = "../xdis-wire" }
 xxhash-rust = { workspace = true, features = ["xxh3"] }
+xs-download.workspace = true
 xq = { path = "../../../xq" }
 
 [dev-dependencies]

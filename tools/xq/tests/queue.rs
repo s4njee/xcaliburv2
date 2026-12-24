@@ -141,46 +141,27 @@ impl Queue {
 
     /// Stops the daemon, and waits until it is gone.
     fn stop(&self) {
-        let pid: Option<i32> = self.daemon_pid();
+        let pid = self.daemon_pid();
         let _ = self.run(&["shutdown", "--force"]);
-        if let Some(pid) = pid {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while Path::new(&format!("/proc/{pid}")).exists() && Instant::now() < deadline {
-                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-                if stat.contains(") Z ") {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        } else {
-            std::thread::sleep(Duration::from_millis(300));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Some(pid) = pid
+            && !process_state(&pid.to_string()).is_empty()
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
-    fn daemon_pid(&self) -> Option<i32> {
-        if !self.daemon_running() {
-            return None;
+    /// The pid the daemon itself gives.
+    fn daemon_pid(&self) -> Option<u32> {
+        use xq::proto::{Request, Response, receive, send};
+        let mut stream =
+            std::os::unix::net::UnixStream::connect(self.path("state/xq.sock")).ok()?;
+        send(&mut stream, &Request::Ping).ok()?;
+        match receive(&mut stream).ok()? {
+            Response::Pong { pid, .. } => Some(pid),
+            _ => None,
         }
-        // The daemon's pid is the one with the socket open; find it through /proc on Linux.
-        for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-            let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
-                continue;
-            };
-            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-            if !cmdline.split(|b| *b == 0).any(|a| a == b"daemon") {
-                continue;
-            }
-            let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
-            let needle = [
-                b"XCAL_XQ_DIR=".as_slice(),
-                self.path("state").as_os_str().as_encoded_bytes(),
-            ]
-            .concat();
-            if env.split(|b| *b == 0).any(|e| e == needle.as_slice()) {
-                return Some(pid);
-            }
-        }
-        None
     }
 }
 
@@ -331,7 +312,12 @@ fn groups_run_as_many_at_once_as_their_slots() {
 #[test]
 fn a_failed_dependency_blocks_its_dependents_and_after_any_runs_anyway() {
     let q = Queue::new();
-    let fails = q.add(&["--", "sh", "-c", "sleep 0.2; exit 3"]);
+    let gate = q.path("gate");
+    let wait = format!(
+        "while [ ! -e {} ]; do sleep 0.02; done; exit 3",
+        gate.display()
+    );
+    let fails = q.add(&["--", "sh", "-c", &wait]);
     let blocked = q.add(&["--after", &fails.to_string(), "--", "echo", "never"]);
     let chained = q.add(&["--after", &blocked.to_string(), "--", "echo", "never"]);
     let anyway = q.add(&[
@@ -342,6 +328,7 @@ fn a_failed_dependency_blocks_its_dependents_and_after_any_runs_anyway() {
         "echo any | tr a-z A-Z",
     ]);
     assert_eq!(q.state(blocked), "queued");
+    std::fs::write(&gate, "").unwrap();
     assert_eq!(q.run(&["wait", &fails.to_string()]).status.code(), Some(3));
     q.until_state(anyway, "succeeded");
     assert_eq!(q.state(blocked), "blocked");
@@ -411,35 +398,91 @@ fn pause_resume_kill_restart_and_remove() {
     assert!(!q.path(&format!("state/logs/{job}.log")).exists());
 }
 
+/// What `ps` says about `pid`'s state (`T`: stopped), or nothing when it has ended.
+fn process_state(pid: &str) -> String {
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
+    let state = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    if state.starts_with('Z') {
+        String::new()
+    } else {
+        state
+    }
+}
+
 #[test]
 fn a_paused_job_is_stopped() {
     let q = Queue::new();
-    let job = q.add(&["--", "sleep", "30"]);
-    q.until_state(job, "running");
+    let job = q.add(&["-s", "--", "echo $$ > ../pid; exec sleep 30"]);
+    let pid = q.until_file("pid", "\n");
+    let pid = pid.trim();
     q.ok(&["pause", &job.to_string()]);
-    let sleeping = std::fs::read_dir("/proc")
-        .unwrap()
-        .flatten()
-        .filter_map(|e| e.file_name().to_string_lossy().parse::<i32>().ok())
-        .filter(|pid| {
-            std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c == b"sleep\x0030\x00")
-        })
-        .filter(|pid| {
-            std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|e| {
-                let needle = [
-                    b"XCAL_XQ_DIR=".as_slice(),
-                    q.path("state").as_os_str().as_encoded_bytes(),
-                ]
-                .concat();
-                e.split(|b| *b == 0).any(|v| v == needle.as_slice())
-            })
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(sleeping.len(), 1);
-    let stat = std::fs::read_to_string(format!("/proc/{}/stat", sleeping[0])).unwrap();
-    assert!(stat.contains(") T "), "{stat}");
+    q.until("the job stopped", || process_state(pid).starts_with('T'));
     q.ok(&["kill", &job.to_string()]);
     q.until_state(job, "killed");
+}
+
+#[test]
+fn jobs_end_when_the_daemon_is_killed() {
+    let q = Queue::new();
+    q.ok(&["-j", "2"]);
+    let running = q.add(&["-s", "--", "echo $$ > ../pid; exec sleep 60"]);
+    let paused = q.add(&["-s", "--", "echo $$ > ../pid2; exec sleep 60"]);
+    let (one, two) = (q.until_file("pid", "\n"), q.until_file("pid2", "\n"));
+    q.ok(&["pause", &paused.to_string()]);
+    let daemon = q.daemon_pid().unwrap();
+    let killed = Command::new("kill")
+        .args(["-9", &daemon.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    // Not through xq: its next daemon would stop them too.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !process_state(one.trim()).is_empty() || !process_state(two.trim()).is_empty() {
+        assert!(Instant::now() < deadline, "a job outlived its daemon");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(q.state(running), "interrupted");
+    assert_eq!(q.state(paused), "interrupted");
+}
+
+#[test]
+fn a_socket_path_that_is_too_long_fails_at_once() {
+    let q = Queue::new();
+    let long = q.path(&"x".repeat(120));
+    let started = Instant::now();
+    let out = q.command(&[]).env("XCAL_XQ_DIR", &long).output().unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        message.contains("too long") && message.contains("XCAL_XQ_DIR"),
+        "{message}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// The launchd agent, in the real account: for CI (`-- --ignored launchd`).
+#[test]
+#[ignore = "installs an agent in ~/Library/LaunchAgents"]
+#[cfg(target_os = "macos")]
+fn launchd_starts_the_daemon_for_its_first_client() {
+    let q = Queue::new();
+    q.ok(&["service", "install"]);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_eq!(q.run(&["service", "install"]).status.code(), Some(3));
+        let job = q.add(&["--", "echo", "from launchd"]);
+        q.until_state(job, "succeeded");
+        let first = q.daemon_pid();
+        q.ok(&["shutdown"]);
+        q.until("another daemon", || q.daemon_pid() != first);
+        assert!(q.log(job).contains("from launchd"));
+    }));
+    q.ok(&["service", "uninstall"]);
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 #[test]
@@ -805,6 +848,42 @@ fn show_tells_everything_and_masks_secrets() {
     assert_eq!(json["env"]["GITHUB_TOKEN"], "****");
 }
 
+/// A job is over once its output is in its log, whatever it leaves running.
+#[test]
+fn a_finished_job_has_all_its_output_in_its_log() {
+    let q = Queue::new();
+    q.ok(&["-j", "8"]);
+    let jobs: Vec<i64> = (0..24)
+        .map(|n| {
+            q.add(&[
+                "-s",
+                &format!("echo {n}; head -c 50000 /dev/zero | tr '\\0' x"),
+            ])
+        })
+        .collect();
+    for (n, job) in jobs.iter().enumerate() {
+        assert_eq!(q.run(&["wait", &job.to_string()]).status.code(), Some(0));
+        assert_eq!(q.log(*job).len(), n.to_string().len() + 1 + 50_000);
+    }
+    // What stays behind holds the pipe, but not the job; its output still arrives.
+    let gate = q.path("gate");
+    let left = format!(
+        "(while [ ! -e {} ]; do sleep 0.05; done; echo later) & echo now",
+        gate.display()
+    );
+    let started = Instant::now();
+    let job = q.add(&["-s", &left]);
+    assert_eq!(q.run(&["wait", &job.to_string()]).status.code(), Some(0));
+    assert_eq!(q.log(job), "now\n");
+    assert!(started.elapsed() < Duration::from_secs(8));
+    std::fs::write(&gate, "").unwrap();
+    q.until("the late output", || q.log(job) == "now\nlater\n");
+    // One that never stops writing does not hold the job up either.
+    let job = q.add(&["-s", "(while [ ! -e over ]; do echo y; done) & echo now"]);
+    assert_eq!(q.run(&["wait", &job.to_string()]).status.code(), Some(0));
+    std::fs::write(q.path("work/over"), "").unwrap();
+}
+
 #[test]
 fn wait_and_follow_exit_as_the_job_did_and_now_skips_the_line() {
     let q = Queue::new();
@@ -1167,4 +1246,182 @@ fn a_long_history_is_folded_and_stays_fast() {
     assert_eq!(q.run(&["--state", "bogus"]).status.code(), Some(2));
     // The scheduler is not slowed by them either.
     assert_eq!(q.run(&["-w", "true"]).status.code(), Some(0));
+}
+
+/// Takes a few hundred MiB, slowly enough to be seen where nothing but a look stops it.
+const HUNGRY: &str = "x=$(head -c 300000000 /dev/zero | tr '\\0' a); sleep 20; echo ${#x}";
+
+#[test]
+fn a_job_runs_under_its_limits_and_its_groups() {
+    let q = Queue::new();
+    q.config("[groups.encode]\nslots = 3\nnice = 7\ntimeout = \"1h\"\npriority = 4\n");
+    let nice = ["--", "sh", "-c", "ps -o nice= -p $$"];
+    let own = q.add(&[&["-g", "encode", "--nice", "9"], &nice[..]].concat());
+    let group = q.add(&[&["-g", "encode"], &nice[..]].concat());
+    let plain = q.add(&nice);
+    q.ok(&["wait"]);
+    assert_eq!(q.log(own).trim(), "9");
+    assert_eq!(q.log(group).trim(), "7");
+    // Whatever the tests themselves run at: CI's macOS machines start them at -10.
+    let mine = Command::new(nice[1]).args(&nice[2..]).output().unwrap();
+    let mine = String::from_utf8(mine.stdout).unwrap();
+    assert_eq!(q.log(plain).trim(), mine.trim());
+    assert_eq!(q.job(group)["priority"], 4);
+    assert!(q.ok(&["show", &own.to_string()]).contains("nice 9"));
+    assert!(q.ok(&[]).contains("encode 3"));
+
+    // An edit applies without a restart; a broken file changes nothing, and `config check` says so.
+    q.config("[groups.encode]\nslots = 3\nnice = 11\n# edited\n");
+    let edited = q.add(&[&["-g", "encode"], &nice[..]].concat());
+    q.until_state(edited, "succeeded");
+    assert_eq!(q.log(edited).trim(), "11");
+    assert!(q.ok(&["config", "check"]).contains("no problems"));
+    q.config("[groups.encode]\nnicee = 11\n");
+    let out = q.run(&["config", "check"]);
+    assert_eq!(out.status.code(), Some(78));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nicee"));
+    // Nothing is queued with settings its owner did not write (or without `[env] exclude`).
+    assert_eq!(q.run(&["add", "--", "true"]).status.code(), Some(78));
+    q.config("");
+
+    for bad in [
+        &["--mem", "lots"][..],
+        &["--cpus", "x"],
+        &["--needs", "disk=1"],
+        &["--cpus", "0", "--cores", "1"],
+        &["--ionice", "realtime"],
+    ] {
+        let out = q.run(&[&["add"], bad, &["--", "true"]].concat());
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_job_over_its_memory_fails_and_says_so() {
+    let q = Queue::new();
+    let id = q.add(&["--mem", "60M", "--retry", "0", "--", "sh", "-c", HUNGRY]);
+    q.until_state(id, "failed");
+    let job = q.job(id);
+    assert_eq!(job["reason"], "out of memory", "{job}");
+    assert!(q.ok(&[]).contains("out of memory"));
+    assert!(q.log(id).contains("its limit, 60M"), "{}", q.log(id));
+}
+
+#[test]
+fn jobs_wait_for_the_resources_they_need() {
+    let q = Queue::new();
+    q.config("[machine]\ncores = 2\nmem = \"4G\"\ngpus = 2\n");
+    q.ok(&["-j", "4"]);
+    let gpus = "echo gpu=$CUDA_VISIBLE_DEVICES; sleep 30";
+    let a = q.add(&["--needs", "cores=1,mem=3G", "--gpus", "1", "-s", gpus]);
+    let b = q.add(&["--gpus", "1", "-s", gpus]);
+    let c = q.add(&["--needs", "mem=2G", "--", "true"]);
+    // Asks for nothing, so nothing is in its way.
+    let d = q.add(&["--", "true"]);
+    q.until_state(a, "running");
+    q.until_state(b, "running");
+    q.until_state(d, "succeeded");
+    q.until("both GPUs in use", || {
+        q.log(a).contains("gpu=0") && q.log(b).contains("gpu=1")
+    });
+    assert_eq!(q.state(c), "queued");
+    let show = q.ok(&["show", &c.to_string()]);
+    assert!(show.contains("2.0 GiB of memory (1.0 GiB free)"), "{show}");
+    q.ok(&["kill", &a.to_string()]);
+    q.until_state(c, "succeeded");
+    // More than the machine has: refused, not queued for ever.
+    let out = q.run(&["add", "--needs", "cores=3", "--", "true"]);
+    assert_eq!(out.status.code(), Some(3));
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(text.contains("3 cores"), "{text}");
+}
+
+#[test]
+fn stats_sum_what_jobs_cost() {
+    let q = Queue::new();
+    let busy = "i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done";
+    let a = q.add(&["-g", "work", "-s", busy]);
+    let b = q.add(&["--", "true"]);
+    q.ok(&["wait"]);
+    let usage = q.job(a)["usage"].clone();
+    assert!(usage["cpu_ms"].as_u64().unwrap() > 50, "{usage}");
+    assert!(usage["mem_peak"].as_u64().unwrap() > 100_000, "{usage}");
+    assert!(q.ok(&["show", &a.to_string()]).contains("of CPU"));
+    let sums: Value = serde_json::from_str(&q.ok(&["stats", "--json"])).unwrap();
+    assert_eq!(sums["work"]["runs"], 1);
+    assert_eq!(sums["work"]["cpu_ms"], usage["cpu_ms"]);
+    assert_eq!(sums["default"]["runs"], 1);
+    let table = q.ok(&["stats", "--by", "command", "--since", "1h"]);
+    assert!(
+        table.starts_with("RUNS") && table.contains("true"),
+        "{table}"
+    );
+    let days: Value = serde_json::from_str(&q.ok(&["stats", "--by", "day", "--json"])).unwrap();
+    let runs: u64 = days
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|d| d["runs"].as_u64().unwrap())
+        .sum();
+    assert_eq!(runs, 2, "{days}");
+    // Removing a job forgets its cost.
+    q.ok(&["remove", &b.to_string()]);
+    let sums: Value = serde_json::from_str(&q.ok(&["stats", "--json"])).unwrap();
+    assert!(sums.get("default").is_none());
+}
+
+/// With real cgroups (QC-3): limits the kernel keeps, a job's stragglers, and its accounting.
+/// CI runs it for a user with a systemd of its own.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a user systemd that delegates cgroups"]
+fn cgroups_limit_and_account_for_a_job() {
+    let runtime = std::env::var("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR");
+    let q = Queue::with(&[("XDG_RUNTIME_DIR", &runtime)]);
+    let limits = "p=/sys/fs/cgroup$(sed s/0::// /proc/self/cgroup); cat $p/memory.max $p/pids.max $p/cpu.max";
+    let id = q.add(&[
+        "--mem",
+        "64M",
+        "--pids-max",
+        "50",
+        "--cpu",
+        "150%",
+        "-s",
+        limits,
+    ]);
+    q.until_state(id, "succeeded");
+    assert_eq!(q.log(id), "67108864\n50\n150000 100000\n");
+
+    let hungry = q.add(&["--mem", "64M", "--", "sh", "-c", HUNGRY]);
+    q.until_state(hungry, "failed");
+    assert_eq!(q.job(hungry)["reason"], "out of memory");
+
+    // A process that left the job's process group and session still ends with it.
+    let pid = q.path("pid");
+    let stray = format!(
+        "setsid sh -c 'echo $$ > {0}.new; mv {0}.new {0}; exec sleep 60' & sleep 60",
+        pid.display()
+    );
+    let id = q.add(&["-s", &stray]);
+    q.until("the stray process", || pid.exists());
+    let pid = std::fs::read_to_string(&pid).unwrap().trim().to_string();
+    q.ok(&["kill", &id.to_string()]);
+    q.until_state(id, "killed");
+    q.until("the stray to end", || {
+        !Path::new(&format!("/proc/{pid}")).exists()
+    });
+
+    let written = q.path("written");
+    let id = q.add(&[
+        "--",
+        "dd",
+        "if=/dev/zero",
+        &format!("of={}", written.display()),
+        "bs=1M",
+        "count=8",
+        "conv=fsync",
+    ]);
+    q.until_state(id, "succeeded");
+    let usage = q.job(id)["usage"].clone();
+    assert!(usage["written"].is_u64(), "{usage}");
 }

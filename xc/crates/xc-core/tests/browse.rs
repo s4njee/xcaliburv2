@@ -592,7 +592,9 @@ fn seven_zip_and_rar_members_read_back() {
     let foo = index.entries().next().unwrap();
     assert_eq!(
         index.read(foo.id).unwrap_err().kind(),
-        &ErrorKind::PasswordRequired
+        &ErrorKind::UnsupportedMethod {
+            method: "RAR encryption".into()
+        }
     );
 }
 
@@ -675,6 +677,22 @@ fn the_cache_returns_the_same_index_until_the_archive_changes() {
     let fourth = ArchiveIndex::open_with(&path, &options).unwrap();
     assert!(!fourth.is_cached());
     assert_eq!(fourth.len(), 5);
+
+    // Nor does a damaged count of members ask for memory the file could not fill (found by
+    // fuzzing). The count follows the identity, four codes, the prefix and three texts.
+    for entry in fs::read_dir(cache.dir()).unwrap() {
+        let file = entry.unwrap().path();
+        let mut bytes = fs::read(&file).unwrap();
+        let count = bytes
+            .windows(8)
+            .position(|window| window == 5u64.to_le_bytes())
+            .unwrap();
+        bytes[count..count + 8].copy_from_slice(&(1u64 << 26).to_le_bytes());
+        fs::write(&file, bytes).unwrap();
+    }
+    let fifth = ArchiveIndex::open_with(&path, &options).unwrap();
+    assert!(!fifth.is_cached());
+    assert_eq!(fifth.len(), 5);
 }
 
 #[test]
@@ -1679,7 +1697,14 @@ fn probing_tells_archives_compressed_files_and_disk_images_apart() {
     let json = serde_json::to_value(&tgz).unwrap();
     assert_eq!(json["kind"], "archive");
 
-    // 10,000 files, a mix of all of the above, in under a second.
+    // 10,000 files, a mix of all of the above, in under a second. macOS takes longer to open
+    // each file, most of all on the virtual machines that CI uses. Its Intel one took 7.5 s.
+    let limit =
+        std::time::Duration::from_secs(match (cfg!(target_os = "macos"), std::env::consts::ARCH) {
+            (true, "x86_64") => 20,
+            (true, _) => 5,
+            _ => 1,
+        });
     let many = root.join("many");
     fs::create_dir(&many).unwrap();
     let files: Vec<_> = cases
@@ -1697,10 +1722,7 @@ fn probing_tells_archives_compressed_files_and_disk_images_apart() {
     let found = paths.iter().filter_map(probe).count();
     let elapsed = started.elapsed();
     assert!(found > 7_000, "{found}");
-    assert!(
-        elapsed < std::time::Duration::from_secs(1),
-        "probing 10,000 files took {elapsed:?}"
-    );
+    assert!(elapsed < limit, "probing 10,000 files took {elapsed:?}");
 }
 
 /// Every file left in `root`, a temp area, other than session locks.
@@ -1876,4 +1898,37 @@ fn nesting_limits_and_cancelling_leave_no_spools() {
     .unwrap_err();
     assert_eq!(error.kind(), &ErrorKind::Cancelled);
     assert!(spooled_files(&temp).is_empty());
+}
+
+/// Found by fuzzing: an end record cut short was read past its end.
+#[test]
+fn a_zip_end_record_that_is_cut_short_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("short.zip");
+    let mut record = b"PK\x05\x06".to_vec();
+    record.resize(22, 0);
+    for length in 4..22 {
+        std::fs::write(&path, &record[..length]).unwrap();
+        assert!(ArchiveIndex::open(&path).is_err(), "{length} bytes");
+    }
+    std::fs::write(&path, &record).unwrap();
+    assert_eq!(ArchiveIndex::open(&path).unwrap().len(), 0);
+}
+
+/// Each decoder has its own way to report bad data; flate2 calls it invalid input. Callers need
+/// one, to tell a damaged member from a disk that fails.
+#[test]
+fn a_member_that_does_not_decode_is_damage_whatever_the_decoder_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("damaged.zip");
+    let mut member = zip::Member::file("m.txt", &[b'x'; 10_000]);
+    member.method = 8;
+    let mut bytes = zip::build(&[member], b"", b"");
+    // Deflate has no block of type 3.
+    let at = bytes.windows(5).position(|w| w == b"m.txt").unwrap() + 5;
+    bytes[at] |= 0b110;
+    fs::write(&path, &bytes).unwrap();
+    let mut reader = ArchiveIndex::open(&path).unwrap().read(EntryId(0)).unwrap();
+    let error = reader.read_to_end(&mut Vec::new()).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{error}");
 }

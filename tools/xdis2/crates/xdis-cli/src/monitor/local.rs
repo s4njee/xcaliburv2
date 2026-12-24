@@ -41,9 +41,7 @@ impl Reader {
         let host = hosts.iter().find(|host| host.is_local())?.name.clone();
         let mut sampler = HostSampler::new("/");
         let memory = sampler.sample()?.mem_total;
-        let machine = std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .map(|name| name.trim().to_owned())
-            .unwrap_or_default();
+        let machine = xdis_agent::host_name().unwrap_or_default();
         let mut sensors = Sampler::default();
         sensors.configure(
             env.config

@@ -55,6 +55,12 @@ pub(crate) fn init(cx: &mut App) {
         tracing::warn!("starting session writer: {err}");
         return;
     }
+    if let Some(last) = saved.last().and_then(|window| window.geometry) {
+        cx.set_global(crate::LastWindowSize(gpui::size(
+            gpui::px(last.width as f32),
+            gpui::px(last.height as f32),
+        )));
+    }
     cx.set_global(Session {
         live: BTreeMap::new(),
         active: None,

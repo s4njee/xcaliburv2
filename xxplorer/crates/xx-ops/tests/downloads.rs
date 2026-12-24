@@ -58,8 +58,12 @@ struct State {
     bytes: Vec<u8>,
     plan: Plan,
     requests: Mutex<Vec<String>>,
+    /// Each request's path and `Authorization` header.
+    tokens: Mutex<Vec<(String, Option<String>)>>,
+    /// First and last byte of every range asked for.
+    ranges: Mutex<Vec<(usize, usize)>>,
     sent: AtomicU64,
-    open: AtomicUsize,
+    open: Mutex<Vec<Arc<TcpStream>>>,
     most_open: AtomicUsize,
     stop: AtomicBool,
 }
@@ -79,8 +83,10 @@ impl Server {
             bytes: (0..size).map(|i| ((i * 7 + i / 251) % 251) as u8).collect(),
             plan: Box::new(plan),
             requests: Mutex::default(),
+            tokens: Mutex::default(),
+            ranges: Mutex::default(),
             sent: AtomicU64::new(0),
-            open: AtomicUsize::new(0),
+            open: Mutex::default(),
             most_open: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
         });
@@ -91,12 +97,18 @@ impl Server {
                     match listener.accept() {
                         Ok((connection, _)) => {
                             let state = &shared;
+                            let connection = Arc::new(connection);
+                            let mut open = state.open.lock().unwrap();
+                            // Those the client has closed can still be ending here.
+                            open.retain(|connection| !closed_by_client(connection));
+                            open.push(connection.clone());
+                            state.most_open.fetch_max(open.len(), SeqCst);
+                            drop(open);
                             threads.spawn(move || {
-                                let open = state.open.fetch_add(1, SeqCst) + 1;
-                                state.most_open.fetch_max(open, SeqCst);
                                 let _ = serve(&connection, state);
                                 // Counted as closed before the client can know that it is.
-                                state.open.fetch_sub(1, SeqCst);
+                                let mut open = state.open.lock().unwrap();
+                                open.retain(|other| !Arc::ptr_eq(other, &connection));
                             });
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(1)),
@@ -117,6 +129,8 @@ impl Server {
             folder: folder.into(),
             name: None,
             paused: false,
+            streams: None,
+            check: None,
         }
     }
 
@@ -145,6 +159,15 @@ impl Drop for Server {
     }
 }
 
+fn closed_by_client(connection: &TcpStream) -> bool {
+    use rustix::net::{RecvFlags, recv};
+    let look = RecvFlags::PEEK | RecvFlags::DONTWAIT;
+    match recv(connection, &mut [0; 1], look) {
+        Ok((_, received)) => received == 0,
+        Err(error) => error != rustix::io::Errno::AGAIN,
+    }
+}
+
 fn serve(mut connection: &TcpStream, state: &State) -> std::io::Result<()> {
     // On a Mac an accepted socket is non-blocking, as its listener is.
     connection.set_nonblocking(false)?;
@@ -161,13 +184,16 @@ fn serve(mut connection: &TcpStream, state: &State) -> std::io::Result<()> {
         .unwrap_or("/")
         .trim_start_matches('/')
         .to_owned();
-    let mut range = None;
+    let (mut range, mut token) = (None, None);
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 || line == "\r\n" {
             break;
         }
         let lower = line.trim().to_ascii_lowercase();
+        if lower.starts_with("authorization: ") {
+            token = Some(line.trim()[15..].to_owned());
+        }
         if let Some((first, last)) = lower
             .strip_prefix("range: bytes=")
             .and_then(|r| r.split_once('-'))
@@ -178,6 +204,7 @@ fn serve(mut connection: &TcpStream, state: &State) -> std::io::Result<()> {
             ));
         }
     }
+    state.tokens.lock().unwrap().push((path.clone(), token));
     let before = {
         let mut requests = state.requests.lock().unwrap();
         let before = requests.iter().filter(|p| **p == path).count();
@@ -200,6 +227,7 @@ fn serve(mut connection: &TcpStream, state: &State) -> std::io::Result<()> {
     let size = reply.claim.unwrap_or(state.bytes.len() as u64);
     let body = match range.filter(|_| reply.ranges) {
         Some((first, last)) => {
+            state.ranges.lock().unwrap().push((first, last));
             write!(
                 connection,
                 "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {first}-{last}/{size}\r\nContent-Length: {}\r\n{head}\r\n",
@@ -489,8 +517,7 @@ fn one_server_never_gets_more_than_its_share() {
         server.assert_whole(&setup.done(id).path());
     }
     let most = server.state.most_open.load(SeqCst);
-    // A connection the client has closed can still be ending on the server's side.
-    assert!((4..=6).contains(&most), "{most} at once");
+    assert!((4..=5).contains(&most), "{most} at once");
 }
 
 #[test]
@@ -664,6 +691,110 @@ fn a_folder_that_goes_away_is_not_made_again() {
     assert!(message.contains("can't write"), "{message}");
 }
 
+/// DL-02.6: only a file that matches gets its name, and nothing of another is left.
+#[test]
+fn a_file_is_kept_only_if_it_matches_its_checksum() {
+    use sha2::{Digest, Sha256};
+    let body = |server: &Server| format!("{:x}", Sha256::digest(&server.state.bytes));
+    let server = Server::new(MIB, |path, _| {
+        if path == "alone.sha256" {
+            status(404)
+        } else {
+            good()
+        }
+    });
+    let setup = setup(options());
+    let link = |name: &str, digest: &str| {
+        let mut link = server.link(name, &setup.folder);
+        link.check = Some(Check::Digest(Checksum::parse(digest).unwrap()));
+        link.streams = Some(2);
+        link
+    };
+    let right = format!("sha256:{}", body(&server));
+    let id = setup.queue.add(vec![link("right", &right)]).unwrap()[0];
+    server.assert_whole(&setup.done(id).path());
+
+    let wrong = format!("sha256:{}", "0".repeat(64));
+    let id = setup.queue.add(vec![link("wrong", &wrong)]).unwrap()[0];
+    let message = setup.failed(id);
+    assert!(message.contains("doesn't match its checksum"), "{message}");
+
+    // No checksum file next to it: not downloaded unchecked.
+    let mut alone = server.link("alone", &setup.folder);
+    alone.check = Some(Check::Beside);
+    let id = setup.queue.add(vec![alone]).unwrap()[0];
+    let message = setup.failed(id);
+    assert!(message.contains("no .sha256 file"), "{message}");
+    assert_eq!(server.requests("alone"), 0);
+    // One that holds something else.
+    let mut other = server.link("other", &setup.folder);
+    other.check = Some(Check::Beside);
+    let id = setup.queue.add(vec![other]).unwrap()[0];
+    assert!(setup.failed(id).contains("no checksum for this file"));
+    assert_eq!(setup.names(), ["right"]);
+}
+
+/// The digest beside the file is used, and what was asked for is still checked after a restart.
+#[test]
+fn a_checksum_is_found_beside_the_file_and_outlives_a_restart() {
+    use sha2::{Digest, Sha256};
+    let hex = format!("{:x}", Sha256::digest(b"the file"));
+    for (listed, kept) in [(hex, true), ("0".repeat(64), false)] {
+        let url = serve_with_checksum(format!("{listed}  file.iso\n"));
+        let root = tempfile::tempdir().unwrap();
+        let database = root.path().join("state.sqlite");
+        let queue = DownloadQueue::open(&database, options()).unwrap();
+        let ids = queue
+            .add(vec![NewDownload {
+                url: parse_url(&format!("{url}/file.iso?token=1")).unwrap(),
+                folder: root.path().into(),
+                name: None,
+                paused: true,
+                streams: None,
+                check: Some(Check::Beside),
+            }])
+            .unwrap();
+        queue.close(Duration::from_secs(5));
+        drop(queue);
+        let queue = DownloadQueue::open(&database, options()).unwrap();
+        queue.resume(ids[0]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while queue.rows()[0].is_active() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(queue.rows()[0].state == DownloadState::Done, kept);
+        assert_eq!(root.path().join("file.iso").exists(), kept);
+        queue.close(Duration::from_secs(5));
+    }
+}
+
+/// Serves "the file", and `checksums` for any path ending in `.sha256`, until the process ends.
+fn serve_with_checksum(checksums: String) -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for connection in listener.incoming() {
+            let mut connection = connection.unwrap();
+            let mut lines = BufReader::new(connection.try_clone().unwrap()).lines();
+            let first = lines.next().unwrap().unwrap();
+            while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+            let path = first.split(' ').nth(1).unwrap();
+            let body = if path.ends_with(".sha256") {
+                &checksums[..]
+            } else {
+                "the file"
+            };
+            let _ = write!(
+                connection,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    url
+}
+
 #[test]
 fn unusable_links_and_names_are_refused_together() {
     let server = Server::new(10, |_, _| good());
@@ -744,6 +875,8 @@ fn an_untrusted_certificate_ends_it_at_once() {
             folder: setup.folder.clone(),
             name: None,
             paused: false,
+            streams: None,
+            check: None,
         }])
         .unwrap()[0];
     let message = setup.failed(id);
@@ -766,6 +899,8 @@ fn child_that_is_killed() {
             folder: root.join("into"),
             name: None,
             paused: false,
+            streams: None,
+            check: None,
         }])
         .unwrap();
     std::thread::sleep(Duration::from_secs(60));
@@ -813,13 +948,18 @@ fn a_killed_download_continues() {
     // What was saved is still there.
     assert!(row.done >= 16 * MIB as u64, "{row:?}");
     std::thread::sleep(Duration::from_millis(200));
-    let before = server.sent();
+    let before = server.state.ranges.lock().unwrap().len();
     setup.queue.resume(id).unwrap();
     server.assert_whole(&setup.done(id).path());
-    let again = server.sent() - before;
-    // It didn't start over. Not to the byte: a stream that another takes work from is cut off with
-    // some of what the server sent still on its way.
-    assert!(again <= SIZE as u64 - row.done / 2, "{again} for {row:?}");
+    // It asked only for what was missing. What the server sent would say less: a stream that another
+    // takes work from is cut off with some of it still on its way. The probe asks for one byte.
+    let ranges = server.state.ranges.lock().unwrap()[before..].to_vec();
+    let mut asked = vec![false; SIZE];
+    for &(first, last) in ranges.iter().filter(|range| **range != (0, 0)) {
+        asked[first..=last].fill(true);
+    }
+    let asked = asked.iter().filter(|asked| **asked).count() as u64;
+    assert_eq!(asked, SIZE as u64 - row.done, "{ranges:?} for {row:?}");
     assert_eq!(setup.names(), ["big.iso"]);
 }
 
@@ -944,4 +1084,87 @@ fn finished_ones_can_leave_the_list_by_age() {
     let left: Vec<_> = setup.queue.rows().iter().map(|row| row.id).collect();
     assert_eq!(left, [ids[1]], "what failed is still to be dealt with");
     assert_eq!(setup.names(), ["good"], "the file stays");
+}
+
+/// Headers for sites from a function.
+fn signed_in(
+    lookup: impl Fn(&str) -> Result<Vec<(String, String)>, String> + Send + Sync + 'static,
+) -> DownloadOptions {
+    DownloadOptions {
+        sign_in: Some(SignIn(Arc::new(lookup))),
+        ..options()
+    }
+}
+
+#[test]
+fn a_saved_header_goes_to_its_own_site_only() {
+    let away = Server::new(2 * MIB, |_, _| good());
+    let location = format!("Location: {}/elsewhere\r\n", away.url);
+    let home = Server::new(5 * MIB, move |path, _| match path {
+        "away" => Reply {
+            headers: location.clone(),
+            ..status(302)
+        },
+        _ => good(),
+    });
+    let site = home.url.trim_start_matches("http://").to_owned();
+    let s = setup(signed_in(move |asked| {
+        assert_eq!(asked, site);
+        Ok(vec![("Authorization".into(), "Bearer one".into())])
+    }));
+    let links = vec![home.link("file", &s.folder), home.link("away", &s.folder)];
+    for id in s.queue.add(links).unwrap() {
+        s.done(id);
+    }
+    let tokens = home.state.tokens.lock().unwrap();
+    assert!(tokens.len() > 3, "{tokens:?}");
+    for (path, token) in tokens.iter() {
+        assert_eq!(token.as_deref(), Some("Bearer one"), "{path}");
+    }
+    let tokens = away.state.tokens.lock().unwrap();
+    assert!(!tokens.is_empty() && tokens.iter().all(|(_, token)| token.is_none()));
+}
+
+#[test]
+fn a_new_token_does_not_start_a_paused_download_over() {
+    let server = Server::new(4 * MIB, |_, _| slow(MIB));
+    let token = Arc::new(Mutex::new("one"));
+    let s = setup(signed_in({
+        let token = token.clone();
+        move |_| {
+            Ok(vec![(
+                "Authorization".into(),
+                (*token.lock().unwrap()).into(),
+            )])
+        }
+    }));
+    let id = s.queue.add(vec![server.link("file", &s.folder)]).unwrap()[0];
+    s.until(id, |row| row.done > MIB as u64);
+    s.queue.pause(id).unwrap();
+    s.until(id, |row| row.state == DownloadState::Paused);
+    *token.lock().unwrap() = "two";
+    s.queue.resume(id).unwrap();
+    server.assert_whole(&s.done(id).path());
+    // What was in flight at the pause may come twice.
+    assert!(server.sent() < 6 * MIB as u64, "{}", server.sent());
+    let tokens = server.state.tokens.lock().unwrap();
+    assert_eq!(tokens.first().unwrap().1.as_deref(), Some("one"));
+    assert_eq!(tokens.last().unwrap().1.as_deref(), Some("two"));
+}
+
+#[test]
+fn a_header_that_cannot_be_read_or_sent_fails_the_download_without_a_request() {
+    let server = Server::new(MIB, |_, _| good());
+    let s = setup(signed_in(|_| Err("the keyring is locked".into())));
+    let id = s.queue.add(vec![server.link("file", &s.folder)]).unwrap()[0];
+    let message = s.failed(id);
+    assert!(message.contains("the keyring is locked"), "{message}");
+    let s = setup(signed_in(|_| {
+        Ok(vec![("Authorization".into(), "hunter2\r\nX: y".into())])
+    }));
+    let id = s.queue.add(vec![server.link("file", &s.folder)]).unwrap()[0];
+    let message = s.failed(id);
+    assert!(!message.contains("hunter2"), "{message}");
+    assert_eq!(server.requests("file"), 0);
+    assert!(s.names().is_empty());
 }

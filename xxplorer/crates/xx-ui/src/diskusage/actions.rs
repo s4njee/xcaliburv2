@@ -20,6 +20,11 @@ use xx_du::{NodeId, SizeMode, Tree};
 
 use super::{DiskUsageEvent, DiskUsageView};
 
+/// A folder itself, not a link to one.
+fn is_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
 impl DiskUsageView {
     /// The context menu for `paths` (a tile or a row) at `position`.
     pub(super) fn open_menu(
@@ -256,8 +261,9 @@ impl DiskUsageView {
         if paths.is_empty() || self.checked(&paths, cx).is_none() {
             return;
         }
-        if cfg!(target_os = "linux") {
-            self.trash_checked(paths, false, cx);
+        let always = crate::settings::general(cx).confirm_trash;
+        if cfg!(target_os = "linux") && !always {
+            self.trash_checked(paths, false, window, cx);
             return;
         }
         let task = cx.background_spawn(async move {
@@ -276,8 +282,8 @@ impl DiskUsageView {
                     }
                     let ask = crate::settings::general(cx).confirm_cloud_trash;
                     let cloud = cloud.filter(|_| ask);
-                    if locked == 0 && cloud.is_none() {
-                        return v.trash_checked(paths, false, cx);
+                    if !always && locked == 0 && cloud.is_none() {
+                        return v.trash_checked(paths, false, window, cx);
                     }
                     v.confirm(
                         format!("Move {} to the Trash?", count(paths.len())),
@@ -287,7 +293,7 @@ impl DiskUsageView {
                         "Move to Trash".into(),
                         window,
                         cx,
-                        move |v, cx| v.trash_checked(paths.clone(), locked > 0, cx),
+                        move |v, window, cx| v.trash_checked(paths.clone(), locked > 0, window, cx),
                     );
                 });
             });
@@ -296,36 +302,44 @@ impl DiskUsageView {
     }
 
     /// `unlock`: the user was asked about the locked items and agreed.
-    fn trash_checked(&mut self, paths: Vec<PathBuf>, unlock: bool, cx: &mut Context<Self>) {
+    fn trash_checked(
+        &mut self,
+        paths: Vec<PathBuf>,
+        unlock: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.checked(&paths, cx).is_none() {
             return;
         }
         let cleanup = self.cleanup_row(&paths[0]).is_some();
-        let task = cx.background_spawn({
-            let paths = paths.clone();
-            async move {
-                let mut trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
-                if unlock {
-                    trash = trash.unlocking();
+        let task = self.remove(&paths, true, unlock, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(removed) = task.recv().await else {
+                return;
+            };
+            let errors = removed.errors;
+            let _ = this.update_in(cx, |v, window, cx| {
+                // Linux says so only once it is tried; a Mac was asked before.
+                if errors.len() == paths.len() && errors.iter().all(|e| e.is::<xx_ops::NoTrash>()) {
+                    v.notice("This disk has no Trash".into(), cx);
+                    return v.confirm_delete(paths, window, cx);
                 }
-                let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
-                history.trash(&trash, &paths)
-            }
-        });
-        self.notice("Moving to the Trash…".into(), cx);
-        cx.spawn(async move |this, cx| {
-            let (_, errors) = task.await;
-            let _ = this.update(cx, |v, cx| {
                 let (gone, bytes) = v.remove_gone(&paths);
                 v.last_trashed = gone.clone();
                 let undo =
                     crate::keymap::name_of("DiskUsageUndo", crate::words::pick("Ctrl+Z", ""), cx);
-                let mut text = format!(
+                let mut text = if removed.cancelled {
+                    "Stopped · ".to_owned()
+                } else {
+                    String::new()
+                };
+                text.push_str(&format!(
                     "Moved {} to the Trash ({}) · {undo} puts {} back",
                     count(gone.len()),
                     format_size(bytes),
                     if gone.len() == 1 { "it" } else { "them" }
-                );
+                ));
                 if cleanup && !gone.is_empty() {
                     text.push_str(" · the space comes back when the Trash is emptied");
                 }
@@ -334,7 +348,6 @@ impl DiskUsageView {
                 }
                 v.notice(text, cx);
                 v.tree_changed(cx);
-                crate::shell::trash_changed(cx);
             });
         })
         .detach();
@@ -366,7 +379,7 @@ impl DiskUsageView {
             }
         );
         if cfg!(target_os = "linux") {
-            self.confirm(title, text, "Delete".into(), window, cx, move |v, cx| {
+            self.confirm(title, text, "Delete".into(), window, cx, move |v, _, cx| {
                 v.delete(paths.clone(), false, cx)
             });
             return;
@@ -387,7 +400,7 @@ impl DiskUsageView {
                 let _ = this.update(cx, |v, cx| {
                     let text =
                         text + &locked_note(locked) + &cloud_note(cloud.as_deref(), paths.len());
-                    v.confirm(title, text, "Delete".into(), window, cx, move |v, cx| {
+                    v.confirm(title, text, "Delete".into(), window, cx, move |v, _, cx| {
                         v.delete(paths.clone(), locked > 0, cx)
                     });
                 });
@@ -428,7 +441,7 @@ impl DiskUsageView {
             format!("Run {}", command.label),
             window,
             cx,
-            move |v, cx| v.run_command(paths.clone(), cx),
+            move |v, _, cx| v.run_command(paths.clone(), cx),
         );
     }
 
@@ -440,7 +453,7 @@ impl DiskUsageView {
         action: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-        on_yes: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        on_yes: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let on_yes = std::rc::Rc::new(on_yes);
         let this = cx.weak_entity();
@@ -474,11 +487,11 @@ impl DiskUsageView {
                                 Button::new(action.clone())
                                     .id(1)
                                     .variant(Variant::Destructive)
-                                    .on_activate(move |_, cx| {
+                                    .on_activate(move |window, cx| {
                                         let on_yes = on_yes.clone();
                                         let _ = yes.update(cx, |v, cx| {
                                             v.confirm = None;
-                                            on_yes(v, cx);
+                                            on_yes(v, window, cx);
                                         });
                                     }),
                             ),
@@ -530,40 +543,72 @@ impl DiskUsageView {
         .detach();
     }
 
-    fn delete(&mut self, paths: Vec<PathBuf>, unlock: bool, cx: &mut Context<Self>) {
+    pub(super) fn delete(&mut self, paths: Vec<PathBuf>, unlock: bool, cx: &mut Context<Self>) {
         // Checked again: time passed while the dialog was open.
         if self.checked(&paths, cx).is_none() {
             return;
         }
-        let task = cx.background_spawn({
-            let paths = paths.clone();
-            async move {
-                let mut errors = Vec::new();
-                for p in &paths {
-                    let erase = |plan: xx_ops::ErasePlan| {
-                        if unlock { plan.unlocking() } else { plan }.run()
-                    };
-                    if let Err(e) = xx_ops::ErasePlan::prepare(p).and_then(erase) {
-                        errors.push(e);
-                    }
-                }
-                errors
-            }
-        });
-        self.notice("Deleting…".into(), cx);
+        let task = self.remove(&paths, false, unlock, cx);
         cx.spawn(async move |this, cx| {
-            let errors = task.await;
+            let Ok(removed) = task.recv().await else {
+                return;
+            };
+            let errors = removed.errors;
             let _ = this.update(cx, |v, cx| {
                 let (gone, bytes) = v.remove_gone(&paths);
                 let mut text = format!("Deleted {} ({})", count(gone.len()), format_size(bytes));
+                if removed.cancelled {
+                    // Folders are counted as they are entered, so it can be a few less.
+                    text = match removed.entries {
+                        0 => "Stopped · nothing was deleted".into(),
+                        n => format!(
+                            "Stopped · about {} files and folders are gone for good",
+                            xx_core::entry::format_count(n)
+                        ),
+                    };
+                }
                 if let Some(e) = errors.first() {
                     text.push_str(&format!(" · {} failed: {e:#}", errors.len()));
                 }
                 v.notice(text, cx);
                 v.tree_changed(cx);
+                // Part of a folder that is still there may have gone.
+                if removed.cancelled || !errors.is_empty() {
+                    for folder in paths
+                        .into_iter()
+                        .filter(|p| !gone.contains(p) && is_folder(p))
+                    {
+                        v.rescan_folder_then(folder, None, false, cx);
+                    }
+                }
             });
         })
         .detach();
+    }
+
+    /// Start the job that removes `paths`; its card shows how far it is.
+    fn remove(
+        &mut self,
+        paths: &[PathBuf],
+        trash: bool,
+        unlock: bool,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<xx_ops::Removed> {
+        let entries = self.tree.as_ref().map_or(0, |tree| {
+            (paths.iter().filter_map(|path| tree.find(path)))
+                .map(|id| tree.items(id) + 1)
+                .sum()
+        });
+        self.notice = None;
+        crate::operations::enqueue_remove(
+            crate::operations::RemoveRequest {
+                paths: paths.to_vec(),
+                trash,
+                unlock,
+                entries,
+            },
+            cx,
+        )
     }
 
     /// Ctrl+Z: undo the last file operation (here, a trash), then rescan where it came back.
@@ -648,7 +693,7 @@ impl DiskUsageView {
 
     /// Skip `paths` in this session's scans (a path glob each), and take them out of the map
     /// now.
-    fn exclude(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(super) fn exclude(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.as_mut() else {
             return;
         };
@@ -702,6 +747,7 @@ impl DiskUsageView {
             self.progress.items = tree.items(xx_du::ROOT);
         }
         self.free = free_space(&self.root);
+        self.watch_shown(cx);
         self.rebuild(cx);
         self.publish(cx);
         cx.notify();
@@ -709,7 +755,10 @@ impl DiskUsageView {
 
     pub(super) fn render_overlays(&self, window: &Window) -> impl IntoElement + use<> {
         let viewport = window.viewport_size();
+        // Over the view: a dialog is centred in what holds it, and in the column this has no height.
         div()
+            .absolute()
+            .inset_0()
             // mkit's menu doesn't occlude what's beneath it: without this, a click on an item
             // would also land on the tile under it (as the shell's menus do it, B12).
             .when(self.menu.is_some(), |d| {
@@ -747,7 +796,7 @@ fn count(n: usize) -> String {
 }
 
 /// A path as a glob that matches only itself.
-fn glob_escape(p: &Path) -> String {
+pub(super) fn glob_escape(p: &Path) -> String {
     let mut out = String::new();
     for ch in p.to_string_lossy().chars() {
         if matches!(ch, '*' | '?' | '[' | ']') {

@@ -1,5 +1,6 @@
 //! Details view (plan §3.2 "List view"): sortable header, configurable columns, 32 px rows.
 
+use mkit::context_menu::MenuItem;
 use std::collections::HashSet;
 
 use crate::scale::px;
@@ -91,6 +92,8 @@ pub(super) type KindFitKey = (u64, usize, u32, &'static str);
 
 /// UI-4: Kind grows to fit its longest text up to this, when the user hasn't sized it.
 const KIND_FIT_MAX: f32 = 300.;
+/// The most values a header's filter menu lists (V11): more would not fit a screen.
+const FACETS_MAX: usize = 24;
 /// What Name keeps before Kind grows into it.
 const NAME_KEEP: f32 = 260.;
 
@@ -219,6 +222,10 @@ impl Shell {
         let sort = self.settings.sort;
         let active = key == sort.key;
         let label = key.label();
+        let facets = match key {
+            SortKey::Column(c) if c.has_facets() => Some(c),
+            _ => None,
+        };
         // Blackbird's column headers are uppercase captions.
         let shown: SharedString = if p.dense {
             label.to_uppercase().into()
@@ -259,7 +266,106 @@ impl Shell {
                     p.text,
                 ))
             })
+            .when_some(facets, |d, c| {
+                d.group(label).child(self.facet_button(c, label, p, cx))
+            })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_sort_key(key, cx)))
+    }
+
+    /// V11: a header's filter button, there under the pointer and while the column filters.
+    fn facet_button(
+        &self,
+        column: Column,
+        header: &'static str,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let on = self.listing.facets().iter().any(|(c, _)| *c == column);
+        div()
+            .id("filter")
+            .debug_selector(move || format!("filter-{}", column.token()))
+            .role(Role::Button)
+            .aria_label(format!("Filter by {}", column.label()))
+            .flex_none()
+            .px(px(2.))
+            .rounded(p.corner(4.))
+            .hover(|s| s.bg(p.row_hover))
+            .when(!on, |d| {
+                d.opacity(0.).group_hover(header, |s| s.opacity(1.))
+            })
+            .child(icon("sliders", 12., if on { p.link } else { p.text_muted }))
+            // Neither a sort nor the start of moving the column.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.open_facet_menu(column, e.position(), window, cx);
+            }))
+    }
+
+    pub(super) fn open_facet_menu(
+        &mut self,
+        column: Column,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut values = self.listing.facet_values(column, &xx_core::dates::now());
+        let more = values.len().saturating_sub(FACETS_MAX);
+        if more > 0 {
+            // The commonest, still in the menu's order, and whatever is picked.
+            let mut counts: Vec<usize> = values.iter().map(|v| v.count).collect();
+            counts.sort_unstable_by(|a, b| b.cmp(a));
+            let least = counts[FACETS_MAX - 1];
+            let mut room = FACETS_MAX - counts.iter().filter(|n| **n > least).count();
+            values.retain(|v| {
+                v.picked
+                    || v.count > least
+                    || (v.count == least && room > 0 && {
+                        room -= 1;
+                        true
+                    })
+            });
+        }
+        let mut items: Vec<MenuItem> = values
+            .into_iter()
+            .map(|v| {
+                let id = format!("facet:{}:{}", column.token(), v.label);
+                let count = xx_core::format_count(v.count as u64);
+                MenuItem::new(id, format!("{} ({count})", v.label)).checked(v.picked)
+            })
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        if !self.listing.facets().is_empty() {
+            items.push(MenuItem::separator());
+            items.push(MenuItem::new("facets-clear", "Clear column filters"));
+        }
+        self.show_menu(items, Vec::new(), position, window, cx);
+    }
+
+    /// A pick from a header's menu: `column:value`.
+    pub(super) fn pick_facet(&mut self, pick: &str, cx: &mut Context<Self>) {
+        if let Some((column, value)) = pick.split_once(':')
+            && let Some(column) = Column::from_token(column)
+        {
+            (self.listing).toggle_facet(column, value, &xx_core::dates::now());
+            self.after_selection(None, cx);
+        }
+    }
+
+    pub(super) fn clear_facets(&mut self, cx: &mut Context<Self>) {
+        self.listing.clear_facets();
+        self.after_selection(None, cx);
+    }
+
+    /// What the headers filter by, for the status bar: "Kind: PDF document, Folder".
+    pub(super) fn facets_text(&self) -> Option<String> {
+        let facets = self.listing.facets();
+        let one = |(column, labels): &(Column, Vec<String>)| {
+            format!("{}: {}", column.label(), labels.join(", "))
+        };
+        (!facets.is_empty()).then(|| facets.iter().map(one).collect::<Vec<_>>().join(" · "))
     }
 
     /// A List view column's width: the user's, else Kind fitted to its text (UI-4), else the
@@ -447,6 +553,7 @@ impl Shell {
             .flex()
             .flex_col()
             .child(header)
+            .children(self.render_parent_row(true, p, cx))
             .child(
                 div()
                     .id("list-area")
@@ -566,6 +673,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(8.))
+                    .children(self.tree_arrow(e, selected, p, cx))
                     .child(glyph)
                     .child(
                         match self.is_renaming(&e.path) {
@@ -632,6 +740,11 @@ impl Shell {
                     .unwrap_or_else(|| cell_text(e, *c, &dates)),
                 _ => cell_text(e, *c, &dates),
             };
+            // An archive found for what is in it (S35).
+            let text = match self.found_inside(&e.path).filter(|_| *c == Column::Path) {
+                Some(inside) => found_text(&text, inside),
+                None => text,
+            };
             row = row.child(
                 div()
                     .id(c.token())
@@ -657,9 +770,37 @@ impl Shell {
     }
 }
 
+/// `docs/2026 · has q3.pdf and 2 more`: where it is in the archive shows on opening it.
+fn found_text(folder: &str, inside: &xx_search::Inside) -> String {
+    let first = inside.first.file_name().unwrap_or_default();
+    let first = first.to_string_lossy();
+    let more = match inside.more {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    match folder {
+        "." => format!("has {first}{more}"),
+        folder => format!("{folder} · has {first}{more}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_found_in_an_archive() {
+        let inside = |more| xx_search::Inside {
+            first: "a/q3.pdf".into(),
+            more,
+        };
+        assert_eq!(found_text(".", &inside(0)), "has q3.pdf");
+        assert_eq!(
+            found_text("docs", &inside(2)),
+            "docs · has q3.pdf and 2 more"
+        );
+    }
+
     use gpui::{Bounds, point, size};
 
     /// UI-4: Kind takes its fitted width while Name keeps room, never less than its default,

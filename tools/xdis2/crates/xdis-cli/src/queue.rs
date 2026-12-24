@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStringExt;
-use std::path::{PathBuf, absolute};
+use std::path::{Path, PathBuf, absolute};
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
@@ -13,18 +13,23 @@ use x_term::exit;
 use xdis_core::{
     JobState, QueuePolicy, TaskKind, TaskState, config::check_name, naming::SceneName,
 };
+use xdis_fleet::handover::Queued;
 use xdis_fleet::queue::Queue;
 use xdis_pipeline::Planned;
 use xdis_store::{JobRow, Store};
 use xq::ledger::{Group, Job, NewJob, Retry, State, Why};
 use xq::proto::{Request, Response};
 
-use crate::cli::{Env, TitleArgs};
+use crate::cli::{AimArgs, Env, ReplaceArgs, TitleArgs};
 
 #[derive(Debug, Args)]
 pub(crate) struct AddArgs {
     #[command(flatten)]
     pub title: TitleArgs,
+    #[command(flatten)]
+    pub aim: AimArgs,
+    #[command(flatten)]
+    pub replace: ReplaceArgs,
     /// xq job priority within the group
     #[arg(long, allow_negative_numbers = true)]
     priority: Option<i64>,
@@ -34,6 +39,23 @@ pub(crate) struct AddArgs {
     /// Wait until this time or delay (xq --at syntax)
     #[arg(long, value_name = "TIME")]
     at: Option<String>,
+}
+
+impl AddArgs {
+    /// Files that are added as they are, now.
+    pub fn plain(title: TitleArgs) -> Self {
+        Self {
+            title,
+            aim: AimArgs::default(),
+            replace: ReplaceArgs {
+                replace: false,
+                keep_old: None,
+            },
+            priority: None,
+            after: Vec::new(),
+            at: None,
+        }
+    }
 }
 
 pub(crate) struct Submission {
@@ -67,19 +89,7 @@ impl Submission {
             ids
         };
         let group = &args.title.queue;
-        let policy = store
-            .queue(group)?
-            .unwrap_or_else(|| env.config.queue(group));
-        let mut argv = vec![std::env::current_exe()?.into_os_string().into_vec()];
-        for (arg, path) in [
-            ("--config", absolute(&env.config_path)?),
-            ("--db", absolute(env.database()?)?),
-            ("--socket", absolute(env.socket())?),
-        ] {
-            argv.push(arg.as_bytes().to_vec());
-            argv.push(path.into_os_string().into_vec());
-        }
-        argv.extend([b"job".to_vec(), b"run".to_vec()]);
+        let (policy, template) = template(env, store, group)?;
         let mut random = [0; 16];
         getrandom::fill(&mut random)
             .map_err(|error| anyhow::anyhow!("create submission key: {error}"))?;
@@ -87,20 +97,10 @@ impl Submission {
         Ok(Self {
             client,
             template: NewJob {
-                argv,
-                group: group.clone(),
-                cwd: std::env::current_dir()?.into_os_string().into_vec(),
-                priority: args.priority.unwrap_or(i64::from(policy.priority)),
+                priority: args.priority.unwrap_or(template.priority),
                 start_at_ms: at,
                 after,
-                retry_interrupted: true,
-                retry: Retry {
-                    retries: 8,
-                    on: Some(format!("{},signal", exit::TEMP_FAIL)),
-                    backoff: true,
-                    ..Retry::default()
-                },
-                ..NewJob::default()
+                ..template
             },
             slots: policy.open.into(),
             key,
@@ -113,26 +113,16 @@ impl Submission {
         planned: &[Planned],
         jobs: &[(usize, i64)],
     ) -> xdis_store::Result<String> {
-        let base = slug(title);
         let jobs = jobs
             .iter()
             .map(|&(index, id)| {
-                let stem = planned[index]
-                    .spec
-                    .source
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy();
-                let episode = SceneName::parse(&stem);
-                let suffix = match (episode.season, episode.episode) {
-                    (Some(s), Some(e)) => format!("s{s:02}e{e:02}"),
-                    _ => format!("{:02}", index + 1),
-                };
-                let mut job = self.template.clone();
-                job.name = Some(format!("{base}.{suffix}"));
-                job.label = Some(title.to_owned());
-                job.argv.push(id.to_string().into_bytes());
-                job
+                for_job(
+                    &self.template,
+                    title,
+                    &planned[index].spec.source,
+                    index,
+                    id,
+                )
             })
             .collect();
         self.client
@@ -147,6 +137,146 @@ impl Submission {
     pub fn deliver(self, store: &mut Store, request: &str) -> Result<()> {
         self.client.deliver(store, &self.key, request)
     }
+}
+
+/// What xq runs for the jobs of a queue: this program with these files.
+fn template(env: &Env, store: &Store, group: &str) -> Result<(QueuePolicy, NewJob)> {
+    let policy = store
+        .queue(group)?
+        .unwrap_or_else(|| env.config.queue(group));
+    let mut argv = vec![std::env::current_exe()?.into_os_string().into_vec()];
+    for (arg, path) in [
+        ("--config", absolute(&env.config_path)?),
+        ("--db", absolute(env.database()?)?),
+        ("--socket", absolute(env.socket())?),
+    ] {
+        argv.push(arg.as_bytes().to_vec());
+        argv.push(path.into_os_string().into_vec());
+    }
+    argv.extend([b"job".to_vec(), b"run".to_vec()]);
+    let job = NewJob {
+        argv,
+        group: group.to_owned(),
+        cwd: std::env::current_dir()?.into_os_string().into_vec(),
+        priority: i64::from(policy.priority),
+        retry_interrupted: true,
+        retry: Retry {
+            retries: 8,
+            on: Some(format!("{},signal", exit::TEMP_FAIL)),
+            backoff: true,
+            ..Retry::default()
+        },
+        ..NewJob::default()
+    };
+    Ok((policy, job))
+}
+
+fn for_job(template: &NewJob, title: &str, source: &Path, index: usize, id: i64) -> NewJob {
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+    let episode = SceneName::parse(&stem);
+    let suffix = match (episode.season, episode.episode) {
+        (Some(s), Some(e)) => format!("s{s:02}e{e:02}"),
+        _ => format!("{:02}", index + 1),
+    };
+    let mut job = template.clone();
+    job.name = Some(format!("{}.{suffix}", slug(title)));
+    job.label = Some(title.to_owned());
+    job.argv.push(id.to_string().into_bytes());
+    job
+}
+
+/// The unfinished jobs that xq has here, in its order, with xq's numbers.
+pub(crate) fn in_xq(store: &mut Store) -> Result<Vec<(Queued, i64)>> {
+    let rows = store.jobs(None)?;
+    let unfinished =
+        |job: &&JobRow| !matches!(job.state, JobState::Published | JobState::Withdrawn);
+    if store.submissions()?.is_empty()
+        && !rows
+            .iter()
+            .filter(unfinished)
+            .any(|job| job.xq_id.is_some())
+    {
+        return Ok(Vec::new());
+    }
+    let queue = Queue::new(true)?;
+    for (key, request) in store.submissions()? {
+        queue.deliver(store, &key, &request)?;
+    }
+    let snapshot = queue.snapshot(store, false)?;
+    let rows = store.jobs(None)?;
+    let mut jobs = Vec::new();
+    for row in rows.iter().filter(unfinished) {
+        let Some(job) = snapshot.job(row).filter(|job| !job.state.finished()) else {
+            continue;
+        };
+        let waits = job.state == State::Queued;
+        let queued = Queued {
+            job: row.id,
+            priority: job.priority,
+        };
+        jobs.push(((waits, job.start_key()), (queued, job.id)));
+    }
+    jobs.sort_by_key(|(order, _)| *order);
+    Ok(jobs.into_iter().map(|(_, job)| job).collect())
+}
+
+/// Gives jobs that came from another machine to this machine's xq. Doing it again with the same
+/// key adds nothing.
+pub(crate) fn enqueue(env: &Env, store: &mut Store, key: &str, jobs: &[Queued]) -> Result<()> {
+    let mut groups: BTreeMap<String, Vec<(i64, NewJob)>> = BTreeMap::new();
+    let mut templates = BTreeMap::new();
+    for (index, queued) in jobs.iter().enumerate() {
+        let row = store.job(queued.job)?;
+        if !templates.contains_key(&row.queue) {
+            templates.insert(row.queue.clone(), template(env, store, &row.queue)?);
+        }
+        let (_, template) = &templates[&row.queue];
+        let mut job = for_job(template, &row.title, &row.spec.source, index, row.id);
+        job.priority = queued.priority;
+        job.env = xq::job_environment();
+        groups.entry(row.queue).or_default().push((row.id, job));
+    }
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let queue = Queue::new(true)?;
+    for (group, jobs) in groups {
+        let (ids, jobs): (Vec<_>, Vec<_>) = jobs.into_iter().unzip();
+        let Response::Submitted { ids: numbers } = queue.request(&Request::Submit {
+            key: xdis_core::hash_hex(format!("{key} {group}").as_bytes()),
+            slots: templates[&group].0.open.into(),
+            jobs,
+        })?
+        else {
+            bail!("xq did not say which jobs it added");
+        };
+        ensure!(numbers.len() == ids.len(), "xq did not add every job");
+        let pairs: Vec<_> = ids.into_iter().zip(numbers).collect();
+        store.queued_as(queue.socket(), &pairs)?;
+    }
+    Ok(())
+}
+
+/// Takes jobs out of this machine's xq: they run on another machine, or are added again.
+pub(crate) fn forget(numbers: &[i64]) -> Result<()> {
+    if numbers.is_empty() {
+        return Ok(());
+    }
+    let queue = Queue::new(true)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    for number in numbers {
+        let refs = vec![number.to_string()];
+        // One that has just ended needs no stop.
+        let _ = queue.request(&Request::Kill {
+            refs: refs.clone(),
+            all: false,
+        });
+        while let Err(error) = queue.request(&Request::Remove { refs: refs.clone() }) {
+            ensure!(std::time::Instant::now() < deadline, error);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    Ok(())
 }
 
 fn slug(title: &str) -> String {

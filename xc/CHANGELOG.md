@@ -1,0 +1,68 @@
+# Changelog
+
+## Unreleased
+
+These change what existing commands do.
+
+- **Stored names.** `xc create` stores an absolute input under its last component: `/srv/data/p`
+  becomes `p/`, not `srv/data/p/`. `--absolute-names` keeps the whole path. Relative inputs are
+  stored as before. Two different inputs that would be stored under one name are now refused.
+- **Permissions.** A new archive, its sidecars and other output files get the permissions the umask
+  allows, usually 0644; they were always 0600. An output made from one file (`compress`,
+  `decompress`, `convert`, `recompress`) gets no permission that file lacks, except that its owner
+  can always read and write it. A replaced file keeps its permissions.
+- **Exit status.** Every command uses the statuses `xc verify` had: 2 usage, 3 not found,
+  4 unsupported, 5 damaged, 6 conflict or refused, 7 stopped by `--strict`. Most failures used to
+  exit 1. See [docs/errors.md](docs/errors.md#exit-status).
+
+- **Weak passwords.** A new password for a ZIP, an age-encrypted archive or a protected key is
+  refused when it is easy to guess (under about 80 bits). `--weak-ok` accepts it. Scripts that
+  create archives with a short password need the option.
+- **`xc key` without `--sign`** now means an encryption key; it used to be an error. `xc key list`
+  shows every kind of key, and `--sign` only signing keys, as before.
+- A terminal now asks for a new ZIP password twice.
+
+Encryption, still a preview (see [docs/encryption.md](docs/encryption.md)):
+
+- `xc key new NAME` makes a post-quantum key, which opens archives without `--identity`. Keys can be
+  protected with a passphrase, kept in the system's keyring and backed up on paper, as signing keys
+  can. The files are age's own.
+- `-r` takes names. `xc key add-recipient` saves other people's keys, one or a group, and can check
+  the fingerprint. `.xc-recipients` in a folder and the setting `encrypt.recipients` name who
+  archives go to by default.
+- `--armor` writes the archive as text, and armoured archives can be read.
+- `--classic-ok` accepts X25519 recipients without the warning; `encrypt.require-pq` refuses them.
+- `--identity` takes a key's name or an encrypted identity file, and `--identity-fd` a descriptor.
+- `xc key passphrase` suggests a passphrase.
+- A busy machine could refuse a passphrase file that it had just written, because the limit on
+  scrypt's cost came from timing the machine. It is now 2^22, as in Go age, and `--work-factor`
+  goes from 10 to 22.
+- An encrypted ZIP comes with a note that its names, sizes and dates stay readable.
+- A private key given to `-r` by mistake was repeated in the error message. It no longer is.
+- Passwords are locked out of swap where the system allows it, and xc leaves no core file once it
+  holds a password or a key.
+
+New options for `xc create`:
+
+- `-C DIR` finds the inputs in DIR.
+- `--as SRC=DST` adds SRC under the name DST.
+
+New elsewhere:
+
+- Stopping `xc create` (Ctrl-C, or a cancelled job) no longer waits for the zstd frame at hand. At
+  level 19 that took most of a minute. Archives of level 6 and up are up to 0.2% larger for it.
+- `xc test` goes on past a damaged member and names every one, or says that the rest could not
+  be checked, as when a compressed tar breaks. It used to stop at the first.
+- `xc list` reads only names, so it lists an encrypted ZIP or 7z without the password, and is quicker on
+  large archives. It asks for the password when the names are encrypted too.
+- Empty input is named as such: "no input: the archive is empty" from `xc … -` and from `xct`, which
+  said "This does not look like a tar archive". `xct --test-label` keeps GNU tar's words.
+- The engine reports that ZIP archives can be written encrypted.
+- A damaged index cache could make xc ask for gigabytes of memory; it is rebuilt instead.
+- `xc test ARCHIVE [MEMBER…]` and `--glob` check only those members.
+- 7z archives with encrypted data or headers can be read with a password.
+- ZIP and 7z archives keep the exact Unicode form of file names and link targets. An `é` stored as
+  one character became an `e` and an accent on macOS, and the other way round elsewhere.
+- `xct` applies the umask to `--mode` on systems without `/proc`.
+- The engine can plan an extraction, roll a planned one back, and create an archive from sources
+  with their own names. See [docs/jobs.md](docs/jobs.md).

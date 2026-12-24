@@ -210,8 +210,9 @@ pub(crate) fn name_error(err: io::Error, name: &OsStr) -> io::Error {
     }
 }
 
-/// The destination refuses `RENAME_NOREPLACE` itself rather than the rename (kernel NFS).
-pub(crate) fn no_replace_unsupported(err: Errno) -> bool {
+/// The filesystem refuses `RENAME_NOREPLACE` or `RENAME_EXCHANGE` itself rather than the rename
+/// (kernel NFS; exFAT and HFS+ on a Mac).
+pub(crate) fn rename_flags_unsupported(err: Errno) -> bool {
     err == Errno::INVAL || unsupported(err)
 }
 
@@ -280,6 +281,8 @@ impl Inode {
     }
 }
 
+const OWNER_WRITE: u32 = 0o200;
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Kind {
     Directory,
@@ -342,6 +345,47 @@ impl Stamp {
         } == other
     }
 
+    /// A folder its owner can't write to. The kernel won't rename one into another folder,
+    /// because that changes its `..`, so a copy is writable until it has its name
+    /// ([`Dir::loosen`], [`Dir::tighten`]).
+    pub(crate) fn is_read_only_folder(self) -> bool {
+        self.kind == Kind::Directory && self.mode & OWNER_WRITE == 0
+    }
+
+    /// [`matches_after_rename`](Self::matches_after_rename), or this read-only folder while it
+    /// is loosened.
+    pub(crate) fn matches_loosened(self, other: Self) -> bool {
+        self.matches_after_rename(other)
+            || self.is_read_only_folder()
+                && Self {
+                    mode: self.mode | OWNER_WRITE,
+                    ..self
+                }
+                .matches_after_rename(other)
+    }
+
+    /// What differs in `now`, for an error message.
+    #[cfg(target_os = "macos")]
+    pub fn difference(self, now: Option<Self>) -> String {
+        let Some(now) = now else {
+            return "it is gone".into();
+        };
+        let differs = [
+            ("identity", self.inode != now.inode),
+            ("kind", self.kind != now.kind),
+            ("size", self.len != now.len),
+            ("modification date", self.modified != now.modified),
+            ("permissions", self.mode != now.mode),
+            ("attributes", self.changed != now.changed),
+        ];
+        let names: Vec<_> = differs
+            .iter()
+            .filter(|(_, d)| *d)
+            .map(|(n, _)| *n)
+            .collect();
+        format!("different {}", names.join(", "))
+    }
+
     pub fn modified_time(self) -> Option<std::time::SystemTime> {
         use std::time::{Duration, UNIX_EPOCH};
 
@@ -382,7 +426,57 @@ impl PinnedDir {
         );
         Ok(dir)
     }
+
+    /// This folder, made again if it is gone, as the emptied folder of a merged move is. Only on
+    /// the drive it was on: where that isn't mounted, nothing is written in its place.
+    /// `history` keeps a note of the folders made, which later Undos may need as well.
+    pub fn remade(&self, history: &Path) -> anyhow::Result<Self> {
+        let path = &self.path.0;
+        if self.open().is_ok() {
+            return Ok(self.clone());
+        }
+        let notes = history.join(REMADE);
+        let mut made: Vec<Self> = match std::fs::read(&notes) {
+            Ok(text) => serde_json::from_slice(&text).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        made.retain(|dir| dir.open().is_ok());
+        if let Some(dir) = made.iter().find(|dir| dir.path.0 == *path) {
+            return Ok(dir.clone());
+        }
+        let gone = |path: &Path| {
+            std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        };
+        if !gone(path) {
+            // An empty one is as good: an Undo stopped right after making it leaves one.
+            let other = Self::resolve(path)?;
+            let empty = other.path.0 == *path && other.open()?.names()?.is_empty();
+            return Ok(if empty { other } else { self.clone() });
+        }
+        let mut missing: Vec<&Path> = path.ancestors().take_while(|path| gone(path)).collect();
+        let above = missing
+            .last()
+            .and_then(|top| top.parent())
+            .context("No folder to put items back into")?;
+        ensure!(
+            Self::resolve(above)?.inode.dev == self.inode.dev,
+            "The drive with {} isn't there",
+            path.display()
+        );
+        while let Some(folder) = missing.pop() {
+            std::fs::create_dir(folder)?;
+            made.push(Self::resolve(folder)?);
+        }
+        let mut file = tempfile::NamedTempFile::new_in(history)?;
+        file.write_all(&serde_json::to_vec(&made)?)?;
+        file.as_file().sync_data()?;
+        file.persist(&notes)?;
+        made.pop().context("No folder was made")
+    }
 }
+
+/// The folders Undo made again, in the folder of the journals.
+const REMADE: &str = "remade-folders";
 
 pub(crate) fn component(name: &Path) -> io::Result<&OsStr> {
     let mut components = name.components();
@@ -536,6 +630,7 @@ impl Dir {
         Ok(rfs::openat(&self.0, name, flags, Mode::empty())?.into())
     }
 
+    #[cfg_attr(not(feature = "archives"), allow(dead_code))]
     pub fn read_link(&self, name: &OsStr) -> io::Result<PathBuf> {
         let target = rfs::readlinkat(&self.0, name, Vec::new())?;
         Ok(PathBuf::from(OsString::from_vec(target.into_bytes())))
@@ -665,7 +760,7 @@ impl Dir {
             rfs::renameat_with(&self.0, name, &target.0, target_name, flags)
         };
         match result {
-            Err(err) if no_replace_unsupported(err) => {}
+            Err(err) if rename_flags_unsupported(err) => {}
             other => return other.map_err(Into::into),
         }
         let kind = self
@@ -750,6 +845,29 @@ impl Dir {
         }
     }
 
+    /// Let the owner write to `name`, a copy of the read-only folder `kept`, so that it can be
+    /// renamed. Nothing happens to other items.
+    pub(crate) fn loosen(&self, name: &OsStr, kept: Stamp) -> io::Result<()> {
+        self.set_folder_mode(name, kept, kept.mode | OWNER_WRITE)
+    }
+
+    /// Undo [`loosen`](Self::loosen), once `name` is where it stays.
+    pub(crate) fn tighten(&self, name: &OsStr, kept: Stamp) -> io::Result<()> {
+        self.set_folder_mode(name, kept, kept.mode)
+    }
+
+    fn set_folder_mode(&self, name: &OsStr, kept: Stamp, mode: u32) -> io::Result<()> {
+        if !kept.is_read_only_folder() {
+            return Ok(());
+        }
+        let folder = self.open(name)?;
+        if !kept.matches_loosened(Stamp::of(&folder.metadata()?)?) {
+            return Err(changed());
+        }
+        set_mode(&folder.0, mode & 0o7777)?;
+        folder.sync()
+    }
+
     pub fn exchange(&self, name: &OsStr, target: &Self, target_name: &OsStr) -> io::Result<()> {
         if quirks::has(quirks::EXCHANGE_INVAL) {
             return Err(Errno::INVAL.into());
@@ -770,17 +888,29 @@ impl Dir {
 
     /// Remove a private staged copy without following directory links or mount points.
     pub fn remove_private(&self, name: &OsStr) -> io::Result<()> {
-        self.remove_tree(name, true, true)
+        self.remove_tree(name, true, true, &mut || Ok(()))
     }
 
     /// Delete `name` and everything in it. `unlock` also deletes locked items, if the user
-    /// agreed to that.
-    pub fn erase(&self, name: &OsStr, unlock: bool) -> io::Result<()> {
-        self.remove_tree(name, false, unlock)
+    /// agreed to that. `step` is called before each file and folder; its error stops there.
+    pub fn erase(
+        &self,
+        name: &OsStr,
+        unlock: bool,
+        step: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.remove_tree(name, false, unlock, step)
     }
 
     #[cfg_attr(target_os = "linux", allow(clippy::only_used_in_recursion))]
-    fn remove_tree(&self, name: &OsStr, staged: bool, unlock: bool) -> io::Result<()> {
+    fn remove_tree(
+        &self,
+        name: &OsStr,
+        staged: bool,
+        unlock: bool,
+        step: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        step()?;
         let meta = self.entry_metadata(name);
         // A staged copy can already carry its source's lock or access list.
         #[cfg(target_os = "macos")]
@@ -804,7 +934,7 @@ impl Dir {
                     set_mode(&dir.0, 0o700)?;
                 }
                 for child in dir.names()? {
-                    dir.remove_tree(&child, staged, unlock)?;
+                    dir.remove_tree(&child, staged, unlock, step)?;
                 }
                 if self.stamp(name)?.map(|stamp| stamp.inode) != Some(inode) {
                     return Err(changed());

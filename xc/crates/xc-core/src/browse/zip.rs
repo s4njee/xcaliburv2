@@ -6,6 +6,7 @@
 //! decode fall back to libarchive.
 
 use super::store::{Builder, Record, Time, flag, kind};
+use crate::codec::{Decoded, Source};
 use crate::error::{Context, Result};
 use crate::{Error, ErrorKind};
 use std::io::{Read, Seek, SeekFrom};
@@ -109,6 +110,10 @@ struct Directory {
 }
 
 fn locate<R: Read + Seek>(input: &mut R, length: u64) -> Result<Directory> {
+    let no_end = || Error::truncated("truncated ZIP archive: no end of central directory record");
+    if length < END_LEN as u64 {
+        return Err(no_end());
+    }
     let tail_len = length.min((END_LEN + MAX_COMMENT + 20) as u64) as usize;
     let tail_start = length - tail_len as u64;
     input.seek(SeekFrom::Start(tail_start))?;
@@ -117,23 +122,18 @@ fn locate<R: Read + Seek>(input: &mut R, length: u64) -> Result<Directory> {
         .read_exact(&mut tail)
         .context("reading the end of the ZIP")?;
     // The end record is the last signature whose comment reaches the end.
-    let at = (0..=tail_len.saturating_sub(END_LEN))
+    let at = (0..=tail_len - END_LEN)
         .rev()
         .find(|&at| {
             le32(&tail, at) == END && at + END_LEN + le16(&tail, at + 20) as usize == tail_len
         })
         .or_else(|| {
             // Some writers pad after the comment; take the last signature.
-            (0..=tail_len.saturating_sub(END_LEN))
+            (0..=tail_len - END_LEN)
                 .rev()
                 .find(|&at| le32(&tail, at) == END)
         })
-        .ok_or_else(|| {
-            Error::new(
-                ErrorKind::NotAnArchive,
-                "no ZIP end of central directory record",
-            )
-        })?;
+        .ok_or_else(no_end)?;
     let end_at = tail_start + at as u64;
     let comment_len = (le16(&tail, at + 20) as usize).min(tail_len - at - END_LEN);
     let comment = tail[at + END_LEN..at + END_LEN + comment_len].to_vec();
@@ -470,6 +470,9 @@ pub(crate) fn scan<R: Read + Seek>(
         if flags & 1 != 0 || method == AES {
             record.flags |= flag::ENCRYPTED;
         }
+        if flags & 1 != 0 && flags & (1 << 6) == 0 && method != AES {
+            record.flags |= flag::WEAK_ZIP_CRYPTO;
+        }
         if real_method == STORED && record.flags & flag::ENCRYPTED == 0 {
             record.flags |= flag::DIRECT;
         }
@@ -577,8 +580,8 @@ pub(crate) fn decoder<'a>(
             "this member is encrypted; reading encrypted members is not supported yet",
         ));
     }
-    let raw = input.take(record.packed);
-    Ok(Some(match record.method {
+    let raw = Source(input).take(record.packed);
+    let decoder: Box<dyn Read + Send + 'a> = match record.method {
         STORED => Box::new(raw),
         DEFLATE => Box::new(flate2::read::DeflateDecoder::new(raw)),
         BZIP2 => Box::new(bzip2::read::BzDecoder::new(raw)),
@@ -612,7 +615,9 @@ pub(crate) fn decoder<'a>(
             ))
         }
         _ => return Ok(None),
-    }))
+    };
+    // Decoders disagree on how they report bad data.
+    Ok(Some(Box::new(Decoded(decoder))))
 }
 
 /// Checks a member's size and CRC as it is read, so that a damaged or

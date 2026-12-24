@@ -76,6 +76,7 @@ pub struct Files {
     pub grouped_by: Option<GroupBy>,
     /// The list and icon views can show groups.
     pub can_group: bool,
+    pub thumbnails: bool,
     pub descending: bool,
     /// `None`: this order has no folders to put first.
     pub folders_first: Option<bool>,
@@ -142,6 +143,7 @@ pub fn undo_name(last: &LastOperation) -> String {
         OperationKind::Create => "New Item",
         OperationKind::Trash => "Move to Trash",
         OperationKind::Convert => "Convert",
+        OperationKind::Edit => "Change Details",
         OperationKind::Compress => "Compress",
         OperationKind::Extract => "Extract",
     };
@@ -305,6 +307,7 @@ pub fn menus(state: &State) -> Vec<Menu> {
             MenuItem::separator(),
             item("Select All", SelectAll, browsing.is_some()),
             item("Invert Selection", InvertSelection, browsing.is_some()),
+            item("Select Matching…", SelectMatching, browsing.is_some()),
             item("Deselect All", ClearSelection, some),
             MenuItem::separator(),
             item("Filter This Folder", FocusSearch, files.is_some()),
@@ -392,6 +395,12 @@ pub fn menus(state: &State) -> Vec<Menu> {
             any,
         ),
         item("Show Downloads", ShowDownloads, any),
+        command(
+            "Show Thumbnails",
+            "view:thumbnails",
+            files.is_some_and(|files| files.mode != ViewMode::Gallery),
+        )
+        .checked(files.is_some_and(|files| files.thumbnails)),
         item("Show Hidden Files", ToggleHidden, any)
             .checked(files.is_some_and(|files| files.hidden)),
         MenuItem::separator(),
@@ -459,6 +468,9 @@ pub fn menus(state: &State) -> Vec<Menu> {
         item("Show Next Tab", NextTab, several),
         item("Move Tab Left", MoveTabLeft, several),
         item("Move Tab Right", MoveTabRight, several),
+        item("Duplicate Tab", DuplicateTab, window),
+        item("Move Tab to New Window", MoveTabToNewWindow, several),
+        item("Merge All Windows", MergeAllWindows, window),
         MenuItem::separator(),
         item("Switch to Other Pane", FocusOtherPane, split),
         item("Keep Panes in Step", SyncPanes, any),
@@ -775,6 +787,7 @@ mod tests {
             sorted_by: "sort:size".into(),
             grouped_by: None,
             can_group: true,
+            thumbnails: true,
             descending: true,
             folders_first: None,
             hidden: true,

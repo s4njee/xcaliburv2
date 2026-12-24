@@ -6,12 +6,19 @@
 //! encode runs with: the whole source opened through BestSource and trimmed afterwards, so QTGMC
 //! sees across chunk boundaries; SVT-AV1 with the same argv on every host; and a stream-copy mux.
 
+pub mod ass;
 pub mod check;
 pub mod commands;
+pub mod crop;
+pub mod cues;
 pub mod files;
 pub mod layout;
+pub mod piece;
 pub mod plan;
 pub mod probe;
+pub mod readings;
+pub mod samples;
+mod script;
 pub mod sources;
 pub mod tools;
 

@@ -8,13 +8,16 @@ publish = false
 description = "xdis2: runs tasks on a host: process groups, live FFmpeg progress, results with manifests"
 
 [dependencies]
+anyhow.workspace = true
 x-hosts.workspace = true
 x-process.workspace = true
 nix = { workspace = true, features = ["signal", "process", "sched", "fs"] }
+rustix = { workspace = true, features = ["process"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 signal-hook = { workspace = true, features = ["default"] }
 thiserror.workspace = true
+xs-engine = { path = "../../../../xs/rs/xs-engine" }
 xdis-core = { path = "../xdis-core" }
 xdis-pipeline = { path = "../xdis-pipeline" }
 xdis-sched = { path = "../xdis-sched" }

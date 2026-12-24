@@ -1,0 +1,50 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS2-REPORT 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis2\-report \- What a title took: sizes, hours, each machine\*(Aqs share, retries and energy
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis2 report\fR [\fB\-\-config\fR] [\fB\-\-speed\fR] [\fB\-\-db\fR] [\fB\-\-weeks\fR] [\fB\-\-price\fR] [\fB\-\-socket\fR] [\fB\-\-json\fR] [\fB\-\-html\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fITITLE\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+What a title took: sizes, hours, each machine\*(Aqs share, retries and energy
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
+.TP
+\fB\-\-speed\fR
+How fast each machine was week by week, and what changed on it
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]
+.TP
+\fB\-\-weeks\fR \fI<N>\fR [default: 12]
+How many weeks to look back with \-\-speed
+.TP
+\fB\-\-price\fR \fI<PRICE>\fR
+What a kilowatt hour costs, for the price of the energy
+.TP
+\fB\-\-socket\fR \fI<PATH>\fR
+Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
+.TP
+\fB\-\-json\fR
+Write one JSON object
+.TP
+\fB\-\-html\fR
+Write a page to open in a browser
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fITITLE\fR]
+The title, as `xdis2 queue` shows it
+.SH "SEE ALSO"
+.BR xdis2 (1)

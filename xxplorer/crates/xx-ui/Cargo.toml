@@ -6,6 +6,11 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
+[features]
+# See src/test_socket.rs. Never in a build people get.
+test-socket = ["xx-sys/test-socket"]
+test-shots = ["test-socket", "gpui/test-support"]
+
 [dependencies]
 blackbird.workspace = true
 jiff.workspace = true
@@ -25,9 +30,11 @@ xx-watch.workspace = true
 xx-desktop.workspace = true
 xx-sys.workspace = true
 xx-du.workspace = true
+xx-image.workspace = true
 xx-search.workspace = true
 image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }
 async-channel.workspace = true
+percent-encoding.workspace = true
 tracing.workspace = true
 gpui.workspace = true
 mkit = { workspace = true, features = ["segmented-control", "search-field", "breadcrumbs", "context-menu", "data-table", "sidebar", "tooltip", "key-hint", "text-field", "split-pane", "button", "progress", "dialog", "checkbox", "select", "inline-alert", "tabs", "form-layout", "switch", "slider", "combobox", "link"] }
@@ -47,3 +54,7 @@ unsafe_op_in_unsafe_fn = "deny"
 [lints.clippy]
 dbg_macro = "warn"
 todo = "warn"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# A keychain file of its own for the test of saved download headers.
+security-framework = "3.7"

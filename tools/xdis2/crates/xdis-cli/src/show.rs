@@ -54,6 +54,8 @@ pub(crate) fn show(env: &Env, id: i64, json: bool) -> Result<i32> {
         Err(e) => return Err(e.into()),
     };
     let tasks = store.tasks(id)?;
+    let tracks = crate::doubts::tracks(&store, &env.database()?, &job)?;
+    let doubtful: usize = tracks.iter().map(crate::doubts::Track::open).sum();
     if json {
         let tasks: Vec<_> = tasks
             .iter()
@@ -66,7 +68,8 @@ pub(crate) fn show(env: &Env, id: i64, json: bool) -> Result<i32> {
             "{}",
             serde_json::json!({"id": job.id, "title": job.title, "queue": job.queue, "state": job.state,
                 "error": job.error, "identity": job.identity, "spec": job.spec, "tasks": tasks,
-                "published_size": job.published_size})
+                "published_size": job.published_size,
+                "doubtful_lines": (!tracks.is_empty()).then_some(doubtful)})
         );
         return Ok(exit::OK);
     }
@@ -80,6 +83,7 @@ pub(crate) fn show(env: &Env, id: i64, json: bool) -> Result<i32> {
         crate::title::describe(&xdis_pipeline::Planned {
             spec: s.clone(),
             identity: job.identity.clone(),
+            note: None,
             video_key: job.video_key.clone()
         })
     );
@@ -115,6 +119,10 @@ pub(crate) fn show(env: &Env, id: i64, json: bool) -> Result<i32> {
                 );
             }
         }
+    }
+    if !tracks.is_empty() {
+        let all: usize = tracks.iter().map(|track| track.reading.cues.len()).sum();
+        println!("doubtful    {doubtful} of {all} subtitle lines (xdis2 job doubts {id})");
     }
     if let Some(size) = job.published_size {
         println!("published   {size} bytes");

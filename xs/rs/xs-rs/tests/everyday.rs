@@ -50,7 +50,9 @@ fn directions() -> Vec<(String, PathBuf, PathBuf, Way)> {
 fn transfer(client: &Path, server: &Path, way: Way, args: &[&str], src: &Path, dst: &Path) -> Output {
     let mut command = Command::new(client);
     command.args(args).env("XSYNC_CONFIG", "").env("XSYNC_FALLBACK", "0");
-    let (src_arg, dst_arg) = (format!("{}/", src.display()), format!("{}/", dst.display()));
+    // The contents of a folder, or one file under the name given.
+    let slash = if src.is_file() { "" } else { "/" };
+    let (src_arg, dst_arg) = (format!("{}{slash}", src.display()), format!("{}{slash}", dst.display()));
     match way {
         Way::Local => {
             command.arg(src_arg).arg(dst_arg);
@@ -97,12 +99,12 @@ fn stderr(output: &Output) -> String {
 const T: u64 = 1_600_000_000;
 
 #[test]
-fn mkpath_creates_missing_parents_only_when_requested() {
+fn mkpath_says_whether_missing_parents_are_created() {
     for (label, client, server, way) in directions() {
         let root = temp_root("mkpath");
         let (src, dst) = (root.join("src"), root.join("missing/parent/backup"));
         write(&src.join("data"), "payload", T);
-        let output = transfer(&client, &server, way, &["-a"], &src, &dst);
+        let output = transfer(&client, &server, way, &["-a", "--no-mkpath"], &src, &dst);
         assert!(!output.status.success(), "{label} should reject a missing parent");
         assert!(!root.join("missing").exists(), "{label} created a parent");
         let output = transfer(&client, &server, way, &["-ani", "--mkpath"], &src, &dst);
@@ -117,6 +119,40 @@ fn mkpath_creates_missing_parents_only_when_requested() {
         let output = transfer(&client, &server, way, &[options, "--mkpath"], &src, &dst);
         assert!(output.status.success(), "{label}: {}", stderr(&output));
         assert_eq!(read(&dst.join("data")).as_deref(), Some("payload"), "{label}");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn missing_parents_are_created_and_named_by_default() {
+    for (label, client, server, way) in directions().into_iter().filter(|(label, ..)| !label.contains("cpp")) {
+        let root = temp_root("parents");
+        let (src, missing) = (root.join("src"), root.join("missing"));
+        write(&src.join("data"), "payload", T);
+        let run = |options: &[&str], src: &Path, dst: &Path| {
+            let output = transfer(&client, &server, way, options, src, dst);
+            assert!(output.status.success(), "{label} {options:?}: {}", stderr(&output));
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let said = format!(" the missing folder {}\n", missing.display());
+        for name in ["parent/backup", "file"] {
+            // Into a folder, and one file under a new name.
+            let (from, dst) = if name == "file" { (src.join("data"), missing.join("a/file")) } else { (src.clone(), missing.join(name)) };
+            let shown = run(&["-an"], &from, &dst);
+            assert!(shown.contains(&format!("would create{said}")) && !missing.exists(), "{label}: {shown}");
+            let shown = run(&["-a"], &from, &dst);
+            assert!(shown.contains(&format!("created{said}")), "{label}: {shown}");
+            assert!(dst.exists(), "{label}");
+            assert!(!run(&["-a"], &from, &dst).contains("missing folder"), "{label}: said again");
+            fs::remove_dir_all(&missing).unwrap();
+        }
+        assert_eq!(run(&["-aq"], &src, &missing.join("b")), "", "{label}");
+        fs::remove_dir_all(&missing).unwrap();
+        assert!(!run(&["-a", "--mkpath"], &src, &missing.join("c")).contains("folder"), "{label}: --mkpath asked for it");
+        fs::remove_dir_all(&missing).unwrap();
+        // A mirror deletes, so a wrong path stops it.
+        let output = transfer(&client, &server, way, &["mirror"], &src, &missing.join("d"));
+        assert!(!output.status.success() && !missing.exists(), "{label}: {}", stderr(&output));
         fs::remove_dir_all(root).unwrap();
     }
 }
@@ -317,6 +353,28 @@ fn mirror_copies_deletes_and_refuses_an_unrelated_destination() {
         assert_eq!(read(&dst.join("a.txt")).as_deref(), Some("a"), "{label}: nothing deleted");
         let _ = fs::remove_dir_all(&root);
     }
+}
+
+/// A pull that its own end stops says why itself, once: what the server prints on its stderr can
+/// be cut off when the connection ends.
+#[test]
+fn a_pull_says_why_it_stopped_without_the_servers_stderr() {
+    let root = temp_root("said_here");
+    let (src, other, server) = (root.join("src"), root.join("other"), root.join("server"));
+    write(&src.join("a.txt"), "a", T);
+    write(&other.join("unrelated.txt"), "keep me", T);
+    for discard in ["2>/dev/null", ""] {
+        fs::write(&server, format!("#!/bin/sh\nexec \"{}\" \"$@\" {discard}\n", xs_rs().display())).unwrap();
+        fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let output = transfer(&xs_rs(), &server, Way::Pull, &["mirror"], &src, &other);
+        assert_eq!(output.status.code(), Some(25), "{discard}: {}", stderr(&output));
+        assert_eq!(stderr(&output).matches("refusing to mirror into ").count(), 1, "{discard}: {}", stderr(&output));
+
+        let output = transfer(&xs_rs(), &server, Way::Pull, &["-a", "--temp-dir=missing"], &src, &other);
+        assert_eq!(output.status.code(), Some(1), "{discard}: {}", stderr(&output));
+        assert_eq!(stderr(&output).matches("The temp-dir does not exist").count(), 1, "{discard}: {}", stderr(&output));
+    }
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]

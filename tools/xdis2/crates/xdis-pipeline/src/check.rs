@@ -17,10 +17,13 @@ pub fn vspipe_info(stdout: &str) -> Option<(u64, Rate)> {
     Some((frames, rate))
 }
 
+/// The frame count must match exactly; the rate only closely, as for chunks and the joined file.
+/// A container's average rate is frames over its duration, so a source can plan at `13978/583`
+/// while BestSource reads the stream's own `24000/1001`: the same frames, the same timing.
 pub fn check_index(spec: &Spec, stdout: &str) -> Result<(), String> {
     let d = &spec.decision;
     match vspipe_info(stdout) {
-        Some((frames, rate)) if frames == d.frames && rate == d.rate => Ok(()),
+        Some((frames, rate)) if frames == d.frames && rate.close_to(d.rate) => Ok(()),
         Some((frames, rate)) => Err(format!(
             "the index has {frames} frames at {rate}; the plan has {} at {}",
             d.frames, d.rate
@@ -193,6 +196,15 @@ pub fn check_mux(spec: &Spec, out: &Probe, source: &Probe) -> Result<(), String>
             {
                 problems.push(format!("frame rate {:?}, not {}", v.avg_frame_rate, d.rate));
             }
+            let (width, height) = spec.picture();
+            if (width, height) != (d.width, d.height)
+                && (v.width, v.height) != (Some(width), Some(height))
+            {
+                problems.push(format!(
+                    "a picture of {:?} by {:?}, not {width} by {height}",
+                    v.width, v.height
+                ));
+            }
             check_hdr(spec, v, &mut problems);
         }
         _ => problems.push(format!("{} video streams", video.len())),
@@ -203,6 +215,14 @@ pub fn check_mux(spec: &Spec, out: &Probe, source: &Probe) -> Result<(), String>
     }
     if subs != d.subtitles.len() {
         problems.push(format!("{subs} subtitle tracks, not {}", d.subtitles.len()));
+    }
+    for (track, want) in out.of("subtitle").iter().zip(&d.subtitles) {
+        if want.is_styled() && track.codec_name.as_deref() != Some("ass") {
+            problems.push(format!(
+                "subtitle track {} as {:?}, not ASS",
+                want.ordinal, track.codec_name
+            ));
+        }
     }
     check_names(spec, out, source, &mut problems);
     if !out.same_chapters(source) {
@@ -231,6 +251,26 @@ mod tests {
             Some((312_096, Rate::new(60000, 1001).unwrap()))
         );
         assert_eq!(vspipe_info("nothing"), None);
+    }
+
+    #[test]
+    fn an_index_matches_frames_exactly_and_the_rate_closely() {
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "title": "", "source": "/s", "source_id": {"dev": 0, "ino": 0, "size": 0, "mtime_ns": 0}, "output": "/o",
+            "settings": {}, "ffmpeg_version": "",
+            "decision": {"video_index": 0, "field_order": "progressive", "qtgmc": false, "rate": "13978/583", "frames": 75214,
+                         "pix_fmt": "yuv420p10le", "width": 0, "height": 0, "color_args": [], "audio": [], "subtitles": [], "chunks": []}
+        }))
+        .unwrap();
+        let info = |frames: u64, fps: &str| format!("Frames: {frames}\nFPS: {fps} (23.976 fps)\n");
+        check_index(&spec, &info(75214, "24000/1001")).unwrap();
+        check_index(&spec, &info(75214, "13978/583")).unwrap();
+        assert!(
+            check_index(&spec, &info(75213, "24000/1001"))
+                .unwrap_err()
+                .contains("75213 frames")
+        );
+        assert!(check_index(&spec, &info(75214, "25/1")).is_err());
     }
 
     #[test]

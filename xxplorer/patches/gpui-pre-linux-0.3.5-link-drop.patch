@@ -1,0 +1,101 @@
+--- a/src/linux/platform.rs
++++ b/src/linux/platform.rs
+@@ -1374,8 +1374,45 @@
+     }
+ }
+ 
++/// xxplorer patch: what a dropped `text/uri-list` holds. GPUI passes on files only, so links
++/// dragged from a browser are handed to the app as `ExternalPaths` entries that can never be a
++/// file's: the link itself, which isn't absolute. xxplorer reads them back with
++/// `xx_sys::link_dnd::from_paths`. A list with files in it gives only those.
++#[cfg(any(feature = "wayland", feature = "x11"))]
++pub(crate) fn dropped_paths(list: &str) -> smallvec::SmallVec<[PathBuf; 2]> {
++    let urls: Vec<url::Url> = list
++        .lines()
++        .filter(|line| !line.starts_with('#'))
++        .filter_map(|line| url::Url::parse(line.trim()).ok())
++        .collect();
++    let files: smallvec::SmallVec<[PathBuf; 2]> =
++        urls.iter().filter_map(|url| url.to_file_path().ok()).collect();
++    if !files.is_empty() {
++        return files;
++    }
++    urls.iter()
++        .filter(|url| matches!(url.scheme(), "http" | "https"))
++        .map(|url| PathBuf::from(url.as_str()))
++        .collect()
++}
++
+ #[cfg(test)]
+ mod tests {
++    #[cfg(any(feature = "wayland", feature = "x11"))]
++    #[test]
++    fn dropped_links_are_kept_when_there_are_no_files() {
++        let paths = |list| super::dropped_paths(list).into_vec();
++        assert_eq!(
++            paths("# from a browser\r\nhttps://a.org/x.iso\r\n"),
++            [std::path::PathBuf::from("https://a.org/x.iso")]
++        );
++        assert_eq!(
++            paths("file:///tmp/a%20b\r\nhttps://a.org/x\r\n"),
++            [std::path::PathBuf::from("/tmp/a b")]
++        );
++        assert!(paths("mailto:me@a.org\r\nnot a link").is_empty());
++    }
++
+     use super::*;
+     use gpui::{Point, px};
+ 
+--- a/src/linux/wayland/client.rs
++++ b/src/linux/wayland/client.rs
+@@ -2728,18 +2728,7 @@
+                         state.common.background_executor.spawn(async {
+                             let buffer = read_fd_with_timeout(fd, PIPE_READ_TIMEOUT)?;
+                             let text = String::from_utf8(buffer)?;
+-                            let paths: SmallVec<[PathBuf; 2]> = text
+-                                .lines()
+-                                .filter_map(|path| Url::parse(path).log_err())
+-                                .filter_map(|url| match url.to_file_path() {
+-                                    Ok(url) => Some(url),
+-                                    Err(()) => {
+-                                        log::error!("Failed turn {url:?} into a file path");
+-                                        None
+-                                    }
+-                                })
+-                                .collect();
+-                            anyhow::Ok(paths)
++                            anyhow::Ok(crate::linux::dropped_paths(&text))
+                         })
+                     };
+ 
+--- a/src/linux/x11/client.rs
++++ b/src/linux/x11/client.rs
+@@ -8,9 +8,7 @@
+ use core::str;
+ use gpui::{Capslock, profiler};
+ use gpui_util::ResultExt as _;
+-use http_client::Url;
+ use log::Level;
+-use smallvec::SmallVec;
+ use std::{
+     cell::{RefCell, RefMut},
+     collections::{BTreeMap, HashSet},
+@@ -943,17 +941,7 @@
+                     return Some(());
+                 };
+                 if let Ok(file_list) = str::from_utf8(&reply.value) {
+-                    let paths: SmallVec<[_; 2]> = file_list
+-                        .lines()
+-                        .filter_map(|path| Url::parse(path).log_err())
+-                        .filter_map(|url| match url.to_file_path() {
+-                            Ok(url) => Some(url),
+-                            Err(()) => {
+-                                log::error!("Failed turn {url:?} into a file path");
+-                                None
+-                            }
+-                        })
+-                        .collect();
++                    let paths = crate::linux::dropped_paths(file_list);
+                     let input = PlatformInput::FileDrop(FileDropEvent::Entered {
+                         position: state.xdnd_state.position,
+                         paths: gpui::ExternalPaths(paths),

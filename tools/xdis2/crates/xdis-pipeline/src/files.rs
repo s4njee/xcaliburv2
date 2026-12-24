@@ -141,6 +141,29 @@ pub fn link_no_replace(part: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Gives `part` its name `target`, without replacing anything there, also where there are no hard
+/// links.
+pub fn rename_no_replace(part: &Path, target: &Path) -> io::Result<()> {
+    match link_no_replace(part, target) {
+        Ok(()) => remove_durably(part),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            // The name is taken first, by an empty file that only this call can have made.
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(target)?;
+            fs::rename(part, target)?;
+            target.parent().map_or(Ok(()), fsync_dir)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Removes `path` if it is there, and makes the removal durable.
 pub fn remove_durably(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {

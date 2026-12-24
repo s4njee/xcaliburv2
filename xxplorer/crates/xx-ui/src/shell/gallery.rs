@@ -361,12 +361,13 @@ impl Shell {
     /// timeline covers the listing.
     pub(super) fn show_gallery(&mut self, cx: &mut Context<Self>) {
         let home = xx_desktop::xdg::home();
-        if self.location != home || self.is_searching() || self.is_computer() {
+        if self.location != home || self.is_searching() || self.covered() {
             self.navigate(home, cx);
         }
         self.search
             .update(cx, |field, cx| field.set_query(String::new(), cx));
         self.listing.set_filter("");
+        self.listing.clear_facets();
         self.listing.clear_selection();
         let tile = tile_level(crate::settings::gallery(cx).size);
         self.gallery = Some(View::new(tile));

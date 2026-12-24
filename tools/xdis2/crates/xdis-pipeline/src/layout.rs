@@ -4,6 +4,7 @@
 //! <scratch>/xdis2/
 //!   runtime/frames.vpy, ocr.py          the scripts this build runs
 //!   sources/<source-key>/source-index…  BestSource's index, shared by every job of the source
+//!   pieces/<source-key>/00014.mkv        a chunk's piece of the source (G27), and its index
 //!   jobs/<job>/chunks/00014.mkv          verified chunks (+ .partial.mkv while encoding)
 //!   jobs/<job>/audio/audio.mka
 //!   jobs/<job>/subs/<track>.srt
@@ -38,15 +39,21 @@ impl Layout {
         self.runtime().join("ocr.py")
     }
 
-    /// Writes this build's scripts, if what is there differs.
+    pub fn font(&self, name: &str) -> PathBuf {
+        self.runtime().join(name)
+    }
+
+    /// Writes this build's scripts and fonts, if what is there differs.
     pub fn install_scripts(&self) -> io::Result<()> {
         std::fs::create_dir_all(self.runtime())?;
         for (path, text) in [
-            (self.frames_vpy(), crate::FRAMES_VPY),
-            (self.ocr_py(), crate::OCR_PY),
+            (self.frames_vpy(), crate::FRAMES_VPY.as_bytes()),
+            (self.ocr_py(), crate::OCR_PY.as_bytes()),
+            (self.font(crate::ass::FONTS[0].0), crate::ass::FONTS[0].1),
+            (self.font(crate::ass::FONTS[1].0), crate::ass::FONTS[1].1),
         ] {
-            if std::fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
-                crate::files::write_atomic(&path, text.as_bytes())?;
+            if std::fs::read(&path).ok().as_deref() != Some(text) {
+                crate::files::write_atomic(&path, text)?;
             }
         }
         Ok(())
@@ -69,6 +76,22 @@ impl Layout {
     pub fn index_file(&self, source_key: &str, track: u32) -> PathBuf {
         self.source_dir(source_key)
             .join(format!("source-index.{track}.bsindex"))
+    }
+
+    /// A chunk's piece of a source (backlog.md G27): only its video, cut from keyframes.
+    pub fn piece(&self, source_key: &str, chunk: u32) -> PathBuf {
+        self.root
+            .join("pieces")
+            .join(source_key)
+            .join(format!("{chunk:05}.mkv"))
+    }
+
+    /// BestSource's `cachepath` for a piece: its own, as a piece is another file.
+    pub fn piece_index_prefix(&self, source_key: &str, chunk: u32) -> PathBuf {
+        self.root
+            .join("pieces")
+            .join(source_key)
+            .join(format!("{chunk:05}-index"))
     }
 
     pub fn job_dir(&self, job: i64) -> PathBuf {
@@ -97,6 +120,16 @@ impl Layout {
 
     pub fn sub(&self, job: i64, track: u32) -> PathBuf {
         self.subs_dir(job).join(format!("{track}.srt"))
+    }
+
+    /// What the readers said about each line of the track.
+    pub fn reading(&self, job: i64, track: u32) -> PathBuf {
+        self.subs_dir(job).join(format!("{track}.json"))
+    }
+
+    /// The track as the joined file gets it, when it has a look of its own.
+    pub fn styled(&self, job: i64, track: u32) -> PathBuf {
+        self.subs_dir(job).join(format!("{track}.ass"))
     }
 
     pub fn mux(&self, job: i64) -> PathBuf {

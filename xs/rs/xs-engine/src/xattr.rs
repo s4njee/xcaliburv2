@@ -142,7 +142,7 @@ fn list(path: &Path) -> io::Result<Vec<Vec<u8>>> {
     Err(io::Error::last_os_error())
 }
 
-fn get(path: &Path, name: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn get(path: &Path, name: &[u8]) -> io::Result<Vec<u8>> {
     let path = path_arg(path)?;
     let name = name_arg(name)?;
     for _ in 0..4 {
@@ -167,7 +167,7 @@ fn get(path: &Path, name: &[u8]) -> io::Result<Vec<u8>> {
     Err(io::Error::last_os_error())
 }
 
-fn set(path: &Path, name: &[u8], value: &[u8]) -> io::Result<()> {
+pub(crate) fn set(path: &Path, name: &[u8], value: &[u8]) -> io::Result<()> {
     let path = path_arg(path)?;
     let name = name_arg(name)?;
     let code = unsafe { lsetxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
@@ -178,7 +178,7 @@ fn set(path: &Path, name: &[u8], value: &[u8]) -> io::Result<()> {
     }
 }
 
-fn remove(path: &Path, name: &[u8]) -> io::Result<()> {
+pub(crate) fn remove(path: &Path, name: &[u8]) -> io::Result<()> {
     let path = path_arg(path)?;
     let name = name_arg(name)?;
     let code = unsafe { lremovexattr(path.as_ptr(), name.as_ptr()) };
@@ -187,6 +187,59 @@ fn remove(path: &Path, name: &[u8]) -> io::Result<()> {
     } else {
         Err(io::Error::last_os_error())
     }
+}
+
+/// Take every extended attribute off a cloned file. One that the system keeps for itself
+/// (`com.apple.provenance`) stays, as on any new file.
+#[cfg(target_os = "macos")]
+pub(crate) fn clear(path: &Path) -> io::Result<()> {
+    for name in list(path)? {
+        if let Err(error) = remove(path, &name) {
+            if name != b"com.apple.provenance" {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `get` for an open file. Its name may be a temporary one that the caller does not have.
+pub(crate) fn get_open(file: &std::fs::File, name: &[u8]) -> io::Result<Vec<u8>> {
+    use std::os::fd::AsRawFd;
+    let name = name_arg(name)?;
+    let mut value = vec![0u8; 256];
+    // SAFETY: the name is a C string and the buffer is as long as said.
+    #[cfg(target_os = "linux")]
+    let count = unsafe { libc::fgetxattr(file.as_raw_fd(), name.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
+    #[cfg(not(target_os = "linux"))]
+    let count = unsafe { libc::fgetxattr(file.as_raw_fd(), name.as_ptr(), value.as_mut_ptr().cast(), value.len(), 0, 0) };
+    if count < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    value.truncate(count as usize);
+    Ok(value)
+}
+
+/// Set an open file's attribute, or remove it.
+pub(crate) fn set_open(file: &std::fs::File, name: &[u8], value: Option<&[u8]>) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let (fd, name) = (file.as_raw_fd(), name_arg(name)?);
+    // SAFETY: the name is a C string and the value is as long as said.
+    #[cfg(target_os = "linux")]
+    let code = unsafe {
+        match value {
+            Some(value) => libc::fsetxattr(fd, name.as_ptr(), value.as_ptr().cast(), value.len(), 0),
+            None => libc::fremovexattr(fd, name.as_ptr()),
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let code = unsafe {
+        match value {
+            Some(value) => libc::fsetxattr(fd, name.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0),
+            None => libc::fremovexattr(fd, name.as_ptr(), 0),
+        }
+    };
+    if code == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 fn am_root() -> bool {
@@ -198,18 +251,21 @@ pub fn supported_type(kind: u8) -> bool {
 }
 
 pub fn internal(name: &[u8]) -> bool {
-    name.starts_with(b"user.rsync.%")
+    name.starts_with(b"user.rsync.%") || name == crate::fake_super::NAME
 }
 
-pub fn wire_name(name: &[u8]) -> Vec<u8> {
-    name.to_vec()
+/// rsync's prefix for an attribute that a receiver without root keeps under another name.
+const KEPT: &[u8] = b"user.rsync.";
+
+pub fn wire_name(name: &[u8], fake_super: bool) -> Vec<u8> {
+    name.strip_prefix(KEPT).filter(|_| fake_super && !internal(name)).unwrap_or(name).to_vec()
 }
 
-pub fn local_name(name: &[u8], filters: &FilterList) -> Vec<u8> {
-    if am_root() || name.starts_with(b"user.") {
+pub fn local_name(name: &[u8], filters: &FilterList, fake_super: bool) -> Vec<u8> {
+    if name.starts_with(b"user.") || (am_root() && !fake_super) {
         name.to_vec()
-    } else if filters.has_xattr_filters() {
-        let mut local = b"user.rsync.".to_vec();
+    } else if fake_super || filters.has_xattr_filters() {
+        let mut local = KEPT.to_vec();
         local.extend_from_slice(name);
         local
     } else {
@@ -250,7 +306,8 @@ const NO_ATTR: i32 = 61;
 const NO_ATTR: i32 = 93;
 
 fn eligible(name: &[u8], filters: &FilterList, source: bool, xattrs: u8, acls: bool) -> bool {
-    if name == JOURNAL_MARK {
+    // Each end's own records.
+    if name == JOURNAL_MARK || (!source && name == crate::fake_super::NAME) {
         return false;
     }
     if source && xattrs < 2 && internal(name) {
@@ -292,7 +349,7 @@ pub fn source_xattrs(path: &Path, kind: u8, filters: &FilterList, opts: &Options
         }
         match get(path, &name) {
             Ok(value) => {
-                result.values.insert(wire_name(&name), value);
+                result.values.insert(wire_name(&name, opts.fake_super), value);
             }
             Err(_) => {
                 result.values.clear();
@@ -310,7 +367,7 @@ fn desired(source: &XattrSet, filters: &FilterList, opts: &Options) -> BTreeMap<
         if filters.xattr_excluded(name, true, false) {
             continue;
         }
-        let local = local_name(name, filters);
+        let local = local_name(name, filters, opts.fake_super);
         if local.is_empty() || (opts.xattrs < 2 && internal(&local)) || !eligible(&local, filters, false, opts.xattrs, opts.acls) {
             continue;
         }

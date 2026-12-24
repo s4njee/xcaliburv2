@@ -10,6 +10,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      projects:
+        description: Only these projects, comma-separated (for example tools/xv). Empty checks all.
+        default: ''
 
 permissions:
   contents: read
@@ -35,6 +39,7 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
+          CI_PROJECTS: ${{ inputs.projects }}
         run: |
           matrix=$(python3 .github/scripts/changed-projects.py "${BASE:-}" "$HEAD_SHA")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
@@ -44,7 +49,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.matrix != '[]'
     name: ${{ matrix.project }}
-    runs-on: ubuntu-24.04
+    # Streetlight's HDR capture needs PipeWire 1.6's headers; Ubuntu 24.04 has 1.0.5.
+    runs-on: ${{ matrix.project == 'tools/xv' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -68,6 +74,10 @@ jobs:
             # xx-sys uses GIO (glib) for the desktop integration.
             gui) pkgs="$pkgs libglib2.0-dev $LIBARCHIVE_DEPS libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev" ;;
           esac
+          if [ "$PROJECT" = tools/xv ]; then
+            # Streetlight's KDE host (PipeWire, VA-API, EGL, FFmpeg, bindgen) and xv's viewer.
+            pkgs="$pkgs clang libclang-dev cmake libpipewire-0.3-dev libva-dev libegl-dev libgbm-dev libdrm-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libopus-dev libasound2-dev libwayland-dev libxkbcommon-dev"
+          fi
           if [ "$PROJECT" = tools/xsh ]; then
             pkgs="$pkgs acl ethtool git iproute2 ncurses-term nftables openssh-client openssh-sftp-server openssl python3 rsync"
           fi
@@ -96,8 +106,9 @@ jobs:
         if: (matrix.apt == 'archive' || matrix.apt == 'gui' || matrix.apt == 'multicall') && steps.libarchive.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
         run: |
-          curl -fsSLo libarchive.tar.xz https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
-          echo "a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2  libarchive.tar.xz" | sha256sum -c -
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2 libarchive.tar.xz \
+            https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
           tar -xJf libarchive.tar.xz
           cd libarchive-3.8.11
           ./configure --prefix=/opt/libarchive --disable-static
@@ -132,12 +143,12 @@ jobs:
         if: matrix.apt == 'archive' && steps.gnutar.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
         run: |
-          # ftp.gnu.org is slow or down at times; its mirrors have the same file.
-          for from in https://ftp.gnu.org/gnu https://ftpmirror.gnu.org/gnu; do
-            curl -fsSL --connect-timeout 20 --max-time 120 --retry 3 --retry-all-errors \
-              -o gnutar.tar.xz "$from/tar/tar-1.35.tar.xz" && break
-          done
-          echo "4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16  gnutar.tar.xz" | sha256sum -c -
+          # ftp.gnu.org is slow or down at times.
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16 gnutar.tar.xz \
+            https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz \
+            https://mirrors.kernel.org/gnu/tar/tar-1.35.tar.xz \
+            https://mirrors.ocf.berkeley.edu/gnu/tar/tar-1.35.tar.xz
           tar -xJf gnutar.tar.xz
           cd tar-1.35
           ./configure --prefix=/opt/gnutar --disable-nls --with-posix-acls --without-selinux
@@ -154,13 +165,15 @@ jobs:
         if: matrix.apt == 'gui'
         working-directory: ${{ runner.temp }}
         run: |
-          curl -fsSLo 7zip.tar.xz https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz
-          echo "2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e  7zip.tar.xz" | sha256sum -c -
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e 7zip.tar.xz \
+            https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz
           mkdir -p "$RUNNER_TEMP/7zip"
           tar -xJf 7zip.tar.xz -C "$RUNNER_TEMP/7zip" 7zz
           # The Linux archive has no self-extractor module; the installer of the same release does.
-          curl -fsSLo 7zip-setup.exe https://github.com/ip7z/7zip/releases/download/26.06/7z2606.exe
-          echo "5e38f80c3752de43887e7a99ad10668c14bf64dcc929a636510b54616ea7dec7  7zip-setup.exe" | sha256sum -c -
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            5e38f80c3752de43887e7a99ad10668c14bf64dcc929a636510b54616ea7dec7 7zip-setup.exe \
+            https://github.com/ip7z/7zip/releases/download/26.06/7z2606.exe
           "$RUNNER_TEMP/7zip/7zz" e -bso0 -bsp0 -o"$RUNNER_TEMP/7zip" 7zip-setup.exe 7zCon.sfx
           # Run by its full path, 7zz finds the module beside it.
           printf '#!/bin/sh\nexec "%s" "$@"\n' "$RUNNER_TEMP/7zip/7zz" > "$RUNNER_TEMP/7zip/7z"
@@ -188,6 +201,22 @@ jobs:
         env:
           XC_REQUIRE_MINISIGN: '1'
         run: env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli --test manifest_signatures
+      - name: Check xc's encryption with Go age and rage
+        if: matrix.project == 'xc'
+        env:
+          XC_REQUIRE_AGE: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/age"
+          scripts/fetch.sh \
+            63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd "$RUNNER_TEMP/age.tar.gz" \
+            https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+          scripts/fetch.sh \
+            b1b17f1be957953f92540527cbf1deca282a58cba780221d5762483580d4a7af "$RUNNER_TEMP/rage.tar.gz" \
+            https://github.com/str4d/rage/releases/download/v0.13.0/rage-v0.13.0-x86_64-linux.tar.gz
+          for tool in age rage; do
+            tar -xzf "$RUNNER_TEMP/$tool.tar.gz" -C "$RUNNER_TEMP/age" --strip-components=1
+          done
+          PATH="$RUNNER_TEMP/age:$PATH" cargo test --locked -p xc-cli --test age
       - name: Check xc signing key unlock through Secret Service
         if: matrix.project == 'xc'
         env:
@@ -210,6 +239,58 @@ jobs:
             done
             cargo test --locked -p xc-cli --test signing_keys secret_service_unlocks_the_key_in_the_next_process -- --exact
           '
+      # The builds the main ones do not cover, and what the engine promises to other programs.
+      - name: Check xc's smaller builds
+        if: matrix.project == 'xc'
+        run: |
+          cargo clippy --locked -p xc-core --no-default-features --all-targets -- -D warnings
+          cargo clippy --locked -p xc-core --no-default-features --features libarchive --all-targets -- -D warnings
+          cargo clippy --locked -p xc-cli --no-default-features --all-targets -- -D warnings
+      - name: Check that xc's engine is headless
+        if: matrix.project == 'xc'
+        run: |
+          cargo tree --locked -p xc-core -e normal --prefix none > xc-core-tree.txt
+          if grep -E '^(clap|indicatif|console|shlex) ' xc-core-tree.txt; then
+            echo "::error::xc-core depends on a command-line crate"
+            exit 1
+          fi
+          rm xc-core-tree.txt
+      - name: Check xc's API documentation
+        if: matrix.project == 'xc'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked -p xc-core --no-deps
+      - name: bzip3 1.5.5 (prepare)
+        if: matrix.project == 'xc'
+        run: sudo install -d -o "$USER" /opt/bzip3
+      - name: bzip3 1.5.5 (cache)
+        if: matrix.project == 'xc'
+        id: bzip3
+        uses: actions/cache@v4
+        with:
+          path: /opt/bzip3
+          key: bzip3-1.5.5-ubuntu-24.04-${{ runner.arch }}
+      - name: bzip3 1.5.5 (build)
+        if: matrix.project == 'xc' && steps.bzip3.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          "$GITHUB_WORKSPACE/scripts/fetch.sh" \
+            dc3bd8237178e1a2b99d8dcf1f4aeb3593c723788a9863606e121b40784e596d bzip3.tar.gz \
+            https://github.com/iczelia/bzip3/releases/download/1.5.5/bzip3-1.5.5.tar.gz
+          tar -xzf bzip3.tar.gz
+          cd bzip3-1.5.5
+          ./configure --prefix=/opt/bzip3 --disable-static
+          make -j"$(nproc)"
+          make install
+      - name: Check xc's bzip3 build against the bzip3 program
+        if: matrix.project == 'xc'
+        run: |
+          export PKG_CONFIG_PATH="/opt/bzip3/lib/pkgconfig:$PKG_CONFIG_PATH"
+          export LD_LIBRARY_PATH="/opt/bzip3/lib:$LD_LIBRARY_PATH"
+          export LIBRARY_PATH="/opt/bzip3/lib:$LIBRARY_PATH"
+          export PATH="/opt/bzip3/bin:$PATH"
+          cargo clippy --locked -p xc-cli --features experimental-bzip3 --all-targets -- -D warnings
+          env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli --features experimental-bzip3 bzip3
       - name: Format
         if: matrix.fmt
         run: cargo fmt ${{ matrix.packages }} --check
@@ -244,11 +325,22 @@ jobs:
       - name: Smoke test
         if: matrix.run
         run: cargo run --locked ${{ matrix.run }} -- --version
+      - name: Limits and accounting with cgroups
+        if: matrix.project == 'tools/xq'
+        # QC-3 needs a systemd of the user's own, which a runner has once the user lingers.
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          timeout 30 sh -c 'until [ -S "$XDG_RUNTIME_DIR/bus" ]; do sleep 1; done'
+          cargo test --locked -p xq --test queue cgroups -- --ignored
       - name: rsync comparison
         if: matrix.project == 'xs'
         # Every case in xs/tests/difftest.py, local and through a stand-in ssh, against Ubuntu's
         # rsync (3.2.8; the cases are scored against 3.5.2 too). A case that breaks fails the job.
         run: python3 xs/tests/difftest.py --xsync "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs" --rsync /usr/bin/rsync
+      - name: Memory does not grow with the tree
+        if: matrix.project == 'xs'
+        run: python3 xs/tests/memory.py --xs "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs"
       - name: xsh transfer without SSH
         if: matrix.project == 'tools/xsh'
         run: |
@@ -305,6 +397,55 @@ jobs:
             --scratch "$RUNNER_TEMP" --mib 96 --repeats 1 --jobs 3 --seed 221
           sudo unshare --net -- python3 tools/xsh/tests/relay.py "${CARGO_TARGET_DIR:-target}/debug"
 
+  # xs on Apple silicon: ACLs, extended attributes, clones and holes differ from Linux.
+  xs-macos:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'xs')
+    name: xs (macOS)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xs-macos
+      - name: Libraries
+        # xs links the system xxhash and zstd; its build script finds them with pkg-config.
+        run: brew install xxhash zstd pkgconf
+      - name: Test
+        # The download tests need the fix in #5 to pass on a Mac; add them once it is in.
+        run: |
+          suites=()
+          for file in xs/rs/xs-rs/tests/*.rs; do
+            suite=$(basename "$file" .rs)
+            [ "$suite" = download ] || suites+=(--test "$suite")
+          done
+          cargo test --locked -p xs-wire -p xs-browse -p xs-engine --no-fail-fast
+          cargo test --locked -p xs "${suites[@]}" --no-fail-fast
+
+  # xv's server and viewer on Apple silicon: capture, encode and input are per-OS code.
+  xv-macos:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'tools/xv')
+    name: xv (macOS)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xv-macos
+      - name: Libraries
+        run: brew install ffmpeg opus pkgconf
+      - name: Packages
+        run: echo "PACKAGES=$(sed -n 's/^packages := "\(.*\)"/\1/p' tools/xv/justfile)" >> "$GITHUB_ENV"
+      - name: Clippy
+        run: cargo clippy --locked $PACKAGES --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked $PACKAGES --no-fail-fast
+
   xt-macos:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'tools/xt')
@@ -316,6 +457,23 @@ jobs:
       - run: cargo test --locked -p xt
       - name: Verify launchd scheduling and catch-up
         run: 'cargo test --locked -p xt --test cli launch_agent:: -- --ignored'
+
+  # xq on macOS (QI-4): its launchd agent, and jobs that end with a daemon that died.
+  xq-macos:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'tools/xq')
+    name: xq (macOS)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xq-macos
+      - run: cargo test --locked -p xq
+      - name: Start the daemon through launchd
+        run: cargo test --locked -p xq --test queue launchd -- --ignored
 
   # xxplorer on Apple silicon (MAC-T1): the matrix above builds only what Linux compiles.
   xxplorer-macos:
@@ -349,6 +507,15 @@ jobs:
         run: |
           xxplorer/scripts/bundle-macos.sh --debug "$RUNNER_TEMP/bundle"
           codesign --verify --deep "$RUNNER_TEMP/bundle/XXplorer.app"
+      - name: End to end
+        run: xxplorer/scripts/mac/e2e.py --keep "$RUNNER_TEMP/e2e"
+      - name: Logs and screenshots of failed checks
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xxplorer-mac-e2e
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: ignore
 
   # Every crate's license and every dependency's source, for the whole workspace (was xxplorer's).
   deny:

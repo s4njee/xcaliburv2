@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use xdis_core::Spec;
 use xdis_pipeline::{Layout, ResolvedTools, check, files, probe};
-use xdis_wire::{AgentReply, AgentRequest, Assignment, Lease, Limits, Manifest, Task, VERSION};
+use xdis_wire::{AgentReply, AgentRequest, Assignment, Lease, Manifest, Task, VERSION};
 use xs_engine::api::Cancel;
 
 use crate::{
@@ -31,13 +31,25 @@ pub struct HostReport {
     pub checks: Vec<Check>,
 }
 
-impl HostReport {
+/// A report that is told on while it grows.
+struct Report<'a> {
+    on_check: &'a dyn Fn(&str, &Check),
+    done: HostReport,
+}
+
+impl Report<'_> {
     fn check(&mut self, name: &'static str, ok: bool, detail: impl Into<String>) {
-        self.checks.push(Check {
+        let check = Check {
             name,
             ok,
             detail: detail.into(),
-        });
+        };
+        (self.on_check)(&self.done.host, &check);
+        self.done.checks.push(check);
+    }
+
+    fn failed(&self) -> bool {
+        self.done.checks.iter().any(|check| !check.ok)
     }
 }
 
@@ -47,6 +59,11 @@ pub struct Options<'a> {
     pub scratch: &'a Path,
     pub runtime_fingerprint: Option<&'a str>,
     pub hosts: &'a [String],
+    /// The machines, if not those of hosts.toml: with one more, for example.
+    pub fleet: Option<x_hosts::Hosts>,
+    /// Stop with the first check that fails.
+    pub strict: bool,
+    pub on_check: &'a dyn Fn(&str, &Check),
 }
 
 pub fn run(options: Options<'_>, tools: &ResolvedTools, sample: &Spec) -> Result<Vec<HostReport>> {
@@ -54,7 +71,16 @@ pub fn run(options: Options<'_>, tools: &ResolvedTools, sample: &Spec) -> Result
     let tag = work.path().file_name().context("missing diagnostic tag")?;
     let (size, hash) = files::hash_file(&sample.source)?;
     let build = files::hash_file(options.executable)?.1;
-    let targets = host::load_targets(&work.path().join("ssh"), options.scratch, 1, 2048)?;
+    let defaults = host::Defaults {
+        ssh: work.path().join("ssh"),
+        scratch: options.scratch.to_owned(),
+        slots: 1,
+        floor: 2048,
+    };
+    let targets = match &options.fleet {
+        Some(hosts) => host::targets(hosts.clone(), &[], &defaults)?,
+        None => host::load_targets(&defaults)?,
+    };
     for name in options.hosts {
         ensure!(
             targets.iter().any(|host| &host.defaults.name == name),
@@ -66,13 +92,16 @@ pub fn run(options: Options<'_>, tools: &ResolvedTools, sample: &Spec) -> Result
         if !options.hosts.is_empty() && !options.hosts.contains(&target.defaults.name) {
             continue;
         }
-        let mut report = HostReport {
-            host: target.defaults.name.clone(),
-            checks: Vec::new(),
+        let mut report = Report {
+            on_check: options.on_check,
+            done: HostReport {
+                host: target.defaults.name.clone(),
+                checks: Vec::new(),
+            },
         };
         if target.uses_xsh() {
             report.check("agent", false, "the doctor probe needs a separate agent scratch directory and currently runs locally or over SSH");
-            reports.push(report);
+            reports.push(report.done);
             continue;
         }
         let scratch = target.scratch.join("xdis2/doctor").join(tag);
@@ -84,7 +113,7 @@ pub fn run(options: Options<'_>, tools: &ResolvedTools, sample: &Spec) -> Result
         let run = Diagnostic {
             options: &options,
             scratch: &scratch,
-            result: work.path().join(format!("{}.mkv", report.host)),
+            result: work.path().join(format!("{}.mkv", report.done.host)),
             tools,
             sample,
             source_size: size,
@@ -93,7 +122,7 @@ pub fn run(options: Options<'_>, tools: &ResolvedTools, sample: &Spec) -> Result
             target: &target,
         };
         run.inspect(&mut report);
-        reports.push(report);
+        reports.push(report.done);
     }
     Ok(reports)
 }
@@ -111,7 +140,7 @@ struct Diagnostic<'a> {
 }
 
 impl Diagnostic<'_> {
-    fn inspect(&self, report: &mut HostReport) {
+    fn inspect(&self, report: &mut Report<'_>) {
         let remote = self.target.remote();
         let reachable = remote
             .as_ref()
@@ -143,9 +172,8 @@ impl Diagnostic<'_> {
             }
         };
         let ready = (|| -> Result<_> {
-            let message = session.until(Duration::from_secs(60), |reply| {
-                matches!(reply, AgentReply::Hello { .. })
-            })?;
+            let message =
+                session.until(REPLY, |reply| matches!(reply, AgentReply::Hello { .. }))?;
             let AgentReply::Hello { version, facts, .. } = message else {
                 unreachable!()
             };
@@ -216,9 +244,7 @@ impl Diagnostic<'_> {
             },
         );
 
-        let stats = session.until(Duration::from_secs(10), |reply| {
-            matches!(reply, AgentReply::Stats { .. })
-        });
+        let stats = session.until(REPLY, |reply| matches!(reply, AgentReply::Stats { .. }));
         match stats {
             Ok(AgentReply::Stats { stats }) if stats.scratch_free_bytes.is_some() => {
                 let bytes = stats.scratch_free_bytes.unwrap_or_default();
@@ -237,11 +263,19 @@ impl Diagnostic<'_> {
                     ),
                 );
             }
-            Ok(_) | Err(_) => report.check(
+            Ok(_) => report.check(
                 "scratch",
                 false,
                 "cannot read scratch capacity. Check [host.xdis] scratch and its filesystem",
             ),
+            Err(error) => report.check(
+                "scratch",
+                false,
+                format!("{error:#}. The agent did not report its scratch capacity"),
+            ),
+        }
+        if self.options.strict && report.failed() {
+            return;
         }
 
         let key = self.sample.source_key();
@@ -261,7 +295,7 @@ impl Diagnostic<'_> {
                 return;
             }
         }
-        let encoded = self.encode(&session, &source);
+        let encoded = self.encode(&session, &source, facts.live_limits);
         let (chunk, manifest) = match encoded {
             Ok(result) => result,
             Err(error) => {
@@ -340,7 +374,7 @@ impl Diagnostic<'_> {
         session.send(AgentRequest::PrepareSource {
             key: key.to_owned(),
         })?;
-        let ready = session.until(Duration::from_secs(15), |reply| {
+        let ready = session.until(REPLY, |reply| {
             matches!(reply,
                 AgentReply::SourceReady { key: known, .. } if known == key
             )
@@ -353,11 +387,7 @@ impl Diagnostic<'_> {
             bail!(message);
         }
         if let Some(remote) = remote {
-            remote.run(
-                self.sample.source.clone().into_os_string(),
-                remote.path(source),
-                &Cancel::new(),
-            )?;
+            remote.put(self.sample.source.clone(), source, &Cancel::new())?;
         } else {
             std::fs::copy(&self.sample.source, source)?;
             let times = std::fs::FileTimes::new()
@@ -372,7 +402,7 @@ impl Diagnostic<'_> {
                 xxh3: self.source_hash.into(),
             },
         })?;
-        let checked = session.until(Duration::from_secs(15), |reply| {
+        let checked = session.until(REPLY, |reply| {
             matches!(reply,
                 AgentReply::SourceChecked { key: known, .. } if known == key
             )
@@ -387,15 +417,16 @@ impl Diagnostic<'_> {
         Ok(())
     }
 
-    fn encode(&self, session: &Session, source: &Path) -> Result<(xdis_core::Chunk, Manifest)> {
+    fn encode(
+        &self,
+        session: &Session,
+        source: &Path,
+        live: bool,
+    ) -> Result<(xdis_core::Chunk, Manifest)> {
         session.send(AgentRequest::SetLimits {
-            limits: Limits {
-                min_free_mib: self.target.defaults.min_free_mib,
-                cpus: self.target.cpus.clone(),
-                cores: self.target.cores,
-            },
+            limits: self.target.limits(live, &self.target.defaults),
         })?;
-        let reply = session.until(Duration::from_secs(15), |reply| {
+        let reply = session.until(REPLY, |reply| {
             matches!(
                 reply,
                 AgentReply::LimitsSet { .. } | AgentReply::LimitsRejected { .. }
@@ -434,7 +465,7 @@ impl Diagnostic<'_> {
                 source: source.to_owned(),
             }),
         })?;
-        let result = session.until(Duration::from_secs(60), |reply| {
+        let result = session.until(REPLY, |reply| {
             matches!(reply,
                 AgentReply::Done { lease: done, .. } | AgentReply::Refused { lease: done, .. }
                 | AgentReply::Failed { lease: done, .. } | AgentReply::Cancelled { lease: done }
@@ -461,11 +492,7 @@ impl Diagnostic<'_> {
         chunk: &xdis_core::Chunk,
     ) -> Result<()> {
         if let Some(remote) = remote {
-            remote.run(
-                remote.path(&manifest.path),
-                self.result.clone().into_os_string(),
-                &Cancel::new(),
-            )?;
+            remote.fetch(&manifest.path, self.result.clone(), &Cancel::new())?;
         } else {
             std::fs::copy(&manifest.path, &self.result)?;
         }
@@ -478,6 +505,10 @@ impl Diagnostic<'_> {
         check::check_chunk(self.sample, chunk, &probe).map_err(anyhow::Error::msg)
     }
 }
+
+/// How long a connected agent may take to answer. A busy host can be slow, and an agent that
+/// exits ends the wait at once.
+const REPLY: Duration = Duration::from_secs(60);
 
 struct Session {
     connection: Connection,

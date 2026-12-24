@@ -32,7 +32,7 @@ pub(crate) fn machine_identity() -> io::Result<Vec<u8>> {
 }
 
 /// Resolve the part of a path that exists, then normalize the missing components.
-fn weakly_canonical(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn weakly_canonical(path: &Path) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let mut ancestor = absolute.as_path();
     let mut missing = Vec::new();

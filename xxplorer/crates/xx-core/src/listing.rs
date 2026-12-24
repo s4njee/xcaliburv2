@@ -5,14 +5,18 @@
 //! `entries()` is what the view shows: the sorted entries that pass the filter. Entries the
 //! filter hides are kept aside (unsorted) and come back when the filter changes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::entry::Entry;
+use crate::facet::{FacetValue, Facets};
 use crate::fs::merge_sorted_by;
 use crate::group::{GroupBy, Grouping, Section};
 use crate::names;
-use crate::view::SortSpec;
+use crate::view::{Column, SortSpec};
+
+mod tree;
 
 #[derive(Debug, Default)]
 pub struct Listing {
@@ -20,11 +24,15 @@ pub struct Listing {
     filtered_out: Vec<Entry>,
     /// Lower-cased filter text; empty = no filter.
     filter: String,
+    /// What the column headers filter by (V11), while they do.
+    facets: Option<Facets>,
     sort: SortSpec,
     /// Hidden items after the others (settings backlog S1).
     hidden_last: bool,
     /// Groups with headings come before the sort (MAC-A14).
     grouping: Option<Grouping>,
+    /// The folders whose items are listed under them (see `tree`).
+    open: HashSet<PathBuf>,
     selected: HashSet<PathBuf>,
     /// Anchor for shift-range selection.
     anchor: Option<PathBuf>,
@@ -68,6 +76,7 @@ impl Listing {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.filtered_out.clear();
+        self.open.clear();
         self.selected.clear();
         self.anchor = None;
         self.cursor = None;
@@ -109,6 +118,9 @@ impl Listing {
         if same {
             return false;
         }
+        if by.is_some() {
+            self.close_folders();
+        }
         self.grouping = by.map(|by| Grouping::new(by, tags, now));
         self.resort();
         true
@@ -135,6 +147,7 @@ impl Listing {
     fn resort(&mut self) {
         let order = self.order();
         self.entries.sort_by(order);
+        self.arrange();
     }
 
     pub fn filter(&self) -> &str {
@@ -142,6 +155,10 @@ impl Listing {
     }
 
     fn passes(&self, e: &Entry) -> bool {
+        self.facets.as_ref().is_none_or(|facets| facets.passes(e)) && self.passes_typed(e)
+    }
+
+    fn passes_typed(&self, e: &Entry) -> bool {
         self.filter.is_empty()
             || names::matching(&e.display_name).contains(&self.filter)
             // A folder shown in the user's language is also found by its real name.
@@ -157,10 +174,73 @@ impl Listing {
             return;
         }
         self.filter = text;
+        self.refilter();
+    }
+
+    /// The values picked in the column headers (V11).
+    pub fn facets(&self) -> &[(Column, Vec<String>)] {
+        self.facets.as_ref().map_or(&[], |facets| facets.picked())
+    }
+
+    /// Whether anything is filtered out, by name or from the headers.
+    pub fn is_filtered(&self) -> bool {
+        !self.filter.is_empty() || self.facets.is_some()
+    }
+
+    /// What `column` can be filtered by here, with how many items have each.
+    pub fn facet_values(&self, column: Column, now: &crate::dates::Zoned) -> Vec<FacetValue> {
+        let none;
+        let facets = match &self.facets {
+            Some(facets) => facets,
+            None => {
+                none = Facets::new(now);
+                &none
+            }
+        };
+        let all = self.entries.iter().chain(&self.filtered_out);
+        facets.values(column, all.filter(|e| self.passes_typed(e)))
+    }
+
+    /// Pick a value of [`facet_values`](Self::facet_values), or no longer.
+    pub fn toggle_facet(&mut self, column: Column, label: &str, now: &crate::dates::Zoned) {
+        let mut facets = self.facets.take().unwrap_or_else(|| Facets::new(now));
+        facets.toggle(column, label);
+        self.facets = Some(facets).filter(|facets| !facets.picked().is_empty());
+        self.refilter();
+    }
+
+    pub fn clear_facets(&mut self) {
+        if self.facets.take().is_some() {
+            self.refilter();
+        }
+    }
+
+    /// Follow the date: what "Today" picks changes at midnight. Returns whether it did.
+    pub fn renew_facets(&mut self, now: &crate::dates::Zoned) -> bool {
+        let Some(old) = self.facets.as_ref().filter(|facets| !facets.is_of(now)) else {
+            return false;
+        };
+        let mut new = Facets::new(now);
+        for (column, labels) in old.picked() {
+            for label in labels {
+                new.toggle(*column, label);
+            }
+        }
+        self.facets = Some(new);
+        self.refilter();
+        true
+    }
+
+    fn refilter(&mut self) {
+        self.close_gone();
         let mut all = std::mem::take(&mut self.entries);
         all.append(&mut self.filtered_out);
-        let (shown, hidden): (Vec<Entry>, Vec<Entry>) =
+        let (mut shown, mut hidden): (Vec<Entry>, Vec<Entry>) =
             all.into_iter().partition(|e| self.passes(e));
+        let holders = self.holders(shown.iter());
+        if !holders.is_empty() {
+            shown.extend(hidden.extract_if(.., |e| holders.contains(&e.path)));
+        }
         for e in &hidden {
             self.selected.remove(&e.path);
         }
@@ -185,6 +265,11 @@ impl Listing {
 
     /// Merge a streamed batch (or a watcher batch of new entries).
     pub fn add_batch(&mut self, batch: Vec<Entry>) {
+        if self.has_open() {
+            self.filtered_out.extend(batch);
+            self.refilter();
+            return;
+        }
         let (shown, hidden): (Vec<Entry>, Vec<Entry>) =
             batch.into_iter().partition(|e| self.passes(e));
         self.filtered_out.extend(hidden);
@@ -216,6 +301,10 @@ impl Listing {
     /// Insert or replace one entry (watcher create/modify).
     pub fn upsert(&mut self, entry: Entry) {
         self.take(&entry.path);
+        if self.has_open() {
+            self.add_batch(vec![entry]);
+            return;
+        }
         if !self.passes(&entry) {
             self.selected.remove(&entry.path);
             self.filtered_out.push(entry);
@@ -229,6 +318,51 @@ impl Listing {
         self.entries.insert(ix, entry);
     }
 
+    /// Bring `folder`'s listed items up to date with a batch of changes: each path with what is
+    /// there now, or `None` if it's gone. One pass over the listing however many there are, where
+    /// [`upsert`](Self::upsert) goes through it for each (MAC-T6). `adopt` gets each new entry
+    /// with the listed one it replaces, to keep what a stat doesn't tell. The selection stays,
+    /// except on items that are gone or filtered out.
+    pub fn apply(
+        &mut self,
+        folder: &Path,
+        changes: Vec<(PathBuf, Option<Entry>)>,
+        mut adopt: impl FnMut(&mut Entry, Option<&Entry>),
+    ) {
+        let mut changes: HashMap<OsString, (PathBuf, Option<Entry>)> = changes
+            .into_iter()
+            .filter(|(path, _)| path.parent() == Some(folder))
+            .filter_map(|(path, entry)| Some((path.file_name()?.to_owned(), (path, entry))))
+            .collect();
+        if changes.is_empty() {
+            return;
+        }
+        let mut old = HashMap::new();
+        for list in [&mut self.entries, &mut self.filtered_out] {
+            for entry in list.extract_if(.., |e| {
+                // The name first: comparing whole paths costs far more.
+                (e.path.file_name().and_then(|name| changes.get(name)))
+                    .is_some_and(|(path, _)| *path == e.path)
+            }) {
+                old.insert(entry.path.clone(), entry);
+            }
+        }
+        let mut now = Vec::new();
+        for (_, (path, entry)) in changes.drain() {
+            match entry {
+                Some(mut entry) => {
+                    adopt(&mut entry, old.get(&path));
+                    if !self.passes(&entry) {
+                        self.selected.remove(&path);
+                    }
+                    now.push(entry);
+                }
+                None => self.forget(&path),
+            }
+        }
+        self.add_batch(now);
+    }
+
     fn take(&mut self, path: &Path) -> Option<Entry> {
         if let Some(ix) = self.index_of(path) {
             return Some(self.entries.remove(ix));
@@ -239,6 +373,13 @@ impl Listing {
 
     /// Remove one entry (watcher delete / move-out). Drops it from the selection too.
     pub fn remove(&mut self, path: &Path) -> bool {
+        self.forget(path);
+        let had = self.take(path).is_some();
+        self.close_gone();
+        had
+    }
+
+    fn forget(&mut self, path: &Path) {
         self.selected.remove(path);
         if self.anchor.as_deref() == Some(path) {
             self.anchor = None;
@@ -246,7 +387,6 @@ impl Listing {
         if self.cursor.as_deref() == Some(path) {
             self.cursor = None;
         }
-        self.take(path).is_some()
     }
 
     /// Update entries in place by path (background child counts, type names). Re-sorts when
@@ -256,7 +396,9 @@ impl Listing {
         for e in self.entries.iter_mut().chain(self.filtered_out.iter_mut()) {
             changed |= f(e);
         }
-        if changed {
+        if changed && self.facets.is_some() {
+            self.refilter();
+        } else if changed {
             self.resort();
         }
     }
@@ -350,6 +492,22 @@ impl Listing {
 
     pub fn select_all(&mut self) {
         self.selected = self.entries.iter().map(|e| e.path.clone()).collect();
+    }
+
+    /// Select what `pattern` matches, and nothing else; the first of them, which gets the cursor.
+    pub fn select_matching(&mut self, pattern: &crate::name_pattern::NamePattern) -> Option<usize> {
+        self.clear_selection();
+        let hits = (self.entries.iter().enumerate())
+            .filter(|(_, e)| e.path.file_name().is_some_and(|name| pattern.matches(name)));
+        let hits: Vec<usize> = hits.map(|(ix, _)| ix).collect();
+        self.selected = hits
+            .iter()
+            .map(|&ix| self.entries[ix].path.clone())
+            .collect();
+        let first = *hits.first()?;
+        self.anchor = Some(self.entries[first].path.clone());
+        self.cursor = self.anchor.clone();
+        Some(first)
     }
 
     pub fn invert_selection(&mut self) {
@@ -482,6 +640,62 @@ mod tests {
         let mut l = Listing::default();
         l.add_batch(["a", "b", "c", "d"].iter().map(|n| e(n, false)).collect());
         l
+    }
+
+    #[test]
+    fn selecting_by_pattern_replaces_the_selection_and_skips_what_is_filtered_out() {
+        let pattern = |text| crate::name_pattern::NamePattern::parse(text).unwrap();
+        let mut l = abcd();
+        l.select_only(0);
+        assert_eq!(l.select_matching(&pattern("c, D")), Some(2));
+        assert_eq!(sel(&l), ["c", "d"]);
+        // Shift extends from the first match.
+        l.select_range_to(1);
+        assert_eq!(sel(&l), ["b", "c"]);
+        l.set_filter("d");
+        assert_eq!(l.select_matching(&pattern("*")), Some(0));
+        assert_eq!(sel(&l), ["d"]);
+        assert_eq!(l.select_matching(&pattern("z")), None);
+        assert!(sel(&l).is_empty());
+    }
+
+    #[test]
+    fn a_batch_of_changes_is_applied_whole() {
+        let at = |name: &str| Path::new("/d").join(name);
+        let mut l = abcd();
+        l.select_only(1);
+        l.toggle(2);
+        let mut b = e("b", false);
+        b.size = 9;
+        l.apply(
+            Path::new("/d"),
+            vec![
+                (at("0"), None),
+                (at("a"), None),
+                (at("b"), Some(b)),
+                (at("c"), None),
+                (at("bb"), Some(e("bb", false))),
+                // The later news about one item wins.
+                (at("x"), Some(e("x", false))),
+                (at("x"), None),
+                // Not in this folder.
+                (PathBuf::from("/other/d"), None),
+            ],
+            |new, old| assert_eq!(old.is_some(), new.display_name == "b"),
+        );
+        assert_eq!(names(&l), ["b", "bb", "d"]);
+        assert_eq!(l.entries()[0].size, 9);
+        assert_eq!(sel(&l), ["b"]);
+        // What the filter hides is kept up to date as well.
+        l.set_filter("b");
+        l.apply(
+            Path::new("/d"),
+            vec![(at("d"), None), (at("e"), Some(e("e", false)))],
+            |_, _| {},
+        );
+        assert_eq!(names(&l), ["b", "bb"]);
+        l.set_filter("");
+        assert_eq!(names(&l), ["b", "bb", "e"]);
     }
 
     #[test]

@@ -321,6 +321,7 @@ impl ArchiveControls {
                 &[
                     ("smart", "One item: as is; several: a folder"),
                     ("folder", "Always into a folder"),
+                    ("flat", "Never into a folder"),
                 ],
                 prefs.extract_here.token(),
                 cx,
@@ -463,6 +464,13 @@ struct GeneralControls {
     typing: Entity<Select>,
     rename: Entity<Select>,
     rename_select: Entity<Select>,
+    drop: Entity<Select>,
+    spring_loading: Entity<Select>,
+    select_toggles: Entity<Select>,
+    permissions: Entity<Select>,
+    new_window_size: Entity<Select>,
+    title_full_path: Entity<Switch>,
+    location_editable: Entity<Switch>,
     /// The view for folders with none of their own (S16).
     new_mode: Entity<Select>,
     new_icon_size: Entity<Select>,
@@ -486,10 +494,24 @@ struct GeneralControls {
     folders_first: Entity<Switch>,
     zfs_datasets: Entity<Switch>,
     usage_bars: Entity<Switch>,
+    date_format: Entity<Select>,
+    clock: Entity<Select>,
+    record_recent: Entity<Switch>,
+    search_in: Entity<Select>,
+    search_contents: Entity<Switch>,
+    search_archives: Entity<Switch>,
+    search_hidden: Entity<Select>,
+    search_exclude: Entity<mkit::text_field::TextField>,
+    /// The pending save of `search_exclude`, replaced on each keystroke.
+    search_exclude_apply: Rc<std::cell::RefCell<Option<gpui::Task<()>>>>,
     system_mounts: Entity<Switch>,
     empty_drives: Entity<Switch>,
     cloud_section: Entity<Switch>,
     airdrop: Entity<Switch>,
+    search_for: Entity<Switch>,
+    flash_verify: Entity<Switch>,
+    flash_eject: Entity<Switch>,
+    flash_check_sums: Entity<Switch>,
     locations_computer: Entity<Switch>,
     locations_disks: Entity<Switch>,
     locations_external: Entity<Switch>,
@@ -499,6 +521,7 @@ struct GeneralControls {
     system_quick_look: Entity<Switch>,
     keep_pairs: Entity<Switch>,
     git_status: Entity<Switch>,
+    expandable_folders: Entity<Switch>,
     external_open: Entity<Select>,
     tab_bar: Entity<Select>,
     status_bar: Entity<Select>,
@@ -535,6 +558,16 @@ fn level_token(level: u8) -> &'static str {
     const LEVELS: [&str; 9] = ["0", "1", "2", "3", "4", "5", "6", "7", "8"];
     LEVELS[(level as usize).min(LEVELS.len() - 1)]
 }
+
+/// The date formats offered besides the region's (S6), with 1 December 2026 in each.
+const DATE_FORMATS: [(&str, &str); 6] = [
+    ("iso", "2026-12-01"),
+    ("%d/%m/%Y", "01/12/2026"),
+    ("%m/%d/%Y", "12/01/2026"),
+    ("%d.%m.%Y", "01.12.2026"),
+    ("%-d %b %Y", "1 Dec 2026"),
+    ("%a %-d %b %Y", "Tue 1 Dec 2026"),
+];
 
 impl GeneralControls {
     fn new(prefs: &GeneralPrefs, cx: &mut Context<SettingsPane>) -> Self {
@@ -660,6 +693,61 @@ impl GeneralControls {
                 prefs.rename.token(),
                 cx,
             ),
+            drop: select(
+                "Dropping items",
+                &[
+                    ("menu", "Asks what to do"),
+                    ("move", "Moves them"),
+                    ("auto", "Moves on the same disk, copies to another"),
+                ],
+                prefs.drop.token(),
+                cx,
+            ),
+            spring_loading: select(
+                "Folders open while dragging",
+                &[
+                    ("off", "Never"),
+                    ("short", "After a short rest"),
+                    ("normal", "After a moment"),
+                    ("long", "After a long rest"),
+                ],
+                prefs.spring_loading.token(),
+                cx,
+            ),
+            select_toggles: select(
+                "Check marks",
+                &[
+                    ("single-click", "When a single click opens"),
+                    ("always", "Always"),
+                    ("never", "Never"),
+                ],
+                prefs.select_toggles.token(),
+                cx,
+            ),
+            permissions: select(
+                "Permissions",
+                &[
+                    ("symbolic", "drwxr-xr-x"),
+                    ("numeric", "755"),
+                    ("combined", "drwxr-xr-x 755"),
+                ],
+                prefs.permissions.token(),
+                cx,
+            ),
+            new_window_size: select(
+                "New windows",
+                &[
+                    ("last", "The size of the last one"),
+                    ("default", "The standard size"),
+                ],
+                prefs.new_window_size.token(),
+                cx,
+            ),
+            title_full_path: cx
+                .new(|_| Switch::controlled("Full path in the title", prefs.title_full_path)),
+            location_editable: cx.new(|_| {
+                Switch::controlled("Location bar always editable", prefs.location_editable)
+            }),
             rename_select: select(
                 "Renaming selects",
                 &[
@@ -698,6 +786,13 @@ impl GeneralControls {
                 Switch::controlled("Match pictures, music and videos", prefs.match_contents)
             }),
             airdrop: cx.new(|_| Switch::controlled("Show AirDrop", prefs.airdrop)),
+            search_for: cx.new(|_| Switch::controlled("Show Search for", prefs.search_for)),
+            flash_verify: cx
+                .new(|_| Switch::controlled("Verify after writing", prefs.flash_verify)),
+            flash_eject: cx.new(|_| Switch::controlled("Eject when done", prefs.flash_eject)),
+            flash_check_sums: cx.new(|_| {
+                Switch::controlled("Check against a checksum file", prefs.flash_check_sums)
+            }),
             locations_computer: cx
                 .new(|_| Switch::controlled("Computer", prefs.locations_computer)),
             locations_disks: cx.new(|_| Switch::controlled("Hard disks", prefs.locations_disks)),
@@ -709,6 +804,59 @@ impl GeneralControls {
             cloud_section: cx
                 .new(|_| Switch::controlled("Show cloud folders", prefs.cloud_section)),
             zfs_datasets: cx.new(|_| Switch::controlled("Show ZFS datasets", prefs.zfs_datasets)),
+            date_format: {
+                let mut formats = vec![("locale", "As your region writes them")];
+                formats.extend(DATE_FORMATS);
+                let own = prefs.date_format.token();
+                if !formats.iter().any(|(id, _)| *id == own) {
+                    // A pattern written in config.toml: shown as itself.
+                    formats.push((&own, &own));
+                }
+                select("Date format", &formats, &own, cx)
+            },
+            clock: select(
+                "Clock",
+                &[
+                    ("locale", "Your region\u{2019}s clock"),
+                    ("24-hour", "24-hour clock"),
+                    ("12-hour", "12-hour clock"),
+                ],
+                prefs.clock.token(),
+                cx,
+            ),
+            search_in: select(
+                "Look in",
+                &[
+                    ("here", "The folder that is open"),
+                    ("everywhere", pick("The home folder", "This Mac")),
+                ],
+                prefs.search_in.token(),
+                cx,
+            ),
+            search_contents: cx
+                .new(|_| Switch::controlled("Look inside files too", prefs.search_contents)),
+            search_archives: cx
+                .new(|_| Switch::controlled("Look inside archives too", prefs.search_archives)),
+            search_hidden: select(
+                "Hidden items",
+                &[
+                    ("follow-view", "Hidden items as the folder shows them"),
+                    ("include", "Include hidden items"),
+                    ("exclude", "Leave out hidden items"),
+                ],
+                prefs.search_hidden.token(),
+                cx,
+            ),
+            search_exclude: cx.new(|cx| {
+                let mut field = mkit::text_field::TextField::new(cx)
+                    .with_label("Pass over")
+                    .with_placeholder("node_modules, *.o");
+                field.set_value(prefs.search_exclude.join(", "), cx);
+                field
+            }),
+            search_exclude_apply: Rc::default(),
+            record_recent: cx
+                .new(|_| Switch::controlled("Remember what I open", prefs.record_recent)),
             usage_bars: cx
                 .new(|_| Switch::controlled("Show how full drives are", prefs.usage_bars)),
             system_mounts: cx
@@ -720,6 +868,8 @@ impl GeneralControls {
                 .new(|_| Switch::controlled("Use Apple’s Quick Look", prefs.system_quick_look)),
             keep_pairs: cx.new(|_| Switch::controlled("Keep pairs together", prefs.keep_pairs)),
             git_status: cx.new(|_| Switch::controlled("Show Git status", prefs.git_status)),
+            expandable_folders: cx
+                .new(|_| Switch::controlled("Open folders in place", prefs.expandable_folders)),
             external_open: select(
                 "From other apps",
                 &[
@@ -865,6 +1015,10 @@ impl GeneralControls {
             switch(&self.match_contents, cx, |p, on| p.match_contents = on),
             switch(&self.cloud_section, cx, |p, on| p.cloud_section = on),
             switch(&self.airdrop, cx, |p, on| p.airdrop = on),
+            switch(&self.search_for, cx, |p, on| p.search_for = on),
+            switch(&self.flash_verify, cx, |p, on| p.flash_verify = on),
+            switch(&self.flash_eject, cx, |p, on| p.flash_eject = on),
+            switch(&self.flash_check_sums, cx, |p, on| p.flash_check_sums = on),
             switch(&self.locations_computer, cx, |p, on| {
                 p.locations_computer = on
             }),
@@ -877,7 +1031,50 @@ impl GeneralControls {
                 p.locations_servers = on
             }),
             switch(&self.zfs_datasets, cx, |p, on| p.zfs_datasets = on),
+            switch(&self.record_recent, cx, |p, on| p.record_recent = on),
+            switch(&self.search_contents, cx, |p, on| p.search_contents = on),
+            switch(&self.search_archives, cx, |p, on| p.search_archives = on),
+            select(&self.search_in, cx, |p, v| {
+                word(&mut p.search_in, xx_core::config::SearchIn::from_token(v))
+            }),
+            select(&self.search_hidden, cx, |p, v| {
+                word(
+                    &mut p.search_hidden,
+                    xx_core::config::SearchHidden::from_token(v),
+                )
+            }),
+            // Saved a moment after typing stops.
+            cx.subscribe(&self.search_exclude, {
+                let pending = self.search_exclude_apply.clone();
+                move |_, field, _: &mkit::text_field::InputChanged, cx| {
+                    let globs = split_patterns(field.read(cx).text());
+                    let done = pending.clone();
+                    *pending.borrow_mut() = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(600))
+                            .await;
+                        this.update(cx, |this, cx| {
+                            this.pick_general(|p| p.search_exclude = globs, cx);
+                        })
+                        .ok();
+                        done.borrow_mut().take();
+                    }));
+                }
+            }),
+            select(&self.date_format, cx, |p, v| {
+                word(
+                    &mut p.date_format,
+                    xx_core::config::DatePattern::from_token(v),
+                )
+            }),
+            select(&self.clock, cx, |p, v| {
+                word(&mut p.clock, xx_core::config::Clock::from_token(v))
+            }),
             switch(&self.usage_bars, cx, |p, on| p.usage_bars = on),
+            switch(&self.title_full_path, cx, |p, on| p.title_full_path = on),
+            switch(&self.location_editable, cx, |p, on| {
+                p.location_editable = on
+            }),
             switch(&self.system_mounts, cx, |p, on| p.system_mounts = on),
             switch(&self.empty_drives, cx, |p, on| p.empty_drives = on),
             switch(&self.companion_files, cx, |p, on| p.companion_files = on),
@@ -887,6 +1084,9 @@ impl GeneralControls {
             }),
             switch(&self.keep_pairs, cx, |p, on| p.keep_pairs = on),
             switch(&self.git_status, cx, |p, on| p.git_status = on),
+            switch(&self.expandable_folders, cx, |p, on| {
+                p.expandable_folders = on
+            }),
             switch(&self.confirm_trash, cx, |p, on| p.confirm_trash = on),
             switch(&self.confirm_cloud_trash, cx, |p, on| {
                 p.confirm_cloud_trash = on
@@ -940,6 +1140,33 @@ impl GeneralControls {
             }),
             select(&self.rename, cx, |p, v| {
                 word(&mut p.rename, xx_core::config::RenameStyle::from_token(v))
+            }),
+            select(&self.drop, cx, |p, v| {
+                word(&mut p.drop, xx_core::config::DropAction::from_token(v))
+            }),
+            select(&self.spring_loading, cx, |p, v| {
+                word(
+                    &mut p.spring_loading,
+                    xx_core::config::SpringLoading::from_token(v),
+                )
+            }),
+            select(&self.select_toggles, cx, |p, v| {
+                word(
+                    &mut p.select_toggles,
+                    xx_core::config::SelectToggles::from_token(v),
+                )
+            }),
+            select(&self.permissions, cx, |p, v| {
+                word(
+                    &mut p.permissions,
+                    xx_core::config::PermissionStyle::from_token(v),
+                )
+            }),
+            select(&self.new_window_size, cx, |p, v| {
+                word(
+                    &mut p.new_window_size,
+                    xx_core::config::NewWindowSize::from_token(v),
+                )
             }),
             select(&self.rename_select, cx, |p, v| {
                 word(
@@ -1057,7 +1284,19 @@ impl GeneralControls {
 
     /// Show what `config.toml` says after a hand edit.
     fn show(&self, prefs: &GeneralPrefs, cx: &mut Context<SettingsPane>) {
+        let date_format = prefs.date_format.token();
+        // Not while it is being typed in.
+        let typed = split_patterns(self.search_exclude.read(cx).text());
+        if typed != prefs.search_exclude && self.search_exclude_apply.borrow().is_none() {
+            let text = prefs.search_exclude.join(", ");
+            self.search_exclude
+                .update(cx, |field, cx| field.set_value(&text, cx));
+        }
         for (select, token) in [
+            (&self.search_in, prefs.search_in.token()),
+            (&self.search_hidden, prefs.search_hidden.token()),
+            (&self.date_format, date_format.as_str()),
+            (&self.clock, prefs.clock.token()),
             (&self.startup, startup_id(&prefs.startup)),
             (&self.typing, prefs.typing.token()),
             (&self.rename, prefs.rename.token()),
@@ -1066,6 +1305,11 @@ impl GeneralControls {
             (&self.new_list_size, level_token(prefs.default_list_zoom)),
             (&self.icon_lines, level_token(prefs.icon_label_lines)),
             (&self.rename_select, prefs.rename_select.token()),
+            (&self.drop, prefs.drop.token()),
+            (&self.spring_loading, prefs.spring_loading.token()),
+            (&self.select_toggles, prefs.select_toggles.token()),
+            (&self.permissions, prefs.permissions.token()),
+            (&self.new_window_size, prefs.new_window_size.token()),
             (&self.search_index, prefs.search_index.token()),
             (&self.external_open, prefs.external_open.token()),
             (&self.tab_bar, prefs.tab_bar.token()),
@@ -1091,6 +1335,10 @@ impl GeneralControls {
             (&self.match_contents, prefs.match_contents),
             (&self.cloud_section, prefs.cloud_section),
             (&self.airdrop, prefs.airdrop),
+            (&self.search_for, prefs.search_for),
+            (&self.flash_verify, prefs.flash_verify),
+            (&self.flash_eject, prefs.flash_eject),
+            (&self.flash_check_sums, prefs.flash_check_sums),
             (&self.locations_computer, prefs.locations_computer),
             (&self.locations_disks, prefs.locations_disks),
             (&self.locations_external, prefs.locations_external),
@@ -1098,6 +1346,11 @@ impl GeneralControls {
             (&self.locations_servers, prefs.locations_servers),
             (&self.zfs_datasets, prefs.zfs_datasets),
             (&self.usage_bars, prefs.usage_bars),
+            (&self.record_recent, prefs.record_recent),
+            (&self.search_contents, prefs.search_contents),
+            (&self.search_archives, prefs.search_archives),
+            (&self.title_full_path, prefs.title_full_path),
+            (&self.location_editable, prefs.location_editable),
             (&self.system_mounts, prefs.system_mounts),
             (&self.empty_drives, prefs.empty_drives),
             (&self.companion_files, prefs.companion_files),
@@ -1105,6 +1358,7 @@ impl GeneralControls {
             (&self.play_media, prefs.play_media),
             (&self.keep_pairs, prefs.keep_pairs),
             (&self.git_status, prefs.git_status),
+            (&self.expandable_folders, prefs.expandable_folders),
             (&self.status_zoom, prefs.status_zoom),
             (&self.status_free_space, prefs.status_free_space),
             (&self.confirm_trash, prefs.confirm_trash),
@@ -1145,6 +1399,7 @@ struct PreviewControls {
     folders: Entity<Switch>,
     local_limit: Entity<Select>,
     remote: Entity<Switch>,
+    kind_badge: Entity<Switch>,
     remote_limit: Entity<Select>,
     kinds: Vec<(PreviewType, Entity<mkit::checkbox::Checkbox>)>,
 }
@@ -1183,6 +1438,7 @@ impl PreviewControls {
             folders: cx.new(|_| Switch::controlled("Folder previews", prefs.folders)),
             local_limit: limit("Largest file", prefs.local_limit_mb, cx),
             remote: cx.new(|_| Switch::controlled("Thumbnails on shares", prefs.remote)),
+            kind_badge: cx.new(|_| Switch::controlled("Kind on thumbnails", prefs.kind_badge)),
             remote_limit: limit("Largest file on a share", prefs.remote_limit_mb, cx),
             kinds: PreviewType::ALL
                 .iter()
@@ -1227,6 +1483,7 @@ impl PreviewControls {
             switch(&self.enabled, cx, |p, on| p.enabled = on),
             switch(&self.folders, cx, |p, on| p.folders = on),
             switch(&self.remote, cx, |p, on| p.remote = on),
+            switch(&self.kind_badge, cx, |p, on| p.kind_badge = on),
             limit(&self.local_limit, cx, |p, mb| p.local_limit_mb = mb),
             limit(&self.remote_limit, cx, |p, mb| p.remote_limit_mb = mb),
         ];
@@ -1250,6 +1507,7 @@ impl PreviewControls {
             (&self.enabled, prefs.enabled),
             (&self.folders, prefs.folders),
             (&self.remote, prefs.remote),
+            (&self.kind_badge, prefs.kind_badge),
         ] {
             switch.update(cx, |switch, cx| {
                 if switch.is_checked() != on {
@@ -1285,8 +1543,10 @@ struct DownloadControls {
     streams: Entity<Select>,
     at_once: Entity<Select>,
     per_server: Entity<Select>,
+    speed: Entity<Select>,
     clear: Entity<Select>,
     button: Entity<Switch>,
+    headers: Entity<crate::downloads::headers::HeaderList>,
 }
 
 /// The numbers a select offers, with the one in `config.toml` if it is another.
@@ -1301,6 +1561,29 @@ fn counts(usual: &[u32], now: u32) -> Vec<OptionItem> {
         .collect()
 }
 
+/// The speeds the limit's select offers, in KB per second.
+const SPEEDS: [u32; 8] = [0, 500, 1000, 2000, 5000, 10_000, 25_000, 50_000];
+
+fn speeds(now: u32) -> Vec<OptionItem> {
+    let mut all = SPEEDS.to_vec();
+    if !all.contains(&now) {
+        all.push(now);
+        all.sort_unstable();
+    }
+    all.into_iter()
+        .map(|kb| OptionItem::new(kb.to_string(), speed_text(kb)))
+        .collect()
+}
+
+fn speed_text(kb: u32) -> String {
+    match kb {
+        0 => "No limit".into(),
+        kb if kb % 1000 == 0 => format!("{} MB/s", kb / 1000),
+        kb if kb > 1000 => format!("{} MB/s", f64::from(kb) / 1000.),
+        kb => format!("{kb} KB/s"),
+    }
+}
+
 impl DownloadControls {
     fn new(prefs: &DownloadPrefs, cx: &mut Context<SettingsPane>) -> Self {
         let count =
@@ -1312,6 +1595,13 @@ impl DownloadControls {
             streams: count("Streams", &[1, 2, 4, 8, 16], prefs.streams, cx),
             at_once: count("At once", &[1, 2, 3, 4, 6, 8, 16], prefs.at_once, cx),
             per_server: count("Per server", &[2, 4, 8, 16, 32], prefs.per_server, cx),
+            speed: cx.new(|_| {
+                Select::new(
+                    "Speed limit",
+                    speeds(prefs.speed_limit),
+                    Some(prefs.speed_limit.to_string()),
+                )
+            }),
             clear: cx.new(|_| {
                 Select::new(
                     "Finished downloads",
@@ -1325,6 +1615,7 @@ impl DownloadControls {
             }),
             button: cx
                 .new(|_| Switch::controlled("Show the Downloads button", prefs.toolbar_button)),
+            headers: cx.new(crate::downloads::headers::HeaderList::new),
         }
     }
 
@@ -1347,6 +1638,9 @@ impl DownloadControls {
             }),
             select(&self.per_server, cx, |p, v| {
                 p.per_server = v.parse().unwrap_or(p.per_server)
+            }),
+            select(&self.speed, cx, |p, v| {
+                p.speed_limit = v.parse().unwrap_or(p.speed_limit)
             }),
             select(&self.clear, cx, |p, v| {
                 p.clear_finished = ClearFinished::from_token(v).unwrap_or(p.clear_finished)
@@ -1371,6 +1665,7 @@ impl DownloadControls {
             (&self.streams, prefs.streams.to_string()),
             (&self.at_once, prefs.at_once.to_string()),
             (&self.per_server, prefs.per_server.to_string()),
+            (&self.speed, prefs.speed_limit.to_string()),
             (&self.clear, prefs.clear_finished.token().to_owned()),
         ] {
             select.update(cx, |select, cx| {
@@ -1622,6 +1917,7 @@ type Found = Rc<RefCell<[usize; Section::ALL.len()]>>;
 #[derive(IntoElement)]
 struct Form {
     layout: FormLayout,
+    rows: Vec<Row>,
     section: Section,
     words: Rc<[String]>,
     found: Found,
@@ -1640,18 +1936,35 @@ impl Form {
             return self;
         }
         self.found.borrow_mut()[self.section as usize] += 1;
-        let mut shown = FormRow::new(row.label, row.control);
-        if let Some(description) = row.description {
-            shown = shown.description(description);
-        }
-        self.layout = self.layout.row(shown);
+        self.rows.push(row);
         self
     }
 }
 
 impl RenderOnce for Form {
-    fn render(self, _: &mut Window, _: &mut gpui::App) -> impl IntoElement {
-        self.layout
+    fn render(self, _: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        let t = *cx.global::<mkit::core::theme::Theme>();
+        self.rows.into_iter().fold(self.layout, |layout, row| {
+            // FormLayout's own description never wraps, and is cut off at the pane's edge. This
+            // one asks for no width, so it can't widen the form, and then fills the column.
+            let description = row.description.map(|text| {
+                div()
+                    .w(px(0.))
+                    .min_w_full()
+                    .whitespace_normal()
+                    .text_size(px(t.typography.caption))
+                    .line_height(px(16.))
+                    .text_color(t.colors.text_muted)
+                    .child(text)
+            });
+            let control = div()
+                .flex()
+                .flex_col()
+                .gap(px(t.spacing.small))
+                .child(row.control)
+                .children(description);
+            layout.row(FormRow::new(row.label, control))
+        })
     }
 }
 
@@ -1716,6 +2029,11 @@ const KEYWORDS: &[(&str, &str)] = &[
         "statusbar footer free space zoom slider selection",
     ),
     ("Devices", "plugged usb stick card camera autoplay import"),
+    #[cfg(target_os = "macos")]
+    (
+        "Flash",
+        "write iso image usb stick sd card verify eject checksum sha256 disk imager burn",
+    ),
     ("Tab bar", "tabs"),
     (
         "Terminal application",
@@ -1799,10 +2117,19 @@ const KEYWORDS: &[(&str, &str)] = &[
         "downloads parallel simultaneous queue concurrent",
     ),
     ("Per server", "downloads connections host limit site"),
+    ("Speed limit", "downloads bandwidth throttle slow rate cap"),
     ("Save to", "download folder destination location links"),
     ("Finished downloads", "clear list remove history day quit"),
     ("Toolbar", "downloads button hide show"),
+    (
+        "Sign-in headers",
+        "downloads authorization token password site http keychain keyring",
+    ),
     ("Settings file", "config.toml edit text editor open"),
+    (
+        "Problem report",
+        "diagnostics bug log warnings crash version save",
+    ),
     ("Reset", "defaults restore factory backup"),
     (pick("Dolphin", ""), "import kde dolphinrc migrate settings"),
 ];
@@ -1825,6 +2152,36 @@ fn tilde(path: &std::path::Path) -> String {
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
     }
+}
+
+/// The diagnostics report's text (S41).
+fn report_text(config: Option<&std::path::Path>, theme: String) -> String {
+    let logs = xx_core::logs::folder();
+    let about = [
+        ("Version", format!("{} ({})", crate::VERSION, crate::COMMIT)),
+        (
+            "System",
+            format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        ),
+        ("Theme", theme),
+        (
+            "Crash reports kept",
+            xx_core::logs::crash_reports(&logs).to_string(),
+        ),
+        (
+            "Made",
+            jiff::Zoned::now()
+                .strftime("%Y-%m-%d %H:%M %:z")
+                .to_string(),
+        ),
+    ];
+    let config = config.and_then(|file| std::fs::read_to_string(file).ok());
+    xx_core::diagnostics::report(
+        &about,
+        &config.unwrap_or_default(),
+        &xx_core::logs::read_all(&logs),
+        &xx_core::paths::home(),
+    )
 }
 
 /// The font pickers' option for the theme's own family.
@@ -1946,6 +2303,8 @@ pub struct SettingsPane {
     save_error: Option<String>,
     /// What the last reset did (S40), shown under the section.
     reset_note: Option<String>,
+    /// What became of saving a diagnostics report (S41).
+    report_note: Option<String>,
     /// "Reset All Settings…" was clicked and waits for its confirmation.
     confirm_reset_all: bool,
     /// S15: one view for all folders, as the View menu's "Use these settings for all folders".
@@ -2467,6 +2826,7 @@ impl SettingsPane {
             keyboard: cx.new(crate::keymap_editor::KeymapEditor::new),
             save_error: None,
             reset_note: None,
+            report_note: None,
             confirm_reset_all: false,
             one_view,
             confirm_forget_views: false,
@@ -2621,6 +2981,13 @@ impl SettingsPane {
             )
             .row(
                 Row::new(
+                    "Speed limit",
+                    row("settings-dl-speed", c.speed.clone().into_any_element()),
+                )
+                .description("For all downloads together. A change applies at once."),
+            )
+            .row(
+                Row::new(
                     "Save to",
                     div()
                         .flex()
@@ -2669,6 +3036,10 @@ impl SettingsPane {
                     row("settings-dl-button", c.button.clone().into_any_element()),
                 )
                 .description("The panel stays in the menus when the button is hidden."),
+            )
+            .row(
+                Row::new("Sign-in headers", c.headers.clone())
+                    .description(crate::downloads::headers::description(cx)),
             )
     }
 
@@ -3135,6 +3506,39 @@ impl SettingsPane {
             )
             .row(
                 Row::new(
+                    "Check marks",
+                    div()
+                        .debug_selector(|| "settings-select-toggles".into())
+                        .child(self.general.select_toggles.clone()),
+                )
+                .description("On an item\u{2019}s icon: click one to select or deselect the item."),
+            )
+            .row(
+                Row::new(
+                    "Drag and drop",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-drop".into())
+                                .child(self.general.drop.clone()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-spring".into())
+                                .child(self.general.spring_loading.clone()),
+                        ),
+                )
+                .description(pick(
+                    "With no key held; Ctrl copies, Shift moves. Items from other apps are copied. Below: when folders open under a drag.",
+                    "With no key held; ⌃ copies, ⇧ moves. Items from other apps are copied. Below: when folders open under a drag.",
+                ))
+                .also("spring loading"),
+            )
+            .row(
+                Row::new(
                     "Tooltips",
                     div()
                         .debug_selector(|| "settings-tooltips".into())
@@ -3212,6 +3616,27 @@ impl SettingsPane {
             )
             .row(
                 Row::new(
+                    "Searches",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .debug_selector(|| "settings-search-defaults".into())
+                        .child(self.general.search_in.clone())
+                        .child(self.general.search_contents.clone())
+                        .child(self.general.search_archives.clone())
+                        .child(self.general.search_hidden.clone())
+                        .child(self.general.search_exclude.clone()),
+                )
+                .description(
+                    "How a new search starts; its Options menu changes them for the pane. \
+                     Archives are looked through for names, which takes longer. \
+                     Names to pass over are comma-separated, like node_modules or *.o.",
+                )
+                .also("search scope content archives zip hidden exclude skip ignore"),
+            )
+            .row(
+                Row::new(
                     "Programs",
                     div()
                         .debug_selector(|| "settings-run-executables".into())
@@ -3225,6 +3650,25 @@ impl SettingsPane {
                 Row::new("Devices", self.render_plugged(cx))
                     .description("Chosen in a drive’s sidebar menu, under When Plugged In."),
             )
+            // IMG-I3: the Flash view is on the Mac so far.
+            .when(cfg!(target_os = "macos"), |form| {
+                form.row(
+                    Row::new(
+                        "Flash",
+                        div()
+                            .debug_selector(|| "settings-flash".into())
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(self.general.flash_verify.clone())
+                            .child(self.general.flash_eject.clone())
+                            .child(self.general.flash_check_sums.clone()),
+                    )
+                    .description(
+                        "Writing disk images to USB drives. Verifying reads the drive back.",
+                    ),
+                )
+            })
     }
 
     /// MAC-E8: each device with a choice, and its choices as links; the one in effect in bold.
@@ -3333,6 +3777,29 @@ impl SettingsPane {
                 )
                 .description("Where a folder opens when another app or a second xxplorer asks."),
             )
+            .row(
+                Row::new(
+                    "Windows",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(row(
+                            "settings-new-window-size",
+                            g.new_window_size.clone().into_any_element(),
+                        ))
+                        .child(row(
+                            "settings-title-path",
+                            g.title_full_path.clone().into_any_element(),
+                        ))
+                        .child(row(
+                            "settings-location-editable",
+                            g.location_editable.clone().into_any_element(),
+                        )),
+                )
+                .description("Windows reopened from last time keep the size they had."),
+            )
+            .row(self.recent_row(cx))
             .row(Row::new(
                 "Tab bar",
                 row("settings-tab-bar", g.tab_bar.clone().into_any_element()),
@@ -3508,6 +3975,10 @@ impl SettingsPane {
                     .child(row(
                         "settings-previews-folders",
                         c.folders.clone().into_any_element(),
+                    ))
+                    .child(row(
+                        "settings-previews-kind-badge",
+                        c.kind_badge.clone().into_any_element(),
                     )),
             ))
             .when(cfg!(target_os = "macos"), |form| {
@@ -3753,6 +4224,64 @@ impl SettingsPane {
         ))
     }
 
+    /// S36: whether folders and files are remembered, and forgetting those that are.
+    fn recent_row(&self, cx: &Context<Self>) -> Row {
+        let this = cx.entity().downgrade();
+        Row::new(
+            pick("Recent items", "Recent Items"),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .debug_selector(|| "settings-record-recent".into())
+                        .child(self.general.record_recent.clone()),
+                )
+                .child(
+                    div().flex().child(
+                        Button::new(pick("Forget them…", "Forget Them…"))
+                            .id(64)
+                            .variant(Variant::Outline)
+                            .on_click(move |_, window, cx| {
+                                let _ = this.update(cx, |_, cx| Self::forget_recent(window, cx));
+                            }),
+                    ),
+                ),
+        )
+        .description(pick(
+            "The folders you visit, for the command palette and Frequent folders. Recent files come from other apps, which keep their own lists.",
+            "The folders you visit, and the files you open from here, which the Mac lists as recent. Other apps keep their own lists.",
+        ))
+        .also("privacy history clear")
+    }
+
+    fn forget_recent(window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Forget the folders and files xxplorer remembers?",
+            Some(
+                "Only what xxplorer recorded. The files stay, and so do other apps\u{2019} lists.",
+            ),
+            &["Forget Them", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            cx.update(|cx| {
+                #[cfg(all(target_os = "macos", not(test)))]
+                xx_sys::activation::forget_recent();
+                if let Err(error) = crate::visits::clear(cx) {
+                    tracing::warn!("forgetting visited folders: {error}");
+                }
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+
     fn render_view(&self, cx: &Context<Self>) -> impl IntoElement {
         // An example in the session's own date format: an hour ago.
         let now = xx_core::dates::now();
@@ -3779,8 +4308,24 @@ impl SettingsPane {
                 Row::new(
                     "Dates",
                     div()
-                        .debug_selector(|| "settings-dates".into())
-                        .child(self.dates.clone()),
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-dates".into())
+                                .child(self.dates.clone()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-date-format".into())
+                                .child(self.general.date_format.clone()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-clock".into())
+                                .child(self.general.clock.clone()),
+                        ),
                 )
                 .description(description),
             )
@@ -3831,6 +4376,15 @@ impl SettingsPane {
                 )
                 .description("In the Size column and under icons, worked out in the background."),
             )
+            .row(
+                Row::new(
+                    "Permissions",
+                    div()
+                        .debug_selector(|| "settings-permissions".into())
+                        .child(self.general.permissions.clone()),
+                )
+                .description("In the list, the preview pane and Properties."),
+            )
             .when(cfg!(not(target_os = "macos")), |form| {
                 form.row(
                     Row::new(
@@ -3860,6 +4414,18 @@ impl SettingsPane {
             )
             .row(
                 Row::new(
+                    "Folders in the list",
+                    div()
+                        .debug_selector(|| "settings-expandable-folders".into())
+                        .child(self.general.expandable_folders.clone()),
+                )
+                .description(
+                    "An arrow beside each folder lists what is in it below. The Right and Left \
+                     keys open and close it.",
+                ),
+            )
+            .row(
+                Row::new(
                     "Status bar",
                     div()
                         .flex()
@@ -3886,6 +4452,11 @@ impl SettingsPane {
                         }),
                 )
                 .description(status_bar),
+            )
+            .row(
+                Row::new("Search for", div().child(self.general.search_for.clone())).description(
+                    "Documents, images, audio, videos and today's files, from anywhere in Home.",
+                ),
             )
             // The Mac lists what is in /Volumes, where a pool's datasets never are.
             .when(cfg!(target_os = "linux"), |form| {
@@ -4171,6 +4742,7 @@ impl SettingsPane {
                 .id(section as usize)
                 .label(section.label())
                 .label_width(120.),
+            rows: Vec::new(),
             section,
             words: self.words.clone(),
             found: self.found.clone(),
@@ -4274,6 +4846,39 @@ impl SettingsPane {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Ask where to, and save a diagnostics report there (S41).
+    fn save_report(&mut self, cx: &mut Context<Self>) {
+        self.report_note = None;
+        cx.notify();
+        let pick = cx.prompt_for_new_path(&xx_desktop::xdg::home(), Some("xxplorer-report.txt"));
+        let config = crate::settings::file(cx);
+        let theme = format!("{:?}", crate::theme::choice(cx));
+        cx.spawn(async move |this, cx| {
+            let saved = match pick.await {
+                Ok(Ok(Some(path))) => {
+                    let write = cx.background_spawn(async move {
+                        let text = report_text(config.as_deref(), theme);
+                        xx_core::logs::write_private(&path, &text).map(|()| path)
+                    });
+                    write.await.map_err(anyhow::Error::from)
+                }
+                Ok(Err(error)) => Err(error),
+                _ => return,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.report_note = Some(match saved {
+                    Ok(path) => format!(
+                        "Saved as {}. Read it before you give it to anyone.",
+                        tilde(&path)
+                    ),
+                    Err(error) => format!("Couldn't save the report: {error}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The Dolphin row's control: its button, then what the last import did.
@@ -4738,6 +5343,7 @@ impl SettingsPane {
                 )
                 .into_any_element()
         };
+        let reporter = cx.entity().downgrade();
         self.form(Section::Advanced)
             .row(
                 Row::new(
@@ -4761,6 +5367,40 @@ impl SettingsPane {
                         ),
                 )
                 .description("What the pane saves. Changes made there apply at once."),
+            )
+            .row(
+                Row::new(
+                    "Problem report",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-save-report".into())
+                                .child(
+                                    Button::new("Save a Diagnostics Report\u{2026}")
+                                        .id(86)
+                                        .size(ButtonSize::Small)
+                                        .variant(Variant::Outline)
+                                        .on_activate(move |_, cx| {
+                                            let _ = reporter
+                                                .update(cx, |this, cx| this.save_report(cx));
+                                        }),
+                                ),
+                        )
+                        .children(self.report_note.clone().map(|note| {
+                            div()
+                                .whitespace_normal()
+                                .text_size(px(12.))
+                                .text_color(p.text_muted)
+                                .child(note)
+                        })),
+                )
+                .description(
+                    "The version, changed settings and warnings, without folders or accounts. Not sent.",
+                ),
             )
             .row(
                 Row::new(
@@ -4914,6 +5554,7 @@ impl SettingsPane {
     fn go(&mut self, section: Section, cx: &mut Context<Self>) {
         if section != self.section {
             self.reset_note = None;
+            self.report_note = None;
             self.confirm_reset_all = false;
         }
         self.section = section;
@@ -5034,7 +5675,7 @@ impl SettingsPane {
     }
 
     /// Why a change wasn't saved and what is wrong with `config.toml`, wrapped to the pane's
-    /// width (FormLayout's helper text doesn't wrap and would widen the form).
+    /// width.
     fn render_problems(&self, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let problem = crate::settings::get(cx)
@@ -5058,8 +5699,6 @@ impl SettingsPane {
 impl Render for SettingsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        // As large as the sections need, or as the window has room for; the section scrolls in a
-        // short one.
         let viewport = window.viewport_size();
         let room = |side: gpui::Pixels| crate::scale::units(side) - 2. * MARGIN;
         let width = WIDTH.min(room(viewport.width));
@@ -5107,16 +5746,15 @@ impl Render for SettingsPane {
                             .child(self.render_header(p, cx).rounded_tr(corner))
                             .child(
                                 div()
-                                    .id("settings-body")
+                                    // Each section scrolls on its own.
+                                    .id(("settings-body", self.section as usize))
                                     .flex_1()
                                     .min_h_0()
                                     .p(px(20.))
                                     .flex()
                                     .flex_col()
                                     .gap(px(16.))
-                                    // Only in too short a window, as a scroll area also clips
-                                    // mkit controls wider than it.
-                                    .when(height < HEIGHT, |d| d.overflow_y_scroll())
+                                    .overflow_y_scroll()
                                     .child(body)
                                     .children(reset)
                                     .child(self.render_problems(cx)),
@@ -5137,7 +5775,7 @@ fn external_tools_note(prefs: &ArchivePrefs) -> &'static str {
     }
 }
 
-/// The dialog's size when the window has room: the tallest section fits unscrolled.
+/// The dialog's size when the window has room. Longer sections scroll.
 const WIDTH: f32 = 840.;
 const HEIGHT: f32 = 640.;
 /// The least room left around it.
@@ -5229,6 +5867,13 @@ mod tests {
             );
             let radii = cx.global::<mkit::core::theme::Theme>().radii;
             assert_eq!(radii.large, 0.);
+        });
+        // The section is longer than the pane, which scrolls to the rest of it.
+        let above = visual.debug_bounds("settings-corners").unwrap().center();
+        visual.simulate_event(gpui::ScrollWheelEvent {
+            position: above,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-300.))),
+            ..Default::default()
         });
         pick_second(visual, "settings-accent");
         visual.read(|cx| {

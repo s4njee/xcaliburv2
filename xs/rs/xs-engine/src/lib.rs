@@ -14,6 +14,7 @@ pub mod api;
 pub mod inbox;
 mod context;
 mod acls;
+mod backup;
 mod buffers;
 mod ciphers;
 mod cli;
@@ -27,18 +28,39 @@ mod job_display;
 mod direct;
 mod direct_secret;
 mod errors;
+mod fake_super;
+mod after;
+mod awake;
 mod fallback;
+mod places;
+mod help;
 mod ffi;
 mod filter;
+/// What the fuzz targets call (`xs/rs/fuzz`); only `cargo fuzz` and `fuzz.sh` build it.
+#[cfg(fuzzing)]
+pub mod fuzz;
 mod idmap;
 mod journal;
 mod listing;
 mod logfile;
+mod memory;
+mod many;
+mod mv;
 mod output;
 mod parallel;
+mod complete;
+mod confirm;
+mod defaults;
+mod describe;
+mod diff;
+mod eject;
+mod explain;
+mod hints;
+mod plan;
 mod perms;
 mod progress;
 mod protocol;
+mod reconnect;
 mod registry;
 mod relay;
 mod release;
@@ -49,9 +71,11 @@ mod s3;
 mod scan;
 mod remote;
 mod source_guard;
+mod select;
 mod signals;
 mod sparse;
 mod transfer;
+mod trash;
 mod transport;
 mod watch;
 mod xattr;
@@ -233,19 +257,102 @@ impl DataStreams {
 const VERSION: u64 = 4;
 const MAGIC: &[u8; 6] = b"XSYNC\x01";
 /// The `extended` feature bits this build has (`feature::EXTENDED`).
-pub(crate) const EXTENDED_SUPPORTED: u64 = extended::ERROR_RECORDS | extended::FILE_DIGESTS;
+pub(crate) const EXTENDED_SUPPORTED: u64 =
+    extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY | extended::KEEP_LARGE
+        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS | extended::FIT_DISK | extended::GITIGNORE | extended::AGE | extended::BLOCK_SIZE | extended::FUZZY | extended::RENAMES | extended::ID_MAPS | extended::SUPER | extended::NO_SUPER | extended::FAKE_SUPER | extended::TRASH | extended::VERIFY;
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
     format!("xs {} (protocol {}, git {})", env!("CARGO_PKG_VERSION"), VERSION, env!("XS_RS_GIT"))
 }
 
-/// The `extended` bits a client asks for: what only `--progress=json` reports.
-fn client_extended(cli: &cli::Cli) -> u64 {
+/// The `extended` bits a client asks of a peer: what only `--progress=json` reports, and of a
+/// receiver how to write files. `local` is a local copy's own peer.
+fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
+    let mut wanted = 0;
+    // The client's display counts and groups them, and knows what to advise.
+    if cli.progress_mode == progress::Mode::Json || !cli::as_rsync() {
+        wanted |= extended::ERROR_RECORDS;
+    }
     if cli.progress_mode == progress::Mode::Json {
-        extended::ERROR_RECORDS | extended::FILE_DIGESTS
-    } else {
-        0
+        wanted |= extended::FILE_DIGESTS;
+    }
+    if local && push && transfer::suits_local_copy(&cli.options) {
+        wanted |= extended::LOCAL_COPY;
+    }
+    if cli.options.filters.has_gitignore() {
+        wanted |= extended::GITIGNORE;
+    }
+    if push && cli.options.age.is_some() {
+        wanted |= extended::AGE;
+    }
+    if push && cli.options.ownership.maps() {
+        wanted |= extended::ID_MAPS;
+    }
+    if let (true, Some(root)) = (push, cli.options.super_user) {
+        wanted |= if root { extended::SUPER } else { extended::NO_SUPER };
+    }
+    if cli.remote_fake_super || (local && cli.options.fake_super) {
+        wanted |= extended::FAKE_SUPER;
+    }
+    if push && cli.options.fuzzy {
+        wanted |= extended::FUZZY;
+    }
+    if push && cli.options.detect_renames {
+        wanted |= extended::RENAMES;
+    }
+    if push && cli.options.block_size != 0 {
+        wanted |= extended::BLOCK_SIZE;
+    }
+    if push && cli.options.direct_new {
+        wanted |= extended::DIRECT_NEW;
+    }
+    if cli.options.memory != 0 {
+        wanted |= extended::MEMORY;
+    }
+    if cli.options.keep_large {
+        wanted |= extended::KEEP_LARGE;
+    }
+    if cli.options.device_numbers {
+        wanted |= extended::DEVICE_NUMBERS;
+    }
+    if push && cli.options.make_parents {
+        wanted |= extended::MAKE_PARENTS;
+    }
+    if push && cli.options.fit_disk {
+        wanted |= extended::FIT_DISK;
+    }
+    // A copy that shares the source's blocks takes no room to speak of.
+    let shares = || {
+        let (dest, sources) = cli.paths.split_last().expect("a copy has paths");
+        !cli.options.no_clone && sources.iter().any(|source| device::shares_blocks(source.as_ref(), dest.as_ref()))
+    };
+    if push && cli.options.free_space && !(local && shares()) {
+        wanted |= extended::FREE_SPACE;
+    }
+    if push && cli.options.trash_request.is_some() {
+        wanted |= extended::TRASH;
+    }
+    if cli.options.verify.is_some() {
+        wanted |= extended::VERIFY;
+    }
+    wanted
+}
+
+/// The `extended` bits a server has. Only a local copy's peer reads the paths it is told to,
+/// and not from inside a sandbox, which hides them.
+fn server_extended(local_peer: bool, sandboxed: bool) -> u64 {
+    if local_peer && !sandboxed { EXTENDED_SUPPORTED } else { EXTENDED_SUPPORTED & !extended::LOCAL_COPY }
+}
+
+/// Starts of large files that wait for the next run (`Options::keeps_large`) are neither sent
+/// as files of the source's nor taken by `--delete`, until their directory goes.
+fn kept_starts_stay(options: &mut Options, sending: bool) {
+    if options.keeps_large() {
+        let mut rule = if sending { b"H ".to_vec() } else { b"Pp ".to_vec() };
+        rule.extend_from_slice(protocol::KEEP_LARGE_DIR);
+        rule.push(b'/');
+        let _ = options.filters.add_filter(&rule);
     }
 }
 
@@ -472,11 +579,17 @@ fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), S
         if cli.options.inplace {
             return Err("--inplace needs a filesystem destination".into());
         }
+        if cli.trash {
+            return Err("--trash needs a filesystem destination; a bucket can keep versions of its own".into());
+        }
         if objects[..last].iter().any(|&object| object) {
             return Err("copying from one s3:// address to another is not supported".into());
         }
     } else if last != 1 || !objects[0] {
         return Err("copy from one s3:// address at a time: xs s3://BUCKET/PREFIX/ DEST".into());
+    }
+    if cli.options.filters.has_gitignore() && (objects[0] || cli.options.del) {
+        return Err("--gitignore does not work with a copy from s3://, or with --delete there".into());
     }
     if cli.options.relative || cli.options.files_from_set {
         return Err("--relative and --files-from do not work with an s3:// address yet".into());
@@ -937,7 +1050,7 @@ fn server<R: Read, W: Write + Send + 'static>(
     let mut answer = Encoder::new();
     answer.raw(MAGIC).var(VERSION).var(features);
     if features & feature::EXTENDED != 0 {
-        answer.var(EXTENDED_SUPPORTED).str(version_line());
+        answer.var(server_extended(server_options.local_peer, sandbox_root.is_some())).str(version_line());
     }
     xs_wire::write_frame(&mut writer, frame_type::HELLO, &answer.bytes)?;
     writer.flush()?;
@@ -947,6 +1060,15 @@ fn server<R: Read, W: Write + Send + 'static>(
         writer.flush()?;
         return Ok(code);
     }
+    // Whatever the client asked for, only what was offered.
+    hello.options.extended &= server_extended(server_options.local_peer, sandbox_root.is_some());
+    hello.options.direct_new = hello.options.extended & extended::DIRECT_NEW != 0;
+    if hello.options.verify.is_some() && !(hello.options.dry_run && features & feature::REMOVE_SOURCE != 0) {
+        write_message(&mut writer, msg_kind::FATAL, 2, "protocol error: a check that is not one")?;
+        writer.flush()?;
+        return Ok(2);
+    }
+    kept_starts_stay(&mut hello.options, hello.role == b'S');
     if hello.role == b'R' {
         if hello.options.ownership.user_set {
             hello.options.owner = true;
@@ -1492,16 +1614,6 @@ fn spawn_peer(cli: &cli::Cli, host: &[u8], selected: PeerTransport) -> io::Resul
             let mut command = Command::new(program);
             // An object store (F12) pushes and pulls as a remote server does: no --local-peer.
             command.arg("--server").arg(if cli.options.object_store { "--object-store" } else { "--local-peer" });
-            if cli.options.ownership.requested() {
-                let mut value = cli.options.ownership.user.clone();
-                if cli.options.ownership.group_set {
-                    value.push(b':');
-                    value.extend_from_slice(&cli.options.ownership.group);
-                }
-                let mut argument = b"--chown=".to_vec();
-                argument.extend_from_slice(&value);
-                command.arg(OsString::from_vec(argument));
-            }
             return start_peer(&mut command, false).map(|child| (child, None));
         }
         PeerTransport::Xsh => return start_xsh(cli, host, false),
@@ -1519,11 +1631,14 @@ fn spawn_peer(cli: &cli::Cli, host: &[u8], selected: PeerTransport) -> io::Resul
         transport::require_pq_of_helper(&mut command)?;
     }
     match &cli.rsync_path {
+        Some(program) if cli.remote_sudo => {
+            command.arg(OsString::from_vec(remote::sudo_command(program)));
+        }
         Some(program) => {
             command.arg(program);
         }
         None => {
-            let lookup = remote::lookup_command(std::env::var_os("XSYNC_REMOTE_PATH").as_deref());
+            let lookup = remote::lookup_command(std::env::var_os("XSYNC_REMOTE_PATH").as_deref(), cli.remote_sudo);
             command.arg(OsString::from_vec(lookup));
         }
     }
@@ -1564,10 +1679,13 @@ fn load_files_from(cli: &mut cli::Cli) -> io::Result<Vec<u8>> {
 
 /// No server program on the remote: fall back to rsync, or say how to install one.
 fn remote_missing(cli: &cli::Cli, host: &[u8], files_content: &[u8]) -> i32 {
+    // A failure says it each time; a copy that rsync can do instead, once for each host.
+    let hint = !fallback::enabled(cli) || hints::first_install_hint(host);
     let host = String::from_utf8_lossy(host);
     let reason = match &cli.rsync_path {
         Some(program) => format!("the remote program {} was not found on {host}", program.to_string_lossy()),
-        None => format!("xs is not installed on {host} (install it with: xs --install {host})"),
+        None if hint => format!("xs is not installed on {host} (install it with: xs --install {host})"),
+        None => format!("xs is not installed on {host}"),
     };
     let stdin = (cli.files_from.as_deref() == Some(OsStr::new("-"))).then_some(files_content);
     fallback::run_rsync(cli, &reason, remote::NOT_FOUND, stdin)
@@ -1656,14 +1774,11 @@ fn open_peer(
     let mut input = ActivityReader::new(WireInput::new(stdout, 256 << 10, direct_setup), control.clone());
     let mut output = BufWriter::new(progress::Counted(child.stdin.take().unwrap()));
     if let Err(error) = xs_wire::write_frame(&mut output, frame_type::HELLO, &hello).and_then(|()| output.flush()) {
-        let status = child.wait()?;
-        if ssh && status.code() == Some(remote::NOT_FOUND) {
-            return Ok(Err(remote_missing(cli, host, files_content)));
+        // It ended before it read this. What it said, or its exit status, tells why: see below.
+        if error.kind() != io::ErrorKind::BrokenPipe {
+            child.wait()?;
+            return Err(error);
         }
-        if xsh && status.code() == Some(30) {
-            return Ok(Err(peer_timeout()));
-        }
-        return Err(error);
     }
     control.note_write(true);
 
@@ -1696,6 +1811,7 @@ fn open_peer(
                 // (ssh's 255).
                 let side = if push { "sender" } else { "Receiver" };
                 eprintln!("xs: connection unexpectedly closed (0 bytes received so far) [{side}]");
+                hints::no_connection(cli, host);
                 return Ok(Err(status.code().map_or(12, |code| code.max(12))));
             }
             return Ok(Err(status.code().unwrap_or(12)));
@@ -1844,7 +1960,7 @@ fn open_peer(
         let _ = child.kill();
         let _ = child.wait();
         let stdin = (cli.files_from.as_deref() == Some(OsStr::new("-"))).then_some(files_content);
-        return Ok(Err(fallback::run_rsync(cli, "peer does not support source listing", 4, stdin)));
+        return Ok(Err(fallback::list_with_rsync(cli, "peer does not support source listing", 4, stdin)));
     }
     if cli.options.files_from_set && features & feature::FILES_FROM == 0 {
         eprintln!("xs: peer does not support --files-from");
@@ -1894,6 +2010,9 @@ fn open_peer(
         let _ = child.wait();
         return Ok(Err(4));
     }
+    if cfg!(target_os = "macos") && !list_only && cli.options.acls && cli.verbose >= 0 {
+        crate::progress::eprint("xs: warning: macOS ACLs are not copied yet (-A carries POSIX ACLs only)");
+    }
     Ok(Ok(Peer { extended, remote_version, local, child, control, watchdog: _watchdog, input, output, features }))
 }
 
@@ -1912,6 +2031,39 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
     if !peer.local {
         progress::set_remote_version(peer.remote_version.clone());
     }
+    if push && cli.options.direct_new && peer.extended & extended::DIRECT_NEW == 0 {
+        eprintln!("xs: peer does not support --no-atomic");
+        peer.stop();
+        return Ok(Err(4));
+    }
+    let needs = [
+        (push && cli.options.trash_request.is_some(), extended::TRASH, "--trash"),
+        // Asked before the copy too, which would otherwise be for nothing.
+        (cli.moving.is_some(), extended::VERIFY, "xs mv"),
+        (cli.options.filters.has_gitignore(), extended::GITIGNORE, "--gitignore"),
+        (push && cli.options.age.is_some(), extended::AGE, "--newer-than and --older-than"),
+        (push && cli.options.ownership.maps(), extended::ID_MAPS, "--usermap and --groupmap"),
+        (cli.remote_fake_super, extended::FAKE_SUPER, "--fake-super"),
+        (push && cli.options.super_user.is_some(), extended::SUPER | extended::NO_SUPER, "--super"),
+    ];
+    if let Some((_, _, what)) = needs.iter().find(|(wanted, bit, _)| *wanted && peer.extended & bit == 0) {
+        eprintln!("xs: the xs at the other end does not know {what}: install this version there too (xs --install HOST)");
+        peer.stop();
+        return Ok(Err(4));
+    }
+    if cli.options.memory != 0 && peer.extended & extended::MEMORY == 0 && cli.verbose >= 0 {
+        progress::eprint("xs: warning: the other end does not know --memory; it applies to this end only");
+    }
+    if push && cli.options.block_size != 0 && peer.extended & extended::BLOCK_SIZE == 0 && cli.verbose >= 0 {
+        progress::eprint("xs: warning: the other end does not know --block-size and chooses the size itself");
+    }
+    if push && cli.options.fuzzy && peer.extended & extended::FUZZY == 0 && cli.verbose >= 0 {
+        progress::eprint("xs: warning: the other end does not know --fuzzy, so new files are sent whole");
+    }
+    if push && cli.options.detect_renames && peer.extended & extended::RENAMES == 0 && cli.verbose >= 0 {
+        progress::eprint("xs: warning: the other end does not know --detect-renames, so moved files are sent again");
+    }
+    let local = peer.local;
     let Peer { child, control, input, output, features, extended: server_extended, .. } = peer;
     let features = *features;
     if features & feature::DELTA_SEED != 0 {
@@ -1923,11 +2075,22 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         control.note_write(true);
     }
     if features & feature::EXTENDED != 0 {
-        let wanted = client_extended(cli) & EXTENDED_SUPPORTED;
+        let wanted = client_extended(cli, local, push) & EXTENDED_SUPPORTED;
         cli.options.extended = wanted & *server_extended;
         // From here on, what this peer agreed to.
         *server_extended = cli.options.extended;
-        let config = Config::Extended(wanted).encode();
+        kept_starts_stay(&mut cli.options, push);
+        // An older peer would not expect the value that follows this bit.
+        let wanted = if *server_extended & extended::MEMORY != 0 { wanted } else { wanted & !extended::MEMORY };
+        let memory = (wanted & extended::MEMORY != 0).then_some(cli.options.memory);
+        // Nor this one's.
+        let wanted = if *server_extended & extended::BLOCK_SIZE != 0 { wanted } else { wanted & !extended::BLOCK_SIZE };
+        let block = (wanted & extended::BLOCK_SIZE != 0).then_some(u64::from(cli.options.block_size));
+        let maps = (wanted & extended::ID_MAPS != 0).then(|| (cli.options.ownership.user_map.clone(), cli.options.ownership.group_map.clone()));
+        // Of --trash and xs mv, the peer has what is asked for: checked above.
+        let trash = cli.options.trash_request.as_ref().filter(|_| wanted & extended::TRASH != 0);
+        let run = cli.options.verify.as_ref().or(trash).map(|run| run.text().into_bytes());
+        let config = Config::Extended { word: wanted, memory, age: cli.options.age.filter(|_| wanted & extended::AGE != 0), block, maps, run }.encode();
         xs_wire::write_frame(output, config.kind, &config.payload)?;
         output.flush()?;
         control.note_write(true);
@@ -2136,7 +2299,7 @@ fn host_direct(host: &x_hosts::Host) -> io::Result<bool> {
 fn host_transport(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], remote: &[usize]) -> io::Result<HostTransport> {
     // A specified shell or remote program keeps its existing behavior. An SSH user,
     // IP literal with colons, or rsync daemon address is not an xsh peer alias.
-    if cli.rsh.is_some() || cli.rsync_path.is_some()
+    if cli.remote_sudo || cli.rsh.is_some() || cli.rsync_path.is_some() || cli.ssh_port.is_some() || cli.ip_version != 0
         || std::env::var_os("XSYNC_RSH").is_some() || std::env::var_os("RSYNC_RSH").is_some()
     {
         return Ok(HostTransport::Ssh);
@@ -2174,14 +2337,18 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     if cli.watch && !cli.watch_child {
         return watch::run(cli);
     }
+    if let Some(attempts) = cli.reconnect.filter(|_| !cli.reconnect_child) {
+        return reconnect::run(cli, attempts);
+    }
     if cli.require_version.is_some() {
         // rsync cannot say which build it is.
         cli.fallback = Some(false);
     }
-    if cli.watch_child || cli.mirror {
+    if cli.watch_child || cli.mirror || cli.chosen || after::asked(cli) || cli.options.trash_request.is_some() {
         // rsync knows neither --watch nor a run of only some directories: a watch's run
         // fails instead, and its first run says how to install xs on the peer. Nor does
-        // it have xs mirror's guards.
+        // it have xs mirror's guards or a trash folder. And without --only, --gitignore and
+        // the like it would copy, and delete, more than was asked for.
         cli.fallback = Some(false);
     }
     let list_only = cli.options.list_only;
@@ -2552,8 +2719,12 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     drop(input);
     // DONE settles a successful transfer without another round trip. On failure,
     // the connector's timeout status is more specific than a broken engine pipe.
-    if !matches!(result, Ok(0)) {
+    if !matches!(result, Ok(0)) || cli.options.verify.is_some() {
         let status = child.wait()?;
+        if matches!(result, Ok(0)) && !push {
+            // What a source at the other end could not remove, only that end knows.
+            result = Ok(status.code().unwrap_or(12));
+        }
         if status.code() == Some(30) && (matches!(result, Ok(12)) || xsh && matches!(result, Ok(2) | Err(_))) {
             result = Ok(peer_timeout());
         }
@@ -2574,16 +2745,32 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         progress::ui_write(false, text.as_bytes());
         logfile::totals(&progress::summary(cli.stats, cli.verbose_given, cli.options.dry_run, cli.human > 0));
     }
+    if matches!(result, Ok(0)) && !progress::json() && context::with(|context| context.synced.load(std::sync::atomic::Ordering::Relaxed)) {
+        output::info("Synced. Safe to unplug.");
+    }
     result
 }
 
 /// `xs`: the whole program, as the `xs` binary and the `xcalibur` multicall binary run it.
 pub fn main() {
     buffers::limit_arenas();
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if complete::run(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
+        return;
+    }
+    let args = defaults::expand(std::env::args_os().skip(1).collect()).unwrap_or_else(|text| {
+        eprintln!("xs: {text}");
+        std::process::exit(1)
+    });
     // A browse session (xxplorer's remote view) has its own protocol and nothing else to parse.
     if args.len() == 1 && args[0] == xs_browse::OPTION {
         std::process::exit(xs_browse::server::serve_stdio());
+    }
+    // The far end of `xs backup`. It outlives a signal, to finish what it has begun.
+    if args.first().is_some_and(|arg| arg == backup::KEEPER) {
+        std::process::exit(backup::keeper::serve(&args[1..]));
+    }
+    if args.first().is_some_and(|arg| arg == trash::KEEPER) {
+        std::process::exit(trash::keeper::serve(&args[1..]));
     }
     let flags = || args.iter().take_while(|arg| *arg != "--");
     let sandbox_requested = flags().any(|arg| {
@@ -2598,6 +2785,42 @@ pub fn main() {
     // Reading the umask sets it for a moment: done here, no other thread can create a file
     // under the wrong mask meanwhile.
     ffi::current_umask();
+    if args.first().is_some_and(|arg| arg == "backup") {
+        let code = backup::run(&args[1..]);
+        transport::finish();
+        std::process::exit(code);
+    }
+    let command = args.first().and_then(|arg| arg.to_str()).filter(|_| !cli::as_rsync());
+    let run: Option<fn(&[OsString]) -> i32> = match command {
+        Some("mv") => Some(mv::run),
+        Some("trash") => Some(trash::run),
+        Some("undo") => Some(trash::undo),
+        Some("help") => Some(help::run),
+        Some("diff") => Some(diff::run),
+        Some("get") => Some(many::run),
+        Some("place") => Some(places::run),
+        _ => None,
+    };
+    if let Some(run) = run {
+        let code = run(&args[1..]);
+        transport::finish();
+        std::process::exit(code);
+    }
+    if !server_mode {
+        if let Some(code) = describe::run(&args).or_else(|| explain::run(&args)).or_else(|| plan::run(&args)) {
+            transport::finish();
+            std::process::exit(code);
+        }
+    }
+    let confirmed = if server_mode { None } else { confirm::run(&args) };
+    let args = match confirmed {
+        None => args.clone(),
+        Some(Ok(rest)) => {
+            defaults::set(&rest);
+            rest
+        }
+        Some(Err(code)) => std::process::exit(code),
+    };
     let parsed = cli::parse(args.clone());
     if sandbox_requested && parsed.as_ref().is_ok_and(|cli| cli.receiver_sandbox.is_none()) {
         signals::install(server_mode);
@@ -2645,10 +2868,29 @@ pub fn main() {
             });
         std::process::exit(code);
     }
+    if cli.skip_list {
+        print!("{}", select::list());
+        return;
+    }
+    if let Err(text) = select::check_only(&cli) {
+        eprintln!("xs: {text}");
+        std::process::exit(1);
+    }
+    if let Err(text) = eject::usage(&cli) {
+        eprintln!("xs: {text}");
+        std::process::exit(1);
+    }
     if !cli.server {
         if let Some(code) = disk_image::run(&cli) {
             std::process::exit(code);
         }
+    }
+    if let Err(text) = after::usage(&cli) {
+        eprintln!("xs: {text}");
+        std::process::exit(1);
+    }
+    if !cli.server {
+        awake::keep(&cli);
     }
     let result = if cli.server {
         let setup = if cli.receiver_sandbox.is_some() {
@@ -2676,9 +2918,17 @@ pub fn main() {
     if let Err(error) = &result {
         eprintln!("xs: {error}");
     }
-    let code = exit_code(&result);
+    let mut code = exit_code(&result);
     if !cli.server {
+        if code == 0 {
+            code = after::then(&cli);
+        }
+        if code == 0 {
+            code = eject::run(&cli);
+        }
         progress::complete(code);
+        hints::say(&cli);
+        after::notify(&cli, code);
     }
     std::process::exit(code);
 }
@@ -2767,6 +3017,14 @@ const HELP: &str = "xs: a Rust xs speaking the version 4 stream
 
 usage: xs [options] SRC... DEST
        xs mirror [options] SRC/ DST/
+       xs backup [options] SRC... DST (xs backup --help)
+       xs mv [options] SRC... DST (xs mv --help)
+       xs trash list|restore|empty DST (xs trash --help)
+       xs undo DST (xs undo --help)
+       xs diff [options] A B (xs diff --help)
+       xs get [options] HOST:PATH... FOLDER (xs get --help)
+       xs place add NAME PLACE | list | remove NAME
+       xs help examples | xs help OPTION
        xs [download options] HTTP_URL... [DEST]
        xs --download --input-file=LIST [DEST]
        xs --write-devices IMAGE /dev/DISK
@@ -2778,9 +3036,63 @@ usage: xs [options] SRC... DEST
   -n, --dry-run             show what would change and write nothing
       --safe-links          skip symlinks whose targets leave the transfer root
       --inplace             update existing regular files in place, preserving hardlinks
+      --no-clone            write a local copy's bytes anew, instead of sharing large
+                            files' storage where the filesystem can clone them
+      --plan=FILE           save what the copy would do in FILE, and change nothing else
+      --apply=FILE          do what the plan in FILE says, unless either side changed since
+      --explain=PATH        say whether the copy would send this file, and why, and change
+                            nothing
+      --explain-cmd         say in words what the command would do, and do nothing
+      --no-mkpath           stop if the destination's parent folder is missing, rather
+                            than create it and say so
+      --gitignore           leave out what the source's .gitignore files name, in each
+                            folder as git does
+      --no-git-dir          leave out .git too
+      --skip=SET,...        leave out a named set: junk, caches, build or your own;
+                            --skip=list shows what is in each
+      --only=PATH,...       copy only these paths inside the source, in their places
+  -B, --block-size=SIZE     compare changed files in blocks of SIZE, 1K to 256K (default:
+                            by the size of the file)
+  -y, --fuzzy               compare a new file with one of a similar name in its folder
+      --detect-renames      do not send large files (over 1M) again that were only moved:
+                            compare each with one of the same size and time elsewhere in DST
+      --checksum-choice=NAME  xxh128, xxh3 or auto, which all mean what xs uses
+  -4, --ipv4; -6, --ipv6    connect over IPv4 or IPv6 only (ssh)
+      --port=PORT           the port of the remote ssh server
+      --contimeout=SECONDS  give up connecting over ssh after this long
+      --newer-than=WHEN     copy only files changed since WHEN: an age (90min, 12h, 7d, 2w,
+                            6mo, 1y) or a date (2026-12-01)
+      --older-than=WHEN     copy only files last changed before WHEN
+      --eject               unmount the destination's removable disk after a copy
+                            without errors
+      --snapshot-dest[=NAME]  after a copy without errors, take a snapshot of the ZFS
+                            dataset that received it, called NAME and the time
+      --then=COMMAND        after a copy without errors, run COMMAND on the computer that
+                            received it; --then-if-changed only if the copy changed files
+      --notify[=COMMAND]    say on the desktop when the run has ended, or run COMMAND with
+                            $XS_EXIT, $XS_SUMMARY and $XS_DEST
+      --allow-sleep         let this computer sleep during a long copy
+      --remote-sudo         run the other end as root, where sudo needs no password for it
+      --usermap=FROM:TO,... give files of some owners to others; --groupmap for groups
+      --fake-super          keep owners, set-id bits and devices in an attribute of each
+                            file, for a destination without root
+  -M, --remote-option=OPT   give --fake-super or --super to the other end only
+      --no-defaults         ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options
+                            go before the command line's
+      --confirm             say how much would be copied and how much room there is, and
+                            ask before starting
+      --reconnect[=N]       when the connection of a remote copy is lost, connect again and
+                            go on, giving up after N failures in a row (default 12)
+      --memory=SIZE         keep each end's buffers within SIZE, at least 32M
+                            (default: up to 128M, less when memory is short)
+      --no-atomic           write a large new file under its own name, not under a
+                            temporary one until it is whole
       --append[-verify]     send only what a shorter destination file lacks (and check
                             what it has first)
-      --partial-dir=DIR     keep an interrupted file in DIR and resume from it
+      --no-partial          leave nothing of a large file (64M or more) whose copy stops;
+                            without this its start waits in .xs-partial for the next run
+      --partial-dir=DIR     keep an interrupted file in DIR and resume from it, also after
+                            a crash
       --delay-updates       put every updated file in place at the end
   -T, --temp-dir=DIR        write temporary files in DIR
       --link-dest=DIR       hard-link files that match those in DIR (an earlier
@@ -2788,6 +3100,8 @@ usage: xs [options] SRC... DEST
                             copies them from there
   -b, --backup              keep replaced and deleted files as NAME~ (--suffix), or
                             in --backup-dir=DIR
+      --trash               move files that are replaced or deleted into DST/.xs-trash,
+                            from where xs undo or xs trash puts them back
       --remove-source-files remove each source file once the destination has it
                             (sent, or already up to date); directories stay
       --max-delete=N%       with --delete, delete nothing when more than N% of the
@@ -2855,6 +3169,50 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(Some('n'), "dry-run", "show what would change and write nothing"),
     x_docs::Opt::flag(None, "safe-links", "skip symlinks whose targets leave the transfer root"),
     x_docs::Opt::flag(None, "inplace", "update existing regular files in place, preserving hardlinks"),
+    x_docs::Opt::flag(None, "no-clone", "write a local copy's bytes anew, instead of sharing large files' storage where the filesystem can clone them"),
+    x_docs::Opt::value(None, "plan", "FILE", "save what the copy would do in FILE, and change nothing else"),
+    x_docs::Opt::value(None, "apply", "FILE", "do what the plan in FILE says, unless either side changed since"),
+    x_docs::Opt::value(None, "explain", "PATH", "say whether the copy would send this file, and why, and change nothing"),
+    x_docs::Opt::flag(None, "explain-cmd", "say in words what the command would do, and do nothing"),
+    x_docs::Opt::flag(None, "no-mkpath", "stop if the destination's parent folder is missing, rather than create it and say so"),
+    x_docs::Opt::flag(None, "gitignore", "leave out what the source's .gitignore files name, in each folder as git does"),
+    x_docs::Opt::flag(None, "no-git-dir", "leave out .git too"),
+    x_docs::Opt::value(None, "skip", "SET,...", "leave out a named set: junk, caches, build or your own; `list` shows them"),
+    x_docs::Opt::value(None, "only", "PATH,...", "copy only these paths inside the source, in their places"),
+    x_docs::Opt::value(Some('B'), "block-size", "SIZE", "compare changed files in blocks of SIZE, 1K to 256K"),
+    x_docs::Opt::flag(Some('y'), "fuzzy", "compare a new file with one of a similar name in its folder"),
+    x_docs::Opt::flag(None, "detect-renames", "do not send large files (over 1M) again that were only moved in the source"),
+    x_docs::Opt::value(None, "checksum-choice", "NAME", "xxh128, xxh3 or auto, which all mean what xs uses"),
+    x_docs::Opt::flag(Some('4'), "ipv4", "connect over IPv4 only (ssh)"),
+    x_docs::Opt::flag(Some('6'), "ipv6", "connect over IPv6 only (ssh)"),
+    x_docs::Opt::value(None, "port", "PORT", "the port of the remote ssh server"),
+    x_docs::Opt::value(None, "contimeout", "SECONDS", "give up connecting over ssh after this long"),
+    x_docs::Opt::value(None, "newer-than", "WHEN", "copy only files changed since WHEN: an age such as 7d, or a date"),
+    x_docs::Opt::value(None, "older-than", "WHEN", "copy only files last changed before WHEN"),
+    x_docs::Opt { optional: true, ..x_docs::Opt::value(None, "snapshot-dest", "NAME", "after a copy without errors, take a snapshot of the ZFS dataset that received it, called NAME and the time") },
+    x_docs::Opt::value(None, "then", "COMMAND", "after a copy without errors, run COMMAND on the computer that received it"),
+    x_docs::Opt::value(None, "then-if-changed", "COMMAND", "as --then, if the copy changed files"),
+    x_docs::Opt::flag(None, "notify", "say on the desktop when the run has ended, or run COMMAND"),
+    x_docs::Opt::flag(None, "allow-sleep", "let this computer sleep during a long copy"),
+    x_docs::Opt::flag(None, "remote-sudo", "run the other end as root, where sudo needs no password for it"),
+    x_docs::Opt::value(None, "usermap", "FROM:TO,...", "give files of some owners to others"),
+    x_docs::Opt::value(None, "groupmap", "FROM:TO,...", "give files of some groups to others"),
+    x_docs::Opt::flag(None, "fake-super", "keep owners, set-id bits and devices in an attribute of each file"),
+    x_docs::Opt::value(Some('M'), "remote-option", "OPTION", "give --fake-super or --super to the other end only"),
+    x_docs::Opt::flag(None, "eject", "unmount the destination's removable disk after a copy without errors"),
+    x_docs::Opt::flag(None, "no-defaults", "ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options go before the command line's"),
+    x_docs::Opt::flag(None, "confirm", "say how much would be copied and how much room there is, and ask before starting"),
+    x_docs::Opt {
+        short: None,
+        long: Some("reconnect"),
+        value: Some("N"),
+        optional: true,
+        help: "when the connection of a remote copy is lost, connect again and go on, giving up after N failures in a row (default 12)",
+        aliases: &[],
+    },
+    x_docs::Opt::value(None, "memory", "SIZE", "keep each end's buffers within SIZE, at least 32M (default: up to 128M, less when memory is short)"),
+    x_docs::Opt::flag(None, "no-atomic", "write a large new file under its own name, not under a temporary one until it is whole"),
+    x_docs::Opt::flag(None, "trash", "move files that are replaced or deleted into DST/.xs-trash, from where xs undo or xs trash puts them back"),
     x_docs::Opt::value(Some('j'), "jobs", "N", "worker threads or connections per download (default 4)"),
     x_docs::Opt::flag(Some('z'), "compress", "zstd frames"),
     x_docs::Opt::flag(
@@ -2942,11 +3300,11 @@ mod docs_tests {
         let cmd = x_docs::command(
             "xs",
             "copy files like rsync, faster, over ssh",
-            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
+            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs get [options] HOST:PATH... FOLDER\n       xs place add|list|remove\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
             &all,
             Some("SRC... DEST"),
         );
-        x_docs::check(cmd, include_str!("../../xs-rs/man/xs.roff"));
+        x_docs::check_with(cmd, include_str!("../../xs-rs/man/xs.roff"), |shell, script| crate::complete::add_to(shell, &script));
     }
 }
 
@@ -3073,7 +3431,7 @@ mod worker_tests {
         assert_eq!(hello.options.backup_dir.as_deref(), Some(std::path::Path::new("old")));
         assert_eq!(missing_attribute_feature(&cli.options, features & !feature::LINK_DEST, b'R'), Some("--copy-dest"));
         // --remove-source-files: both roles, and only when asked.
-        for role in [b'R', b'S'] {
+        for role in *b"RS" {
             let cli = parse(&["-a", "--remove-source-files", "src", "dst"]);
             let features = client_advertised(&cli.options, cli.verbose, role);
             assert_ne!(features & feature::REMOVE_SOURCE, 0);

@@ -45,6 +45,13 @@ pub enum Request {
         address: String,
         activation_token: Option<String>,
     },
+    /// `xxplorer --download URL…` (DL-04.3): add web links to the download list.
+    Download {
+        links: Vec<String>,
+        /// Where the files go; the usual downloads folder without one.
+        folder: Option<PathBuf>,
+        activation_token: Option<String>,
+    },
 }
 
 /// Whether `item` is a server address Connect to Server takes (`smb:`, `cifs:`, `nfs:`,
@@ -141,6 +148,16 @@ impl App {
         });
     }
 
+    /// Download links into the folder `folder` names as a `file:` URI, or the usual one if empty
+    /// (DL-04.3).
+    fn download(&self, links: Vec<String>, folder: String, activation_token: String) {
+        let _ = self.tx.try_send(Request::Download {
+            links,
+            folder: to_paths(&[folder]).pop(),
+            activation_token: Some(activation_token).filter(|t| !t.is_empty()),
+        });
+    }
+
     fn locations(&self) -> Vec<String> {
         self.locations.lock().unwrap().clone()
     }
@@ -231,6 +248,27 @@ impl Remote {
                 Some(IFACE),
                 "Connect",
                 &(address, activation_token.as_deref().unwrap_or_default()),
+            )?;
+            return Ok(());
+        }
+        if let Request::Download {
+            links,
+            folder,
+            activation_token,
+        } = req
+        {
+            let folder = folder
+                .as_ref()
+                .and_then(|folder| url::Url::from_file_path(folder).ok())
+                .map(String::from)
+                .unwrap_or_default();
+            let token = activation_token.as_deref().unwrap_or_default();
+            self.0.call_method(
+                Some(NAME),
+                PATH,
+                Some(IFACE),
+                "Download",
+                &(links, folder, token),
             )?;
             return Ok(());
         }

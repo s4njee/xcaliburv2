@@ -86,6 +86,15 @@ impl Cancel {
         }
     }
 
+    /// Stops the runs of now as [`Cancel::cancel`] does, and leaves the token usable: the caller
+    /// starts them again, for example with another `--bwlimit`.
+    pub fn stop_runs(&self) {
+        let runs = std::mem::take(&mut self.0.lock().unwrap().runs);
+        for run in runs.iter().filter_map(Weak::upgrade) {
+            run.cancel();
+        }
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.0.lock().unwrap().cancelled
     }
@@ -316,6 +325,8 @@ impl Transfer {
         }
         cli.fallback = Some(false);
         cli.progress = Some(false);
+        // A caller that wants what a stopped run leaves asks for it (`--partial-dir`).
+        cli.options.keep_large = false;
         match crate::run_client(&mut cli) {
             Ok(code) => code,
             Err(error) => {

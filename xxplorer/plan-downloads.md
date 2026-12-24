@@ -73,6 +73,11 @@ process. The `xs-rs` command still behaves the same.
 | DL-01.7 | Limit the speed. | A global limit (off by default) holds the average within 5% over 10 s. | P3 | S |
 | DL-01.8 | Drop the C hash. | The stage hash uses the `xxhash-rust` crate, with the same digests, so the crate builds on the Mac with no `LIBRARY_PATH`. Old stage files still resume. | P2 | S |
 
+**DL-01.7 done 2026-12-23** (`xs_download::SpeedLimit`): one limit over every stream of every
+download in the list, in KB of 1000 bytes. A stream waits for its turn before it reads, so a pause
+loses nothing, and unused time is not made up for in a burst. A change applies to running downloads.
+The 5% is a test over ten seconds of a simulated clock. The `xs` command has no option for it.
+
 **Done 2026-12-21: DL-01.1, .2, .3 and .8.**
 
 - `xs/rs/xs-download` holds the engine: `Client` (the settings and the connection pool, shared
@@ -153,6 +158,7 @@ has a test (plan §6.5).
 | DL-02.5 | Write down where it came from. | The finished file carries the URL: `user.xdg.origin.url` on Linux (as browsers write it); `kMDItemWhereFroms` and `com.apple.quarantine` on the Mac, so Gatekeeper still checks a downloaded app. | P1 | S |
 | DL-02.6 | Verify when asked. | An optional checksum per download (sha256, sha512 or blake3, pasted as `ALGO:HEX` or found in a `.sha256` file beside the URL); a mismatch keeps nothing. | P2 | S |
 | DL-02.7 | Send headers per site. | An `Authorization` or other header saved per host, in the keyring rather than the config file, for sites behind a token. | P3 | M |
+| DL-02.8 | Stop at once when the server is silent. | Pause, cancel and Ctrl+C take effect within a second while a read waits. Now they wait for the read: 24.6 s in a test with a stalled server, up to the 30 s timeout. | P2 | S |
 
 **Done 2026-12-22: DL-02.1–02.5**, in `xx-ops/src/downloads/`. Tested on macOS only.
 
@@ -165,6 +171,19 @@ has a test (plan §6.5).
 - The origin marks are written in xx-ops (`origin.rs`), not xx-sys: they go on the open file, just
   before it gets its name.
 - Tests: `tests/downloads.rs` (17, and one ignored that fills a small disk image).
+
+**DL-02.7 done 2026-12-23**, tested on macOS; the Linux keyring only against a fake Secret Service.
+
+**DL-02.8 done 2026-12-23**, tested on macOS. A connection waits in turns of 0.2 s and looks at its
+download's pause and cancel between them (`xs-download/src/waiting.rs`). Ctrl+C with a stalled server
+took 24.6 s and now takes 0.2 s. Looking up a name and connecting still run to their 15 s timeout.
+
+- Settings ▸ Downloads ▸ Sign-in headers saves a header for a site. The value is in the Keychain or
+  the Secret Service; `download-headers` in the settings folder lists the sites and header names.
+- A header goes to its own site only, over HTTPS (or to this computer), never after a redirect
+  elsewhere. A value that can't be read fails the download before any request.
+- A new token doesn't start a partial download over.
+- The `xs` command has `--header` and doesn't read these.
 
 ## DL-03 — The toolbar button and the panel (xx-ui)
 
@@ -188,14 +207,14 @@ macOS against a local server: progress, pause, a 404, and continuing after `kill
 links is covered by a window test. Not tried on Linux.
 
 - DL-03.1: in the narrowest windows the button is only in the ••• menu.
-- Open in DL-03.3: links can't be dropped from a browser, because GPUI passes on only file paths.
+- Links dropped from a browser onto the panel or the button came with DL-04.1.
 - The Mac key is ⇧⌘Y, not ⌥⌘L: the Finder key map already has ⌥⌘L for Go ▸ Downloads.
 - Quitting asks while downloads run, and pauses them.
 
 **DL-03.8 and 03.9 done 2026-12-22**, tested on macOS only.
 
-- Settings ▸ Downloads writes `[downloads]` in `config.toml`; a hand edit applies at once. There is no
-  speed limit until DL-01.7. Tried in the app: the section, hiding the button, a hand edit.
+- Settings ▸ Downloads writes `[downloads]` in `config.toml`; a hand edit applies at once. The speed
+  limit came with DL-01.7. Tried in the app: the section, hiding the button, a hand edit.
 - "Clear on quit" takes the finished rows off at the next start, so quitting stays quick. The list
   now keeps when each download finished; a row from before that counts as old.
 - A notice is sent only while xxplorer is behind other apps. With a window in front, the button's
@@ -212,6 +231,30 @@ links is covered by a window test. Not tried on Linux.
 | DL-04.2 | Paste a link into a folder. | Paste in a pane with only a URL on the clipboard offers "Download Here" instead of doing nothing. | P2 | S |
 | DL-04.3 | Download from the command line. | `xxplorer --download URL… [--to DIR]` adds to the running instance's queue over D-Bus (a new window only if none runs). | P2 | S |
 | DL-04.4 | Download into a phone, share or xs:// folder. | The queue writes through the same backend as copies; the stage lives beside the destination when the backend can rename, else locally then copied. | P3 | L |
+
+**DL-04.1 as built** (`xx_sys::link_dnd`, `Shell::drop_files`, `DownloadPanel::take`)
+- GPUI passes on only files, so a link travels as a "path" that no file can have: the link itself.
+  On Linux the vendored GPUI does that (`patches/gpui-pre-linux-0.3.5-link-drop.patch`). On a Mac
+  xxplorer adds to two methods of GPUI's window classes, with no patch.
+- It works on folders in every view, a pane's background, tabs, sidebar places, the panel and its
+  button. AirDrop and the Trash refuse links.
+- If the folder can't take a download (a share, read-only), the link waits in the panel's field with
+  the reason and the folder it would go to.
+- Not done: a real drag from a browser, on KWin and on the Mac (DL-06.2).
+
+**DL-02.6, 03.7, 04.2 and 04.3 as built** (2026-12-23)
+- **Checksums.** Each download can have its own (`Download::expect`); the list keeps it, so a
+  restart still checks. `Check::Beside` reads `LINK.sha256`, without the link's query, before each
+  run. No such file, or none for this file's name, fails the download: what was asked to be checked
+  is never fetched unchecked. A file that doesn't match loses everything it had.
+- **One batch.** The field's menu sets streams (1, 2, 3, 4, 6, 8, 12 or 16), Start Paused, a name and
+  the check. A line under the field says what is set, and adding the links clears it. A name or a
+  typed checksum is for one link.
+- **Paste.** With only web links on the clipboard, Paste asks: Download Here, or Paste as a Text File,
+  which it did before (UI-30).
+- **Command line.** The links join the list in the front window's panel, over a new D-Bus method,
+  `Download`. A Mac has no such call between instances: a second copy started from Terminal says the
+  list is in use.
 
 ## DL-05 — Benchmark against aria2
 

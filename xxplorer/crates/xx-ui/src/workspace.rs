@@ -44,6 +44,9 @@ actions!(
         TabLast,
         MoveTabLeft,
         MoveTabRight,
+        DuplicateTab,
+        MoveTabToNewWindow,
+        MergeAllWindows,
         OpenSettings,
         OpenPalette,
         ShowAbout,
@@ -51,6 +54,8 @@ actions!(
         CloseWindow,
     ]
 );
+
+mod windows;
 
 const CONTEXT: &str = "Workspace";
 const WORKSPACE_CONTEXT: &str = "Workspace Shell";
@@ -133,7 +138,8 @@ struct Tab {
     /// A disk usage tab (plan-ncdu.md §9.1) shows this view in place of its panes. The panes
     /// stay, at the scanned folder, so the toolbar, sidebar and shortcuts keep working; going
     /// somewhere else in them turns the tab back into a file view.
-    disk_usage: Option<(Entity<crate::diskusage::DiskUsageView>, Subscription)>,
+    /// A Flash tab (plan-imager.md §8) is built the same way.
+    page: Option<Page>,
     /// Pinned (UI-13): narrow, before the other tabs, and kept by Close other tabs.
     pinned: bool,
     /// UI-16: the panes move in step. The last (left, right) folders that matched: going
@@ -141,14 +147,53 @@ struct Tab {
     in_step: Option<(PathBuf, PathBuf)>,
 }
 
-impl Tab {
-    fn disk_usage(&self) -> Option<&Entity<crate::diskusage::DiskUsageView>> {
-        self.disk_usage.as_ref().map(|(v, _)| v)
+/// What a tab shows in place of its panes, tied to its window.
+struct Page {
+    view: PageView,
+    _events: Subscription,
+}
+
+/// A [`Page`]'s view, which goes along when the tab moves to another window (V5).
+#[derive(Clone)]
+enum PageView {
+    DiskUsage(Entity<crate::diskusage::DiskUsageView>),
+    Flash(Entity<crate::imager::FlashView>),
+}
+
+impl PageView {
+    fn id(&self) -> EntityId {
+        match self {
+            PageView::DiskUsage(view) => view.entity_id(),
+            PageView::Flash(view) => view.entity_id(),
+        }
     }
 
     fn title(&self, cx: &App) -> String {
-        match self.disk_usage() {
-            Some(du) => du.read(cx).title(),
+        match self {
+            PageView::DiskUsage(view) => view.read(cx).title(),
+            PageView::Flash(view) => view.read(cx).title(),
+        }
+    }
+
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self {
+            PageView::DiskUsage(view) => gpui::Focusable::focus_handle(view.read(cx), cx),
+            PageView::Flash(view) => gpui::Focusable::focus_handle(view.read(cx), cx),
+        }
+    }
+
+    fn element(&self) -> AnyElement {
+        match self {
+            PageView::DiskUsage(view) => view.clone().into_any_element(),
+            PageView::Flash(view) => view.clone().into_any_element(),
+        }
+    }
+}
+
+impl Tab {
+    fn title(&self, cx: &App) -> String {
+        match &self.page {
+            Some(page) => page.view.title(cx),
             None => self.active().browser.read(cx).tab_title().to_string(),
         }
     }
@@ -167,8 +212,16 @@ impl Tab {
     }
 
     fn save(&self, cx: &App) -> TabState {
+        let disk_usage = match &self.page {
+            Some(Page {
+                view: PageView::DiskUsage(view),
+                ..
+            }) => Some(view.read(cx).root().to_path_buf()),
+            _ => None,
+        };
         TabState {
-            left: self.left.path(cx),
+            disk_usage: disk_usage.is_some(),
+            left: disk_usage.unwrap_or_else(|| self.left.path(cx)),
             right: self.split.as_ref().map(|split| split.right.path(cx)),
             right_active: self.right_active,
             split_ratio: self
@@ -233,6 +286,8 @@ pub struct Workspace {
     tab_origin: Option<EntityId>,
     /// Tabs closed in this window, the last one last, with where each was (UI-10).
     closed_tabs: Vec<(usize, TabState)>,
+    /// The tab being dragged, for a drop outside the window (V5).
+    tab_dragged: std::rc::Rc<std::cell::Cell<Option<EntityId>>>,
     /// A tab's menu while open (UI-14): the menu, the tab it is for, and its subscriptions.
     tab_menu: Option<(Entity<ContextMenu>, EntityId, [Subscription; 2])>,
     /// The Downloads panel while open (DL-03.2).
@@ -443,6 +498,7 @@ impl Workspace {
         &mut self,
         title: &str,
         content: fn(&App) -> gpui::AnyElement,
+        extra: Option<(&'static str, InfoButton)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -453,22 +509,27 @@ impl Workspace {
         let body = cx.new(|_| InfoBody(content));
         let dialog = cx.new(move |cx| {
             let mut dialog = mkit::dialog::Dialog::with_content(title.to_owned(), move || {
-                let close = close.clone();
+                let button = |id: usize, label: &'static str, run: InfoButton| {
+                    let workspace = close.clone();
+                    mkit::button::Button::new(label)
+                        .id(id)
+                        .variant(mkit::button::Variant::Outline)
+                        .on_activate(move |window, cx| {
+                            let _ = workspace.update(cx, |this, cx| run(this, window, cx));
+                        })
+                };
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(16.))
                     .child(body.clone())
                     .child(
-                        div().flex().justify_end().child(
-                            mkit::button::Button::new("Close")
-                                .id(0)
-                                .variant(mkit::button::Variant::Outline)
-                                .on_activate(move |window, cx| {
-                                    let _ =
-                                        close.update(cx, |this, cx| this.close_info(window, cx));
-                                }),
-                        ),
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .children(extra.map(|(label, run)| button(1, label, run)))
+                            .child(button(0, "Close", Self::close_info)),
                     )
             });
             dialog.set_open(true, cx);
@@ -581,6 +642,17 @@ impl Workspace {
         false
     }
 
+    /// The log file and crash reports, in a tab.
+    fn open_logs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_info(window, cx);
+        let folder = xx_core::logs::folder();
+        // Nothing may have been logged yet.
+        if let Err(error) = xx_core::logs::make_folder(&folder) {
+            tracing::warn!("making the logs folder: {error}");
+        }
+        self.add_tab(folder, Vec::new(), true, window, cx);
+    }
+
     fn close_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.info.take().is_some() {
             self.focus_pane(window, cx);
@@ -626,10 +698,20 @@ impl Workspace {
                 Self::make_tab(tab, visible, selection, window, cx)
             })
             .collect();
+        Self::with_tabs(tabs, state.active_tab, state.sidebar_visible, window, cx)
+    }
+
+    fn with_tabs(
+        tabs: Vec<Tab>,
+        selected: usize,
+        sidebar_visible: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut workspace = Self {
             tabs,
-            selected: state.active_tab,
-            sidebar_visible: state.sidebar_visible,
+            selected,
+            sidebar_visible,
             sidebar_slide: None,
             slides: 0,
             tabs_scroll: ScrollHandle::new(),
@@ -638,6 +720,7 @@ impl Workspace {
             tab_spring: Default::default(),
             tab_origin: None,
             closed_tabs: Vec::new(),
+            tab_dragged: Default::default(),
             tab_menu: None,
             downloads: None,
             welcome: None,
@@ -730,6 +813,11 @@ impl Workspace {
                 scroll: 0.,
             };
         }
+        let page = state.disk_usage.then(|| {
+            let root = state.left.clone();
+            let view = cx.new(|cx| crate::diskusage::DiskUsageView::restored(root, cx));
+            Self::watch_page(PageView::DiskUsage(view), window, cx)
+        });
         let left = Self::make_pane(state.left, visible, left_view, window, cx);
         let split = state.right.map(|path| {
             let right = Self::make_pane(path, visible, right_view, window, cx);
@@ -740,7 +828,7 @@ impl Workspace {
             left,
             split,
             right_active,
-            disk_usage: None,
+            page,
             pinned: state.pinned,
             in_step: None,
         }
@@ -754,6 +842,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Pane {
         let browser = cx.new(|cx| Shell::new_pane(path, visible, view, cx));
+        Self::adopt_pane(browser, window, cx)
+    }
+
+    /// Tie a pane to this window: a new one, or one from another window (V5).
+    fn adopt_pane(browser: Entity<Shell>, window: &mut Window, cx: &mut Context<Self>) -> Pane {
         let id = browser.entity_id();
         let handle = browser.read(cx).pane_focus();
         let focused = cx.on_focus_in(&handle, window, move |this, window, cx| {
@@ -785,11 +878,15 @@ impl Workspace {
                 PaneEvent::AnalyzeDiskUsage(path) => {
                     this.add_disk_usage_tab(path.clone(), window, cx)
                 }
+                PaneEvent::Flash(start) => this.add_flash_tab(start.clone(), window, cx),
                 PaneEvent::OpenSftpRight(path) => {
                     this.replace_right_pane(id, path.clone(), window, cx)
                 }
+                PaneEvent::DownloadLinks(links, folder) => {
+                    this.download_links(links.clone(), folder.clone(), window, cx)
+                }
                 PaneEvent::LocationChanged => {
-                    this.left_disk_usage(id, cx);
+                    this.left_page(id, cx);
                     this.follow_in_step(id, window, cx);
                     this.publish(window, cx)
                 }
@@ -940,7 +1037,74 @@ impl Workspace {
     fn add_disk_usage_tab(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let mut tab = Self::make_tab(TabState::single(root.clone()), true, Vec::new(), window, cx);
         let view = cx.new(|cx| crate::diskusage::DiskUsageView::new(root, cx));
-        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+        tab.page = Some(Self::watch_page(PageView::DiskUsage(view), window, cx));
+        self.tabs.push(tab);
+        self.activate(self.tabs.len() - 1, true, window, cx);
+    }
+
+    /// A Flash tab (IMG-I3), in front.
+    fn add_flash_tab(
+        &mut self,
+        start: crate::imager::Start,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| crate::imager::FlashView::new(start, cx));
+        self.show_flash(view, window, cx);
+    }
+
+    /// The tab that shows `view`, else a new one: a write's card outlives its tab.
+    pub(crate) fn show_flash(
+        &mut self,
+        view: Entity<crate::imager::FlashView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = view.entity_id();
+        if let Some(ix) = (self.tabs.iter())
+            .position(|tab| tab.page.as_ref().is_some_and(|page| page.view.id() == id))
+        {
+            self.activate(ix, true, window, cx);
+            return;
+        }
+        let home = xx_desktop::xdg::home();
+        let mut tab = Self::make_tab(TabState::single(home), true, Vec::new(), window, cx);
+        tab.left
+            .browser
+            .update(cx, |pane, _| pane.set_page_name(Some("Flash")));
+        tab.page = Some(Self::watch_page(PageView::Flash(view), window, cx));
+        self.tabs.push(tab);
+        self.activate(self.tabs.len() - 1, true, window, cx);
+    }
+
+    fn watch_page(view: PageView, window: &mut Window, cx: &mut Context<Self>) -> Page {
+        let events = match &view {
+            PageView::DiskUsage(view) => Self::watch_disk_usage(view, window, cx),
+            PageView::Flash(view) => {
+                use crate::imager::FlashEvent;
+                cx.subscribe_in(view, window, |this, _, event, window, cx| match event {
+                    FlashEvent::Changed => cx.notify(),
+                    FlashEvent::ShowInFolder(path) => {
+                        let folder = path
+                            .parent()
+                            .map_or(path.clone(), std::path::Path::to_path_buf);
+                        this.add_tab(folder, vec![path.clone()], true, window, cx);
+                    }
+                })
+            }
+        };
+        Page {
+            view,
+            _events: events,
+        }
+    }
+
+    fn watch_disk_usage(
+        view: &Entity<crate::diskusage::DiskUsageView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(view, window, |this, _, event, window, cx| match event {
             crate::diskusage::DiskUsageEvent::Changed => {
                 this.publish(window, cx);
                 cx.notify();
@@ -954,20 +1118,25 @@ impl Workspace {
             crate::diskusage::DiskUsageEvent::Properties(path) => {
                 this.show_properties(path.clone(), window, cx);
             }
-        });
-        tab.disk_usage = Some((view, events));
-        self.tabs.push(tab);
-        self.activate(self.tabs.len() - 1, true, window, cx);
+        })
     }
 
-    /// A pane of a disk usage tab went to another folder: the tab is a file view again.
-    fn left_disk_usage(&mut self, pane: EntityId, cx: &mut Context<Self>) {
+    /// A pane of a tab with a page went to another folder: the tab is a file view again.
+    fn left_page(&mut self, pane: EntityId, cx: &mut Context<Self>) {
         for tab in &mut self.tabs {
-            let Some(du) = tab.disk_usage() else {
-                continue;
+            let left = match &tab.page {
+                None => continue,
+                Some(page) => match &page.view {
+                    PageView::DiskUsage(du) => tab.active().path(cx) != du.read(cx).root(),
+                    // It is at no folder: going anywhere leaves it.
+                    PageView::Flash(_) => true,
+                },
             };
-            if tab.panes().any(|p| p.id() == pane) && tab.active().path(cx) != du.read(cx).root() {
-                tab.disk_usage = None;
+            if left && tab.panes().any(|p| p.id() == pane) {
+                tab.page = None;
+                tab.left
+                    .browser
+                    .update(cx, |pane, _| pane.set_page_name(None));
                 cx.notify();
             }
         }
@@ -1002,7 +1171,6 @@ impl Workspace {
         }
         let was_active = ix == self.selected;
         let closed = self.tabs.remove(ix);
-        // A disk usage tab comes back as its folder.
         self.closed_tabs.push((ix, closed.save(cx)));
         if self.closed_tabs.len() > CLOSED_TABS {
             self.closed_tabs.remove(0);
@@ -1125,6 +1293,23 @@ impl Workspace {
         (others, right)
     }
 
+    /// Links for `folder`, dropped or pasted there or from the command line: the panel opens and
+    /// takes them.
+    pub(crate) fn download_links(
+        &mut self,
+        links: Vec<String>,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.downloads.is_none() {
+            self.show_downloads(window, cx);
+        }
+        if let Some((panel, _)) = &self.downloads {
+            panel.update(cx, |panel, cx| panel.take(links, folder, cx));
+        }
+    }
+
     /// Opens the Downloads panel, or closes it.
     fn show_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_downloads(window, cx) {
@@ -1176,9 +1361,14 @@ impl Workspace {
         };
         let (others, right) = self.closable_besides(ix);
         let pinned = self.tabs[ix].pinned;
+        let several_windows = crate::workspace_windows(cx) > 1;
         let items = vec![
             MenuItem::new("tab:pin", if pinned { "Unpin tab" } else { "Pin tab" }),
+            MenuItem::new("tab:duplicate", "Duplicate tab"),
             MenuItem::new("tab:copy-path", "Copy path"),
+            MenuItem::separator(),
+            MenuItem::new("tab:new-window", "Move to new window").disabled(self.tabs.len() < 2),
+            MenuItem::new("tab:merge", "Merge all windows").disabled(!several_windows),
             MenuItem::separator(),
             MenuItem::new("tab:close", "Close tab").shortcut(crate::words::pick("Ctrl+W", "⌘W")),
             MenuItem::new("tab:close-others", "Close other tabs").disabled(others == 0),
@@ -1239,6 +1429,9 @@ impl Workspace {
                 let path = self.tabs[ix].active().path(cx);
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.display().to_string()));
             }
+            "tab:duplicate" => self.duplicate_tab(ix, window, cx),
+            "tab:new-window" => self.tab_to_new_window(ix, None, window, cx),
+            "tab:merge" => self.merge_windows(window, cx),
             "tab:close" => self.close_tab(ix, window, cx),
             "tab:close-others" => self.close_tabs_but(ix, false, window, cx),
             "tab:close-right" => self.close_tabs_but(ix, true, window, cx),
@@ -1261,8 +1454,11 @@ impl Workspace {
         let Some(generation) = self.tab_spring.moved(id, bounds, pointer) else {
             return;
         };
+        let Some(delay) = crate::spring::delay(cx) else {
+            return;
+        };
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(crate::spring::DELAY).await;
+            cx.background_executor().timer(delay).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let pointer = window.mouse_position();
                 if let Some(id) = this.tab_spring.fire(generation, pointer)
@@ -1338,7 +1534,7 @@ impl Workspace {
         };
         let path = self.tabs[source].active().path(cx);
         let tab = &mut self.tabs[self.selected];
-        if tab.disk_usage.is_some() {
+        if tab.page.is_some() {
             return;
         }
         match &tab.split {
@@ -1388,7 +1584,7 @@ impl Workspace {
         let right = Self::make_pane(path, visible, PaneView::default(), window, cx);
         tab.split = Some(Self::make_split(&tab.left, right, ratio, window, cx));
         tab.in_step = None;
-        tab.disk_usage = None;
+        tab.page = None;
         tab.right_active = true;
         self.sync(window, cx);
         if visible {
@@ -1560,8 +1756,8 @@ impl Workspace {
     }
 
     fn focus_pane(&self, window: &mut Window, cx: &mut App) {
-        if let Some(du) = self.tabs[self.selected].disk_usage() {
-            gpui::Focusable::focus_handle(du.read(cx), cx).focus(window, cx);
+        if let Some(page) = &self.tabs[self.selected].page {
+            page.view.focus_handle(cx).focus(window, cx);
             return;
         }
         self.active()
@@ -1603,8 +1799,10 @@ impl Workspace {
             window.set_traffic_light_position(lights);
             self.mac_lights = Some(lights);
         }
-        let folder =
-            (self.tabs[self.selected].disk_usage.is_none()).then(|| self.active().path(cx));
+        let folder = self.tabs[self.selected]
+            .page
+            .is_none()
+            .then(|| self.active().path(cx));
         if self.mac_folder != folder {
             window.set_document_path(folder.as_deref());
             self.mac_folder = folder;
@@ -1638,7 +1836,10 @@ impl Workspace {
     pub(crate) fn menu_state(&self, window: &Window, cx: &App) -> crate::menubar::Front {
         let tab = &self.tabs[self.selected];
         crate::menubar::Front {
-            files: (tab.disk_usage.is_none()).then(|| self.active().browser.read(cx).menu_state()),
+            files: tab
+                .page
+                .is_none()
+                .then(|| self.active().browser.read(cx).menu_state()),
             typing: window.is_action_available(&mkit::text_field::Paste, cx),
             sidebar: self.sidebar_visible,
             folders: self.sidebar_visible
@@ -1652,38 +1853,45 @@ impl Workspace {
     fn publish(&self, window: &Window, cx: &mut Context<Self>) {
         let tab = &self.tabs[self.selected];
         let active = self.active().id();
-        // A disk usage tab publishes its own `du` line (plan-ncdu.md §9.1).
-        let panes = match tab.disk_usage() {
-            Some(du) => vec![du.entity_id()],
+        // A page publishes its own line: `du` (plan-ncdu.md §9.1), `flash`.
+        let panes = match &tab.page {
+            Some(page) => vec![page.view.id()],
             None => std::iter::once(active)
                 .chain(tab.panes().map(Pane::id).filter(|id| *id != active))
                 .collect(),
         };
         let id = window.window_handle().window_id();
         crate::visible_panes(id, panes, cx);
-        let bounds = window.window_bounds();
-        let geometry = bounds.get_bounds();
+        cx.set_global(crate::LastWindowSize(
+            window.window_bounds().get_bounds().size,
+        ));
         let state = WindowState {
             tabs: self.tabs.iter().map(|tab| tab.save(cx)).collect(),
             active_tab: self.selected,
             sidebar_visible: self.sidebar_visible,
             native: None,
-            geometry: Some(Geometry {
-                x: f32::from(geometry.origin.x).round() as i32,
-                y: f32::from(geometry.origin.y).round() as i32,
-                width: f32::from(geometry.size.width).round() as u32,
-                height: f32::from(geometry.size.height).round() as u32,
-                mode: match bounds {
-                    WindowBounds::Windowed(_) => WindowMode::Normal,
-                    WindowBounds::Maximized(_) => WindowMode::Maximized,
-                    WindowBounds::Fullscreen(_) => WindowMode::Fullscreen,
-                },
-                display: (window.display(cx))
-                    .filter(|_| cfg!(target_os = "macos"))
-                    .and_then(|display| Some(display.uuid().ok()?.as_u128())),
-            }),
+            geometry: Some(Self::geometry(window, cx)),
         };
         crate::session::update(id, state, cx);
+    }
+
+    fn geometry(window: &Window, cx: &App) -> Geometry {
+        let bounds = window.window_bounds();
+        let geometry = bounds.get_bounds();
+        Geometry {
+            x: f32::from(geometry.origin.x).round() as i32,
+            y: f32::from(geometry.origin.y).round() as i32,
+            width: f32::from(geometry.size.width).round() as u32,
+            height: f32::from(geometry.size.height).round() as u32,
+            mode: match bounds {
+                WindowBounds::Windowed(_) => WindowMode::Normal,
+                WindowBounds::Maximized(_) => WindowMode::Maximized,
+                WindowBounds::Fullscreen(_) => WindowMode::Fullscreen,
+            },
+            display: (window.display(cx))
+                .filter(|_| cfg!(target_os = "macos"))
+                .and_then(|display| Some(display.uuid().ok()?.as_u128())),
+        }
     }
 
     /// Start the sidebar sliding in or out (B26), unless motion is off; when the slide ends, a
@@ -1871,7 +2079,13 @@ impl Workspace {
                     id,
                     title: title.clone(),
                 },
-                |drag, _, _, cx| cx.new(|_| drag.clone()),
+                {
+                    let dragged = self.tab_dragged.clone();
+                    move |drag, _, _, cx| {
+                        dragged.set(Some(drag.id));
+                        cx.new(|_| drag.clone())
+                    }
+                },
             )
             .on_drop(cx.listener(move |this, drop: &TabDrag, window, cx| {
                 this.drop_tab(drop, id, window, cx)
@@ -1970,8 +2184,14 @@ impl Render for Workspace {
         // The focused pane's folder, as Dolphin titles its windows; with the status bar hidden,
         // the selection too (S33).
         let tab = &self.tabs[self.selected];
-        let mut folder = tab.title(cx);
-        if tab.disk_usage().is_none()
+        let mut folder = match &tab.page {
+            // S11: the whole path, as Dolphin's "Show full path inside title bar".
+            None if crate::settings::general(cx).title_full_path => {
+                tab.active().browser.read(cx).title_path()
+            }
+            _ => tab.title(cx),
+        };
+        if tab.page.is_none()
             && let Some(selection) = tab.active().browser.read(cx).title_selection(cx)
         {
             folder = format!("{folder} — {selection}");
@@ -2018,12 +2238,19 @@ impl Render for Workspace {
                 cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ShowAbout, window, cx| {
-                this.open_info("About xxplorer", crate::about::about_content, window, cx)
+                this.open_info(
+                    "About xxplorer",
+                    crate::about::about_content,
+                    Some(("Open logs folder", Self::open_logs)),
+                    window,
+                    cx,
+                )
             }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
                 this.open_info(
                     "Keyboard shortcuts",
                     crate::about::shortcuts_content,
+                    None,
                     window,
                     cx,
                 )
@@ -2090,6 +2317,15 @@ impl Render for Workspace {
                     cx,
                 );
             }))
+            .on_action(cx.listener(|this, _: &DuplicateTab, window, cx| {
+                this.duplicate_tab(this.selected, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MoveTabToNewWindow, window, cx| {
+                this.tab_to_new_window(this.selected, None, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &MergeAllWindows, window, cx| this.merge_windows(window, cx)),
+            )
             .size_full()
             .flex()
             .bg(p.window)
@@ -2099,7 +2335,7 @@ impl Render for Workspace {
             .line_height(px(p.text_size.1));
 
         let tab = &self.tabs[self.selected];
-        let split_open = tab.disk_usage.is_none().then_some(tab.split.is_some());
+        let split_open = tab.page.is_none().then_some(tab.split.is_some());
         let active = tab.active().browser.clone();
         // B26: a sidebar sliding out is still drawn until it is gone.
         let slide = self
@@ -2118,8 +2354,8 @@ impl Render for Workspace {
             Some(slide) => sidebar.map(|sidebar| sliding(sidebar, slide, room)),
             None => sidebar,
         };
-        let browser = match (&tab.disk_usage, &tab.split) {
-            (Some((du, _)), _) => du.clone().into_any_element(),
+        let browser = match (&tab.page, &tab.split) {
+            (Some(page), _) => page.view.element(),
             (None, Some(split)) => split.divider.clone().into_any_element(),
             (None, None) => tab.left.browser.clone().into_any_element(),
         };
@@ -2163,6 +2399,7 @@ impl Render for Workspace {
         crate::csd::decorate(
             root.children(sidebar)
                 .child(main)
+                .child(self.watch_tab_drag(cx))
                 .when(crate::mac_frame::pretending(), |root| {
                     root.relative().child(crate::mac_frame::stand_ins(p.panels))
                 })
@@ -2276,6 +2513,9 @@ impl Render for Workspace {
         )
     }
 }
+
+/// What a button of such a dialog does.
+type InfoButton = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 
 /// The body of an About or Keyboard shortcuts dialog, rebuilt each frame so it follows the
 /// theme.

@@ -66,6 +66,9 @@ rar\:""))' \
 '--sign-also=[Also sign with the selected algorithm]:ALGORITHM:(slh-dsa)' \
 '*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \
 '--for=[Use desktop-compatible ZIP names and metadata]:PLATFORM:(windows mac portable)' \
+'-C+[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
+'--directory=[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
+'(--git)*--as=[Add SRC under the name DST. Repeat for more inputs. The last = separates the two]:SRC=DST:_default' \
 '--prefix=[Prepend this relative path to member names]:PATH:_files' \
 '--split-size=[Write independent tar shards of at most this size (for example 1G)]:SIZE:_default' \
 '--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does]:ENCRYPT:((aes\:""
@@ -73,11 +76,11 @@ zipcrypto\:""
 age\:"The whole archive inside an age file, as a name ending in .age chooses"))' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*-r+[Encrypt to RECIPIENT\: age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age]:RECIPIENT:_default' \
-'*--recipient=[Encrypt to RECIPIENT\: age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age]:RECIPIENT:_default' \
+'*-r+[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*--recipient=[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
 '*-R+[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
 '*--recipients-file=[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
-'--work-factor=[For a passphrase, scrypt'\''s work factor\: log2 of N, 10 to 30. By default age picks one that takes about a second on this machine]:N:_default' \
+'--work-factor=[For a passphrase, scrypt'\''s work factor\: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine]:N:_default' \
 '-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
@@ -98,7 +101,11 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--keep-mac-metadata[Include .DS_Store when creating a ZIP]' \
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
 '--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
+'--absolute-names[Store absolute inputs under their whole path, without the leading /]' \
 '--git[Archive tracked working-tree files, ignoring untracked files]' \
+'--weak-ok[Accept a new passphrase or password that is easy to guess]' \
+'--armor[Write the age file as text, for mail and paste. For archives up to 16 MiB]' \
+'--classic-ok[Do not warn that X25519 recipients are open to a future quantum computer]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -136,6 +143,9 @@ rar\:""))' \
 '--sign-also=[Also sign with the selected algorithm]:ALGORITHM:(slh-dsa)' \
 '*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \
 '--for=[Use desktop-compatible ZIP names and metadata]:PLATFORM:(windows mac portable)' \
+'-C+[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
+'--directory=[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
+'(--git)*--as=[Add SRC under the name DST. Repeat for more inputs. The last = separates the two]:SRC=DST:_default' \
 '--prefix=[Prepend this relative path to member names]:PATH:_files' \
 '--split-size=[Write independent tar shards of at most this size (for example 1G)]:SIZE:_default' \
 '--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does]:ENCRYPT:((aes\:""
@@ -143,11 +153,11 @@ zipcrypto\:""
 age\:"The whole archive inside an age file, as a name ending in .age chooses"))' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*-r+[Encrypt to RECIPIENT\: age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age]:RECIPIENT:_default' \
-'*--recipient=[Encrypt to RECIPIENT\: age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age]:RECIPIENT:_default' \
+'*-r+[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
+'*--recipient=[Encrypt to RECIPIENT\: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase]:RECIPIENT:_default' \
 '*-R+[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
 '*--recipients-file=[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
-'--work-factor=[For a passphrase, scrypt'\''s work factor\: log2 of N, 10 to 30. By default age picks one that takes about a second on this machine]:N:_default' \
+'--work-factor=[For a passphrase, scrypt'\''s work factor\: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine]:N:_default' \
 '-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
@@ -168,7 +178,11 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--keep-mac-metadata[Include .DS_Store when creating a ZIP]' \
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
 '--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
+'--absolute-names[Store absolute inputs under their whole path, without the leading /]' \
 '--git[Archive tracked working-tree files, ignoring untracked files]' \
+'--weak-ok[Accept a new passphrase or password that is easy to guess]' \
+'--armor[Write the age file as text, for mail and paste. For archives up to 16 MiB]' \
+'--classic-ok[Do not warn that X25519 recipients are open to a future quantum computer]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -259,25 +273,27 @@ _arguments "${_arguments_options[@]}" : \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
-'--sign[Generate independent Ed25519 and ML-DSA-65 signing keys]' \
+'--sign[Generate independent Ed25519 and ML-DSA-65 signing keys instead of an encryption key]' \
+'(--sign)--classic[Make an X25519 encryption key, for people whose age is older than 1.3. A future quantum computer could open what is encrypted to it]' \
 '--protect[Encrypt the private key with an age passphrase]' \
 '--json[Print the key'\''s public information as JSON]' \
+'--weak-ok[Accept a new passphrase or password that is easy to guess]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
 '*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
 '--strict[Fail if the operation encounters any warnings]' \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
-'-h[Print help]' \
-'--help[Print help]' \
-':name -- Name to use when signing or showing the public key:_default' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':name -- Name to use when encrypting, signing or showing the public key:_default' \
 && ret=0
 ;;
 (list)
 _arguments "${_arguments_options[@]}" : \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
-'--sign[List managed signing keys]' \
+'--sign[List signing keys only]' \
 '--json[Print public key information as JSON]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -303,7 +319,41 @@ _arguments "${_arguments_options[@]}" : \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':name -- Name of the key to show:_default' \
+':name -- Name of the key, or of saved recipients:_default' \
+&& ret=0
+;;
+(add-recipient)
+_arguments "${_arguments_options[@]}" : \
+'--file=[Read public keys from a file, one a line, or - for stdin]:FILE:_files' \
+'--fingerprint=[Save only if this is the fingerprint, as the keys'\'' owner reads it out]:FINGERPRINT:_default' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--replace[Overwrite the recipients saved under this name]' \
+'--json[Print the saved recipients as JSON]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name -- Local name. Several keys under one name make a group:_default' \
+'*::recipients -- Public keys (age1pq1… or age1…), or names of saved ones:_default' \
+&& ret=0
+;;
+(passphrase)
+_arguments "${_arguments_options[@]}" : \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help]' \
+'--help[Print help]' \
 && ret=0
 ;;
 (trust)
@@ -329,8 +379,9 @@ _arguments "${_arguments_options[@]}" : \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
-'--sign[Protect a signing key]' \
+'--sign[Protect a signing key instead of an encryption key]' \
 '--keyring[Remember the passphrase in the system keyring]' \
+'--weak-ok[Accept a new passphrase or password that is easy to guess]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -348,7 +399,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
-'--sign[Export a signing key]' \
+'--sign[Export a signing key instead of an encryption key]' \
 '--paper[Write a printable backup with checksums and a QR code]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -368,10 +419,11 @@ _arguments "${_arguments_options[@]}" : \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
-'--sign[Import a signing key]' \
+'--sign[Import only a signing key. Without it, the backup says which kind it holds]' \
 '--paper[Parse a printable backup and verify its line checksums]' \
 '--protect[Encrypt the recovered private key with an age passphrase]' \
 '--json[Print the recovered key'\''s public information as JSON]' \
+'--weak-ok[Accept a new passphrase or password that is easy to guess]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -654,7 +706,8 @@ _arguments "${_arguments_options[@]}" : \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -687,7 +740,8 @@ _arguments "${_arguments_options[@]}" : \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -720,7 +774,8 @@ _arguments "${_arguments_options[@]}" : \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -752,7 +807,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -777,7 +833,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -804,7 +861,8 @@ _arguments "${_arguments_options[@]}" : \
 '(--pager)--range=[Write an inclusive zero-based byte range A-B for each member]:A-B:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -831,7 +889,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -893,7 +952,8 @@ backup\:""))' \
 '--max-depth=[Stop at a member more than N levels deep (default 256; 0 turns it off)]:N:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -944,7 +1004,8 @@ backup\:""))' \
 '--max-depth=[Stop at a member more than N levels deep (default 256; 0 turns it off)]:N:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -1048,9 +1109,11 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 ;;
 (test)
 _arguments "${_arguments_options[@]}" : \
+'*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -1067,13 +1130,16 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':archive -- Archive to test. Use - to read a tar stream from stdin:_files' \
+'*::members -- Verify only these archive members or directory subtrees:_files' \
 && ret=0
 ;;
 (t)
 _arguments "${_arguments_options[@]}" : \
+'*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -1090,6 +1156,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':archive -- Archive to test. Use - to read a tar stream from stdin:_files' \
+'*::members -- Verify only these archive members or directory subtrees:_files' \
 && ret=0
 ;;
 (worker)
@@ -1150,7 +1217,7 @@ _xc_commands() {
 'c:Create an archive from one or more files or directories' \
 'verify:Check an archive or restored directory against a manifest' \
 'sign:Sign an archive manifest with Ed25519 and ML-DSA-65' \
-'key:Manage named signing keys' \
+'key:Manage named keys for encryption and signing, and other people'\''s public keys' \
 'manifest:Generate an archive and member manifest on stdout' \
 'convert:Convert an archive to another writable format' \
 'recompress:Compress an archive again, keeping the original' \
@@ -1247,15 +1314,22 @@ _xc__subcmd__info_commands() {
 (( $+functions[_xc__subcmd__key_commands] )) ||
 _xc__subcmd__key_commands() {
     local commands; commands=(
-'new:Generate a named key pair' \
-'list:List named keys and fingerprints' \
-'show:Print a named key'\''s public half' \
+'new:Generate a named key pair\: a post-quantum encryption key, or a signing key' \
+'list:List named keys, saved recipients and their fingerprints' \
+'show:Print a named key'\''s public half, for others to encrypt to or to check signatures with' \
+'add-recipient:Save other people'\''s public keys under a name, for -r NAME' \
+'passphrase:Print a new passphrase of eight random words' \
 'trust:Trust a published signing key under a local name' \
 'protect:Encrypt a private key or save its passphrase in the system wallet' \
 'export:Print a private key for offline recovery' \
 'import:Recover a private key from a printable backup' \
     )
     _describe -t commands 'xc key commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__key__subcmd__add-recipient_commands] )) ||
+_xc__subcmd__key__subcmd__add-recipient_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc key add-recipient commands' commands "$@"
 }
 (( $+functions[_xc__subcmd__key__subcmd__export_commands] )) ||
 _xc__subcmd__key__subcmd__export_commands() {
@@ -1276,6 +1350,11 @@ _xc__subcmd__key__subcmd__list_commands() {
 _xc__subcmd__key__subcmd__new_commands() {
     local commands; commands=()
     _describe -t commands 'xc key new commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__key__subcmd__passphrase_commands] )) ||
+_xc__subcmd__key__subcmd__passphrase_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc key passphrase commands' commands "$@"
 }
 (( $+functions[_xc__subcmd__key__subcmd__protect_commands] )) ||
 _xc__subcmd__key__subcmd__protect_commands() {

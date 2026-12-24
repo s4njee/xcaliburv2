@@ -33,6 +33,49 @@ use crate::widgets::{icon, stop};
 pub(super) struct SftpMounts(pub(super) HashMap<String, sftp::Mount>);
 impl Global for SftpMounts {}
 
+/// How long quitting waits for the SFTP folders to be unmounted.
+#[cfg(target_os = "macos")]
+const LEAVE: Duration = Duration::from_secs(5);
+
+/// The folder SFTP folders are mounted in.
+#[cfg(target_os = "macos")]
+fn sftp_folder() -> PathBuf {
+    std::env::temp_dir().join("xxplorer/sftp")
+}
+
+/// Unmount the SFTP folders when xxplorer quits, and at launch those a crash left behind.
+/// xxplorer serves them itself (MAC-N5), so without it every program that looks at one hangs
+/// until a timeout.
+#[cfg(target_os = "macos")]
+pub(crate) fn init(cx: &mut App) {
+    cx.background_executor()
+        .spawn(async { sftp::sweep(&sftp_folder()) })
+        .detach();
+    cx.on_app_quit(|cx| {
+        let mounts = std::mem::take(&mut cx.default_global::<SftpMounts>().0);
+        // Here and not in the future below, for which GPUI waits only a fifth of a second.
+        leave(mounts.into_values().map(|mount| move || drop(mount)), LEAVE);
+        async {}
+    })
+    .detach();
+}
+
+/// Run every one of `work` at once, and wait for them, but no longer than `limit`.
+#[cfg(target_os = "macos")]
+fn leave<F: FnOnce() + Send + 'static>(work: impl Iterator<Item = F>, limit: Duration) {
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    for one in work {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            one();
+            drop(done);
+        });
+    }
+    drop(done);
+    // Nothing is ever sent: this ends when the last one is done.
+    let _ = wait.recv_timeout(limit);
+}
+
 /// Key context of the Connect to Server form: Up and Down walk the Favourites.
 const CONNECT_CONTEXT: &str = "ConnectServer";
 
@@ -49,7 +92,8 @@ enum Connection {
     #[cfg(target_os = "macos")]
     SystemPicker,
     Ready(PathBuf),
-    Sftp(sftp::Mount),
+    /// A folder xxplorer mounted, and for SFTP how to find out whether xs can copy there.
+    Sftp(sftp::Mount, Option<xx_sys::network::xs::Probe>),
     Authentication(Authentication),
     ReviewHost(sftp::HostKey),
     /// An SMB server without a share: what it offers, for the picker (share backlog N2).
@@ -84,10 +128,11 @@ impl ConnectDestination {
     }
 
     /// A host typed alone, as each address to try in order: xs (Linux), SFTP, and SMB for the
-    /// current pane, which takes any share. None for anything more than a host.
+    /// current pane, which takes any share. None for anything more than a host, and for Connect
+    /// via SFTP, whose folder can be changed: xs only copies there.
     fn host_choices(self, address: &str) -> Option<Vec<Server>> {
         let address = address.trim();
-        if !xx_sys::network::host_only(address) {
+        if self == Self::RightPane || !xx_sys::network::host_only(address) {
             return None;
         }
         let mut schemes = Vec::new();
@@ -225,6 +270,20 @@ fn pick_host(
     Ok((sftp, connection))
 }
 
+/// Copies onto and off an SFTP folder go through xs if the server turns out to have it; the
+/// server bar says which.
+fn copy_through_xs(probe: xx_sys::network::xs::Probe, cx: &mut App) {
+    // On a thread of its own: it waits on the server.
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || tx.send_blocking(probe.run()));
+    cx.spawn(async move |cx| {
+        if rx.recv().await == Ok(true) {
+            cx.update(|cx| cx.refresh_windows());
+        }
+    })
+    .detach();
+}
+
 /// Connect to `remote` by its own protocol, off the UI thread. `existing` is its mount, if
 /// xxplorer has one already.
 fn open(
@@ -257,11 +316,12 @@ fn open(
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
                 .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is required for xs mounts"))?;
-            Connection::Sftp(xx_sys::network::xs::connect(
+            let mount = xx_sys::network::xs::connect(
                 remote,
                 &runtime.join("xxplorer/ssh"),
                 &runtime.join("xxplorer/xs"),
-            )?)
+            )?;
+            Connection::Sftp(mount, None)
         }
         #[cfg(target_os = "macos")]
         (None, Protocol::Xs) => anyhow::bail!("xs browsing needs FUSE"),
@@ -279,19 +339,20 @@ fn open(
         }
         (None, Protocol::Sftp) => {
             #[cfg(target_os = "macos")]
-            let runtime = std::env::temp_dir();
+            let runtime = sftp_folder();
             #[cfg(target_os = "linux")]
             let runtime = std::env::var_os("XDG_RUNTIME_DIR")
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
-                .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is required for SFTP mounts"))?;
+                .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is required for SFTP mounts"))?
+                .join("xxplorer/sftp");
             let directories = sftp::Directories {
                 home: xx_desktop::xdg::home(),
                 data: xx_desktop::xdg::config_home().join("xxplorer/ssh"),
-                runtime: runtime.join("xxplorer/sftp"),
+                runtime,
             };
             match sftp::connect(remote, directories, credentials, accepted)? {
-                sftp::Outcome::Mounted(mount) => Connection::Sftp(mount),
+                sftp::Outcome::Mounted(mount, probe) => Connection::Sftp(mount, Some(probe)),
                 sftp::Outcome::Authentication(auth) => Connection::Authentication(auth),
                 sftp::Outcome::ReviewHost(key) => Connection::ReviewHost(key),
             }
@@ -371,7 +432,7 @@ struct Unresponsive(HashSet<String>);
 impl Global for Unresponsive {}
 
 /// Whether `path` is on a network volume in the mount table (fstab NFS or CIFS, GVfs).
-pub(super) fn on_network_volume(path: &Path, cx: &App) -> bool {
+pub(crate) fn on_network_volume(path: &Path, cx: &App) -> bool {
     crate::volumes::containing(&crate::volumes::list(cx), path)
         .is_some_and(|v| v.kind == xx_sys::mounts::VolumeKind::Network)
 }
@@ -418,14 +479,11 @@ const FORM_HINT: &str = "smb://server/share, nfs://server/export, sftp://server/
 
 /// The folder an xs copy last changed. The copy writes on the far side, not through the mount,
 /// so no watcher sees it: panes showing that folder list it again.
-#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct RemoteChanged(PathBuf);
-#[cfg(target_os = "linux")]
 impl Global for RemoteChanged {}
 
-/// An xs copy onto `folder` (a folder of an xs mount) ended: panes showing it list it again.
-#[cfg(target_os = "linux")]
+/// An xs copy onto `folder` (on an xs or SFTP mount) ended: panes showing it list it again.
 pub(crate) fn remote_folder_changed(folder: PathBuf, cx: &mut App) {
     cx.set_global(RemoteChanged(folder));
 }
@@ -1245,7 +1303,7 @@ impl Shell {
             };
             let _ = cx.update(|window, cx| {
                 let result = result.map(|connection| match connection {
-                    Connection::Sftp(mount) => {
+                    Connection::Sftp(mount, probe) => {
                         let path = mount.path().to_path_buf();
                         let mounts = &mut cx.default_global::<SftpMounts>().0;
                         let path = match mounts.entry(server.uri().to_owned()) {
@@ -1257,6 +1315,9 @@ impl Shell {
                             }
                             std::collections::hash_map::Entry::Vacant(slot) => {
                                 slot.insert(mount);
+                                if let Some(probe) = probe {
+                                    copy_through_xs(probe, cx);
+                                }
                                 path
                             }
                         };
@@ -1326,7 +1387,7 @@ impl Shell {
                         Ok(Connection::SystemPicker) => this.status_notice(
                             "Choose a share in the macOS connection dialog. Mounted shares appear in the sidebar.".into(), cx
                         ),
-                        Ok(Connection::Sftp(_)) => unreachable!(),
+                        Ok(Connection::Sftp(..)) => unreachable!(),
                         Err(error) => {
                             this.reconnect_to = None;
                             this.open_after_remount = false;
@@ -1349,7 +1410,6 @@ impl Shell {
     /// then reload the folder in place. A share that wants a sign-in gets the bar's
     /// Reconnect from the reload.
     /// Watch for xs copies onto the folder this pane shows ([`remote_folder_changed`]).
-    #[cfg(target_os = "linux")]
     pub(super) fn observe_remote_changes(cx: &mut Context<Self>) {
         cx.observe_global::<RemoteChanged>(|this, cx| {
             let ours = cx
@@ -1587,6 +1647,8 @@ pub(super) struct ConnectForm {
     shell: WeakEntity<Shell>,
     destination: ConnectDestination,
     address: Entity<TextField>,
+    /// Connect via SFTP asks for these apart from the server; see [`SshFields`].
+    ssh: Option<SshFields>,
     recent: RecentServers,
     recent_open: bool,
     highlight: Option<usize>,
@@ -1607,6 +1669,117 @@ pub(super) struct ConnectForm {
     _kernel: Subscription,
 }
 
+/// Connect via SFTP's Username and Password. Both may stay empty: the name then comes from the
+/// SSH settings or this account, and an SSH key signs in. The password signs in once and is
+/// kept nowhere.
+struct SshFields {
+    user: Entity<TextField>,
+    password: Entity<TextField>,
+}
+
+impl SshFields {
+    fn new(cx: &mut Context<ConnectForm>) -> Self {
+        let field = |label, placeholder: String, secure, cx: &mut Context<ConnectForm>| {
+            cx.new(|cx| {
+                TextField::new(cx)
+                    .with_label(label)
+                    .with_placeholder(placeholder)
+                    .secure(secure)
+            })
+        };
+        let account = std::env::var("USER").unwrap_or_default();
+        Self {
+            user: field("Username", account, false, cx),
+            password: field(
+                "Password",
+                "Leave empty to use your SSH key".to_owned(),
+                true,
+                cx,
+            ),
+        }
+    }
+
+    fn with_user(&self, typed: Typed, cx: &App) -> anyhow::Result<Typed> {
+        let user = self.user.read(cx).text().trim().to_owned();
+        if user.is_empty() {
+            return Ok(typed);
+        }
+        let mut url = typed.server.url().clone();
+        url.set_username(&user)
+            .map_err(|()| anyhow::anyhow!("This address can't take a username"))?;
+        Ok(Typed {
+            server: Server::parse(url.as_str())?,
+            password: typed.password,
+        })
+    }
+
+    fn password(&self, cx: &App) -> Option<String> {
+        let password = self.password.read(cx).text().to_owned();
+        (!password.is_empty()).then_some(password)
+    }
+
+    fn render(&self, p: crate::theme::Palette) -> impl IntoElement {
+        let row = |label: &'static str, field: &Entity<TextField>| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .w(px(88.))
+                        .flex_none()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(label),
+                )
+                .child(div().flex_1().min_w_0().child(field.clone()))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(row("Username", &self.user))
+            .child(row("Password", &self.password))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.text_muted)
+                    .whitespace_normal()
+                    .child(
+                        "The password isn't saved. With a key, copies use xs if the server has \
+                         it, else SFTP.",
+                    ),
+            )
+    }
+}
+
+/// `alice:secret@server/folder` as its name, password and `server/folder`; None without a name,
+/// or before anything follows the `@`. A name in an `sftp://` address is percent-encoded.
+fn split_user(address: &str) -> Option<(String, Option<String>, String)> {
+    let (scheme, rest) = match address.trim_start().split_once("://") {
+        Some((scheme, rest)) => (Some(scheme), rest),
+        None => (None, address.trim_start()),
+    };
+    let end = rest.find('/').unwrap_or(rest.len());
+    let (login, host) = rest[..end].rsplit_once('@')?;
+    if login.is_empty() || host.is_empty() {
+        return None;
+    }
+    let text = |raw: &str| match scheme {
+        Some(_) => (percent_encoding::percent_decode_str(raw).decode_utf8_lossy()).into_owned(),
+        None => raw.to_owned(),
+    };
+    let (user, password) = match login.split_once(':') {
+        Some((user, password)) => (user, Some(text(password))),
+        None => (login, None),
+    };
+    let scheme = scheme.map(|s| format!("{s}://")).unwrap_or_default();
+    Some((
+        text(user),
+        password,
+        format!("{scheme}{host}{}", &rest[end..]),
+    ))
+}
+
 impl ConnectForm {
     fn new(
         shell: WeakEntity<Shell>,
@@ -1619,11 +1792,12 @@ impl ConnectForm {
                 .with_label("Server address")
                 .with_trailing_inset(32.);
             if destination == ConnectDestination::RightPane {
-                field.with_placeholder("sftp://user@server/folder")
+                field.with_placeholder("server, server:port or server/folder")
             } else {
                 field
             }
         });
+        let ssh = (destination == ConnectDestination::RightPane).then(|| SshFields::new(cx));
         address.update(cx, |field, cx| {
             field.set_value(initial, cx);
             field.select_all();
@@ -1631,6 +1805,7 @@ impl ConnectForm {
         let typing = cx.subscribe(&address, |form, _, _: &InputChanged, cx| {
             form.highlight = None;
             form.message = None;
+            form.split_user(cx);
             cx.notify();
         });
         let kernel =
@@ -1648,6 +1823,7 @@ impl ConnectForm {
             shell,
             destination,
             address,
+            ssh,
             recent: RecentServers::load(recent_file()),
             recent_open: false,
             highlight: None,
@@ -1780,6 +1956,31 @@ impl ConnectForm {
         }
     }
 
+    /// The typed address, with the name from its own field.
+    fn typed(&self, cx: &App) -> anyhow::Result<Typed> {
+        let typed = self.destination.parse(&self.query(cx))?;
+        match &self.ssh {
+            Some(ssh) => ssh.with_user(typed, cx),
+            None => Ok(typed),
+        }
+    }
+
+    /// `alice@server` in Connect via SFTP's server field: the name goes to its own field, and a
+    /// password (`alice:secret@server`) to its own.
+    fn split_user(&mut self, cx: &mut Context<Self>) {
+        let Some(ssh) = &self.ssh else {
+            return;
+        };
+        let Some((user, password, rest)) = split_user(self.address.read(cx).text()) else {
+            return;
+        };
+        ssh.user.update(cx, |field, cx| field.set_value(user, cx));
+        if let Some(password) = password {
+            (ssh.password).update(cx, |field, cx| field.set_value(password, cx));
+        }
+        (self.address).update(cx, |field, cx| field.set_value(rest, cx));
+    }
+
     fn query(&self, cx: &App) -> String {
         self.address.read(cx).text().trim().to_owned()
     }
@@ -1832,7 +2033,12 @@ impl ConnectForm {
             });
             return;
         }
-        let typed = match destination.parse(&address) {
+        // A favourite has its own name.
+        let typed = match self.highlight {
+            Some(_) => destination.parse(&address),
+            None => self.typed(cx),
+        };
+        let mut typed = match typed {
             Ok(typed) => typed,
             Err(error) => {
                 self.message = Some(format!("{error:#}"));
@@ -1840,6 +2046,9 @@ impl ConnectForm {
                 return;
             }
         };
+        if let Some(password) = self.ssh.as_ref().and_then(|ssh| ssh.password(cx)) {
+            typed.password = Some(password);
+        }
         self.apply_options(&address, &typed.server, cx);
         let _ = self.shell.update(cx, |shell, cx| {
             shell.dismiss_network_dialog(window, cx);
@@ -1849,7 +2058,7 @@ impl ConnectForm {
 
     /// + : keep the typed address as a favourite (a network place Dolphin shows too).
     fn add_favourite(&mut self, cx: &mut Context<Self>) {
-        let server = match self.destination.parse(&self.query(cx)) {
+        let server = match self.typed(cx) {
             Ok(typed) => typed.server,
             Err(error) => {
                 self.message = Some(format!("{error:#}"));
@@ -2245,14 +2454,15 @@ impl Render for ConnectForm {
                             .child(message.clone()),
                         None => div().text_size(px(12.)).text_color(p.text_muted).child(
                             if self.destination == ConnectDestination::RightPane {
-                                "Enter an SFTP address or SSH host alias. Once connected, it \
-                                 replaces the right pane."
+                                "A server's name or address, or a host in your SSH settings. \
+                                 Once connected, it replaces the right pane."
                             } else {
                                 FORM_HINT
                             },
                         ),
                     }),
             )
+            .children(self.ssh.as_ref().map(|ssh| ssh.render(p)))
             .child(
                 div()
                     .flex()
@@ -2327,6 +2537,8 @@ pub(super) struct SignIn {
     password: Entity<TextField>,
     remember: Option<Entity<Checkbox>>,
     refused: bool,
+    /// SFTP tried the keys and none was taken (Connect As… hasn't tried yet, and has no name).
+    no_key: bool,
     _mode: Option<Subscription>,
 }
 
@@ -2376,6 +2588,9 @@ impl SignIn {
                 .saving_supported
                 .then(|| cx.new(|_| Checkbox::new("Remember this password", true))),
             refused: auth.failed,
+            no_key: server.protocol() == Protocol::Sftp
+                && !auth.failed
+                && !auth.username.is_empty(),
             server,
             _mode: watch,
         }
@@ -2447,6 +2662,22 @@ impl Render for SignIn {
                             .children(self.domain.clone().map(|domain| row("Domain", domain)))
                             .child(row("Password", self.password.clone())),
                     )
+                    .when(self.no_key, |sheet| {
+                        sheet.child(
+                            div()
+                                .id("sign-in-no-key")
+                                .role(Role::Alert)
+                                .mt(px(-8.))
+                                .pl(px(100.))
+                                .text_size(px(12.))
+                                .text_color(p.text_muted)
+                                .whitespace_normal()
+                                .child(
+                                    "The server didn't accept an SSH key for this name. Type \
+                                     its password.",
+                                ),
+                        )
+                    })
                     .when(self.refused, |sheet| {
                         sheet.child(
                             div()
@@ -2806,6 +3037,26 @@ mod tests {
     use super::*;
     use crate::volumes::Volumes;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quitting_waits_for_every_folder_but_not_forever() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Instant;
+        static LEFT: AtomicUsize = AtomicUsize::new(0);
+        let slow = |time: u64| {
+            move || {
+                std::thread::sleep(Duration::from_millis(time));
+                LEFT.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        leave([10, 200, 100].map(slow).into_iter(), LEAVE);
+        assert_eq!(LEFT.load(Ordering::SeqCst), 3);
+        let started = Instant::now();
+        leave([60_000].map(slow).into_iter(), Duration::from_millis(50));
+        leave([].map(slow).into_iter(), LEAVE);
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
     #[test]
     fn right_pane_addresses_default_to_sftp_and_refuse_other_protocols() {
         let right = ConnectDestination::RightPane;
@@ -2829,6 +3080,63 @@ mod tests {
     }
 
     #[test]
+    fn a_pasted_login_goes_to_its_own_fields() {
+        let split = |address| split_user(address);
+        let some = |user: &str, password: Option<&str>, rest: &str| {
+            Some((
+                user.to_owned(),
+                password.map(str::to_owned),
+                rest.to_owned(),
+            ))
+        };
+        assert_eq!(split("alice@nas"), some("alice", None, "nas"));
+        assert_eq!(
+            split("alice@nas:2222/a@b"),
+            some("alice", None, "nas:2222/a@b")
+        );
+        assert_eq!(
+            split("sftp://al%40home:s%3At@[::1]/x"),
+            some("al@home", Some("s:t"), "sftp://[::1]/x")
+        );
+        for address in ["nas", "nas/a@b", "alice@", "@nas", ""] {
+            assert_eq!(split(address), None, "{address}");
+        }
+    }
+
+    #[gpui::test]
+    fn sftp_takes_the_name_and_password_apart(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = shell_on(dir.path(), cx);
+        let form = shell.update(cx, |_, cx| {
+            let shell = cx.weak_entity();
+            cx.new(|cx| ConnectForm::new(shell, String::new(), ConnectDestination::RightPane, cx))
+        });
+        let set = |field: Entity<TextField>, text: &str, cx: &mut gpui::VisualTestContext| {
+            field.update(cx, |field, cx| field.set_value(text.to_owned(), cx));
+            cx.run_until_parked();
+        };
+        let (address, user, password) = form.read_with(cx, |form, _| {
+            let ssh = form.ssh.as_ref().unwrap();
+            (form.address.clone(), ssh.user.clone(), ssh.password.clone())
+        });
+        set(address.clone(), "nas/music", cx);
+        form.read_with(cx, |form, cx| {
+            assert_eq!(form.typed(cx).unwrap().server.uri(), "sftp://nas/music");
+            assert!(form.ssh.as_ref().unwrap().password(cx).is_none(), "a key");
+        });
+        set(user.clone(), "alice", cx);
+        set(password.clone(), "secret", cx);
+        form.read_with(cx, |form, cx| {
+            let typed = form.typed(cx).unwrap();
+            assert_eq!(typed.server.uri(), "sftp://alice@nas/music");
+            assert_eq!(
+                form.ssh.as_ref().unwrap().password(cx).as_deref(),
+                Some("secret")
+            );
+        });
+    }
+
+    #[test]
     fn a_host_alone_tries_xs_then_sftp_then_smb() {
         let uris = |destination: ConnectDestination, address| {
             (destination.host_choices(address).unwrap().iter())
@@ -2849,7 +3157,10 @@ mod tests {
             want
         );
         want.pop();
-        assert_eq!(uris(ConnectDestination::RightPane, "alice@mbp.local"), want);
+        assert!(
+            (ConnectDestination::RightPane.host_choices("alice@mbp.local")).is_none(),
+            "SFTP, which can change files, and xs for copies"
+        );
         assert_eq!(uris(ConnectDestination::PasteFrom, "alice@mbp.local"), want);
         for address in [
             "smb://nas",

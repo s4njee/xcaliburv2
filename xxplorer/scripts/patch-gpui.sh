@@ -5,6 +5,8 @@
 # xs-rs's vendored netwatch; xcalibur plan.md, MONO-2).
 #   ark-dnd: accept drags out of Ark (KDE's archiver), which offer a D-Bus extract service
 #            instead of a file list; xx_sys::ark_dnd and Shell::drop_files do the rest.
+#   link-drop: hand on links dragged from a browser; xx_sys::link_dnd reads them back. It is
+#            made on top of the other two, and its name keeps it last.
 #   file-drop-input: switch GPUI to pointer input for native drops after keyboard input.
 # Rerun after bumping the GPUI family (and update the [patch] path); a patch that no longer
 # applies stops the script.

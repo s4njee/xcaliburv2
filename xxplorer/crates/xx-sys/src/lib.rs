@@ -9,6 +9,17 @@ pub mod activation {
         None
     }
 
+    /// Forget the files this app put there, and no other app's (S36). Main thread.
+    pub fn forget_recent() {
+        use objc2_app_kit::NSDocumentController;
+        if let Some(main) = objc2::MainThreadMarker::new() {
+            // SAFETY: the sender of this action may be nil.
+            unsafe {
+                NSDocumentController::sharedDocumentController(main).clearRecentDocuments(None)
+            };
+        }
+    }
+
     /// Put an opened file among the system's recent ones (MAC-S9). Main thread.
     pub fn note_recent(file: &std::path::Path) {
         use objc2_app_kit::NSDocumentController;
@@ -48,12 +59,12 @@ pub mod git;
 pub mod icons;
 #[cfg(target_os = "macos")]
 pub mod image_text;
-#[cfg(target_os = "macos")]
 pub mod imager;
 pub mod images;
 pub mod inhibit;
 pub mod jobview;
 pub mod kernel_mount;
+pub mod link_dnd;
 pub mod login_servers;
 #[cfg(target_os = "macos")]
 pub mod media;
@@ -82,9 +93,12 @@ pub mod send_to;
 pub mod services;
 pub mod share_info;
 pub mod share_sheet;
+pub mod site_headers;
 #[cfg(target_os = "macos")]
 pub mod spotlight;
 pub mod tags;
+#[cfg(all(target_os = "macos", feature = "test-socket"))]
+pub mod test_input;
 pub mod timemachine;
 pub mod udisks;
 #[cfg(target_os = "macos")]

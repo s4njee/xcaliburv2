@@ -6,6 +6,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
+use xs_wire::consts::extended;
 use xs_wire::config::{decode_files_end, files_data, files_end, Config};
 use xs_wire::io_control::IoControl;
 use xs_wire::Frame;
@@ -105,10 +106,30 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
     }
     if features & feature::EXTENDED != 0 {
         let frame = config_frame(reader, false)?;
-        let Ok(Config::Extended(word)) = Config::decode(frame.kind, &frame.payload, features) else {
+        let Ok(Config::Extended { word, memory, age, block, maps, run }) = Config::decode(frame.kind, &frame.payload, features) else {
             return Err((2, "protocol error: expected extended features".into()));
         };
         options.extended = word & crate::EXTENDED_SUPPORTED;
+        options.memory = memory.unwrap_or(0);
+        options.age = age;
+        options.fuzzy = options.extended & extended::FUZZY != 0;
+        options.detect_renames = options.extended & extended::RENAMES != 0;
+        options.fake_super |= options.extended & extended::FAKE_SUPER != 0;
+        if options.extended & extended::SUPER != 0 {
+            options.super_user = Some(true);
+        } else if options.extended & extended::NO_SUPER != 0 {
+            options.super_user = Some(false);
+        }
+        if let Some((users, groups)) = maps {
+            (options.ownership.user_map, options.ownership.group_map) = (users, groups);
+        }
+        options.block_size = block.map_or(0, |block| u32::try_from(block).unwrap_or(u32::MAX));
+        if let Some(run) = run {
+            let run = std::str::from_utf8(&run).ok().and_then(crate::trash::run::Request::parse);
+            let run = run.ok_or((2, "protocol error: malformed run".to_string()))?;
+            options.verify = (options.extended & extended::VERIFY != 0).then(|| run.clone());
+            options.trash_request = (options.extended & extended::TRASH != 0).then_some(run);
+        }
     }
     if features & feature::IO_CONTROL != 0 {
         let frame = config_frame(reader, false)?;
@@ -366,7 +387,7 @@ fn feed_names(chunk: &[u8], from0: bool, names: &mut Vec<Vec<u8>>, record: &mut 
     }
 }
 
-fn receive_files<R: Read>(reader: &mut R, from0: bool, names: bool) -> ConfigResult<Vec<Vec<u8>>> {
+pub(crate) fn receive_files<R: Read>(reader: &mut R, from0: bool, names: bool) -> ConfigResult<Vec<Vec<u8>>> {
     let mut out = Vec::new();
     let mut record = Vec::new();
     let mut bytes = 0u64;

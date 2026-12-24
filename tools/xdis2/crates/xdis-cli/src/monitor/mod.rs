@@ -1,8 +1,11 @@
 //! The terminal is a client of the event stream. Controls invoke the normal CLI commands.
 
+mod hosts;
 mod link;
 mod local;
+mod machines;
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{self, BufReader, IsTerminal, Stdout};
 use std::path::PathBuf;
@@ -25,6 +28,7 @@ use x_term::{
     theme::{Role, Theme},
 };
 use xdis_monitor::{Model, Pane, Screen, Selection, jobs};
+use xdis_wire::HostView;
 
 use crate::cli::Env;
 use link::{Input, Link, Target, argv};
@@ -121,11 +125,19 @@ pub(crate) fn run(env: &Env, args: Args) -> Result<i32> {
             .map(|_| model.last_event.map(|last| last.elapsed().as_secs()));
         dirty |= new_age != age;
         age = new_age;
-        dirty |= controls.receive();
+        dirty |= controls.receive(target.as_ref());
+        if dirty {
+            controls.hosts.settle(&model);
+        }
         if dirty && rendered.elapsed() >= FRAME_INTERVAL {
+            let window = controls
+                .machines
+                .window(&model)
+                .or_else(|| controls.hosts.window(&model));
             let overlay = controls
                 .overlay
                 .as_ref()
+                .or(window.as_ref())
                 .map(|(title, lines)| (title.as_str(), lines.as_slice()));
             let screen = Screen {
                 model: &model,
@@ -151,7 +163,9 @@ pub(crate) fn run(env: &Env, args: Args) -> Result<i32> {
                     {
                         break;
                     }
-                    dirty |= controls.key(key, &model, &mut selection, target.as_ref());
+                    // A display on a wall changes nothing by accident.
+                    let target = target.as_ref().filter(|_| !args.kiosk);
+                    dirty |= controls.key(key, &model, &mut selection, target);
                 }
                 _ => {}
             }
@@ -200,12 +214,20 @@ struct Controls {
     message: String,
     overlay: Option<(String, Vec<String>)>,
     pending: Option<mpsc::Receiver<Result<(bool, String)>>>,
+    /// Commands that wait for the one before them.
+    queue: VecDeque<(bool, Vec<OsString>)>,
+    hosts: hosts::HostControls,
+    machines: machines::Machines,
 }
 
 impl Controls {
-    fn receive(&mut self) -> bool {
+    fn receive(&mut self, target: Option<&Target>) -> bool {
+        let (changed, message) = self.machines.receive();
+        if let Some(message) = message {
+            self.message = message;
+        }
         let Some(pending) = &self.pending else {
-            return false;
+            return changed;
         };
         match pending.try_recv() {
             Ok(Ok((log, output))) => {
@@ -217,14 +239,53 @@ impl Controls {
                 }
                 self.message.clear();
             }
-            Ok(Err(error)) => self.message = format!("{error:#}"),
+            Ok(Err(error)) => self.fail(format!("{error:#}")),
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.message = "Control command ended without a result".into()
+                self.fail("Control command ended without a result".into())
             }
-            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Empty) => return changed,
         }
         self.pending = None;
+        self.start(target);
         true
+    }
+
+    /// The commands after a failed one were meant to follow it.
+    fn fail(&mut self, message: String) {
+        self.message = message;
+        self.queue.clear();
+        self.hosts.failed();
+    }
+
+    fn send(&mut self, log: bool, command: Vec<OsString>, target: Option<&Target>) {
+        self.queue.push_back((log, command));
+        self.start(target);
+    }
+
+    fn start(&mut self, target: Option<&Target>) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(target) = target.cloned() else {
+            return;
+        };
+        let Some((log, command)) = self.queue.pop_front() else {
+            return;
+        };
+        let (send, receive) = mpsc::sync_channel(1);
+        self.pending = Some(receive);
+        self.message = "Sending command…".into();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<(bool, String)> {
+                let output = target.command(&command).output()?;
+                if !output.status.success() {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    anyhow::bail!("{}", stderr.trim());
+                }
+                Ok((log, String::from_utf8_lossy(&output.stdout).into_owned()))
+            })();
+            let _ = send.send(result);
+        });
     }
 
     fn key(
@@ -237,6 +298,41 @@ impl Controls {
         match key.code {
             KeyCode::Esc if self.overlay.take().is_some() => return true,
             _ if self.overlay.is_some() => return false,
+            KeyCode::Esc if self.machines.close() || self.hosts.close() => return true,
+            code if self.machines.is_open() => {
+                let Some(target) = target else {
+                    return false;
+                };
+                if let Some(command) = self.machines.key(code, target) {
+                    self.send(false, command, Some(target));
+                }
+            }
+            KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right | KeyCode::Enter
+                if self.hosts.is_open() =>
+            {
+                let (rows, step) = match key.code {
+                    KeyCode::Up => (-1, 0),
+                    KeyCode::Down => (1, 0),
+                    KeyCode::Left => (0, -1),
+                    KeyCode::Right => (0, 1),
+                    _ => (0, 0),
+                };
+                if model.disconnected.is_none()
+                    && let Some(command) = self.hosts.arrow(model, rows, step)
+                {
+                    self.send(false, command, target);
+                }
+            }
+            KeyCode::Enter if selected.pane == Pane::Fleet && target.is_some() => {
+                let Some(host) = selected_host(model, selected) else {
+                    return false;
+                };
+                if host.cores.is_empty() {
+                    self.message = "This needs a newer coordinator".into();
+                } else {
+                    self.hosts.open(host);
+                }
+            }
             KeyCode::Char('?') => {
                 self.overlay = Some((
                     " Monitor keys  ·  Esc closes ".into(),
@@ -245,7 +341,12 @@ impl Controls {
                         "↑ / ↓             Select queue, job or host",
                         "← / →             Select host",
                         "+ / −             Change host slots",
+                        "Enter             Edit the selected host: slots, cores, CPU share, yield, memory",
+                        "Space             Pause or resume selected host",
                         "d                 Drain or resume selected host",
+                        "a                 Add a machine of hosts.toml to the fleet",
+                        "x                 Remove the selected host, after a question",
+                        "z                 Take back the last change of a host",
                         "p                 Pause or resume selected queue or job",
                         "K                 Stop selected job",
                         "l                 Open selected job log",
@@ -263,28 +364,25 @@ impl Controls {
             KeyCode::Left => selected.host_by(-1, model),
             KeyCode::Right => selected.host_by(1, model),
             KeyCode::Char(key) if target.is_some() && model.disconnected.is_none() => {
-                let Some(command) = action(key, model, selected) else {
+                let host = selected_host(model, selected);
+                let command = match key {
+                    'a' => {
+                        self.message = target.map(|to| self.machines.add(to)).unwrap_or_default();
+                        return true;
+                    }
+                    'x' => {
+                        if let Some(host) = host {
+                            self.machines.ask_to_remove(&host.name);
+                        }
+                        return host.is_some();
+                    }
+                    '+' | '=' | '-' | 'd' | ' ' | 'z' => self.hosts.key(key, host),
+                    _ => action(key, model, selected),
+                };
+                let Some(command) = command else {
                     return false;
                 };
-                if self.pending.is_some() {
-                    return false;
-                }
-                let target = target.expect("known target").clone();
-                let (send, receive) = mpsc::sync_channel(1);
-                let log = key == 'l';
-                self.pending = Some(receive);
-                self.message = "Sending command…".into();
-                std::thread::spawn(move || {
-                    let result = (|| -> Result<(bool, String)> {
-                        let output = target.command(&command).output()?;
-                        if !output.status.success() {
-                            let stderr = String::from_utf8_lossy(&output.stderr);
-                            anyhow::bail!("{}", stderr.trim());
-                        }
-                        Ok((log, String::from_utf8_lossy(&output.stdout).into_owned()))
-                    })();
-                    let _ = send.send(result);
-                });
+                self.send(key == 'l', command, target);
             }
             _ => return false,
         }
@@ -292,25 +390,14 @@ impl Controls {
     }
 }
 
+fn selected_host<'a>(model: &'a Model, selection: &Selection) -> Option<&'a HostView> {
+    let hosts = model.hosts();
+    let last = hosts.len().saturating_sub(1);
+    hosts.get(selection.host.min(last)).copied()
+}
+
 fn action(key: char, model: &Model, selection: &Selection) -> Option<Vec<OsString>> {
     match key {
-        '+' | '=' | '-' | 'd' => {
-            let hosts = model.hosts();
-            let host = hosts.get(selection.host.min(hosts.len().saturating_sub(1)))?;
-            if key == 'd' {
-                return Some(argv(&[
-                    "fleet",
-                    if host.draining { "resume" } else { "drain" },
-                    &host.name,
-                ]));
-            }
-            let slots = if key == '-' {
-                host.slots.saturating_sub(1)
-            } else {
-                (host.slots + 1).min(32)
-            };
-            Some(argv(&["fleet", "slots", &format!("{}={slots}", host.name)]))
-        }
         'p' if selection.pane == Pane::Queues => {
             let queues = model.queues();
             let queue = queues.get(selection.queue.min(queues.len().saturating_sub(1)))?;
@@ -340,5 +427,20 @@ fn action(key: char, model: &Model, selection: &Selection) -> Option<Vec<OsStrin
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use xdis_wire::MonitorJob;
+
+    pub fn job() -> MonitorJob {
+        serde_json::from_value(serde_json::json!({
+            "id": 1, "title": "Show", "queue": "tv", "state": "open", "error": null,
+            "verified": 0, "chunks": 4, "frames": 0, "total_frames": 1000, "fps": 0.0,
+            "xq_id": null, "xq_state": null, "order": 0, "episode": null, "output": "/out.mkv",
+            "eta_seconds": null, "tasks": [], "sources": {}
+        }))
+        .unwrap()
     }
 }

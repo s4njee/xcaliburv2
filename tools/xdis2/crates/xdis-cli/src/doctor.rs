@@ -25,8 +25,21 @@ pub(crate) struct Args {
     scratch: Option<PathBuf>,
 }
 
-pub(crate) fn run(env: &Env, args: Args) -> Result<i32> {
-    let scratch = args
+/// How to check: see [`xdis_fleet::doctor::Options`].
+#[derive(Default)]
+pub(crate) struct How {
+    pub scratch: Option<PathBuf>,
+    pub fleet: Option<x_hosts::Hosts>,
+    pub strict: bool,
+}
+
+pub(crate) fn check(
+    env: &Env,
+    hosts: &[String],
+    how: How,
+    on_check: &dyn Fn(&str, &xdis_fleet::doctor::Check),
+) -> Result<Vec<xdis_fleet::doctor::HostReport>> {
+    let scratch = how
         .scratch
         .or_else(|| env.config.fleet.coordinator_scratch.clone())
         .or_else(|| env.cache())
@@ -51,6 +64,7 @@ pub(crate) fn run(env: &Env, args: Args) -> Result<i32> {
             output_dir: work.path(),
             settings: &settings,
             output_names: &BTreeMap::new(),
+            names: &BTreeMap::new(),
             ffmpeg_version: &version,
             probe_cache: None,
             tools: &Tools::default(),
@@ -63,17 +77,28 @@ pub(crate) fn run(env: &Env, args: Args) -> Result<i32> {
         .as_deref()
         .map(crate::runtime::fingerprint)
         .transpose()?;
-    let reports = xdis_fleet::doctor::run(
+    xdis_fleet::doctor::run(
         xdis_fleet::doctor::Options {
             executable: &std::env::current_exe()?,
             config: &std::path::absolute(&env.config_path)?,
             scratch: &scratch,
             runtime_fingerprint: runtime.as_deref(),
-            hosts: &args.hosts,
+            hosts,
+            fleet: how.fleet,
+            strict: how.strict,
+            on_check,
         },
         &tools,
         &sample,
-    )?;
+    )
+}
+
+pub(crate) fn run(env: &Env, args: Args) -> Result<i32> {
+    let how = How {
+        scratch: args.scratch,
+        ..How::default()
+    };
+    let reports = check(env, &args.hosts, how, &|_, _| {})?;
     if args.json {
         println!("{}", serde_json::to_string(&reports)?);
     } else {

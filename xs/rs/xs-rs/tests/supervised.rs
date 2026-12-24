@@ -60,8 +60,13 @@ fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
             let path = entry.path();
             if entry.file_type().unwrap().is_dir() {
                 stack.push(path);
-            } else {
-                out.push((path.strip_prefix(dir).unwrap().to_path_buf(), fs::read(&path).unwrap()));
+                continue;
+            }
+            match fs::read(&path) {
+                Ok(bytes) => out.push((path.strip_prefix(dir).unwrap().to_path_buf(), bytes)),
+                // A temporary file that a copy still running has just renamed.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("{}: {error}", path.display()),
             }
         }
     }
@@ -275,10 +280,10 @@ fn a_pull_takes_a_local_nul_separated_list() {
     fs::create_dir_all(src.join("dir")).unwrap();
     fs::create_dir_all(&dst).unwrap();
     let mut names: Vec<&[u8]> = vec![b"a b", b"new\nline", b"\xff\xfe not utf-8", b"dir/x y", b"unlisted"];
-    // A file system that takes only UTF-8 names (ZFS with utf8only) refuses the third.
+    // A file system that takes only UTF-8 names (ZFS with utf8only, APFS) refuses the third.
     names.retain(|name| match fs::write(src.join(OsStr::from_bytes(name)), [b"content of ", *name].concat()) {
         Ok(()) => true,
-        Err(error) if error.raw_os_error() == Some(84) => false,
+        Err(error) if error.raw_os_error() == Some(if cfg!(target_os = "macos") { 92 } else { 84 }) => false,
         Err(error) => panic!("{error}"),
     });
     let listed = names.len() - 1;

@@ -23,6 +23,12 @@ pub(super) fn start() -> Result<SyncSender<Value>> {
                 } else {
                     format!("xdis2: {message}")
                 };
+                // The end of something goes to those who were told of its start.
+                let kind = match kind {
+                    "host-online" => "host-offline",
+                    "attention-over" => "attention",
+                    kind => kind,
+                };
                 xq::notify::fleet_notice(kind, subject, &title, &notice);
             }
         })?;
@@ -38,7 +44,12 @@ pub(super) fn send(sender: &SyncSender<Value>, notice: Value) {
 impl Coordinator {
     pub(super) fn check_host_outages(&mut self) -> Result<()> {
         let at = now_ms();
-        for host in &self.hosts {
+        for &index in &self.order {
+            let host = &self.hosts[index];
+            // One that comes and goes, or leaves, is not missed.
+            if host.target.optional || host.leaving().is_some() {
+                continue;
+            }
             let Some(since) = host.disconnected else {
                 continue;
             };

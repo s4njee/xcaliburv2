@@ -21,8 +21,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{Access, access};
 use url::Url;
-use xs_download::{Client, Download, Error, Offer, Place, Request, Settings};
-pub use xs_download::{StreamSnapshot, StreamState, is_url, parse_url};
+pub use xs_download::{
+    Checksum, StreamSnapshot, StreamState, is_url, parse_url, private as is_private, site,
+    site_header,
+};
+use xs_download::{
+    Client, Download, Error, Offer, Place, Request, Settings, SiteHeaders, SpeedLimit,
+};
 use xx_core::names::Rules;
 
 use store::{Record, Saved, Store};
@@ -46,6 +51,20 @@ impl DownloadId {
     }
 }
 
+/// Looks up the headers saved for a site (its host, and its port unless that is the usual one)
+/// when a download from it starts, on that download's thread: a keyring may ask the user first
+/// (DL-02.7). The error is part of a sentence, and must not hold a value.
+#[derive(Clone)]
+pub struct SignIn(pub Arc<SignInLookup>);
+
+pub type SignInLookup = dyn Fn(&str) -> Result<Vec<(String, String)>, String> + Send + Sync;
+
+impl std::fmt::Debug for SignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignIn")
+    }
+}
+
 /// How the queue shares out connections. The defaults are aria2's `-x4 -s4 -j4`, with a cap so
 /// that one site never gets all sixteen.
 #[derive(Clone, Debug)]
@@ -56,6 +75,10 @@ pub struct DownloadOptions {
     pub at_once: usize,
     /// Connections to one server, over all downloads.
     pub per_server: usize,
+    /// The most bytes per second over all downloads. A change applies to running ones too.
+    pub speed_limit: Option<u64>,
+    /// Headers for sites that need a sign-in.
+    pub sign_in: Option<SignIn>,
     /// Attempts per request, and the wait between them.
     pub tries: usize,
     pub retry_wait: Duration,
@@ -73,6 +96,8 @@ impl Default for DownloadOptions {
             streams: 4,
             at_once: 4,
             per_server: 8,
+            speed_limit: None,
+            sign_in: None,
             tries: 5,
             retry_wait: Duration::from_secs(2),
             timeout: Duration::from_secs(30),
@@ -91,6 +116,33 @@ pub struct NewDownload {
     pub name: Option<OsString>,
     /// Add it without starting it.
     pub paused: bool,
+    /// Streams for this one, instead of [`DownloadOptions::streams`].
+    pub streams: Option<usize>,
+    /// What the whole file must match; one that doesn't is not kept (DL-02.6).
+    pub check: Option<Check>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Check {
+    Digest(Checksum),
+    /// The digest in the `.sha256` file next to the link's file.
+    Beside,
+}
+
+impl Check {
+    fn saved(&self) -> String {
+        match self {
+            Self::Digest(checksum) => checksum.to_string(),
+            Self::Beside => store::BESIDE.into(),
+        }
+    }
+
+    fn load(text: &str) -> Result<Self, String> {
+        match text {
+            store::BESIDE => Ok(Self::Beside),
+            digest => Checksum::parse(digest).map(Self::Digest),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -231,6 +283,9 @@ struct Inner {
     rows: Vec<Row>,
     options: DownloadOptions,
     client: Arc<Client>,
+    /// One for every client this queue makes.
+    speed: Arc<SpeedLimit>,
+    sites: Arc<SiteHeaders>,
     closing: bool,
     /// A thread is watching for space.
     watching: bool,
@@ -266,10 +321,16 @@ struct Shared {
 #[derive(Clone)]
 pub struct DownloadQueue(Arc<Shared>);
 
-fn client(options: &DownloadOptions) -> Arc<Client> {
+fn client(
+    options: &DownloadOptions,
+    speed: &Arc<SpeedLimit>,
+    sites: &Arc<SiteHeaders>,
+) -> Arc<Client> {
     Arc::new(Client::new(Settings {
         connections: options.streams.clamp(1, MAX_STREAMS),
         server_connections: Some(options.per_server.max(1)),
+        speed: Some(speed.clone()),
+        sites: Some(sites.clone()),
         min_split: 1 << 20,
         tries: options.tries.max(1),
         retry_wait: options.retry_wait,
@@ -309,9 +370,13 @@ impl DownloadQueue {
             .filter(|row| row.removed())
             .map(|row| row.record.id)
             .collect();
+        let speed = Arc::new(SpeedLimit::new(options.speed_limit));
+        let sites = Arc::new(SiteHeaders::default());
         let queue = Self(Arc::new(Shared {
             inner: Mutex::new(Inner {
-                client: client(&options),
+                client: client(&options, &speed, &sites),
+                speed,
+                sites,
                 store,
                 rows,
                 options,
@@ -386,7 +451,10 @@ impl DownloadQueue {
                     name,
                     named,
                     placed: false,
-                    streams,
+                    streams: new
+                        .streams
+                        .map_or(streams, |streams| streams.clamp(1, MAX_STREAMS)),
+                    checksum: new.check.map(|check| check.saved()),
                     total: None,
                     saved: Saved::Unfinished,
                     message: String::new(),
@@ -519,7 +587,8 @@ impl DownloadQueue {
     /// Changes the limits. Running downloads keep the connections they have.
     pub fn set_options(&self, options: DownloadOptions) {
         let mut inner = self.0.lock();
-        inner.client = client(&options);
+        inner.speed.set(options.speed_limit);
+        inner.client = client(&options, &inner.speed, &inner.sites);
         inner.options = options;
         self.0.start(&mut inner);
     }
@@ -596,6 +665,14 @@ impl Shared {
                 row.fail("The link can't be read.".into());
                 continue;
             };
+            // One that can't be read must not turn into no check at all.
+            let check = match row.record.checksum.as_deref().map(Check::load).transpose() {
+                Ok(check) => check,
+                Err(_) => {
+                    row.fail("The checksum can't be read, so the file can't be checked.".into());
+                    continue;
+                }
+            };
             let download = Arc::new(
                 Download::new(Request {
                     url,
@@ -605,11 +682,12 @@ impl Shared {
                 .with_connections(row.record.streams),
             );
             let (shared, client, id) = (self.clone(), inner.client.clone(), row.record.id);
+            let sign_in = inner.options.sign_in.clone();
             let thread = {
                 let download = download.clone();
                 std::thread::Builder::new()
                     .name("download".into())
-                    .spawn(move || shared.run(id, &download, &client))
+                    .spawn(move || shared.run(id, &download, &client, check, sign_in))
             };
             match thread {
                 Ok(_) => {
@@ -638,7 +716,14 @@ impl Shared {
     }
 
     /// One download's thread.
-    fn run(self: Arc<Self>, id: DownloadId, download: &Download, client: &Client) {
+    fn run(
+        self: Arc<Self>,
+        id: DownloadId,
+        download: &Download,
+        client: &Client,
+        check: Option<Check>,
+        sign_in: Option<SignIn>,
+    ) {
         let place = Placing {
             shared: &self,
             id,
@@ -647,6 +732,18 @@ impl Shared {
         let folder = download.request().path.parent().map(Path::to_owned);
         let result = catch_unwind(AssertUnwindSafe(|| {
             check_folder(folder.as_deref().unwrap_or(Path::new("/")))?;
+            if let (Some(sign_in), Some(sites)) = (sign_in, &client.settings().sites) {
+                let site = site(&download.request().url);
+                let set = (sign_in.0)(site).and_then(|headers| sites.set(site, &headers));
+                set.map_err(|e| {
+                    Error::Invalid(format!("its saved sign-in header can't be used ({e})"))
+                })?;
+            }
+            match check {
+                Some(Check::Digest(digest)) => download.expect(digest),
+                Some(Check::Beside) => download.expect(find_digest(client, download)?),
+                None => {}
+            }
             download.run_placed(client, &place)
         }))
         .unwrap_or_else(|_| Err(Error::Invalid("the download stopped unexpectedly".into())));
@@ -939,6 +1036,57 @@ fn check_folder(folder: &Path) -> Result<(), Error> {
     access(folder, Access::WRITE_OK | Access::EXEC_OK).map_err(|e| Error::Local(e.into()))
 }
 
+/// Reads the digest from the `.sha256` file next to the link's (DL-02.6).
+fn find_digest(client: &Client, download: &Download) -> Result<Checksum, Error> {
+    let url = &download.request().url;
+    let mut beside = url.clone();
+    beside.set_path(&format!("{}.sha256", url.path()));
+    beside.set_query(None);
+    beside.set_fragment(None);
+    let none = |why: &str| Error::Invalid(format!("{why}, so the file can't be checked"));
+    let text = match client.read(&beside, 64 << 10, &download.control()) {
+        Err(Error::Status(403 | 404 | 410)) => {
+            return Err(none("there is no .sha256 file next to it"));
+        }
+        other => other?,
+    };
+    let name = xs_download::url_name(url).unwrap_or_default();
+    digest_for(
+        &String::from_utf8_lossy(&text),
+        &String::from_utf8_lossy(&name),
+    )
+    .ok_or_else(|| none("its .sha256 file has no checksum for this file"))
+}
+
+/// The SHA-256 of `name` in a checksum file: `HEX  NAME`, `HEX *NAME` or `SHA256 (NAME) = HEX`
+/// lines, or a single digest that names no file.
+fn digest_for(text: &str, name: &str) -> Option<Checksum> {
+    let mut nameless = Vec::new();
+    for line in text.lines().map(str::trim) {
+        let (digest, of) = match line.strip_prefix("SHA256 (") {
+            Some(rest) => match rest.rsplit_once(") = ") {
+                Some((of, digest)) => (digest, of),
+                None => continue,
+            },
+            None => line.split_once([' ', '\t']).unwrap_or((line, "")),
+        };
+        let Ok(digest) = Checksum::parse(&format!("sha256:{digest}")) else {
+            continue;
+        };
+        let of = of.trim_start();
+        let of = of.strip_prefix('*').unwrap_or(of);
+        if of.is_empty() {
+            nameless.push(digest);
+        } else if of.rsplit('/').next() == Some(name) {
+            return Some(digest);
+        }
+    }
+    match nameless.len() {
+        1 => nameless.pop(),
+        _ => None,
+    }
+}
+
 const NAME_MAX: usize = 255;
 
 /// `report.pdf`, or `report (2).pdf` for 2. A long name loses the end of its stem, not its
@@ -996,6 +1144,9 @@ fn sentence(error: &Error, request: &Request) -> String {
             format!("The HTTPS certificate of {host} isn't trusted, so nothing was downloaded.")
         }
         Error::Invalid(message) => format!("The download from {host} can't be used: {message}."),
+        Error::Mismatch(_) => format!(
+            "The file from {host} doesn't match its checksum, so it wasn't kept. It may be damaged or another version."
+        ),
         Error::Cancelled => "The download was stopped.".into(),
         Error::Local(e) => match e.kind() {
             io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
@@ -1028,6 +1179,21 @@ mod tests {
             long.len() <= NAME_MAX && long.ends_with("é (10).zip"),
             "{long}"
         );
+    }
+
+    #[test]
+    fn digests_are_read_from_the_usual_checksum_files() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let found = |text: String| digest_for(&text, "x.iso").map(|found| found.to_string());
+        let good = Some(format!("sha256:{a}"));
+        assert_eq!(found(format!("{b}  y.iso\n{a}  x.iso\n")), good);
+        assert_eq!(found(format!("{} *./x.iso\r\n", a.to_uppercase())), good);
+        assert_eq!(found(format!("SHA256 (x.iso) = {a}")), good);
+        assert_eq!(found(format!("{a}\n")), good);
+        // Another file's, two that could be meant, or a page that isn't a checksum file.
+        assert_eq!(found(format!("{b}  y.iso")), None);
+        assert_eq!(found(format!("{a}\n{b}\n")), None);
+        assert_eq!(found("<html>Not found</html>".into()), None);
     }
 
     #[test]

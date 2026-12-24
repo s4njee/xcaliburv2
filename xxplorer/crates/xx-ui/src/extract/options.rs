@@ -16,6 +16,7 @@ use mkit::select::{OptionItem, Select};
 use mkit::text_field::TextField;
 use xx_ops::archive::{self, Probe};
 
+use crate::operations::Existing;
 use crate::theme::palette;
 
 /// What the user chose.
@@ -23,8 +24,10 @@ use crate::theme::palette;
 pub struct Choice {
     pub destination: PathBuf,
     /// A new folder of this name (never an existing one: a taken name gets "(2)"), or `None`
-    /// to put the contents straight into the destination as Extract Here does.
+    /// to put the contents straight into the destination, with the files there.
     pub subfolder: Option<OsString>,
+    /// Without a folder of their own: what to do about files that are already there.
+    pub(crate) existing: Existing,
     pub password: Option<Vec<u8>>,
     pub zip_charset: Option<String>,
     pub open_after: bool,
@@ -45,6 +48,7 @@ pub enum OptionsEvent {
 struct Remembered {
     recent: Vec<PathBuf>,
     subfolder: bool,
+    existing: Existing,
     open_after: bool,
     trash_after: bool,
 }
@@ -54,6 +58,7 @@ impl Default for Remembered {
         Self {
             recent: Vec::new(),
             subfolder: true,
+            existing: Existing::Ask,
             open_after: false,
             trash_after: false,
         }
@@ -80,6 +85,20 @@ pub const ENCODINGS: &[(&str, &str)] = &[
     ("UTF-8", "UTF-8"),
 ];
 
+/// The field for the encoding of zip names, showing `chosen` (empty: automatic). One that isn't
+/// in the list, from the settings file, is offered too.
+pub(crate) fn encoding_select(chosen: &str, cx: &mut gpui::App) -> Entity<Select> {
+    let mut encodings: Vec<OptionItem> = ENCODINGS
+        .iter()
+        .map(|(id, label)| OptionItem::new(*id, *label))
+        .collect();
+    if !ENCODINGS.iter().any(|(id, _)| *id == chosen) {
+        encodings.push(OptionItem::new(chosen.to_owned(), chosen.to_owned()));
+    }
+    let chosen = chosen.to_owned();
+    cx.new(|_| Select::new("Filename encoding", encodings, Some(chosen)))
+}
+
 pub struct ExtractOptions {
     destination: Entity<TextField>,
     /// The starting destination, kept as bytes: used if the field still shows it.
@@ -87,6 +106,7 @@ pub struct ExtractOptions {
     subfolder: Entity<Checkbox>,
     name: Entity<TextField>,
     initial_name: OsString,
+    existing: Entity<Select>,
     password: Entity<TextField>,
     encoding: Entity<Select>,
     open_after: Entity<Checkbox>,
@@ -104,7 +124,13 @@ pub struct ExtractOptions {
 impl EventEmitter<OptionsEvent> for ExtractOptions {}
 
 impl ExtractOptions {
-    pub fn new(archive: &Path, only: Vec<PathBuf>, cx: &mut Context<Self>) -> Self {
+    /// `charset`: the encoding of zip names to start with.
+    pub fn new(
+        archive: &Path,
+        only: Vec<PathBuf>,
+        charset: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let settings = crate::settings::archives(cx);
         let remembered = cx
             .try_global::<Remembered>()
@@ -138,23 +164,15 @@ impl ExtractOptions {
                 .with_placeholder("Password")
                 .secure(true)
         });
-        // The setting's encoding is the default; one not in the list is offered too.
-        let default_encoding = settings.zip_encoding.clone().unwrap_or_default();
-        let mut encodings: Vec<OptionItem> = ENCODINGS
-            .iter()
-            .map(|(id, label)| OptionItem::new(*id, *label))
-            .collect();
-        if !ENCODINGS.iter().any(|(id, _)| *id == default_encoding) {
-            encodings.push(OptionItem::new(
-                default_encoding.clone(),
-                default_encoding.clone(),
-            ));
-        }
-        let encoding =
-            cx.new(|_| Select::new("Filename encoding", encodings, Some(default_encoding)));
+        let encoding = encoding_select(&charset.unwrap_or_default(), cx);
         let close_remembered = settings.close_when_done;
         let subfolder =
             cx.new(|_| Checkbox::new("Create a folder for the contents", remembered.subfolder));
+        let existing = cx.new(|_| {
+            let choices = Existing::ALL.map(|(_, token, label)| OptionItem::new(token, label));
+            let chosen = Some(remembered.existing.token().into());
+            Select::new("Existing files", choices.to_vec(), chosen)
+        });
         let open_after =
             cx.new(|_| Checkbox::new("Open the destination when done", remembered.open_after));
         let trash_after =
@@ -180,6 +198,7 @@ impl ExtractOptions {
             subfolder,
             name,
             initial_name,
+            existing,
             password,
             encoding,
             open_after,
@@ -227,11 +246,14 @@ impl ExtractOptions {
         } else {
             None
         };
+        let existing = self.existing.read(cx).value();
+        let existing = existing.and_then(Existing::from_token).unwrap_or_default();
         let password = self.password.read(cx).text();
         let charset = self.encoding.read(cx).value().unwrap_or_default();
         Ok(Choice {
             destination,
             subfolder,
+            existing,
             password: (self.encrypted() && !password.is_empty())
                 .then(|| password.as_bytes().to_vec()),
             zip_charset: (self.is_zip() && !charset.is_empty()).then(|| charset.to_owned()),
@@ -252,6 +274,7 @@ impl ExtractOptions {
                 cx.set_global(Remembered {
                     recent,
                     subfolder: choice.subfolder.is_some(),
+                    existing: choice.existing,
                     open_after: choice.open_after,
                     trash_after: choice.trash_after,
                 });
@@ -384,6 +407,10 @@ impl Render for ExtractOptions {
             })
             .child(self.subfolder.clone())
             .when(subfolder, |d| d.child(self.name.clone()))
+            .when(!subfolder, |d| {
+                d.child(caption("Files with the same name in the destination"))
+                    .child(self.existing.clone())
+            })
             .when(self.encrypted(), |d| {
                 d.child(caption("This archive is encrypted. Password:"))
                     .child(self.password.clone())
